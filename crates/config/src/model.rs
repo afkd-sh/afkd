@@ -560,8 +560,8 @@ pub enum Step {
         line: usize,
     },
     /// A v2 proc body or code slot, checked (lang-v2 §7, §8, §12.3): the resolved
-    /// statement tree [`afkd_lang::ir`] builds, run by step 12's evaluator rather than by
-    /// the v1 interpreter. [`crate::lower`] puts one as the whole body of a proc's
+    /// statement tree [`afkd_lang::ir`] builds, run by the engine's v2 evaluator rather
+    /// than by the v1 interpreter. [`crate::lower`] puts one as the whole body of a proc's
     /// workflow and of each lowered service slot.
     ///
     /// Shared behind an `Arc` because a body is cloned with every model clone (a reload

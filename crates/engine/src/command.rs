@@ -5,6 +5,7 @@
 //! definition here (and the implementation there) makes the dependency arrow
 //! physically prevent effectful code from leaking into the interpreter.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use afkd_config::SettingsTree;
@@ -54,6 +55,12 @@ impl CommandStatus {
     pub(crate) fn was_signalled(&self) -> bool {
         self.code.is_none()
     }
+
+    /// The exit code, or `None` when the process was terminated by a signal — so a v2
+    /// `$` line's fault can name the status it exited with.
+    pub(crate) fn exit_code(&self) -> Option<i32> {
+        self.code
+    }
 }
 
 /// The full result of an **awaited** `run_cmd`: the terminal [`CommandStatus`], the
@@ -88,6 +95,70 @@ impl CommandOutcome {
     }
 }
 
+/// What a v2 `sh(...)` call asks the runner to do (lang-v2 §14.1). The call's `env`
+/// is not here: the evaluator overlays it on the [`RunContext`] it passes, as `in_env`
+/// does, so it reaches the spawn exactly as every other environment layer does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellRequest {
+    /// The command line, run by `/bin/sh -c` as written.
+    pub cmd: String,
+    /// Where the child starts when not the run's working dir. The adapter changes into
+    /// it inside the shell, so it is never granted to a sandbox the way the working dir
+    /// is.
+    pub cwd: Option<PathBuf>,
+    /// How long the call may run before its group gets SIGTERM, then SIGKILL.
+    pub timeout: Option<Duration>,
+    /// Whether stdout and stderr are kept on the outcome as well as streamed to the
+    /// run log.
+    pub capture: bool,
+    /// Whether the call returns once the child is spawned, without waiting for it.
+    pub detached: bool,
+}
+
+/// How an `sh(...)` call ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellEnd {
+    /// The child exited with this status.
+    Exited(i32),
+    /// The child was terminated by this signal.
+    Signalled(i32),
+    /// The call's timeout expired and its group was stopped.
+    TimedOut,
+    /// A detached child was spawned.
+    Launched,
+    /// The host, not the command, failed (the shell could not be launched or reaped),
+    /// with the OS's text.
+    HostFailure(String),
+}
+
+/// The result of a [`CommandRunner::run_shell`] call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShellOutcome {
+    /// How the call ended.
+    pub end: ShellEnd,
+    /// The wall span the adapter measured.
+    pub elapsed: Duration,
+    /// The stdout + stderr line count, as for [`CommandOutcome::out`].
+    pub out: OutSize,
+    /// The child's standard output, decoded lossily; empty unless captured.
+    pub stdout: String,
+    /// The child's standard error, decoded lossily; empty unless captured.
+    pub stderr: String,
+}
+
+impl ShellOutcome {
+    /// A clean, instant, silent exit — the mock default.
+    pub fn ok() -> Self {
+        Self {
+            end: ShellEnd::Exited(0),
+            elapsed: Duration::ZERO,
+            out: OutSize::Lines(0),
+            stdout: String::new(),
+            stderr: String::new(),
+        }
+    }
+}
+
 /// Runs a shell command line in the run's context.
 ///
 /// The interpreter runs the command line verbatim and supplies the [`RunContext`]
@@ -106,6 +177,14 @@ pub trait CommandRunner {
     /// A `bool` (not [`CommandStatus`]) because there is no exit code to observe —
     /// the only fact is "did it launch?" (ADR-0040 OQ4).
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool;
+
+    /// Run a v2 `sh(...)` call (lang-v2 §14.1) in `ctx`: through `/bin/sh -c` in its
+    /// own tracked group, streaming its output to the run log and, when asked,
+    /// capturing it; bounded by the request's timeout; or launched detached.
+    ///
+    /// Required rather than defaulted to [`run`](Self::run): a fallback would silently
+    /// drop the capture and the timeout.
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome;
 }
 
 /// The result of dispatching one `run_plugin` command (ADR-0082, amending §3).
@@ -186,6 +265,13 @@ mod tests {
         assert!(CommandStatus::signalled().was_signalled());
         assert!(!CommandStatus::ok().was_signalled());
         assert!(!CommandStatus::code(1).was_signalled());
+    }
+
+    #[test]
+    fn exit_code_is_none_only_for_a_signalled_status() {
+        assert_eq!(CommandStatus::code(2).exit_code(), Some(2));
+        assert_eq!(CommandStatus::ok().exit_code(), Some(0));
+        assert_eq!(CommandStatus::signalled().exit_code(), None);
     }
 
     #[test]

@@ -160,25 +160,45 @@ fn assemble(prefix: &[u8], chunk: &[u8]) -> Vec<u8> {
 /// output size with no second read (ADR-0068). A final line with no trailing newline
 /// still counts: `read_until` yields it as one non-empty read before EOF.
 pub fn pump_to_sink(
-    mut reader: impl BufRead,
+    reader: impl BufRead,
     prefix: &[u8],
     sink: &dyn LogSink,
     stream: LogStream,
     node: Option<u64>,
 ) -> io::Result<u64> {
+    pump_capturing(reader, prefix, sink, stream, node, false).map(|(lines, _)| lines)
+}
+
+/// [`pump_to_sink`], also keeping the child's bytes, unprefixed, when `capture`: the
+/// one framing loop both a `run_cmd` and a v2 `sh(...)` call stream through, the
+/// latter handing its captured output back as the result's `stdout`/`stderr`.
+///
+/// Returns the line count and the captured bytes (empty unless `capture`).
+pub fn pump_capturing(
+    mut reader: impl BufRead,
+    prefix: &[u8],
+    sink: &dyn LogSink,
+    stream: LogStream,
+    node: Option<u64>,
+    capture: bool,
+) -> io::Result<(u64, Vec<u8>)> {
     let mut chunk = Vec::new();
     let mut lines = 0;
+    let mut captured = Vec::new();
     loop {
         chunk.clear();
         let n = reader.read_until(b'\n', &mut chunk)?;
         if n == 0 {
-            return Ok(lines);
+            return Ok((lines, captured));
         }
         // Tag each line with the emitting trace `node` (ADR-0068), so an attached observer
         // can scope a `run_cmd`'s output under its own run-tree leaf. `None` outside any node
         // is the node-blind default (`write_line`) — behaviour is unchanged.
         sink.write_line_tagged(stream, &assemble(prefix, &chunk), node);
         lines += 1;
+        if capture {
+            captured.extend_from_slice(&chunk);
+        }
     }
 }
 
@@ -411,6 +431,29 @@ mod tests {
         );
         // And the StdioSink itself does not panic on a real line.
         StdioSink.write_line(LogStream::Stdout, b"");
+    }
+
+    #[test]
+    fn pump_capturing_keeps_the_raw_bytes_it_streams() {
+        // Over the adversarial fixture: capturing keeps exactly the child's bytes,
+        // unprefixed (invalid UTF-8 and the unterminated line included), while the
+        // sink still sees every prefixed line; without it, nothing is kept.
+        let input = adversarial_stream();
+        let recording = NodeBlindSink(Mutex::new(Vec::new()));
+        let (lines, captured) = pump_capturing(
+            &input[..],
+            b"[svc] ",
+            &recording,
+            LogStream::Stdout,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!((lines, captured), (6, input.clone()));
+        assert_eq!(recording.0.lock().unwrap().len(), 6);
+        let (lines, captured) =
+            pump_capturing(&input[..], b"", &recording, LogStream::Stdout, None, false).unwrap();
+        assert_eq!((lines, captured), (6, Vec::new()));
     }
 
     #[test]

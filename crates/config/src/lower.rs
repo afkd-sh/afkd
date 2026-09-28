@@ -7,8 +7,8 @@
 //! as they read a parsed one: a list of one item is a scalar and of more a list, a
 //! duration is its largest whole unit (`30m`), a jitter range is `lo..hi`, and a
 //! `run.*` value is the `@{run:…}` reference the runtime late-binds. Code (proc bodies
-//! and the service slots) is carried whole as [`Step::Code`], which step 12's evaluator
-//! runs. Nothing here is wired to the daemon yet (step 15).
+//! and the service slots) is carried whole as [`Step::Code`], which the engine's v2
+//! evaluator runs. Nothing here is wired to the daemon yet (step 15).
 //!
 //! Decisions the spec leaves to the lowering:
 //! - **Identities are names.** A definition is named by its v2 identity (`afkd.develop`,

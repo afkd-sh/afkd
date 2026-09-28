@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "afkd"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-app",
  "afkd-engine",
@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-app"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-bwrap",
  "afkd-claude",
@@ -57,14 +57,14 @@ dependencies = [
 
 [[package]]
 name = "afkd-bwrap"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-sandbox",
 ]
 
 [[package]]
 name = "afkd-claude"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -78,7 +78,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-codex"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-config"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config-derive",
  "afkd-lang",
@@ -103,7 +103,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-config-derive"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -112,16 +112,17 @@ dependencies = [
 
 [[package]]
 name = "afkd-engine"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config",
  "afkd-lang",
+ "tempfile",
  "thiserror 2.0.20",
 ]
 
 [[package]]
 name = "afkd-forge"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -131,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-lang"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "proptest",
  "serde_json",
@@ -141,7 +142,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-sandbox"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -149,10 +150,11 @@ dependencies = [
 
 [[package]]
 name = "afkd-system"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config",
  "afkd-engine",
+ "afkd-lang",
  "afkd-sandbox",
  "jiff",
  "nix 0.31.3",
@@ -163,7 +165,7 @@ dependencies = [
 
 [[package]]
 name = "afkd-tui"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "afkd-config",
  "afkd-engine",
@@ -2806,7 +2808,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.180"
+version = "0.2.181"
 dependencies = [
  "tempfile",
 ]

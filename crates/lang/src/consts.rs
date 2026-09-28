@@ -1394,9 +1394,10 @@ impl<'p> Resolver<'p, '_> {
     }
 }
 
-/// Why an operator over values known at load has no value.
+/// Why an operator over values known at load has no value. The engine's evaluator
+/// shares it, so a fault reads the same at load and at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OpFault {
+pub enum OpFault {
     /// The result does not fit: `integer overflow` or `duration overflow`.
     Overflow(&'static str),
     /// An int divided by zero.
@@ -1405,7 +1406,7 @@ pub(crate) enum OpFault {
 
 impl OpFault {
     /// The error's message.
-    pub(crate) fn message(self) -> &'static str {
+    pub fn message(self) -> &'static str {
         match self {
             OpFault::Overflow(what) => what,
             OpFault::DivZero => "division by zero",
@@ -1414,8 +1415,9 @@ impl OpFault {
 }
 
 /// `op value` (§6.2): a deferred operand keeps the operator for the run. `Ok(None)` is
-/// an operand of the wrong type, which is the checker's.
-pub(crate) fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> {
+/// an operand of the wrong type, which is the checker's. The engine's evaluator applies
+/// the same function at run time, so the two cannot disagree.
+pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> {
     if value.is_deferred() {
         return Ok(Some(deferred(Deferred::Unary(op, value))));
     }
@@ -1429,8 +1431,9 @@ pub(crate) fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, Op
 }
 
 /// `lhs op rhs` (§6.1-§6.3), `??` aside: a deferred operand keeps the operator for the
-/// run. `Ok(None)` is a pairing of the wrong types, which is the checker's.
-pub(crate) fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
+/// run. `Ok(None)` is a pairing of the wrong types, which is the checker's. The engine's
+/// evaluator applies the same function at run time, so the two cannot disagree.
+pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
     use Value::{Bool, Duration, Int, List, Map, Str};
     if lhs.is_deferred() || rhs.is_deferred() {
         return Ok(Some(deferred(Deferred::Binary(op, lhs, rhs))));

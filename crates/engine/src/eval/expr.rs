@@ -1,0 +1,273 @@
+//! Expressions (lang-v2 §6): each evaluated to a [`Val`] in a frame, a runtime
+//! failure (§6.2, §6.5) a located [`Fault`].
+
+use std::collections::BTreeMap;
+
+use afkd_lang::ast::BinaryOp;
+use afkd_lang::ir::{Callee, Expr, Part};
+use afkd_lang::Value;
+
+use super::frame::{missing_key, out_of_range, Frame};
+use super::value::{binary, unary, Val};
+use super::{self_ref, Evaluator, Fault};
+use crate::context::RunContext;
+
+impl Evaluator<'_, '_> {
+    /// `expr`'s value.
+    pub(super) fn eval(
+        &self,
+        frame: &mut Frame,
+        expr: &Expr,
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        match self.eval_absent(frame, expr, false, ctx)? {
+            Some(value) => Ok(value),
+            // Only `absent_ok` lets a value be absent.
+            None => Err(frame.fault("the value is absent")),
+        }
+    }
+
+    /// `expr`'s value, which may be absent (`None`) when `absent_ok`: the left side of
+    /// `??` (§6.4), where an unset `env.NAME` or a missing map key at the end of a
+    /// field or index chain is absent rather than a failure.
+    fn eval_absent(
+        &self,
+        frame: &mut Frame,
+        expr: &Expr,
+        absent_ok: bool,
+        ctx: &RunContext,
+    ) -> Result<Option<Val>, Fault> {
+        // A field or item of a value known at load resolves only what it reads, so a
+        // `run.claim` elsewhere in the same constant does not fault an unclaimed run.
+        if let Some(value) = constant(expr) {
+            return Val::from_value(value, ctx)
+                .map(Some)
+                .map_err(|m| frame.fault(m));
+        }
+        let value = match expr {
+            Expr::Value(value) => Val::from_value(value, ctx).map_err(|m| frame.fault(m))?,
+            Expr::Absent if absent_ok => return Ok(None),
+            Expr::Absent => return Err(frame.fault("the environment variable is not set")),
+            Expr::Local(name) => frame
+                .get(name)
+                .cloned()
+                .ok_or_else(|| frame.fault(format!("unknown local {name}")))?,
+            Expr::SelfRef => self_ref(ctx)
+                .ok_or_else(|| frame.fault("self is not available outside a service run"))?,
+            Expr::Def(def) => Val::Def(def.clone()),
+            Expr::Group(items) => {
+                let mut entries = BTreeMap::new();
+                for (key, item) in items {
+                    let value = self.eval(frame, item, ctx)?;
+                    entries.insert(key.clone(), value);
+                }
+                Val::Map(entries)
+            }
+            Expr::List(items) => {
+                let mut values = Vec::with_capacity(items.len());
+                for item in items {
+                    values.push(self.eval(frame, item, ctx)?);
+                }
+                Val::List(values)
+            }
+            Expr::Map(entries) => {
+                let mut values = BTreeMap::new();
+                for (key, item) in entries {
+                    let value = self.eval(frame, item, ctx)?;
+                    values.insert(key.clone(), value);
+                }
+                Val::Map(values)
+            }
+            Expr::Str(parts) => Val::Str(self.interpolate(frame, parts, ctx)?),
+            Expr::Unary { op, operand } => {
+                let operand = self.eval(frame, operand, ctx)?;
+                unary(*op, &operand, ctx).map_err(|m| frame.fault(m))?
+            }
+            Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+            } => {
+                return match self.eval_absent(frame, lhs, true, ctx)? {
+                    Some(value) => Ok(Some(value)),
+                    None => self.eval_absent(frame, rhs, absent_ok, ctx),
+                };
+            }
+            Expr::Binary {
+                op: op @ (BinaryOp::And | BinaryOp::Or),
+                lhs,
+                rhs,
+            } => {
+                // Short-circuit (§6.1): the right side runs only when the left leaves
+                // the outcome open.
+                let left = self.condition(frame, lhs, ctx)?;
+                Val::Bool(match op {
+                    BinaryOp::And => left && self.condition(frame, rhs, ctx)?,
+                    _ => left || self.condition(frame, rhs, ctx)?,
+                })
+            }
+            Expr::Binary { op, lhs, rhs } => {
+                let lhs = self.eval(frame, lhs, ctx)?;
+                let rhs = self.eval(frame, rhs, ctx)?;
+                binary(*op, &lhs, &rhs, ctx).map_err(|m| frame.fault(m))?
+            }
+            Expr::Field { base, name } => match self.eval(frame, base, ctx)? {
+                Val::Map(mut entries) => match entries.remove(name) {
+                    Some(value) => value,
+                    None if absent_ok => return Ok(None),
+                    None => return Err(frame.fault(missing_key(name))),
+                },
+                Val::Result(result) => match name.as_str() {
+                    "ok" => Val::Bool(result.ok),
+                    "code" => Val::Int(result.code),
+                    "stdout" => Val::Str(result.stdout),
+                    "stderr" => Val::Str(result.stderr),
+                    "error" => Val::Str(result.error),
+                    "duration" => Val::Duration(result.duration_ms),
+                    _ => return Err(frame.fault(format!("a result has no field {name}"))),
+                },
+                Val::Def(def) if name == "name" => Val::Str(def.identity),
+                other => {
+                    return Err(frame.fault(format!("{} has no field {name}", other.describe())))
+                }
+            },
+            Expr::Index { base, index } => {
+                let base = self.eval(frame, base, ctx)?;
+                let index = self.eval(frame, index, ctx)?;
+                match (base, index) {
+                    (Val::List(mut items), Val::Int(at)) => {
+                        let len = items.len();
+                        match usize::try_from(at).ok().filter(|&i| i < len) {
+                            Some(i) => items.swap_remove(i),
+                            None => return Err(frame.fault(out_of_range(at, len))),
+                        }
+                    }
+                    (Val::Map(mut entries), Val::Str(key)) => match entries.remove(&key) {
+                        Some(value) => value,
+                        None if absent_ok => return Ok(None),
+                        None => return Err(frame.fault(missing_key(&key))),
+                    },
+                    (base, index) => {
+                        return Err(frame.fault(format!(
+                            "{} cannot be indexed by {}",
+                            base.describe(),
+                            index.describe()
+                        )))
+                    }
+                }
+            }
+            Expr::Call { callee, args } => match callee {
+                Callee::Proc(identity) => self.call_proc(frame, identity, args, ctx)?,
+                Callee::Std {
+                    ns: None,
+                    name: "sh",
+                } => self.sh(frame, args, ctx)?,
+                Callee::Std {
+                    ns: None,
+                    name: "len",
+                } => {
+                    let [Some(x)] = self.bind(frame, args, ["x"], ctx)? else {
+                        return Err(frame.fault("len takes one value"));
+                    };
+                    let len = match &x {
+                        Val::List(items) => items.len(),
+                        Val::Map(entries) => entries.len(),
+                        // §6.7's characters are Unicode scalar values.
+                        Val::Str(text) => text.chars().count(),
+                        other => return Err(frame.fault(format!("len of {}", other.describe()))),
+                    };
+                    Val::Int(i64::try_from(len).unwrap_or(i64::MAX))
+                }
+                Callee::Std {
+                    ns: None,
+                    name: "delete_key",
+                } => self.delete_key(frame, args, ctx)?,
+                Callee::Std { ns, name } => {
+                    let (qualified, section) = match ns {
+                        None => (name.to_string(), "14.1"),
+                        Some(ns) => (format!("{ns}.{name}"), std_section(ns)),
+                    };
+                    return Err(
+                        frame.fault(format!("`{qualified}` cannot run yet (lang-v2 §{section})"))
+                    );
+                }
+                Callee::Plugin { action, .. } => {
+                    return Err(frame.fault(format!(
+                        "plugin action `{action}` cannot run yet (lang-v2 §16.3)"
+                    )))
+                }
+                Callee::Value(_) => {
+                    return Err(frame.fault("only a proc or a function can be called"))
+                }
+            },
+            Expr::Word(word) => {
+                return Err(frame.fault(format!(
+                    "the word `{word}` is a plugin action's, which cannot run yet (lang-v2 §16.3)"
+                )))
+            }
+            Expr::PluginValue { name, .. } => {
+                return Err(frame.fault(format!(
+                    "plugin value `{name}` cannot run yet (lang-v2 §16.3)"
+                )))
+            }
+            Expr::EnvIndex(_) => return Err(frame.fault("`env[…]` cannot run yet (lang-v2 §14.6)")),
+            Expr::Send { .. } => {
+                return Err(frame.fault("an agent send cannot run yet (lang-v2 §9.3)"))
+            }
+        };
+        Ok(Some(value))
+    }
+
+    /// A string's text, each `#{…}` inserted as is (§2.6).
+    fn interpolate(
+        &self,
+        frame: &mut Frame,
+        parts: &[Part],
+        ctx: &RunContext,
+    ) -> Result<String, Fault> {
+        let mut text = String::new();
+        for part in parts {
+            match part {
+                Part::Text(t) => text.push_str(t),
+                Part::Interp(expr) => {
+                    let value = self.eval(frame, expr, ctx)?;
+                    text.push_str(&value.interp_text().map_err(|m| frame.fault(m))?);
+                }
+            }
+        }
+        Ok(text)
+    }
+}
+
+/// The load-time value `expr` reads when it and every base and index under it are
+/// known at load and the read finds it; `None` otherwise, for the evaluator to fail
+/// or find absent.
+fn constant(expr: &Expr) -> Option<&Value> {
+    match expr {
+        Expr::Value(value) => Some(value),
+        Expr::Field { base, name } => match constant(base)? {
+            Value::Map(entries) => entries.get(name),
+            _ => None,
+        },
+        Expr::Index { base, index } => match (constant(base)?, constant(index)?) {
+            (Value::Map(entries), Value::Str(key)) => entries.get(key),
+            (Value::List(items), Value::Int(at)) => {
+                usize::try_from(*at).ok().and_then(|i| items.get(i))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The section of lang-v2 a std namespace's functions are specified in.
+fn std_section(ns: &str) -> &'static str {
+    match ns {
+        "fs" => "14.2",
+        "svc" => "14.3",
+        "daemon" | "queue" => "14.4",
+        "git" => "14.5",
+        "env" => "14.6",
+        _ => "14",
+    }
+}

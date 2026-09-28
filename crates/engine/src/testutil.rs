@@ -44,6 +44,7 @@ use std::time::{Duration, Instant};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{
     CommandOutcome, CommandRunner, CommandStatus, PluginCommandOutcome, PluginCommandRunner,
+    ShellOutcome, ShellRequest,
 };
 use crate::context::RunContext;
 use crate::filesystem::FileSystem;
@@ -368,6 +369,23 @@ pub struct MockCommands {
     /// Scripted launch outcomes a later `spawn_detached` returns; defaults to
     /// `true` (launched) once exhausted, so a test only scripts a forced failure.
     detached_scripted: Mutex<VecDeque<bool>>,
+    /// Scripted outcomes a later `run_shell` returns; a clean silent exit once
+    /// exhausted.
+    shell_scripted: Mutex<VecDeque<ShellOutcome>>,
+    /// Every `run_shell` call, in order, with the context it carried.
+    shells: Mutex<Vec<ShellCall>>,
+}
+
+/// One [`CommandRunner::run_shell`] call a [`MockCommands`] saw: the request, and the
+/// working dir and environment its context carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellCall {
+    /// What was asked.
+    pub req: ShellRequest,
+    /// The context's working dir.
+    pub working_dir: PathBuf,
+    /// The context's environment additions.
+    pub extra_env: std::collections::BTreeMap<String, String>,
 }
 
 impl MockCommands {
@@ -431,6 +449,16 @@ impl MockCommands {
     pub fn detached_seen(&self) -> Vec<String> {
         lock(&self.detached_seen).clone()
     }
+
+    /// Queue the outcome a later [`CommandRunner::run_shell`] call returns.
+    pub fn push_shell(&self, outcome: ShellOutcome) {
+        lock(&self.shell_scripted).push_back(outcome);
+    }
+
+    /// The `run_shell` calls made, in order.
+    pub fn shells(&self) -> Vec<ShellCall> {
+        lock(&self.shells).clone()
+    }
 }
 
 impl CommandRunner for MockCommands {
@@ -454,6 +482,17 @@ impl CommandRunner for MockCommands {
         lock(&self.backing_stores).push(ctx.backing_store.clone());
         lock(&self.extra_envs).push(ctx.extra_env.clone());
         lock(&self.detached_scripted).pop_front().unwrap_or(true)
+    }
+
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
+        lock(&self.shells).push(ShellCall {
+            req: req.clone(),
+            working_dir: ctx.working_dir.clone(),
+            extra_env: ctx.extra_env.clone(),
+        });
+        lock(&self.shell_scripted)
+            .pop_front()
+            .unwrap_or_else(ShellOutcome::ok)
     }
 }
 

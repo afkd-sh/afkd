@@ -21,4 +21,5 @@ signal-hook = "0.4"
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
+afkd-lang.workspace = true
 tempfile = "3"

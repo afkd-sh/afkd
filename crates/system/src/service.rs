@@ -2720,4 +2720,164 @@ mod tests {
             );
         }
     }
+
+    // ---- v2 code, from source to a real `/bin/sh` (lang-v2 §7.11, §14.1) ----
+
+    /// No plugin is installed, so none has a schema.
+    struct NoPlugins;
+    impl afkd_lang::Schemas for NoPlugins {
+        fn plugin(&self, _: &str) -> Option<&afkd_lang::PluginSchema> {
+            None
+        }
+        fn has_skill(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    /// A runner over service `site` of the v2 `afkd.conf` `src`: loaded, checked,
+    /// built and lowered for real, run in `work`.
+    fn v2_runner(work: &TempDir, src: &str) -> ServiceRunner {
+        let conf = TempDir::new().unwrap();
+        std::fs::write(conf.path().join("afkd.conf"), src).unwrap();
+        let env = |_: &str| None;
+        let load = afkd_lang::LoadOptions {
+            installed: &[],
+            runs_dir: None,
+        };
+        let program = afkd_lang::load(&conf.path().join("afkd.conf"), &load);
+        let resolve = afkd_lang::ResolveOptions {
+            installed: &[],
+            env: &env,
+        };
+        let resolved = afkd_lang::resolve(&program, &resolve);
+        let opts = afkd_lang::CheckOptions {
+            installed: &[],
+            schemas: &NoPlugins,
+            env: &env,
+        };
+        let checked = afkd_lang::check(&program, &resolved, &opts);
+        let ir = afkd_lang::build(&program, &resolved, &checked, &opts).unwrap_or_else(|errors| {
+            let rendered: String = errors
+                .iter()
+                .map(|d| d.diagnostic.render(program.source(d.file)))
+                .collect();
+            panic!("the program did not build:\n{rendered}")
+        });
+        let config = afkd_config::lower(&ir).unwrap();
+        let site = config.services.iter().find(|s| s.name == "site").unwrap();
+        ServiceRunner::new(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            work.path(),
+            ServiceDef {
+                on_trigger: site.on_trigger.clone(),
+                workflows: config.workflows.clone(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            LinePrefix::plain("site"),
+        )
+    }
+
+    /// `afkd.conf` whose service `site` runs `body` on each run.
+    fn v2_site(body: &str) -> String {
+        let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
+        format!("package main\n\nsite :: service(manual) {{\n  on_run {{\n{body}  }}\n}}\n")
+    }
+
+    /// The names in `dir`, sorted, the run's scratch dir aside.
+    fn names_in(dir: &TempDir) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "scratch")
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// The path is relative, so this also shows the line running in the service's
+    /// working dir (§19.3).
+    #[test]
+    fn a_dollar_line_removes_exactly_the_named_file() {
+        let work = TempDir::new().unwrap();
+        for name in ["a b;c", "a", "b", "c", "a b"] {
+            std::fs::write(work.path().join(name), "x").unwrap();
+        }
+        let removal = format!("$ {} -f #{{path}}", "rm");
+        let runner = v2_runner(&work, &v2_site(&format!("path := \"a b;c\"\n{removal}")));
+        assert_eq!(runner.run_once(&base_in(&work)), Signal::Proceed);
+        assert_eq!(names_in(&work), ["a", "a b", "b", "c"]);
+    }
+
+    /// Every adversarial string reaches the shell as exactly the one argument it is:
+    /// what `printf %s` writes back is byte-for-byte the string.
+    #[test]
+    fn a_dollar_line_passes_every_interpolation_through_whole() {
+        let fixture = [
+            "",
+            "two words",
+            "semi;colon && touch pwned",
+            "it's",
+            "\"double\"",
+            "$HOME ${PATH}",
+            "`id` $(id)",
+            "back\\slash",
+            "line one\nline two",
+            "-n",
+            "*",
+            "日本語 ✓ wide",
+            "#{not interpolated}",
+        ];
+        let items: Vec<String> = fixture
+            .iter()
+            .map(|s| afkd_lang::Value::Str(s.to_string()).to_string())
+            .collect();
+        let body = format!(
+            "for i, s in [ {} ] {{\n  $ printf %s #{{s}} > out-#{{i}}\n}}",
+            items.join(", ")
+        );
+        let work = TempDir::new().unwrap();
+        let runner = v2_runner(&work, &v2_site(&body));
+        assert_eq!(runner.run_once(&base_in(&work)), Signal::Proceed);
+        for (i, expected) in fixture.iter().enumerate() {
+            let written = std::fs::read_to_string(work.path().join(format!("out-{i}"))).unwrap();
+            assert_eq!(&written, expected, "item {i}");
+        }
+        assert!(!work.path().join("pwned").exists());
+    }
+
+    /// `sh(...)` over a real shell: its result carries the exit, both streams apart and
+    /// the error; a relative `cwd` resolves against the working dir; a timeout stops
+    /// the call and is a result too; and a failure nothing uses fails the run.
+    #[test]
+    fn sh_returns_what_a_real_shell_did() {
+        let work = TempDir::new().unwrap();
+        std::fs::create_dir(work.path().join("sub dir ✓")).unwrap();
+        let body = r#"r := sh("printf 'out 日本\nsecond'; printf 'warn\n' >&2; exit 3")
+$ printf '%s|%s|%s|%s' #{r.code} #{r.stdout} #{r.stderr} #{r.error} > result
+w := sh("pwd; echo $#", cwd="sub dir ✓")
+$ printf %s #{w.stdout} > where
+t := sh("sleep 30", timeout=200ms)
+$ printf '%s|%s|%s' #{t.ok} #{t.code} #{t.error} > timeout
+sh("exit 4")
+$ touch never"#;
+        let runner = v2_runner(&work, &v2_site(body));
+        let signal = runner.run_once(&base_in(&work));
+        let read = |name: &str| std::fs::read_to_string(work.path().join(name)).unwrap();
+        assert_eq!(read("result"), "3|out 日本\nsecond|warn\n|exit status 3");
+        assert_eq!(
+            read("where"),
+            format!("{}\n0\n", work.path().join("sub dir ✓").display())
+        );
+        assert_eq!(read("timeout"), "false|-1|timed out after 200ms");
+        let Signal::Fault(reason) = signal else {
+            panic!("an unused failed sh must fail the run: {signal:?}");
+        };
+        assert!(
+            reason.ends_with(": command failed: exit 4 (exit status 4)"),
+            "{reason}"
+        );
+        assert!(!work.path().join("never").exists());
+    }
 }

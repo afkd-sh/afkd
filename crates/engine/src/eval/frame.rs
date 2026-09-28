@@ -1,0 +1,259 @@
+//! A proc's or slot's frame: its locals, scope by scope, and where in its file it is
+//! running, which every fault it raises names (§5.6, §7.1-§7.3).
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+
+use afkd_lang::ast::{AssignOp, BinaryOp};
+
+use super::value::{binary, Val};
+use super::Fault;
+use crate::context::RunContext;
+
+/// One step from a local into the collection it holds, its index or key already
+/// evaluated. The evaluator's own, not the IR's: it is what a target's `Field` and
+/// `Index` chain comes to once run.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum PathStep {
+    /// `.name`, a literal map key.
+    Field(String),
+    /// `[key]` with a string, a computed map key.
+    Key(String),
+    /// `[i]`, a list index.
+    Index(i64),
+}
+
+/// The locals of one proc call or slot run.
+pub(crate) struct Frame {
+    /// The file the code is written in.
+    pub(crate) file: PathBuf,
+    /// The line of the statement running.
+    pub(crate) line: usize,
+    /// The scopes, innermost last.
+    scopes: Vec<BTreeMap<String, Val>>,
+}
+
+impl Frame {
+    /// A frame for code in `file`, starting at `line`, with one empty scope.
+    pub(crate) fn new(file: PathBuf, line: usize) -> Self {
+        Self {
+            file,
+            line,
+            scopes: vec![BTreeMap::new()],
+        }
+    }
+
+    /// A fault at the statement running: `<file>:<line>: <message>`.
+    pub(crate) fn fault(&self, message: impl fmt::Display) -> Fault {
+        located(&self.file, self.line, message)
+    }
+
+    /// Opens a block's scope.
+    pub(crate) fn push(&mut self) {
+        self.scopes.push(BTreeMap::new());
+    }
+
+    /// Closes the innermost scope, dropping its locals.
+    pub(crate) fn pop(&mut self) {
+        self.scopes.pop();
+    }
+
+    /// Declares `name` in the innermost scope.
+    pub(crate) fn declare(&mut self, name: &str, value: Val) {
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), value);
+        }
+    }
+
+    /// The local `name`, innermost first.
+    pub(crate) fn get(&self, name: &str) -> Option<&Val> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    /// Applies `op value` to the place `root` then `path` (§7.3): `=` replaces, and
+    /// sets a missing map key; `+=` adds an int or duration or appends a list; `-=`
+    /// subtracts.
+    pub(crate) fn assign(
+        &mut self,
+        root: &str,
+        path: &[PathStep],
+        op: AssignOp,
+        value: Val,
+        ctx: &RunContext,
+    ) -> Result<(), Fault> {
+        let (file, line) = (self.file.clone(), self.line);
+        let slot = self.place(root, path, op == AssignOp::Set)?;
+        let result = match (op, slot, value) {
+            (AssignOp::Set, slot, value) => {
+                *slot = value;
+                Ok(())
+            }
+            (AssignOp::Add, Val::List(items), Val::List(more)) => {
+                items.extend(more);
+                Ok(())
+            }
+            (op, slot, value) => {
+                let op = match op {
+                    AssignOp::Sub => BinaryOp::Sub,
+                    _ => BinaryOp::Add,
+                };
+                binary(op, slot, &value, ctx).map(|sum| *slot = sum)
+            }
+        };
+        result.map_err(|message| located(&file, line, message))
+    }
+
+    /// Removes `key` from the map at `root` then `path`; a missing key is a no-op
+    /// (§6.7).
+    pub(crate) fn delete_key(
+        &mut self,
+        root: &str,
+        path: &[PathStep],
+        key: &str,
+    ) -> Result<(), Fault> {
+        let (file, line) = (self.file.clone(), self.line);
+        match self.place(root, path, false)? {
+            Val::Map(entries) => {
+                entries.remove(key);
+                Ok(())
+            }
+            other => Err(located(
+                &file,
+                line,
+                format!("delete_key takes a map, not {}", other.describe()),
+            )),
+        }
+    }
+
+    /// The value at `root` then `path`, to be written. With `insert`, a missing map
+    /// key at the last step is added, for `=` to fill.
+    fn place(&mut self, root: &str, path: &[PathStep], insert: bool) -> Result<&mut Val, Fault> {
+        let Frame { file, line, scopes } = self;
+        let fault = |message: String| located(file, *line, message);
+        let mut slot = scopes
+            .iter_mut()
+            .rev()
+            .find_map(|scope| scope.get_mut(root))
+            .ok_or_else(|| fault(format!("unknown local {root}")))?;
+        for (i, step) in path.iter().enumerate() {
+            let last = i + 1 == path.len();
+            slot = match (step, slot) {
+                (PathStep::Field(key) | PathStep::Key(key), Val::Map(entries)) => {
+                    if insert && last {
+                        entries.entry(key.clone()).or_insert(Val::Unit)
+                    } else {
+                        entries
+                            .get_mut(key)
+                            .ok_or_else(|| fault(missing_key(key)))?
+                    }
+                }
+                (PathStep::Index(at), Val::List(items)) => {
+                    let len = items.len();
+                    usize::try_from(*at)
+                        .ok()
+                        .and_then(|i| items.get_mut(i))
+                        .ok_or_else(|| fault(out_of_range(*at, len)))?
+                }
+                (step, other) => {
+                    let by = match step {
+                        PathStep::Field(_) => "a field",
+                        PathStep::Key(_) => "a key",
+                        PathStep::Index(_) => "an index",
+                    };
+                    return Err(fault(format!(
+                        "{} cannot be indexed by {by}",
+                        other.describe()
+                    )));
+                }
+            };
+        }
+        Ok(slot)
+    }
+}
+
+/// `<file>:<line>: <message>`, the shape every evaluator fault takes, as v1's `fail`
+/// does.
+pub(crate) fn located(file: &std::path::Path, line: usize, message: impl fmt::Display) -> Fault {
+    Fault(format!("{}:{line}: {message}", file.display()))
+}
+
+/// A list index out of range, worded as the constant evaluator words it.
+pub(crate) fn out_of_range(at: i64, len: usize) -> String {
+    let noun = if len == 1 { "item" } else { "items" };
+    format!("index {at} is out of range for a list of {len} {noun}")
+}
+
+/// A missing map key read without `??`, the key in the language's string form.
+pub(crate) fn missing_key(key: &str) -> String {
+    format!("no key {}", afkd_lang::Value::Str(key.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::context::RunToken;
+
+    fn ctx() -> RunContext {
+        RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
+    }
+
+    fn frame_with(name: &str, value: Val) -> Frame {
+        let mut frame = Frame::new(PathBuf::from("afkd.conf"), 4);
+        frame.declare(name, value);
+        frame
+    }
+
+    #[test]
+    fn set_inserts_a_missing_last_key_but_not_a_missing_middle_one() {
+        let mut frame = frame_with("m", Val::Map(BTreeMap::new()));
+        let key = vec![PathStep::Key("web-ui".into())];
+        frame
+            .assign("m", &key, AssignOp::Set, Val::Int(1), &ctx())
+            .unwrap();
+        assert_eq!(
+            frame.get("m"),
+            Some(&Val::Map(BTreeMap::from([("web-ui".into(), Val::Int(1))])))
+        );
+        let deep = vec![PathStep::Field("a".into()), PathStep::Field("b".into())];
+        let Fault(message) = frame
+            .assign("m", &deep, AssignOp::Set, Val::Int(1), &ctx())
+            .unwrap_err();
+        assert_eq!(message, "afkd.conf:4: no key \"a\"");
+    }
+
+    #[test]
+    fn a_negative_or_past_the_end_index_faults() {
+        let mut frame = frame_with("xs", Val::List(vec![Val::Int(1)]));
+        for at in [-1, 1] {
+            let Fault(message) = frame
+                .assign(
+                    "xs",
+                    &[PathStep::Index(at)],
+                    AssignOp::Set,
+                    Val::Int(0),
+                    &ctx(),
+                )
+                .unwrap_err();
+            assert_eq!(
+                message,
+                format!("afkd.conf:4: index {at} is out of range for a list of 1 item")
+            );
+        }
+    }
+
+    #[test]
+    fn add_to_a_missing_key_faults_rather_than_inserting() {
+        let mut frame = frame_with("m", Val::Map(BTreeMap::new()));
+        let Fault(message) = frame
+            .assign(
+                "m",
+                &[PathStep::Field("n".into())],
+                AssignOp::Add,
+                Val::Int(1),
+                &ctx(),
+            )
+            .unwrap_err();
+        assert_eq!(message, "afkd.conf:4: no key \"n\"");
+    }
+}

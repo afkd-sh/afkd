@@ -296,6 +296,10 @@ const GRACES: [Duration; 3] = [
     Duration::from_secs(1),
 ];
 
+/// The ladder a timed-out v2 `sh(...)` call's group gets (lang-v2 §14.1): SIGTERM,
+/// then SIGKILL once the grace has passed, stopping as soon as the group is gone.
+const TERMINATE: [Signal; 2] = [Signal::SIGTERM, Signal::SIGKILL];
+
 /// How often the grace period polls for the group having gone, so escalation
 /// stops promptly rather than always idling out the full second.
 const POLL: Duration = Duration::from_millis(50);
@@ -636,17 +640,17 @@ trait EscalationOps {
     fn wait_until_gone(&self, grace: Duration) -> bool;
 }
 
-/// Escalate one group: each signal in turn, the matching per-gap [`GRACES`] grace
-/// after each (but the last), stopping the instant the group is gone. A pure
-/// driver over [`EscalationOps`] so the policy is testable; [`escalate`] runs it
-/// against the real operations.
-fn run_escalation(ops: &impl EscalationOps) {
-    for (i, signal) in ESCALATION.iter().enumerate() {
+/// Escalate one group up the ladder `signals`: each signal in turn, the matching
+/// per-gap grace of `graces` after each (but the last), stopping the instant the group
+/// is gone. A pure driver over [`EscalationOps`] so the policy is testable;
+/// [`escalate`] and [`terminate`] run it against the real operations.
+fn run_escalation(ops: &impl EscalationOps, signals: &[Signal], graces: &[Duration]) {
+    for (i, signal) in signals.iter().enumerate() {
         if !ops.present() {
             return;
         }
         ops.signal(*signal);
-        match GRACES.get(i) {
+        match graces.get(i) {
             Some(grace) => {
                 if ops.wait_until_gone(*grace) {
                     return;
@@ -662,7 +666,13 @@ fn run_escalation(ops: &impl EscalationOps) {
 /// Run the escalation on one real group through the [`ProcessGroups::kill_group`]
 /// path: drive [`run_escalation`] against the live `killpg`/probe operations.
 fn escalate(pgid: Pid) {
-    run_escalation(&RealOps(pgid));
+    run_escalation(&RealOps(pgid), &ESCALATION, &GRACES);
+}
+
+/// Stop one real group the way a timed-out `sh(...)` call's is stopped: SIGTERM, then
+/// SIGKILL after `grace` if it is still there ([`TERMINATE`]).
+pub(crate) fn terminate(pgid: Pid, grace: Duration) {
+    run_escalation(&RealOps(pgid), &TERMINATE, &[grace]);
 }
 
 /// The production [`EscalationOps`]: real `killpg` signals and a polled wait over
@@ -1036,7 +1046,7 @@ mod tests {
     #[test]
     fn escalation_uses_the_per_gap_grace_and_signal_order() {
         let ops = FakeOps::new(None);
-        run_escalation(&ops);
+        run_escalation(&ops, &ESCALATION, &GRACES);
         assert_eq!(
             ops.signals(),
             vec![
@@ -1065,7 +1075,7 @@ mod tests {
     #[test]
     fn escalation_sends_nothing_when_the_group_is_already_gone() {
         let ops = FakeOps::new(Some(0));
-        run_escalation(&ops);
+        run_escalation(&ops, &ESCALATION, &GRACES);
         assert!(
             ops.signals().is_empty(),
             "an already-gone group is never signalled"
@@ -1082,7 +1092,7 @@ mod tests {
     #[test]
     fn escalation_stops_early_when_the_group_is_gone() {
         let ops = FakeOps::new(Some(1));
-        run_escalation(&ops);
+        run_escalation(&ops, &ESCALATION, &GRACES);
         assert_eq!(ops.signals(), vec![Signal::SIGINT]);
         assert_eq!(ops.graces(), vec![Duration::from_secs(5)]);
     }
@@ -1095,7 +1105,7 @@ mod tests {
     #[test]
     fn escalation_stops_at_the_sigterm_rung_when_the_group_exits_then() {
         let ops = FakeOps::new(Some(3));
-        run_escalation(&ops);
+        run_escalation(&ops, &ESCALATION, &GRACES);
         assert_eq!(
             ops.signals(),
             vec![Signal::SIGINT, Signal::SIGINT, Signal::SIGTERM],
@@ -1109,6 +1119,22 @@ mod tests {
                 Duration::from_secs(1)
             ]
         );
+    }
+
+    /// A timed-out `sh`'s ladder: SIGTERM, the one grace, then SIGKILL, for a group
+    /// that ignores SIGTERM; a group that goes on SIGTERM gets nothing more.
+    #[test]
+    fn terminate_sends_sigterm_then_sigkill_after_its_grace() {
+        let grace = Duration::from_secs(10);
+        let ops = FakeOps::new(None);
+        run_escalation(&ops, &TERMINATE, &[grace]);
+        assert_eq!(ops.signals(), vec![Signal::SIGTERM, Signal::SIGKILL]);
+        assert_eq!(ops.graces(), vec![grace]);
+
+        let ops = FakeOps::new(Some(1));
+        run_escalation(&ops, &TERMINATE, &[grace]);
+        assert_eq!(ops.signals(), vec![Signal::SIGTERM]);
+        assert_eq!(ops.graces(), vec![grace]);
     }
 
     /// Spawn a long `sleep` in its own group and verify [`ProcessGroups::kill_group`]

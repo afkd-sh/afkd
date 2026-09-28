@@ -30,6 +30,7 @@ use crate::command::{
 };
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, ServiceControl};
+use crate::eval;
 use crate::filesystem::FileSystem;
 use crate::log::LogStream;
 use crate::narrate;
@@ -532,7 +533,7 @@ fn trace_descriptor(step: &Step) -> Option<(NodeKind, String, String)> {
             fail_message(reason.as_deref(), *line, file),
             String::new(),
         ),
-        // v2 code narrates its own statements once step 12's evaluator runs it.
+        // v2 code opens its own nodes, one per proc call, `sh` call and `$` line.
         Step::Break { .. }
         | Step::AfkdQuit { .. }
         | Step::AfkdReload { .. }
@@ -1812,10 +1813,16 @@ impl<'a> Interpreter<'a> {
             Step::ForEach { .. } => {
                 unreachable!("foreach is expanded by the loop pass before lowering")
             }
-            // Nothing loads a v2 program until step 15, and step 12's evaluator runs its
-            // code: until then a body reaching here faults rather than panicking.
-            Step::Code { .. } => Flow::of(Signal::Fault(
-                "v2 code runs from step 12's evaluator, which is not built yet".into(),
+            // v2 code runs in the evaluator, over this interpreter's seams; its procs are
+            // the workflows a lowered program carries.
+            Step::Code { code } => Flow::of(eval::run(
+                &eval::Seams {
+                    commands: self.commands,
+                    clock: self.clock,
+                    procs: self.workflows,
+                },
+                code,
+                ctx,
             )),
         }
     }
@@ -2784,6 +2791,13 @@ mod tests {
             }
             fn spawn_detached(&self, _cmd: &str, _ctx: &RunContext) -> bool {
                 true
+            }
+            fn run_shell(
+                &self,
+                _req: &crate::command::ShellRequest,
+                _ctx: &RunContext,
+            ) -> crate::command::ShellOutcome {
+                crate::command::ShellOutcome::ok()
             }
         }
 
@@ -4846,26 +4860,31 @@ mod tests {
         assert_eq!(lines, vec!["[svc] [fail] afkd.conf:42: tests failed"]);
     }
 
-    /// v2 code is step 12's evaluator's to run: until then the interpreter faults on
-    /// it, and the sequence stops there, rather than panicking the service.
+    /// v2 code runs through the evaluator: a body that ends proceeds to the next step,
+    /// and one that fails faults with its located reason and stops the sequence there.
     #[test]
-    fn v2_code_faults_until_its_evaluator_runs_it() {
-        let p = Parts::new();
-        let code = afkd_lang::ir::Code {
-            file: PathBuf::from("afkd.conf"),
-            line: 3,
-            params: Vec::new(),
-            body: afkd_lang::ir::Block::default(),
+    fn v2_code_runs_through_the_evaluator() {
+        use afkd_lang::ir::{Block, Code, Stmt, StmtKind};
+        let code = |stmts: Vec<Stmt>| Step::Code {
+            code: std::sync::Arc::new(Code {
+                file: PathBuf::from("afkd.conf"),
+                line: 3,
+                params: Vec::new(),
+                body: Block { stmts },
+            }),
         };
-        let signal = p.run(&[
-            Step::Code {
-                code: std::sync::Arc::new(code),
-            },
-            cmd("after"),
-        ]);
+        let p = Parts::new();
+        assert_eq!(p.run(&[code(Vec::new()), cmd("after")]), Signal::Proceed);
+        assert_eq!(p.commands.seen(), vec!["after".to_string()]);
+
+        let p = Parts::new();
+        let fail = Stmt {
+            kind: StmtKind::Fail(None),
+            line: 4,
+        };
         assert_eq!(
-            signal,
-            Signal::Fault("v2 code runs from step 12's evaluator, which is not built yet".into())
+            p.run(&[code(vec![fail]), cmd("after")]),
+            Signal::Fault("afkd.conf:4: failed".into())
         );
         assert!(
             p.commands.seen().is_empty(),

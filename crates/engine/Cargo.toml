@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "afkd agentic engine: pure control flow (step interpreter, triggers, supervisor) and the concept seams the effectful adapters implement (incl. the worker seam)."
+description = "afkd agentic engine: pure control flow (step interpreter, v2 evaluator, triggers, supervisor) and the concept seams the effectful adapters implement (incl. the worker seam)."
 
 [lints]
 workspace = true
@@ -17,7 +17,8 @@ testutil = []
 
 [dependencies]
 afkd-config.workspace = true
+afkd-lang.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-afkd-lang.workspace = true
+tempfile = "3"

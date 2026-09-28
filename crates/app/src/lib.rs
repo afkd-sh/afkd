@@ -3196,8 +3196,8 @@ mod tests {
                 // `fail` is a terminal action leaf: a service whose only reachable
                 // step is a `fail` still has a non-empty action set (ADR-0039).
                 | Step::Fail { .. }
-                // A v2 code slot is one action leaf until step 12 walks its statements:
-                // a body that holds one is not empty.
+                // A v2 code slot is one action leaf, its statements the evaluator's: a
+                // body that holds one is not empty.
                 | Step::Code { .. } => count += 1,
                 Step::RunWorkflow { name } => {
                     count += 1;

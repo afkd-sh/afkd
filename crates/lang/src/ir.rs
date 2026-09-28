@@ -1,6 +1,6 @@
 //! A checked program as data (lang-v2 §4-§17, §19): what [`build`] returns once
 //! [`check`](crate::check()) finds no error, for `afkd-config` to lower onto its runtime
-//! model and, from step 12, for the evaluator to run.
+//! model and for the engine's v2 evaluator to run.
 //!
 //! The IR owns everything it holds, so it outlives the parsed [`Program`] it came from.
 //! Its declarative half is evaluated: every setting is the value it has at load, a
