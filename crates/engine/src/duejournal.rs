@@ -138,8 +138,8 @@ mod tests {
         // unrelated timed services share one journal, so one's arm write must never
         // move the other's due instant — including when both are due the same gap.
         let journal = Arc::new(RecordingJournal::default()) as Arc<dyn DueJournal>;
-        let report = DueTracker::new(Arc::clone(&journal), "reports+1");
-        let sweep = DueTracker::new(Arc::clone(&journal), "reports+2");
+        let report = DueTracker::new(Arc::clone(&journal), "reports.1");
+        let sweep = DueTracker::new(Arc::clone(&journal), "reports.2");
 
         report.set_due_in(Duration::from_secs(60));
         sweep.set_due_in(Duration::from_secs(60));
@@ -153,7 +153,7 @@ mod tests {
         );
 
         // A clear is owner-scoped too — the stop edge must not wipe a sibling.
-        journal.clear("reports+1");
+        journal.clear("reports.1");
         assert_eq!(report.due_in(), None);
         assert_eq!(sweep.due_in(), Some(Duration::from_secs(60)));
     }

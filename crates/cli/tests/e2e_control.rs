@@ -685,7 +685,7 @@ fn control_of_an_unknown_service_never_reaches_the_daemon() {
 
 /// How many controls the transcript records for exactly `command`, from any client (each
 /// invocation is its own process, so each takes the next client number). Line-**exact** on
-/// the tail, so `stop <base>` is never satisfied by the `stop <base>+1` record whose text
+/// the tail, so `stop <base>` is never satisfied by the `stop <base>.1` record whose text
 /// contains it — the whole point of counting rather than `contains`.
 fn controls_for(dir: &std::path::Path, command: &str) -> usize {
     let tail = format!(": {command}");
@@ -695,13 +695,15 @@ fn controls_for(dir: &std::path::Path, command: &str) -> usize {
         .count()
 }
 
-/// The card's fix, end to end against a real daemon: with `instances 2` live, the **base**
-/// name reaches both copies — one line each, in family order, exit 0 — and a **suffixed**
-/// name reaches that copy alone, leaving its base untouched.
+/// The card's fix, end to end against a real daemon: with `instances 2` live as
+/// `lunchbox::develop.0` and `.1` (lang-v2 §12.5), the **authored** name — which no live
+/// service carries — reaches both copies, one line each, in family order, exit 0; and a
+/// **suffixed** name reaches that copy alone, leaving copy 0 untouched.
 ///
 /// Both halves are read off the daemon's own transcript as well as the client's stdout: the
 /// log records every control **before** it acts, so it is what proves two commands were
-/// really sent for one operand, and that the second invocation sent only one.
+/// really sent for one operand, and that the second invocation sent only one — and that
+/// none was ever sent for the bare authored name.
 #[test]
 fn control_of_a_base_reaches_every_copy_and_a_copy_name_reaches_one() {
     let (dir, daemon) = daemon_with(
@@ -713,8 +715,9 @@ fn control_of_a_base_reaches_every_copy_and_a_copy_name_reaches_one() {
         }
         "#,
     );
-    let copy = format!("{SVC}+1");
-    for name in [SVC, &copy] {
+    let copy0 = format!("{SVC}.0");
+    let copy1 = format!("{SVC}.1");
+    for name in [&copy0, &copy1] {
         assert!(
             wait_for_log(dir.path(), &format!("service {name}: armed")),
             "{name} never armed; log=\n{}",
@@ -732,44 +735,50 @@ fn control_of_a_base_reaches_every_copy_and_a_copy_name_reaches_one() {
         "one line per copy, not one for the invocation; stderr=\n{err}"
     );
     assert!(
-        err.lines().next().is_some_and(|l| l.starts_with(SVC))
-            && err.lines().nth(1).is_some_and(|l| l.starts_with(&copy)),
+        err.lines().next().is_some_and(|l| l.starts_with(&copy0))
+            && err.lines().nth(1).is_some_and(|l| l.starts_with(&copy1)),
         "the copies are reported in family order; stderr=\n{err}"
     );
     assert!(out.is_empty(), "no copy succeeded; stdout=\n{out}");
 
-    // The base: one command per copy, one line per copy, in family order.
+    // The authored name: one command per copy, one line per copy, in family order.
     let (code, out, err) = control(dir.path(), &["stop", SVC]);
     assert_eq!(
         code,
         Some(0),
         "stopping a whole family exits 0; stderr=\n{err}"
     );
-    assert_eq!(out, format!("{SVC}: stopped\n{copy}: stopped"));
-    assert_eq!(controls_for(dir.path(), &format!("stop {SVC}")), 1);
-    assert_eq!(controls_for(dir.path(), &format!("stop {copy}")), 1);
+    assert_eq!(out, format!("{copy0}: stopped\n{copy1}: stopped"));
+    assert_eq!(controls_for(dir.path(), &format!("stop {copy0}")), 1);
+    assert_eq!(controls_for(dir.path(), &format!("stop {copy1}")), 1);
+    assert_eq!(
+        controls_for(dir.path(), &format!("stop {SVC}")),
+        0,
+        "the bare name names no live service, so it is never sent; log=\n{}",
+        log(dir.path())
+    );
 
     // …and the family comes back together too.
     let (code, out, err) = control(dir.path(), &["start", SVC]);
     assert_eq!(code, Some(0), "the family re-arms; stderr=\n{err}");
-    assert_eq!(out, format!("{SVC}: armed\n{copy}: armed"));
+    assert_eq!(out, format!("{copy0}: armed\n{copy1}: armed"));
 
-    // The copy: exactly one line, and the base is never named.
-    let stops_of_the_base = controls_for(dir.path(), &format!("stop {SVC}"));
-    let (code, out, err) = control(dir.path(), &["stop", &copy]);
+    // The copy: exactly one line, and copy 0 is never named.
+    let stops_of_copy0 = controls_for(dir.path(), &format!("stop {copy0}"));
+    let (code, out, err) = control(dir.path(), &["stop", &copy1]);
     assert_eq!(code, Some(0), "stopping one copy exits 0; stderr=\n{err}");
-    assert_eq!(out, format!("{copy}: stopped"));
+    assert_eq!(out, format!("{copy1}: stopped"));
     assert_eq!(
-        controls_for(dir.path(), &format!("stop {SVC}")),
-        stops_of_the_base,
-        "a suffixed operand must not reach the base; log=\n{}",
+        controls_for(dir.path(), &format!("stop {copy0}")),
+        stops_of_copy0,
+        "a suffixed operand must not reach copy 0; log=\n{}",
         log(dir.path())
     );
     assert!(
         status_text(dir.path())
             .lines()
-            .any(|l| l.contains(SVC) && !l.contains(&copy) && l.contains("idle")),
-        "the base kept running; status=\n{}",
+            .any(|l| l.contains(&copy0) && l.contains("idle")),
+        "copy 0 kept running; status=\n{}",
         status_text(dir.path())
     );
 

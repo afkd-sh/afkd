@@ -2726,8 +2726,8 @@ mod tests {
         // The third metadata seam (ADR-0047): an `instances auto` pool mints a copy the
         // config never named, and `Meta::Spawned` gives it the same **full** seed a reload-added
         // service gets. The lane and the level ride it together — a minted copy contends on
-        // its base's lane at its base's level, so an operator asking "why is +1 waiting?" reads
-        // the same pair the base's card shows. A namespaced base, so the `::` and the `+1`
+        // its base's lane at its base's level, so an operator asking "why is .1 waiting?" reads
+        // the same pair the base's card shows. A namespaced base, so the `::` and the `.1`
         // suffix both survive the fold.
         let mut model = model_with(vec![card("媒体::ingest", Badge::Idle)]);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
@@ -2735,7 +2735,7 @@ mod tests {
         apply_frame(
             Frame::Meta(Meta::Spawned {
                 service: Box::new(ServiceState {
-                    name: "媒体::ingest+1".into(),
+                    name: "媒体::ingest.1".into(),
                     group: "媒体".into(),
                     icon: "🈶".into(),
                     queue: "媒体::重いキュー".into(),
@@ -2743,7 +2743,7 @@ mod tests {
                     queue_parallelism: Some(2),
                     ..uptime_seed_service()
                 }),
-                order: vec!["媒体::ingest".into(), "媒体::ingest+1".into()],
+                order: vec!["媒体::ingest".into(), "媒体::ingest.1".into()],
             }),
             &mut model,
             &sink_for,
@@ -2752,7 +2752,7 @@ mod tests {
         let minted = model
             .cards
             .iter()
-            .find(|c| c.name == "媒体::ingest+1")
+            .find(|c| c.name == "媒体::ingest.1")
             .expect("the mint became a card");
         assert_eq!(
             minted.queue, "媒体::重いキュー",

@@ -79,7 +79,7 @@ pub struct GitWorktrees {
     /// **Invariant: already encoded, never a raw qualified name.** `set_namespace`
     /// runs the name through [`afkd_config::name_segment`] on the way in, so a
     /// namespaced `lunchbox::develop` is held (and formatted) as the single segment
-    /// `lunchbox__develop` — git's `check-ref-format` forbids `:` in a ref, so the raw
+    /// `lunchbox.develop` — git's `check-ref-format` forbids `:` in a ref, so the raw
     /// spelling could not name a branch at all.
     namespace: Option<String>,
 }
@@ -144,7 +144,7 @@ impl GitWorktrees {
     /// service when a [`Self::namespace`] is set: `afkd/run/<service>/<token>`, or the
     /// un-namespaced `afkd/run/<token>` (unit-test default). The `<service>` is the
     /// service's qualified name **encoded** by [`afkd_config::name_segment`] (`::` →
-    /// `__`, because `git check-ref-format` forbids `:` in a ref) — one flat segment at
+    /// `.`, because `git check-ref-format` forbids `:` in a ref) — one flat segment at
     /// any namespace depth — and the `<token>` never contains a `/`, so the branch
     /// still round-trips unambiguously to its `<service>/<token>` scratch/dir leaf.
     fn branch_for(&self, token: &RunToken) -> String {
@@ -415,6 +415,20 @@ mod tests {
     use std::process::Command;
     use tempfile::TempDir;
 
+    /// Assert real `git check-ref-format --branch` accepts `branch` — the oracle every
+    /// branch these tests build is held to, rather than a hand-rolled rule set.
+    fn assert_check_ref_format(branch: &str) {
+        let out = Command::new("git")
+            .args(["check-ref-format", "--branch", branch])
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git check-ref-format refused `{branch}`: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// Make a tiny git repo with one commit on `main`; return its dir.
     fn init_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
@@ -615,14 +629,14 @@ mod tests {
             (
                 "lunchbox::develop",
                 "lunchbox::refine",
-                "lunchbox__develop",
-                "lunchbox__refine",
+                "lunchbox.develop",
+                "lunchbox.refine",
             ),
             (
                 "lunchbox::promo::develop",
                 "lunchbox::promo::refine",
-                "lunchbox__promo__develop",
-                "lunchbox__promo__refine",
+                "lunchbox.promo.develop",
+                "lunchbox.promo.refine",
             ),
         ] {
             let repo = init_repo();
@@ -642,6 +656,8 @@ mod tests {
             assert_eq!(wt_a.branch(), format!("afkd/run/{seg_a}/{raw}"));
             assert_eq!(wt_b.branch(), format!("afkd/run/{seg_b}/{raw}"));
             assert!(!wt_a.branch().contains(':'), "ref-safe: {}", wt_a.branch());
+            assert_check_ref_format(wt_a.branch());
+            assert_check_ref_format(wt_b.branch());
             assert_eq!(
                 wt_a.branch()
                     .strip_prefix("afkd/run/")
@@ -692,54 +708,63 @@ mod tests {
 
     #[test]
     fn an_instance_copys_name_cuts_a_real_branch() {
-        // The bug this locks out (ADR-0047, as amended): an `instances N` copy's name
-        // becomes the worktree namespace (`afkd-app`'s `with_worktree_namespace`), and
-        // `name_segment` only removes `::` — so whatever expansion mints reaches git
-        // raw. Under the old `bosse (10)` naming git refused the ref outright ("is not
-        // a valid branch name") and EVERY multi-instance service using a worktree
-        // failed at its first run. Real repo, real git: a mock would happily accept
-        // the invalid string.
+        // Real repo, real git: a mock would happily accept an invalid string.
         //
-        // The name comes from the config crate's own expansion rather than a hardcoded
-        // `bosse+9`, so the test tracks the naming rule instead of re-encoding it — it
-        // is red on the pre-rename naming, not vacuously green.
-        let cfg = afkd_config::ConfigLoader::builder()
-            .loader(afkd_config::MemoryLoader::new().with(
-                "afkd.conf",
-                r#"service bosse { instances 10; trigger interval { every 1h } run { run_cmd "true" } }"#,
-            ))
-            .root("afkd.conf")
-            .load()
-            .expect("an instances config loads");
-        let names: Vec<&str> = cfg.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names.len(), 10, "ten copies: {names:?}");
-        let name = names[9].to_string();
+        // The names come from the config crate's own expansion rather than a hardcoded
+        // list, so the test tracks the naming rule instead of re-encoding it; only the
+        // expected branch is spelled out, so the encoding cannot pass tautologically.
+        let expand = |src: &str| -> Vec<String> {
+            afkd_config::ConfigLoader::builder()
+                .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
+                .root("afkd.conf")
+                .load()
+                .expect("an instances config loads")
+                .services
+                .into_iter()
+                .map(|s| s.name)
+                .collect()
+        };
+        let develop = expand(
+            r#"service Afkd::Develop { instances 3; trigger interval { every 1h } run { run_cmd "true" } }"#,
+        );
+        assert_eq!(
+            develop,
+            ["Afkd::Develop.0", "Afkd::Develop.1", "Afkd::Develop.2"]
+        );
+        let bosse = expand(
+            r#"service bosse { instances 10; trigger interval { every 1h } run { run_cmd "true" } }"#,
+        );
+        assert_eq!(bosse.len(), 10, "ten copies: {bosse:?}");
+
+        let token = RunToken::new("260814-073028-card-c1h2LTPp-1");
+        let raw = token.as_str().to_string();
+        // Every branch any of these copies would cut is one `check-ref-format` accepts.
+        for name in develop.iter().chain(&bosse) {
+            assert_check_ref_format(&format!(
+                "afkd/run/{}/{raw}",
+                afkd_config::name_segment(name)
+            ));
+        }
 
         let repo = init_repo();
         let mut wts = GitWorktrees::new(repo.path(), ChildProcessGroups::new());
-        wts.set_namespace(Some(name.clone()));
-        let token = RunToken::new("260814-073028-card-c1h2LTPp-1");
-        let raw = token.as_str().to_string();
-
+        wts.set_namespace(Some(develop[1].clone()));
         let wt = wts
             .create("main", &token)
-            .unwrap_or_else(|e| panic!("an instance copy `{name}` must cut a branch: {e}"));
-        assert_eq!(wt.branch(), format!("afkd/run/{name}/{raw}"));
+            .unwrap_or_else(|e| panic!("an instance copy `{}` must cut a branch: {e}", develop[1]));
+        let expected = format!("afkd/run/afkd.develop.1/{raw}");
+        assert_eq!(wt.branch(), expected);
         // Git's own read-back, not just the string afkd built: the ref exists and HEAD
         // resolves to it.
-        assert_eq!(head_branch(wt.path()), format!("afkd/run/bosse+9/{raw}"));
-        assert!(branch_exists(
-            repo.path(),
-            &format!("afkd/run/bosse+9/{raw}")
-        ));
+        assert_eq!(head_branch(wt.path()), expected);
+        assert!(branch_exists(repo.path(), &expected));
 
-        let branch = wt.branch().to_string();
         wts.teardown(wt);
-        assert!(!branch_exists(repo.path(), &branch), "branch not leaked");
+        assert!(!branch_exists(repo.path(), &expected), "branch not leaked");
     }
 
     /// A case rename must not cut a second prefix of branches: `service Afkd::Develop`
-    /// and `service afkd::develop` are one name, so both reach `afkd/run/afkd__develop/…`
+    /// and `service afkd::develop` are one name, so both reach `afkd/run/afkd.develop/…`
     /// — over a real repo and a real `git`, since the whole point of the encoding is that
     /// `check-ref-format` accepts it.
     #[test]
@@ -748,7 +773,7 @@ mod tests {
         let pg = ChildProcessGroups::new();
         let token = RunToken::new("260910-072958-card-40NPzFzr-1");
         let raw = token.as_str().to_string();
-        let expected = format!("afkd/run/afkd__develop/{raw}");
+        let expected = format!("afkd/run/afkd.develop/{raw}");
 
         let mut pascal = GitWorktrees::new(repo.path(), Arc::clone(&pg));
         pascal.set_namespace(Some("Afkd::Develop".into()));
@@ -756,6 +781,7 @@ mod tests {
             .create("main", &token)
             .expect("a PascalCase namespaced service cuts a branch");
         assert_eq!(wt.branch(), expected);
+        assert_check_ref_format(wt.branch());
         // Git's own read-back, not just the string afkd built.
         assert_eq!(head_branch(wt.path()), expected);
         pascal.teardown(wt);
@@ -779,8 +805,9 @@ mod tests {
             .expect("a wide name cuts a branch");
         assert_eq!(
             wt.branch(),
-            format!("afkd/run/münchen__bereitstellung/{raw}")
+            format!("afkd/run/münchen.bereitstellung/{raw}")
         );
+        assert_check_ref_format(wt.branch());
         assert_eq!(head_branch(wt.path()), wt.branch());
         wide.teardown(wt);
     }
@@ -809,6 +836,8 @@ mod tests {
         // text and does not.
         assert_eq!(wt_a.branch(), "afkd/run/svca/svcA-lifecycle");
         assert_eq!(wt_b.branch(), "afkd/run/svcb/svcB-lifecycle");
+        assert_check_ref_format(wt_a.branch());
+        assert_check_ref_format(wt_b.branch());
         assert_ne!(wt_a.path(), wt_b.path());
 
         a.teardown(wt_a);

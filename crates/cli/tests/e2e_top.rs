@@ -3396,8 +3396,8 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     );
     running.send(b"t");
     // Wait until the run has fully landed on disk: its run.log carries the output marker.
-    // The namespaced service writes under the `__`-encoded segment (`grp::svc` → `grp__svc`).
-    let runs = runs_root(dir.path()).join("grp__svc");
+    // The namespaced service writes under the `.`-encoded segment (`grp::svc` → `grp.svc`).
+    let runs = runs_root(dir.path()).join("grp.svc");
     let run_log_has_mark = || {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -3499,8 +3499,8 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
     );
 
     // Any run dir under `svc` whose `trace.jsonl` carries `needle` (a `"kind":"…"` tag).
-    // The namespaced service writes under the `__`-encoded segment (`grp::svc` → `grp__svc`).
-    let runs = runs_root(dir.path()).join("grp__svc");
+    // The namespaced service writes under the `.`-encoded segment (`grp::svc` → `grp.svc`).
+    let runs = runs_root(dir.path()).join("grp.svc");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -3645,8 +3645,8 @@ fn wedged_busy_daemon_with(
 
     // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
     // `echo PRE''MARK` already opened AND closed (the run body is sequential).
-    // The namespaced service writes under the `__`-encoded segment (`grp::busy` → `grp__busy`).
-    let runs = runs_root(dir.path()).join("grp__busy");
+    // The namespaced service writes under the `.`-encoded segment (`grp::busy` → `grp.busy`).
+    let runs = runs_root(dir.path()).join("grp.busy");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
             .into_iter()
@@ -6961,7 +6961,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     // The pool grows: a whole new card, not a husk — it carries the base's icon and the
     // base's trigger label, both of which only a full seed can supply.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("bosse+1")),
+        tui.wait_until(BUDGET, |s| s.contains("bosse.1")),
         "the grown copy never gained a card; last screen:\n{}",
         tui.screen()
     );
@@ -6974,7 +6974,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     };
     let copy_row = screen
         .lines()
-        .find(|l| l.contains("bosse+1"))
+        .find(|l| l.contains("bosse.1"))
         .unwrap_or_default();
     assert!(
         copy_row.contains('🈶'),
@@ -6986,7 +6986,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     );
     // Beside its base, and ahead of the sibling that sorts after it alphabetically.
     assert!(
-        row("bosse ") < row("bosse+1") && row("bosse+1") < row("zulu"),
+        row("bosse.0") < row("bosse.1") && row("bosse.1") < row("zulu"),
         "the minted card must land beside its base, not appended past every service; \
          screen:\n{screen}"
     );
@@ -6999,7 +6999,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     tui.send(b"j");
     tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("bosse+1") && s.contains("zulu")),
+        tui.wait_until(BUDGET, |s| !s.contains("bosse.1") && s.contains("zulu")),
         "the stopped copy's card was never pulled; last screen:\n{}",
         tui.screen()
     );
@@ -7690,9 +7690,9 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
     );
 
     // Three more runs, each a lone skipped guard. Every one is waited out on disk (a run dir
-    // per run, `grp::svc` → `grp__svc`) so the peek is asserted against a settled history, not
+    // per run, `grp::svc` → `grp.svc`) so the peek is asserted against a settled history, not
     // a race — and so a regression shows up as *three* stacked guard rows, not a one-fold slip.
-    let runs = runs_root(dir.path()).join("grp__svc");
+    let runs = runs_root(dir.path()).join("grp.svc");
     let run_dirs = || std::fs::read_dir(&runs).into_iter().flatten().count();
     let mut settled = run_dirs(); // the nested run's dir, beside whatever the arm left
     for run in 1..=3 {
@@ -8950,9 +8950,9 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
     );
 
     // Force a run of three runs under the FIRST daemon. The namespaced service writes under the
-    // `__`-encoded segment (`grp::svc` → `grp__svc`); a run has landed once its dir carries a
+    // `.`-encoded segment (`grp::svc` → `grp.svc`); a run has landed once its dir carries a
     // `trace.jsonl`, so the count of trace-bearing dirs is the settle signal (no sleeps).
-    let runs = runs_root(dir.path()).join("grp__svc");
+    let runs = runs_root(dir.path()).join("grp.svc");
     let landed = || {
         std::fs::read_dir(&runs)
             .into_iter()

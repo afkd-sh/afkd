@@ -34,7 +34,7 @@ const SVC: &str = "lunchbox::develop";
 
 /// Its on-disk segment: the spelling the `SERVICE` column prints, since `name_segment` is not
 /// reversible and the listing has no config to decode against.
-const SEGMENT: &str = "lunchbox__develop";
+const SEGMENT: &str = "lunchbox.develop";
 
 /// The one command the run executes, and so the label its persisted tree carries — the
 /// needle that proves a traced run is *this* run rather than any tree at all.
@@ -289,7 +289,7 @@ fn a_service_whose_dirs_recorded_no_run_lists_nothing() {
     // open/close), and the trace-less arming dir a service mints before it has run anything.
     // Both are stamped after the real run, so a reader that capped before filtering would list
     // this service as empty.
-    let corpus = runs_root(dir.path()).join("lunchbox__lifecycle");
+    let corpus = runs_root(dir.path()).join("lunchbox.lifecycle");
     let wrapper = corpus.join("260905-110000-reload");
     std::fs::create_dir_all(&wrapper).expect("mkdir the lifecycle run");
     std::fs::write(
@@ -309,7 +309,7 @@ fn a_service_whose_dirs_recorded_no_run_lists_nothing() {
     assert_eq!(code, Some(0), "stderr=\n{err}");
     assert_eq!(out.lines().count(), 2, "stdout=\n{out}");
     assert!(
-        !out.contains("lunchbox__lifecycle"),
+        !out.contains("lunchbox.lifecycle"),
         "a runless service was listed:\n{out}"
     );
 

@@ -143,7 +143,7 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
     // occupied for seconds leaves the pool with no idle copy, so afkd mints one — a whole
     // service, armed, running its own `init` under its own `AFKD_INSTANCE`, listed by
     // `afkd status` and narrated in the daemon transcript. The pool then grows only to the
-    // `MAX_INSTANCES = 10` ceiling, base included: `bosse+10` is never minted, however
+    // `MAX_INSTANCES = 10` ceiling, base included: `bosse.10` is never minted, however
     // long every copy stays busy. A final SIGINT drains the whole pool cleanly (exit 0).
     //
     // The 3 s run is what makes "no copy is idle" a fact rather than a race: the trigger
@@ -161,12 +161,12 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
 
     // The first mint: narrated with its reason, armed (its own `init` ran under its own
     // instance index), and listed by `afkd status` — a real service, not a bookkeeping row.
-    let spawned = wait_for_daemon_log(dir.path(), "service bosse+1: spawned", 1);
+    let spawned = wait_for_daemon_log(dir.path(), "service bosse.1: spawned", 1);
     let inited = wait_for(&dir.path().join("init-1.marker"), Duration::from_secs(15));
     let listed = {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
-            if status_lists(&status_output(dir.path()), "bosse+1") {
+            if status_lists(&status_output(dir.path()), "bosse.1") {
                 break true;
             }
             if std::time::Instant::now() >= deadline {
@@ -181,12 +181,12 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
     // never came.
     let filled = wait_for_daemon_log_until(
         dir.path(),
-        "service bosse+9: spawned",
+        "service bosse.9: spawned",
         Duration::from_secs(60),
     );
     std::thread::sleep(Duration::from_secs(3));
     let log = std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default();
-    let overflowed = log.contains("bosse+10");
+    let overflowed = log.contains("bosse.10");
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(30));
@@ -264,7 +264,7 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
     // The ramp: three copies minted while the `poll_interval` has barely started ticking.
     let ramped = wait_for_daemon_log_until(
         dir.path(),
-        "service bosse+3: spawned",
+        "service bosse.3: spawned",
         Duration::from_secs(30),
     );
     // Read while the daemon is still up, so the drain's own `stopping`/`stopped` edges are
@@ -284,14 +284,14 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
     // line, and nothing else per copy — no nudge, no extra control, no new noise.
     let minted: Vec<&str> = live_log
         .lines()
-        .filter(|l| l.contains("service bosse+1:"))
-        .map(|l| l[l.find("service bosse+1:").expect("just matched")..].trim_end())
+        .filter(|l| l.contains("service bosse.1:"))
+        .map(|l| l[l.find("service bosse.1:").expect("just matched")..].trim_end())
         .collect();
     assert_eq!(
         minted,
         vec![
-            "service bosse+1: spawned (no idle copy left in the pool)",
-            "service bosse+1: armed",
+            "service bosse.1: spawned (no idle copy left in the pool)",
+            "service bosse.1: armed",
         ],
         "the mint narration changed; daemon.log=\n{live_log}"
     );
@@ -1839,7 +1839,7 @@ fn log_format_json_emits_one_json_object_per_line() {
 /// fixture.
 ///
 /// The service is deliberately namespaced and non-ASCII (`räumungsort::bänke-café`) so the
-/// corpus is exercised on the `::` → `__` segment encoding and a wide/unicode run path,
+/// corpus is exercised on the `::` → `.` segment encoding and a wide/unicode run path,
 /// not on a `foo` placeholder; the codex session map is materialised by a real codex
 /// agent declaration, and `claims.json` by the claim journal the daemon flushes at start.
 #[test]
@@ -1913,10 +1913,10 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
         );
     }
 
-    // …and the run corpus, the state family's eighth tenant, under the `::` → `__` encoded
+    // …and the run corpus, the state family's eighth tenant, under the `::` → `.` encoded
     // service segment and nowhere else. `run_logs` reads the same base, so a fold that
     // missed the state dir would return nothing.
-    let segment = "räumungsort__bänke-café";
+    let segment = "räumungsort.bänke-café";
     assert_eq!(
         runs_root(dir.path()),
         state_dir(dir.path()).join("runs"),

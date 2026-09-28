@@ -221,7 +221,7 @@ impl PluginSpine {
     /// `decl`. The block itself has already been validated against the manifest by
     /// [`validate_plugin_settings`](crate::factories); this only reads what afkd owns.
     ///
-    /// `service_name` is the real name (a pool copy's `+1` included) and `roster` the
+    /// `service_name` is the real name (a pool copy's `.1` included) and `roster` the
     /// daemon's [`service_roster`](crate::service_roster); the park owner is derived here.
     pub(crate) fn new(
         decl: &PluginKind,
@@ -3401,7 +3401,7 @@ durations = ["poll_interval", "follow_comments"]
         );
         assert_ne!(base["owner"], base["service"], "two identities, not one");
 
-        let copy = hello_as("afkd::develop+1");
+        let copy = hello_as("afkd::develop.1");
         for field in ["service", "roster", "owner"] {
             assert_eq!(
                 copy[field], base[field],

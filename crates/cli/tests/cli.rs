@@ -1958,12 +1958,12 @@ fn trace_resolves_a_service_run_under_the_state_dir() {
     // ADR-0075 corrected: `afkd trace <service>/<run>` resolves under afkd's **state**
     // directory's `runs/`, beside the daemon log rather than in a family of its own. Plant
     // the committed trace fixture at the path the run writer would have minted — under a
-    // **namespaced** service, so the `::` → `__` segment encoding is exercised on the way
+    // **namespaced** service, so the `::` → `.` segment encoding is exercised on the way
     // in — and read it back through the whole binary.
     let home = empty_home();
     let run_dir = state_dir_in(home.path())
         .join("runs")
-        .join("räumungsort__bänke")
+        .join("räumungsort.bänke")
         .join("260819-013510-card-wxw3zjrN-1");
     std::fs::create_dir_all(&run_dir).expect("mk the run dir under the state dir");
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

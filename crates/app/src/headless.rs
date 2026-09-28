@@ -4309,18 +4309,18 @@ mod tests {
         // The card the pool's mint already pushed: a full seed under the copy's name, at
         // its spliced position — the registry state a reload finds a grown pool in.
         let copy = ServiceState {
-            name: "bosse+1".to_string(),
+            name: "bosse.1".to_string(),
             ..seed
                 .iter()
-                .find(|s| s.name == "bosse")
+                .find(|s| s.name == "bosse.0")
                 .expect("the fixture defines the base")
                 .clone()
         };
         host.broadcast_spawned(
             copy,
             vec![
-                "bosse".to_string(),
-                "bosse+1".to_string(),
+                "bosse.0".to_string(),
+                "bosse.1".to_string(),
                 "zulu".to_string(),
             ],
         );
@@ -4336,7 +4336,7 @@ mod tests {
             IDLE_COOL_DOWN,
             Arc::new(old.clone()),
         );
-        for name in ["bosse", "bosse+1"] {
+        for name in ["bosse.0", "bosse.1"] {
             autoscale.service_armed(name);
             reporter.service_armed(name);
         }
@@ -4391,7 +4391,7 @@ mod tests {
         // splices each live ephemeral in directly after its base instead.
         assert_eq!(
             reload_order_with_a_live_ephemeral(&pooled_pair("50ms"), &pooled_pair("5m")),
-            ["bosse", "bosse+1", "zulu"],
+            ["bosse.0", "bosse.1", "zulu"],
             "the grown copy sorts beside its base, not after `zulu`",
         );
     }

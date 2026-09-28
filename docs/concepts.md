@@ -35,7 +35,7 @@ service, so declaring both is a load error, and afkd shows the spelling you auth
 while the run directory and the git branch it cuts are lowercase. Two service keys
 change how many run at once, in opposite directions:
 `instances N` materializes several independent copies of one service
-(`name`, `name+1`, …) so it can work several items in parallel, while a `queue` is
+(`name.0`, `name.1`, …) so it can work several items in parallel, while a `queue` is
 a named lane *shared between* services, so at most the lane's declared `parallelism`
 fires — one, unless the declaration says otherwise — run on it at a time, and none at all
 at `parallelism 0`, which holds the lane.

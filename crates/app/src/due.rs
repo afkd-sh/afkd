@@ -11,7 +11,7 @@
 //!
 //! **Pruned at load.** Only owners named by the loaded config survive the load, so a
 //! renamed service or a retired `instances auto` pool copy cannot grow the file unbounded
-//! (and a recycled `pool+1` never inherits the retired copy's due instant). The prune
+//! (and a recycled `pool.1` never inherits the retired copy's due instant). The prune
 //! flushes only when it actually dropped something, so a config with no stale owners —
 //! including every `catch_up`-free config — leaves the file byte-identical.
 //!
@@ -161,10 +161,10 @@ mod tests {
     use super::*;
 
     /// The owners a real journal holds: a namespaced service, an `instances` copy (the
-    /// `+1` spelling), and a unicode name — the shapes a service name really takes, so
+    /// `.1` spelling), and a unicode name — the shapes a service name really takes, so
     /// the JSON keys are not all ASCII single-word placeholders.
     fn owners() -> Vec<String> {
-        ["afkd::reports", "reports+1", "デプロイ"]
+        ["afkd::reports", "reports.1", "デプロイ"]
             .into_iter()
             .map(String::from)
             .collect()
@@ -196,7 +196,7 @@ mod tests {
         );
         assert!(reloaded.due_in("デプロイ").is_some(), "unicode owner keys");
         assert_eq!(
-            reloaded.due_in("reports+1"),
+            reloaded.due_in("reports.1"),
             None,
             "an owner with no record reads None, not ZERO",
         );
@@ -252,17 +252,17 @@ mod tests {
         let soon = crate::status::now_ms() + 60_000;
         std::fs::write(
             &path,
-            format!("{{\"afkd::reports\":{soon},\"retired+7\":{soon},\"デプロイ\":{soon}}}"),
+            format!("{{\"afkd::reports\":{soon},\"retired.7\":{soon},\"デプロイ\":{soon}}}"),
         )
         .expect("seed");
 
         let journal = FileDueJournal::load(path.clone(), &owners());
         assert!(journal.due_in("afkd::reports").is_some(), "a known owner");
-        assert_eq!(journal.due_in("retired+7"), None, "an unknown owner");
+        assert_eq!(journal.due_in("retired.7"), None, "an unknown owner");
 
         // The prune is persisted, not just in-memory — the growth bound is on disk.
         let on_disk = std::fs::read_to_string(&path).expect("read");
-        assert!(!on_disk.contains("retired+7"), "pruned on disk: {on_disk}");
+        assert!(!on_disk.contains("retired.7"), "pruned on disk: {on_disk}");
         assert!(on_disk.contains("デプロイ"), "kept on disk: {on_disk}");
     }
 
@@ -294,11 +294,11 @@ mod tests {
         let path = dir.path().join("due.json");
         let journal = FileDueJournal::load(path.clone(), &owners());
         journal.set_due_in("afkd::reports", Duration::from_secs(60));
-        journal.set_due_in("reports+1", Duration::from_secs(60));
+        journal.set_due_in("reports.1", Duration::from_secs(60));
 
         journal.clear("afkd::reports");
         assert_eq!(journal.due_in("afkd::reports"), None, "forgotten");
-        assert!(journal.due_in("reports+1").is_some(), "the sibling stands");
+        assert!(journal.due_in("reports.1").is_some(), "the sibling stands");
 
         // Stopping a service that never recorded anything must not touch the file.
         let before = std::fs::read_to_string(&path).expect("read");
@@ -323,7 +323,7 @@ mod tests {
         );
 
         journal.clear("デプロイ");
-        journal.clear("reports+1");
+        journal.clear("reports.1");
         let on_disk = std::fs::read_to_string(&path).expect("read");
         assert_eq!(
             parse(&on_disk).expect("the shortened file parses").len(),

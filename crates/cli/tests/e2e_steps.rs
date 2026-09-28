@@ -24,7 +24,7 @@ use common::*;
 /// (`interp::trace_descriptor` clones it straight off the step), so this is where a
 /// stamped `run_workflow`/`run_agent`/`in_sandbox` name is observable — without a
 /// confinement backend, without a real worker, and without depending on the step
-/// succeeding. `service` is the `::` → `__` encoded run-corpus segment.
+/// succeeding. `service` is the `::` → `.` encoded run-corpus segment.
 fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
     run_traces(root, service)
         .iter()
@@ -105,7 +105,7 @@ fn a_bare_local_run_workflow_inside_a_namespace_runs_clean() {
         "the bare reference reached `foo::task`; stderr=\n{stderr}"
     );
     // …and the engine was handed the *stamped* name, not the bare one it cannot find.
-    let labels = opened_labels(dir.path(), "foo__bosse", "workflow");
+    let labels = opened_labels(dir.path(), "foo.bosse", "workflow");
     assert!(
         labels.iter().all(|l| l == "foo::task") && !labels.is_empty(),
         "every `run_workflow` node carries the canonical name; got {labels:?}"
@@ -161,7 +161,7 @@ fn a_bare_local_run_agent_inside_a_namespace_runs_clean() {
         "AGENT-RAN",
         "both bare references reached `foo::編集者`; stderr=\n{stderr}"
     );
-    let labels = opened_labels(dir.path(), "foo__bosse", "agent");
+    let labels = opened_labels(dir.path(), "foo.bosse", "agent");
     assert!(
         labels.iter().all(|l| l == "foo::編集者") && labels.len() >= 2,
         "both `run_agent` nodes carry the canonical name; got {labels:?}"
@@ -228,7 +228,7 @@ fn a_bare_local_in_sandbox_resolves_to_its_own_namespaces_sandbox() {
     let out = run_observing(dir.path(), DONE);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    let labels = opened_labels(dir.path(), "foo__bosse", "sandbox");
+    let labels = opened_labels(dir.path(), "foo.bosse", "sandbox");
     assert!(
         !labels.is_empty(),
         "`foo::bosse` ran and opened its sandbox scope; stderr=\n{stderr}"
@@ -240,7 +240,7 @@ fn a_bare_local_in_sandbox_resolves_to_its_own_namespaces_sandbox() {
     // The fault the stamp removes, read where it would actually land: a `run`-body
     // fault is written to that run's `run.log`, and only a `init`/`cleanup` one is
     // echoed to the console.
-    let logs: String = run_logs(dir.path(), "foo__bosse")
+    let logs: String = run_logs(dir.path(), "foo.bosse")
         .iter()
         .filter_map(|p| std::fs::read_to_string(p).ok())
         .collect();

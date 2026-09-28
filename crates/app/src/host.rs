@@ -4735,7 +4735,7 @@ mod tests {
             .find(|s| s.name == "older::chore_backup")
             .expect("the fixture defines the base");
         let copy = ServiceState {
-            name: "older::chore_backup+1".to_string(),
+            name: "older::chore_backup.1".to_string(),
             state: "starting".to_string(),
             ..base
         };
@@ -4743,7 +4743,7 @@ mod tests {
         let order: Vec<String> = vec![
             "older::chore",
             "older::chore_backup",
-            "older::chore_backup+1",
+            "older::chore_backup.1",
             "gamla::djup::清理",
             "gamlaste::rutin",
             "solo",
@@ -5641,7 +5641,7 @@ mod tests {
     fn a_re_minted_pool_copy_does_not_inherit_the_retired_copys_last_activity() {
         // ADR-0047's pool names its copies by index and **reuses** a freed one, so a retired
         // copy's last-emit stamp is a ghost the next copy minted onto that name would read:
-        // the card's operator watched a seconds-old `afkd::discuss+2` report the previous
+        // the card's operator watched a seconds-old `afkd::discuss.2` report the previous
         // copy's `10m 54s` idle age. The retire drops the stamp with the registry entry, so
         // the re-mint starts blank until its own first in-run emit.
         //
@@ -5651,7 +5651,7 @@ mod tests {
         let (host, path, _rx, _dir) = started(&["afkd::discuss"]);
         let copy = ServiceState {
             state: "idle".to_string(),
-            ..service_state_seed("afkd::discuss+2")
+            ..service_state_seed("afkd::discuss.2")
         };
         let order = vec!["afkd::discuss".to_string(), copy.name.clone()];
         host.broadcast_spawned(copy.clone(), order.clone());
@@ -6272,10 +6272,10 @@ mod tests {
         // (c) a service whose only dir is an abandoned arming dir, newest by mtime.
         plant_arming_dir(home.path(), "fresh", "260723-024614", 3_000);
         // A namespaced service, to pin that the lookup encodes `ns::name` the way the writer
-        // does (`__`), rather than landing on a path that never exists.
+        // does (`.`), rather than landing on a path that never exists.
         plant_aged_run(
             home.path(),
-            "lunchbox__develop",
+            "lunchbox.develop",
             "260722-195851-m",
             1_000,
             90,
@@ -6306,7 +6306,7 @@ mod tests {
         // The namespaced neighbour *is* seeded, so (b)/(c) are real absences, not a path bug.
         assert!(
             seed.contains_key("lunchbox::develop"),
-            "a namespaced service resolves through the `__` segment encoding: {seed:?}",
+            "a namespaced service resolves through the `.` segment encoding: {seed:?}",
         );
     }
 
@@ -6626,25 +6626,25 @@ mod tests {
         // cursor is not on. The mux therefore sends `ControlScope::One` for every operator
         // verb — including one pressed on the **base** row of a live pool, which is the
         // whole shape the family rule would otherwise catch.
-        let (host, path, rx, _dir) = started(&["bosse", "bosse+1"]);
+        let (host, path, rx, _dir) = started(&["bosse.0", "bosse.1"]);
         let mut client = TestClient::connect(&path);
         client.attach();
 
         for command in [
             Command::Start {
-                service: "bosse".into(),
+                service: "bosse.0".into(),
             },
             Command::Stop {
-                service: "bosse".into(),
+                service: "bosse.0".into(),
             },
             Command::Restart {
-                service: "bosse".into(),
+                service: "bosse.0".into(),
             },
             Command::Run {
-                service: "bosse".into(),
+                service: "bosse.0".into(),
             },
             Command::Abandon {
-                service: "bosse".into(),
+                service: "bosse.0".into(),
             },
         ] {
             client.send(&Frame::Command(command.clone()));
@@ -7349,7 +7349,7 @@ mod tests {
             Frame::Meta(Meta::Error {
                 message: crate::RunsError::NoSuchService {
                     service: "lunchbox::absent".to_string(),
-                    path: runs_base.join("lunchbox__absent"),
+                    path: runs_base.join("lunchbox.absent"),
                 }
                 .to_string(),
             })

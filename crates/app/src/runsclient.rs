@@ -289,7 +289,7 @@ mod tests {
             report.lines[1]
         );
         let body = report.lines[2..].join("\n");
-        assert!(body.contains("afkd__discuss+1"), "the pool copy: {body}");
+        assert!(body.contains("afkd.discuss.1"), "the pool copy: {body}");
         assert!(
             body.contains("260905-101831-card-DW0mkCWQ-1"),
             "the run id crosses whole: {body}"

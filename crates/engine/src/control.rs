@@ -386,8 +386,8 @@ impl AckWaiter {
 }
 
 /// Whether a request's name addresses **one** service or its whole instance family
-/// (ADR-0047 decision #8): `bosse` means `bosse` and every live `bosse+<digits>`, while
-/// `bosse+2` means that copy alone.
+/// (ADR-0047 decision #8): `bosse` means every live `bosse.<index>` (or `bosse` itself,
+/// when it has no copies), while `bosse.2` means that copy alone.
 ///
 /// Carried on the **envelope**, never inferred from the [`ServiceControl`] variant. Fan-out
 /// is a property of how the command was *addressed*, and the same `Stop(name)` is sent by

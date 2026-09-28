@@ -12,10 +12,13 @@
 //! rather than once per consumer.
 
 /// A service's qualified name (ADR-0072/ADR-0073) as a flat **path- or ref-safe
-/// segment**: the `::` namespace separator becomes `__`, so `afkd::prune_runs`
-/// writes to `…/runs/afkd__prune_runs` and cuts the branch
-/// `afkd/run/afkd__prune_runs/<token>`. An n-level name collapses the same way at
-/// every depth (`a::b::c` → `a__b__c`), staying one segment rather than nesting.
+/// segment**: the `::` namespace separator becomes `.`, so `afkd::prune_runs`
+/// writes to `…/runs/afkd.prune_runs` and cuts the branch
+/// `afkd/run/afkd.prune_runs/<token>` — the `pkg.name` identity lang-v2 §3.6 fixes
+/// for the run directory and the branch segment. An n-level name collapses the same
+/// way at every depth (`a::b::c` → `a.b.c`), staying one segment rather than
+/// nesting, and an instance copy's `.<index>` suffix (lang-v2 §12.5) passes through
+/// untouched: `Afkd::Develop.1` → `afkd.develop.1`.
 ///
 /// For a **path**, `::` is a legal POSIX filename byte but a hostile one — it reads
 /// as a scheme/drive separator to half the tooling that touches a path, it splits
@@ -23,11 +26,12 @@
 /// network filesystems, so a `runs_dir` on a mounted share breaks on the namespace
 /// segment alone. For a **git ref** it is not hygiene but correctness:
 /// `git check-ref-format` forbids `:` outright, so a raw namespaced name cannot name
-/// a branch at all. Identity itself is untouched: `::` stays in the config, on the
-/// wire, and in the dashboard — only the encoded leaf is affected.
+/// a branch at all, while a `.` inside a component is legal. Identity itself is
+/// untouched: `::` stays in the config, on the wire, and in the dashboard — only the
+/// encoded leaf is affected.
 ///
 /// The mapping is deliberately **not** reversible, and it collapses two ways. A
-/// namespaced `a::b` and a flat service literally named `a__b` land on one directory
+/// namespaced `a::b` and a flat service literally named `a.b` land on one directory
 /// and one branch: accepted (two such services are already a config smell, and the
 /// per-run token keeps their runs distinct), and left standing on purpose — ADR-0072
 /// §3 keys uniqueness on `(namespace, bare)`, so the pair is a legal config. Case
@@ -39,13 +43,13 @@
 /// readers, and by the worktree adapter (`afkd-system`'s `GitWorktrees`), so no site
 /// rebuilds the segment by hand.
 pub fn name_segment(name: &str) -> String {
-    fold_name(name).replace("::", "__")
+    fold_name(name).replace("::", ".")
 }
 
 /// A name's **identity key**: two DSL names that fold alike are the same name, so
 /// `Afkd::Develop` and `afkd::develop` are one service, one run corpus and one
 /// branch. Every site that uses a definition, const or map name as a key or compares
-/// two of them folds through here; [`name_segment`] is this fold plus the `::`
+/// two of them folds through here; [`name_segment`] is this fold plus the `::` → `.`
 /// encoding.
 ///
 /// [`str::to_lowercase`] is Unicode **simple lowercasing with no locale tailoring**,
@@ -173,32 +177,34 @@ mod tests {
     fn name_segment_encodes_only_the_namespace_separator() {
         // Flat, two-segment, and n-segment (ADR-0073's nested names).
         assert_eq!(name_segment("prune_runs"), "prune_runs");
-        assert_eq!(name_segment("afkd::prune_runs"), "afkd__prune_runs");
-        assert_eq!(name_segment("a::b::c"), "a__b__c");
+        assert_eq!(name_segment("afkd::prune_runs"), "afkd.prune_runs");
+        assert_eq!(name_segment("a::b::c"), "a.b.c");
         // Nothing but `::` is touched — a name with dashes/underscores/digits/unicode
         // survives byte-for-byte, and a lone `:` is not a separator.
         assert_eq!(
             name_segment("lunchbox::digest-2_v3"),
-            "lunchbox__digest-2_v3"
+            "lunchbox.digest-2_v3"
         );
-        assert_eq!(name_segment("grp::部署"), "grp__部署");
+        assert_eq!(name_segment("grp::部署"), "grp.部署");
         assert_eq!(name_segment("a:b"), "a:b");
-        // The accepted, documented collision: a flat `afkd__prune_runs` maps to itself, i.e.
+        // The accepted, documented collision: a flat `afkd.prune_runs` maps to itself, i.e.
         // onto the same dir/branch as `afkd::prune_runs`. A decision, not an oversight — a
         // reversible escape was rejected, so pin the collapse so nobody "fixes" it silently.
-        assert_eq!(name_segment("afkd__prune_runs"), "afkd__prune_runs");
+        assert_eq!(name_segment("afkd.prune_runs"), "afkd.prune_runs");
         // The property `git check-ref-format` actually checks: no `:` survives in a
         // qualified name at any depth, so the encoded segment can name a branch.
         assert!(!name_segment("lunchbox::promo::develop").contains(':'));
         // Case is not identity: a PascalCase rename reaches the corpus it already had.
-        assert_eq!(name_segment("Afkd::Develop"), "afkd__develop");
-        assert_eq!(name_segment("AFKD::DEVELOP"), "afkd__develop");
+        assert_eq!(name_segment("Afkd::Develop"), "afkd.develop");
+        assert_eq!(name_segment("AFKD::DEVELOP"), "afkd.develop");
+        // An instance copy's `.<index>` rides through: lang-v2 §12.5's on-disk form.
+        assert_eq!(name_segment("Afkd::Develop.1"), "afkd.develop.1");
         // …and the fold is Unicode, not ASCII — an ASCII-only `make_ascii_lowercase`
         // would leave `MÜNCHEN`'s `Ü` standing and start a second corpus beside it.
         assert_eq!(name_segment("MÜNCHEN"), "münchen");
         assert_eq!(
             name_segment("München::Bereitstellung"),
-            "münchen__bereitstellung"
+            "münchen.bereitstellung"
         );
         // Idempotent over every shape above: the readers fold a segment that has
         // already been folded (`runs.rs`), so `f(f(x))` must be `f(x)`.
@@ -209,10 +215,12 @@ mod tests {
             "lunchbox::digest-2_v3",
             "grp::部署",
             "a:b",
-            "afkd__prune_runs",
+            "afkd.prune_runs",
             "Afkd::Develop",
+            "Afkd::Develop.1",
             "MÜNCHEN",
             "München::Bereitstellung",
+            "MÜNCHEN::Bereitstellung.0",
         ] {
             let once = name_segment(name);
             assert_eq!(name_segment(&once), once, "idempotence: {name}");

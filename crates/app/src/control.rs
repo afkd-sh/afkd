@@ -687,9 +687,11 @@ pub fn run_control(
         services,
         ..
     } = attached;
-    // The operand names a service **and** every live copy of it. A family is defined by its
-    // base, so an empty answer means exactly "the operand itself is not in this snapshot" —
-    // byte-for-byte the unknown-name check this replaces, and its refusal is unchanged.
+    // The operand names a service **and** every live copy of it. A family is anchored on its
+    // copy 0 — the bare operand or `<operand>.0` — so an empty answer means "neither the
+    // operand nor its copy 0 is in this snapshot", the unknown-name check this replaces,
+    // and its refusal is unchanged. The operand itself may be absent while its family is
+    // not: under `instances N` or `auto` the live names are `develop.0`, `develop.1`, ….
     let family = instance_family(service, services.iter().map(|s| s.name.as_str()));
     if family.is_empty() {
         return Ok(refuse(
@@ -1506,9 +1508,13 @@ mod tests {
 
     /// The adversarial family the fan-out is driven over: [`WIDE`]'s base plus two copies,
     /// so every line the loop prints interpolates a non-ASCII, wide, long, `::`-qualified
-    /// name carrying the machine-made `+<index>` suffix.
+    /// name carrying the machine-made `.<index>` suffix.
     fn wide_family() -> Vec<String> {
-        vec![WIDE.to_string(), format!("{WIDE}+1"), format!("{WIDE}+2")]
+        vec![
+            format!("{WIDE}.0"),
+            format!("{WIDE}.1"),
+            format!("{WIDE}.2"),
+        ]
     }
 
     /// The members of a family, each with its snapshot state — `(name, state)` in family

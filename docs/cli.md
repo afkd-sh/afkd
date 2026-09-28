@@ -262,10 +262,10 @@ what a daemon has done. `afkd runs` reads it back: which runs are there, how lon
 ago, how long each took, and how each ended.
 
 ```text
-SERVICE            RUN                            WHEN       TOOK    OUTCOME
-lunchbox__develop  260905-101831-card-DW0mkCWQ-1  2h14m ago  18m02s  ok
-lunchbox__develop  260905-074410-card-0uVBm0aV-1  5h51m ago  4m19s   failed
-lunchbox__develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
+SERVICE           RUN                            WHEN       TOOK    OUTCOME
+lunchbox.develop  260905-101831-card-DW0mkCWQ-1  2h14m ago  18m02s  ok
+lunchbox.develop  260905-074410-card-0uVBm0aV-1  5h51m ago  4m19s   failed
+lunchbox.develop  260905-071002-card-Ef1Xj2xH-1  6h22m ago  -       unfinished
 ```
 
 The `SERVICE` and `RUN` cells concatenate into the argument
@@ -274,11 +274,11 @@ tree is a copy of two columns:
 
 ```sh
 afkd runs lunchbox::develop
-afkd trace lunchbox__develop/260905-101831-card-DW0mkCWQ-1
+afkd trace lunchbox.develop/260905-101831-card-DW0mkCWQ-1
 ```
 
 Bare, it lists every service that has runs. Given a service it narrows to that one,
-named however you like — `lunchbox::develop` and `lunchbox__develop` are the same
+named however you like — `lunchbox::develop` and `lunchbox.develop` are the same
 query. The `SERVICE` column always prints the **directory** spelling, because a
 run directory's name cannot be decoded back to a service name unambiguously; it is
 also the only way to name a copy from an `instances auto` pool, which no config
@@ -360,8 +360,8 @@ afkd start lunchbox::develop @orion    # the target is position-free
 
 The five service verbs each take one service name, named as the daemon names it
 (`reload` takes none — it is global). That name addresses the service **and, if it
-declares `instances`, every live copy of it** — `bosse` means `bosse, bosse+1 …`,
-while `bosse+2` means that copy alone. The name is checked against the daemon's own
+declares `instances`, every live copy of it** — `bosse` means `bosse.0, bosse.1 …`,
+while `bosse.2` means that copy alone. The name is checked against the daemon's own
 service list before anything is sent, so a typo is refused rather than silently
 doing nothing:
 
@@ -381,15 +381,15 @@ lunchbox::develop: the daemon did not run it (state: stopped)
 
 ```text
 $ afkd restart bosse
-bosse: restarted
-bosse+1: restarted
-bosse+2: restarting - not armed yet
-bosse+3: restarted
+bosse.0: restarted
+bosse.1: restarted
+bosse.2: restarting - not armed yet
+bosse.3: restarted
 ```
 
 ```text
-$ afkd stop bosse+2
-bosse+2: stopped
+$ afkd stop bosse.2
+bosse.2: stopped
 ```
 
 Repeating a verb is safe: stopping a stopped service, or starting a running one,

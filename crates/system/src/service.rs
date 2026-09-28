@@ -2646,9 +2646,9 @@ mod tests {
         // HEAD branch, so one assertion proves the body ran, that it ran INSIDE the
         // worktree copy, and that git accepted the ref.
         for (name, segment) in [
-            ("noodles::refine", "noodles__refine"),
-            ("a::b::c", "a__b__c"),
-            ("lunchbox::promo::develop", "lunchbox__promo__develop"),
+            ("noodles::refine", "noodles.refine"),
+            ("a::b::c", "a.b.c"),
+            ("lunchbox::promo::develop", "lunchbox.promo.develop"),
         ] {
             let dir = TempDir::new().unwrap();
             let git = |args: &[&str]| {

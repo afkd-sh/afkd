@@ -1511,10 +1511,10 @@ impl<'a> Interpreter<'a> {
                 // is read at the trigger's drive-loop boundary, so the in-flight run
                 // always finishes through `cleanup`. Nothing re-enters this body.
                 // A `Named` operand addresses the whole **instance family** it is the base
-                // of (ADR-0047 decision #8): `afkd_stop bosse` reaches `bosse` and every
-                // live `bosse+<n>`, which is the honest reading of "stop this service"
-                // when the service is four copies. `self` never fans out — it is one copy
-                // naming itself.
+                // of (ADR-0047 decision #8): `afkd_stop bosse` reaches every live
+                // `bosse.<n>`, which is the honest reading of "stop this service" when the
+                // service is four copies. `self` never fans out — it is one copy naming
+                // itself.
                 let family = matches!(target, LifecycleTarget::Named(_));
                 let Some(name) = (match target {
                     LifecycleTarget::Named(name) => Some(name.clone()),
@@ -1547,8 +1547,8 @@ impl<'a> Interpreter<'a> {
                 // that is waiting, so it could only ever report `Interrupted`.
                 //
                 // The test is the **family**, not the name (ADR-0047 decision #8): running
-                // as `bosse+2`, an `afkd_stop bosse` fans out over a family that contains
-                // `bosse+2`, so a default `wait true` would park this thread on its own
+                // as `bosse.2`, an `afkd_stop bosse` fans out over a family that contains
+                // `bosse.2`, so a default `wait true` would park this thread on its own
                 // join. The vacuity is the same one, reached through the base name.
                 let targets_self = ctx.service.as_deref().is_some_and(|me| {
                     me == name || (family && instance_base(me) == Some(name.as_str()))
@@ -3949,7 +3949,7 @@ mod tests {
 
             let d = dispatched_resolving(
                 lifecycle(action, LifecycleTarget::SelfService),
-                Some("bosse+2"),
+                Some("bosse.2"),
                 LifecycleOutcome::Completed,
             );
             assert_eq!(
@@ -3960,7 +3960,7 @@ mod tests {
             );
             assert_eq!(
                 named(&d.sent),
-                ["bosse+2"],
+                ["bosse.2"],
                 "{} self names the running copy",
                 action.keyword()
             );
@@ -3970,7 +3970,7 @@ mod tests {
     /// The anti-deadlock half of decision #8: running **as a copy**, `afkd_stop <base>` fans
     /// out over a family that contains this very copy — so a defaulted `wait true` would
     /// park the step's own thread on its own join. The default drops to false for every
-    /// member, not only for the base, and the step still addresses the whole family.
+    /// member, copy 0 included, and the step still addresses the whole family.
     #[test]
     fn a_copy_naming_its_own_base_does_not_wait_on_its_own_join() {
         let stop_bosse = || {
@@ -3979,7 +3979,7 @@ mod tests {
                 LifecycleTarget::Named("bosse".into()),
             )
         };
-        for me in ["bosse", "bosse+2", "bosse+10"] {
+        for me in ["bosse", "bosse.0", "bosse.2", "bosse.9"] {
             let d = dispatched_resolving(stop_bosse(), Some(me), LifecycleOutcome::Completed);
             assert_eq!(d.scopes, [ControlScope::Family], "as {me}");
             assert_eq!(
@@ -3993,9 +3993,10 @@ mod tests {
                 d.lines
             );
         }
-        // The widening is *lexical*, not "any suffixed name": a copy of another family, and
-        // a name that merely starts with the operand, both still wait.
-        for me in ["bossey+1", "bosse_2", "deploy"] {
+        // The widening is *lexical*, not "any suffixed name": a copy of another family, a
+        // name that merely starts with the operand, and a suffix no mint produces all
+        // still wait.
+        for me in ["bossey.1", "bosse_2", "bosse.10", "deploy"] {
             let d = dispatched_resolving(stop_bosse(), Some(me), LifecycleOutcome::Completed);
             assert_eq!(
                 d.awaited,

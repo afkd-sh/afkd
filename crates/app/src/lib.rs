@@ -638,11 +638,14 @@ fn collect_wiring_errors(
                 // claims a unit" — so the warning reads it rather than carrying a second
                 // kind→bool table that could silently disagree with it. Non-fatal: a
                 // copy behind a scheduler runs its own schedule, which is well-defined,
-                // just not what the operator wanted.
+                // just not what the operator wanted. Named as authored — `bosse`, not
+                // the pool's copy 0 `bosse.0` — since that is the block the operator edits.
                 if service.pool == Some(PoolSpec::Auto) && !built.provides_claim {
                     warnings.push(
                         ConfigWarning::AutoInstancesWithoutClaims {
-                            service: service.name.clone(),
+                            service: instance_base(&service.name)
+                                .unwrap_or(&service.name)
+                                .to_string(),
                             kind: service.trigger.kind.clone(),
                             line: service.line,
                             file: PathBuf::new(),
@@ -2337,7 +2340,7 @@ fn runs_base(config: &Config, state: Option<&Path>, service_root: &Path) -> Path
 /// so a finished run's scratch dir — `run.log` included — persists on disk to be
 /// inspected, and the per-service segment keeps two services sharing a base from
 /// colliding on an identical run id (§6b). The segment is the service name encoded
-/// by [`afkd_config::name_segment`] (`::` → `__`), collisions included.
+/// by [`afkd_config::name_segment`] (`::` → `.`), collisions included.
 ///
 /// A `persist_runs false` service mints its **live** scratch under
 /// [`ephemeral_scratch_root`] instead, and this stays the destination its *faulted* (or,
@@ -3218,17 +3221,16 @@ mod tests {
 
     #[test]
     fn the_instances_gallery_expands_to_the_documented_names() {
-        // The shipped `instances` example must read the *shifted* scheme, not the
-        // retired `_0`-suffixed one — the manifest above pins the count and the trigger
-        // kinds, this pins the names: the fixed count expands to base + suffixed copies at
-        // load, each carrying both instance variables and no `pool`.
+        // The shipped `instances` example must read lang-v2 §12.5's scheme — the
+        // manifest above pins the count and the trigger kinds, this pins the names: the
+        // fixed count expands to `.0`-suffixed copies at load, copy 0 included, each
+        // carrying both instance variables and no `pool`.
         let config = load(format!("{EXAMPLES_ROOT}/gallery/25-service-instances.conf"))
             .expect("the gallery example parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["shard_worker", "shard_worker+1", "shard_worker+2"]);
-        assert!(
-            !names.iter().any(|n| n.ends_with("+0")),
-            "no minted copy is ever named `+0`: {names:?}",
+        assert_eq!(
+            names,
+            ["shard_worker.0", "shard_worker.1", "shard_worker.2"]
         );
         let env = |svc: &afkd_config::Service, key: &str| svc.env.iter().any(|b| b.name == key);
         for svc in &config.services {
@@ -4409,7 +4411,7 @@ service ingest {
     #[test]
     fn the_service_roster_collapses_a_pool_to_its_base_and_keeps_config_order() {
         // A pool's copies are the one service they are (ADR-0047 decision #8), so
-        // `bosse+1`/`bosse+2` collapse onto `bosse` and the list carries one entry per
+        // `bosse.1`/`bosse.2` collapse onto `bosse` and the list carries one entry per
         // *authored* service, in config order — never a suffixed spelling a marker
         // could fail to match.
         let config = load_src(
@@ -4417,7 +4419,7 @@ service ingest {
              service afkd::discuss {\n  trigger interval { every 1s }\n  run { run_cmd \"true\" }\n}\n",
         );
         assert!(
-            config.services.iter().any(|s| s.name == "afkd::develop+1"),
+            config.services.iter().any(|s| s.name == "afkd::develop.1"),
             "the pool really did mint copies: {:?}",
             config.services.iter().map(|s| &s.name).collect::<Vec<_>>()
         );
@@ -4442,7 +4444,7 @@ service ingest {
         let home = std::path::Path::new("/home/ignored");
         assert_eq!(
             runs_base(&config, Some(home), &svc.root).join(name_segment(&svc.name)),
-            std::path::Path::new("/central/a__b__c")
+            std::path::Path::new("/central/a.b.c")
         );
     }
 
@@ -4460,14 +4462,57 @@ service ingest {
         assert!(!svc.persist_runs, "the service opted out");
         assert_eq!(
             ephemeral_scratch_root(std::path::Path::new("/ramdisk"), svc),
-            std::path::Path::new("/ramdisk/afkd/runs/a__b__c"),
+            std::path::Path::new("/ramdisk/afkd/runs/a.b.c"),
             "the live scratch base is temp-anchored and `runs_dir`-blind",
         );
         assert_eq!(
             scratch_root(&config, svc),
-            std::path::Path::new("/central/a__b__c"),
+            std::path::Path::new("/central/a.b.c"),
             "and the fault-relocation destination is still the `runs_dir` base",
         );
+    }
+
+    /// A namespaced PascalCase service with
+    /// `instances 3` runs copies `Afkd::Develop.0 … .2`, each writing under the one
+    /// `pkg.name` segment lang-v2 §3.6 fixes — `runs/afkd.develop.<i>` — under the default
+    /// state-dir anchor and under a `runs_dir` alike, with `AFKD_INSTANCE` its own suffix.
+    /// Hard-coded expectations, not re-derived through the seams.
+    #[test]
+    fn an_instances_copy_runs_under_its_dotted_identity() {
+        let body = "service Afkd::Develop {\n  instances 3\n  trigger none { }\n  \
+                    run { run_cmd \"true\" }\n}\n";
+        let config = load_src(body);
+        let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["Afkd::Develop.0", "Afkd::Develop.1", "Afkd::Develop.2"]
+        );
+        let central = load_src(&format!("runs_dir \"/central\"\n{body}"));
+        let home = std::path::Path::new("/home/u/.local/state/afkd");
+        for (i, (svc, relocated)) in config.services.iter().zip(&central.services).enumerate() {
+            let dir = runs_base(&config, Some(home), &svc.root).join(name_segment(&svc.name));
+            assert_eq!(
+                dir,
+                home.join(paths::RUNS_LEAF)
+                    .join(format!("afkd.develop.{i}"))
+            );
+            assert!(
+                dir.ends_with(format!("runs/afkd.develop.{i}")),
+                "{}",
+                dir.display()
+            );
+            assert_eq!(
+                scratch_root(&central, relocated),
+                std::path::Path::new(&format!("/central/afkd.develop.{i}")),
+            );
+            let instance = svc.env.iter().find(|b| b.name == afkd_config::ENV_INSTANCE);
+            assert_eq!(
+                instance.map(|b| b.value.as_str()),
+                Some(&*i.to_string()),
+                "{}",
+                svc.name
+            );
+        }
     }
 
     #[test]

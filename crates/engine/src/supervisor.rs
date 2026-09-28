@@ -21,7 +21,7 @@ use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
 
-use afkd_config::{instance_family, Step};
+use afkd_config::{fold_name, instance_family, Step};
 
 use crate::active_runs::ActiveRuns;
 use crate::clock::Clock;
@@ -1532,13 +1532,17 @@ fn dispatch_control(
     if scope == ControlScope::Family {
         if let Some((verb, base)) = fanned(&command) {
             let members = instance_family(base, services.keys().map(String::as_str));
-            // One member is an ordinary service, and **no** member means the base itself
-            // is not in the table — a family is defined by its base, so the command falls
-            // through to the single dispatch and hits its unknown-name `NoOp` even if
-            // suffixed copies are live. Not reachable in practice (a removal arrives
-            // through reconcile, which removes a family together), and the right reading
-            // if it ever were: nothing here names a service the operator did not.
-            if members.len() > 1 {
+            // The operand alone is an ordinary service, which takes the single dispatch
+            // unchanged. **No** member means no copy 0 is in the table — a family is
+            // anchored on its copy 0, so the command falls through to the single dispatch
+            // and hits its unknown-name `NoOp` even if other copies are live. Not
+            // reachable in practice (a removal arrives through reconcile, which removes a
+            // family together), and the right reading if it ever were: nothing here names
+            // a service the operator did not. Anything else fans out — including an
+            // `auto` pool whose only live copy is `bosse.0`, a family of one that is not
+            // the operand's own name.
+            let alone = members.len() == 1 && fold_name(&members[0]) == fold_name(base);
+            if !members.is_empty() && !alone {
                 dispatch_family(
                     verb,
                     ack,
@@ -1883,7 +1887,7 @@ fn dispatch_control(
             if removed {
                 services.remove(&name);
                 // Pool copy names are recycled (ADR-0047): without this a re-created
-                // `pool+1` would inherit the retired copy's due instant and run at once.
+                // `pool.1` would inherit the retired copy's due instant and run at once.
                 // Only on the branch that really removes — clearing on the no-op would
                 // wipe a live service's record.
                 clear_due(due, &name);
@@ -6659,7 +6663,7 @@ mod tests {
     #[test]
     fn a_remove_forgets_the_retired_copys_record() {
         // ADR-0047's `auto` pool recycles copy names, so without this a re-created
-        // `pool+1` would inherit the retired copy's due instant and run on arrival. The
+        // `pool.1` would inherit the retired copy's due instant and run on arrival. The
         // clear rides the branch that actually removes: a `Remove` that finds a live
         // service is a no-op and must leave its record alone.
         let reporter: Arc<dyn Reporter> = Arc::new(RecordingReporter::new());
@@ -9855,10 +9859,11 @@ mod tests {
 
     // ---- ADR-0047 #8: a base name addresses the whole instance family ------------
 
-    /// The `bosse` family plus the neighbour that must never be caught by it: `bossey+1`
-    /// shares a prefix but is `bossey`'s copy, and `bosse_2` is an ordinary authored name.
-    const FAMILY: &[&str] = &["bosse", "bosse+1", "bosse+2"];
-    const OUTSIDERS: &[&str] = &["bossey+1", "bosse_2"];
+    /// The `bosse` family plus the neighbours that must never be caught by it: `bossey.1`
+    /// shares a prefix but is `bossey`'s copy, `bosse_2` is an ordinary authored name, and
+    /// `bosse.10` is past the cap, so no mint produced it.
+    const FAMILY: &[&str] = &["bosse.0", "bosse.1", "bosse.2"];
+    const OUTSIDERS: &[&str] = &["bossey.1", "bosse_2", "bosse.10"];
 
     /// One member of the family fixture: a recording service that parks at its gate, and
     /// the tag log its `init`/`run`/`cleanup` bodies land in.
@@ -9923,22 +9928,22 @@ mod tests {
             wait_for(&events, &format!("armed:{name}"));
         }
 
-        let (copy, copy_log) = family_member("bosse+3");
+        let (copy, copy_log) = family_member("bosse.3");
         sender.send(ServiceControl::Insert(Box::new(copy)));
         assert_eq!(
             awaited(
                 &sender,
                 ServiceControl::Start {
-                    name: "bosse+3".into(),
+                    name: "bosse.3".into(),
                     recipe: None,
                 },
                 &stop,
             ),
             LifecycleOutcome::Completed,
         );
-        wait_for(&events, "armed:bosse+3");
+        wait_for(&events, "armed:bosse.3");
         logs.push(copy_log);
-        let members: Vec<&str> = FAMILY.iter().copied().chain(["bosse+3"]).collect();
+        let members: Vec<&str> = FAMILY.iter().copied().chain(["bosse.3"]).collect();
 
         // `afkd_trigger bosse`: one forced run **per live copy**, the honest reading of
         // "force a run of this service" when the service is four copies.
@@ -10029,6 +10034,27 @@ mod tests {
                 "{name} was armed once, at boot, and never touched again",
             );
         }
+
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn a_family_of_copy_zero_alone_is_still_reached() {
+        // An `instances auto` pool with nothing minted yet: only `bosse.0` is live, so the
+        // family of `bosse` has one member that is **not** the operand's own name. The
+        // single dispatch would look `bosse` up, find nothing and answer `NoOp`; the family
+        // dispatch reaches copy 0 and parks it.
+        let stop = StopToken::new();
+        let (copy0, _log) = family_member("bosse.0");
+        let (sender, events, signals, run) = spawn_run(vec![copy0]);
+        wait_for(&events, "armed:bosse.0");
+
+        assert_eq!(
+            family_awaited(&sender, ServiceControl::Stop("bosse".into()), &stop),
+            LifecycleOutcome::Completed,
+        );
+        wait_for(&events, "paused:bosse.0:true");
 
         signals.release();
         assert_eq!(run.join().unwrap(), Shutdown::Graceful);

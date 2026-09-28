@@ -32,7 +32,7 @@
 //! 7. [`namespaced_service_writes_and_reads_one_segment`] — the run-dir **writer**
 //!    ([`crate::scratch_root`]'s composition) and the on-attach **reader**
 //!    ([`backfill_latest_runs`]) derive a namespaced service's path segment independently, so
-//!    they must land on the same `__`-encoded directory over one shared fixture.
+//!    they must land on the same `.`-encoded directory over one shared fixture.
 //! 8. [`a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces`] — one service's card is
 //!    pulled by two frames: a reload's `dropped` verdict and the out-of-band
 //!    [`Meta::Dropped`](crate::proto::Meta::Dropped) an orphan's stop edge broadcasts. Same
@@ -1327,7 +1327,7 @@ fn namespaced_service_writes_and_reads_one_segment() {
         .join(afkd_config::name_segment(&svc.name));
     assert_eq!(
         written,
-        home.path().join(RUNS_LEAF).join("lunchbox__eu-1__部署2"),
+        home.path().join(RUNS_LEAF).join("lunchbox.eu-1.部署2"),
         "the writer encodes every `::`, and nothing else, into one path segment",
     );
 
@@ -1566,7 +1566,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
 }
 
 /// A minted `instances auto` copy of the fixture's `older::chore_backup` base: namespaced,
-/// `+1`-suffixed, and carrying the base's own group/icon/trigger — the seed the daemon
+/// `.1`-suffixed, and carrying the base's own group/icon/trigger — the seed the daemon
 /// builds through `service_state` and pushes on a spawn.
 fn minted_copy() -> ServiceState {
     let base = orphan_group_snapshot()
@@ -1574,7 +1574,7 @@ fn minted_copy() -> ServiceState {
         .find(|s| s.name == "older::chore_backup")
         .expect("the fixture defines the base");
     ServiceState {
-        name: "older::chore_backup+1".to_string(),
+        name: "older::chore_backup.1".to_string(),
         state: "starting".to_string(),
         ..base
     }
@@ -1649,7 +1649,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
     );
 
     // Parity, half two: the group rollups, including the untouched neighbours — the copy
-    // joins its base's group rather than minting a group of its own off the `+1` suffix.
+    // joins its base's group rather than minting a group of its own off the `.1` suffix.
     for group in ["gamla", "gamla::djup", "gamlaste"] {
         assert_eq!(
             group_members(&spawn, group),
@@ -1717,7 +1717,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
     let home = tempfile::tempdir().expect("tempdir");
     let real = run_dir(
         home.path(),
-        "lunchbox__develop",
+        "lunchbox.develop",
         "260722-195851-card-OiK8vKh1-1",
     );
     write_trace_jsonl(&real, &parity_events());
@@ -1727,7 +1727,7 @@ fn the_local_and_remote_activity_seeds_read_the_same_wire_value() {
     )
     .expect("write log");
     set_mtime(&real, 1_000);
-    let arming = run_dir(home.path(), "lunchbox__develop", "260723-024614");
+    let arming = run_dir(home.path(), "lunchbox.develop", "260723-024614");
     std::fs::write(arming.join(RUN_LOG_FILE), b"").expect("empty run.log");
     set_mtime(&arming, 3_000);
 
@@ -1840,7 +1840,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
 
     let home = tempfile::tempdir().expect("tempdir");
     let plant = |run: &str, events: &[TraceEvent], mtime: u64| {
-        let dir = run_dir(home.path(), "lunchbox__develop", run);
+        let dir = run_dir(home.path(), "lunchbox.develop", run);
         write_trace_jsonl(&dir, events);
         set_mtime(&dir, mtime);
     };
@@ -1870,7 +1870,7 @@ fn the_local_and_remote_run_history_seeds_read_the_same_wire_value() {
         4_000,
     );
     // The arming dir the daemon minted at its last restart: no trace at all, newest by mtime.
-    let arming = run_dir(home.path(), "lunchbox__develop", "260819-111500");
+    let arming = run_dir(home.path(), "lunchbox.develop", "260819-111500");
     std::fs::write(arming.join(RUN_LOG_FILE), b"").expect("empty run.log");
     set_mtime(&arming, 5_000);
 
@@ -2302,7 +2302,7 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
         dropped: names(&["solo"]),
         order: names(&[
             "older::chore_backup",
-            "older::chore_backup+1",
+            "older::chore_backup.1",
             "gamla::djup::清理",
             "gamlaste::rutin",
         ]),
@@ -2420,7 +2420,7 @@ pub(crate) const RUN_LOG_LINE: &str = "260905 10:18:31.250 [lunchbox::develop] c
 pub(crate) const CORPUS_QUALIFIED: &str = "lunchbox::develop";
 
 /// Its on-disk segment — the spelling the listing prints, and the one `afkd trace` resolves.
-pub(crate) const CORPUS_SEGMENT: &str = "lunchbox__develop";
+pub(crate) const CORPUS_SEGMENT: &str = "lunchbox.develop";
 
 /// The same service shouted. A name's identity ignores case, so this is a **third**
 /// spelling of one corpus, not a fourth service — the reader that folds it wrong starts a
@@ -2429,7 +2429,7 @@ pub(crate) const CORPUS_SHOUTED: &str = "LUNCHBOX::DEVELOP";
 
 /// The corpus fixture's `instances auto` pool copy: a real service no config lists, so its
 /// segment is the *only* name anything can give it.
-pub(crate) const CORPUS_POOL_COPY: &str = "afkd__discuss+1";
+pub(crate) const CORPUS_POOL_COPY: &str = "afkd.discuss.1";
 
 /// A closed run root — one work node, so `records_a_run` says *run*. The label is
 /// multi-line and non-ASCII, the class of content a real run's command carries.
@@ -2504,7 +2504,7 @@ pub(crate) fn write_corpus_run(
 ///   both stamped **newer** than every run it holds, so a reader that capped before filtering
 ///   would list the service as empty;
 /// - a flat single-run service, so the grouping has a second group to order against;
-/// - an `instances auto` **pool copy** (`afkd__discuss+1`), a service no config lists and only
+/// - an `instances auto` **pool copy** (`afkd.discuss.1`), a service no config lists and only
 ///   its segment can name;
 /// - a `Skipped` root (a false guard, which the daemon reported as a successful run).
 ///

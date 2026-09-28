@@ -464,7 +464,7 @@ pub(crate) fn run_listing(service_runs: &Path, n: usize) -> Vec<RunEntry> {
 /// Which services have a run corpus: the directory entries directly under
 /// `<state dir>/runs/`, name-sorted so a listing over the whole corpus is deterministic.
 ///
-/// These are **on-disk segments** (`afkd__discuss+1`), not registry names: `name_segment` is
+/// These are **on-disk segments** (`afkd.discuss.1`), not registry names: `name_segment` is
 /// deliberately not reversible (`afkd_config::namespace`), and this reader has no config to
 /// consult anyway — which is what lets it name a pool copy no config lists. Best-effort: an
 /// unreadable base yields nothing, and a stray file is not a service.
@@ -1429,7 +1429,7 @@ mod tests {
         // A sandboxed service reloaded by a daemon restart persists a runless `init`/
         // `cleanup` lifecycle dir (a lone `sandbox` open/close), newer than its last real monthly
         // run. The seed must skip the reload dir and land on the run — never report the reload
-        // instant as `Last Activity`. A plain (non-namespaced) service so the `::`→`__` dir
+        // instant as `Last Activity`. A plain (non-namespaced) service so the `::`→`.` dir
         // encoding — its own tested concern — never sits between the writer and the readers here.
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("digest");
@@ -1530,7 +1530,7 @@ mod tests {
         // Over one disk holding a runless sandbox lifecycle dir (newest) beside a real
         // run, both consumers exclude the *same* dir — the lifecycle takes no tree slot **and**
         // is not the seed's anchor. The cmd-under-sandbox counterpart, a genuine work node, still
-        // does both. A plain (non-namespaced) service so the `::`→`__` dir encoding — its own
+        // does both. A plain (non-namespaced) service so the `::`→`.` dir encoding — its own
         // tested concern — never sits between the writer and the reader here.
         let home = tempfile::tempdir().expect("tempdir");
         let base = home.path().join(RUNS_LEAF).join("digest");
@@ -1726,7 +1726,7 @@ mod tests {
 
     #[test]
     fn the_real_two_generation_window_folds_the_newer_generation_intact() {
-        // Over the id ranges of one service's `<state dir>/runs/afkd__discuss/`: gen A's window survivors are its **high** ids
+        // Over the id ranges of one service's `<state dir>/runs/afkd.discuss/`: gen A's window survivors are its **high** ids
         // (115..206 / 207..227 / 228..266 — its low-id dirs having aged out), then today's gen B
         // (2..53 / 54..119 / 120..131 / 132..169 / 170..204, the last still running). Each run is
         // the real nested shape (sandbox → workflow → agent → tool leaves), not a lone node, so
@@ -1734,7 +1734,7 @@ mod tests {
         // id 115 reopened gen A's id 115 **mid-run**, wiping 265 nodes together with the live
         // run's own ancestors and re-rooting every later event (nodes=90, roots=8).
         let home = tempfile::tempdir().expect("tempdir");
-        let base = home.path().join(RUNS_LEAF).join("afkd__discuss");
+        let base = home.path().join(RUNS_LEAF).join("afkd.discuss");
         let gen_a = [(115, 206), (207, 227), (228, 266)];
         let gen_b = [(2, 53), (54, 119), (120, 131), (132, 169), (170, 204)];
 
@@ -1745,7 +1745,7 @@ mod tests {
             all_events.extend(events.clone());
             let dir = write_trace_run(
                 home.path(),
-                "afkd__discuss",
+                "afkd.discuss",
                 &format!("260725-08581{i}-card-WOvS53gF-1"),
                 &events,
             );
@@ -1758,7 +1758,7 @@ mod tests {
             all_events.extend(events.clone());
             let dir = write_trace_run(
                 home.path(),
-                "afkd__discuss",
+                "afkd.discuss",
                 &format!("260726-07110{i}-card-0i36mqOA-1"),
                 &events,
             );
@@ -2251,8 +2251,8 @@ mod tests {
     #[test]
     fn a_namespaced_service_backfills_from_the_encoded_dir() {
         // A namespaced service (`ns::name`, ADR-0072) keeps its qualified identity on the wire
-        // but writes to the `__`-encoded dir, so the on-attach reader must look there. Plant the
-        // real run under the **literal** `lunchbox__digest` (no re-derivation through the seam)
+        // but writes to the `.`-encoded dir, so the on-attach reader must look there. Plant the
+        // real run under the **literal** `lunchbox.digest` (no re-derivation through the seam)
         // with an adversarial multi-line/unicode label, and a decoy under the legacy literal
         // `lunchbox::digest` — the migration decision says old dirs simply stop being read, so
         // nothing of the decoy may reach the card.
@@ -2260,7 +2260,7 @@ mod tests {
         let run = "260721-171415-card-4uXsZDD0-1";
         let encoded = write_trace_run(
             home.path(),
-            "lunchbox__digest",
+            "lunchbox.digest",
             run,
             &root_events(
                 1,
@@ -2334,17 +2334,17 @@ mod tests {
         // A failed run raises the run count, the fault count **and** the
         // cumulative wall time — the service really did spend it running — but stays out of the
         // total the average divides. Realistic multi-minute runs, and a namespaced service so the
-        // `::`->`__` encoding is exercised by the same call the daemon makes.
+        // `::`->`.` encoding is exercised by the same call the daemon makes.
         let scratch = tempfile::tempdir().expect("tempdir");
         write_trace_run(
             scratch.path(),
-            "lunchbox__develop",
+            "lunchbox.develop",
             "260819-093015-card-70qVKLzs-1",
             &crate::parity::run_history_events(NodeStatus::Ok, 90_000),
         );
         write_trace_run(
             scratch.path(),
-            "lunchbox__develop",
+            "lunchbox.develop",
             "260819-101500-card-70qVKLzs-2",
             &crate::parity::run_history_events(NodeStatus::Failed, 60_000),
         );

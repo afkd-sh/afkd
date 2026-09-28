@@ -674,14 +674,14 @@ pub enum ConfigError {
         line: usize,
     },
 
-    /// A definition took a name that a service's `instances N >= 2` — or its
-    /// `instances auto` pool — reserves for its copies (ADR-0047). Expansion mints
-    /// `<base>+1 … <base>+(N-1)` and an `auto` pool mints the same names at run time, so
-    /// a hand-written `worker+1` beside `service worker { instances 2 }` would silently
-    /// become a duplicate after the check for those has already run. **Any** digit
-    /// suffix is reserved — `+0` included, though the base is never suffixed — not only
-    /// an in-range one, so raising a count later can never collide silently; the
-    /// reservation spans the one definition namespace, so a `workflow worker+1` is the
+    /// A definition took a name reserved for a service's `instances` copies — a fixed
+    /// count's or an `instances auto` pool's (ADR-0047, lang-v2 §12.5). Expansion mints
+    /// `<base>.0 … <base>.(N-1)` and an `auto` pool mints the same names at run time, so
+    /// a hand-written `worker.1` beside `service worker { instances 2 }` would silently
+    /// become a duplicate after the check for those has already run. Every mintable
+    /// name, `<base>.0` to `<base>.9`, is reserved beside any service, not only an
+    /// in-range one, so raising a count later can never collide silently; the
+    /// reservation spans the one definition namespace, so a `workflow worker.1` is the
     /// same fault. Located at the offending definition — the one the operator renames —
     /// and naming the base's line.
     #[error(
@@ -3812,7 +3812,7 @@ mod tests {
                 line: 21,
             },
             ConfigError::ReservedInstanceName {
-                name: "媒体-ingest+2".into(),
+                name: "媒体-ingest.2".into(),
                 base: "ops::媒体-ingest".into(),
                 base_line: 11,
                 line: 21,

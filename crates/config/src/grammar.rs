@@ -505,7 +505,7 @@ pub(crate) struct RawForEach {
 ///
 /// The two spellings share one naming scheme ([`crate::model::instance_name`]) and
 /// differ only in *when* the copies exist: a `Fixed(n)` expands into n whole services at
-/// load, while `Auto` yields the base alone and leaves the growing and retiring to the
+/// load, while `Auto` yields copy 0 alone and leaves the growing and retiring to the
 /// app's pool controller.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum RawInstances {
@@ -565,7 +565,7 @@ pub(crate) struct RawService {
     /// suffix). A parsed count is unbounded here — the `1..=MAX_INSTANCES` range
     /// is a `validate` bounds check ([`crate::validate`]) reporting against this one
     /// authored block, and the N-fold textual expansion happens at lower/resolve time.
-    /// `Auto` expands to the base alone and stamps [`crate::model::Service::pool`], the
+    /// `Auto` expands to copy 0 alone and stamps [`crate::model::Service::pool`], the
     /// one thing runtime learns about `instances`.
     pub instances: RawInstances,
     /// The service-level environment baseline (`env { … }`, ADR-0023); empty by
@@ -1198,7 +1198,7 @@ impl<'t> Productions<'t> {
         // today's service, whose faulted runs are cosmetic and whose next run comes
         // anyway.
         let mut stop_on_error = false;
-        // ADR-0047: absent ⇒ `Fixed(1)`, a single service with no `+<i>` suffix.
+        // ADR-0047: absent ⇒ `Fixed(1)`, a single service with no `.<i>` suffix.
         let mut instances = RawInstances::Fixed(1);
         // ADR-0015 §2: the whole-service `sandbox NAME` sugar; absent ⇒ `None`.
         let mut sandbox: Option<String> = None;
@@ -6620,10 +6620,9 @@ service 媒体-ingest {
 ",
         )
         .unwrap();
-        // `instances 2` mints copy 0 under the authored name plus a `+1` sibling; the
-        // authored copy carries the lowered fields.
+        // `instances 2` mints copies `.0` and `.1`; copy 0 carries the lowered fields.
         let svc = &cfg.services[0];
-        assert_eq!(svc.name, "媒体-ingest");
+        assert_eq!(svc.name, "媒体-ingest.0");
         assert_eq!(svc.root, PathBuf::from("/srv/媒体"));
         assert_eq!(svc.init.len(), 1);
         assert_eq!(svc.on_trigger.len(), 1);

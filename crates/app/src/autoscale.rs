@@ -14,10 +14,12 @@
 //! admits somebody. That makes a narrowed lane a real throttle — `afkd_queue <lane>
 //! { parallelism 0 }` stops the pools on it, and widening it starts them again.
 //!
-//! The authored service is the **base** — index 0, unsuffixed, never minted and never
-//! retired. Everything above it is ephemeral: `<base>+1 … <base>+9`, named through the
-//! one [`instance_name`] rule a fixed `instances N` expands with, so a grown pool and a
-//! declared one agree name for name.
+//! The service the config expands is the pool's **base** — copy 0, named `<base>.0`
+//! from the start (lang-v2 §12.5), never minted and never retired. Everything above it
+//! is ephemeral: `<base>.1 … <base>.9`, named through the one [`instance_name`] rule a
+//! fixed `instances N` expands with, so a grown pool and a declared one agree name for
+//! name. The pool is keyed on copy 0's service name, so every sibling name is minted
+//! from the family base that name carries, through [`sibling`] alone.
 //!
 //! The invariant is a **live** pool's. Stopping the base parks the pool: it mints nothing
 //! more, and every ephemeral retires on its own cool-down, the last one included — there
@@ -43,7 +45,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use afkd_config::{instance_name, Config, PoolSpec, Service, ENV_INSTANCE, MAX_INSTANCES};
+use afkd_config::{
+    instance_base, instance_name, instance_split, Config, PoolSpec, Service, ENV_INSTANCE,
+    MAX_INSTANCES,
+};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::control::{ControlSender, ServiceControl};
@@ -114,7 +119,7 @@ enum Member {
 }
 
 /// The one action a tick may take on one pool. Both are **indices**, resolved to names
-/// through [`instance_name`] at the seam, so no name is ever spelled twice.
+/// through [`sibling`] at the seam, so no name is ever spelled twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     /// Mint the copy at this index (always `>= 1`: the base is never minted).
@@ -127,7 +132,9 @@ enum Action {
 /// One elastic pool: a base service and the copies grown above it.
 #[derive(Debug, Clone)]
 struct Pool {
-    /// The authored service's name — copy 0, and the pool's identity.
+    /// Copy 0's service name (`bosse.0`), and the pool's identity. Not the family base
+    /// the copies are named from: that is [`instance_base`] of this, which [`sibling`]
+    /// reads.
     base: String,
     /// The live members by index (`0` is the base). A member appears when it **arms**,
     /// so an `autostart false` or operator-parked base parks the pool with no special
@@ -179,7 +186,7 @@ impl Pool {
     /// The service name of this pool's copy `index` — the shared naming rule, never a
     /// second `format!`.
     fn name(&self, index: usize) -> String {
-        instance_name(&self.base, index)
+        sibling(&self.base, index)
     }
 
     /// The index of the copy being retired, without the instant it was committed — what
@@ -197,24 +204,31 @@ impl Pool {
     }
 }
 
-/// The index of `name` within the pool based at `base` — `Some(0)` for the base itself,
-/// `Some(k)` for `<base>+<k>`, `None` when the name belongs to another service entirely.
+/// The service name of copy `index` in the pool whose copy 0 is `copy0` — the **only**
+/// place this module mints a name. A pool is keyed on copy 0's name (`bosse.0`), so
+/// [`instance_name`] over the key itself would answer `bosse.0.1`; the sibling is named
+/// from the family base instead.
 ///
-/// The exact inverse of [`instance_name`], and the reason a pool never has to be told its
-/// members' names: the reservation check (`validate`) guarantees no *other* definition can
-/// take a `<base>+<digits>` name, so this mapping is unambiguous.
+/// Validate only ever stamps [`PoolSpec::Auto`] on a copy it named `<family>.0`, so the
+/// fallback to `copy0` itself is never taken; it keeps the fn total rather than
+/// panicking.
+fn sibling(copy0: &str, index: usize) -> String {
+    instance_name(instance_base(copy0).unwrap_or(copy0), index)
+}
+
+/// The index of `name` within the pool whose copy 0 is `base` — `Some(k)` for
+/// `<family>.<k>`, copy 0 included, and `None` when the name belongs to another service
+/// entirely.
+///
+/// The inverse of [`sibling`], read through the one [`instance_split`] parser, and the
+/// reason a pool never has to be told its members' names: the reservation check
+/// (`validate`) guarantees no *other* definition can take a `<family>.<index>` name, so
+/// this mapping is unambiguous.
 fn instance_index(base: &str, name: &str) -> Option<usize> {
-    if name == base {
-        return Some(0);
-    }
-    let digits = name.strip_prefix(base)?.strip_prefix('+')?;
-    // Reject an empty tail and a non-digit one; `+01` would not round-trip through
-    // `instance_name`, so it is not this pool's copy either.
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let index: usize = digits.parse().ok()?;
-    (instance_name(base, index) == name).then_some(index)
+    let family = instance_base(base)?;
+    instance_split(name)
+        .filter(|(copy_of, _)| *copy_of == family)
+        .map(|(_, index)| index)
 }
 
 /// **The policy**, whole and pure: what one pool should do this tick, given the moment
@@ -359,7 +373,7 @@ fn pool_order(config: &Config, ephemerals: &BTreeMap<String, BTreeSet<usize>>) -
     for svc in &config.services {
         order.push(svc.name.clone());
         if let Some(indices) = ephemerals.get(&svc.name) {
-            order.extend(indices.iter().map(|k| instance_name(&svc.name, *k)));
+            order.extend(indices.iter().map(|k| sibling(&svc.name, *k)));
         }
     }
     order
@@ -564,7 +578,7 @@ impl Autoscale {
         };
         if let Some(index) = expired {
             self.daemon.service(
-                &instance_name(base, index),
+                &sibling(base, index),
                 "stop did not settle",
                 Some("the pool may retire another copy"),
             );
@@ -660,7 +674,7 @@ impl Autoscale {
     /// stop a hopeless pool after [`MINT_CRASH_LIMIT`] tries.
     fn mint_failed(&self, base: &str, index: usize, why: &str) {
         self.daemon
-            .service(&instance_name(base, index), "spawn failed", Some(why));
+            .service(&sibling(base, index), "spawn failed", Some(why));
         let gave_up = {
             let mut pools = self.pools();
             match pools.get_mut(base) {
@@ -712,7 +726,7 @@ impl Autoscale {
     /// - otherwise ⇒ leave it alone. An unrelated reload must not touch a live pool.
     ///
     /// A newly-`auto` service gets a fresh pool whose `taken` is pre-loaded with any
-    /// live `<base>+<k>` the previous config declared, so the first mint cannot collide
+    /// live `<family>.<k>` the previous config declared, so the first mint cannot collide
     /// with a service the reload left running.
     pub(crate) fn on_reload(&self, new: &Config, result: &Reconcile, running: &HashSet<String>) {
         *self.config.lock().unwrap_or_else(|p| p.into_inner()) = Arc::new(new.clone());
@@ -888,12 +902,12 @@ fn live_by_base(config: &Config, running: &HashSet<String>) -> BTreeMap<String, 
         .collect()
 }
 
-/// The copy of `source` a mint arms: renamed through the shared rule, its `AFKD_INSTANCE`
-/// rewritten to its own index, and its `pool` cleared — a copy is not a base, and must
-/// never be pooled itself.
+/// The copy of `source` (the pool's copy 0) a mint arms: renamed through [`sibling`], its
+/// `AFKD_INSTANCE` rewritten to its own index, and its `pool` cleared — a copy is not a
+/// base, and must never be pooled itself.
 fn instance_copy(source: &Service, index: usize) -> Service {
     let mut copy = source.clone();
-    copy.name = instance_name(&source.name, index);
+    copy.name = sibling(&source.name, index);
     copy.pool = None;
     for binding in &mut copy.env {
         if binding.name == ENV_INSTANCE {
@@ -910,7 +924,7 @@ fn instance_copy(source: &Service, index: usize) -> Service {
 /// factory re-runs.
 ///
 /// A service already carrying the copy's name is **replaced** in place rather than
-/// duplicated — an `instances N → auto` expansion can have authored the `+N` name the
+/// duplicated — an `instances N → auto` expansion can have authored the `.N` name the
 /// pool is minting, and a roster (or a build) must not see it twice.
 fn mint_config(config: &Config, copy: &Service) -> Config {
     let mut cfg = config.clone();
@@ -1206,24 +1220,33 @@ mod tests {
 
     impl Harness {
         fn new(src: &str) -> Self {
-            Self::over(src, Arc::new(DaemonLog::disabled()))
+            Self::over(src, Arc::new(DaemonLog::disabled()), true)
         }
 
         /// A harness whose transcript is written to `home`, for the tests that read a
         /// narration line back with [`daemon_log`]. The file sink flushes per line on the
         /// calling thread, so a line a `tick` emits is on disk when `tick` returns.
         fn logging(src: &str, home: &std::path::Path) -> Self {
-            Self::over(
-                src,
-                Arc::new(DaemonLog::start(
-                    home,
-                    LogFormat::Console,
-                    Arc::new(afkd_system::SystemLogClock::new()),
-                )),
-            )
+            Self::over(src, Self::transcript(home), true)
         }
 
-        fn over(src: &str, daemon: Arc<DaemonLog>) -> Self {
+        /// [`Self::logging`] with the build handles never attached, so every mint takes
+        /// the `the build handles are not attached` refusal — the one `spawn failed` path
+        /// a test can reach without breaking a real build.
+        fn logging_unattached(src: &str, home: &std::path::Path) -> Self {
+            Self::over(src, Self::transcript(home), false)
+        }
+
+        /// A daemon log writing its transcript to `home`.
+        fn transcript(home: &std::path::Path) -> Arc<DaemonLog> {
+            Arc::new(DaemonLog::start(
+                home,
+                LogFormat::Console,
+                Arc::new(afkd_system::SystemLogClock::new()),
+            ))
+        }
+
+        fn over(src: &str, daemon: Arc<DaemonLog>, attach: bool) -> Self {
             let clock = ManualClock::new();
             let status = Arc::new(HeadlessReporter::new(
                 Arc::new(crate::headless::InterruptInbox::new()),
@@ -1244,13 +1267,15 @@ mod tests {
             // The real retained handles, so a mint genuinely goes through
             // `build_selected` rather than degrading to the "no handles" refusal — the
             // `Insert`/`Start` pair these tests read back is the production one.
-            autoscale.attach_build(
-                Arc::new(ProviderRegistry::builtin()),
-                ChildProcessGroups::new(),
-                ActiveRuns::new(),
-                QueueRegistry::new(),
-                LogFormat::Console,
-            );
+            if attach {
+                autoscale.attach_build(
+                    Arc::new(ProviderRegistry::builtin()),
+                    ChildProcessGroups::new(),
+                    ActiveRuns::new(),
+                    QueueRegistry::new(),
+                    LogFormat::Console,
+                );
+            }
             Self {
                 autoscale,
                 controls,
@@ -1324,7 +1349,7 @@ mod tests {
 
     /// A pool with `members`, no in-flight action, `taken` derived from the members.
     fn pool_with(members: &[(usize, Member)]) -> Pool {
-        let mut pool = Pool::new("bosse".to_string());
+        let mut pool = Pool::new("bosse.0".to_string());
         for (index, member) in members {
             pool.members.insert(*index, *member);
             pool.taken.insert(*index);
@@ -1557,7 +1582,7 @@ mod tests {
         for offset in [Duration::ZERO, TEST_COOL_DOWN, TEST_COOL_DOWN * 100] {
             let at = now + offset;
             assert_eq!(
-                decide(&Pool::new("bosse".into()), at, TEST_COOL_DOWN),
+                decide(&Pool::new("bosse.0".into()), at, TEST_COOL_DOWN),
                 None,
                 "a pool that never armed at all, at {offset:?}",
             );
@@ -1705,29 +1730,38 @@ mod tests {
 
     #[test]
     fn instance_index_inverts_the_naming_rule_and_rejects_everything_else() {
-        // The fold's whole addressing scheme. Round-trip every in-range index — over a
-        // base that itself contains an underscore too, a shape the `+` rule no longer has
-        // to reason about — then the shapes that are *not* this pool's copies: another
-        // service, a non-digit tail, a non-canonical `+01`, a deeper suffix that belongs
-        // to another base, and the retired `_1` spelling, now an ordinary foreign name.
-        for base in ["bosse", "ops::bosse", "shard_worker", "shard_worker2"] {
+        // The fold's whole addressing scheme, keyed on copy 0's name as the pool is.
+        // Round-trip every in-range index through `sibling` — over a namespaced base and
+        // bases carrying an underscore and a digit — then the shapes that are *not* this
+        // pool's copies: another service, the bare family name, a non-digit tail, an
+        // empty tail, a non-canonical `.01`, a deeper suffix that belongs to another base,
+        // an index past the cap, and v1's retired `+1` spelling.
+        for base in [
+            "bosse.0",
+            "ops::bosse.0",
+            "shard_worker.0",
+            "shard_worker2.0",
+        ] {
             for k in 0..MAX_INSTANCES {
-                assert_eq!(instance_index(base, &instance_name(base, k)), Some(k));
+                let name = sibling(base, k);
+                assert_eq!(instance_index(base, &name), Some(k), "{name}");
+                assert!(
+                    !name.contains(".0."),
+                    "a sibling is named from the family, never the key: {name}"
+                );
             }
-            for other in [
-                "other",
-                "bosse",
-                "bosse+x",
-                "bosse+",
-                "bosse+01",
-                "bosse+1+2",
-                "bosse_1",
-            ] {
-                if other == instance_name(base, 0) {
-                    continue;
-                }
-                assert_eq!(instance_index(base, other), None, "{base} vs {other}");
-            }
+        }
+        for other in [
+            "other",
+            "bosse",
+            "bosse.x",
+            "bosse.",
+            "bosse.01",
+            "bosse.1.2",
+            "bosse.10",
+            "bosse+1",
+        ] {
+            assert_eq!(instance_index("bosse.0", other), None, "{other}");
         }
     }
 
@@ -1737,8 +1771,8 @@ mod tests {
     /// every close below starts from.
     fn waiting_at_the_door() -> Harness {
         let h = Harness::new(HELD);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.queue_waiting("bosse", "hold");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.queue_waiting("bosse.0", "hold");
         h
     }
 
@@ -1748,17 +1782,17 @@ mod tests {
         // fault: `Busy` is what rule 5 mints *against*, so a lane that admits nothing
         // would grow the pool instead of slowing it.
         let h = waiting_at_the_door();
-        assert_eq!(h.members("bosse"), vec![(0, Member::Queued)]);
+        assert_eq!(h.members("bosse.0"), vec![(0, Member::Queued)]);
         assert_ne!(
-            h.members("bosse")[0].1,
+            h.members("bosse.0")[0].1,
             Member::Busy,
             "a wait at a door is not work",
         );
 
         // A second beat parking on the same lane writes the same state — the fold carries
         // no clock and no depth, so a repeat is inert.
-        h.autoscale.queue_waiting("bosse", "hold");
-        assert_eq!(h.members("bosse"), vec![(0, Member::Queued)]);
+        h.autoscale.queue_waiting("bosse.0", "hold");
+        assert_eq!(h.members("bosse.0"), vec![(0, Member::Queued)]);
 
         // And the tick that reads it holds: no `Insert`/`Start` at all.
         let _ = h.drain();
@@ -1776,17 +1810,17 @@ mod tests {
         // lane's grant is strictly followed by the run's own start — `Idle → Queued →
         // Busy`, one direction.
         let h = waiting_at_the_door();
-        h.autoscale.run_started("bosse");
-        assert_eq!(h.members("bosse"), vec![(0, Member::Busy)]);
+        h.autoscale.run_started("bosse.0");
+        assert_eq!(h.members("bosse.0"), vec![(0, Member::Busy)]);
 
         // The claim-bearing path: the beat raises `check_started` the instant it wins the
         // lane, having claimed nothing yet. The idle spell starts at the **door-exit**, so
         // the cool-down runs from here rather than from the arm before the wait.
         let h = waiting_at_the_door();
         h.clock.advance(TEST_COOL_DOWN);
-        h.autoscale.check_started("bosse");
+        h.autoscale.check_started("bosse.0");
         assert_eq!(
-            h.members("bosse"),
+            h.members("bosse.0"),
             vec![(
                 0,
                 Member::Idle {
@@ -1800,8 +1834,8 @@ mod tests {
         // edge lands microseconds later and folds `Retiring`, so a doomed waiter is never
         // counted as capacity.
         let h = waiting_at_the_door();
-        h.autoscale.service_stopping("bosse");
-        assert_eq!(h.members("bosse"), vec![(0, Member::Retiring)]);
+        h.autoscale.service_stopping("bosse.0");
+        assert_eq!(h.members("bosse.0"), vec![(0, Member::Retiring)]);
     }
 
     #[test]
@@ -1828,7 +1862,7 @@ mod tests {
             "a lane of one settles at the base plus one at the door",
         );
 
-        // The `+1 … +9` walk a pool takes: every copy busy but one at the door.
+        // The `.1 … .9` walk a pool takes: every copy busy but one at the door.
         let mut members: Vec<(usize, Member)> = (0..4).map(|k| (k, Member::Busy)).collect();
         members[2].1 = Member::Queued;
         assert_eq!(
@@ -1903,16 +1937,16 @@ mod tests {
         // the real `Reporter` surface through many such beats, ticking between each, and
         // assert the controller sent nothing at all and the pool is still one copy.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
+        h.autoscale.service_armed("bosse.0");
         let _ = h.drain();
         for _ in 0..50 {
-            h.autoscale.check_started("bosse");
+            h.autoscale.check_started("bosse.0");
             h.autoscale.tick();
-            h.autoscale.check_finished("bosse");
+            h.autoscale.check_finished("bosse.0");
             h.autoscale.tick();
         }
         assert_eq!(h.drain(), Vec::<String>::new(), "a poll is not occupation");
-        assert_eq!(h.members("bosse").len(), 1);
+        assert_eq!(h.members("bosse.0").len(), 1);
     }
 
     #[test]
@@ -1921,20 +1955,20 @@ mod tests {
         // spare poller would poll itself immortal and no pool would ever shrink. Idle a
         // spare, poll it across the whole cool-down, and assert it still retires.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         for _ in 0..10 {
             h.clock.advance(TEST_COOL_DOWN / 5);
-            h.autoscale.check_started("bosse+1");
-            h.autoscale.check_finished("bosse+1");
-            h.autoscale.check_started("bosse");
-            h.autoscale.check_finished("bosse");
+            h.autoscale.check_started("bosse.1");
+            h.autoscale.check_finished("bosse.1");
+            h.autoscale.check_started("bosse.0");
+            h.autoscale.check_finished("bosse.0");
         }
         let _ = h.drain();
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse+1".to_string()],
+            vec!["Stop:bosse.1".to_string()],
             "the spare cooled down under its own beats",
         );
     }
@@ -1946,30 +1980,34 @@ mod tests {
         // stopped for being idle. The commit re-reads the member and abandons the retire
         // — no slot taken, no `Stop` sent, the member left exactly as the fold wrote it.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         h.clock.advance(TEST_COOL_DOWN);
         let _ = h.drain();
 
-        h.autoscale.run_started("bosse+1");
+        h.autoscale.run_started("bosse.1");
         assert_eq!(
-            h.autoscale.commit_retire("bosse", 1),
+            h.autoscale.commit_retire("bosse.0", 1),
             None,
             "it is busy now"
         );
         assert_eq!(h.drain(), Vec::<String>::new(), "and nothing was sent");
-        assert_eq!(h.members("bosse")[1], (1, Member::Busy), "not overwritten");
-        assert_eq!(h.autoscale.pools()["bosse"].retiring_index(), None);
+        assert_eq!(
+            h.members("bosse.0")[1],
+            (1, Member::Busy),
+            "not overwritten"
+        );
+        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), None);
 
         // The run ends and the copy is idle again: now the very same commit goes
         // through, taking the slot and marking the member.
-        h.autoscale.run_ok("bosse+1", Duration::ZERO);
+        h.autoscale.run_ok("bosse.1", Duration::ZERO);
         assert_eq!(
-            h.autoscale.commit_retire("bosse", 1),
-            Some(("bosse+1".to_string(), "idle past the cool-down")),
+            h.autoscale.commit_retire("bosse.0", 1),
+            Some(("bosse.1".to_string(), "idle past the cool-down")),
         );
-        assert_eq!(h.members("bosse")[1], (1, Member::Retiring));
-        assert_eq!(h.autoscale.pools()["bosse"].retiring_index(), Some(1));
+        assert_eq!(h.members("bosse.0")[1], (1, Member::Retiring));
+        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
     }
 
     #[test]
@@ -1988,13 +2026,13 @@ mod tests {
             }
             "#,
         );
-        h.autoscale.run_started("bosse+1");
+        h.autoscale.run_started("bosse.1");
         assert_eq!(
-            h.autoscale.commit_retire("bosse", 1),
-            Some(("bosse+1".to_string(), "pool base changed")),
+            h.autoscale.commit_retire("bosse.0", 1),
+            Some(("bosse.1".to_string(), "pool base changed")),
             "a forced drain retires a busy copy too",
         );
-        assert_eq!(h.members("bosse")[1], (1, Member::Retiring));
+        assert_eq!(h.members("bosse.0")[1], (1, Member::Retiring));
     }
 
     // --- the fold: the drain gate, the abandon release, the drop edge -----------
@@ -2006,13 +2044,13 @@ mod tests {
         // pool drains as ordinary services, no `Remove` goes into a supervisor that is
         // already joining threads, and a watching dashboard keeps its cards.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         let _ = h.drain();
 
         h.autoscale.draining();
-        h.autoscale.service_paused("bosse+1", true);
-        h.autoscale.service_paused("bosse", true);
+        h.autoscale.service_paused("bosse.1", true);
+        h.autoscale.service_paused("bosse.0", true);
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
@@ -2031,20 +2069,20 @@ mod tests {
         // neither capacity nor removable. The pool forgets the member, keeps its index
         // taken, and sends **no** `Remove` — but is free to act again.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         h.clock.advance(TEST_COOL_DOWN);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
 
-        h.autoscale.service_abandoned("bosse+1", "wedged");
+        h.autoscale.service_abandoned("bosse.1", "wedged");
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
             "a leaked thread's entry is never removed",
         );
         let pools = h.autoscale.pools();
-        let pool = pools.get("bosse").expect("pool");
+        let pool = pools.get("bosse.0").expect("pool");
         assert_eq!(pool.retiring_index(), None, "the pool is released");
         assert_eq!(pool.minting, None, "and nothing was minting to begin with");
         assert!(!pool.members.contains_key(&1), "the member is forgotten");
@@ -2053,28 +2091,28 @@ mod tests {
 
         // B3's second half: a wedged retire must not disable minting for the rest of the
         // run. Occupy the base and the pool grows again — around the poisoned index.
-        h.autoscale.run_started("bosse");
+        h.autoscale.run_started("bosse.0");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse+2".to_string(), "Start:bosse+2".to_string()]
+            vec!["Insert:bosse.2".to_string(), "Start:bosse.2".to_string()]
         );
     }
 
     // --- the retire slot's bound: a stop that never settles ---------------------
 
-    /// A base and two cooled spares, `bosse+2` given a strictly later idle stamp than
-    /// `bosse+1` so the shed order is *proved* rather than resting on a `min_by_key` tie.
-    /// The whole pool is cooled: at the tick after this, rule 6 wants `bosse+1`.
+    /// A base and two cooled spares, `bosse.2` given a strictly later idle stamp than
+    /// `bosse.1` so the shed order is *proved* rather than resting on a `min_by_key` tie.
+    /// The whole pool is cooled: at the tick after this, rule 6 wants `bosse.1`.
     fn two_cooled_spares(h: &Harness) {
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
-        h.autoscale.service_armed("bosse+2");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
+        h.autoscale.service_armed("bosse.2");
         // A bare `run_ok` on an already-idle member is swallowed by the poll guard, so
         // the later stamp is earned through a real run — a minute after the arms.
         h.clock.advance(Duration::from_secs(60));
-        h.autoscale.run_started("bosse+2");
-        h.autoscale.run_ok("bosse+2", Duration::ZERO);
+        h.autoscale.run_started("bosse.2");
+        h.autoscale.run_ok("bosse.2", Duration::ZERO);
         h.clock.advance(TEST_COOL_DOWN);
         let _ = h.drain();
     }
@@ -2091,19 +2129,19 @@ mod tests {
         let h = Harness::new(POOLED);
         two_cooled_spares(&h);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
-        assert_eq!(h.autoscale.pools()["bosse"].retiring_index(), Some(1));
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
 
         h.clock
             .advance(RETIRE_SETTLE_LIMIT - Duration::from_millis(1));
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "one retire at a time");
-        assert_eq!(h.autoscale.pools()["bosse"].retiring_index(), Some(1));
+        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(1));
 
         h.clock.advance(Duration::from_millis(1));
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+2".to_string()]);
-        assert_eq!(h.autoscale.pools()["bosse"].retiring_index(), Some(2));
+        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
+        assert_eq!(h.autoscale.pools()["bosse.0"].retiring_index(), Some(2));
     }
 
     #[test]
@@ -2115,13 +2153,13 @@ mod tests {
         let h = Harness::logging(POOLED, home.path());
         two_cooled_spares(&h);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
 
-        h.autoscale.service_paused("bosse+1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
+        h.autoscale.service_paused("bosse.1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
         {
             let pools = h.autoscale.pools();
-            let pool = &pools["bosse"];
+            let pool = &pools["bosse.0"];
             assert_eq!(pool.retiring_index(), None, "the drop released the slot");
             assert!(!pool.taken.contains(&1), "and freed its index");
         }
@@ -2131,10 +2169,10 @@ mod tests {
         // current past the line a bogus expiry would sit on.
         h.clock.advance(RETIRE_SETTLE_LIMIT * 2);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+2".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
         let log = daemon_log(home.path());
         assert!(
-            log.contains("service bosse+2: retiring (idle past the cool-down)"),
+            log.contains("service bosse.2: retiring (idle past the cool-down)"),
             "the ordinary retire is narrated: {log}",
         );
         assert!(
@@ -2150,24 +2188,24 @@ mod tests {
         // would silently wedge the pool — it keeps its index in `taken` and its
         // `Retiring` state, and the mint steps over it.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         h.clock.advance(TEST_COOL_DOWN);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
 
         // The base takes work while the copy hangs in its drain: no member is idle, which
         // is the exact load rule 5 exists for.
-        h.autoscale.run_started("bosse");
+        h.autoscale.run_started("bosse.0");
         h.clock.advance(RETIRE_SETTLE_LIMIT);
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse+2".to_string(), "Start:bosse+2".to_string()],
+            vec!["Insert:bosse.2".to_string(), "Start:bosse.2".to_string()],
             "the mint takes a free index, and no control is re-sent to the wedged copy",
         );
         let pools = h.autoscale.pools();
-        let pool = &pools["bosse"];
+        let pool = &pools["bosse.0"];
         assert!(pool.taken.contains(&1), "the wedged index stays reserved");
         assert_eq!(
             pool.members[&1],
@@ -2192,14 +2230,14 @@ mod tests {
         };
         two_cooled_spares(&h);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
 
         // Neither copy ever parks. The first slot expires, and the pool sheds the second
         // spare on the very same tick.
         h.clock.advance(RETIRE_SETTLE_LIMIT);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+2".to_string()]);
-        assert_eq!(said("bosse+1"), 1, "the release is narrated");
+        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
+        assert_eq!(said("bosse.1"), 1, "the release is narrated");
 
         // Five sixths of the second slot's bound, spent ticking: no repeat of the first
         // line, and nothing new to say yet.
@@ -2208,7 +2246,7 @@ mod tests {
             h.autoscale.tick();
         }
         assert_eq!(h.drain(), Vec::<String>::new());
-        assert_eq!((said("bosse+1"), said("bosse+2")), (1, 0));
+        assert_eq!((said("bosse.1"), said("bosse.2")), (1, 0));
 
         // The second slot expires too — the positive control that ticks *after* the first
         // expiry still reach this transcript. Only the base is idle now, so the pool has
@@ -2220,7 +2258,36 @@ mod tests {
             h.autoscale.tick();
         }
         assert_eq!(h.drain(), Vec::<String>::new(), "no spare left to retire");
-        assert_eq!((said("bosse+1"), said("bosse+2")), (1, 1));
+        assert_eq!((said("bosse.1"), said("bosse.2")), (1, 1));
+        // Named from the family, never from the pool's key: a sibling of `bosse.0` is
+        // `bosse.1`, not `bosse.0.1`.
+        let log = daemon_log(home.path());
+        assert!(!log.contains("bosse.0.1"), "{log}");
+    }
+
+    #[test]
+    fn a_failed_mint_is_narrated_under_the_copys_name() {
+        // The `spawn failed` narration names the copy the mint was for — through the same
+        // `sibling` rule a successful mint names it — and frees its index for the next
+        // try. Driven through the one refusal a test reaches without breaking a build:
+        // handles that were never attached.
+        let home = tempfile::TempDir::new().unwrap();
+        let h = Harness::logging_unattached(POOLED, home.path());
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.run_started("bosse.0");
+        h.autoscale.tick();
+
+        let log = daemon_log(home.path());
+        assert!(
+            log.contains("service bosse.1: spawn failed (the build handles are not attached)"),
+            "{log}",
+        );
+        assert!(!log.contains("bosse.0.1"), "{log}");
+        assert_eq!(h.drain(), Vec::<String>::new(), "nothing was sent");
+        assert!(
+            !h.autoscale.pools()["bosse.0"].taken.contains(&1),
+            "the failed mint's index is free again",
+        );
     }
 
     #[test]
@@ -2231,14 +2298,14 @@ mod tests {
         let h = Harness::new(POOLED);
         two_cooled_spares(&h);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
 
         // Five sixths of the bound, spent ticking and folding unrelated edges: the base
         // runs and falls idle again between every tick.
         for _ in 0..5 {
             h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
-            h.autoscale.run_started("bosse");
-            h.autoscale.run_ok("bosse", Duration::ZERO);
+            h.autoscale.run_started("bosse.0");
+            h.autoscale.run_ok("bosse.0", Duration::ZERO);
             h.autoscale.tick();
             assert_eq!(
                 h.drain(),
@@ -2250,7 +2317,7 @@ mod tests {
         // And the last sixth lands exactly on the boundary the commit set.
         h.clock.advance(RETIRE_SETTLE_LIMIT / 6);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+2".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.2".to_string()]);
     }
 
     #[test]
@@ -2258,16 +2325,16 @@ mod tests {
         // An operator stopping the base parks the pool: no new mints, no `Remove` and no
         // card pull for the base itself, and the ephemerals retire on their own clocks.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         let _ = h.drain();
-        h.autoscale.service_paused("bosse", true);
+        h.autoscale.service_paused("bosse.0", true);
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
             "the base is never removed or un-carded",
         );
-        h.autoscale.run_started("bosse+1");
+        h.autoscale.run_started("bosse.1");
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "a parked pool never grows");
 
@@ -2282,7 +2349,7 @@ mod tests {
         );
 
         // Its run ends and its idle spell starts here, so the next tick is still early.
-        h.autoscale.run_ok("bosse+1", Duration::ZERO);
+        h.autoscale.run_ok("bosse.1", Duration::ZERO);
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "the idle clock restarted");
 
@@ -2290,7 +2357,7 @@ mod tests {
         // — the sentence this test's own comment has always made.
         h.clock.advance(TEST_COOL_DOWN);
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
     }
 
     #[test]
@@ -2300,13 +2367,13 @@ mod tests {
         // the pool sheds the colder copy first, one per tick, down to the last one, and
         // the base is never stopped, removed or un-carded on the way.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         h.clock.advance(Duration::from_secs(60));
-        h.autoscale.service_armed("bosse+2");
+        h.autoscale.service_armed("bosse.2");
         let _ = h.drain();
 
-        h.autoscale.service_paused("bosse", true);
+        h.autoscale.service_paused("bosse.0", true);
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
@@ -2317,7 +2384,7 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse+1".to_string()],
+            vec!["Stop:bosse.1".to_string()],
             "the copy that has idled longest goes first",
         );
         h.autoscale.tick();
@@ -2325,8 +2392,8 @@ mod tests {
 
         // Its terminal edge drops it and frees its index, exactly as an ordinary retire's
         // second half does.
-        h.autoscale.service_paused("bosse+1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
+        h.autoscale.service_paused("bosse.1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
 
         // A minute more, so the last copy is strictly past its cool-down rather than
         // sitting on the inclusive boundary — that boundary is `a_second_idle_copy_is_
@@ -2335,21 +2402,21 @@ mod tests {
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Stop:bosse+2".to_string()],
+            vec!["Stop:bosse.2".to_string()],
             "including the last copy: a parked pool keeps no spare warm",
         );
-        h.autoscale.service_paused("bosse+2", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse+2".to_string()]);
+        h.autoscale.service_paused("bosse.2", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse.2".to_string()]);
 
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new(), "and then it is done");
         assert!(
-            h.members("bosse").is_empty(),
+            h.members("bosse.0").is_empty(),
             "nothing is left polling: {:?}",
-            h.members("bosse"),
+            h.members("bosse.0"),
         );
         assert!(
-            h.autoscale.pools().contains_key("bosse"),
+            h.autoscale.pools().contains_key("bosse.0"),
             "the pool itself stays, ready for the operator's `s`",
         );
     }
@@ -2359,19 +2426,19 @@ mod tests {
         // The retire's drop edge is not special-cased to the controller's own `Stop`:
         // whoever stopped the copy, a stopped ephemeral is dropped and its index freed.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         let _ = h.drain();
-        h.autoscale.service_paused("bosse+1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
-        assert_eq!(h.members("bosse"), vec![(0, h.members("bosse")[0].1)]);
+        h.autoscale.service_paused("bosse.1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
+        assert_eq!(h.members("bosse.0"), vec![(0, h.members("bosse.0")[0].1)]);
 
         // The index came back: the next mint reuses it rather than skipping to 2.
-        h.autoscale.run_started("bosse");
+        h.autoscale.run_started("bosse.0");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
+            vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
         );
     }
 
@@ -2383,28 +2450,28 @@ mod tests {
         // from `Stopped` alone, so dropping on the first edge would silently no-op the
         // removal (leaving the entry behind forever) and pull the card mid-`cleanup`.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.run_started("bosse");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.run_started("bosse.0");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
+            vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
         );
 
         // Edge one: the crash itself. Nothing is removed; the member is `Crashed`, which
         // is not capacity, and the pool is released for its next decision.
-        h.autoscale.service_crashed("bosse+1", "init failed");
+        h.autoscale.service_crashed("bosse.1", "init failed");
         assert_eq!(
             h.drain(),
             Vec::<String>::new(),
             "a `Remove` here would land on a `Running` entry and no-op",
         );
-        assert_eq!(h.members("bosse")[1], (1, Member::Crashed));
+        assert_eq!(h.members("bosse.0")[1], (1, Member::Crashed));
 
         // Edge two: the settle, once the entry is parked `Stopped`. Now it drops.
-        h.autoscale.service_crashed("bosse+1", "init failed");
-        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
-        assert_eq!(h.members("bosse").len(), 1, "the crashed copy is gone");
+        h.autoscale.service_crashed("bosse.1", "init failed");
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
+        assert_eq!(h.members("bosse.0").len(), 1, "the crashed copy is gone");
     }
 
     #[test]
@@ -2413,18 +2480,18 @@ mod tests {
         // driven through the real fold: each crashed mint spends one of the pool's three
         // tries, and the fourth tick decides nothing at all.
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.run_started("bosse");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.run_started("bosse.0");
         for attempt in 1..=MINT_CRASH_LIMIT {
             h.autoscale.tick();
             assert_eq!(
                 h.drain(),
-                vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
+                vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
                 "attempt {attempt} must still mint",
             );
             // Both edges, so the crashed copy is fully dropped and its index freed.
-            h.autoscale.service_crashed("bosse+1", "init failed");
-            h.autoscale.service_crashed("bosse+1", "init failed");
+            h.autoscale.service_crashed("bosse.1", "init failed");
+            h.autoscale.service_crashed("bosse.1", "init failed");
             let _ = h.drain();
         }
         h.autoscale.tick();
@@ -2451,32 +2518,32 @@ mod tests {
             "#,
         );
         let mut live = BTreeMap::new();
-        live.insert("bosse".to_string(), BTreeSet::from([1, 2]));
+        live.insert("bosse.0".to_string(), BTreeSet::from([1, 2]));
         assert_eq!(
             pool_order(&config, &live),
-            ["alpha", "bosse", "bosse+1", "bosse+2", "zulu"],
+            ["alpha", "bosse.0", "bosse.1", "bosse.2", "zulu"],
         );
         // With no live copy the order is exactly config order — the pre-pool behaviour.
         assert_eq!(
             pool_order(&config, &BTreeMap::new()),
-            ["alpha", "bosse", "zulu"],
+            ["alpha", "bosse.0", "zulu"],
         );
     }
 
     #[test]
     fn the_live_order_reads_the_pool_table_and_the_mint_counts_itself() {
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         let config = h.autoscale.config();
-        assert_eq!(h.autoscale.live_order(&config), ["bosse", "bosse+1"]);
+        assert_eq!(h.autoscale.live_order(&config), ["bosse.0", "bosse.1"]);
         // A minted copy joins the table only when it **arms**, so the order its own
         // `Meta::Spawned` ships has to count it explicitly — otherwise the brand-new card
         // is the one name the order omits, and `config_order_rank` sweeps it to the
         // bottom of the dashboard: exactly what the splice exists to prevent.
         assert_eq!(
-            h.autoscale.minting_order(&config, "bosse", 2),
-            ["bosse", "bosse+1", "bosse+2"],
+            h.autoscale.minting_order(&config, "bosse.0", 2),
+            ["bosse.0", "bosse.1", "bosse.2"],
         );
     }
 
@@ -2490,7 +2557,7 @@ mod tests {
         let config = load_src(POOLED);
         let base = &config.services[0];
         let copy = instance_copy(base, 3);
-        assert_eq!(copy.name, "bosse+3");
+        assert_eq!(copy.name, "bosse.3");
         assert_eq!(copy.pool, None);
         assert_eq!(base.pool, Some(PoolSpec::Auto));
         let env = |svc: &Service, key: &str| {
@@ -2537,7 +2604,7 @@ mod tests {
         let base = config
             .services
             .iter()
-            .find(|s| s.name == "Afkd::Discuss")
+            .find(|s| s.name == "Afkd::Discuss.0")
             .expect("the pooled base");
         instance_copy(base, index)
     }
@@ -2557,7 +2624,7 @@ mod tests {
             roster,
             ["Afkd::Discuss", "Afkd::Develop", "Afkd::Deploy::Nightly"],
             "the copy's build sees the whole daemon, in config order, and its own pool \
-             only as its base — never the `+1` spelling, which no marker carries",
+             only as its base — never the `.1` spelling, which no marker carries",
         );
         // And the orphan branch keeps its case: a marker naming a service this config
         // genuinely no longer runs is still off the roster, so the widening cannot have
@@ -2570,7 +2637,7 @@ mod tests {
 
     #[test]
     fn mint_config_replaces_a_service_already_under_the_copys_name() {
-        // The `instances N → auto` collision: an expansion can already occupy the `+N`
+        // The `instances N → auto` collision: an expansion can already occupy the `.N`
         // name the pool is about to mint. Splicing must **replace** that entry in place,
         // not append a second one — a duplicate name would build twice and show up on
         // the roster twice.
@@ -2593,8 +2660,8 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Afkd::Discuss",
-                "Afkd::Discuss+1",
+                "Afkd::Discuss.0",
+                "Afkd::Discuss.1",
                 "Afkd::Develop",
                 "Afkd::Deploy::Nightly"
             ],
@@ -2640,14 +2707,14 @@ mod tests {
         assert_eq!(build(Some("Afkd::Develop"), &config), ["Afkd::Develop"]);
         assert_eq!(
             build(None, &config),
-            ["Afkd::Discuss", "Afkd::Develop", "Afkd::Deploy::Nightly"],
+            ["Afkd::Discuss.0", "Afkd::Develop", "Afkd::Deploy::Nightly"],
             "no selector still builds the whole config",
         );
         let copy = board_copy(&config, 1);
         let cfg = mint_config(&config, &copy);
         assert_eq!(
             build(Some(&copy.name), &cfg),
-            ["Afkd::Discuss+1"],
+            ["Afkd::Discuss.1"],
             "the mint's own call: the whole config in, one copy out",
         );
         assert!(
@@ -2661,7 +2728,7 @@ mod tests {
     fn a_minted_copy_pads_its_name_column_to_its_longest_sibling() {
         // The second fact a narrowed config got wrong: the `[name]` console column is
         // the longest name across the **whole** config, so a copy built against a
-        // one-service config padded to its own name (`"Afkd::Discuss+1".len()`, six
+        // one-service config padded to its own name (`"Afkd::Discuss.1".len()`, six
         // short of this fixture's column) and its message text started left of every
         // sibling's.
         let config = load_src(BOARD);
@@ -2712,10 +2779,13 @@ mod tests {
     }
 
     /// Hand `h`'s controller a reload of `POOLED` onto `new_src`, with `bosse` and
-    /// `bosse+1` running.
+    /// `bosse.1` running.
     fn reload_onto(h: &Harness, new_src: &str) -> Config {
         let new = load_src(new_src);
-        let running: HashSet<String> = ["bosse", "bosse+1"].iter().map(|s| s.to_string()).collect();
+        let running: HashSet<String> = ["bosse.0", "bosse.1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let result = reconcile_of(&h.autoscale.config(), &new, &running);
         h.autoscale.on_reload(&new, &result, &running);
         new
@@ -2724,8 +2794,8 @@ mod tests {
     /// A pool with its base and one grown copy both armed and idle.
     fn grown() -> Harness {
         let h = Harness::new(POOLED);
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         let _ = h.drain();
         h
     }
@@ -2745,12 +2815,12 @@ mod tests {
         };
 
         // A mint: both live members are occupied, so the pool grows a copy of its own name.
-        h.autoscale.run_started("bosse");
-        h.autoscale.run_started("bosse+1");
+        h.autoscale.run_started("bosse.0");
+        h.autoscale.run_started("bosse.1");
         h.autoscale.tick();
         let mut sent = h.drain_scoped();
-        assert_eq!(labels(&sent), ["Insert:bosse+2", "Start:bosse+2"]);
-        h.autoscale.service_armed("bosse+2");
+        assert_eq!(labels(&sent), ["Insert:bosse.2", "Start:bosse.2"]);
+        h.autoscale.service_armed("bosse.2");
 
         // Then `retire_all` — the one policy whose `Stop` could plausibly name the base,
         // since it drains the pool whatever the copies are doing.
@@ -2778,10 +2848,10 @@ mod tests {
         assert_eq!(
             labels(&sent)[2..],
             [
-                "Stop:bosse+1",
-                "Remove:bosse+1",
-                "Stop:bosse+2",
-                "Remove:bosse+2"
+                "Stop:bosse.1",
+                "Remove:bosse.1",
+                "Stop:bosse.2",
+                "Remove:bosse.2"
             ],
             "the pool sheds one chosen copy at a time",
         );
@@ -2792,7 +2862,7 @@ mod tests {
                 "{label} must address one service"
             );
             assert!(
-                !label.ends_with(":bosse"),
+                !label.ends_with(":bosse.0"),
                 "the pool's own verb never names the base: {label}",
             );
         }
@@ -2816,7 +2886,7 @@ mod tests {
             "#,
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
     }
 
     #[test]
@@ -2838,7 +2908,7 @@ mod tests {
         h.clock.advance(TEST_COOL_DOWN / 2);
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new());
-        assert_eq!(h.members("bosse").len(), 2, "both copies still stand");
+        assert_eq!(h.members("bosse.0").len(), 2, "both copies still stand");
     }
 
     #[test]
@@ -2862,11 +2932,11 @@ mod tests {
         h.clock.advance(TEST_COOL_DOWN * 10);
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new());
-        // …and `bosse+1` is a configured service now, so its card is no longer spliced —
+        // …and `bosse.1` is a configured service now, so its card is no longer spliced —
         // named once, by the config that declares it. This is why `headless_reload` reads
         // `live_order` *after* the hand-off: read before it, the forgotten pool would still
         // splice the copy and the broadcast order would carry the name twice.
-        assert_eq!(h.autoscale.live_order(&new), ["bosse", "bosse+1"]);
+        assert_eq!(h.autoscale.live_order(&new), ["bosse.0", "bosse.1"]);
     }
 
     #[test]
@@ -2886,18 +2956,18 @@ mod tests {
             "#,
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
-        h.autoscale.service_paused("bosse+1", true);
-        assert_eq!(h.drain(), vec!["Remove:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
+        h.autoscale.service_paused("bosse.1", true);
+        assert_eq!(h.drain(), vec!["Remove:bosse.1".to_string()]);
 
         // The base goes busy again: a new copy is minted, and it carries the **new**
         // recipe (the reloaded 5m cadence), because the mint reads the config-of-record
         // the hand-off swapped in.
-        h.autoscale.run_started("bosse");
+        h.autoscale.run_started("bosse.0");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse+1".to_string(), "Start:bosse+1".to_string()],
+            vec!["Insert:bosse.1".to_string(), "Start:bosse.1".to_string()],
             "a drained pool must grow again",
         );
         // …and it mints from the config the hand-off swapped in, not the boot one: the
@@ -2906,7 +2976,7 @@ mod tests {
         let base = config
             .services
             .iter()
-            .find(|s| s.name == "bosse")
+            .find(|s| s.name == "bosse.0")
             .expect("the base");
         assert!(
             format!("{:?}", base.trigger.settings).contains("5m"),
@@ -2926,13 +2996,13 @@ mod tests {
             r#"service other { trigger interval { every "9m" } run { run_cmd "true" } }"#,
         );
         h.autoscale.tick();
-        assert_eq!(h.drain(), vec!["Stop:bosse+1".to_string()]);
+        assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
         // The base is never a retire target, however the reload went — and unlike a
         // base-*edit* drain, this pool stays inert once emptied: there is no base left to
         // mint from, so it never grows again.
-        h.autoscale.service_paused("bosse+1", true);
+        h.autoscale.service_paused("bosse.1", true);
         let _ = h.drain();
-        h.autoscale.run_started("bosse");
+        h.autoscale.run_started("bosse.0");
         h.autoscale.tick();
         assert_eq!(h.drain(), Vec::<String>::new());
     }
@@ -2949,18 +3019,21 @@ mod tests {
         );
         assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
         let new = load_src(POOLED);
-        let running: HashSet<String> = ["bosse", "bosse+1"].iter().map(|s| s.to_string()).collect();
+        let running: HashSet<String> = ["bosse.0", "bosse.1"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
         let result = reconcile_of(&h.autoscale.config(), &new, &running);
         h.autoscale.on_reload(&new, &result, &running);
 
-        // `bosse+1` is live but is not the pool's member — the pool steps over it.
-        h.autoscale.service_armed("bosse");
-        h.autoscale.run_started("bosse");
+        // `bosse.1` is live but is not the pool's member — the pool steps over it.
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.run_started("bosse.0");
         h.autoscale.tick();
         assert_eq!(
             h.drain(),
-            vec!["Insert:bosse+2".to_string(), "Start:bosse+2".to_string()],
-            "the mint skips the live `bosse+1`",
+            vec!["Insert:bosse.2".to_string(), "Start:bosse.2".to_string()],
+            "the mint skips the live `bosse.1`",
         );
     }
 
@@ -3127,7 +3200,7 @@ mod tests {
         }
 
         /// Wait until the pool table itself — the state [`decide`] reads — shows
-        /// `base+index` folded to a member `want` accepts.
+        /// copy `index` folded to a member `want` accepts.
         ///
         /// This is what every `clock.advance` and every `tick()` below is sequenced on.
         /// A bare [`Self::wait_for`] returns on the *recorded* event, which is strictly
@@ -3164,7 +3237,7 @@ mod tests {
     }
 
     /// The whole life of one grown copy, over a real supervisor: a base held busy grows
-    /// `bosse+1`, which **arms and runs its `init`**; it is listed in `afkd status`; both
+    /// `bosse.1`, which **arms and runs its `init`**; it is listed in `afkd status`; both
     /// fall idle, the cool-down passes, and it is stopped — running its `cleanup` — and
     /// then dropped from the status snapshot and from the supervisor's table. Every spawn
     /// and retire is narrated with its reason.
@@ -3209,7 +3282,7 @@ mod tests {
             ),
             home,
         );
-        run.wait_for("armed:bosse");
+        run.wait_for("armed:bosse.0");
         assert!(
             run.home.path().join("init-0.marker").exists(),
             "the base ran its own init with AFKD_INSTANCE=0",
@@ -3220,20 +3293,20 @@ mod tests {
         // *fold* is later than the child, though, so the mint waits on the table too —
         // a base still folded `Idle` is a spare, and rule 5 would decline.
         run.control.send(ServiceControl::Run {
-            name: "bosse".into(),
+            name: "bosse.0".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
-        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
+        run.wait_member("`bosse.0` to fold busy", "bosse.0", 0, folded_busy);
         run.autoscale.tick();
 
         // The mint armed and ran **its own** `init`, under its own instance index.
-        run.wait_for("armed:bosse+1");
+        run.wait_for("armed:bosse.1");
         assert!(
             run.home.path().join("init-1.marker").exists(),
             "the minted copy ran its init with AFKD_INSTANCE=1",
         );
         assert!(
-            run.status_names().contains(&"bosse+1".to_string()),
+            run.status_names().contains(&"bosse.1".to_string()),
             "`afkd status` lists the grown copy: {:?}",
             run.status_names(),
         );
@@ -3243,39 +3316,39 @@ mod tests {
         // cool-down real: the idle spells are then stamped with the pre-advance now, so
         // the tick sees the full `TEST_COOL_DOWN` elapsed rather than zero.
         release(&hold);
-        run.wait_for("run_ok:bosse");
+        run.wait_for("run_ok:bosse.0");
         // The wedged child's write end closes with it, so this returns once it is gone.
         drain_to_eof(ready_end);
-        run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
-        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
+        run.wait_member("`bosse.0` to fold idle", "bosse.0", 0, folded_idle);
+        run.wait_member("`bosse.1` to fold idle", "bosse.0", 1, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
         run.autoscale.tick();
 
         // Stopped cooperatively — so its `cleanup` ran — then dropped: out of the status
         // snapshot, and out of the supervisor's table.
-        run.wait_for("paused:bosse+1:true");
+        run.wait_for("paused:bosse.1:true");
         assert!(
             run.home.path().join("cleanup-1.marker").exists(),
             "the retiring copy ran its cleanup before it parked",
         );
         run.wait_until("the retired copy to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse+1".to_string())
+            !run.status_names().contains(&"bosse.1".to_string())
         });
 
         // The `Remove` really emptied the table: a `Start` on the name arms nothing. The
         // base's own stop is the FIFO barrier that proves the `Start` was dispatched
         // first — one supervisor loop dispatches the control stream in order.
         run.control.send(ServiceControl::Start {
-            name: "bosse+1".into(),
+            name: "bosse.1".into(),
             recipe: None,
         });
-        run.control.send(ServiceControl::Stop("bosse".into()));
-        run.wait_for("paused:bosse:true");
+        run.control.send(ServiceControl::Stop("bosse.0".into()));
+        run.wait_for("paused:bosse.0:true");
         assert_eq!(
             run.events
                 .snapshot()
                 .iter()
-                .filter(|e| *e == "armed:bosse+1")
+                .filter(|e| *e == "armed:bosse.1")
                 .count(),
             1,
             "the removed copy never armed again",
@@ -3283,19 +3356,19 @@ mod tests {
 
         // Both halves are narrated with their reasons (ADR-0065).
         run.wait_until("the drop to be narrated", |run| {
-            run.daemon_log().contains("service bosse+1: dropped")
+            run.daemon_log().contains("service bosse.1: dropped")
         });
         let log = run.daemon_log();
         assert!(
-            log.contains("service bosse+1: spawned (no idle copy left in the pool)"),
+            log.contains("service bosse.1: spawned (no idle copy left in the pool)"),
             "the spawn is narrated with its reason: {log}",
         );
         assert!(
-            log.contains("service bosse+1: retiring (idle past the cool-down)"),
+            log.contains("service bosse.1: retiring (idle past the cool-down)"),
             "the retire is narrated with its reason: {log}",
         );
         assert!(
-            log.contains("service bosse+1: dropped (pool retired)"),
+            log.contains("service bosse.1: dropped (pool retired)"),
             "the drop is narrated: {log}",
         );
 
@@ -3371,22 +3444,22 @@ mod tests {
             ),
             home,
         );
-        run.wait_for("armed:bosse");
+        run.wait_for("armed:bosse.0");
 
         // Round one: the base takes work, so the pool has no spare and grows.
         run.control.send(ServiceControl::Run {
-            name: "bosse".into(),
+            name: "bosse.0".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the ready FIFO");
-        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
+        run.wait_member("`bosse.0` to fold busy", "bosse.0", 0, folded_busy);
         run.autoscale.tick();
-        run.wait_for("armed:bosse+1");
+        run.wait_for("armed:bosse.1");
         assert!(
             run.home.path().join("init-1.marker").exists(),
             "the minted copy ran its init",
         );
 
-        // Arm the wedge: `bosse+1`'s `cleanup` will now park on a FIFO, so the `Stop`
+        // Arm the wedge: `bosse.1`'s `cleanup` will now park on a FIFO, so the `Stop`
         // below never settles until this test says so.
         mkfifo(&cready);
         mkfifo(&chold);
@@ -3395,13 +3468,13 @@ mod tests {
         // advance waits on the folds, not on the records: an idle spell stamped after it
         // carries the advanced now, and could never cool.
         release(&hold);
-        run.wait_for("run_ok:bosse");
+        run.wait_for("run_ok:bosse.0");
         drain_to_eof(ready_end);
-        run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
-        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
+        run.wait_member("`bosse.0` to fold idle", "bosse.0", 0, folded_idle);
+        run.wait_member("`bosse.1` to fold idle", "bosse.0", 1, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
         run.autoscale.tick();
-        run.wait_for("stopping:bosse+1");
+        run.wait_for("stopping:bosse.1");
         // Returns exactly when the `cleanup` child is live: the copy is provably wedged
         // mid-drain, its stop unsettled and its slot held, when the tick below decides.
         let cready_end = std::fs::File::open(&cready).expect("open the cleanup FIFO");
@@ -3409,23 +3482,23 @@ mod tests {
         // Round two: the base takes work again. Every live member is now busy or
         // draining, and no copy is idle — the exact load the invariant exists for.
         run.control.send(ServiceControl::Run {
-            name: "bosse".into(),
+            name: "bosse.0".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("re-open the ready FIFO");
 
         // The assertion: the pool mints **through** the unsettled retire.
-        run.wait_member("`bosse` to fold busy again", "bosse", 0, folded_busy);
+        run.wait_member("`bosse.0` to fold busy again", "bosse.0", 0, folded_busy);
         run.autoscale.tick();
-        run.wait_for("armed:bosse+2");
-        // The mint's slot is cleared by `bosse+2`'s own idle fold, which is later than the
+        run.wait_for("armed:bosse.2");
+        // The mint's slot is cleared by `bosse.2`'s own idle fold, which is later than the
         // `armed` record above — and the closing `pools()` block reads it.
-        run.wait_member("`bosse+2` to fold idle", "bosse", 2, folded_idle);
+        run.wait_member("`bosse.2` to fold idle", "bosse.0", 2, folded_idle);
         assert!(
             run.home.path().join("init-2.marker").exists(),
             "the copy minted mid-drain ran its own init",
         );
         assert!(
-            run.status_names().contains(&"bosse+2".to_string()),
+            run.status_names().contains(&"bosse.2".to_string()),
             "`afkd status` lists the copy grown mid-drain: {:?}",
             run.status_names(),
         );
@@ -3437,7 +3510,7 @@ mod tests {
                 .count()
         };
         assert_eq!(
-            armed_once("bosse+1"),
+            armed_once("bosse.1"),
             1,
             "the mint took a free index, never the retiring one",
         );
@@ -3445,26 +3518,26 @@ mod tests {
         // And the draining copy still drops cleanly on its own edge, whenever it lands:
         // its card pulled, its status row gone, its index freed.
         release(&chold);
-        run.wait_for("paused:bosse+1:true");
+        run.wait_for("paused:bosse.1:true");
         drain_to_eof(cready_end);
         run.wait_until("the drained copy to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse+1".to_string())
+            !run.status_names().contains(&"bosse.1".to_string())
         });
         run.wait_until("the drop to be narrated", |run| {
-            run.daemon_log().contains("service bosse+1: dropped")
+            run.daemon_log().contains("service bosse.1: dropped")
         });
         let log = run.daemon_log();
         assert!(
-            log.contains("service bosse+1: dropped (pool retired)"),
+            log.contains("service bosse.1: dropped (pool retired)"),
             "the drop is narrated: {log}",
         );
         assert!(
-            log.contains("service bosse+2: spawned (no idle copy left in the pool)"),
+            log.contains("service bosse.2: spawned (no idle copy left in the pool)"),
             "the mid-drain mint is narrated with its reason: {log}",
         );
         {
             let pools = run.autoscale.pools();
-            let pool = pools.get("bosse").expect("the pool");
+            let pool = pools.get("bosse.0").expect("the pool");
             assert_eq!(
                 pool.retiring_index(),
                 None,
@@ -3498,7 +3571,7 @@ mod tests {
         let work = home.path().to_path_buf();
         let (ready, hold) = (work.join("ready-0"), work.join("hold-0"));
         let (ready1, hold1) = (work.join("ready-1"), work.join("hold-1"));
-        // `bosse+1`'s `cleanup` guard: created only once the copy is armed, so its own
+        // `bosse.1`'s `cleanup` guard: created only once the copy is armed, so its own
         // `init` does not park on it.
         let (cready, chold) = (work.join("cready-1"), work.join("chold-1"));
         mkfifo(&ready);
@@ -3528,67 +3601,72 @@ mod tests {
             ),
             home,
         );
-        run.wait_for("armed:bosse");
+        run.wait_for("armed:bosse.0");
 
         // Grow the pool to base + two copies, each mint decided while every live member is
         // provably busy on a FIFO.
         run.control.send(ServiceControl::Run {
-            name: "bosse".into(),
+            name: "bosse.0".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the base's ready FIFO");
-        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
+        run.wait_member("`bosse.0` to fold busy", "bosse.0", 0, folded_busy);
         run.autoscale.tick();
-        run.wait_for("armed:bosse+1");
+        run.wait_for("armed:bosse.1");
         mkfifo(&ready1);
         mkfifo(&hold1);
         run.control.send(ServiceControl::Run {
-            name: "bosse+1".into(),
+            name: "bosse.1".into(),
         });
         let ready1_end = std::fs::File::open(&ready1).expect("open the copy's ready FIFO");
-        run.wait_member("`bosse+1` to fold busy", "bosse", 1, folded_busy);
+        run.wait_member("`bosse.1` to fold busy", "bosse.0", 1, folded_busy);
         run.autoscale.tick();
-        run.wait_for("armed:bosse+2");
+        run.wait_for("armed:bosse.2");
 
-        // Arm the wedge, then let everyone fall idle — `bosse+1` a minute before
-        // `bosse+2`, so it is the spare rule 6 reaches for first. The stagger is only real
+        // Arm the wedge, then let everyone fall idle — `bosse.1` a minute before
+        // `bosse.2`, so it is the spare rule 6 reaches for first. The stagger is only real
         // if the fold lands *before* the advance; on the record alone both stamps could
         // carry the same advanced now.
         mkfifo(&cready);
         mkfifo(&chold);
         release(&hold1);
-        run.wait_for("run_ok:bosse+1");
+        run.wait_for("run_ok:bosse.1");
         drain_to_eof(ready1_end);
-        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
+        run.wait_member("`bosse.1` to fold idle", "bosse.0", 1, folded_idle);
         run.clock.advance(Duration::from_secs(60));
         run.control.send(ServiceControl::Run {
-            name: "bosse+2".into(),
+            name: "bosse.2".into(),
         });
-        run.wait_for("run_ok:bosse+2");
+        run.wait_for("run_ok:bosse.2");
         release(&hold);
-        run.wait_for("run_ok:bosse");
+        run.wait_for("run_ok:bosse.0");
         drain_to_eof(ready_end);
 
         // The cool-down retires the colder spare — and its `cleanup` parks on the FIFO, so
         // the `Stop` never settles. Opening the read end returns exactly when that child is
         // live: the slot is provably held when the ticks below decide.
-        run.wait_member("`bosse` to fold idle", "bosse", 0, folded_idle);
-        run.wait_member("`bosse+1` to still be folded idle", "bosse", 1, folded_idle);
-        run.wait_member("`bosse+2` to fold idle", "bosse", 2, folded_idle);
+        run.wait_member("`bosse.0` to fold idle", "bosse.0", 0, folded_idle);
+        run.wait_member(
+            "`bosse.1` to still be folded idle",
+            "bosse.0",
+            1,
+            folded_idle,
+        );
+        run.wait_member("`bosse.2` to fold idle", "bosse.0", 2, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
         run.autoscale.tick();
-        run.wait_for("stopping:bosse+1");
+        run.wait_for("stopping:bosse.1");
         let cready_end = std::fs::File::open(&cready).expect("open the cleanup FIFO");
         // The tick must still see two idle members, so that the held slot is provably the
         // *reason* it declines rather than a shortage of candidates.
         run.wait_member(
-            "`bosse+2` to be idle for the declined tick",
-            "bosse",
+            "`bosse.2` to be idle for the declined tick",
+            "bosse.0",
             2,
             folded_idle,
         );
         run.autoscale.tick();
         assert_eq!(
-            run.autoscale.pools()["bosse"].retiring_index(),
+            run.autoscale.pools()["bosse.0"].retiring_index(),
             Some(1),
             "the wedged copy still holds the slot before the bound elapses",
         );
@@ -3596,23 +3674,23 @@ mod tests {
         // The assertion: past the bound the pool sheds the *other* cooled spare, while the
         // wedged one is still draining.
         run.wait_member(
-            "`bosse+2` to be idle at the slot's expiry",
-            "bosse",
+            "`bosse.2` to be idle at the slot's expiry",
+            "bosse.0",
             2,
             folded_idle,
         );
         run.clock.advance(RETIRE_SETTLE_LIMIT);
         run.autoscale.tick();
-        run.wait_for("paused:bosse+2:true");
+        run.wait_for("paused:bosse.2:true");
         run.wait_until("the second spare to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse+2".to_string())
+            !run.status_names().contains(&"bosse.2".to_string())
         });
         run.wait_until("the drop to be narrated", |run| {
-            run.daemon_log().contains("service bosse+2: dropped")
+            run.daemon_log().contains("service bosse.2: dropped")
         });
         let log = run.daemon_log();
         assert!(
-            log.contains("service bosse+1: stop did not settle (the pool may retire another copy)"),
+            log.contains("service bosse.1: stop did not settle (the pool may retire another copy)"),
             "the wedged pool says so, once: {log}",
         );
         assert_eq!(
@@ -3621,12 +3699,16 @@ mod tests {
             "and not once per tick: {log}",
         );
         assert!(
-            log.contains("service bosse+2: retiring (idle past the cool-down)"),
+            !log.contains("bosse.0.1"),
+            "a copy is named from its family: {log}"
+        );
+        assert!(
+            log.contains("service bosse.2: retiring (idle past the cool-down)"),
             "the second spare is retired on its own cool-down: {log}",
         );
         {
             let pools = run.autoscale.pools();
-            let pool = pools.get("bosse").expect("the pool");
+            let pool = pools.get("bosse.0").expect("the pool");
             assert!(
                 pool.taken.contains(&1),
                 "the wedged copy's index is still reserved",
@@ -3640,13 +3722,13 @@ mod tests {
 
         // And the wedged copy still drops normally whenever its stop finally lands.
         release(&chold);
-        run.wait_for("paused:bosse+1:true");
+        run.wait_for("paused:bosse.1:true");
         drain_to_eof(cready_end);
         run.wait_until("the drained copy to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse+1".to_string())
+            !run.status_names().contains(&"bosse.1".to_string())
         });
         run.wait_until("the wedged copy's index to come back", |run| {
-            !run.autoscale.pools()["bosse"].taken.contains(&1)
+            !run.autoscale.pools()["bosse.0"].taken.contains(&1)
         });
         // Waited for, not asserted outright: the index comes back inside the pool lock,
         // and `drop_member` narrates only once that lock is released, so the table is free
@@ -3654,7 +3736,7 @@ mod tests {
         // [`PoolRun::wait_member`] exists for, one step further down the edge.
         run.wait_until("the late drop to be narrated", |run| {
             run.daemon_log()
-                .contains("service bosse+1: dropped (pool retired)")
+                .contains("service bosse.1: dropped (pool retired)")
         });
 
         run.inbox.raise();
@@ -3669,7 +3751,7 @@ mod tests {
     /// Deterministic on the same terms as the test above: `every "1h"` plus
     /// [`ServiceControl::Run`], so nothing runs on its own and no stray `run_ok` resets
     /// an idle clock between an `advance` and a `tick`. The two copies are given strictly
-    /// different idle stamps (`bosse+2` is run a minute later), so the shed order is
+    /// different idle stamps (`bosse.2` is run a minute later), so the shed order is
     /// proved rather than resting on a tie-break.
     #[test]
     fn stopping_the_base_drains_its_pool_over_a_real_supervisor() {
@@ -3702,108 +3784,113 @@ mod tests {
             ),
             home,
         );
-        run.wait_for("armed:bosse");
+        run.wait_for("armed:bosse.0");
 
         // Grow the pool to base + two copies, each mint decided while every live member
         // is provably busy on a FIFO.
         run.control.send(ServiceControl::Run {
-            name: "bosse".into(),
+            name: "bosse.0".into(),
         });
         let ready_end = std::fs::File::open(&ready).expect("open the base's ready FIFO");
-        run.wait_member("`bosse` to fold busy", "bosse", 0, folded_busy);
+        run.wait_member("`bosse.0` to fold busy", "bosse.0", 0, folded_busy);
         run.autoscale.tick();
-        run.wait_for("armed:bosse+1");
+        run.wait_for("armed:bosse.1");
         mkfifo(&ready1);
         mkfifo(&hold1);
         run.control.send(ServiceControl::Run {
-            name: "bosse+1".into(),
+            name: "bosse.1".into(),
         });
         let ready1_end = std::fs::File::open(&ready1).expect("open the copy's ready FIFO");
-        run.wait_member("`bosse+1` to fold busy", "bosse", 1, folded_busy);
+        run.wait_member("`bosse.1` to fold busy", "bosse.0", 1, folded_busy);
         run.autoscale.tick();
-        run.wait_for("armed:bosse+2");
+        run.wait_for("armed:bosse.2");
 
-        // Everyone falls idle, `bosse+1` a minute before `bosse+2` — a stagger the fold
+        // Everyone falls idle, `bosse.1` a minute before `bosse.2` — a stagger the fold
         // wait is what makes real, since a stamp taken after the advance carries the
         // advanced now and the two would tie.
         release(&hold1);
-        run.wait_for("run_ok:bosse+1");
+        run.wait_for("run_ok:bosse.1");
         drain_to_eof(ready1_end);
-        run.wait_member("`bosse+1` to fold idle", "bosse", 1, folded_idle);
+        run.wait_member("`bosse.1` to fold idle", "bosse.0", 1, folded_idle);
         run.clock.advance(Duration::from_secs(60));
         run.control.send(ServiceControl::Run {
-            name: "bosse+2".into(),
+            name: "bosse.2".into(),
         });
-        run.wait_for("run_ok:bosse+2");
+        run.wait_for("run_ok:bosse.2");
         release(&hold);
-        run.wait_for("run_ok:bosse");
+        run.wait_for("run_ok:bosse.0");
         drain_to_eof(ready_end);
 
         // The operator stops the service. The base parks — and that is all master does.
         // Its row leaving the pool table *is* `base_live == false`, the precondition of
         // the parked branch of rule 6; the `paused:` record is strictly earlier.
-        run.control.send(ServiceControl::Stop("bosse".into()));
-        run.wait_for("paused:bosse:true");
-        run.wait_member("`bosse` to leave the pool table", "bosse", 0, dropped);
-        run.wait_member("`bosse+1` to still be folded idle", "bosse", 1, folded_idle);
-        run.wait_member("`bosse+2` to fold idle", "bosse", 2, folded_idle);
+        run.control.send(ServiceControl::Stop("bosse.0".into()));
+        run.wait_for("paused:bosse.0:true");
+        run.wait_member("`bosse.0` to leave the pool table", "bosse.0", 0, dropped);
+        run.wait_member(
+            "`bosse.1` to still be folded idle",
+            "bosse.0",
+            1,
+            folded_idle,
+        );
+        run.wait_member("`bosse.2` to fold idle", "bosse.0", 2, folded_idle);
         run.clock.advance(TEST_COOL_DOWN);
 
         // The colder copy goes first, cooperatively: its `cleanup` ran, and it is out of
         // `afkd status` and out of the supervisor's table.
         run.autoscale.tick();
-        run.wait_for("paused:bosse+1:true");
+        run.wait_for("paused:bosse.1:true");
         assert!(
             run.home.path().join("cleanup-1.marker").exists(),
             "the retiring copy ran its cleanup before it parked",
         );
         run.wait_until("the colder copy to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse+1".to_string())
+            !run.status_names().contains(&"bosse.1".to_string())
         });
 
         // And then the last one — the copy a live pool would have kept warm forever. Rule
         // 6 is gated on `retiring`, and the same fold that drops member 1 releases that
         // slot, so "member 1 is gone" *is* "the first retire settled".
-        run.wait_member("`bosse+1` to leave the pool table", "bosse", 1, dropped);
-        run.wait_member("`bosse+2` to still be idle", "bosse", 2, folded_idle);
+        run.wait_member("`bosse.1` to leave the pool table", "bosse.0", 1, dropped);
+        run.wait_member("`bosse.2` to still be idle", "bosse.0", 2, folded_idle);
         run.autoscale.tick();
-        run.wait_for("paused:bosse+2:true");
+        run.wait_for("paused:bosse.2:true");
         assert!(
             run.home.path().join("cleanup-2.marker").exists(),
             "the last copy ran its cleanup too",
         );
         run.wait_until("the last copy to leave `afkd status`", |run| {
-            !run.status_names().contains(&"bosse+2".to_string())
+            !run.status_names().contains(&"bosse.2".to_string())
         });
         assert!(
-            run.autoscale.pools()["bosse"].members.is_empty(),
+            run.autoscale.pools()["bosse.0"].members.is_empty(),
             "nothing is left polling: {:?}",
-            run.autoscale.pools()["bosse"].members,
+            run.autoscale.pools()["bosse.0"].members,
         );
 
         // The base itself was never stopped by the controller, never removed and never
         // un-carded: it is still in `afkd status`, and an operator's `s` re-arms it — a
         // removed entry could not.
         assert!(
-            run.status_names().contains(&"bosse".to_string()),
+            run.status_names().contains(&"bosse.0".to_string()),
             "the base keeps its status row: {:?}",
             run.status_names(),
         );
         run.control.send(ServiceControl::Start {
-            name: "bosse".into(),
+            name: "bosse.0".into(),
             recipe: None,
         });
         run.wait_until("the base to re-arm", |run| {
             run.events
                 .snapshot()
                 .iter()
-                .filter(|e| *e == "armed:bosse")
+                .filter(|e| *e == "armed:bosse.0")
                 .count()
                 == 2
         });
 
         let log = run.daemon_log();
-        for copy in ["bosse+1", "bosse+2"] {
+        for copy in ["bosse.1", "bosse.2"] {
             assert!(
                 log.contains(&format!(
                     "service {copy}: retiring (idle past the cool-down)"
@@ -3832,7 +3919,7 @@ mod tests {
     /// runs on its own — and the assertions are read **synchronously after `tick()`
     /// returns**, since the mint is committed under the pool lock inside `tick`.
     ///
-    /// **Red on `master`**: the wait folds `Busy` there, and the first tick mints `bosse+1`.
+    /// **Red on `master`**: the wait folds `Busy` there, and the first tick mints `bosse.1`.
     #[test]
     fn a_pool_on_a_shut_lane_never_grows() {
         let home = tempfile::TempDir::new().unwrap();
@@ -3854,16 +3941,16 @@ mod tests {
             ),
             home,
         );
-        run.wait_for("armed:bosse");
+        run.wait_for("armed:bosse.0");
 
         // One forced run, which the shut lane never admits: the base parks at the door.
         // Waiting on the *fold* as well as the record is what makes the ticks below decide
         // on the state this test is about.
         run.control.send(ServiceControl::Run {
-            name: "bosse".into(),
+            name: "bosse.0".into(),
         });
-        run.wait_for("queued:bosse:hold");
-        run.wait_member("`bosse` to fold queued", "bosse", 0, folded_queued);
+        run.wait_for("queued:bosse.0:hold");
+        run.wait_member("`bosse.0` to fold queued", "bosse.0", 0, folded_queued);
 
         // The assertion: tick as often as a daemon does, and the pool holds.
         for _ in 0..3 {
@@ -3871,7 +3958,7 @@ mod tests {
         }
         {
             let pools = run.autoscale.pools();
-            let pool = pools.get("bosse").expect("the pool is tracked");
+            let pool = pools.get("bosse.0").expect("the pool is tracked");
             assert_eq!(
                 pool.members
                     .iter()
@@ -3883,17 +3970,17 @@ mod tests {
             assert_eq!(pool.minting, None, "no mint was ever committed");
             assert!(
                 !pool.taken.contains(&1),
-                "`bosse+1`'s index was never spoken for: {:?}",
+                "`bosse.1`'s index was never spoken for: {:?}",
                 pool.taken,
             );
         }
         assert!(
-            !run.events.snapshot().iter().any(|e| e == "armed:bosse+1"),
+            !run.events.snapshot().iter().any(|e| e == "armed:bosse.1"),
             "no copy armed: {:?}",
             run.events.snapshot(),
         );
         assert!(
-            !run.status_names().contains(&"bosse+1".to_string()),
+            !run.status_names().contains(&"bosse.1".to_string()),
             "`afkd status` lists no grown copy: {:?}",
             run.status_names(),
         );
@@ -3924,16 +4011,16 @@ mod tests {
         // leave it — otherwise the dashboard drops the card and the CLI still lists it.
         let dir = tempfile::TempDir::new().unwrap();
         let h = Harness::new(POOLED);
-        with_status(&h, dir.path(), &["bosse".to_string()]);
-        h.autoscale.status.seed_status("bosse+1");
-        h.autoscale.service_armed("bosse");
-        h.autoscale.service_armed("bosse+1");
+        with_status(&h, dir.path(), &["bosse.0".to_string()]);
+        h.autoscale.status.seed_status("bosse.1");
+        h.autoscale.service_armed("bosse.0");
+        h.autoscale.service_armed("bosse.1");
         let listed = || {
             let raw = std::fs::read_to_string(dir.path().join("status.json")).unwrap();
-            raw.contains("bosse+1")
+            raw.contains("bosse.1")
         };
         assert!(listed(), "the seeded copy is listed");
-        h.autoscale.service_paused("bosse+1", true);
+        h.autoscale.service_paused("bosse.1", true);
         assert!(!listed(), "the retired copy left the snapshot");
     }
 }

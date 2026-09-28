@@ -119,7 +119,7 @@ fn events_from_body(body: &str) -> Vec<TraceEvent> {
 /// [`crate::runs_base`], so the resolution is deterministically testable.
 ///
 /// The service is named as the user knows it, so its segment is encoded by
-/// [`afkd_config::name_segment`] (`afkd::prune_runs` → `afkd__prune_runs`) to reach the dir the
+/// [`afkd_config::name_segment`] (`afkd::prune_runs` → `afkd.prune_runs`) to reach the dir the
 /// writer minted. Only the part before the **last** `/` is encoded — a blanket replace would
 /// mangle an absolute path that legitimately contains `::`, which the file/dir branches above
 /// must keep resolving verbatim.
@@ -752,14 +752,14 @@ mod tests {
     #[test]
     fn resolve_target_encodes_the_service_segment() {
         // `afkd trace <service>/<run>` takes the service name as the user knows it —
-        // qualified with `::` — and must reach the `__`-encoded dir the writer minted. The
+        // qualified with `::` — and must reach the `.`-encoded dir the writer minted. The
         // expected path is spelled literally (not re-derived through the seam), over an
         // n-segment name and a realistic stamped run leaf.
         let home = tempfile::tempdir().expect("tempdir");
         let run_dir = home
             .path()
             .join(RUNS_LEAF)
-            .join("a__b__c")
+            .join("a.b.c")
             .join("260721-171415-card-4uXsZDD0-1");
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
         let trace = run_dir.join(TRACE_FILE);
@@ -789,7 +789,7 @@ mod tests {
     fn resolve_target_reaches_one_corpus_from_every_spelling() {
         let home = tempfile::tempdir().expect("tempdir");
         let run = "260910-072958-card-40NPzFzr-1";
-        let run_dir = home.path().join(RUNS_LEAF).join("afkd__develop").join(run);
+        let run_dir = home.path().join(RUNS_LEAF).join("afkd.develop").join(run);
         std::fs::create_dir_all(&run_dir).expect("mkdir run");
         let trace = run_dir.join(TRACE_FILE);
         std::fs::write(&trace, "").expect("touch trace");
@@ -798,8 +798,8 @@ mod tests {
             "afkd::develop",
             "Afkd::Develop",
             "AFKD::DEVELOP",
-            "afkd__develop",
-            "AFKD__DEVELOP",
+            "afkd.develop",
+            "AFKD.DEVELOP",
         ] {
             assert_eq!(
                 resolve_target(&format!("{spelling}/{run}"), Some(home.path())).unwrap(),
@@ -809,11 +809,11 @@ mod tests {
         }
 
         // A non-ASCII name folds through the same seam — an ASCII-only fold would look for
-        // `MÜNCHEN__Bereitstellung` and find nothing.
+        // `MÜNCHEN.Bereitstellung` and find nothing.
         let wide = home
             .path()
             .join(RUNS_LEAF)
-            .join("münchen__bereitstellung")
+            .join("münchen.bereitstellung")
             .join(run);
         std::fs::create_dir_all(&wide).expect("mkdir wide run");
         std::fs::write(wide.join(TRACE_FILE), "").expect("touch trace");

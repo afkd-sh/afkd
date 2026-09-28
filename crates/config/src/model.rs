@@ -370,17 +370,17 @@ pub enum Step {
     ///
     /// A `Named` operand resolves against the **authored** service names at load
     /// (`validate` rejects an unknown one, §8). A service declaring `instances N`
-    /// expands to `foo`, `foo+1`, … at the very end of validation (ADR-0047), and
-    /// those suffixed names are ordinary bare `Word`s — writable — but they name no
-    /// *authored* service, so an operand naming one is a hard `UnknownService` fault at
-    /// load. The **base** is addressable, though, and it addresses the whole family
-    /// (ADR-0047 #8): `afkd_stop foo` validates against the authored `foo` and, at run
-    /// time, reaches `foo` plus every live `foo+<digits>`. So the copies above the base
-    /// stay un*writable* from config while no longer being un*reached* — and under
-    /// `instances auto`, "stopping the base parks the pool" is no longer starvation
-    /// alone: the step parks every copy the pool has minted at that moment, and the
-    /// base then mints no more. A consequence of the one-scheme naming rule, surfaced
-    /// here.
+    /// expands to `foo.0`, `foo.1`, … at the very end of validation (ADR-0047, lang-v2
+    /// §12.5), and those suffixed names are ordinary bare `Word`s — writable — but they
+    /// name no *authored* service, so an operand naming one is a hard `UnknownService`
+    /// fault at load. The **authored** name is addressable, though, and it addresses the
+    /// whole family (ADR-0047 #8): `afkd_stop foo` validates against the authored `foo`
+    /// and, at run time, reaches every live `foo.<index>`. So the copies stay
+    /// un*writable* from config while no longer being un*reached* — and under
+    /// `instances auto`, "stopping the pool's copy 0 parks the pool" is no longer
+    /// starvation alone: the step parks every copy the pool has minted at that moment,
+    /// and copy 0 then mints no more. A consequence of the one-scheme naming rule,
+    /// surfaced here.
     AfkdLifecycle {
         /// Which lifecycle verb was written.
         action: LifecycleAction,
@@ -390,7 +390,7 @@ pub enum Step {
         /// (ADR-0052 §4); `None` ⇒ apply the target-dependent default: a `Named`
         /// target the step is not itself part of waits, and a target that includes
         /// the executing service does not — `self`, the step's own name written out,
-        /// and the **base of the family this copy belongs to** (ADR-0047 #8), where a
+        /// and the **family this copy belongs to** (ADR-0047 #8), where a
         /// wait could only ever observe the running copy's own join. A `self` target
         /// that asks to `wait true` is a validate-time fault, for that reason.
         wait: Option<bool>,
@@ -872,7 +872,7 @@ pub struct Service {
     /// definition rather than a stale one, and the new wording rides the *reload's* own
     /// wire-metadata diff.
     pub description: String,
-    /// The **elastic pool** this service is the base of (`instances auto`), or `None`
+    /// The **elastic pool** this service is copy 0 of (`instances auto`), or `None`
     /// for every service today — including a fixed `instances N`, which expands at load
     /// and leaves nothing for runtime to know.
     ///
@@ -880,10 +880,10 @@ pub struct Service {
     /// ADR-0047 decision #1 amendment `auto` forces: a fixed count is a pure load-time
     /// expansion (decision #1, "nothing downstream knows the word `instances`"), but an
     /// *elastic* pool is minted and retired while the daemon runs, so the app's pool
-    /// controller has to be told which service is a base. Nothing else reads it.
+    /// controller has to be told which service is a pool's copy 0. Nothing else reads it.
     ///
     /// It is **semantic, not a span**: `instances 3 → auto` is a real definition change,
-    /// so the running base marks stale and is adopted by a restart like any other edit.
+    /// so the running copy 0 marks stale and is adopted by a restart like any other edit.
     pub pool: Option<PoolSpec>,
 }
 
@@ -902,9 +902,10 @@ pub enum PoolSpec {
     Auto,
 }
 
-/// The env var each instance copy carries: its own index, `0` on the base (ADR-0047
-/// decision #5). Public because the app's pool controller rewrites exactly this binding
-/// when it mints a copy at run time, and must not spell the name a second time.
+/// The env var each instance copy carries: its own index, the `<index>` of its
+/// `<base>.<index>` name (ADR-0047 decision #5, lang-v2 §12.5). Public because the app's
+/// pool controller rewrites exactly this binding when it mints a copy at run time, and
+/// must not spell the name a second time.
 ///
 /// Its fixed-count sibling `AFKD_INSTANCE_COUNT` stays private to the expansion: an
 /// `instances auto` pool never injects it (a `hash % COUNT` shard cannot be sound over a
@@ -913,61 +914,71 @@ pub const ENV_INSTANCE: &str = "AFKD_INSTANCE";
 
 /// The name of a service's instance copy — the **one** naming rule for `instances`,
 /// shared by the load-time expansion of a fixed count and the runtime mint of an `auto`
-/// pool, so the two can never drift (ADR-0047 decision #2, as amended by `auto`).
+/// pool, so the two can never drift (ADR-0047 decision #2, as amended by lang-v2 §12.5).
 ///
-/// Index `0` is the **base** and keeps the authored name unsuffixed; every copy above it
-/// is `<base>+<index>`. So `instances 5` gives `bosse, bosse+1 … bosse+4` and an `auto`
-/// pool grows through those same names — and growing a pool never renames the copy that
-/// is already running. The `+` says "one more of bosse" and reads as machine-made, where
-/// an underscore-suffixed copy was indistinguishable from an authored service (decision
-/// #2's third amendment).
+/// Every copy, index `0` included, is `<base>.<index>`: `instances 5` gives
+/// `bosse.0 … bosse.4`, and an `auto` pool starts at `bosse.0` and grows through the
+/// same names. The `.` is the separator lang-v2's qualified identity already uses, so a
+/// copy reads as one more segment of its service's name, and [`crate::name_segment`]
+/// carries it into the run dir and branch unchanged (`Afkd::Develop.1` →
+/// `afkd.develop.1`). A service with `instances 1` is never passed through here: it
+/// keeps its bare name.
 pub fn instance_name(base: &str, index: usize) -> String {
-    if index == 0 {
-        base.to_string()
-    } else {
-        format!("{base}+{index}")
-    }
+    format!("{base}.{index}")
 }
 
-/// The base a name would be a generated copy of — `Some("worker")` for `worker+07` — or
-/// `None` when the name is not instance-shaped. [`instance_name`]'s inverse, and the read
-/// half of the same one naming rule (ADR-0047 decision #2).
+/// A name split into the base it would be a generated copy of and its index —
+/// `Some(("worker", 7))` for `worker.7` — or `None` when the name is not
+/// instance-shaped. [`instance_name`]'s inverse, and the **one** parser of the naming
+/// rule (ADR-0047 decision #2, lang-v2 §12.5): nothing else splits a copy's name.
 ///
-/// The suffix is read off the **last** `+`, the one [`instance_name`] would have minted,
-/// so a base that itself carries one keeps its shape (`a+b+0` ⇒ `a+b`); both halves must
-/// be non-empty and the tail must be all ASCII digits, so `worker+x`, `worker+`, `+0`,
-/// `worker+1x` and a non-ASCII digit tail are not instance-shaped. A base containing `_`
-/// (`shard_worker`) is no longer a shape this split has to reason about.
+/// The suffix is read off the **last** `.`, the one [`instance_name`] would have minted,
+/// so a base that itself carries one keeps its shape (`a.b.0` ⇒ `a.b`). Only a name a
+/// mint could have produced is instance-shaped: the base must be non-empty, and the tail
+/// must be the canonical decimal of an index below [`crate::MAX_INSTANCES`]. So
+/// `worker.x`, `worker.`, `.0`, `worker.1x`, a non-ASCII digit, a padded `worker.01` and
+/// an out-of-range `worker.10` are all ordinary names — which keeps the reserved set
+/// validate enforces exactly `<base>.0 … <base>.9`, and no more.
 ///
-/// Public because it serves the **runtime** family rule (ADR-0047 decision #8) as well as
-/// validate's name reservation: the engine reads it to tell a copy from an authored
-/// service, and works on **full** names — `ops::worker+1` rsplits to `ops::worker` — so no
-/// caller splits a namespace first.
+/// Public because it serves the **runtime** family rule (ADR-0047 decision #8) and the
+/// pool controller as well as validate's name reservation, and works on **full** names —
+/// `ops::worker.1` rsplits to `ops::worker` — so no caller splits a namespace first.
+pub fn instance_split(name: &str) -> Option<(&str, usize)> {
+    let (base, tail) = name.rsplit_once('.')?;
+    let index: usize = tail.parse().ok()?;
+    let canonical = !base.is_empty() && tail == index.to_string();
+    (canonical && index < crate::MAX_INSTANCES).then_some((base, index))
+}
+
+/// The base a name would be a generated copy of — `Some("worker")` for `worker.7` — or
+/// `None` when the name is not instance-shaped: [`instance_split`] without the index.
 pub fn instance_base(name: &str) -> Option<&str> {
-    let (base, digits) = name.rsplit_once('+')?;
-    let shaped =
-        !base.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-    shaped.then_some(base)
+    instance_split(name).map(|(base, _)| base)
 }
 
-/// Every live member of `base`'s instance family, in index order: `base` itself followed
-/// by each `base+<digits>` present in `names`. One member (the base alone) when the
-/// service has no copies, which is every ordinary service.
+/// Every live member of `base`'s instance family, in index order: `base` itself when
+/// it is live (a service with `instances 1`), and each `base.<index>` present in
+/// `names` (a fixed `instances N` or an `auto` pool). The bare name alone for every
+/// ordinary service.
 ///
 /// The family is defined **lexically** — no caller needs to know the word `instances` —
 /// so a fixed count and an elastic `auto` pool read identically, and a member the pool
 /// mints a moment later is simply not in the answer (ADR-0047 decision #8).
 ///
-/// A family is defined by its **base**: with no `base` in `names` the answer is empty,
-/// even if suffixed names are present. That keeps a hand-written `worker+007` with no
-/// `worker` beside it — still a legal config — from making `worker` address a service the
-/// operator never named.
+/// A family is anchored on its **copy 0** — the bare `base` or `base.0`: with neither in
+/// `names` the answer is empty, even if other copies are present. So an `auto` pool
+/// whose only live copy is `develop.0` is still addressed as `develop`, while `develop`
+/// never addresses a stray `develop.3` on its own. Validate reserves `<base>.0 …
+/// <base>.9` beside every authored name, so a config holds a `develop.0` only as the
+/// expansion minted it — except a hand-written `develop.0` with no authored `develop`
+/// beside it, the one shape that anchors a family nobody authored (a legal config, as
+/// a lone hand-written base was before).
 ///
 /// Sorted by the **parsed** index rather than lexically: at `MAX_INSTANCES` the two agree,
 /// but the order must not lean on the cap.
 ///
 /// `base` is matched **folded** ([`crate::fold_name`]) — case is not part of a name's
-/// identity, so `afkd::develop` addresses a running `Afkd::Develop`. Members are the
+/// identity, so `afkd::develop` addresses a running `Afkd::Develop.0`. Members are the
 /// spellings `names` carried, so the frames a caller mints and the `<service>: <outcome>`
 /// lines it prints keep the daemon's own spelling.
 pub fn instance_family<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> Vec<String> {
@@ -977,13 +988,8 @@ pub fn instance_family<'a>(base: &str, names: impl Iterator<Item = &'a str>) -> 
             if crate::fold_name(name) == base_fold {
                 return Some((0, name));
             }
-            if instance_base(name).map(crate::fold_name) != Some(base_fold.clone()) {
-                return None;
-            }
-            // Shape-checked above — the tail is a non-empty run of ASCII digits — so the
-            // parse fails only on a `usize` overflow, a name no mint could have produced.
-            let index = name.rsplit_once('+')?.1.parse().ok()?;
-            Some((index, name))
+            let (copy_of, index) = instance_split(name)?;
+            (crate::fold_name(copy_of) == base_fold).then_some((index, name))
         })
         .collect();
     if !members.iter().any(|&(index, _)| index == 0) {
@@ -1787,94 +1793,109 @@ mod tests {
 
     #[test]
     fn instance_base_reads_back_exactly_what_instance_name_mints() {
-        // The round trip, over the names a mint really produces — including a base that
-        // already carries a `+` (only the **last** one is the suffix) and a non-ASCII
-        // base, which the DSL's quoted names allow.
-        for base in ["bosse", "ops::bosse", "a+b", "städare", "shard_worker"] {
-            assert_eq!(
-                instance_base(&instance_name(base, 0)),
-                None,
-                "{base} copy 0"
-            );
-            for index in [1, 7, 42] {
+        // The round trip, over every index a mint really produces — including a base that
+        // already carries a `.` (only the **last** one is the suffix), a namespaced and a
+        // PascalCase base, and a non-ASCII base, which the DSL's quoted names allow.
+        for base in [
+            "bosse",
+            "ops::bosse",
+            "a.b",
+            "städare",
+            "shard_worker",
+            "Afkd::Develop",
+        ] {
+            for index in 0..crate::MAX_INSTANCES {
                 let name = instance_name(base, index);
+                assert_eq!(instance_split(&name), Some((base, index)), "{name}");
                 assert_eq!(instance_base(&name), Some(base), "{name}");
             }
         }
-        // And the shapes no mint produces: a non-digit tail, an empty half either side,
-        // a digit-led tail with a letter, and a non-ASCII digit.
-        for name in ["bosse", "bosse+x", "bosse+", "+0", "bosse+1x", "bosse+١"] {
+        // And the shapes no mint produces: a bare name, a non-digit tail, an empty half
+        // either side, a digit-led tail with a letter, a non-ASCII digit, a padded index,
+        // an index at the cap, and v1's retired `+` suffix.
+        for name in [
+            "bosse", "bosse.x", "bosse.", ".0", "bosse.1x", "bosse.١", "bosse.01", "bosse.10",
+            "bosse+1",
+        ] {
+            assert_eq!(instance_split(name), None, "{name}");
             assert_eq!(instance_base(name), None, "{name}");
         }
     }
 
     #[test]
-    fn instance_family_gathers_the_base_and_its_copies_in_index_order() {
+    fn instance_family_gathers_the_copies_in_index_order() {
         let family = |base, names: &[&str]| instance_family(base, names.iter().copied());
 
         // The live table hands names in hash order and holds other services, other
-        // families and a near-miss (`bosse_2` is an ordinary authored name, `bosse+x`
-        // is not instance-shaped). Ten copies, so the index order and the lexical one
-        // disagree: `bosse+10` sorts before `bosse+2` as a string.
+        // families and near-misses (`bosse_2` is an ordinary authored name, `bosse.x` and
+        // `bosse.10` are not instance-shaped, `bossey.1` is another family). The order is
+        // the parsed index: `bosse.9` arrives first and `bosse.0` last.
         let live = [
-            "bosse+10", "deploy", "bosse+2", "bosse", "bosse_2", "bosse+x", "bossey+1", "bosse+1",
+            "bosse.9", "deploy", "bosse.2", "bosse_2", "bosse.x", "bossey.1", "bosse.10",
+            "bosse.5", "bosse.1", "bosse.7", "bosse.3", "bosse.8", "bosse.4", "bosse.6", "bosse.0",
         ];
         assert_eq!(
             family("bosse", &live),
-            ["bosse", "bosse+1", "bosse+2", "bosse+10"]
+            [
+                "bosse.0", "bosse.1", "bosse.2", "bosse.3", "bosse.4", "bosse.5", "bosse.6",
+                "bosse.7", "bosse.8", "bosse.9",
+            ]
         );
-        // An ordinary service is a family of one, and a service with no copies live is
-        // too — which is what makes every caller's fan-out a no-op by default.
+        // An ordinary service is a family of one — which is what makes every caller's
+        // fan-out a no-op by default — and so is a bare base with no copies.
         assert_eq!(family("deploy", &live), ["deploy"]);
-        // A family is defined by its base: without one, no copy is addressable through
-        // it (a lone hand-written `worker+007` stays reachable by its own name only).
+        assert_eq!(family("bosse", &["bosse", "deploy"]), ["bosse"]);
+        // A family is anchored on its copy 0: without one, no copy is addressable through
+        // it (a lone `worker.3` stays reachable by its own name only).
         assert!(family("bossey", &live).is_empty());
+        assert!(family("bosse", &["bosse.1", "bosse.2"]).is_empty());
         assert!(family("nosuch", &live).is_empty());
         assert!(family("bosse", &[]).is_empty());
 
-        // Full names throughout — a namespaced base rsplits to itself, and a global
-        // `bosse+1` is not `ops::bosse`'s copy.
-        let namespaced = ["ops::bosse", "ops::bosse+1", "bosse+2", "ops::bosse+x"];
+        // Full names throughout — a namespaced copy rsplits to its full base, and a
+        // global `bosse.2` is not `ops::bosse`'s copy.
+        let namespaced = ["ops::bosse.0", "ops::bosse.1", "bosse.2", "ops::bosse.x"];
         assert_eq!(
             family("ops::bosse", &namespaced),
-            ["ops::bosse", "ops::bosse+1"]
+            ["ops::bosse.0", "ops::bosse.1"]
         );
-        // A base that itself ends in `+<digits>` is only reachable as itself: `a+1` is
-        // `a`'s copy, and `a+1+2` is `a+1`'s.
-        let nested = ["a", "a+1", "a+1+2"];
-        assert_eq!(family("a", &nested), ["a", "a+1"]);
-        assert_eq!(family("a+1", &nested), ["a+1", "a+1+2"]);
+        // A base that itself ends in `.<digits>` is only reachable as itself: `a.1` is
+        // `a`'s copy, and `a.1.2` is `a.1`'s.
+        let nested = ["a", "a.1", "a.1.2"];
+        assert_eq!(family("a", &nested), ["a", "a.1"]);
+        assert_eq!(family("a.1", &nested), ["a.1", "a.1.2"]);
     }
 
     /// The base is matched **folded**, so `afkd stop afkd::develop` reaches a running
-    /// `Afkd::Develop` — and the members come back in the **snapshot's** spellings, which
-    /// is what makes the frame the caller mints land on the daemon's byte-exact lookup.
+    /// `Afkd::Develop.0` — and the members come back in the **snapshot's** spellings,
+    /// which is what makes the frame the caller mints land on the daemon's byte-exact
+    /// lookup.
     #[test]
     fn instance_family_matches_its_base_across_case_and_answers_in_the_live_spelling() {
         let family = |base, names: &[&str]| instance_family(base, names.iter().copied());
 
         let live = [
-            "Afkd::Develop+2",
-            "Afkd::Develop",
-            "Afkd::Develop+1",
+            "Afkd::Develop.2",
+            "Afkd::Develop.0",
+            "Afkd::Develop.1",
             "deploy",
         ];
         for spelling in ["afkd::develop", "Afkd::Develop", "AFKD::DEVELOP"] {
             assert_eq!(
                 family(spelling, &live),
-                ["Afkd::Develop", "Afkd::Develop+1", "Afkd::Develop+2"],
+                ["Afkd::Develop.0", "Afkd::Develop.1", "Afkd::Develop.2"],
                 "addressed as `{spelling}`"
             );
         }
         // A non-ASCII name folds too, and a near-miss still misses.
-        let wide = ["MÜNCHEN::Bereitstellung", "MÜNCHEN::Bereitstellung+1"];
+        let wide = ["MÜNCHEN::Bereitstellung.0", "MÜNCHEN::Bereitstellung.1"];
         assert_eq!(
             family("münchen::bereitstellung", &wide),
-            ["MÜNCHEN::Bereitstellung", "MÜNCHEN::Bereitstellung+1"]
+            ["MÜNCHEN::Bereitstellung.0", "MÜNCHEN::Bereitstellung.1"]
         );
         assert!(family("munchen::bereitstellung", &wide).is_empty());
-        // The suffix is ASCII digits and is not part of the fold's business: a copy with
-        // no base live is still no family.
-        assert!(family("afkd::develop", &["Afkd::Develop+1"]).is_empty());
+        // The suffix is ASCII digits and is not part of the fold's business: copies with
+        // no copy 0 live are still no family.
+        assert!(family("afkd::develop", &["Afkd::Develop.1"]).is_empty());
     }
 }

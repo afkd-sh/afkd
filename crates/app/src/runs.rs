@@ -17,10 +17,10 @@
 //!   parallel walk, so `runs`, `trace` and the dashboard cannot disagree about what a run is.
 //! - **The `SERVICE` column is the on-disk segment**, not the `ns::name` an operator types.
 //!   `name_segment` is deliberately not reversible (`afkd_config::namespace`: a namespaced
-//!   `a::b` and a flat service literally named `a__b` collapse onto one directory), so decoding
+//!   `a::b` and a flat service literally named `a.b` collapse onto one directory), so decoding
 //!   would invent a name. It costs nothing: `name_segment` is idempotent, so the printed
 //!   `<service>/<run>` pair is an `afkd trace` argument as-is — and it is the only spelling that
-//!   can name an `instances auto` pool copy (`afkd__discuss+1`), which no config lists.
+//!   can name an `instances auto` pool copy (`afkd.discuss.1`), which no config lists.
 //! - **Nothing to list is a reason, never an empty table.** Each of the five ways a corpus can
 //!   fail to produce rows is its own [`RunsError`] with its own sentence, printed to stderr at
 //!   exit 1 — so a script reads a diagnosis rather than a header with nothing under it.
@@ -70,7 +70,7 @@ const HEADERS: [&str; 5] = ["SERVICE", "RUN", "WHEN", "TOOK", "OUTCOME"];
 /// disagree about — which is what the parity assertion over [`to_document`] pins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRow {
-    /// The service's **on-disk segment** (`lunchbox__develop`, `afkd__discuss+1`).
+    /// The service's **on-disk segment** (`lunchbox.develop`, `afkd.discuss.1`).
     pub service: String,
     /// The run dir's name (`260905-101831-card-DW0mkCWQ-1`).
     pub run: String,
@@ -146,7 +146,7 @@ impl std::error::Error for RunsError {}
 /// the whole reason table below is testable against a temp corpus with no daemon and no home.
 ///
 /// `service` is named as the operator knows it and encoded through `afkd_config::name_segment`
-/// before the lookup, so `lunchbox::develop` and `lunchbox__develop` are one query (the
+/// before the lookup, so `lunchbox::develop` and `lunchbox.develop` are one query (the
 /// encoding is idempotent). Ordering is grouped: services by their newest listed run, newest
 /// first, ties broken by segment name; rows within a service newest first.
 pub(crate) fn collect(
@@ -460,7 +460,7 @@ mod tests {
     #[test]
     fn an_unknown_service_is_a_reason_not_an_empty_listing() {
         // The reason names both the name the operator typed and the path that
-        // was looked at, so a `::`/`__` mix-up or a wrong home is visible in one line.
+        // was looked at, so a `::`/`.` mix-up or a wrong home is visible in one line.
         let home = run_corpus();
         let err = collect(Some(&base(&home)), Some("lunchbox::absent"), RUNS_LIMIT)
             .expect_err("an unknown service does not list");
@@ -468,12 +468,12 @@ mod tests {
             err,
             RunsError::NoSuchService {
                 service: "lunchbox::absent".to_string(),
-                path: base(&home).join("lunchbox__absent"),
+                path: base(&home).join("lunchbox.absent"),
             }
         );
         let text = err.to_string();
         assert!(text.contains("lunchbox::absent"), "{text}");
-        assert!(text.contains("lunchbox__absent"), "{text}");
+        assert!(text.contains("lunchbox.absent"), "{text}");
     }
 
     #[test]
@@ -568,7 +568,7 @@ mod tests {
         // char-counted pad shears every column to the right of a CJK name.
         let rows = vec![
             RunRow {
-                service: "lunchbox__eu-1__部署2".to_string(),
+                service: "lunchbox.eu-1.部署2".to_string(),
                 run: "260905-101831-card-DW0mkCWQ-1".to_string(),
                 at_ms: NOW - (2 * 3600 + 14 * 60) * 1000,
                 took_ms: Some(1_082_000),
