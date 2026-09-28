@@ -1,0 +1,518 @@
+//! What the parser builds (lang-v2 §3-§8, §21.1): every declaration, setting and
+//! statement form, §6.1's precedence, and the span each node keeps. The trees are
+//! `support::tree` goldens, where every operator is parenthesised.
+
+mod support;
+
+use afkd_lang::ast::{Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart};
+use afkd_lang::{parse, SourceFile, Span};
+use proptest::prelude::*;
+
+/// Asserts `src` parses without an error into `tree`, the dump after its `package`
+/// line.
+#[track_caller]
+fn assert_tree(src: &str, tree: &str) {
+    assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    let dump = support::tree(src);
+    let body = dump
+        .split_once('\n')
+        .filter(|(package, _)| package.starts_with("package "))
+        .map_or(dump.as_str(), |(_, rest)| rest);
+    assert_eq!(body, tree, "for {src:?}");
+}
+
+/// The tree of a proc whose body is `body`, indented under it.
+#[track_caller]
+fn assert_body(body: &str, tree: &str) {
+    let src = format!("package main\np :: proc() {{\n{body}\n}}\n");
+    let indented: String = tree.lines().map(|l| format!("  {l}\n")).collect();
+    assert_tree(&src, &format!("p :: proc()\n{indented}"));
+}
+
+/// The tree of the constant `X :: expr`.
+#[track_caller]
+fn assert_expr(expr: &str, tree: &str) {
+    assert_tree(
+        &format!("package main\nX :: {expr}\n"),
+        &format!("X :: {tree}\n"),
+    );
+}
+
+#[test]
+fn package_and_imports() {
+    let src = "package afkd\n\nimport \"shared\"\nimport \"@test/kanban\"\nimport \"@test/board\" as board2\n";
+    assert_eq!(
+        support::tree(src),
+        "package afkd\nimport \"shared\" Package\nimport \"@test/kanban\" Plugin\nimport \"@test/board\" Plugin as board2\n"
+    );
+    assert_eq!(support::parse_diagnostics(src), "");
+    // A `#!` line and comments may come before the `package` line.
+    assert_tree(
+        "#!/usr/bin/env afkd\n// the entry file\n/* main */\npackage main\n",
+        "",
+    );
+}
+
+#[test]
+fn every_declaration_form() {
+    let src = r#"package main
+REPO   :: "/srv/名前 🦀"
+TRIES  :: 3
+HOOK   :: env.HOOK_API ?? "dev-hook"
+heavy  :: queue { slots 2 }
+light  :: queue                 // 1 slot
+jail   :: sandbox {
+  network none
+}
+open   :: sandbox
+coder  :: agent(claude) { model "opus"; effort high }
+board  :: service(kanban.pr) {
+  on_run { task() }
+}
+ship   :: sandbox(jail)
+retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool {
+  return true
+}
+names  :: proc() -> list[string] { return [ ] }
+pick   :: proc(a: agent, b: agent(claude), m: map[list[int]]) -> agent(claude) { return b }
+gate   :: proc(target: "staging" | "production") -> "ok" | "no" { return "ok" }
+for repo, hook in repos {
+  hooks[repo] :: service(webhook) {
+    secret hook
+  }
+  for i in 0..<2 {
+    copy[i] :: queue
+  }
+}
+daemon {
+  runs_dir "/srv/afkd/runs"
+  password none
+}
+"#;
+    assert_tree(
+        src,
+        r#"REPO :: "/srv/名前 🦀"
+TRIES :: 3
+HOOK :: (env.HOOK_API ?? "dev-hook")
+heavy :: queue
+  slots 2
+light :: queue
+jail :: sandbox
+  network none
+open :: sandbox
+coder :: agent(claude)
+  model "opus"
+  effort high
+board :: service(kanban.pr)
+  on_run {code}
+    task()
+ship :: sandbox(jail)
+retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool
+  return true
+names :: proc() -> list[string]
+  return []
+pick :: proc(a: agent, b: agent(claude), m: map[list[int]]) -> agent(claude)
+  return b
+gate :: proc(target: "staging" | "production") -> "ok" | "no"
+  return "ok"
+for repo, hook in repos
+  hooks[repo] :: service(webhook)
+    secret hook
+  for i in 0..<2
+    copy[i] :: queue
+daemon
+  runs_dir "/srv/afkd/runs"
+  password none
+"#,
+    );
+}
+
+#[test]
+fn settings_values_jitter_maps_code_and_nested_bodies() {
+    let src = r##"package main
+s :: service(interval) {
+  every 1m to 3m
+  effort high
+  deny  [ "Edit", "Bash(git push *)" ]
+  read_write [
+    REPO,
+    "#{env.HOME}/.cargo/",
+  ]
+  env { GH_TOKEN: GH_TOKEN, "web-ui": "1" }
+  labels {
+    "needs review": 1,
+    done:           2,
+  }
+  keys {
+    global   { quit [ "ctrl-q" ] }
+    overview {
+      filter    [ "s" ]
+      show_info [ ]
+    }
+    log { half_up [ "ctrl-b" ]; half_down [ "ctrl-f" ] }
+  }
+  extra { paths [ "/x" ] + TRUST }
+  unset { }
+  on_run {
+    $ make
+  }
+}
+"##;
+    assert_tree(
+        src,
+        r##"s :: service(interval)
+  every 1m to 3m
+  effort high
+  deny ["Edit", "Bash(git push *)"]
+  read_write [REPO, "#{env.HOME}/.cargo/"]
+  env {GH_TOKEN: GH_TOKEN, "web-ui": "1"}
+  labels {"needs review": 1, done: 2}
+  keys {body}
+    global {body}
+      quit ["ctrl-q"]
+    overview {body}
+      filter ["s"]
+      show_info []
+    log {body}
+      half_up ["ctrl-b"]
+      half_down ["ctrl-f"]
+  extra {body}
+    paths (["/x"] + TRUST)
+  unset {code}
+  on_run {code}
+    $ make
+"##,
+    );
+}
+
+#[test]
+fn code_slot_or_body_after_an_index() {
+    // `key { IDENT [ … ] … }` looks past the `]`: a call, send, field or assignment
+    // through the index is a code slot, as in a service stamped out by a template
+    // `for` (§4.4) ...
+    let src = r##"package main
+for repo, dir in repos {
+  build[repo] :: proc() {
+    $ make
+  }
+  reviewer[repo] :: agent(claude) { model "opus" }
+  ci[repo] :: service(interval) {
+    every 1h
+    on_run { build[repo]() }
+    on_done { reviewer[repo] <- "review #{dir}" }
+    on_start { hooks[repo].run() }
+    on_stop { counts[repo] += 1 }
+  }
+}
+"##;
+    assert_tree(
+        src,
+        r##"for repo, dir in repos
+  build[repo] :: proc()
+    $ make
+  reviewer[repo] :: agent(claude)
+    model "opus"
+  ci[repo] :: service(interval)
+    every 1h
+    on_run {code}
+      build[repo]()
+    on_done {code}
+      (reviewer[repo] <- "review #{dir}")
+    on_start {code}
+      hooks[repo].run()
+    on_stop {code}
+      counts[repo] += 1
+"##,
+    );
+    // ... while a list followed by the end of the setting, a new line or a binary
+    // operator is a nested body whose first value is that list.
+    assert_tree(
+        "package main\nx :: sandbox {\n  a { b [ \"c\" ] }\n  d {\n    e [ 1 ]\n    f 2\n  }\n  g { h [ \"/x\" ] + TRUST }\n}\n",
+        "x :: sandbox\n  a {body}\n    b [\"c\"]\n  d {body}\n    e [1]\n    f 2\n  g {body}\n    h ([\"/x\"] + TRUST)\n",
+    );
+}
+
+#[test]
+fn every_statement_form() {
+    let body = r##"  verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
+  tries = tries - 1
+  xs += [ item ]
+  wait -= 1s
+  m.key = value
+  xs[0] = value
+  if verdict == "blocked" {
+    fail "card unimplementable as written - see card comment"
+  } else if verdict == "rejected" {
+    fail
+  } else {
+    return
+  }
+  for v in xs { use(v) }
+  for k, v in m { use(k, v) }
+  for _ in 0..<3 {
+    break
+  }
+  parallel {
+    $ cargo clippy -- -D warnings
+    {
+      $ pnpm install
+      $ pnpm build
+    }
+  }
+  parallel(max=2) for check in CHECKS {
+    sh(check, timeout=5m)
+  }
+  with sandbox(repo_jail) {
+    with env.vars({ DEPLOY_ENV: target }) {
+      sh("./deploy.sh", timeout=15m)
+    }
+  }
+  reply := critic <- `
+    Is this diff safe to ship? Answer yes or no.
+    `
+  coder <- "implement task.md, try #{attempt + 1} of #{tries}"
+  $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
+  return reply.ok && reply.text == "yes""##;
+    assert_body(
+        body,
+        r##"verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
+tries = (tries - 1)
+xs += [item]
+wait -= 1s
+m.key = value
+xs[0] = value
+if (verdict == "blocked")
+  fail "card unimplementable as written - see card comment"
+else if (verdict == "rejected")
+  fail
+else
+  return
+for v in xs
+  use(v)
+for k, v in m
+  use(k, v)
+for _ in 0..<3
+  break
+parallel
+  $ cargo clippy -- -D warnings
+  {block}
+    $ pnpm install
+    $ pnpm build
+parallel(max=2) for check in CHECKS
+  sh(check, timeout=5m)
+with sandbox(repo_jail)
+  with env.vars({DEPLOY_ENV: target})
+    sh("./deploy.sh", timeout=15m)
+reply := (critic <- `Is this diff safe to ship? Answer yes or no.`)
+(coder <- "implement task.md, try #{(attempt + 1)} of #{tries}")
+$ touch #{path} $AFKD_SCRATCH_DIR/*.ok
+return (reply.ok && (reply.text == "yes"))"##,
+    );
+}
+
+#[test]
+fn precedence_follows_the_table() {
+    // `!` binds tighter than comparison, as in C.
+    assert_expr("!a == b", "((!a) == b)");
+    assert_expr("a || b && c == d", "(a || (b && (c == d)))");
+    assert_expr("a && b || c", "((a && b) || c)");
+    assert_expr("a ?? b == c", "((a ?? b) == c)");
+    assert_expr("a + b ?? c", "((a + b) ?? c)");
+    assert_expr("a ?? b ?? c", "((a ?? b) ?? c)");
+    assert_expr("a - b - c", "((a - b) - c)");
+    assert_expr("a + b * c - d / e", "((a + (b * c)) - (d / e))");
+    assert_expr("a - -b", "(a - (-b))");
+    assert_expr("-a.b", "(-a.b)");
+    assert_expr("x in xs && !(y in ys)", "((x in xs) && (!((y in ys))))");
+    assert_expr("env.X ?? \"d\"", "(env.X ?? \"d\")");
+    assert_expr("(a + b) * c", "(((a + b)) * c)");
+    // Postfix binds tightest, in any run.
+    assert_expr("develop.1", "develop.1");
+    assert_expr("sh(\"x\", timeout=5m).ok", "sh(\"x\", timeout=5m).ok");
+    assert_expr("m[k].f(x)[0]", "m[k].f(x)[0]");
+    assert_expr(
+        "TRUST + [ \"/etc/resolv.conf\" ]",
+        "(TRUST + [\"/etc/resolv.conf\"])",
+    );
+    // `<-` binds loosest: the whole right side is the prompt.
+    assert_body("x := a <- b ?? c", "x := (a <- (b ?? c))");
+    assert_body("a <- \"x\" + y", "(a <- (\"x\" + y))");
+}
+
+#[test]
+fn literals_and_interpolation() {
+    assert_expr(
+        "[ 1_000, 500ms, 4h, true, false, self, -1 ]",
+        "[1000, 500ms, 4h, true, false, self, (-1)]",
+    );
+    assert_expr("{ }", "{}");
+    assert_expr(
+        "\"try #{attempt + 1} of #{sh(\"n\").ok}, ##{x}\"",
+        "\"try #{(attempt + 1)} of #{sh(\"n\").ok}, #{x}\"",
+    );
+    // Map literals span lines freely, a multi-line value included.
+    assert_expr(
+        "{\n  blog: { dir: \"/srv/blog\", host: \"blog.example.com\" },\n  shop: [\n    1,\n    2,\n  ],\n}",
+        "{blog: {dir: \"/srv/blog\", host: \"blog.example.com\"}, shop: [1, 2]}",
+    );
+    // An interpolation's expression is parsed in a `"…"`, a backtick string and a
+    // `$` line alike.
+    let src = "package main\np :: proc() {\n  a := \"x #{m[k] ?? 1}\"\n  b := `\n    日本 #{f(y)}\n    `\n  $ echo #{-n}\n}\n";
+    let parsed = parse(src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("p is a declaration")
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("p is a proc")
+    };
+    let interps: Vec<&str> = interpolations(&proc.body)
+        .into_iter()
+        .map(|e| &src[e.span.start..e.span.end])
+        .collect();
+    assert_eq!(interps, ["m[k] ?? 1", "f(y)", "-n"]);
+}
+
+/// The expression of every `#{…}` in the block's string-like literals.
+fn interpolations(block: &Block) -> Vec<&Expr> {
+    let mut out = Vec::new();
+    for stmt in &block.stmts {
+        let lit = match &stmt.kind {
+            StmtKind::Let { value, .. } => match &value.kind {
+                ExprKind::Str(lit) => lit,
+                _ => continue,
+            },
+            StmtKind::Shell(lit) => lit,
+            _ => continue,
+        };
+        for part in &lit.parts {
+            if let StrPart::Interp(expr) = part {
+                out.push(expr);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn every_node_keeps_its_span() {
+    let src = r##"package main
+import "@test/kanban" as board
+retry :: proc(cmd: string, ~pause: duration = 5s) -> bool {
+  r := sh("cargo test #{cmd}", timeout=10m)
+  return r.ok || r.stdout == "名前 🦀"
+}
+develop :: service(kanban) {
+  poll_interval 1m to 3m
+  env { GH_TOKEN: GH_TOKEN }
+}
+"##;
+    let parsed = parse(src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let text = |span: Span| &src[span.start..span.end];
+    let file = &parsed.file;
+    assert_eq!(text(file.span), src);
+    assert_eq!(text(file.package.as_ref().unwrap().span), "package main");
+    assert_eq!(
+        text(file.imports[0].span),
+        "import \"@test/kanban\" as board"
+    );
+    assert_eq!(text(file.imports[0].path_span), "\"@test/kanban\"");
+
+    let Item::Decl(retry) = &file.items[0] else {
+        panic!("retry is a declaration")
+    };
+    assert!(text(retry.span).starts_with("retry :: proc(cmd"));
+    assert!(text(retry.span).ends_with("== \"名前 🦀\"\n}"));
+    let DeclValue::Proc(proc) = &retry.value else {
+        panic!("retry is a proc")
+    };
+    assert_eq!(text(proc.params[1].span), "~pause: duration = 5s");
+    assert_eq!(text(proc.params[1].ty.as_ref().unwrap().span), "duration");
+    assert_eq!(text(proc.ret.as_ref().unwrap().span), "bool");
+    let stmts = &proc.body.stmts;
+    assert_eq!(
+        text(stmts[0].span),
+        "r := sh(\"cargo test #{cmd}\", timeout=10m)"
+    );
+    let StmtKind::Let { value, .. } = &stmts[0].kind else {
+        panic!("a `:=`")
+    };
+    let ExprKind::Call { args, .. } = &value.kind else {
+        panic!("a call")
+    };
+    assert_eq!(text(args[1].span), "timeout=10m");
+    let ExprKind::Str(lit) = &args[0].value.kind else {
+        panic!("a string")
+    };
+    let StrPart::Interp(interp) = &lit.parts[1] else {
+        panic!("an interpolation")
+    };
+    assert_eq!(text(interp.span), "cmd");
+    let StmtKind::Return(Some(ret)) = &stmts[1].kind else {
+        panic!("a return")
+    };
+    assert_eq!(text(ret.span), "r.ok || r.stdout == \"名前 🦀\"");
+    let ExprKind::Binary { op_span, rhs, .. } = &ret.kind else {
+        panic!("a binary")
+    };
+    assert_eq!(text(*op_span), "||");
+    assert_eq!(text(rhs.span), "r.stdout == \"名前 🦀\"");
+
+    let Item::Decl(develop) = &file.items[1] else {
+        panic!("develop is a declaration")
+    };
+    let DeclValue::Def(def) = &develop.value else {
+        panic!("develop is a definition")
+    };
+    assert_eq!(text(def.kind_span), "service");
+    assert!(text(def.span).starts_with("service(kanban) {"));
+    let body = def.body.as_ref().unwrap();
+    assert_eq!(text(body.settings[0].span), "poll_interval 1m to 3m");
+    assert_eq!(text(body.settings[0].value.span()), "1m to 3m");
+    let SettingValue::Expr(env) = &body.settings[1].value else {
+        panic!("a map")
+    };
+    let ExprKind::Map(entries) = &env.kind else {
+        panic!("a map")
+    };
+    assert_eq!(text(entries[0].span), "GH_TOKEN: GH_TOKEN");
+    assert_eq!(text(entries[0].key.span), "GH_TOKEN");
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(2048))]
+
+    /// Over a soup of v2's keywords, punctuation, brackets, newlines and multi-byte
+    /// text, parsing never panics, every diagnostic renders, and every span lies on
+    /// character boundaries inside the file.
+    #[test]
+    fn any_input_parses_without_panicking(
+        pieces in proptest::collection::vec(
+            prop_oneof![
+                Just("package main\n"), Just("x"), Just("名前"), Just(" "), Just("\n"),
+                Just("::"), Just(":="), Just("="), Just("+="), Just("<-"), Just("->"),
+                Just("("), Just(")"), Just("["), Just("]"), Just("{"), Just("}"),
+                Just(","), Just(";"), Just(":"), Just("."), Just("~"), Just("|"),
+                Just("<"), Just("=="), Just("&&"), Just("??"), Just("-"), Just("!"),
+                Just("..<"), Just("1"), Just("5m"), Just("\"s #{x}\""), Just("\"#{"),
+                Just("`\n  t\n  `\n"), Just("$ echo\n"), Just("if"), Just("else"),
+                Just("for"), Just("in"), Just("to"), Just("proc"), Just("parallel"),
+                Just("with"), Just("return"), Just("fail"), Just("import"),
+                Just("agent"), Just("service"), Just("queue"), Just("daemon"),
+                Just("max"), Just("list"),
+            ],
+            0..40,
+        )
+    ) {
+        let src: String = pieces.concat();
+        let parsed = parse(&src);
+        let file = SourceFile::new(support::PATH, src.as_str());
+        for diag in &parsed.diagnostics {
+            prop_assert!(diag.span.end <= src.len(), "{diag:?} in {src:?}");
+            prop_assert!(src.is_char_boundary(diag.span.start));
+            diag.render(&file);
+        }
+        support::tree(&src);
+    }
+}

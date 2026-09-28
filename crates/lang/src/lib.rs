@@ -5,11 +5,13 @@
 //! while it grows. So far the crate holds the front of the pipeline:
 //! - [`lexer`] turns one file's text into tokens with byte spans (lang-v2 §2, §7.11),
 //!   collecting every lexical error in the file rather than stopping at the first;
+//! - [`parser`] turns the tokens into the syntax tree of [`ast`] (lang-v2 §3-§8,
+//!   §21.1), recovering after each syntax error so one pass reports them all;
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
 //!   as one JSON object per diagnostic.
 //!
 //! ```
-//! use afkd_lang::{lex, SourceFile, TokenKind};
+//! use afkd_lang::{lex, parse, Item, SourceFile, TokenKind};
 //!
 //! let src = "package main\npoll :: 1m to 3m\n";
 //! let lexed = lex(src);
@@ -22,10 +24,28 @@
 //!     lexed.diagnostics[0].render(&file).lines().next(),
 //!     Some("kanban/main.conf:1:10: error: invalid number `1_`"),
 //! );
+//!
+//! let parsed = parse("package main\nheavy :: queue { slots 2 }\n");
+//! assert!(parsed.diagnostics.is_empty());
+//! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.ident.name == "heavy"));
+//!
+//! let src = "package main\nb :: agent(claude) { model \"opus\" effort high }\n";
+//! let file = SourceFile::new("kanban/main.conf", src);
+//! let parsed = parse(file.text());
+//! assert_eq!(
+//!     parsed.diagnostics[0].render(&file).lines().next(),
+//!     Some("kanban/main.conf:2:35: error: missing `;` between two settings on one line"),
+//! );
 //! ```
 
+pub mod ast;
 pub mod diag;
 pub mod lexer;
+pub mod parser;
 
+pub use ast::{
+    Block, Body, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt, StmtKind,
+};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use lexer::{lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind};
+pub use parser::{parse, Parsed};

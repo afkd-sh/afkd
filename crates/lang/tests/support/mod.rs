@@ -1,10 +1,16 @@
-//! Shared helpers for the lexer's golden tests: a token dump and the rendered
-//! diagnostics, both over the path every fixture is "read from".
+//! Shared helpers for the lexer's and parser's golden tests: a token dump, a syntax
+//! tree dump and the rendered diagnostics, all over the path every fixture is "read
+//! from".
 
 // Each test binary compiles this module and uses only part of it.
 #![allow(dead_code)]
 
-use afkd_lang::{lex, Segment, SourceFile, Token, TokenKind};
+use afkd_lang::ast::{
+    Arg, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
+    IfStmt, Item, Member, ParallelBody, Param, QName, Setting, SettingValue, Stmt, StmtKind,
+    StrKind, StrLit, StrPart, Type, TypeKind,
+};
+use afkd_lang::{lex, parse, Segment, SourceFile, Token, TokenKind};
 
 /// The path fixtures render their diagnostics against.
 pub(crate) const PATH: &str = "kanban/main.conf";
@@ -17,6 +23,26 @@ pub(crate) fn diagnostics(src: &str) -> String {
         .iter()
         .map(|d| d.render(&file))
         .collect()
+}
+
+/// Every diagnostic `parse` raises for `src`, lexical ones included, in the §18.1
+/// text form, back to back.
+pub(crate) fn parse_diagnostics(src: &str) -> String {
+    let file = SourceFile::new(PATH, src);
+    parse(src)
+        .diagnostics
+        .iter()
+        .map(|d| d.render(&file))
+        .collect()
+}
+
+/// The syntax tree `parse` builds for `src`, one node per line, children indented.
+/// Expressions print on one line, every operator fully parenthesised, so a golden
+/// shows precedence at a glance: `(a || (b && (c == d)))`.
+pub(crate) fn tree(src: &str) -> String {
+    let mut out = String::new();
+    dump_file(&parse(src).file, &mut out);
+    out
 }
 
 /// One line per token, `line:col Kind lexeme`, where the lexeme is the token's span
@@ -82,4 +108,297 @@ fn dump_token(file: &SourceFile, token: &Token, depth: usize, out: &mut String) 
             }
         }
     }
+}
+
+fn line(out: &mut String, depth: usize, text: &str) {
+    out.push_str(&"  ".repeat(depth));
+    out.push_str(text);
+    out.push('\n');
+}
+
+fn dump_file(file: &File, out: &mut String) {
+    if let Some(package) = &file.package {
+        line(out, 0, &format!("package {}", package.name.name));
+    }
+    for import in &file.imports {
+        let alias = import
+            .alias
+            .as_ref()
+            .map(|a| format!(" as {}", a.name))
+            .unwrap_or_default();
+        line(
+            out,
+            0,
+            &format!("import {:?} {:?}{alias}", import.path, import.kind),
+        );
+    }
+    for item in &file.items {
+        dump_item(item, 0, out);
+    }
+}
+
+fn dump_item(item: &Item, depth: usize, out: &mut String) {
+    match item {
+        Item::Decl(decl) => dump_decl(decl, depth, out),
+        Item::For(tfor) => {
+            line(out, depth, &head(&tfor.head));
+            for item in &tfor.items {
+                dump_item(item, depth + 1, out);
+            }
+        }
+        Item::Daemon(daemon) => {
+            line(out, depth, "daemon");
+            dump_settings(&daemon.body, depth + 1, out);
+        }
+    }
+}
+
+fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
+    let name = match &decl.name.index {
+        Some(index) => format!("{}[{}]", decl.name.ident.name, expr(index)),
+        None => decl.name.ident.name.clone(),
+    };
+    match &decl.value {
+        DeclValue::Const(value) => line(out, depth, &format!("{name} :: {}", expr(value))),
+        DeclValue::Def(def) => {
+            let arg = def
+                .arg
+                .as_ref()
+                .map(|q| format!("({})", qname(q)))
+                .unwrap_or_default();
+            line(out, depth, &format!("{name} :: {}{arg}", def.kind.as_str()));
+            if let Some(body) = &def.body {
+                dump_settings(body, depth + 1, out);
+            }
+        }
+        DeclValue::Proc(proc) => {
+            let params: Vec<String> = proc.params.iter().map(param).collect();
+            let ret = proc
+                .ret
+                .as_ref()
+                .map(|t| format!(" -> {}", ty(t)))
+                .unwrap_or_default();
+            line(
+                out,
+                depth,
+                &format!("{name} :: proc({}){ret}", params.join(", ")),
+            );
+            dump_stmts(&proc.body, depth + 1, out);
+        }
+    }
+}
+
+fn dump_settings(body: &Body, depth: usize, out: &mut String) {
+    for setting in &body.settings {
+        dump_setting(setting, depth, out);
+    }
+}
+
+fn dump_setting(setting: &Setting, depth: usize, out: &mut String) {
+    let key = &setting.key.name;
+    match &setting.value {
+        SettingValue::Expr(value) => line(out, depth, &format!("{key} {}", expr(value))),
+        SettingValue::Jitter { lo, hi, .. } => {
+            line(out, depth, &format!("{key} {} to {}", expr(lo), expr(hi)));
+        }
+        SettingValue::Block(block) => {
+            line(out, depth, &format!("{key} {{code}}"));
+            dump_stmts(block, depth + 1, out);
+        }
+        SettingValue::Body(body) => {
+            line(out, depth, &format!("{key} {{body}}"));
+            dump_settings(body, depth + 1, out);
+        }
+    }
+}
+
+fn dump_stmts(block: &Block, depth: usize, out: &mut String) {
+    for stmt in &block.stmts {
+        dump_stmt(stmt, depth, out);
+    }
+}
+
+fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
+    match &stmt.kind {
+        StmtKind::Let { name, value } => {
+            line(out, depth, &format!("{} := {}", name.name, expr(value)));
+        }
+        StmtKind::Assign { target, op, value } => line(
+            out,
+            depth,
+            &format!("{} {} {}", expr(target), op.as_str(), expr(value)),
+        ),
+        StmtKind::If(stmt) => dump_if(stmt, "if", depth, out),
+        StmtKind::For(stmt) => dump_for(stmt, "", depth, out),
+        StmtKind::Parallel { max, body } => {
+            let max = max
+                .as_ref()
+                .map(|m| format!("(max={})", expr(m)))
+                .unwrap_or_default();
+            match body {
+                ParallelBody::Block(block) => {
+                    line(out, depth, &format!("parallel{max}"));
+                    dump_stmts(block, depth + 1, out);
+                }
+                ParallelBody::For(stmt) => dump_for(stmt, &format!("parallel{max} "), depth, out),
+            }
+        }
+        StmtKind::With { scope, body } => {
+            line(out, depth, &format!("with {}", expr(scope)));
+            dump_stmts(body, depth + 1, out);
+        }
+        StmtKind::Return(None) => line(out, depth, "return"),
+        StmtKind::Return(Some(value)) => line(out, depth, &format!("return {}", expr(value))),
+        StmtKind::Break => line(out, depth, "break"),
+        StmtKind::Fail(None) => line(out, depth, "fail"),
+        StmtKind::Fail(Some(reason)) => line(out, depth, &format!("fail {}", string(reason))),
+        StmtKind::Block(block) => {
+            line(out, depth, "{block}");
+            dump_stmts(block, depth + 1, out);
+        }
+        StmtKind::Expr(value) => line(out, depth, &expr(value)),
+        StmtKind::Shell(command) => line(out, depth, &string(command)),
+    }
+}
+
+fn dump_if(stmt: &IfStmt, word: &str, depth: usize, out: &mut String) {
+    line(out, depth, &format!("{word} {}", expr(&stmt.cond)));
+    dump_stmts(&stmt.then, depth + 1, out);
+    match &stmt.else_ {
+        Some(Else::If(next)) => dump_if(next, "else if", depth, out),
+        Some(Else::Block(block)) => {
+            line(out, depth, "else");
+            dump_stmts(block, depth + 1, out);
+        }
+        None => {}
+    }
+}
+
+fn dump_for(stmt: &ForStmt, prefix: &str, depth: usize, out: &mut String) {
+    line(out, depth, &format!("{prefix}{}", head(&stmt.head)));
+    dump_stmts(&stmt.body, depth + 1, out);
+}
+
+fn head(head: &ForHead) -> String {
+    let binds: Vec<&str> = head.binds.iter().map(|b| b.name.as_str()).collect();
+    let iter = match &head.iter {
+        ForIter::Expr(value) => expr(value),
+        ForIter::Range { lo, hi } => format!("{}..<{}", expr(lo), expr(hi)),
+    };
+    format!("for {} in {iter}", binds.join(", "))
+}
+
+fn param(param: &Param) -> String {
+    let mut out = String::new();
+    if param.named_only.is_some() {
+        out.push('~');
+    }
+    out.push_str(&param.name.name);
+    match (&param.ty, &param.default) {
+        (Some(t), Some(d)) => out.push_str(&format!(": {} = {}", ty(t), expr(d))),
+        (Some(t), None) => out.push_str(&format!(": {}", ty(t))),
+        (None, Some(d)) => out.push_str(&format!(" := {}", expr(d))),
+        (None, None) => {}
+    }
+    out
+}
+
+fn ty(ty: &Type) -> String {
+    match &ty.kind {
+        TypeKind::Int => "int".into(),
+        TypeKind::Bool => "bool".into(),
+        TypeKind::String => "string".into(),
+        TypeKind::Duration => "duration".into(),
+        TypeKind::List(item) => format!("list[{}]", self::ty(item)),
+        TypeKind::Map(item) => format!("map[{}]", self::ty(item)),
+        TypeKind::Choice(choices) => choices
+            .iter()
+            .map(|c| format!("{:?}", c.value))
+            .collect::<Vec<_>>()
+            .join(" | "),
+        TypeKind::Agent(None) => "agent".into(),
+        TypeKind::Agent(Some(kind)) => format!("agent({})", qname(kind)),
+        TypeKind::Sandbox => "sandbox".into(),
+        TypeKind::Queue => "queue".into(),
+        TypeKind::Service => "service".into(),
+    }
+}
+
+fn qname(name: &QName) -> String {
+    let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
+    segments.join(".")
+}
+
+fn expr(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Int(value) => value.to_string(),
+        ExprKind::Duration { value, unit } => format!("{value}{}", unit.as_str()),
+        ExprKind::Str(lit) => string(lit),
+        ExprKind::Bool(value) => value.to_string(),
+        ExprKind::SelfRef => "self".into(),
+        ExprKind::Name(name) => name.clone(),
+        ExprKind::List(items) => {
+            let items: Vec<String> = items.iter().map(expr).collect();
+            format!("[{}]", items.join(", "))
+        }
+        ExprKind::Map(entries) => {
+            let entries: Vec<String> = entries
+                .iter()
+                .map(|entry| {
+                    let key = if entry.key.quoted {
+                        format!("{:?}", entry.key.name)
+                    } else {
+                        entry.key.name.clone()
+                    };
+                    format!("{key}: {}", expr(&entry.value))
+                })
+                .collect();
+            format!("{{{}}}", entries.join(", "))
+        }
+        ExprKind::Paren(inner) => format!("({})", expr(inner)),
+        ExprKind::Unary { op, operand } => format!("({}{})", op.as_str(), expr(operand)),
+        ExprKind::Binary { op, lhs, rhs, .. } => {
+            format!("({} {} {})", expr(lhs), op.as_str(), expr(rhs))
+        }
+        ExprKind::Field { base, member } => match member {
+            Member::Name(name) => format!("{}.{}", expr(base), name.name),
+            Member::Copy { index, .. } => format!("{}.{index}", expr(base)),
+        },
+        ExprKind::Index { base, index } => format!("{}[{}]", expr(base), expr(index)),
+        ExprKind::Call { callee, args } => {
+            let args: Vec<String> = args.iter().map(arg).collect();
+            format!("{}({})", expr(callee), args.join(", "))
+        }
+        ExprKind::Send { agent, prompt } => format!("({} <- {})", expr(agent), expr(prompt)),
+        ExprKind::Error => "<error>".into(),
+    }
+}
+
+fn arg(arg: &Arg) -> String {
+    match &arg.name {
+        Some(name) => format!("{}={}", name.name, expr(&arg.value)),
+        None => expr(&arg.value),
+    }
+}
+
+/// A string-like literal on one line: `"…"`, `` `…` `` or `$ …`, its text escaped the
+/// way `{:?}` escapes it and each interpolation printed as `#{expr}`.
+fn string(lit: &StrLit) -> String {
+    let (open, close) = match lit.kind {
+        StrKind::Quoted => ("\"", "\""),
+        StrKind::Fenced => ("`", "`"),
+        StrKind::Shell => ("$ ", ""),
+    };
+    let mut out = open.to_string();
+    for part in &lit.parts {
+        match part {
+            StrPart::Text(text) => {
+                let quoted = format!("{text:?}");
+                out.push_str(&quoted[1..quoted.len() - 1]);
+            }
+            StrPart::Interp(value) => out.push_str(&format!("#{{{}}}", expr(value))),
+        }
+    }
+    out.push_str(close);
+    out
 }

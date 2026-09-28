@@ -172,7 +172,7 @@ flowchart TD
 |---|---|
 | [`config`](crates/config) | the DSL: lex → grammar → resolve → validate |
 | [`config-derive`](crates/config-derive) | proc-macro: derives `StripSpans` over the config model |
-| [`lang`](crates/lang) | config language v2 ([spec](docs/lang-v2.md)): the lexer and diagnostics so far; not wired into the daemon yet |
+| [`lang`](crates/lang) | config language v2 ([spec](docs/lang-v2.md)): the lexer, parser and diagnostics so far; not wired into the daemon yet |
 | [`engine`](crates/engine) | the step interpreter, the trigger seam, the supervisor |
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |
 | [`system`](crates/system) | effectful adapters: command, fs, git worktree, clock, signal |
