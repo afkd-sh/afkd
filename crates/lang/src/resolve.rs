@@ -45,6 +45,7 @@ use crate::diag::{Diagnostic, Severity, Span};
 use crate::package::{
     FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape, Program,
 };
+use crate::schema::{AGENT_KINDS, TRIGGER_KINDS};
 use crate::suggest::nearest;
 
 /// The std namespaces (§2.5, §14).
@@ -88,14 +89,6 @@ const RESERVED: [&str; 30] = [
     "delete_key",
 ];
 
-/// The compiled-in agent kinds (§9.2).
-const AGENT_KINDS: [&str; 2] = ["claude", "codex"];
-
-/// The compiled-in service kinds (§13).
-const SERVICE_KINDS: [&str; 7] = [
-    "interval", "daily", "hourly", "monthly", "fswatch", "webhook", "manual",
-];
-
 const MAIN: &str = "main";
 
 /// Why a name cannot be a local, parameter or loop variable (§7.2).
@@ -128,7 +121,7 @@ impl fmt::Debug for ResolveOptions<'_> {
     }
 }
 
-fn process_env(name: &str) -> Option<String> {
+pub(crate) fn process_env(name: &str) -> Option<String> {
     std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
 }
 
@@ -1558,11 +1551,12 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §16.3): a compiled-in
-    /// kind, or a provider plugin this file imports, whose kinds the plugin checks.
+    /// kind, or a provider plugin this file imports, whose kinds the checker looks up in
+    /// the plugin's schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {
         let compiled: &[&str] = match def {
             DefKind::Agent => &AGENT_KINDS,
-            DefKind::Service => &SERVICE_KINDS,
+            DefKind::Service => &TRIGGER_KINDS,
             DefKind::Queue | DefKind::Sandbox => return,
         };
         let first = kind.segments[0].name.as_str();
@@ -1574,7 +1568,8 @@ impl<'p> Resolver<'p, '_> {
         if !is_compiled {
             if let Some(plugin) = names.plugins.get(first) {
                 match plugin.index.map(|i| self.opts.installed[i].shape) {
-                    // Not installed, or a companion: the loader reported the import.
+                    // Not installed, or a companion: the loader reported the import. A
+                    // provider's kinds are the checker's, against its schema.
                     None | Some(PluginShape::Companion | PluginShape::Provider) => return,
                     Some(PluginShape::ConfPack) => {}
                 }

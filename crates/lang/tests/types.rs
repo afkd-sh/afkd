@@ -666,7 +666,7 @@ afkd.conf:28:8: error: std namespace fs is not a value
 }
 
 #[test]
-fn settings_are_typed_but_not_schema_checked() {
+fn settings_values_are_typed() {
     let dir = config_dir(&[
         MAIN,
         (
@@ -683,7 +683,7 @@ reviewer :: agent(claude) {
 }
 
 nightly :: service(monthly) {
-  day      [ 1, 15, last ]
+  day      [ 1, 15, last ]; at [ "02:30" ]
   work_dir "/srv/#{REPOS}"
   env { }
   on_run {
@@ -714,7 +714,7 @@ fn templated_names_and_loops_are_typed() {
             r##"package afkd
 
 for repo in [ "blog", "api" ] {
-  hooks[repo] :: service(webhook) { secret "s" }
+  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run { sleep(1s) } }
   roots[repo] :: "/srv/#{repo}"
 }
 for i in 0..<"3" {

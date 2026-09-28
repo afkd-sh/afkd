@@ -1,5 +1,6 @@
-//! The type checker (lang-v2 §5-§8, §14, §15): the §18.2 "Types", "Procs", "Calls"
-//! and "Scopes" checks that need no settings schema.
+//! The type checker (lang-v2 §5-§17): the §18.2 "Types", "Procs", "Calls" and
+//! "Scopes" checks, and, against the [`schema`](crate::schema)s, the "Settings",
+//! "Services", "Agents" and "Daemon and plugins" checks and the §18.3 warnings.
 //!
 //! [`check`] runs after [`resolve`](crate::resolve()) over the same program. It walks
 //! every declaration in the resolver's order, giving each expression a [`Type`], and
@@ -13,9 +14,10 @@
 //!   undefined name, a package or plugin used as a value, a missing member or
 //!   expansion, what a constant cannot hold at load), the checker gives
 //!   [`Type::Unknown`] and adds nothing, and `Unknown` fits everything.
-//! - **Settings are typed, not schema-checked.** A setting's value is checked for its
-//!   own consistency (operators, interpolation, mixed lists, `??`), never against the
-//!   key's type, and an empty `[ ]` or `{ }` there takes its type from the schema.
+//! - **Settings are checked against their schema** (`check/settings.rs` picks it, per
+//!   definition and kind): a value is typed against its key's type, and an empty `[ ]`
+//!   or `{ }` takes that type. A key the schema does not know, or a body whose kind is
+//!   not known, is typed for its own consistency only.
 //! - **Plugins are open.** A plugin's members and the return of its actions are
 //!   `Unknown`, and a plugin agent's reply has typed core fields only; the manifest
 //!   types the rest.
@@ -29,6 +31,10 @@
 //!   templated, that service's own name.
 //! - **Load-time ints** (`queue.set_slots`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
+//! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
+//!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
+//!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$` line
+//!   is not judged.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -40,8 +46,9 @@ use crate::ast::{
 };
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
-use crate::package::{FileDiagnostic, FileId, Program};
+use crate::package::{FileDiagnostic, FileId, InstalledPlugin, Program};
 use crate::resolve::{flatten, identity, member_key, member_span, Resolved, Target, TopName};
+use crate::schema::{RunRead, Schemas, Timing};
 use crate::stdlib::{self, StdFn};
 use crate::suggest::nearest;
 use crate::types::{
@@ -73,13 +80,49 @@ impl Checked {
     }
 }
 
-/// Type-checks `program`, which `resolved` resolved.
-pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>) -> Checked {
-    let mut checker = Checker::new(program, resolved);
+/// What [`check`] needs besides the program.
+pub struct CheckOptions<'a> {
+    /// The installed plugins, the list [`LoadOptions`](crate::LoadOptions) had.
+    pub installed: &'a [InstalledPlugin],
+    /// The installed plugins' schemas, from their manifests.
+    pub schemas: &'a dyn Schemas,
+    /// The daemon's environment, which `env.NAME` reads at load (§14.6): the one
+    /// [`ResolveOptions`](crate::ResolveOptions) had.
+    pub env: &'a dyn Fn(&str) -> Option<String>,
+}
+
+impl<'a> CheckOptions<'a> {
+    /// Options that read the process environment, a value that is not UTF-8 lossily.
+    pub fn new(installed: &'a [InstalledPlugin], schemas: &'a dyn Schemas) -> Self {
+        Self {
+            installed,
+            schemas,
+            env: &crate::resolve::process_env,
+        }
+    }
+}
+
+impl std::fmt::Debug for CheckOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CheckOptions")
+            .field("installed", &self.installed)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Type-checks `program`, which `resolved` resolved, and checks its settings, its
+/// `daemon` block and its companions' config files against their schemas.
+pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOptions) -> Checked {
+    let mut checker = Checker::new(program, resolved, opts);
     checker.walk_all();
     checker.recursion();
+    checker.reach();
+    checker.copies();
+    checker.plugin_configs();
     checker.finish()
 }
+
+mod settings;
 
 // --- The checker's state -------------------------------------------------------------
 
@@ -99,6 +142,27 @@ struct DeclSite<'a> {
     fors: Vec<&'a ForHead>,
 }
 
+/// Code that runs: a service's code slot, by index into [`Checker::slots`], or a proc.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Owner {
+    Slot(usize),
+    Proc(DeclKey),
+}
+
+/// A service's code slot, for where `run.*` may appear in what it reaches (§14.7).
+struct Slot<'a> {
+    service: &'a ast::Decl,
+    /// The service's file.
+    file: FileId,
+    /// `on_run`, `on_claim`, …
+    key: String,
+    timing: Timing,
+    /// The service's trigger kind as written.
+    kind: String,
+    /// Whether that kind claims work.
+    claims: bool,
+}
+
 /// A call from one proc to another, for the recursion check (§8.2).
 struct Edge {
     from: DeclKey,
@@ -110,6 +174,7 @@ struct Edge {
 struct Checker<'a> {
     program: &'a Program,
     resolved: &'a Resolved<'a>,
+    opts: &'a CheckOptions<'a>,
     /// Every declaration's site.
     sites: HashMap<DeclKey, DeclSite<'a>>,
     /// Each constant's type, once typed.
@@ -123,6 +188,16 @@ struct Checker<'a> {
     /// Reads that may be absent (§5.7): `env.NAME`, `env[e]`, `m.k`, `m[k]`.
     absent: HashSet<(FileId, usize, usize)>,
     edges: Vec<Edge>,
+    /// Every service code slot walked.
+    slots: Vec<Slot<'a>>,
+    /// Each `run.<field>` code reads, by the code it is in.
+    runs: Vec<(Owner, FileId, RunRead)>,
+    /// Each proc a slot or proc calls.
+    calls: Vec<(Owner, DeclKey)>,
+    /// Each agent a slot or proc names.
+    agent_refs: Vec<(Owner, DeclKey)>,
+    /// Each agent's settings that read `run.claim`.
+    agent_claims: HashMap<DeclKey, Vec<(FileId, RunRead)>>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -145,8 +220,12 @@ enum Site {
 enum Code<'a> {
     /// Not in code.
     None,
-    /// A code slot, of this service when it is one and not templated.
-    Slot { service: Option<&'a ast::Decl> },
+    /// A code slot: of this service when it is one and not templated, and its index
+    /// into [`Checker::slots`] when it is a service's.
+    Slot {
+        service: Option<&'a ast::Decl>,
+        slot: Option<usize>,
+    },
     /// A proc's body, with its return type.
     Proc {
         decl: &'a ast::Decl,
@@ -262,10 +341,11 @@ const EMPTY_HINT: &str =
     "write it where its type is known, such as an argument or an assignment to a typed local";
 
 impl<'a> Checker<'a> {
-    fn new(program: &'a Program, resolved: &'a Resolved<'a>) -> Self {
+    fn new(program: &'a Program, resolved: &'a Resolved<'a>, opts: &'a CheckOptions<'a>) -> Self {
         let mut checker = Self {
             program,
             resolved,
+            opts,
             sites: HashMap::new(),
             consts: HashMap::new(),
             typing: HashSet::new(),
@@ -273,6 +353,11 @@ impl<'a> Checker<'a> {
             heads: HashMap::new(),
             absent: HashSet::new(),
             edges: Vec::new(),
+            slots: Vec::new(),
+            runs: Vec::new(),
+            calls: Vec::new(),
+            agent_refs: Vec::new(),
+            agent_claims: HashMap::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -397,14 +482,9 @@ impl<'a> Checker<'a> {
                         self.const_type(decl);
                     }
                     DeclValue::Def(def) => {
-                        if let Some(body) = &def.body {
-                            let service = (def.kind == DefKind::Service
-                                && decl.name.index.is_none())
-                            .then_some(decl);
-                            self.settings(sc, body, service);
-                            if def.kind == DefKind::Service {
-                                self.slot_wrap(sc, decl, body);
-                            }
+                        self.def_settings(sc, decl, def);
+                        if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
+                            self.slot_wrap(sc, decl, body);
                         }
                     }
                     DeclValue::Proc(proc) => self.proc(sc, decl, proc),
@@ -418,7 +498,7 @@ impl<'a> Checker<'a> {
                 }
                 sc.frames.pop();
             }
-            Item::Daemon(daemon) => self.settings(sc, &daemon.body, None),
+            Item::Daemon(daemon) => self.daemon_settings(sc, daemon),
         }
     }
 
@@ -442,28 +522,37 @@ impl<'a> Checker<'a> {
         out
     }
 
-    /// A settings body: each value typed for its own consistency, each code slot
-    /// walked as code.
-    fn settings(&mut self, sc: &mut Scope<'a>, body: &'a Body, service: Option<&'a ast::Decl>) {
-        for setting in &body.settings {
-            match &setting.value {
-                SettingValue::Expr(value) => {
-                    self.in_code(sc, Site::Setting, Code::None, |this, sc| {
-                        this.expr(sc, value, None, VALUE);
-                    });
+    /// A setting's value with no schema to check it against: typed for its own
+    /// consistency, and code walked as a slot of no service's.
+    fn untyped(
+        &mut self,
+        sc: &mut Scope<'a>,
+        value: &'a SettingValue,
+        service: Option<&'a ast::Decl>,
+    ) {
+        match value {
+            SettingValue::Expr(value) => {
+                self.in_code(sc, Site::Setting, Code::None, |this, sc| {
+                    this.expr(sc, value, None, VALUE);
+                });
+            }
+            SettingValue::Jitter { lo, hi, .. } => {
+                self.in_code(sc, Site::Setting, Code::None, |this, sc| {
+                    this.expr(sc, lo, None, VALUE);
+                    this.expr(sc, hi, None, VALUE);
+                });
+            }
+            SettingValue::Block(block) => {
+                let code = Code::Slot {
+                    service,
+                    slot: None,
+                };
+                self.in_code(sc, Site::Code, code, |this, sc| this.block(sc, block));
+            }
+            SettingValue::Body(body) => {
+                for setting in &body.settings {
+                    self.untyped(sc, &setting.value, service);
                 }
-                SettingValue::Jitter { lo, hi, .. } => {
-                    self.in_code(sc, Site::Setting, Code::None, |this, sc| {
-                        this.expr(sc, lo, None, VALUE);
-                        this.expr(sc, hi, None, VALUE);
-                    });
-                }
-                SettingValue::Block(block) => {
-                    self.in_code(sc, Site::Code, Code::Slot { service }, |this, sc| {
-                        this.block(sc, block);
-                    });
-                }
-                SettingValue::Body(body) => self.settings(sc, body, service),
             }
         }
     }
@@ -577,8 +666,31 @@ impl<'a> Checker<'a> {
         ty
     }
 
+    /// The code `sc` is in, when `run.*` reads, calls and agents there are recorded.
+    fn owner(sc: &Scope<'a>) -> Option<Owner> {
+        match (sc.site, &sc.code) {
+            (Site::Code, Code::Slot { slot: Some(i), .. }) => Some(Owner::Slot(*i)),
+            (Site::Code, Code::Proc { decl, .. }) => Some(Owner::Proc(key(decl))),
+            _ => None,
+        }
+    }
+
     /// The type a name of `decl` has as a value, read at `span`.
     fn decl_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, span: Span) -> Type {
+        if let Some(owner) = Self::owner(sc) {
+            match &decl.value {
+                DeclValue::Const(_) => {
+                    let mut reads = Vec::new();
+                    self.const_reads(decl, span, &mut reads);
+                    self.runs
+                        .extend(reads.into_iter().map(|read| (owner, sc.file, read)));
+                }
+                DeclValue::Def(def) if def.kind == DefKind::Agent => {
+                    self.agent_refs.push((owner, key(decl)));
+                }
+                _ => {}
+            }
+        }
         match &decl.value {
             DeclValue::Const(_) => self.const_type(decl),
             // Not known at load, which the evaluator reports.
@@ -610,6 +722,11 @@ impl<'a> Checker<'a> {
             let decl = declared.decl;
             if !seen.insert(key(decl)) {
                 continue;
+            }
+            if let (Some(owner), DeclValue::Def(def)) = (Self::owner(sc), &decl.value) {
+                if def.kind == DefKind::Agent {
+                    self.agent_refs.push((owner, key(decl)));
+                }
             }
             let ty = match &decl.value {
                 DeclValue::Const(_) => self.const_type(decl),
@@ -669,6 +786,14 @@ impl<'a> Checker<'a> {
     // --- Procs (§8) -------------------------------------------------------------------
 
     fn proc(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, proc: &'a Proc) {
+        for ty in proc
+            .params
+            .iter()
+            .filter_map(|p| p.ty.as_ref())
+            .chain(&proc.ret)
+        {
+            self.type_kinds(sc.file, ty);
+        }
         let (mut defaulted, mut named) = (false, false);
         for param in &proc.params {
             let name = &param.name;
@@ -1661,7 +1786,17 @@ impl<'a> Checker<'a> {
                 }
                 let key = member_key(member);
                 match stdlib::run_field(&key) {
-                    Some(ty) => Head::value(ty, 1),
+                    Some(ty) => {
+                        if let Some(owner) = Self::owner(sc) {
+                            let read = RunRead {
+                                field: key,
+                                span: through(member),
+                                via: None,
+                            };
+                            self.runs.push((owner, sc.file, read));
+                        }
+                        Head::value(ty, 1)
+                    }
                     None => {
                         self.no_member(sc, member_span(member), "run", &key);
                         Head::done(all)
@@ -1885,6 +2020,9 @@ impl<'a> Checker<'a> {
         }
         let (sig, std) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
+                if let Some(owner) = Self::owner(sc) {
+                    self.calls.push((owner, key(decl)));
+                }
                 if let Code::Proc { decl: from, .. } = sc.code {
                     self.edges.push(Edge {
                         from: key(from),
@@ -2211,6 +2349,9 @@ impl<'a> Checker<'a> {
                         self.error(sc, timeout.span, "detached=true cannot take a timeout");
                     }
                 }
+                if let Some(cmd) = arg("cmd") {
+                    self.sh_duplicate(sc, &cmd.value);
+                }
             }
             (Some("svc"), name) => {
                 let service = arg("s");
@@ -2266,6 +2407,30 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// §14.1, §18.3: an `sh` command a std function covers.
+    fn sh_duplicate(&mut self, sc: &Scope<'a>, cmd: &Expr) {
+        let ExprKind::Str(lit) = &cmd.kind else {
+            return;
+        };
+        // An interpolation stands for one word the shell does not see as syntax.
+        let text: String = lit
+            .parts
+            .iter()
+            .map(|part| match part {
+                StrPart::Text(text) => text.as_str(),
+                StrPart::Interp(_) => "_",
+            })
+            .collect();
+        let Some(std) = std_duplicate(&text) else {
+            return;
+        };
+        self.push(
+            sc.file,
+            Diagnostic::warning(cmd.span, format!("this sh command duplicates {std}"))
+                .hint(format!("call {std}(…), which needs no shell")),
+        );
+    }
+
     /// Whether `expr` names the running service (§14.3).
     fn is_running(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
         match &strip_parens(expr).kind {
@@ -2275,6 +2440,7 @@ impl<'a> Checker<'a> {
                     (
                         Code::Slot {
                             service: Some(service),
+                            ..
                         },
                         Some(Target::Decl { decl, .. }),
                     ) => std::ptr::eq(*service, decl),
@@ -2445,6 +2611,33 @@ fn is_empty_literal(expr: &Expr) -> bool {
 fn contextual(expr: &Expr) -> bool {
     is_empty_literal(expr)
         || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
+}
+
+/// The std function command text `text` duplicates (§14.1), if it holds no shell
+/// feature.
+fn std_duplicate(text: &str) -> Option<&'static str> {
+    const SHELL: [&str; 9] = ["$", "*", "?", "|", "&&", ";", "<", ">", "`"];
+    if SHELL.iter().any(|feature| text.contains(feature)) {
+        return None;
+    }
+    let words: Vec<&str> = text.split_whitespace().collect();
+    Some(match words.as_slice() {
+        ["git", "fetch", ..] => "git.fetch",
+        ["git", "merge-base", "--is-ancestor", ..] => "git.is_merged",
+        ["mkdir", ..] => "fs.make_dir",
+        ["rmdir", ..] => "fs.remove_dir",
+        ["rm", flags @ ..] if flags.iter().any(|w| is_recursive_flag(w)) => "fs.remove_dir",
+        ["rm", ..] => "fs.remove_file",
+        _ => return None,
+    })
+}
+
+/// `-r`, `-R`, `--recursive`, or a short flag group holding one: `-rf`.
+fn is_recursive_flag(word: &str) -> bool {
+    match word.strip_prefix("--") {
+        Some(long) => long == "recursive",
+        None => word.starts_with('-') && word.contains(['r', 'R']),
+    }
 }
 
 /// `true` or `false` as written.

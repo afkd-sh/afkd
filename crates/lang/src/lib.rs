@@ -14,8 +14,13 @@
 //!   §7.2, §7.3, §16.1, §16.2), and drives [`consts`], which evaluates the constants
 //!   and expands the top-level template `for`s at load (lang-v2 §4.1, §4.4, §19.2);
 //! - [`check`](mod@check) type-checks every expression, call and statement against
-//!   the [`types`] of lang-v2 §5 and the std signatures of §14: the §18.2 "Types",
-//!   "Procs", "Calls" and "Scopes" checks that need no settings schema;
+//!   the [`types`] of lang-v2 §5 and the std signatures of §14 (the §18.2 "Types",
+//!   "Procs", "Calls" and "Scopes" checks), and every settings body, the `daemon`
+//!   block and each companion's config file against its [`schema`] (the "Settings",
+//!   "Services", "Agents" and "Daemon and plugins" checks and the §18.3 warnings);
+//! - [`schema`] holds the settings schemas of lang-v2 §9-§17, compiled in or read
+//!   from a plugin's manifest, the checks every settings body shares, and the
+//!   `top.conf` check;
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
 //!   as one JSON object per diagnostic.
 //!
@@ -55,6 +60,7 @@ pub mod lexer;
 pub mod package;
 pub mod parser;
 pub mod resolve;
+pub mod schema;
 mod stdlib;
 mod suggest;
 pub mod types;
@@ -62,7 +68,7 @@ pub mod types;
 pub use ast::{
     Block, Body, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt, StmtKind,
 };
-pub use check::{check, Checked};
+pub use check::{check, CheckOptions, Checked};
 pub use consts::{Deferred, Piece, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use lexer::{lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind};
@@ -75,3 +81,4 @@ pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
 pub use resolve::{
     resolve, Declared, FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, TopName,
 };
+pub use schema::{check_top, Key, KindSchema, PluginSchema, Schema, Schemas, ValueType};

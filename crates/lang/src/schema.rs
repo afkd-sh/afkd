@@ -1,0 +1,1568 @@
+//! Settings schemas (lang-v2 §4.3, §9.1, §10.1, §11.1, §12.1, §13, §16.3, §16.4, §17):
+//! what each settings body may hold, and the §18.2 "Settings" checks every body shares.
+//!
+//! A [`Schema`] lists a body's [`Key`]s: each has a [`ValueType`], and may be required,
+//! take a jitter range, carry a default, or be a code slot. The compiled-in schemas are
+//! the functions of this module, one per definition and trigger kind, transcribing the
+//! spec's tables; a plugin's come from its manifest through [`Schemas`], which step 16
+//! fills and the tests fill with a double.
+//!
+//! `check_body` holds every rule that does not depend on where a body lives, so a
+//! rule has one wording in a definition, the `daemon` block, `top.conf` and a plugin
+//! config file alike: unknown and duplicate keys, missing required keys, a value's
+//! shape and type, enum words, list vs single value, jitter, int ranges, paths, env
+//! var names, and where `run.*` may appear. What needs the rest of the program (lanes,
+//! the sandbox a service names, identities, the call graph) is the checker's.
+//! [`check_top`] checks `top.conf` (§17.2) with it.
+//!
+//! Decisions the spec leaves to the schema check:
+//! - **Enum words are syntactic.** Where a key or list item takes enum words, the value
+//!   is a bare name spelled as one of them; a name that also resolves (a constant
+//!   `high`) still counts as the word. A quoted `"high"`, or any other expression, is an
+//!   error. A bare word where the key takes none, and which names nothing, is an unknown
+//!   name, with the hint to quote it where a string fits.
+//! - **String formats are not checked here**: `"HH:MM"`, `":MM"`, `between`'s two
+//!   items, IANA zones and `host:port` are typed only; lowering parses them.
+//! - **Absolute paths.** A known string not starting with `/` is an error, `"."`
+//!   included. A deferred value whose first piece is `run.scratch_dir` or `run.id` is
+//!   exempt (§10.1); one whose first piece is text is judged on that text. fswatch
+//!   `paths` may be relative, but not start with `~` (§13.5).
+//! - **Values not known at load** (a template binding, `??` over a constant) skip every
+//!   value check rather than guess.
+//! - **An enum default** is held as a [`Value::Str`] of its word.
+
+use std::collections::{BTreeMap, HashMap};
+
+use crate::ast::{Block, Body, Expr, ExprKind, Setting, SettingValue, StrPart};
+use crate::consts::{Deferred, Piece, Value};
+use crate::diag::{Diagnostic, Span};
+use crate::package::SettingsFile;
+use crate::suggest::nearest;
+use crate::types::Type;
+
+/// The most instances a service runs (§12.1, §12.5).
+pub const MAX_INSTANCES: i64 = 10;
+/// The widest `icon`, in display cells (§12.1).
+pub const MAX_ICON_WIDTH: usize = 8;
+/// The longest `description`, in characters (§12.1).
+pub const MAX_DESCRIPTION_LEN: usize = 200;
+/// A webhook `secret` shorter than this warns (§13.6, v1's `is_weak_id`, ADR-0055).
+pub const MIN_SECRET_LEN: usize = 32;
+/// The most slots a lane has (§11.1).
+pub const MAX_SLOTS: i64 = 32;
+
+/// The keys one settings body may hold.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Schema {
+    /// In the order the spec lists them.
+    pub keys: Vec<Key>,
+}
+
+impl Schema {
+    /// A schema of `keys`.
+    pub fn new(keys: Vec<Key>) -> Self {
+        Self { keys }
+    }
+
+    /// Key `name`, if the schema has it.
+    pub fn key(&self, name: &str) -> Option<&Key> {
+        self.keys.iter().find(|key| key.name == name)
+    }
+
+    /// Every key's name, in order.
+    pub fn names(&self) -> Vec<&str> {
+        self.keys.iter().map(|key| key.name.as_str()).collect()
+    }
+
+    /// This schema's keys, then those of `other` it does not have: a key of the same
+    /// name is this schema's.
+    pub fn with(mut self, other: &Schema) -> Self {
+        for key in &other.keys {
+            if self.key(&key.name).is_none() {
+                self.keys.push(key.clone());
+            }
+        }
+        self
+    }
+}
+
+/// One key of a [`Schema`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Key {
+    /// The key's spelling.
+    pub name: String,
+    /// What its value is; a code slot is [`ValueType::Slot`].
+    pub ty: ValueType,
+    /// A body must set it.
+    pub required: bool,
+    /// It takes a jitter range `lo to hi` as well as one duration (§2.6).
+    pub jitter: bool,
+    /// What it is when not set, if anything.
+    pub default: Option<Value>,
+    /// Which `run.*` fields its value may hold (§14.7).
+    pub run: RunUse,
+}
+
+impl Key {
+    /// An optional key of type `ty`, with no default, jitter or `run.*`.
+    pub fn new(name: &str, ty: ValueType) -> Self {
+        Self {
+            name: name.into(),
+            ty,
+            required: false,
+            jitter: false,
+            default: None,
+            run: RunUse::None,
+        }
+    }
+
+    /// The key, required.
+    pub fn required(mut self) -> Self {
+        self.required = true;
+        self
+    }
+
+    /// The key, taking a jitter range.
+    pub fn jitter(mut self) -> Self {
+        self.jitter = true;
+        self
+    }
+
+    /// The key, defaulting to `value`.
+    pub fn default(mut self, value: Value) -> Self {
+        self.default = Some(value);
+        self
+    }
+
+    /// The key, taking the `run.*` fields `run` allows.
+    pub fn run(mut self, run: RunUse) -> Self {
+        self.run = run;
+        self
+    }
+}
+
+/// What a key's value is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValueType {
+    /// An `int` from `min` to `max`, both included.
+    Int {
+        /// The least value.
+        min: i64,
+        /// The greatest value.
+        max: i64,
+    },
+    /// A `bool`.
+    Bool,
+    /// A `string`, with what a path must look like.
+    Str(StrRule),
+    /// A `duration`.
+    Duration,
+    /// One of these bare words (§5.2).
+    Enum(Vec<String>),
+    /// A value of the type, or one of these bare words: `password none`,
+    /// `instances auto`, a monthly day token.
+    Or(Box<ValueType>, Vec<String>),
+    /// A `list` of the type, always in brackets (§13).
+    List(Box<ValueType>),
+    /// A `map` of the type, keyed as the rule says.
+    Map(Box<ValueType>, MapKeys),
+    /// A sandbox's name.
+    Sandbox,
+    /// A queue's name.
+    Queue,
+    /// Nested settings bodies whose leaves are of the type: `top.conf`'s `keys`.
+    Tree(Box<ValueType>),
+    /// A code slot: `{ statements }`, run at the time given.
+    Slot(Timing),
+}
+
+impl ValueType {
+    /// A string that may be any text.
+    pub fn string() -> Self {
+        ValueType::Str(StrRule::Any)
+    }
+
+    /// Bare words `words`.
+    pub fn words(words: &[&str]) -> Self {
+        ValueType::Enum(words.iter().map(|w| w.to_string()).collect())
+    }
+
+    /// A list of `item`.
+    pub fn list(item: ValueType) -> Self {
+        ValueType::List(Box::new(item))
+    }
+
+    /// The checked type a value of this key has, for typing it; `None` for what only
+    /// bare words or a body make.
+    pub fn ty(&self) -> Option<Type> {
+        Some(match self {
+            ValueType::Int { .. } => Type::Int,
+            ValueType::Bool => Type::Bool,
+            ValueType::Str(_) => Type::String,
+            ValueType::Duration => Type::Duration,
+            ValueType::Or(base, _) => return base.ty(),
+            ValueType::List(item) => Type::List(Box::new(item.ty().unwrap_or(Type::Unknown))),
+            ValueType::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
+            ValueType::Sandbox => Type::Sandbox,
+            ValueType::Queue => Type::Queue,
+            ValueType::Enum(_) | ValueType::Tree(_) | ValueType::Slot(_) => return None,
+        })
+    }
+}
+
+/// What a string key's text must look like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrRule {
+    /// Anything.
+    Any,
+    /// An absolute path (§10.1, §12.1, §17.1).
+    Absolute,
+    /// A path that may be relative, but does not start with `~` (§13.5).
+    Relative,
+}
+
+/// What a map key's keys must be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MapKeys {
+    /// Any string.
+    Any,
+    /// Environment variable names, `[A-Za-z_][A-Za-z0-9_]*` (§12.1).
+    EnvNames,
+}
+
+/// When a code slot runs (§12.3, §13.8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Timing {
+    /// The service's own `on_start`, `on_run` and `on_stop`.
+    Service,
+    /// A trigger hook run before the run, such as `on_claim`.
+    PreRun,
+    /// A trigger hook run after it, such as `on_done`: `run.duration`, `run.cost` and
+    /// `run.turns` are valid only here.
+    PostRun,
+}
+
+/// Which `run.*` fields a setting's value may hold (§14.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunUse {
+    /// None: the value is read once, at load.
+    None,
+    /// `run.scratch_dir` and `run.id`: `work_dir`, `env` values, sandbox paths and agent
+    /// settings.
+    ScratchId,
+    /// Those and `run.claim`, where the service's trigger claims: `session`.
+    ScratchIdClaim,
+}
+
+impl RunUse {
+    /// Whether `run.<field>` may appear.
+    pub fn allows(self, field: &str) -> bool {
+        match self {
+            RunUse::None => false,
+            RunUse::ScratchId => matches!(field, "scratch_dir" | "id"),
+            RunUse::ScratchIdClaim => matches!(field, "scratch_dir" | "id" | "claim"),
+        }
+    }
+
+    fn fields(self) -> &'static str {
+        match self {
+            RunUse::None => "no run.* field",
+            RunUse::ScratchId => "run.scratch_dir and run.id only",
+            RunUse::ScratchIdClaim => "run.scratch_dir, run.id and run.claim only",
+        }
+    }
+}
+
+/// A trigger or worker kind: its settings, and whether it claims work (§13.8).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KindSchema {
+    /// The kind's own keys: a manifest's, or the spec's table.
+    pub settings: Schema,
+    /// A trigger that takes one card, issue or merge request per run, so `run.claim`
+    /// and afkd's claim keys apply.
+    pub claims: bool,
+}
+
+/// What a plugin's manifest declares (§16.3, §16.4).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PluginSchema {
+    /// The kind written as the bare leaf, if the plugin marks one.
+    pub main: Option<String>,
+    /// Its trigger kinds, by name, the main one included.
+    pub triggers: BTreeMap<String, KindSchema>,
+    /// Its worker kinds, by name, the main one included.
+    pub workers: BTreeMap<String, KindSchema>,
+    /// A companion's config file schema, if it declares one.
+    pub config: Option<Schema>,
+}
+
+/// Where the schemas of installed plugins come from: their manifests. Step 16 fills
+/// this; the tests fill it with a double.
+pub trait Schemas {
+    /// The schema of installed plugin `install` (`@scope/name`), if its manifest has one.
+    fn plugin(&self, install: &str) -> Option<&PluginSchema>;
+
+    /// Whether skill `name` is bundled or provided by an installed plugin (§9.5).
+    fn has_skill(&self, name: &str) -> bool;
+}
+
+// --- The compiled-in schemas ----------------------------------------------------------
+
+fn str_value(text: &str) -> Value {
+    Value::Str(text.into())
+}
+
+fn ms(ms: i64) -> Value {
+    Value::Duration(ms)
+}
+
+const SECOND: i64 = 1_000;
+const MINUTE: i64 = 60 * SECOND;
+const HOUR: i64 = 60 * MINUTE;
+
+/// The weekday enum words (§13.2).
+const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+/// `queue { … }` (§11.1).
+pub fn queue() -> Schema {
+    Schema::new(vec![Key::new(
+        "slots",
+        ValueType::Int {
+            min: 0,
+            max: MAX_SLOTS,
+        },
+    )
+    .default(Value::Int(1))])
+}
+
+/// `sandbox { … }` (§10.1).
+pub fn sandbox() -> Schema {
+    let paths = || ValueType::list(ValueType::Str(StrRule::Absolute));
+    Schema::new(vec![
+        Key::new("network", ValueType::words(&["none", "loopback", "host"]))
+            .default(str_value("none")),
+        Key::new("read_only", paths())
+            .default(Value::List(Vec::new()))
+            .run(RunUse::ScratchId),
+        Key::new("read_write", paths())
+            .default(Value::List(Vec::new()))
+            .run(RunUse::ScratchId),
+    ])
+}
+
+/// The keys every worker kind has, compiled in or a plugin's (§9.1).
+pub fn worker_common() -> Schema {
+    Schema::new(vec![
+        Key::new("timeout", ValueType::Duration)
+            .default(ms(HOUR))
+            .run(RunUse::ScratchId),
+        Key::new("skills", ValueType::list(ValueType::string()))
+            .default(Value::List(Vec::new()))
+            .run(RunUse::ScratchId),
+        Key::new("session", ValueType::string()).run(RunUse::ScratchIdClaim),
+    ])
+}
+
+/// The compiled-in agent kinds (§9.2).
+pub const AGENT_KINDS: [&str; 2] = ["claude", "codex"];
+
+/// `agent(kind) { … }` for compiled-in `kind` (§9.1), afkd's common keys included.
+pub fn agent(kind: &str) -> Option<Schema> {
+    let agent_key = |name: &str, ty: ValueType| Key::new(name, ty).run(RunUse::ScratchId);
+    let strings = || ValueType::list(ValueType::string());
+    let own = match kind {
+        "claude" => vec![
+            agent_key("model", ValueType::string()),
+            agent_key(
+                "effort",
+                ValueType::words(&["low", "medium", "high", "xhigh", "max"]),
+            ),
+            agent_key(
+                "permission_mode",
+                ValueType::words(&[
+                    "accept_edits",
+                    "auto",
+                    "bypass_permissions",
+                    "dont_ask",
+                    "manual",
+                    "plan",
+                ]),
+            ),
+            agent_key("tools", strings()),
+            agent_key("allow", strings()),
+            agent_key("deny", strings()),
+        ],
+        "codex" => vec![
+            agent_key("model", ValueType::string()),
+            agent_key(
+                "effort",
+                ValueType::words(&["minimal", "low", "medium", "high", "xhigh"]),
+            ),
+        ],
+        _ => return None,
+    };
+    Some(worker_common().with(&Schema::new(own)))
+}
+
+/// The keys every service has, whatever its trigger kind (§12.1).
+pub fn service_reserved() -> Schema {
+    Schema::new(vec![
+        Key::new("on_run", ValueType::Slot(Timing::Service)).required(),
+        Key::new("on_start", ValueType::Slot(Timing::Service)),
+        Key::new("on_stop", ValueType::Slot(Timing::Service)),
+        Key::new("work_dir", ValueType::Str(StrRule::Absolute)).run(RunUse::ScratchId),
+        Key::new("sandbox", ValueType::Sandbox),
+        Key::new("queue", ValueType::Queue),
+        Key::new("priority", ValueType::words(&["low", "normal", "high"]))
+            .default(str_value("normal")),
+        Key::new(
+            "env",
+            ValueType::Map(Box::new(ValueType::string()), MapKeys::EnvNames),
+        )
+        .default(Value::Map(BTreeMap::new()))
+        .run(RunUse::ScratchId),
+        Key::new("autostart", ValueType::Bool).default(Value::Bool(true)),
+        Key::new("keep_runs", ValueType::words(&["always", "on_fail"]))
+            .default(str_value("always")),
+        Key::new("stop_on_fail", ValueType::Bool).default(Value::Bool(false)),
+        Key::new(
+            "instances",
+            ValueType::Or(
+                Box::new(ValueType::Int {
+                    min: 1,
+                    max: MAX_INSTANCES,
+                }),
+                vec!["auto".into()],
+            ),
+        )
+        .default(Value::Int(1)),
+        Key::new("icon", ValueType::string()).default(str_value("🔹")),
+        Key::new("description", ValueType::string()),
+    ])
+}
+
+/// The compiled-in trigger kinds (§13).
+pub const TRIGGER_KINDS: [&str; 7] = [
+    "interval", "daily", "hourly", "monthly", "fswatch", "webhook", "manual",
+];
+
+/// The day tokens of a `monthly` trigger besides ints (§13.4): `last`, and every
+/// `<ordinal>_<weekday>`.
+pub fn monthly_day_words() -> Vec<String> {
+    let mut words = vec!["last".to_string()];
+    for ordinal in ["first", "second", "third", "fourth", "fifth", "last"] {
+        for day in WEEKDAYS.iter().chain(&["weekday"]) {
+            words.push(format!("{ordinal}_{day}"));
+        }
+    }
+    words
+}
+
+/// Compiled-in trigger `kind`'s schema (§13.1-§13.7). None of them claims.
+pub fn trigger(kind: &str) -> Option<KindSchema> {
+    let strings = || ValueType::list(ValueType::string());
+    let days = || Key::new("days", ValueType::list(ValueType::words(&WEEKDAYS)));
+    let timezone = || Key::new("timezone", ValueType::string());
+    let catch_up = || Key::new("catch_up", ValueType::Bool).default(Value::Bool(false));
+    let at = || Key::new("at", strings()).required();
+    let keys = match kind {
+        "interval" => vec![
+            Key::new("every", ValueType::Duration)
+                .jitter()
+                .default(ms(SECOND)),
+            catch_up(),
+        ],
+        "daily" => vec![at(), days(), timezone(), catch_up()],
+        "hourly" => vec![
+            at(),
+            Key::new("between", strings()),
+            days(),
+            timezone(),
+            catch_up(),
+        ],
+        "monthly" => vec![
+            Key::new(
+                "day",
+                ValueType::list(ValueType::Or(
+                    Box::new(ValueType::Int { min: 1, max: 31 }),
+                    monthly_day_words(),
+                )),
+            )
+            .required(),
+            at(),
+            timezone(),
+            catch_up(),
+        ],
+        "fswatch" => vec![
+            Key::new("paths", ValueType::list(ValueType::Str(StrRule::Relative))).required(),
+            Key::new(
+                "events",
+                ValueType::list(ValueType::words(&["create", "modify", "delete"])),
+            ),
+            Key::new("match", strings()),
+            Key::new("ignore", strings()),
+            Key::new("debounce", ValueType::Duration).default(ms(500)),
+        ],
+        "webhook" => vec![
+            Key::new("secret", ValueType::string()).required(),
+            Key::new("listen", ValueType::string()).default(str_value("127.0.0.1:8787")),
+        ],
+        "manual" => Vec::new(),
+        _ => return None,
+    };
+    Some(KindSchema {
+        settings: Schema::new(keys),
+        claims: false,
+    })
+}
+
+/// The keys afkd reads from every claim-bearing trigger kind (§13.8).
+pub fn claim_common() -> Schema {
+    Schema::new(vec![
+        Key::new("poll_interval", ValueType::Duration)
+            .jitter()
+            .default(ms(30 * SECOND)),
+        Key::new(
+            "max_attempts",
+            ValueType::Int {
+                min: 1,
+                max: i64::MAX,
+            },
+        )
+        .default(Value::Int(1)),
+        Key::new("follow_comments", ValueType::Duration).jitter(),
+    ])
+}
+
+/// A plugin's `kind` as afkd checks it: a claim-bearing trigger gets afkd's claim keys
+/// (§13.8) and a worker afkd's common keys (§9.1), each shadowing a manifest key of the
+/// same name.
+pub fn plugin_kind(kind: &KindSchema, worker: bool) -> KindSchema {
+    let afkd = if worker {
+        worker_common()
+    } else if kind.claims {
+        claim_common()
+    } else {
+        Schema::default()
+    };
+    KindSchema {
+        settings: afkd.with(&kind.settings),
+        claims: kind.claims && !worker,
+    }
+}
+
+/// The `daemon { … }` block (§17.1).
+pub fn daemon() -> Schema {
+    Schema::new(vec![
+        Key::new("runs_dir", ValueType::Str(StrRule::Absolute)),
+        Key::new("listen", ValueType::string()),
+        Key::new(
+            "password",
+            ValueType::Or(Box::new(ValueType::string()), vec!["none".into()]),
+        ),
+    ])
+}
+
+/// The client file `top.conf` (§17.2). `keys` is checked for shape only: its scopes,
+/// actions and chords are the keymap's.
+pub fn top() -> Schema {
+    Schema::new(vec![
+        Key::new("endpoint", ValueType::string()),
+        Key::new("password", ValueType::string()),
+        Key::new("color", ValueType::words(&["ansi", "truecolor", "auto"]))
+            .default(str_value("ansi")),
+        Key::new(
+            "keys",
+            ValueType::Tree(Box::new(ValueType::list(ValueType::string()))),
+        ),
+    ])
+}
+
+// --- The shared key-level check -------------------------------------------------------
+
+/// One `run.<field>` a value reads, where, and the constant it comes through, as
+/// `NAME (path:line)`.
+#[derive(Debug, Clone)]
+pub(crate) struct RunRead {
+    pub(crate) field: String,
+    pub(crate) span: Span,
+    pub(crate) via: Option<String>,
+}
+
+/// What [`check_body`] needs from where the body lives: how to type, evaluate and
+/// resolve its values, and where its diagnostics go.
+pub(crate) trait SettingsCx<'a> {
+    /// `expr`'s type, `expected` giving an empty literal its type. What is wrong inside
+    /// `expr` is reported here; a mismatch with `expected` is the caller's.
+    fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type;
+    /// `expr`'s value, when known at load.
+    fn value(&mut self, expr: &'a Expr) -> Option<Value>;
+    /// Every `run.<field>` `expr` reads, directly or through a constant.
+    fn run_reads(&mut self, expr: &'a Expr) -> Vec<RunRead>;
+    /// Whether bare `name` names something here, so it is not an unknown word.
+    fn resolves(&self, name: &str) -> bool;
+    /// The hint for bare `name`, which names nothing, where a value of `ty` is wanted.
+    fn near(&self, name: &str, ty: &ValueType) -> Option<String>;
+    /// Walks code slot `key`'s statements.
+    fn code(&mut self, key: &Key, timing: Timing, block: &'a Block);
+    /// Types a value whose key is unknown or misshapen, for its own consistency only.
+    fn untyped(&mut self, value: &'a SettingValue);
+    /// `(path:line)` for `span`.
+    fn at(&self, span: Span) -> String;
+    /// The source text `span` covers.
+    fn text(&self, span: Span) -> String;
+    fn push(&mut self, diagnostic: Diagnostic);
+}
+
+/// Where a body is, for the messages [`check_body`] writes.
+pub(crate) struct BodySite<'s> {
+    /// How a message names the body: `service(daily)`, `agent(codex)`, `sandbox`,
+    /// `daemon`, `top.conf`.
+    pub(crate) what: String,
+    /// Where a missing required key is reported.
+    pub(crate) span: Span,
+    /// Another kind's name and schema, to note a key valid there but not here.
+    pub(crate) other: Option<(&'s str, &'s Schema)>,
+}
+
+/// Checks `body` against `schema`: every rule of a setting that holds wherever the body
+/// lives. Returns each set key's first setting, by name.
+pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
+    cx: &mut C,
+    body: &'a Body,
+    schema: &Schema,
+    site: &BodySite<'b>,
+) -> HashMap<&'a str, &'a Setting> {
+    let mut seen: HashMap<&'a str, &'a Setting> = HashMap::new();
+    for setting in &body.settings {
+        let name = setting.key.name.as_str();
+        let Some(key) = schema.key(name) else {
+            unknown_key(cx, setting, schema, site);
+            cx.untyped(&setting.value);
+            continue;
+        };
+        if let Some(first) = seen.get(name) {
+            let note = format!("the first is here {}", cx.at(first.key.span));
+            cx.push(
+                Diagnostic::error(setting.key.span, format!("setting \"{name}\" is set twice"))
+                    .note(note),
+            );
+        } else {
+            seen.insert(name, setting);
+        }
+        check_setting(cx, key, setting);
+    }
+    for key in schema.keys.iter().filter(|k| k.required) {
+        if seen.contains_key(key.name.as_str()) {
+            continue;
+        }
+        let mut diag = Diagnostic::error(
+            site.span,
+            format!(
+                "missing required setting \"{}\" for {}",
+                key.name, site.what
+            ),
+        );
+        if matches!(key.ty, ValueType::Slot(_)) {
+            diag = diag.hint(format!("add {} {{ … }}", key.name));
+        }
+        cx.push(diag);
+    }
+    seen
+}
+
+fn unknown_key<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    setting: &'a Setting,
+    schema: &Schema,
+    site: &BodySite<'_>,
+) {
+    let name = setting.key.name.as_str();
+    let mut diag = Diagnostic::error(
+        setting.key.span,
+        format!("unknown setting \"{name}\" for {}", site.what),
+    );
+    match site.other {
+        Some((kind, other)) if other.key(name).is_some() => {
+            diag = diag.note(format!("{name} is a setting of {kind}"));
+        }
+        _ => {
+            if let Some(near) = nearest(name, &schema.names()) {
+                diag = diag.hint(format!("did you mean \"{near}\"?"));
+            }
+        }
+    }
+    cx.push(diag);
+}
+
+/// One setting of a known key: its shape, then its value.
+fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Setting) {
+    let name = key.name.as_str();
+    match (&key.ty, &setting.value) {
+        (ValueType::Slot(timing), SettingValue::Block(block)) => cx.code(key, *timing, block),
+        (ValueType::Slot(_), value) => {
+            cx.push(
+                Diagnostic::error(value.span(), format!("{name} is a code slot"))
+                    .hint(format!("write {name} {{ statements }}")),
+            );
+            cx.untyped(value);
+        }
+        (ValueType::Tree(leaf), SettingValue::Body(body)) => tree(cx, key, body, leaf),
+        (ValueType::Tree(_) | ValueType::Map(..), SettingValue::Block(block))
+            if block.stmts.is_empty() => {}
+        (ValueType::Tree(_), value) => {
+            cx.push(
+                Diagnostic::error(value.span(), format!("{name} takes a settings body"))
+                    .hint(format!("write {name} {{ key value … }}")),
+            );
+            cx.untyped(value);
+        }
+        (_, SettingValue::Block(_) | SettingValue::Body(_)) => {
+            let value = &setting.value;
+            cx.push(Diagnostic::error(
+                value.span(),
+                format!("{name} takes a value, not a {{ … }} block"),
+            ));
+            cx.untyped(value);
+        }
+        (_, SettingValue::Jitter { lo, hi, span }) => {
+            if !key.jitter {
+                let mut diag = Diagnostic::error(*span, format!("{name} takes no jitter range"));
+                if key.ty == ValueType::Duration {
+                    diag = diag.hint("write one duration");
+                }
+                cx.push(diag);
+                cx.untyped(&setting.value);
+                return;
+            }
+            jitter(cx, lo, hi, *span);
+            let mut reads = cx.run_reads(lo);
+            reads.extend(cx.run_reads(hi));
+            run_rule(cx, key, reads);
+        }
+        (ty, SettingValue::Expr(expr)) => {
+            check_value(cx, key, expr, ty);
+            let reads = cx.run_reads(expr);
+            run_rule(cx, key, reads);
+        }
+    }
+}
+
+/// `lo to hi`: two durations, `lo < hi` (§2.6).
+fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, lo: &'a Expr, hi: &'a Expr, span: Span) {
+    let mut fits = true;
+    for end in [lo, hi] {
+        let ty = cx.ty(end, Some(&Type::Duration));
+        if !ty.fits(&Type::Duration) {
+            cx.push(Diagnostic::error(
+                end.span,
+                format!("expected duration, found {ty}"),
+            ));
+            fits = false;
+        }
+    }
+    if !fits {
+        return;
+    }
+    let (Some(Value::Duration(low)), Some(Value::Duration(high))) = (cx.value(lo), cx.value(hi))
+    else {
+        return;
+    };
+    if low == high {
+        cx.push(
+            Diagnostic::error(span, "a jitter range needs two different durations")
+                .hint("write one duration for a fixed value"),
+        );
+    } else if low > high {
+        let (lo, hi) = (cx.text(lo.span), cx.text(hi.span));
+        cx.push(
+            Diagnostic::error(span, "a jitter range runs from low to high")
+                .hint(format!("write {hi} to {lo}")),
+        );
+    }
+}
+
+/// `expr`, a setting's value or an item or entry of one, against `ty`.
+fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty: &ValueType) {
+    let name = key.name.as_str();
+    match ty {
+        ValueType::Enum(words) => enum_word(cx, name, expr, words),
+        ValueType::Or(base, words) => {
+            if let ExprKind::Name(word) = &expr.kind {
+                if words.contains(word) {
+                    return;
+                }
+                if !cx.resolves(word) {
+                    let mut diag =
+                        Diagnostic::error(expr.span, format!("{name} has no value \"{word}\""));
+                    if let Some(near) = nearest(word, &strs(words)) {
+                        diag = diag.hint(format!("did you mean \"{near}\"?"));
+                    }
+                    let base = base.ty().map_or_else(String::new, |ty| format!("{ty} or "));
+                    cx.push(diag.note(format!("{name} takes {base}{}", or_list(words))));
+                    return;
+                }
+            }
+            if base.ty() != Some(Type::String) {
+                if let Some(word) = quoted_word(expr, words) {
+                    cx.push(
+                        Diagnostic::error(expr.span, format!("{word} is a bare word here"))
+                            .hint(format!("write {word}, without quotes")),
+                    );
+                    return;
+                }
+            }
+            scalar(cx, key, expr, base, words);
+        }
+        ValueType::List(item) => match &expr.kind {
+            ExprKind::List(items) => {
+                for value in items {
+                    check_value(cx, key, value, item);
+                }
+            }
+            _ => list_value(cx, key, expr, item),
+        },
+        ValueType::Map(item, keys) => match &expr.kind {
+            ExprKind::Map(entries) => {
+                for entry in entries {
+                    if *keys == MapKeys::EnvNames && !is_env_name(&entry.key.name) {
+                        cx.push(
+                            Diagnostic::error(
+                                entry.key.span,
+                                format!(
+                                    "\"{}\" is not an environment variable name",
+                                    entry.key.name
+                                ),
+                            )
+                            .note("a name is letters, digits and _, not starting with a digit"),
+                        );
+                    }
+                    check_value(cx, key, &entry.value, item);
+                }
+            }
+            _ => scalar(cx, key, expr, ty, &[]),
+        },
+        _ => scalar(cx, key, expr, ty, &[]),
+    }
+}
+
+/// A list key's value written as something other than a list literal: a constant
+/// list, or a single item missing its brackets.
+fn list_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, item: &ValueType) {
+    let name = key.name.as_str();
+    let bracket = |cx: &mut C| {
+        let shown = cx.text(expr.span);
+        cx.push(
+            Diagnostic::error(expr.span, format!("{name} takes a list, even of one item"))
+                .hint(format!("write [ {shown} ]")),
+        );
+    };
+    if let ExprKind::Name(word) = &expr.kind {
+        let is_word = match item {
+            ValueType::Enum(words) | ValueType::Or(_, words) => words.contains(word),
+            _ => false,
+        };
+        if is_word {
+            bracket(cx);
+            return;
+        }
+        if !cx.resolves(word) {
+            unknown_word(cx, word, expr.span, item);
+            return;
+        }
+    }
+    if let ValueType::Enum(words) = item {
+        cx.ty(expr, None);
+        cx.push(
+            Diagnostic::error(
+                expr.span,
+                format!("{name} takes bare words in a [ … ] list"),
+            )
+            .note(format!("{name} takes {}", or_list(words))),
+        );
+        return;
+    }
+    let list = ValueType::list(item.clone());
+    let want = list.ty().unwrap_or(Type::Unknown);
+    let found = cx.ty(expr, Some(&want));
+    if found.fits(&want) {
+        if let Some(value) = cx.value(expr) {
+            value_rules(cx, key, expr.span, &value, &list, &[]);
+        }
+    } else if !matches!(found, Type::List(_)) && item.ty().is_some_and(|t| found.fits(&t)) {
+        bracket(cx);
+    } else {
+        cx.push(Diagnostic::error(
+            expr.span,
+            format!("expected {want}, found {found}"),
+        ));
+    }
+}
+
+/// A value of a key or item that takes no bare words (beyond `words`): typed against
+/// `ty`, then judged by its value.
+fn scalar<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &Key,
+    expr: &'a Expr,
+    ty: &ValueType,
+    words: &[String],
+) {
+    if let ExprKind::Name(word) = &expr.kind {
+        if !cx.resolves(word) {
+            unknown_word(cx, word, expr.span, ty);
+            return;
+        }
+    }
+    let want = ty.ty().unwrap_or(Type::Unknown);
+    let found = cx.ty(expr, Some(&want));
+    if !found.fits(&want) {
+        cx.push(Diagnostic::error(
+            expr.span,
+            format!("expected {want}, found {found}"),
+        ));
+        return;
+    }
+    if let Some(value) = cx.value(expr) {
+        value_rules(cx, key, expr.span, &value, ty, words);
+    }
+}
+
+/// What a known value must be beyond its type: in range, or a path of the right form.
+fn value_rules<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &Key,
+    span: Span,
+    value: &Value,
+    ty: &ValueType,
+    words: &[String],
+) {
+    let name = key.name.as_str();
+    match (ty, value) {
+        (ValueType::Int { min, max }, Value::Int(n)) if !(min..=max).contains(&n) => {
+            let or = if words.is_empty() {
+                String::new()
+            } else {
+                format!(" or {}", or_list(words))
+            };
+            let message = if *max == i64::MAX {
+                format!("{name} must be at least {min}{or}, not {n}")
+            } else {
+                format!("{name} must be {min} to {max}{or}, not {n}")
+            };
+            cx.push(Diagnostic::error(span, message));
+        }
+        (ValueType::Str(rule), value) => {
+            let Some(text) = path_text(value) else {
+                return;
+            };
+            match rule {
+                StrRule::Any => {}
+                StrRule::Absolute if !text.starts_with('/') => cx.push(
+                    Diagnostic::error(
+                        span,
+                        format!("{name} takes an absolute path, not \"{text}\""),
+                    )
+                    .hint("start it with /; a relative path, \".\" included, is an error here"),
+                ),
+                StrRule::Relative if text.starts_with('~') => cx.push(
+                    Diagnostic::error(span, format!("a path in {name} cannot start with ~"))
+                        .hint("write \"#{env.HOME}/…\""),
+                ),
+                StrRule::Absolute | StrRule::Relative => {}
+            }
+        }
+        (ValueType::List(item), Value::List(items)) => {
+            for value in items {
+                value_rules(cx, key, span, value, item, words);
+            }
+        }
+        (ValueType::Or(base, words), value) => value_rules(cx, key, span, value, base, words),
+        _ => {}
+    }
+}
+
+/// The text a path rule judges: a string's, or a deferred string's leading text. A
+/// value led by `run.scratch_dir` or `run.id` is exempt (§10.1).
+fn path_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Str(text) => Some(text.clone()),
+        Value::Deferred(deferred) => match &**deferred {
+            Deferred::Interp(pieces) => match pieces.first()? {
+                Piece::Text(text) => Some(text.clone()),
+                Piece::Value(_) => None,
+            },
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// A value that must be one of `words`, written bare.
+fn enum_word<'a, C: SettingsCx<'a>>(cx: &mut C, key: &str, expr: &'a Expr, words: &[String]) {
+    match &expr.kind {
+        ExprKind::Name(word) if words.contains(word) => {}
+        ExprKind::Name(word) if !cx.resolves(word) => {
+            let mut diag = Diagnostic::error(expr.span, format!("{key} has no value \"{word}\""));
+            if let Some(near) = nearest(word, &strs(words)) {
+                diag = diag.hint(format!("did you mean \"{near}\"?"));
+            }
+            cx.push(diag.note(format!("{key} takes {}", or_list(words))));
+        }
+        _ => {
+            if let Some(word) = quoted_word(expr, words) {
+                cx.push(
+                    Diagnostic::error(expr.span, format!("{word} is a bare word here"))
+                        .hint(format!("write {word}, without quotes")),
+                );
+                return;
+            }
+            if !matches!(expr.kind, ExprKind::Name(_)) {
+                cx.ty(expr, None);
+            }
+            cx.push(
+                Diagnostic::error(expr.span, format!("{key} takes a bare word"))
+                    .note(format!("{key} takes {}", or_list(words))),
+            );
+        }
+    }
+}
+
+/// Bare `word`, which names nothing, where a value of `ty` is wanted.
+fn unknown_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span, ty: &ValueType) {
+    let mut diag = Diagnostic::error(span, format!("unknown name \"{word}\""));
+    let hint = match (ty, word) {
+        (ValueType::Str(_), _) => Some(format!("a string is quoted: \"{word}\"")),
+        (ValueType::Bool, "yes" | "on") => Some("did you mean \"true\"?".to_string()),
+        (ValueType::Bool, "no" | "off") => Some("did you mean \"false\"?".to_string()),
+        _ => cx.near(word, ty),
+    };
+    if let Some(hint) = hint {
+        diag = diag.hint(hint);
+    }
+    cx.push(diag);
+}
+
+/// A `top.conf` `keys` body: nested bodies whose leaves take `leaf`, each checked
+/// under its own name.
+fn tree<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, body: &'a Body, leaf: &ValueType) {
+    for setting in &body.settings {
+        match &setting.value {
+            SettingValue::Body(inner) => tree(cx, key, inner, leaf),
+            SettingValue::Block(block) if block.stmts.is_empty() => {}
+            SettingValue::Expr(expr) => {
+                let named = Key {
+                    name: setting.key.name.clone(),
+                    ..key.clone()
+                };
+                check_value(cx, &named, expr, leaf);
+            }
+            value => {
+                let name = &setting.key.name;
+                cx.push(
+                    Diagnostic::error(value.span(), format!("{name} takes a list of chords"))
+                        .hint(format!("write {name} [ \"ctrl-x\" ]")),
+                );
+            }
+        }
+    }
+}
+
+/// The `run.*` fields `reads` names, against what `key` allows (§14.7).
+fn run_rule<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, reads: Vec<RunRead>) {
+    for read in reads.into_iter().filter(|r| !key.run.allows(&r.field)) {
+        let mut diag = Diagnostic::error(
+            read.span,
+            format!("run.{} is not available in {}", read.field, key.name),
+        )
+        .note(format!("{} takes {}", key.name, key.run.fields()));
+        if let Some(via) = read.via {
+            diag = diag.note(format!("it comes from constant {via}"));
+        }
+        cx.push(diag);
+    }
+}
+
+/// A plain string literal's text, when it is one of `words`.
+fn quoted_word<'w>(expr: &Expr, words: &'w [String]) -> Option<&'w str> {
+    let ExprKind::Str(lit) = &expr.kind else {
+        return None;
+    };
+    let text = lit.plain()?;
+    words.iter().find(|w| **w == text).map(String::as_str)
+}
+
+fn strs(words: &[String]) -> Vec<&str> {
+    words.iter().map(String::as_str).collect()
+}
+
+/// `a, b or c`; a long list is cut short.
+pub(crate) fn or_list(words: &[String]) -> String {
+    const SHOWN: usize = 12;
+    match words {
+        [] => String::new(),
+        [one] => one.clone(),
+        _ if words.len() > SHOWN => format!("{}, …", words[..SHOWN].join(", ")),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+fn is_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+// --- Settings files -------------------------------------------------------------------
+
+/// Checks `top.conf` (§17.2) against its schema, reading `env.NAME` from `env`.
+pub fn check_top(file: &SettingsFile, env: &dyn Fn(&str) -> Option<String>) -> Vec<Diagnostic> {
+    let site = BodySite {
+        what: "top.conf".into(),
+        span: Span::default(),
+        other: None,
+    };
+    check_file(file, &top(), &site, env)
+}
+
+/// Checks settings-only `file` against `schema`: its values are literals and `env.NAME`
+/// only (§16.4, §17.2).
+pub(crate) fn check_file(
+    file: &SettingsFile,
+    schema: &Schema,
+    site: &BodySite<'_>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<Diagnostic> {
+    let mut cx = FileCx {
+        file,
+        env,
+        diags: Vec::new(),
+    };
+    check_body(&mut cx, &file.body, schema, site);
+    let mut seen = std::collections::HashSet::new();
+    let mut diags = cx.diags;
+    diags.retain(|d| seen.insert((d.span.start, d.span.end, d.message.clone())));
+    diags.sort_by_key(|d| d.span.start);
+    diags
+}
+
+const FILE_VALUE: &str = "a settings file value is a literal or env.NAME";
+
+/// [`SettingsCx`] for a settings-only file: no names, no code, `env.NAME` read at load.
+struct FileCx<'f> {
+    file: &'f SettingsFile,
+    env: &'f dyn Fn(&str) -> Option<String>,
+    diags: Vec<Diagnostic>,
+}
+
+impl FileCx<'_> {
+    /// `env.NAME`'s variable name, if `expr` is that.
+    fn env_name(expr: &Expr) -> Option<&str> {
+        let ExprKind::Field { base, member } = &expr.kind else {
+            return None;
+        };
+        match (&base.kind, member) {
+            (ExprKind::Name(ns), crate::ast::Member::Name(var)) if ns == "env" => Some(&var.name),
+            _ => None,
+        }
+    }
+
+    fn is_run(expr: &Expr) -> bool {
+        matches!(&expr.kind, ExprKind::Field { base, .. }
+            if matches!(&base.kind, ExprKind::Name(ns) if ns == "run"))
+    }
+
+    /// `env.NAME`'s value, when set and not empty.
+    fn read(&self, name: &str) -> Option<String> {
+        (self.env)(name).filter(|v| !v.is_empty())
+    }
+
+    fn typed(&mut self, expr: &Expr, expected: Option<&Type>, absent_ok: bool) -> Type {
+        match &expr.kind {
+            ExprKind::Int(_) => Type::Int,
+            ExprKind::Duration { .. } => Type::Duration,
+            ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Str(lit) => {
+                for part in &lit.parts {
+                    if let StrPart::Interp(inner) = part {
+                        let ty = self.typed(inner, None, false);
+                        if !ty.interpolates() {
+                            self.diags.push(Diagnostic::error(
+                                inner.span,
+                                format!("cannot interpolate a {ty}"),
+                            ));
+                        }
+                    }
+                }
+                Type::String
+            }
+            ExprKind::Paren(inner) => self.typed(inner, expected, absent_ok),
+            ExprKind::Unary {
+                op: crate::ast::UnaryOp::Neg,
+                operand,
+            } if matches!(operand.kind, ExprKind::Int(_) | ExprKind::Duration { .. }) => {
+                self.typed(operand, None, false)
+            }
+            ExprKind::List(items) => {
+                let item = match expected {
+                    Some(Type::List(item)) => Some((**item).clone()),
+                    _ => None,
+                };
+                let mut common: Option<Type> = None;
+                for value in items {
+                    let ty = self.typed(value, item.as_ref(), false);
+                    common = match common {
+                        None => Some(ty),
+                        Some(c) => match c.join(&ty) {
+                            Some(joined) => Some(joined),
+                            None => {
+                                self.diags.push(Diagnostic::error(
+                                    value.span,
+                                    format!("list items share one type: expected {c}, found {ty}"),
+                                ));
+                                Some(c)
+                            }
+                        },
+                    };
+                }
+                match (common, expected) {
+                    (Some(ty), _) => Type::List(Box::new(ty)),
+                    (None, Some(ty @ Type::List(_))) => ty.clone(),
+                    (None, _) => Type::List(Box::new(Type::Unknown)),
+                }
+            }
+            ExprKind::Map(entries) => {
+                let item = match expected {
+                    Some(Type::Map(item)) => Some((**item).clone()),
+                    _ => None,
+                };
+                let mut common: Option<Type> = None;
+                for entry in entries {
+                    let ty = self.typed(&entry.value, item.as_ref(), false);
+                    common = Some(match common {
+                        None => ty,
+                        Some(c) => c.join(&ty).unwrap_or(c),
+                    });
+                }
+                match (common, expected) {
+                    (Some(ty), _) => Type::Map(Box::new(ty)),
+                    (None, Some(ty @ Type::Map(_))) => ty.clone(),
+                    (None, _) => Type::Map(Box::new(Type::Unknown)),
+                }
+            }
+            ExprKind::Binary {
+                op: crate::ast::BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } if Self::env_name(lhs).is_some() => {
+                self.typed(lhs, None, true);
+                let ty = self.typed(rhs, Some(&Type::String), absent_ok);
+                if !ty.fits(&Type::String) {
+                    self.diags.push(Diagnostic::error(
+                        rhs.span,
+                        format!("expected string, found {ty}"),
+                    ));
+                }
+                Type::String
+            }
+            ExprKind::Field { .. } if Self::is_run(expr) => {
+                self.diags.push(
+                    Diagnostic::error(expr.span, "run.* is not available in a settings file")
+                        .note("a settings file is read once, at load"),
+                );
+                Type::Unknown
+            }
+            ExprKind::Field { .. } if Self::env_name(expr).is_some() => {
+                let name = Self::env_name(expr).unwrap_or_default();
+                if absent_ok || self.read(name).is_some() {
+                    return Type::String;
+                }
+                let state = if (self.env)(name).is_some() {
+                    "empty"
+                } else {
+                    "not set"
+                };
+                self.diags.push(
+                    Diagnostic::error(expr.span, format!("environment variable {name} is {state}"))
+                        .hint(format!(
+                        "set it in the daemon's environment, or give a default: env.{name} ?? \"…\""
+                    )),
+                );
+                Type::Unknown
+            }
+            ExprKind::Error => Type::Unknown,
+            _ => {
+                self.diags.push(Diagnostic::error(expr.span, FILE_VALUE));
+                Type::Unknown
+            }
+        }
+    }
+
+    fn evaluate(&self, expr: &Expr) -> Option<Value> {
+        Some(match &expr.kind {
+            ExprKind::Int(n) => Value::Int(*n),
+            ExprKind::Duration { value, unit } => {
+                Value::Duration(i64::try_from(value.checked_mul(unit.millis())?).ok()?)
+            }
+            ExprKind::Bool(b) => Value::Bool(*b),
+            ExprKind::Str(lit) => {
+                let mut text = String::new();
+                for part in &lit.parts {
+                    match part {
+                        StrPart::Text(t) => text.push_str(t),
+                        StrPart::Interp(inner) => {
+                            text.push_str(&self.evaluate(inner)?.interp_text()?)
+                        }
+                    }
+                }
+                Value::Str(text)
+            }
+            ExprKind::Paren(inner) => self.evaluate(inner)?,
+            ExprKind::Unary {
+                op: crate::ast::UnaryOp::Neg,
+                operand,
+            } => match self.evaluate(operand)? {
+                Value::Int(n) => Value::Int(n.checked_neg()?),
+                Value::Duration(ms) => Value::Duration(ms.checked_neg()?),
+                _ => return None,
+            },
+            ExprKind::List(items) => Value::List(
+                items
+                    .iter()
+                    .map(|v| self.evaluate(v))
+                    .collect::<Option<_>>()?,
+            ),
+            ExprKind::Map(entries) => Value::Map(
+                entries
+                    .iter()
+                    .map(|e| Some((e.key.name.clone(), self.evaluate(&e.value)?)))
+                    .collect::<Option<_>>()?,
+            ),
+            ExprKind::Binary {
+                op: crate::ast::BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } => match self.read(Self::env_name(lhs)?) {
+                Some(value) => Value::Str(value),
+                None => self.evaluate(rhs)?,
+            },
+            ExprKind::Field { .. } => Value::Str(self.read(Self::env_name(expr)?)?),
+            _ => return None,
+        })
+    }
+}
+
+impl<'a> SettingsCx<'a> for FileCx<'a> {
+    fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type {
+        self.typed(expr, expected, false)
+    }
+
+    fn value(&mut self, expr: &'a Expr) -> Option<Value> {
+        self.evaluate(expr)
+    }
+
+    fn run_reads(&mut self, _expr: &'a Expr) -> Vec<RunRead> {
+        // `run.*` is typed as an error of its own here.
+        Vec::new()
+    }
+
+    fn resolves(&self, _name: &str) -> bool {
+        false
+    }
+
+    fn near(&self, _name: &str, _ty: &ValueType) -> Option<String> {
+        None
+    }
+
+    fn code(&mut self, _key: &Key, _timing: Timing, _block: &'a Block) {
+        // The parser rejects code in a settings file, and no file schema has a slot.
+    }
+
+    fn untyped(&mut self, value: &'a SettingValue) {
+        match value {
+            SettingValue::Expr(expr) => {
+                if !matches!(expr.kind, ExprKind::Name(_)) {
+                    self.typed(expr, None, false);
+                }
+            }
+            SettingValue::Jitter { lo, hi, .. } => {
+                self.typed(lo, None, false);
+                self.typed(hi, None, false);
+            }
+            SettingValue::Block(_) => {}
+            SettingValue::Body(body) => {
+                for setting in &body.settings {
+                    self.untyped(&setting.value);
+                }
+            }
+        }
+    }
+
+    fn at(&self, span: Span) -> String {
+        let source = &self.file.source;
+        format!("({}:{})", source.path(), source.position(span.start).line)
+    }
+
+    fn text(&self, span: Span) -> String {
+        self.file.source.text()[span.start..span.end].to_string()
+    }
+
+    fn push(&mut self, diagnostic: Diagnostic) {
+        self.diags.push(diagnostic);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every compiled-in schema, by name.
+    fn all() -> Vec<(String, Schema)> {
+        let mut out = vec![
+            ("queue".to_string(), queue()),
+            ("sandbox".to_string(), sandbox()),
+            ("service".to_string(), service_reserved()),
+            ("claims".to_string(), claim_common()),
+            ("daemon".to_string(), daemon()),
+            ("top".to_string(), top()),
+        ];
+        for kind in AGENT_KINDS {
+            out.push((kind.to_string(), agent(kind).unwrap()));
+        }
+        for kind in TRIGGER_KINDS {
+            out.push((kind.to_string(), trigger(kind).unwrap().settings));
+        }
+        out
+    }
+
+    /// Whether `value` is one `ty` admits, an enum word as a string.
+    fn admits(ty: &ValueType, value: &Value) -> bool {
+        match (ty, value) {
+            (ValueType::Int { min, max }, Value::Int(n)) => (min..=max).contains(&n),
+            (ValueType::Bool, Value::Bool(_))
+            | (ValueType::Str(_), Value::Str(_))
+            | (ValueType::Duration, Value::Duration(_)) => true,
+            (ValueType::Enum(words), Value::Str(word)) => words.contains(word),
+            (ValueType::Or(base, words), value) => {
+                matches!(value, Value::Str(w) if words.contains(w)) || admits(base, value)
+            }
+            (ValueType::List(item), Value::List(items)) => items.iter().all(|v| admits(item, v)),
+            (ValueType::Map(item, _), Value::Map(entries)) => {
+                entries.values().all(|v| admits(item, v))
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn every_compiled_in_slot_is_named_on() {
+        for (schema, keys) in all() {
+            for key in &keys.keys {
+                if matches!(key.ty, ValueType::Slot(_)) {
+                    assert!(key.name.starts_with("on_"), "{schema}.{}", key.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn no_trigger_kind_declares_a_reserved_service_key() {
+        let reserved = service_reserved();
+        for kind in TRIGGER_KINDS {
+            for key in &trigger(kind).unwrap().settings.keys {
+                assert!(reserved.key(&key.name).is_none(), "{kind}.{}", key.name);
+            }
+        }
+        for key in &claim_common().keys {
+            assert!(reserved.key(&key.name).is_none(), "{}", key.name);
+        }
+    }
+
+    #[test]
+    fn every_default_fits_its_key() {
+        for (schema, keys) in all() {
+            for key in &keys.keys {
+                if let Some(default) = &key.default {
+                    assert!(
+                        admits(&key.ty, default),
+                        "{schema}.{} = {default}",
+                        key.name
+                    );
+                }
+                assert!(
+                    !(key.required && key.default.is_some()),
+                    "{schema}.{} is required and defaulted",
+                    key.name
+                );
+                if key.jitter {
+                    assert_eq!(key.ty, ValueType::Duration, "{schema}.{}", key.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn monthly_day_words_are_the_ordinal_weekday_product_and_last() {
+        let words = monthly_day_words();
+        assert_eq!(words.len(), 49);
+        assert!(words.iter().any(|w| w == "last_weekday"));
+        assert!(words.iter().any(|w| w == "fifth_sun"));
+        assert_eq!(words[0], "last");
+    }
+
+    #[test]
+    fn agent_effort_sets_follow_the_kind() {
+        let effort = |kind: &str| agent(kind).unwrap().key("effort").unwrap().ty.clone();
+        assert_eq!(
+            effort("claude"),
+            ValueType::words(&["low", "medium", "high", "xhigh", "max"])
+        );
+        assert_eq!(
+            effort("codex"),
+            ValueType::words(&["minimal", "low", "medium", "high", "xhigh"])
+        );
+        assert!(agent("codex").unwrap().key("tools").is_none());
+        assert!(agent("kanban").is_none());
+        // afkd's common keys come first, and every agent key takes run.scratch_dir.
+        let claude = agent("claude").unwrap();
+        assert_eq!(&claude.names()[..3], ["timeout", "skills", "session"]);
+        assert!(claude.keys.iter().all(|k| k.run.allows("scratch_dir")));
+        assert!(claude.key("session").unwrap().run.allows("claim"));
+    }
+
+    #[test]
+    fn a_plugin_kind_gets_afkds_keys_ahead_of_its_own() {
+        let manifest = KindSchema {
+            settings: Schema::new(vec![
+                Key::new("board", ValueType::string()).required(),
+                Key::new("poll_interval", ValueType::string()),
+            ]),
+            claims: true,
+        };
+        let trigger = plugin_kind(&manifest, false);
+        assert!(trigger.claims);
+        assert_eq!(
+            trigger.settings.names(),
+            ["poll_interval", "max_attempts", "follow_comments", "board"]
+        );
+        assert!(trigger.settings.key("poll_interval").unwrap().jitter);
+        let worker = plugin_kind(&manifest, true);
+        assert!(!worker.claims);
+        assert_eq!(
+            &worker.settings.names()[..3],
+            ["timeout", "skills", "session"]
+        );
+    }
+
+    #[test]
+    fn lists_read_as_prose() {
+        let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(or_list(&words(&["a"])), "a");
+        assert_eq!(or_list(&words(&["a", "b", "c"])), "a, b or c");
+        assert!(or_list(&monthly_day_words()).ends_with(", …"));
+    }
+}

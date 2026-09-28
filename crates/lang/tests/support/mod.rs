@@ -14,9 +14,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, ValueType};
 use afkd_lang::{
-    lex, load, parse, resolve, InstalledPlugin, LoadOptions, PluginShape, Program, ResolveOptions,
-    Resolved, Segment, SourceFile, Token, TokenKind, TopName,
+    lex, load, parse, resolve, CheckOptions, InstalledPlugin, LoadOptions, PluginShape, Program,
+    ResolveOptions, Resolved, Segment, SourceFile, Token, TokenKind, TopName,
 };
 use tempfile::TempDir;
 
@@ -478,8 +479,103 @@ pub(crate) fn assert_check(
     assert_text(&check(dir, installed, vars), expected);
 }
 
+/// The plugin manifests the tests install, standing in for step 16's (§16.3, §16.4):
+/// - `@test/kanban`, a tracker whose main trigger kind `card` claims, with a claiming
+///   `pr` kind, a worker kind `fast`, and the skill `@test/kanban/kanban`;
+/// - `@test/plain`, a provider that marks no main kind;
+/// - `@examples/web_ui`, a companion with a config schema, and `@local/quiet`, one
+///   without.
+pub(crate) struct TestSchemas {
+    plugins: BTreeMap<String, PluginSchema>,
+}
+
+impl TestSchemas {
+    pub(crate) fn new() -> Self {
+        let string = ValueType::string;
+        let card = KindSchema {
+            settings: Schema::new(vec![
+                Key::new("board", string()).required(),
+                Key::new("api_key", string()).required(),
+                Key::new("token", string()).required(),
+                Key::new("pick_from", string()).required(),
+                Key::new("min_age", ValueType::Duration),
+                Key::new("discuss_with", ValueType::words(&["owner", "anyone"])),
+                Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
+                Key::new("on_done", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_park", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_fail", ValueType::Slot(Timing::PostRun)),
+            ]),
+            claims: true,
+        };
+        let pr = KindSchema {
+            settings: Schema::new(vec![
+                Key::new("repo", string()).required(),
+                Key::new("on_merged", ValueType::Slot(Timing::PostRun)),
+            ]),
+            claims: true,
+        };
+        let fast = KindSchema {
+            settings: Schema::new(vec![Key::new(
+                "tier",
+                ValueType::words(&["small", "large"]),
+            )]),
+            claims: false,
+        };
+        let kanban = PluginSchema {
+            main: Some("card".into()),
+            triggers: BTreeMap::from([("card".into(), card), ("pr".into(), pr)]),
+            workers: BTreeMap::from([("fast".into(), fast)]),
+            config: None,
+        };
+        let plain = PluginSchema {
+            main: None,
+            triggers: BTreeMap::from([(
+                "check".into(),
+                KindSchema {
+                    settings: Schema::new(vec![Key::new("every", ValueType::Duration)]),
+                    claims: false,
+                },
+            )]),
+            workers: BTreeMap::new(),
+            config: None,
+        };
+        let web_ui = PluginSchema {
+            config: Some(Schema::new(vec![
+                Key::new(
+                    "port",
+                    ValueType::Int {
+                        min: 1,
+                        max: 65_535,
+                    },
+                ),
+                Key::new("theme", ValueType::words(&["light", "dark"])),
+                Key::new("token", string()).required(),
+            ])),
+            ..PluginSchema::default()
+        };
+        let plugins = BTreeMap::from([
+            ("@test/kanban".into(), kanban),
+            ("@test/plain".into(), plain),
+            ("@examples/web_ui".into(), web_ui),
+            ("@local/quiet".into(), PluginSchema::default()),
+        ]);
+        Self { plugins }
+    }
+}
+
+impl Schemas for TestSchemas {
+    fn plugin(&self, install: &str) -> Option<&PluginSchema> {
+        self.plugins.get(install)
+    }
+
+    fn has_skill(&self, name: &str) -> bool {
+        name == "@test/kanban/kanban"
+    }
+}
+
 /// The loader's diagnostics for `dir`'s `afkd.conf`, then the resolver's, then the
-/// checker's, in the §18.1 text form, under the environment `vars`.
+/// checker's, in the §18.1 text form, under the environment `vars`, with the plugin
+/// schemas of [`TestSchemas`].
 pub(crate) fn typecheck(
     dir: &Path,
     installed: &[InstalledPlugin],
@@ -488,7 +584,13 @@ pub(crate) fn typecheck(
     let program = load_dir(dir, installed);
     let env = env_of(vars);
     let resolved = resolve(&program, &with_env(installed, &env));
-    let checked = afkd_lang::check(&program, &resolved);
+    let schemas = TestSchemas::new();
+    let opts = CheckOptions {
+        installed,
+        schemas: &schemas,
+        env: &env,
+    };
+    let checked = afkd_lang::check(&program, &resolved, &opts);
     program.render_diagnostics()
         + &resolved.render_diagnostics(&program)
         + &checked.render_diagnostics(&program)

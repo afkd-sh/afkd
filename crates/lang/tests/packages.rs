@@ -647,6 +647,10 @@ sub/plugins/hooks.conf:1:1: warning: package "hooks" is not reachable from packa
 package hooks
 ^^^^^^^^^^^^^
   hint: import it from main or from a package main reaches, or delete it
+plugins/@examples/web_ui.conf:1:1: warning: no plugin @examples/web_ui is installed, so this file is ignored
+
+^
+  hint: install the plugin, or delete the file
 "#
     );
     // A file symlink is followed.
@@ -738,12 +742,17 @@ fn companion_config_files_load() {
         plugin(&dir, "@test/kanban", PluginShape::Provider),
     ];
     let program = load_tree(&dir, &installed);
+    // A provider reads no config file, so its file is ignored with a warning (§16.4).
     assert_eq!(
         program.render_diagnostics(),
         r#"plugins/@local/notifier.conf:1:1: error: a settings file has no `package` line
 package notifier
 ^^^^^^^
   hint: `top.conf` and plugin config files hold settings only
+plugins/@test/kanban.conf:1:1: warning: @test/kanban is a provider plugin, which reads no config file, so this file is ignored
+
+^
+  hint: its settings go in the services and agents of its kinds
 "#
     );
     // `@local/pager` has no file, so it runs on its manifest's defaults.

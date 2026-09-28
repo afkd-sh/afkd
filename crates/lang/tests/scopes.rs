@@ -188,6 +188,7 @@ wrapped :: service(manual) {
 }
 
 overlaid :: service(kanban) {
+  board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   on_start {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make setup

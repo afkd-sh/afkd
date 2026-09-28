@@ -8,7 +8,8 @@
 //! only when some file imports them (§16.6). The result is a [`Program`]: the syntax
 //! trees of the packages it reached, keyed by package, each installed companion's
 //! config file (§16.4), and every diagnostic, the parser's for the loaded files
-//! included. [`load_settings`] reads one settings-only file, such as `top.conf` (§17.2).
+//! included, and a warning for each other `plugins/@scope/name.conf`, which nothing
+//! reads. [`load_settings`] reads one settings-only file, such as `top.conf` (§17.2).
 //!
 //! Decisions the spec leaves to the loader:
 //! - **Which copy is blamed.** The scan walks depth first, each directory's entries in
@@ -227,6 +228,9 @@ pub struct PluginImport {
 /// A settings-only file (§16.4, §17.2), read and parsed.
 #[derive(Debug, Clone)]
 pub struct SettingsFile {
+    /// The file as one of a [`Program`]'s sources, when [`load`] read it as a plugin
+    /// config file; `None` from [`load_settings`].
+    pub file: Option<FileId>,
     /// Its text and display path.
     pub source: SourceFile,
     /// Its settings.
@@ -259,6 +263,7 @@ pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
         }
     };
     Some(SettingsFile {
+        file: None,
         source,
         body,
         diagnostics,
@@ -997,7 +1002,9 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// Reads each installed companion's config file (§16.4).
+    /// Reads each installed companion's config file (§16.4), and warns about every
+    /// other `plugins/@scope/name.conf`: nothing reads one for a plugin that is not
+    /// installed, a provider or a conf pack (§16.4, §16.6).
     fn plugin_configs(&mut self) -> BTreeMap<String, SettingsFile> {
         let mut configs = BTreeMap::new();
         let installed = self.opts.installed;
@@ -1008,16 +1015,69 @@ impl<'a> Loader<'a> {
             let Some(path) = plugin.config_path() else {
                 continue;
             };
-            let Some(settings) = load_settings(&path, &self.display(&path)) else {
+            let Some(mut settings) = load_settings(&path, &self.display(&path)) else {
                 continue;
             };
             let id = self.add_source(settings.source.clone());
             for diagnostic in &settings.diagnostics {
                 self.push(id, diagnostic.clone());
             }
+            settings.file = Some(id);
             configs.insert(plugin.name.clone(), settings);
         }
+        for (name, path) in self.config_files() {
+            let (why, hint) = match installed.iter().find(|p| p.name == name).map(|p| p.shape) {
+                Some(PluginShape::Companion) => continue,
+                Some(PluginShape::Provider) => (
+                    format!("{name} is a provider plugin, which reads no config file"),
+                    "its settings go in the services and agents of its kinds",
+                ),
+                Some(PluginShape::ConfPack) => (
+                    format!("{name} is a conf pack, which reads no config file"),
+                    "its settings are its own config files",
+                ),
+                None => (
+                    format!("no plugin {name} is installed"),
+                    "install the plugin, or delete the file",
+                ),
+            };
+            // Not read: the warning is about the file, not its text.
+            let id = self.add_source(SourceFile::new(self.display(&path), ""));
+            self.push(
+                id,
+                Diagnostic::warning(Span::default(), format!("{why}, so this file is ignored"))
+                    .hint(hint),
+            );
+        }
         configs
+    }
+
+    /// Every `plugins/@scope/name.conf` under the root, as `(@scope/name, path)`, in
+    /// name order.
+    fn config_files(&self) -> Vec<(String, PathBuf)> {
+        let sorted = |dir: &Path| -> Vec<fs::DirEntry> {
+            let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
+                .map(|entries| entries.flatten().collect())
+                .unwrap_or_default();
+            entries.sort_by_key(fs::DirEntry::file_name);
+            entries
+        };
+        let mut out = Vec::new();
+        for scope in sorted(&self.root.join("plugins")) {
+            let scope_name = scope.file_name().to_string_lossy().into_owned();
+            if !scope_name.starts_with('@') {
+                continue;
+            }
+            for file in sorted(&scope.path()) {
+                let path = file.path();
+                let stem = path.file_stem().and_then(OsStr::to_str);
+                let is_conf = path.extension() == Some(OsStr::new("conf")) && path.is_file();
+                if let (Some(stem), true) = (stem, is_conf) {
+                    out.push((format!("{scope_name}/{stem}"), path.clone()));
+                }
+            }
+        }
+        out
     }
 }
 
