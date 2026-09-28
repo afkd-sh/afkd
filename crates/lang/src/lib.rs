@@ -7,6 +7,9 @@
 //!   collecting every lexical error in the file rather than stopping at the first;
 //! - [`parser`] turns the tokens into the syntax tree of [`ast`] (lang-v2 §3-§8,
 //!   §21.1), recovering after each syntax error so one pass reports them all;
+//! - [`package`] loads a package tree from its entry file (lang-v2 §3, §16.6, §17):
+//!   the scan, the one-package-per-directory rules, every file's imports followed from
+//!   `package main`, and the settings-only `top.conf` and plugin config files;
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
 //!   as one JSON object per diagnostic.
 //!
@@ -41,6 +44,7 @@
 pub mod ast;
 pub mod diag;
 pub mod lexer;
+pub mod package;
 pub mod parser;
 
 pub use ast::{
@@ -48,4 +52,9 @@ pub use ast::{
 };
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use lexer::{lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind};
-pub use parser::{parse, Parsed};
+pub use package::{
+    load, load_settings, FileDiagnostic, FileId, FileImports, InstalledPlugin, LoadOptions,
+    LoadedFile, LoadedPackage, PackageImport, PackageOrigin, PluginImport, PluginShape, Program,
+    SettingsFile,
+};
+pub use parser::{parse, parse_settings, Parsed, ParsedSettings};

@@ -30,6 +30,10 @@
 //! - **Nesting** deeper than [`MAX_DEPTH`] levels of brackets, blocks, bodies,
 //!   template `for`s, `else if`s and operator chains is one error, so neither the
 //!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
+//! - **Settings files** (`top.conf`, `plugins/@scope/name.conf`; §16.4, §17.2) go
+//!   through [`parse_settings`], which reads top-level `key value` lines as a body
+//!   does and reports a `package` line, an import, a declaration or a code block with
+//!   statements in it, at any depth.
 //! - **No double reports.** A token the lexer already rejected is never reported
 //!   again, and nor is anything starting inside a lexical error's span, such as the
 //!   inside of an unterminated `#{`.
@@ -60,10 +64,40 @@ pub struct Parsed {
 
 /// Parses one `package` file's text.
 pub fn parse(src: &str) -> Parsed {
+    let (file, diagnostics) = run(src, |parser| parser.file());
+    Parsed { file, diagnostics }
+}
+
+/// What [`parse_settings`] returns: the settings, and every lexical and syntax error,
+/// in source order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedSettings {
+    /// The file's settings, as much of them as could be read; its span is the whole
+    /// file.
+    pub body: Body,
+    /// Every error in the file, ordered by where it starts.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parses a settings-only file's text: `top.conf` (§17.2) or a plugin config file
+/// (§16.4), which hold `key value` settings and no `package` line, import, declaration
+/// or code.
+pub fn parse_settings(src: &str) -> ParsedSettings {
+    let (body, diagnostics) = run(src, |parser| {
+        let body = parser.settings_file();
+        reject_code(&body, &mut parser.diags);
+        body
+    });
+    ParsedSettings { body, diagnostics }
+}
+
+/// Lexes `src`, parses its tokens with `top`, and returns the result with the lexical
+/// and syntax errors merged in source order, none starting inside a lexical error.
+fn run<T>(src: &str, top: impl FnOnce(&mut Parser<'_>) -> T) -> (T, Vec<Diagnostic>) {
     let lexed = lex(src);
     let broken: Vec<Span> = lexed.diagnostics.iter().map(|d| d.span).collect();
     let mut parser = Parser::new(src, lexed.tokens, &broken, 0, false);
-    let file = parser.file();
+    let out = top(&mut parser);
     let mut diagnostics = lexed.diagnostics;
     diagnostics.extend(parser.diags.into_iter().filter(|d| {
         !broken
@@ -71,7 +105,22 @@ pub fn parse(src: &str) -> Parsed {
             .any(|b| b.start <= d.span.start && d.span.start < b.end)
     }));
     diagnostics.sort_by_key(|d| d.span.start);
-    Parsed { file, diagnostics }
+    (out, diagnostics)
+}
+
+/// Reports each code block with statements in `body`, at any depth: a settings file
+/// holds no code. Empty braces stay legal, since they also read as an empty map or body.
+fn reject_code(body: &Body, diags: &mut Vec<Diagnostic>) {
+    for setting in &body.settings {
+        match &setting.value {
+            SettingValue::Block(block) if !block.stmts.is_empty() => diags.push(
+                Diagnostic::error(block.span, "a settings file holds no code")
+                    .hint("code lives in the config tree's services; this file takes `key value` settings"),
+            ),
+            SettingValue::Body(inner) => reject_code(inner, diags),
+            _ => {}
+        }
+    }
 }
 
 /// A diagnostic has been pushed; the caller recovers.
@@ -517,6 +566,69 @@ impl<'s> Parser<'s> {
             imports,
             items,
             span: Span::new(0, self.src.len()),
+        }
+    }
+
+    /// A settings-only file: `key value` lines to the end, each other top-level form
+    /// reported and skipped.
+    fn settings_file(&mut self) -> Body {
+        const SETTINGS_ONLY: &str = "`top.conf` and plugin config files hold settings only";
+        let mut settings = Vec::new();
+        loop {
+            let span = self.peek().span;
+            match self.peek_kind() {
+                TokenKind::Eof => break,
+                TokenKind::Newline => {
+                    self.bump();
+                }
+                TokenKind::RBrace => {
+                    self.bump();
+                    self.diags.push(Diagnostic::error(span, "unmatched `}`"));
+                }
+                TokenKind::Kw(Keyword::Package) => {
+                    self.diags.push(
+                        Diagnostic::error(span, "a settings file has no `package` line")
+                            .hint(SETTINGS_ONLY),
+                    );
+                    self.resync();
+                }
+                TokenKind::Kw(Keyword::Import) => {
+                    self.diags.push(
+                        Diagnostic::error(span, "a settings file has no imports")
+                            .hint(SETTINGS_ONLY),
+                    );
+                    self.resync();
+                }
+                TokenKind::Ident(_) if self.at_decl() => {
+                    self.diags.push(
+                        Diagnostic::error(span, "a settings file declares nothing")
+                            .hint("write `key value`"),
+                    );
+                    self.resync();
+                }
+                _ => match self.setting() {
+                    Ok(setting) => {
+                        settings.push(setting);
+                        self.term("settings");
+                    }
+                    Err(Bail) => self.resync(),
+                },
+            }
+        }
+        Body {
+            settings,
+            span: Span::new(0, self.src.len()),
+        }
+    }
+
+    /// Whether the identifier here starts a declaration: `name ::` or `name[…] ::`.
+    fn at_decl(&self) -> bool {
+        match self.nth(1) {
+            TokenKind::ColonColon => true,
+            TokenKind::LBracket => {
+                self.after_brackets(self.index(1)) == Some(&TokenKind::ColonColon)
+            }
+            _ => false,
         }
     }
 
