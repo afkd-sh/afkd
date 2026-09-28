@@ -772,19 +772,20 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
     // - the name cell is built from the **qualified** `name` alone. Prefixing it with
     //   `group` — which is a prefix of that very name — spells `ops::` twice on every
     //   namespaced row.
-    // - the buttons offer exactly the five verbs `POST /command` accepts. `force` and
+    // - the buttons offer exactly the five verbs `POST /command` accepts. `abandon` and
     //   `status` are on the wire and deliberately off the page, and leg E asserts the
-    //   route refuses them; this is the half that keeps a button from appearing.
+    //   route refuses them; this is the half that keeps a button from appearing. The
+    //   retired `fire`/`force` (ADR-0083 §1.4) are on neither.
     assert!(
         page.contains("+ s.name +") && !page.contains(r#"s.group + "::""#),
         "the page must render a qualified name once, not its namespace and then it again"
     );
     assert!(
-        page.contains(r#"const VERBS = ["start", "stop", "restart", "fire"];"#)
+        page.contains(r#"const VERBS = ["start", "stop", "restart", "run"];"#)
             && page.contains(r#"data-verb="reload""#),
         "the page offers the four per-service verbs and the global one"
     );
-    for refused in ["force", "status"] {
+    for refused in ["abandon", "status", "fire", "force"] {
         assert!(
             !page.contains(refused),
             "the page grew a `{refused}` control, which the wire carries and it must not offer"
@@ -889,9 +890,9 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
     }
     let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
 
-    let fire = format!(r#"{{"command":"fire","service":"{BUSY}"}}"#);
-    let (status, body) = post_command(port, &fire);
-    assert_eq!(status, 200, "POST /command fire: {body}");
+    let run = format!(r#"{{"command":"run","service":"{BUSY}"}}"#);
+    let (status, body) = post_command(port, &run);
+    assert_eq!(status, 200, "POST /command run: {body}");
     assert!(
         wait_for(&dir.path().join("fired.txt"), BUDGET),
         "the fire the page posted never reached the service's `run` block"
@@ -969,9 +970,9 @@ fn the_stream_pushes_a_change_with_no_second_request() {
     assert_eq!(seed["seeded"], true, "the stream opens with the board");
     let first = seed["revision"].as_u64().expect("a revision");
 
-    let fire = format!(r#"{{"command":"fire","service":"{BUSY}"}}"#);
-    let (status, body) = post_command(port, &fire);
-    assert_eq!(status, 200, "POST /command fire: {body}");
+    let run = format!(r#"{{"command":"run","service":"{BUSY}"}}"#);
+    let (status, body) = post_command(port, &run);
+    assert_eq!(status, 200, "POST /command run: {body}");
 
     // Read pushes until the fire shows, bounded — the busy edge and its log lines are
     // several folds, and each one is its own push.
@@ -1010,19 +1011,20 @@ fn an_unknown_verb_is_refused_and_nothing_reaches_the_wire() {
     }
     let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
 
-    // `force` and `status` are on the wire and deliberately not on the page.
-    for verb in ["force", "status", "nope"] {
+    // `abandon` and `status` are on the wire and deliberately not on the page, and the
+    // retired `fire`/`force` are unknown to both (ADR-0083 §1.4).
+    for verb in ["abandon", "status", "fire", "force", "nope"] {
         let body = format!(r#"{{"command":"{verb}","service":"never"}}"#);
         let (status, reply) = post_command(port, &body);
         assert_eq!(status, 400, "POST /command {verb}: {reply}");
         assert!(
-            reply.contains(verb) && reply.contains("fire"),
+            reply.contains(verb) && reply.contains("restart, run, reload"),
             "the refusal names the verb and what is on offer: {reply}"
         );
     }
     // …and a known verb with no service is refused the same way.
-    let (status, reply) = post_command(port, r#"{"command":"fire"}"#);
-    assert_eq!(status, 400, "POST /command fire with no service: {reply}");
+    let (status, reply) = post_command(port, r#"{"command":"run"}"#);
+    assert_eq!(status, 400, "POST /command run with no service: {reply}");
     assert!(reply.contains("needs a service"), "{reply}");
     // …as is a body that is not JSON at all.
     let (status, reply) = post_command(port, "not json");

@@ -136,7 +136,7 @@ Service      State                 Trigger            Last Activity   Next Run
 
 s start    r restart    o output      g/G first/last  / find    Ctrl+R reload
 x stop     + widen      i info        v grouped                 ? help
-t trigger  - narrow     Enter peek    b busy ○                  q quit
+t run now  - narrow     Enter peek    b busy ○                  q quit
 ```
 
 ## The workspace — 12 product crates

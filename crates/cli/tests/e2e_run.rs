@@ -1,4 +1,4 @@
-//! End-to-end **service-run** tests: spawn the real `afkd run` binary against
+//! End-to-end **service-run** tests: spawn the real headless `afkd` binary against
 //! a live service config and prove the supervisor fires a trigger, executes the
 //! `on_trigger` steps, and produces observable side effects on disk — then
 //! drains gracefully (exit 0) on a single interrupt.

@@ -14,7 +14,7 @@
 //! document there is an `afkd` spawn, a config load, a TCP connect, the handshake and the
 //! whole backfill burst — hundreds of milliseconds, several more fires on a short interval.
 //! So the fixture arms an `every 1h` interval (which settles idle and never fires on its
-//! own) and is fired **once** by `afkd fire`; the next fire is an hour out, which freezes
+//! own) and is fired **once** by `afkd run`; the next fire is an hour out, which freezes
 //! `fires 1`, `fail 0` and the `run …` figure across the read.
 
 mod common;
@@ -146,7 +146,7 @@ fn fire_once(dir: &std::path::Path) {
     // The control verb that landed in `807bd77`, over the local socket: a fire at a
     // parked-armed service is admitted at once. Its exit 0 is asserted, so a *declined* fire
     // fails here rather than silently leaving `fires 0` for the report to trip over.
-    let (code, out, err) = afkd(dir, &["fire", SVC]);
+    let (code, out, err) = afkd(dir, &["run", SVC]);
     assert_eq!(code, Some(0), "the fire was declined; stdout={out}\n{err}");
     assert!(
         wait_for_status(dir, r#""fires": 1"#),

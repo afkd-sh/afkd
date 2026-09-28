@@ -7604,7 +7604,7 @@ service {name} {{ {quiet} }}
 
         // Neighbouring ctrl chords are untouched: a case-less key parses, and a
         // `ctrl-<not-a-key>` still reports as the unknown token it always was.
-        keymap_of("keys { overview { service_stop ctrl-1\nservice_fire \"ctrl-?\" } }");
+        keymap_of("keys { overview { service_stop ctrl-1\nservice_run \"ctrl-?\" } }");
         assert!(matches!(
             load("keys { overview { service_stop ctrl-N } }").unwrap_err(),
             ConfigError::KeyCtrlUppercase { .. }
@@ -7647,6 +7647,25 @@ service {name} {{ {quiet} }}
             other => panic!("expected KeyUnknownAction, got {other:?}"),
         }
         assert!(load("keys { output { focus_next z } }").is_ok());
+    }
+
+    #[test]
+    fn the_retired_service_fire_action_fails_to_load_naming_itself() {
+        // ADR-0083 §1.4 renamed the dashboard's `t` action `service_fire` → `service_run`,
+        // with no alias (ADR-0069): a config still binding the old name fails to load with
+        // the unknown-action error naming it, and the new name loads onto the same key.
+        match load("keys { overview { service_fire t } }").unwrap_err() {
+            ConfigError::KeyUnknownAction { scope, action, .. } => {
+                assert_eq!(scope, "overview");
+                assert_eq!(action, "service_fire");
+            }
+            other => panic!("expected KeyUnknownAction, got {other:?}"),
+        }
+        assert_eq!(
+            keymap_of("keys { overview { service_run t } }")
+                .action_for(Scope::Overview, chord("t")),
+            Some("service_run")
+        );
     }
 
     #[test]

@@ -187,7 +187,7 @@ fn row_marked(screen: &str, name: &str, marker: char) -> bool {
         .any(|l| l.contains(name) && l.contains(marker))
 }
 
-/// Whether the footer cell whose text begins `needle` (`"t trigger"`, `"s start"`) is
+/// Whether the footer cell whose text begins `needle` (`"t run now"`, `"s start"`) is
 /// painted **live** — its key glyph carrying the same hue as a key that is live in this very
 /// frame by construction, the `?` of `? help`. A state-gated key the selection cannot take is
 /// no longer withdrawn from the footer; it is printed muted, so a `contains` check would pass
@@ -2338,7 +2338,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
         tui.wait_until(BUDGET, |s| s.contains("h narrow")
             && s.contains("l widen")
             && !s.contains("s start")
-            && !s.contains("t trigger")),
+            && !s.contains("t run now")),
         "the lane row's footer never replaced the service arm; last screen:\n{}",
         tui.screen()
     );
@@ -2675,8 +2675,8 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
             .lines()
             .any(|l| l.contains("waiter") && l.contains("▷ Queued"))
             && s.contains("x stop")
-            && s.contains("t trigger")
-            && footer_key_is_live(&tui, "t trigger") == Some(false)
+            && s.contains("t run now")
+            && footer_key_is_live(&tui, "t run now") == Some(false)
             && footer_key_is_live(&tui, "x stop") == Some(true)),
         "the queued forge row's footer never muted `[t]` while keeping `[x]` live; last \
          screen:\n{}",
@@ -2719,7 +2719,7 @@ fn top_shows_a_queue_blocked_fire_as_queued_then_re_anchors_busy_on_acquire() {
         tui.wait_until(BUDGET, |s| s
             .lines()
             .any(|l| l.contains("waiter") && l.contains("Idle"))
-            && footer_key_is_live(&tui, "t trigger") == Some(true)),
+            && footer_key_is_live(&tui, "t run now") == Some(true)),
         "the waiter row's `[t]` never came back live once it settled Idle; last screen:\n{}",
         tui.screen()
     );
@@ -3630,7 +3630,7 @@ fn wedged_busy_daemon_with(
     assert!(
         firing.wait_until(BUDGET, |s| s.contains("busy")
             && s.contains("Idle")
-            && s.contains("t trigger")),
+            && s.contains("t run now")),
         "busy never armed Idle with the trigger hint; last screen:\n{}",
         firing.screen()
     );
@@ -6580,7 +6580,7 @@ fn top_restart_key_restarts_a_service() {
 }
 
 /// The `t` on-demand fire over the wire (from `interactive_trigger_key_fires_a_none_service_
-/// once`): a `none`-trigger service arms `Idle`, advertises the `t trigger` footer hint
+/// once`): a `none`-trigger service arms `Idle`, advertises the `t run now` footer hint
 /// (rendered client-side from the selected card), and fires nothing on its own — `fires.log`
 /// is absent. `can_fire()` is `Idle`, so `t` is a real wire `Fire`: the daemon runs
 /// `on_trigger` once, the log appears, and over a bounded window it never grows past one line
@@ -6604,13 +6604,13 @@ fn top_trigger_key_fires_a_none_service_once() {
 
     let tui = attach_and_wait_for_board(dir.path());
     let log = dir.path().join("fires.log");
-    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the per-service `t trigger` footer hint is up with no navigation step.
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment), so the per-service `t run now` footer hint is up with no navigation step.
 
-    // The `none` service arms `Idle` and advertises `t trigger` (the selected member), but
+    // The `none` service arms `Idle` and advertises `t run now` (the selected member), but
     // fires nothing on its own: the log must not exist yet.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("t trigger")),
-        "svc never armed Idle with the `t trigger` hint; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("t run now")),
+        "svc never armed Idle with the `t run now` hint; last screen:\n{}",
         tui.screen()
     );
     assert!(
@@ -6781,7 +6781,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("wedged")
             && s.contains("Idle")
-            && s.contains("t trigger")),
+            && s.contains("t run now")),
         "wedged never armed Idle with the trigger hint; last screen:\n{}",
         tui.screen()
     );
@@ -8297,7 +8297,7 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
         "force-stop",
         "s start",
         "x stop",
-        "t trigger",
+        "t run now",
         "r restart",
         "Ctrl+R reload",
     ] {
@@ -8345,7 +8345,7 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     for refused in [
         "Start service",
         "Stop service",
-        "Trigger an idle service",
+        "Run now",
         "Restart service",
         "Reload config",
     ] {

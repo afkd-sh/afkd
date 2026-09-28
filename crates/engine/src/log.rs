@@ -81,7 +81,7 @@ pub trait LogSink: Send + Sync {
 /// The default sink: write each prefixed line to the real `stdout`/`stderr`, rendered
 /// as **printable cells** (ADR-0027, amended).
 ///
-/// This is the headless `afkd run` path: it locks the matching console handle and
+/// This is the headless `afkd` path: it locks the matching console handle and
 /// writes the line with a single `write_all`, so a line stays atomic against other
 /// threads sharing the handle — exactly the contract `pump_prefixed` had when it
 /// wrote to a `stdout().lock()` directly. The seam still hands this sink the *assembled*

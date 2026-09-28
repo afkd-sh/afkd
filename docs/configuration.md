@@ -982,7 +982,7 @@ idle service. The forced run is always *inserted* — no scheduled run is
 dropped — and what happens to the schedule after it depends on the kind: an
 `interval` service starts a fresh period from that run (a fresh jitter draw for
 a range), a provider poller likewise re-bases its next check, while `daily`,
-`hourly` and `monthly` keep their civil target untouched. The `t trigger` hint
+`hourly` and `monthly` keep their civil target untouched. The `t run now` hint
 appears in the footer whenever the selected service is idle.
 
 ### Issue trackers
@@ -2036,7 +2036,7 @@ is an error. The full table, with the stock chord each action ships with:
 | `global` | `help` | `"?"` | toggle the help overlay |
 | `overview` | `service_start` | `s` | arm the stopped service at the cursor |
 | `overview` | `service_stop` | `x` | stop it (a second stop force-stops a wedged one) |
-| `overview` | `service_fire` | `t` | force one run now |
+| `overview` | `service_run` | `t` | run one now |
 | `overview` | `service_restart` | `r` | stop, then re-arm |
 | `overview` | `service_peek` | `enter space` | on a group, collapse/expand it; on a service, peek its recent activity |
 | `overview` | `show_output` | `o` | open the output view on the log |

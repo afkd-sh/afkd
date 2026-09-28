@@ -40,10 +40,10 @@ KEEPALIVE_S = 15.0
 # stopped reading must not hold the drain, so this is a ceiling, not a join.
 STREAM_DRAIN_S = 1.0
 
-# The verbs the page offers. The wire carries two more on purpose left off: `force`
+# The verbs the page offers. The wire carries two more on purpose left off: `abandon`
 # abandons a wedged service and leaks its thread, which wants a confirmation this page is
 # not going to grow, and `status` is a read the page already has a better answer for.
-SERVICE_VERBS = ("start", "stop", "restart", "fire")
+SERVICE_VERBS = ("start", "stop", "restart", "run")
 GLOBAL_VERBS = ("reload",)
 
 
@@ -418,7 +418,7 @@ PAGE = """<!doctype html>
 <h2>Log</h2>
 <pre id="log"></pre>
 <script>
-const VERBS = ["start", "stop", "restart", "fire"];
+const VERBS = ["start", "stop", "restart", "run"];
 let model = null;
 let stampedAt = 0;
 
@@ -585,7 +585,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             frame = {"type": "command", "command": verb}
         else:
             # Nothing is written to the socket for a verb this page does not offer —
-            # `force` and `status` included, which the wire carries and the page does not.
+            # `abandon` and `status` included, which the wire carries and the page does not.
             self.fault(400, "this page does not offer the command %r; it offers %s"
                        % (verb, ", ".join(SERVICE_VERBS + GLOBAL_VERBS)))
             return

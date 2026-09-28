@@ -114,7 +114,7 @@ Service      State                 Trigger            Last Activity   Next Run
 
 s start    r restart    o output      g/G first/last  / find    Ctrl+R reload
 x stop     + widen      i info        v grouped                 ? help
-t trigger  - narrow     Enter peek    b busy ○                  q quit
+t run now  - narrow     Enter peek    b busy ○                  q quit
 ```
 
 `Last Activity` is blank because this service has not fired yet — the `interval`

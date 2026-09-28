@@ -178,7 +178,7 @@ pub enum Frame {
     /// boots fully collapsed. Not a control — the daemon stores it opaquely, acts on
     /// nothing, and never records it to the daemon log. Additive variant, so an older
     /// daemon decodes it to [`Unknown`](Frame::Unknown) and ignores it (§3 skew) — **no
-    /// [`PROTO_VERSION`] bump** (it stays `1`), the same rule [`Command::Force`] rode.
+    /// [`PROTO_VERSION`] bump** (it stays `1`), the same rule [`Command::Abandon`] rode.
     View(ViewState),
     /// Handshake-adjacent metadata: the attach snapshot and errors.
     Meta(Meta),
@@ -406,21 +406,21 @@ pub enum Command {
         /// The service to restart.
         service: String,
     },
-    /// Force a fire on an idle service.
-    Fire {
-        /// The service to fire.
+    /// Run an idle service once, now (`afkd run`).
+    Run {
+        /// The service to run.
         service: String,
     },
-    /// **Force-abandon** a service wedged in `Stopping`/`Restarting` (ADR-0026, the
+    /// **Abandon** a service wedged in `Stopping`/`Restarting` (ADR-0026, the
     /// manual-abandon the STOP_JOIN_GRACE rip-out queued): the daemon force-settles it into
     /// a terminal poisoned state now, leaking its (possibly wedged) thread rather than
     /// waiting on the join. Maps to
     /// [`ServiceControl::Force`](afkd_engine::control::ServiceControl::Force). Additive
     /// variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and ignores
     /// it (§3 skew) — **no [`PROTO_VERSION`] bump** (it stays `1`), the same rule a dropped
-    /// tag rode.
-    Force {
-        /// The service to force-abandon.
+    /// tag rode. Sent by `afkd stop --abandon`.
+    Abandon {
+        /// The service to abandon.
         service: String,
     },
     /// Ask the daemon to re-read **its own** config and reconcile — the wire
@@ -496,7 +496,7 @@ pub enum Command {
     /// answering with what the lane ends up holding.
     /// Additive variant, so an older daemon decodes it to [`Unknown`](Command::Unknown) and
     /// ignores it (§3 skew) — **no [`PROTO_VERSION`] bump**, the same rule
-    /// [`Force`](Command::Force) rode.
+    /// [`Abandon`](Command::Abandon) rode.
     QueueParallelism {
         /// The lane, spelled with the resolved canonical name [`ServiceState::queue`] carries.
         queue: String,
@@ -596,7 +596,7 @@ pub enum Meta {
     /// (an unknown service, a gated state, a poisoned entry). Every operator verb produces
     /// it: `start`/`stop`/`restart` because a `NoOp` is the losing branch of the optimistic
     /// transitional badge `[s]`/`[x]`/`[r]` mint (ADR-0026), without which the card sits
-    /// mid-transition forever; and `fire`/`force` because a **scripted** client (`afkd stop
+    /// mid-transition forever; and `run`/`abandon` because a **scripted** client (`afkd stop
     /// <svc>` and its siblings, ADR-0079) reads its whole verdict off this connection, so a
     /// declined verb that sent nothing would be indistinguishable from a daemon that never
     /// answered. Sent **only to the client that issued the command** — nobody else has a bet
@@ -1748,10 +1748,10 @@ mod tests {
             Command::Restart {
                 service: "a".into(),
             },
-            Command::Fire {
+            Command::Run {
                 service: "a".into(),
             },
-            Command::Force {
+            Command::Abandon {
                 service: "a".into(),
             },
             Command::Reload,
@@ -1772,7 +1772,7 @@ mod tests {
         // The `+`/`-` pair on the wire: an **absolute** target out, the lane's **effective**
         // parallelism back. Both are additive variants, so an older peer decodes each to its
         // catch-all and ignores it, and `PROTO_VERSION` does **not** move — the rule
-        // `Command::Force` and `Meta::Spawned` rode.
+        // `Command::Abandon` and `Meta::Spawned` rode.
         //
         // Driven over a resolved, wide-glyph, `::`-qualified lane name, which is what a real
         // one looks like: the field is a canonical name the daemon computed, not an
@@ -1915,21 +1915,33 @@ mod tests {
     }
 
     #[test]
-    fn force_is_additive_and_no_version_bump() {
-        // The manual-abandon verb is additive (Decision 4): it serializes tagged `force`
-        // with just a `service`, an older daemon decodes an unknown tag to `Unknown`, and
-        // `PROTO_VERSION` does **not** move — the same rule a dropped tag rode.
-        let line = to_line(&Frame::Command(Command::Force {
-            service: "web".into(),
-        }));
+    fn abandon_and_run_are_tagged_and_the_retired_tags_are_unknown() {
+        // ADR-0083 §1.4 renamed `fire` to `run` and folded `force` into `stop --abandon`
+        // with no alias (ADR-0069): each serializes under its new tag with just a `service`,
+        // an old peer's `fire`/`force` decodes to the `Unknown` catch-all like any other
+        // tag it does not know, and `PROTO_VERSION` does **not** move.
+        let service = "ops::媒体-nightly";
         assert_eq!(
-            line,
-            r#"{"type":"command","command":"force","service":"web"}"#
+            to_line(&Frame::Command(Command::Abandon {
+                service: service.into(),
+            })),
+            format!(r#"{{"type":"command","command":"abandon","service":"{service}"}}"#)
         );
         assert_eq!(
-            PROTO_VERSION, 1,
-            "the Force verb is additive — no version bump"
+            to_line(&Frame::Command(Command::Run {
+                service: service.into(),
+            })),
+            format!(r#"{{"type":"command","command":"run","service":"{service}"}}"#)
         );
+        for retired in ["fire", "force"] {
+            let line = format!(r#"{{"type":"command","command":"{retired}","service":"web"}}"#);
+            assert_eq!(
+                from_line::<Frame>(&line).unwrap(),
+                Frame::Command(Command::Unknown),
+                "`{retired}` is no longer a command tag"
+            );
+        }
+        assert_eq!(PROTO_VERSION, 1, "a pre-1.0 rename moves no version");
     }
 
     #[test]

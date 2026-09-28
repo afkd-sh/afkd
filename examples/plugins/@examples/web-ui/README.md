@@ -4,7 +4,7 @@ A **companion** plugin: a program the daemon runs alongside itself for as long a
 This one attaches to the control socket as an ordinary client, folds the daemon's frames
 into a model, and serves that model on `127.0.0.1` — a page listing every service with its
 state and cadence, a live event stream, and buttons that post `start` / `stop` / `restart` /
-`fire` / `reload` straight back onto the wire.
+`run` / `reload` straight back onto the wire.
 
 It is the worked example for [`docs/plugins.md`](../../../../docs/plugins.md): python3,
 standard library only, one file, no build step and no toolchain on the host.
@@ -74,7 +74,7 @@ the coercion fails.
 | `GET /` | one self-contained HTML page — no CDN, no bundler, no build step |
 | `GET /state` | the whole model as JSON; the testable contract, and what the page falls back to |
 | `GET /events` | an event stream pushing the model on every change, plus a 15 s keepalive |
-| `POST /command` | `{"command":"fire","service":"nightly"}` → one `command` frame on the wire |
+| `POST /command` | `{"command":"run","service":"nightly"}` → one `command` frame on the wire |
 
 ## How it behaves
 
@@ -109,7 +109,7 @@ the coercion fails.
   way to put an unauthenticated daemon-driving page on a network by mistake.
 - **No run trees.** `trace` frames are read and ignored: no tree rendering, no `afkd top`
   parity.
-- **No `force`, no `status`.** The wire carries both and the page offers neither. `force`
+- **No `abandon`, no `status`.** The wire carries both and the page offers neither. `abandon`
   abandons a wedged service and leaks its thread, which wants a confirmation this page is not
   going to grow; `status` is a read the page already has a better answer for. Posting either
   is a `400` and nothing reaches the socket.

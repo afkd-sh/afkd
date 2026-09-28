@@ -24,7 +24,7 @@ pub struct ShellCommandRunner {
     prefix: LinePrefix,
     /// Where each prefixed output line goes (ADR-0027 log-capture seam). The default
     /// [`StdioSink`](afkd_engine::log::StdioSink) writes to the real
-    /// `stdout`/`stderr`, as printable cells (headless `afkd run`); the interactive
+    /// `stdout`/`stderr`, as printable cells (headless `afkd`); the interactive
     /// wiring installs a capturing sink so no line reaches the alternate-screen
     /// terminal. Shared (`Arc`) across this service's concurrent stdout/stderr drains.
     sink: Arc<dyn LogSink>,

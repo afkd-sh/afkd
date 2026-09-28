@@ -488,20 +488,48 @@ fn path_run_supervises_the_named_config_headlessly() {
 }
 
 #[test]
-fn run_word_loads_a_config_named_run_and_faults() {
-    // ADR-0029/ADR-0069: the `run` alias is gone — `run` is no longer a reserved word,
-    // so `afkd run` hands `run` to the positional PATH and tries to load a config file
-    // named `run`. With no such file the run bootstraps then faults through the aligned
-    // findings card (exit 1), naming `run` as the path it tried — a legible
-    // config-not-found banner, not a panic or a bare NotFound. This is the one
-    // user-visible behaviour change of the alias removal.
+fn run_word_needs_a_service() {
+    // ADR-0029's ADR-0083 amendment: `run` is the service verb again, so a bare `afkd run`
+    // is that verb missing its service — the usage line, exit 2 — and never a config load
+    // or a daemon start.
     cmd_with_home(&empty_home())
         .arg("run")
         .assert()
+        .code(2)
+        .stdout("")
+        .stderr("afkd: run needs a service: afkd run SERVICE (as the daemon names it)\n");
+}
+
+#[test]
+fn dot_run_loads_a_config_named_run() {
+    // …and the escape hatch that goes with a reserved word: `./run` names a config file
+    // called `run`, exactly as `./validate` does. The file is malformed on purpose, so the
+    // parse diagnostic proves its contents were what afkd loaded.
+    let home = empty_home();
+    std::fs::write(home.path().join("run"), "gibberish } {").unwrap();
+    cmd_with_home(&home)
+        .arg("./run")
+        .assert()
         .code(1)
-        .stderr(predicate::str::contains("Main config not found"))
-        .stderr(predicate::str::contains("run"))
+        .stderr(predicate::str::contains(
+            "Only a definition or a top-level directive may appear here",
+        ))
         .stdout(predicate::str::contains(": invalid — 1 error"));
+}
+
+#[test]
+fn the_retired_fire_and_force_words_are_unknown() {
+    // ADR-0083 §1.4 with ADR-0069's no-alias rule: `fire` and `force` are no longer
+    // command words, so each is the implicit run's PATH and the service after it is a
+    // surplus positional — refused as unrecognized input, exit 2, before anything loads.
+    for retired in ["fire", "force"] {
+        cmd_with_home(&empty_home())
+            .args([retired, "lunchbox::develop"])
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains("refusing unrecognized input"))
+            .stderr(predicate::str::contains("lunchbox::develop"));
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! Per-service line prefixing: the small effectful sink that makes every console
 //! line a service produces self-identifying by stamping a `[service-name]` label
-//! on it, so concurrent output from several services under one `afkd run` is
+//! on it, so concurrent output from several services under one headless `afkd` is
 //! attributable at a glance.
 //!
 //! This is the layer that already multiplexes per-service output (the command

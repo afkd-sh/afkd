@@ -1003,7 +1003,7 @@ families:
 | `event` | out | one supervisor event — a service armed, a fire started, an agent finished |
 | `log` | out | one already-prefixed child output line, tagged with its service and stream |
 | `trace` | out | one run-tree node opening or closing |
-| `command` | **in** | an operator intent: `start`, `stop`, `restart`, `fire`, `force`, `reload`, and the read-only queries |
+| `command` | **in** | an operator intent: `start`, `stop`, `restart`, `run`, `abandon`, `reload`, and the read-only queries |
 
 The first frame after the welcome is always `meta.snapshot`: every service the daemon
 knows, with the state a dashboard seeds from. Render that, then fold the live frames onto
@@ -1014,7 +1014,7 @@ rather than refused.
 <!-- example: control-transcript -->
 ```text
 ← {"type":"meta","meta":"snapshot","services":[{"name":"nightly","state":"armed","trigger_label":"Every 1h","trigger_detail":"interval · every 1h","confined":false,"busy_ms":0,"group":"","icon":"🔹","queue":"","next_ms":3596940}],"uptime_ms":3060}
-→ {"type": "command", "command": "fire", "service": "nightly"}
+→ {"type": "command", "command": "run", "service": "nightly"}
 ← {"type":"meta","meta":"host_load","cpu_pct":2,"mem_used":1480065024,"mem_total":32964694016,"rx_bps":49368,"tx_bps":1125514}
 ← {"type":"event","event":"fire_started","service":"nightly"}
 ← {"type":"trace","service":"nightly","event":{"op":"opened","node":{"id":1,"kind":"agent","label":"reviewer","detail":"prompt=review the デプロイ notes..."},"at":{"year":2026,"month":9,"day":16,"hour":21,"minute":10,"second":28,"millis":314}}}
@@ -1065,7 +1065,7 @@ for line in wire:
     if frame.get("meta") == "snapshot":
         for s in frame["services"]:
             print(f"snapshot: {s['name']} is {s['state']} ({s['trigger_label']})")
-        send({"type": "command", "command": "fire", "service": service})
+        send({"type": "command", "command": "run", "service": service})
     elif frame.get("type") == "event":
         print(f"event: {frame['event']} {frame.get('service', '')}")
         if frame["event"] in ("fire_ok", "fire_failed"):

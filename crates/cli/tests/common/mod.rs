@@ -281,7 +281,7 @@ pub(crate) fn proc_live(pid: i32) -> bool {
 
 /// A directory that doubles as the controlled `$HOME`, seeded with the **default**
 /// config at `<dir>/.config/afkd/afkd.conf` (ADR-0020 §2, ADR-0075). The no-`[PATH]`
-/// spawn helpers point `HOME` at this dir, so `afkd run`/`validate` resolve the default
+/// spawn helpers point `HOME` at this dir, so headless `afkd`/`validate` resolve the default
 /// to this seeded file while the run's CWD stays `dir` (where sentinels/artifacts
 /// land), keeping these suites independent of the developer's real `$HOME`.
 pub(crate) fn dir_with_config(config: &str) -> TempDir {

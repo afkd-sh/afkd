@@ -1062,7 +1062,7 @@ fn a_fire_on_a_staged_running_service_runs_its_live_recipe() {
         "welcomed: {welcome}"
     );
 
-    let fire = b"{\"type\":\"command\",\"command\":\"fire\",\"service\":\"afkd::discuss\"}\n";
+    let fire = b"{\"type\":\"command\",\"command\":\"run\",\"service\":\"afkd::discuss\"}\n";
 
     // Baseline: `[t]` works on an unstaged service (the control of the experiment).
     writer.write_all(fire).unwrap();

@@ -45,44 +45,57 @@ use crate::{default_config_path, socket_path, DefaultConfigPathError, Outcome};
 
 /// One of the five operator verbs the CLI exposes (ADR-0079 §2a) — the wire's
 /// [`proto::Command`] operator subset minus `reload`, whose outcome carries no
-/// machine-readable status. Lives here rather than in the CLI because both crates name it:
-/// `afkd-cli`'s parser classifies into it and [`run_control`] takes it.
+/// machine-readable status. Four are command words; the fifth, `abandon`, is spelled
+/// `afkd stop --abandon` (ADR-0083 §1.4). Lives here rather than in the CLI because both
+/// crates name it: `afkd-cli`'s parser classifies into it and [`run_control`] takes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlVerb {
     /// Re-arm a stopped service (`afkd start <service>`).
     Start,
-    /// Park a running service, draining its in-flight fire (`afkd stop <service>`).
+    /// Park a running service, draining its in-flight run (`afkd stop <service>`).
     Stop,
     /// Drain and re-arm in one command (`afkd restart <service>`).
     Restart,
-    /// Force one run of an armed service now (`afkd fire <service>`).
-    Fire,
-    /// Force-abandon a service wedged in a stop (`afkd force <service>`).
-    Force,
+    /// Run an armed service once, now (`afkd run <service>`).
+    Run,
+    /// Abandon a service wedged in a stop (`afkd stop --abandon <service>`).
+    Abandon,
 }
 
 impl ControlVerb {
-    /// The word the operator types, and the word every diagnostic names the verb by.
+    /// The verb as one word: how every diagnostic's prose names it ("the daemon did not
+    /// abandon it") and the daemon transcript's label. What the operator *types* is
+    /// [`invocation`](Self::invocation).
     pub fn word(self) -> &'static str {
         match self {
             ControlVerb::Start => "start",
             ControlVerb::Stop => "stop",
             ControlVerb::Restart => "restart",
-            ControlVerb::Fire => "fire",
-            ControlVerb::Force => "force",
+            ControlVerb::Run => "run",
+            ControlVerb::Abandon => "abandon",
+        }
+    }
+
+    /// What the operator types after `afkd` to send this verb — [`word`](Self::word) for
+    /// all but `abandon`, which is a flag on `stop`. Every line that quotes the command back
+    /// (`afkd stop --abandon: …`, the usage line) prints this.
+    pub fn invocation(self) -> &'static str {
+        match self {
+            ControlVerb::Abandon => "stop --abandon",
+            verb => verb.word(),
         }
     }
 
     /// The settled wording — what the service *is* once the verb's terminal edge lands. The
     /// success line is `<service>: <past>`, so the five read `armed` / `stopped` /
-    /// `restarted` / `fired` / `abandoned`.
+    /// `restarted` / `run started` / `abandoned`.
     fn past(self) -> &'static str {
         match self {
             ControlVerb::Start => "armed",
             ControlVerb::Stop => "stopped",
             ControlVerb::Restart => "restarted",
-            ControlVerb::Fire => "fired",
-            ControlVerb::Force => "abandoned",
+            ControlVerb::Run => "run started",
+            ControlVerb::Abandon => "abandoned",
         }
     }
 
@@ -95,8 +108,8 @@ impl ControlVerb {
             ControlVerb::Start => proto::Command::Start { service },
             ControlVerb::Stop => proto::Command::Stop { service },
             ControlVerb::Restart => proto::Command::Restart { service },
-            ControlVerb::Fire => proto::Command::Fire { service },
-            ControlVerb::Force => proto::Command::Force { service },
+            ControlVerb::Run => proto::Command::Run { service },
+            ControlVerb::Abandon => proto::Command::Abandon { service },
         }
     }
 }
@@ -257,11 +270,11 @@ fn declined(verb: ControlVerb, pre: &Pre, service: &str) -> Report {
 ///
 /// - a `stop` **or a `restart`** onto a service already `stopping` joins the in-flight
 ///   waiters and reports nothing until the join,
-/// - a `fire` at a service that is *not* parked at its gate (starting, busy, queued,
+/// - a `run` at a service that is *not* parked at its gate (starting, busy, queued,
 ///   checking) is delivered but wakes nothing observable until the run in flight ends.
 ///
 /// Everything else answers at once — synchronously through the reporter (a `start`'s
-/// `paused(false)`, a `stop`'s or a live `restart`'s `ServiceStopping`, a `force`'s poisoned
+/// `paused(false)`, a `stop`'s or a live `restart`'s `ServiceStopping`, an `abandon`'s poisoned
 /// crash) or through the ack thread's `Meta::ControlNoOp`. `Drains` skips the accept deadline
 /// entirely and starts the command out accepted: the daemon *has* taken it, and there is
 /// nothing for it to say yet. `crates/engine`'s
@@ -276,7 +289,7 @@ fn admission(verb: ControlVerb, pre: &Pre) -> Admission {
         // `Meta::ControlNoOp` still resolves the command; `Drains` skips the accept deadline,
         // it never suppresses a verdict.
         ControlVerb::Stop | ControlVerb::Restart if pre.state == "stopping" => Admission::Drains,
-        ControlVerb::Fire if pre.is_live() && pre.state != "armed" => Admission::Drains,
+        ControlVerb::Run if pre.is_live() && pre.state != "armed" => Admission::Drains,
         _ => Admission::Prompt,
     }
 }
@@ -345,7 +358,7 @@ fn classify(verb: ControlVerb, pre: &Pre, service: &str, frame: &Frame) -> Verdi
 /// and `restart`: `rearm` reports it synchronously *before* it spawns the thread, so it says
 /// the daemon began the arm — `ServiceArmed` (emitted only after `init` succeeds) or the
 /// crash is what says how the arm went. A `poisoned: true` crash is ignored for those two:
-/// it is a concurrent force landing, not this command's outcome.
+/// it is a concurrent abandon landing, not this command's outcome.
 fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) -> Verdict {
     // Any resolving edge is read against the snapshot first, for the reason `pre_report`
     // states — the settle and the `NoOp` must not disagree about the same command.
@@ -378,10 +391,10 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
         // All three are the same evidence that the beat woke; which one arrives depends on
         // the trigger kind (a poller checks, a queued service waits at its lane door).
         (
-            ControlVerb::Fire,
+            ControlVerb::Run,
             Event::FireStarted { .. } | Event::ServiceQueued { .. } | Event::ServiceChecking { .. },
         ) => settled(Report::ok(format!("{service}: {}", verb.past()))),
-        (ControlVerb::Force, Event::ServiceCrashed { poisoned: true, .. }) => {
+        (ControlVerb::Abandon, Event::ServiceCrashed { poisoned: true, .. }) => {
             settled(Report::ok(format!("{service}: {}", verb.past())))
         }
         _ => Verdict::Ignore,
@@ -389,7 +402,7 @@ fn classify_event(verb: ControlVerb, pre: &Pre, service: &str, event: &Event) ->
 }
 
 /// The honest "the daemon accepted it and is working" line for a verb whose work outlives
-/// [`SETTLE_WAIT`] — exit 0, because the daemon *did* take the command. `None` for `force`,
+/// [`SETTLE_WAIT`] — exit 0, because the daemon *did* take the command. `None` for `abandon`,
 /// which has no admitting frame at all (its only frame is terminal) and so can never reach
 /// this path.
 fn in_flight_line(verb: ControlVerb, service: &str) -> Option<String> {
@@ -397,8 +410,8 @@ fn in_flight_line(verb: ControlVerb, service: &str) -> Option<String> {
         ControlVerb::Start => format!("{service}: starting - init has not finished"),
         ControlVerb::Restart => format!("{service}: restarting - not armed yet"),
         ControlVerb::Stop => format!("{service}: draining a run in flight"),
-        ControlVerb::Fire => format!("{service}: fired - the run has not started yet"),
-        ControlVerb::Force => return None,
+        ControlVerb::Run => format!("{service}: run delivered - it has not started yet"),
+        ControlVerb::Abandon => return None,
     })
 }
 
@@ -470,7 +483,7 @@ enum Verdicts {
 /// home, so [`classify`]'s per-member arm and [`drive_family`]'s whole-command branch print
 /// the same line for the same frame.
 fn draining_refusal(verb: ControlVerb, message: &str) -> Report {
-    Report::fail(format!("afkd {}: {message}", verb.word()))
+    Report::fail(format!("afkd {}: {message}", verb.invocation()))
 }
 
 /// Read frames to a verdict for every addressed member: each command's whole outcome,
@@ -556,7 +569,7 @@ fn drive_family(
             Err(mpsc::RecvTimeoutError::Disconnected) => {
                 return Verdicts::Whole(Report::fail(format!(
                     "afkd {}: the daemon closed the connection",
-                    verb.word()
+                    verb.invocation()
                 )))
             }
         }
@@ -652,7 +665,7 @@ pub fn run_control(
             if entered.is_empty() {
                 eprintln!(
                     "afkd {}: {} requires a password - set it in the client's `top {{ password }}`",
-                    verb.word(),
+                    verb.invocation(),
                     target.label()
                 );
                 return Ok(Outcome::Failure);
@@ -744,11 +757,11 @@ pub fn run_control(
 }
 
 /// Print a diagnostic **about the invocation** — an unreachable daemon, an unknown service
-/// name, a socket that would not take the command — and fail. Prefixed `afkd <verb>: ` like
+/// name, a socket that would not take the command — and fail. Prefixed `afkd <invocation>: ` like
 /// `afkd top: `, which is what separates it from the unprefixed `<service>: <outcome>` lines
 /// that report on the service itself.
 fn refuse(verb: ControlVerb, message: &str) -> Outcome {
-    eprintln!("afkd {}: {message}", verb.word());
+    eprintln!("afkd {}: {message}", verb.invocation());
     Outcome::Failure
 }
 
@@ -796,8 +809,8 @@ mod tests {
         ControlVerb::Start,
         ControlVerb::Stop,
         ControlVerb::Restart,
-        ControlVerb::Fire,
-        ControlVerb::Force,
+        ControlVerb::Run,
+        ControlVerb::Abandon,
     ];
 
     fn armed(service: &str) -> Frame {
@@ -899,7 +912,7 @@ mod tests {
     #[test]
     fn a_no_op_the_snapshot_does_not_explain_names_the_verb_and_the_state() {
         // The fallback row: the daemon considered the command and declined it, so the line
-        // carries both the verb and the state it declined from. `restart`/`fire`/`force`
+        // carries both the verb and the state it declined from. `restart`/`run`/`abandon`
         // have an empty "already" set, so this is their whole `NoOp` story.
         assert_eq!(
             resolved(ControlVerb::Restart, &pre("stopping"), SVC, &no_op(SVC)),
@@ -908,15 +921,15 @@ mod tests {
             )))
         );
         assert_eq!(
-            resolved(ControlVerb::Fire, &pre("stopped"), SVC, &no_op(SVC)),
+            resolved(ControlVerb::Run, &pre("stopped"), SVC, &no_op(SVC)),
             Some(Report::fail(format!(
-                "{SVC}: the daemon did not fire it (state: stopped)"
+                "{SVC}: the daemon did not run it (state: stopped)"
             )))
         );
         assert_eq!(
-            resolved(ControlVerb::Force, &pre("armed"), SVC, &no_op(SVC)),
+            resolved(ControlVerb::Abandon, &pre("armed"), SVC, &no_op(SVC)),
             Some(Report::fail(format!(
-                "{SVC}: the daemon did not force it (state: armed)"
+                "{SVC}: the daemon did not abandon it (state: armed)"
             )))
         );
     }
@@ -965,7 +978,7 @@ mod tests {
             resolved(ControlVerb::Stop, &pre("armed"), SVC, &paused(SVC, true)),
             Some(Report::ok(format!("{SVC}: stopped")))
         );
-        // A fire settles on any of the three "the beat woke" edges — which one arrives
+        // A run settles on any of the three "the beat woke" edges — which one arrives
         // depends on the trigger kind.
         for frame in [
             Frame::Event(Event::FireStarted {
@@ -980,14 +993,14 @@ mod tests {
             }),
         ] {
             assert_eq!(
-                resolved(ControlVerb::Fire, &pre("armed"), SVC, &frame),
-                Some(Report::ok(format!("{SVC}: fired"))),
+                resolved(ControlVerb::Run, &pre("armed"), SVC, &frame),
+                Some(Report::ok(format!("{SVC}: run started"))),
                 "{frame:?}"
             );
         }
         assert_eq!(
             resolved(
-                ControlVerb::Force,
+                ControlVerb::Abandon,
                 &pre("stopping"),
                 SVC,
                 &crashed(SVC, "force-abandoned by the operator", true)
@@ -1020,7 +1033,7 @@ mod tests {
             ),
             Verdict::Admitted
         );
-        // A poisoned crash is a concurrent force landing, not a start's outcome.
+        // A poisoned crash is a concurrent abandon landing, not a start's outcome.
         assert_eq!(
             classify(
                 ControlVerb::Start,
@@ -1083,8 +1096,8 @@ mod tests {
             ControlVerb::Start,
             ControlVerb::Stop,
             ControlVerb::Restart,
-            ControlVerb::Fire,
-            ControlVerb::Force,
+            ControlVerb::Run,
+            ControlVerb::Abandon,
         ] {
             assert_eq!(
                 classify(verb, &pre("armed"), SVC, &load),
@@ -1106,14 +1119,14 @@ mod tests {
         // diagnostic about the invocation, not about the service's state.
         assert_eq!(
             resolved(
-                ControlVerb::Fire,
+                ControlVerb::Run,
                 &pre("armed"),
                 SVC,
                 &Frame::Meta(Meta::Error {
                     message: "The daemon is shutting down".into()
                 })
             ),
-            Some(Report::fail("afkd fire: The daemon is shutting down"))
+            Some(Report::fail("afkd run: The daemon is shutting down"))
         );
     }
 
@@ -1121,7 +1134,7 @@ mod tests {
     fn the_admission_matrix_names_the_three_arms_that_announce_nothing() {
         // D6, cell by cell. The three `Drains` cells are exactly the supervisor arms that
         // report nothing until a drain (or a run in flight) ends: a stop **or a restart**
-        // joining an in-flight drain, and a fire at a service that is not parked at its gate.
+        // joining an in-flight drain, and a run at a service that is not parked at its gate.
         // Everything else must answer promptly, and is held to the accept deadline — a
         // *live* `restart` included, since its drain arm now announces `ServiceStopping` at
         // the token flip exactly as a `stop` does.
@@ -1146,21 +1159,21 @@ mod tests {
         }
         for state in ["starting", "busy", "queued", "checking"] {
             assert_eq!(
-                drains(ControlVerb::Fire, state),
+                drains(ControlVerb::Run, state),
                 Admission::Drains,
-                "a fire at a service already working wakes nothing observable ({state})"
+                "a run at a service already working wakes nothing observable ({state})"
             );
         }
         assert_eq!(
-            drains(ControlVerb::Fire, "armed"),
+            drains(ControlVerb::Run, "armed"),
             Admission::Prompt,
-            "a fire at a parked-armed service starts a run at once"
+            "a run at a parked-armed service starts one at once"
         );
-        // Everything not named above is `Prompt` — including every `force`, which is why it
+        // Everything not named above is `Prompt` — including every `abandon`, which is why it
         // can never reach the in-flight report.
         for state in STATES {
             assert_eq!(
-                drains(ControlVerb::Force, state),
+                drains(ControlVerb::Abandon, state),
                 Admission::Prompt,
                 "{state}"
             );
@@ -1202,28 +1215,28 @@ mod tests {
             Report::ok(format!("{SVC}: draining a run in flight"))
         );
         assert_eq!(
-            expired(ControlVerb::Fire, &pre("busy"), SVC, settle, true),
-            Report::ok(format!("{SVC}: fired - the run has not started yet"))
+            expired(ControlVerb::Run, &pre("busy"), SVC, settle, true),
+            Report::ok(format!("{SVC}: run delivered - it has not started yet"))
         );
         // …and the settle deadline on a command nothing ever admitted: the state at attach
-        // is named, since that is the only thing the client can still say about it. `force`
+        // is named, since that is the only thing the client can still say about it. `abandon`
         // has no in-flight line at all, so it lands here even when marked accepted.
         assert_eq!(
-            expired(ControlVerb::Force, &pre("stopping"), SVC, settle, true),
+            expired(ControlVerb::Abandon, &pre("stopping"), SVC, settle, true),
             Report::fail(format!(
-                "{SVC}: no force outcome within 30s (state at attach: stopping)"
+                "{SVC}: no abandon outcome within 30s (state at attach: stopping)"
             ))
         );
         assert_eq!(
-            expired(ControlVerb::Fire, &pre("armed"), WIDE, settle, false),
+            expired(ControlVerb::Run, &pre("armed"), WIDE, settle, false),
             Report::fail(format!(
-                "{WIDE}: no fire outcome within 30s (state at attach: armed)"
+                "{WIDE}: no run outcome within 30s (state at attach: armed)"
             ))
         );
         // The named wait is the one actually waited, not a hard-coded 30: an overridden
         // deadline must not print a lie.
         assert!(expired(
-            ControlVerb::Fire,
+            ControlVerb::Run,
             &pre("armed"),
             SVC,
             Deadline::Settle(Duration::from_millis(2500)),
@@ -1324,7 +1337,7 @@ mod tests {
         ]);
         assert_eq!(
             drive(
-                ControlVerb::Force,
+                ControlVerb::Abandon,
                 &pre("stopping"),
                 SVC,
                 &rx,
@@ -1348,7 +1361,7 @@ mod tests {
         let started = Instant::now();
         assert_eq!(
             drive(
-                ControlVerb::Fire,
+                ControlVerb::Run,
                 &pre("armed"),
                 SVC,
                 &rx,
@@ -1356,7 +1369,7 @@ mod tests {
                 FAST_SETTLE
             ),
             Report::fail(format!(
-                "{SVC}: no fire outcome within 0s (state at attach: armed)"
+                "{SVC}: no run outcome within 0s (state at attach: armed)"
             ))
         );
         assert!(
@@ -1456,14 +1469,36 @@ mod tests {
                 proto::Command::Restart {
                     service: SVC.into()
                 },
-                proto::Command::Fire {
+                proto::Command::Run {
                     service: SVC.into()
                 },
-                proto::Command::Force {
+                proto::Command::Abandon {
                     service: SVC.into()
                 },
             ],
             "each verb sends its own wire command, in the order the enum declares them"
+        );
+    }
+
+    #[test]
+    fn every_verbs_invocation_is_what_the_operator_types() {
+        // `abandon` is the one verb that is not a command word: the operator types it as a
+        // flag on `stop`, so every line quoting the command back must print that spelling —
+        // while its prose word stays the single verb ("did not abandon it").
+        let invocations: Vec<_> = VERBS.iter().map(|v| v.invocation()).collect();
+        assert_eq!(
+            invocations,
+            ["start", "stop", "restart", "run", "stop --abandon"]
+        );
+        assert_eq!(
+            draining_refusal(ControlVerb::Abandon, "The daemon is shutting down"),
+            Report::fail("afkd stop --abandon: The daemon is shutting down")
+        );
+        assert_eq!(
+            resolved(ControlVerb::Abandon, &pre("armed"), WIDE, &no_op(WIDE)),
+            Some(Report::fail(format!(
+                "{WIDE}: the daemon did not abandon it (state: armed)"
+            )))
         );
     }
 

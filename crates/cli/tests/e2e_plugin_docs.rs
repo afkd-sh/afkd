@@ -640,7 +640,7 @@ fn the_documented_companion_client_attaches_and_fires() {
     // client's own reading of the stream.
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon wrote its log");
     assert!(
-        log.contains("control from client #0: fire nightly"),
+        log.contains("control from client #0: run nightly"),
         "the daemon never recorded the client's command:\n{log}"
     );
     assert!(
@@ -731,7 +731,7 @@ fn attach_and_fire(socket: &Path, service: &str) -> Vec<Value> {
         if frame["meta"] == "snapshot" {
             writeln!(
                 writer,
-                r#"{{"type":"command","command":"fire","service":"{service}"}}"#
+                r#"{{"type":"command","command":"run","service":"{service}"}}"#
             )
             .expect("send the fire");
         }

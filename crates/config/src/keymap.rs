@@ -290,7 +290,7 @@ const DEFAULT_KEYS: &[(Scope, &str, &str)] = &[
     // overview
     (Scope::Overview, "service_start", "s"),
     (Scope::Overview, "service_stop", "x"),
-    (Scope::Overview, "service_fire", "t"),
+    (Scope::Overview, "service_run", "t"),
     (Scope::Overview, "service_restart", "r"),
     (Scope::Overview, "service_peek", "enter space"),
     (Scope::Overview, "show_output", "o"),

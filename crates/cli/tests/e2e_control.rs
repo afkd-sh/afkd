@@ -1,5 +1,6 @@
-//! End-to-end **one-shot control verb** tests (ADR-0079 §2a): `afkd start|stop|restart|
-//! fire|force <service>` driven as a real process against a real daemon over a real socket.
+//! End-to-end **one-shot control verb** tests (ADR-0079 §2a): `afkd start|stop|restart|run
+//! <service>` and `afkd stop --abandon <service>` driven as a real process against a real
+//! daemon over a real socket.
 //!
 //! The sibling of `e2e_top.rs`, minus the PTY: these verbs have no terminal, so the
 //! observables are the process's own stdout/stderr, its exit code, and the daemon's own
@@ -31,6 +32,16 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// The service every fixture names — **qualified**, as the daemon really knows one, so the
 /// name survives the argv, the wire and the daemon log in one piece.
 const SVC: &str = "lunchbox::develop";
+
+/// The five service verbs as the operator types them, swept by the cases that must hold for
+/// every one: four are a single word, and `abandon` is `stop` with its flag (ADR-0083 §1.4).
+const CONTROL_VERBS: [&[&str]; 5] = [
+    &["start"],
+    &["stop"],
+    &["restart"],
+    &["run"],
+    &["stop", "--abandon"],
+];
 
 /// Start a daemon on a fresh home holding `config`, and wait for its control socket. The
 /// prologue of every case below.
@@ -280,15 +291,15 @@ fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
 }
 
 /// The leg that proves the daemon-side widening (`host::awaited_service` now covers
-/// `fire`/`force`): a fire at a parked service is a supervisor no-op that emits **no event
+/// `run`/`abandon`): a run at a parked service is a supervisor no-op that emits **no event
 /// at all**. Without an ack for those two verbs nothing would carry that decline to the
-/// client, and a scripted `afkd fire` would sit out its whole accept deadline and report a
+/// client, and a scripted `afkd run` would sit out its whole accept deadline and report a
 /// daemon that never answered — for a command the daemon consciously refused.
 ///
 /// So the assertion is as much about the **latency** as the text: the invocation must come
 /// back well inside the 5s accept wait, which it can only do if a frame arrived.
 #[test]
-fn control_fire_at_a_stopped_service_declines_promptly() {
+fn control_run_at_a_stopped_service_declines_promptly() {
     let (dir, daemon) = daemon_with(
         r#"
         service lunchbox::develop {
@@ -305,16 +316,12 @@ fn control_fire_at_a_stopped_service_declines_promptly() {
     );
 
     let started = std::time::Instant::now();
-    let (code, out, err) = control(dir.path(), &["fire", SVC]);
+    let (code, out, err) = control(dir.path(), &["run", SVC]);
     let elapsed = started.elapsed();
-    assert_eq!(
-        code,
-        Some(1),
-        "a declined fire is a failure; stdout=\n{out}"
-    );
+    assert_eq!(code, Some(1), "a declined run is a failure; stdout=\n{out}");
     assert_eq!(
         err,
-        format!("{SVC}: the daemon did not fire it (state: stopped)"),
+        format!("{SVC}: the daemon did not run it (state: stopped)"),
         "the line names the verb and the state it was declined from"
     );
     assert!(
@@ -324,7 +331,7 @@ fn control_fire_at_a_stopped_service_declines_promptly() {
     // The daemon did receive and act on it: this is a decline, not a command that never
     // arrived (which is what the unknown-service case below asserts instead).
     assert!(
-        log(dir.path()).contains(&format!("control from client #0: fire {SVC}")),
+        log(dir.path()).contains(&format!("control from client #0: run {SVC}")),
         "log=\n{}",
         log(dir.path())
     );
@@ -562,6 +569,64 @@ fn control_stop_onto_an_in_flight_drain_reports_draining_and_exits_zero() {
     force_quit(daemon);
 }
 
+/// `afkd stop --abandon` — the verb `afkd force` was — settles a service wedged in a stop:
+/// the first `stop` parks behind a run that cannot finish, and the abandon is what ends it.
+/// Read off the client (exit 0, the one `abandoned` line) and off the daemon's transcript,
+/// which records the command under its wire label `abandon` before it acts.
+#[test]
+fn control_stop_abandon_settles_a_wedged_stop() {
+    let (dir, daemon) = wedged_daemon_with(
+        r#"
+        service lunchbox::develop {
+          trigger interval { every 100ms }
+          run {
+            if run_cmd "test ! -f started.marker" {
+              run_cmd "touch started.marker"
+              run_cmd "sleep 30"
+            }
+          }
+        }
+        "#,
+    );
+    assert!(
+        wait_for(&dir.path().join("started.marker"), BUDGET),
+        "the wedged fire never started; log=\n{}",
+        log(dir.path())
+    );
+
+    // The stop that wedges: its drain is parked behind the `sleep 30`.
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["stop", SVC],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    assert_eq!(code, Some(0), "the drain was accepted; stderr=\n{err}");
+    assert_eq!(out, format!("{SVC}: draining a run in flight"));
+
+    let (code, out, err) = control(dir.path(), &["stop", "--abandon", SVC]);
+    assert_eq!(
+        code,
+        Some(0),
+        "the abandon settled the stop; stderr=\n{err}"
+    );
+    assert_eq!(out, format!("{SVC}: abandoned"));
+    assert!(
+        log(dir.path()).contains(&format!("control from client #1: abandon {SVC}")),
+        "the daemon recorded the abandon under its wire label; log=\n{}",
+        log(dir.path())
+    );
+
+    // Not `force_quit`: the abandon killed the run's process group and settled the service,
+    // so nothing is wedged any more and a single interrupt drains the daemon cleanly — the
+    // teardown is itself the proof the stop is no longer stuck.
+    daemon.signal(libc::SIGINT);
+    assert_eq!(
+        daemon.reap(BUDGET).status.code(),
+        Some(0),
+        "an abandoned service no longer holds the drain"
+    );
+}
+
 // --- An unknown service never reaches the daemon --------------------------------
 
 /// A mistyped name is caught **client-side**, against the attach snapshot, and no command
@@ -659,7 +724,7 @@ fn control_of_a_base_reaches_every_copy_and_a_copy_name_reaches_one() {
 
     // A verb every copy declines: one **failure** line per copy, still in family order,
     // still on stderr, and exit 1 — the family's report is the whole invocation's.
-    let (code, out, err) = control(dir.path(), &["force", SVC]);
+    let (code, out, err) = control(dir.path(), &["stop", "--abandon", SVC]);
     assert_eq!(code, Some(1), "a declined family exits 1; stdout=\n{out}");
     assert_eq!(
         err.lines().count(),
@@ -805,8 +870,9 @@ fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
     );
     let expected = socket_path(dir.path());
 
-    for verb in ["start", "stop", "restart", "fire", "force"] {
-        let (code, out, err) = control(dir.path(), &[verb, SVC]);
+    for typed in CONTROL_VERBS {
+        let verb = typed.join(" ");
+        let (code, out, err) = control(dir.path(), &[typed, &[SVC]].concat());
         assert_eq!(
             code,
             Some(1),
@@ -996,8 +1062,9 @@ fn a_control_verb_refuses_a_missing_or_surplus_service() {
         "#,
     );
 
-    for verb in ["start", "stop", "restart", "fire", "force"] {
-        let (code, out, err) = control(dir.path(), &[verb]);
+    for typed in CONTROL_VERBS {
+        let verb = typed.join(" ");
+        let (code, out, err) = control(dir.path(), typed);
         assert_eq!(
             code,
             Some(2),
@@ -1398,9 +1465,9 @@ fn reload_at_a_draining_daemon_exits_one_naming_the_shutdown() {
         "the daemon never finished loading; log=\n{}",
         log(dir.path())
     );
-    // Wedge it: a fire that cannot finish, so the first interrupt starts a drain that parks.
-    let (code, _, err) = control(dir.path(), &["fire", SVC]);
-    assert_eq!(code, Some(0), "the fire was accepted; stderr=\n{err}");
+    // Wedge it: a run that cannot finish, so the first interrupt starts a drain that parks.
+    let (code, _, err) = control(dir.path(), &["run", SVC]);
+    assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
 
     daemon.signal(libc::SIGINT);
     assert!(

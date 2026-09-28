@@ -158,7 +158,7 @@ pub struct RunContext {
     /// start/result lines through ([`CapturedOutput::emit`]). Distinct from
     /// `captured_output` only in role — both are the same per-service stamped sink —
     /// but carried in **both** modes (headless and interactive), so narration reaches
-    /// the console under `afkd run` and the scrollback under the TUI alike. Defaults
+    /// the console under headless `afkd` and the scrollback under the TUI alike. Defaults
     /// to `None` (a context without a narration channel simply emits nothing), so the
     /// existing unit tests are unaffected; the per-service runner stamps it from the
     /// same sink it hands the command runner. Read only on the narration paths.

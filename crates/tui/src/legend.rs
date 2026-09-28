@@ -943,7 +943,7 @@ mod tests {
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
                 "x stop     + widen      i info        v grouped                 ? help",
-                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
+                "t run now  - narrow     Enter peek    b busy ○                  q quit",
             ]
         );
         // A middling terminal takes the two-row rung: the same categories, still read *down*
@@ -951,7 +951,7 @@ mod tests {
         assert_eq!(
             grid_text(&list_footer(|_| {}), 105),
             [
-                "s start  t trigger  + widen     o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit",
+                "s start  t run now  + widen     o output  Enter peek    g/G first/last  b busy ○    Ctrl+R reload  q quit",
                 "x stop   r restart  - narrow    i info                  v grouped       / find      ? help",
             ]
         );
@@ -960,7 +960,7 @@ mod tests {
         assert_eq!(
             grid_text(&list_footer(|_| {}), 168),
             [
-                "s start  x stop  t trigger  r restart  + widen  - narrow    o output  i info  Enter peek    g/G first/last  v grouped  b busy ○  / find    Ctrl+R reload  ? help  q quit",
+                "s start  x stop  t run now  r restart  + widen  - narrow    o output  i info  Enter peek    g/G first/last  v grouped  b busy ○  / find    Ctrl+R reload  ? help  q quit",
             ]
         );
         // No row pays for a trailing spacer, on any rung.
@@ -1105,10 +1105,10 @@ mod tests {
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
                 "x stop     + widen      i info        v grouped                 ? help",
-                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
+                "t run now  - narrow     Enter peek    b busy ○                  q quit",
             ]
         );
-        // `s start` and `t trigger` are the two gated cells; `x stop`/`r restart` reach a
+        // `s start` and `t run now` are the two gated cells; `x stop`/`r restart` reach a
         // service still running its `init`. The row still opens flush at column 0.
         let rows = grid_rows(&starting, 80).expect("the starting grid fits 80");
         assert_eq!(cell_offsets(&rows[0])[0], ("s start".to_string(), 0));
@@ -1125,7 +1125,7 @@ mod tests {
             vec![
                 ("s start".to_string(), false),
                 ("x stop".to_string(), true),
-                ("t trigger".to_string(), false),
+                ("t run now".to_string(), false),
                 ("r restart".to_string(), true),
                 ("+ widen".to_string(), false),
                 ("- narrow".to_string(), false),
@@ -1151,7 +1151,7 @@ mod tests {
             [
                 "s start    r restart    Enter/h collapse  g/G first/last    Ctrl+R reload",
                 "x stop     + widen      H/L fold all      b busy ○          ? help",
-                "t trigger  - narrow     v flat            / find            q quit",
+                "t run now  - narrow     v flat            / find            q quit",
             ]
         );
         // The no-selection arm's legend is the shortest of the lot — it takes its three-row
@@ -1189,7 +1189,7 @@ mod tests {
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
                 "x stop     + widen      i info        v grouped                 ? help",
-                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
+                "t run now  - narrow     Enter peek    b busy ○                  q quit",
             ]
         );
         // The spacer after row 2's `v grouped` swallows the blank cell whole: the slack left

@@ -3086,8 +3086,8 @@ fn command_label(command: &Command) -> Option<String> {
         Command::Start { service } => format!("start {service}"),
         Command::Stop { service } => format!("stop {service}"),
         Command::Restart { service } => format!("restart {service}"),
-        Command::Fire { service } => format!("fire {service}"),
-        Command::Force { service } => format!("force {service}"),
+        Command::Run { service } => format!("run {service}"),
+        Command::Abandon { service } => format!("abandon {service}"),
         Command::Reload => "reload".to_string(),
         // A real operator verb, so it is on the transcript: a lane that is surprisingly wide
         // the next morning is explained by the line that widened it, and by nothing else —
@@ -3121,8 +3121,8 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
         }),
         Command::Stop { service } => Some(ServiceControl::Stop(service)),
         Command::Restart { service } => Some(ServiceControl::Restart { name: service }),
-        Command::Fire { service } => Some(ServiceControl::Fire { name: service }),
-        Command::Force { service } => Some(ServiceControl::Force(service)),
+        Command::Run { service } => Some(ServiceControl::Fire { name: service }),
+        Command::Abandon { service } => Some(ServiceControl::Force(service)),
         // Reload, the lane-parallelism verb and the four read-only queries are all intercepted
         // by the mux before this maps (none is a `ServiceControl`: §2, ADR-0079
         // §2b/§2d/§2f/§2g, and the lane verb names no service and carries no recipe); the arms
@@ -3138,15 +3138,15 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
 }
 
 /// The service named by an **operator** command — every verb the wire carries for a human
-/// to send (`start`/`stop`/`restart`/`fire`/`force`), each of which gets its outcome awaited
+/// to send (`start`/`stop`/`restart`/`run`/`abandon`), each of which gets its outcome awaited
 /// so a [`LifecycleOutcome::NoOp`] is reported back to the client that issued it.
 ///
 /// The set used to be the three *edge-minting* verbs alone (ADR-0026's optimistic badges),
-/// on the reasoning that a `Fire`/`Force` no-op has no badge to revert and awaiting it could
+/// on the reasoning that a `Run`/`Abandon` no-op has no badge to revert and awaiting it could
 /// only revert an unrelated pending edge for the same service. That reasoning served the
 /// dashboard, which is no longer the only client: a **scripted** one
 /// ([`run_control`](crate::run_control), ADR-0079's control verbs) has no optimistic badge at
-/// all and reads its whole verdict off this connection, so a declined `fire` or `force` that
+/// all and reads its whole verdict off this connection, so a declined `run` or `abandon` that
 /// sent no frame would sit out the client's accept wait and be reported a timeout — a command
 /// the daemon consciously refused, reported as a daemon that did not answer.
 ///
@@ -6611,7 +6611,7 @@ mod tests {
         }));
         assert!(matches!(recv(&rx), ServiceControl::Restart { name } if name == "web"));
 
-        client.send(&Frame::Command(Command::Fire {
+        client.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
         assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
@@ -6640,10 +6640,10 @@ mod tests {
             Command::Restart {
                 service: "bosse".into(),
             },
-            Command::Fire {
+            Command::Run {
                 service: "bosse".into(),
             },
-            Command::Force {
+            Command::Abandon {
                 service: "bosse".into(),
             },
         ] {
@@ -6747,11 +6747,11 @@ mod tests {
     }
 
     #[test]
-    fn a_no_op_fire_or_force_tells_the_originating_client() {
+    fn a_no_op_run_or_abandon_tells_the_originating_client() {
         // The two verbs that used to be fire-and-forget (ADR-0079 §2a). The supervisor
-        // no-ops both routinely — a `fire` at a service that is not running, a `force` at
+        // no-ops both routinely — a `run` at a service that is not running, an `abandon` at
         // one that is not mid-stop — and with no ack that decline reached nobody: a scripted
-        // `afkd fire <svc>` would sit out its accept deadline and report a daemon that never
+        // `afkd run <svc>` would sit out its accept deadline and report a daemon that never
         // answered, for a command the daemon consciously refused. Both now carry an ack, and
         // a resolved `NoOp` answers the issuing client at once.
         let (host, path, rx, _dir) = started(&["lunchbox::develop"]);
@@ -6759,10 +6759,10 @@ mod tests {
         client.attach();
 
         for command in [
-            Command::Fire {
+            Command::Run {
                 service: "lunchbox::develop".into(),
             },
-            Command::Force {
+            Command::Abandon {
                 service: "lunchbox::develop".into(),
             },
         ] {
@@ -6780,9 +6780,9 @@ mod tests {
             );
         }
 
-        // …and a fire the supervisor really delivered says nothing: `Completed` is not a
+        // …and a run the supervisor really delivered says nothing: `Completed` is not a
         // decline, so the client hears the run's own events and no revert frame ahead of them.
-        client.send(&Frame::Command(Command::Fire {
+        client.send(&Frame::Command(Command::Run {
             service: "lunchbox::develop".into(),
         }));
         recv_request(&rx)
@@ -6813,8 +6813,8 @@ mod tests {
             crate::ControlVerb::Start,
             crate::ControlVerb::Stop,
             crate::ControlVerb::Restart,
-            crate::ControlVerb::Fire,
-            crate::ControlVerb::Force,
+            crate::ControlVerb::Run,
+            crate::ControlVerb::Abandon,
         ] {
             assert_eq!(
                 command_label(&verb.command(service)),
@@ -6842,7 +6842,7 @@ mod tests {
             "an unknown command reaches the control receiver as nothing"
         );
         // And the stream stays open: a valid command still muxes.
-        client.send(&Frame::Command(Command::Fire {
+        client.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
         assert!(matches!(recv(&rx), ServiceControl::Fire { name } if name == "web"));
@@ -8627,7 +8627,7 @@ mod tests {
         a.send(&Frame::Command(Command::Stop {
             service: "web".into(),
         }));
-        b.send(&Frame::Command(Command::Fire {
+        b.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
         // Both land on the single receiver (order among clients is arrival order).
@@ -8695,7 +8695,7 @@ mod tests {
         client.writer.write_all(b"\n").unwrap();
         client.writer.flush().unwrap();
 
-        client.send(&Frame::Command(Command::Fire {
+        client.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
         assert!(
@@ -8739,7 +8739,7 @@ mod tests {
         // good client — a stray first frame neither panics nor wedges the accept loop.
         let (host, path, _rx, _dir) = started(&["web"]);
         let mut client = TestClient::connect(&path);
-        client.send(&Frame::Command(Command::Fire {
+        client.send(&Frame::Command(Command::Run {
             service: "web".into(),
         }));
         let reject: Handshake = client.read();

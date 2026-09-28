@@ -68,9 +68,11 @@ afkd [@host[:port]] runs [SERVICE]        list a daemon's run corpus, newest fir
                                           <svc>/<run> pair feeds afkd trace
 afkd trace <svc>/<run>                    render a completed run's tree offline from its
                                           trace.jsonl
-afkd [@host] start|stop|restart|fire|force SERVICE
+afkd [@host] start|stop|restart|run SERVICE
                                           send one operator verb to a daemon and report what it
                                           did
+afkd [@host] stop --abandon SERVICE       abandon a service wedged in a stop, leaking its
+                                          thread
 afkd [@host] reload                       ask a daemon to re-read its own config and apply it;
                                           exit 0 only if the new config is live
 afkd [@host[:port]] queue [NAME] [WIDTH]  list a daemon's queue lanes, read one lane's
@@ -276,8 +278,8 @@ Config is read once at startup. In the dashboard, `ctrl-r` re-reads and re-valid
 the whole tree and swaps the config-of-record; it never touches a running service.
 A service adopts the new definition when it is next restarted (`r`). A service whose
 definition drifted is flagged stale; one deleted from the config is flagged an
-orphan. `s` starts a stopped service, `x` stops it, and `t` force-fires any started,
-idle service — including one whose trigger is `none`. In the service tree, `enter`/
+orphan. `s` starts a stopped service, `x` stops it, and `t` runs any started,
+idle service now — including one whose trigger is `none`. In the service tree, `enter`/
 `space` collapses a group or, on a service, peeks its last few activity lines
 (tool/narration events) inline beneath it, each carrying the run tree's OUT/TOOK/ST rail
 (result glyph, duration, output/cost) so the peek mirrors the `o` tree — or a dim-italic
@@ -646,7 +648,7 @@ The legal actions, with their stock bindings:
 | `global`      | `help`               | `?`             | the help overlay                        |
 | `overview`    | `service_start`      | `s`             | start the selected service              |
 | `overview`    | `service_stop`       | `x`             | stop it                                 |
-| `overview`    | `service_fire`       | `t`             | fire it now                             |
+| `overview`    | `service_run`        | `t`             | run it now                              |
 | `overview`    | `service_restart`    | `r`             | restart it                              |
 | `overview`    | `service_peek`       | `enter` `space` | peek recent activity, or fold a group   |
 | `overview`    | `show_output`        | `o`             | open the run view on the log            |
@@ -706,7 +708,7 @@ keys {
   overview {
     filter s                      # takes `s` from `service_start` — a warned steal
     service_start ctrl-s
-    service_fire F t              # two alternatives; either fires the service
+    service_run F t               # two alternatives; either runs the service
     show_info                     # no value at all: `i` now opens nothing
   }
   output {

@@ -34,8 +34,8 @@ run; this page is the reference.
 | `afkd start SERVICE` | one service name | Re-arms a stopped service on a running daemon, and reports what happened. |
 | `afkd stop SERVICE` | one service name | Parks a service, draining whatever it has in flight. |
 | `afkd restart SERVICE` | one service name | Drains a service and re-arms it, in one command. |
-| `afkd fire SERVICE` | one service name | Forces one run of an armed service now. |
-| `afkd force SERVICE` | one service name | Force-abandons a service wedged in a stop. |
+| `afkd run SERVICE` | one service name | Runs an armed service now, once. |
+| `afkd stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
 | `afkd queue [NAME] [WIDTH]` | an optional lane, an optional width | Lists a daemon's queue lanes, reads one lane's parallelism, or sets it for as long as the daemon lives. |
 
@@ -321,7 +321,7 @@ Service      State                 Trigger            Last Activity   Next Run
 
 s start    r restart    o output      g/G first/last  / find    Ctrl+R reload
 x stop     + widen      i info        v grouped                 ? help
-t trigger  - narrow     Enter peek    b busy ○                  q quit
+t run now  - narrow     Enter peek    b busy ○                  q quit
 ```
 
 With no target it attaches over the local control socket (or whatever the
@@ -346,8 +346,8 @@ are in [The afkd top dashboard](#the-afkd-top-dashboard) below.
 
 ### The control verbs — drive a daemon from a script
 
-`start`, `stop`, `restart`, `fire`, `force` and `reload` send the daemon exactly
-what the dashboard's `s` / `x` / `r` / `t` / `Ctrl+R` keys send, one command per
+`start`, `stop`, `restart`, `run`, `stop --abandon` and `reload` send the daemon
+exactly what the dashboard's `s` / `x` / `r` / `t` / `Ctrl+R` keys send, one command per
 invocation, with no TUI. They are what goes in a deploy step, a systemd
 `ExecStartPre`, or another service's `run_cmd`:
 
@@ -376,7 +376,7 @@ already done it, and `1` when any line is a failure:
 ```text
 lunchbox::develop: stopped
 lunchbox::develop: already stopped
-lunchbox::develop: the daemon did not fire it (state: stopped)
+lunchbox::develop: the daemon did not run it (state: stopped)
 ```
 
 ```text
@@ -436,27 +436,32 @@ and only a `start`, a `restart` or a daemon restart re-arms it.
 anything else. It reports `restarted` once the fresh `init` has succeeded, and —
 like `start` — an `init` fault exits `1` with the fault's text.
 
-### `afkd fire SERVICE` — force one run now
+### `afkd run SERVICE` — run it now
 
-Forces one run of an armed service whatever its trigger says, and it is the only
+Runs an armed service once, now, whatever its trigger says, and it is the only
 way to run a `trigger none` service at all — the shell equivalent of the
-dashboard's `t`. It reports `fired` when the run begins:
+dashboard's `t`. It reports `run started` when the run begins:
 
 ```text
-afkd fire ops::nightly_backup
+afkd run ops::nightly_backup
 ```
 
-A service that is stopped, crashed or draining has nothing to fire, so the daemon
-declines and the verb exits `1`. A service that is already working takes the fire
+A service that is stopped, crashed or draining has nothing to run, so the daemon
+declines and the verb exits `1`. A service that is already working takes the run
 but cannot start it until the run in flight ends, which is reported as
-`fired - the run has not started yet`.
+`run delivered - it has not started yet`.
 
-### `afkd force SERVICE` — abandon a wedged stop
+A config file named `run` is spelled `./run`: the bare word is this verb, and
+`afkd run` with no service is a usage error (exit `2`).
+
+### `afkd stop --abandon SERVICE` — abandon a wedged stop
 
 The escape hatch for a service stuck draining because its own work will not stop:
 the daemon force-settles it, kills the run's process group, and leaks the wedged
 thread rather than waiting on it. Reports `abandoned`. It is valid **only** on a
 service that is mid-stop; anywhere else the daemon declines and it exits `1`.
+`--abandon` is a flag on `stop` and nothing else, so it may sit anywhere in the
+arguments (`afkd stop lunchbox::develop --abandon` is the same invocation).
 
 An abandoned service is poisoned until its leaked thread finally exits, and until
 then `start` and `restart` refuse it:
@@ -916,7 +921,7 @@ service list, plus the keys that work everywhere:
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `b`         | Show only the services that are busy or crashed    |
 | `s` / `x`   | Start / stop the selected service                  |
-| `t`         | Force one run of an idle service now (the only way to fire a `none` service) |
+| `t`         | Run an idle service now (the only way to run a `none` service) |
 | `r`         | Restart the selected service                       |
 | `o`         | Open the selected service's run view (on the log)  |
 | `i`         | Open the info / detail view (`i` / `Esc` back)     |
@@ -1007,6 +1012,7 @@ under follow), hidden when everything fits.
 | `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
 | `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
+| `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the bare version string and exits `0`. |
 

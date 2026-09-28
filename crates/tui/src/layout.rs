@@ -2702,10 +2702,10 @@ fn footer(
             if poisoned {
                 hints.push(Hint::note("✕", crate::model::POISON_RECOVERY));
             }
-            // Any idle service can take its force-fire key (`t`), state-gated exactly like
-            // `s`/`x`: live only when a fire is (`can_fire`, i.e. Idle), matching the
+            // Any idle service can take its run-now key (`t`), state-gated exactly like
+            // `s`/`x`: live only when a run is (`can_fire`, i.e. Idle), matching the
             // `fire_selected` dispatch so the key is never inert when it reads live.
-            hints.extend(keys.hint_gated(act::LIST_FIRE, "trigger", badge.can_fire()));
+            hints.extend(keys.hint_gated(act::LIST_RUN, "run now", badge.can_fire()));
             // `r restart` dims while the card is draining (`Stopping`), so the advertised
             // weight matches the now-inert restart routing — mirrors how
             // `control_hints` dims `s`/`x`. A settled orphan keeps it live (drop). The poison
@@ -2925,8 +2925,8 @@ fn group_control_hints(members: &[&CardModel], keys: Keys<'_>) -> Vec<Hint> {
         keys,
     ));
     hints.extend(keys.hint_gated(
-        act::LIST_FIRE,
-        "trigger",
+        act::LIST_RUN,
+        "run now",
         members.iter().any(|c| c.badge.can_fire()),
     ));
     hints.extend(
@@ -5760,7 +5760,7 @@ mod tests {
             "the drain does not swallow the lens: {:?}",
             v.footer_text()
         );
-        for refused in ["s start", "x stop", "t trigger", "r restart"] {
+        for refused in ["s start", "x stop", "t run now", "r restart"] {
             assert_eq!(
                 v.footer_cell(refused),
                 None,
@@ -6067,7 +6067,7 @@ mod tests {
         for (cell, live) in [
             ("s start", false),
             ("x stop", true),
-            ("t trigger", false),
+            ("t run now", false),
             ("r restart", true),
         ] {
             assert_eq!(
@@ -6084,7 +6084,7 @@ mod tests {
             m.cards[i].poisoned = true;
         }
         let v = view(&m, m.started);
-        for dim in ["s start", "x stop", "t trigger", "r restart"] {
+        for dim in ["s start", "x stop", "t run now", "r restart"] {
             assert_eq!(
                 v.footer_cell(dim),
                 Some(false),
@@ -6113,7 +6113,7 @@ mod tests {
         m.cards[2].badge = Badge::Stopped; // s2 in web.conf
         m.apply_intent(crate::model::UiIntent::SelectFirst); // web.conf header
         let v = view(&m, m.started);
-        for key in ["s start", "x stop", "t trigger", "r restart"] {
+        for key in ["s start", "x stop", "t run now", "r restart"] {
             assert_eq!(
                 v.footer_cell(key),
                 Some(true),
@@ -7305,7 +7305,7 @@ mod tests {
         assert_eq!(
             categories(&view(&m, m.started).footer),
             [
-                "s start  x stop  t trigger  r restart  + widen  - narrow",
+                "s start  x stop  t run now  r restart  + widen  - narrow",
                 "o output  i info  Enter peek",
                 "g/G first/last  v flat  b busy ○  / find",
                 "Ctrl+R reload  ? help  q quit",
@@ -7327,7 +7327,7 @@ mod tests {
         assert_eq!(
             categories(&list_view_stock(&g, g.started).footer),
             [
-                "s start  x stop  t trigger  r restart  + widen  - narrow",
+                "s start  x stop  t run now  r restart  + widen  - narrow",
                 "Enter/h collapse  H/L fold all  v flat  g/G first/last  b busy ○  / find",
                 "Ctrl+R reload  ? help  q quit",
             ]
@@ -7847,7 +7847,7 @@ mod tests {
             "{:?}",
             v.footer_cells()
         );
-        for dim in ["s start", "t trigger"] {
+        for dim in ["s start", "t run now"] {
             assert_eq!(
                 v.footer_cell(dim),
                 Some(false),
@@ -7978,7 +7978,7 @@ mod tests {
         let stock_text = [
             "s start",
             "x stop",
-            "t trigger",
+            "t run now",
             "r restart",
             "+ widen",
             "- narrow",
@@ -7999,7 +7999,7 @@ mod tests {
                 [
                     "s start",
                     "x force-stop",
-                    "t trigger",
+                    "t run now",
                     "r restart",
                     "+ widen",
                     "- narrow",
@@ -8203,7 +8203,7 @@ mod tests {
         // Row 0 (`none`, Idle) selected → the footer lives `[t] trigger`.
         let v = view(&m, m.started);
         assert_eq!(
-            v.footer_cell("t trigger"),
+            v.footer_cell("t run now"),
             Some(true),
             "idle none footer: {:?}",
             v.footer_cells()
@@ -8214,7 +8214,7 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::SelectDown);
         let v = view(&m, m.started);
         assert_eq!(
-            v.footer_cell("t trigger"),
+            v.footer_cell("t run now"),
             Some(true),
             "any idle service can take `t`: {:?}",
             v.footer_cells()
@@ -8232,7 +8232,7 @@ mod tests {
             for ev in events {
                 m.apply(ev.clone(), m.started);
             }
-            view(&m, m.started).footer_cell("t trigger")
+            view(&m, m.started).footer_cell("t run now")
         }
         let deploy = || "deploy".to_string();
         let non_idle: [(&str, Vec<ServiceEvent>); 5] = [
@@ -8276,14 +8276,14 @@ mod tests {
             assert_eq!(
                 state_footer(&events),
                 Some(false),
-                "{state} still prints `t trigger`, dim — the dispatch is inert there"
+                "{state} still prints `t run now`, dim — the dispatch is inert there"
             );
         }
         // Re-assert the Idle case lives it, through the same helper.
         assert_eq!(
             state_footer(&[ServiceEvent::Armed { service: deploy() }]),
             Some(true),
-            "an idle footer lives `t trigger`"
+            "an idle footer lives `t run now`"
         );
     }
 
@@ -8298,7 +8298,7 @@ mod tests {
         m.cards[0].badge = Badge::Crashed;
         m.cards[0].poisoned = true;
         let v = view(&m, m.started);
-        for dim in ["s start", "x stop", "t trigger", "r restart"] {
+        for dim in ["s start", "x stop", "t run now", "r restart"] {
             assert_eq!(
                 v.footer_cell(dim),
                 Some(false),
@@ -9220,7 +9220,7 @@ mod tests {
                 " start",
                 " stop",
                 "force-stop",
-                "trigger",
+                "run now",
                 "restart",
                 "reload",
                 "Ctrl+R",
@@ -13002,7 +13002,7 @@ mod tests {
         );
         let ft = v.footer_text();
         for absent in [
-            "start", "stop", "trigger", "restart", "output", "info", "peek", "Queues", "ops::",
+            "start", "stop", "run now", "restart", "output", "info", "peek", "Queues", "ops::",
         ] {
             assert!(
                 !ft.contains(absent),

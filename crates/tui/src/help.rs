@@ -85,7 +85,7 @@ pub(crate) fn help_lines(view: &ViewMode, flat: bool, keys: Keys<'_>) -> Vec<Hin
                 ),
                 keys.hint(act::LIST_START, "Start service"),
                 keys.hint(act::LIST_STOP, "Stop service"),
-                keys.hint(act::LIST_FIRE, "Trigger an idle service"),
+                keys.hint(act::LIST_RUN, "Run now"),
                 keys.hint(act::LIST_RESTART, "Restart service"),
                 keys.hint(act::LIST_QUEUE_WIDEN, "Widen the service's queue lane"),
                 keys.hint(act::LIST_QUEUE_NARROW, "Narrow the service's queue lane"),
@@ -230,7 +230,7 @@ mod tests {
         for needle in [
             "Start",
             "Stop",
-            "Trigger",
+            "Run now",
             "Restart",
             "g/G",
             "Ctrl+R",
@@ -579,7 +579,7 @@ mod tests {
         for gone in [
             "Start service",
             "Stop service",
-            "Trigger an idle service",
+            "Run now",
             "Restart service",
             "Reload config",
         ] {

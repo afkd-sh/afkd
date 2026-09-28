@@ -141,13 +141,13 @@ fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
         log(dir.path())
     );
 
-    let (code, _, err) = afkd(dir.path(), &["fire", "lun::holder"]);
+    let (code, _, err) = afkd(dir.path(), &["run", "lun::holder"]);
     assert_eq!(
         code,
         Some(0),
         "the holder's fire was accepted; stderr=\n{err}"
     );
-    let (code, _, err) = afkd(dir.path(), &["fire", "waiter"]);
+    let (code, _, err) = afkd(dir.path(), &["run", "waiter"]);
     assert_eq!(
         code,
         Some(0),
@@ -180,7 +180,7 @@ fn queue_widen_admits_the_waiting_fire_and_records_the_change() {
     );
 
     // The control audit carries the lane and the new width. The client number is
-    // deliberately not matched — the two `afkd fire` invocations above each attached, so this
+    // deliberately not matched — the two `afkd run` invocations above each attached, so this
     // client is not `#0`; the record's tail is the fact.
     assert!(
         log(dir.path()).contains(&format!(": queue {LANE} parallelism 2")),
@@ -254,7 +254,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
     );
 
     for service in ["alpha", "beta", "gamma"] {
-        let (code, _, err) = afkd(dir.path(), &["fire", service]);
+        let (code, _, err) = afkd(dir.path(), &["run", service]);
         assert_eq!(
             code,
             Some(0),
@@ -275,7 +275,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
     assert_eq!(code, Some(0), "a narrow exits 0; stderr=\n{err}");
     assert_eq!(out, format!("{LANE}: parallelism 1"));
 
-    let (code, _, err) = afkd(dir.path(), &["fire", "delta"]);
+    let (code, _, err) = afkd(dir.path(), &["run", "delta"]);
     assert_eq!(code, Some(0), "delta's fire was accepted; stderr=\n{err}");
     assert!(
         wait_for_log(dir.path(), &format!("service delta: queued ({LANE})")),
@@ -896,7 +896,7 @@ fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
         log(dir.path())
     );
     // Wedge it: a fire that cannot finish, so the first interrupt starts a drain that parks.
-    let (code, _, err) = afkd(dir.path(), &["fire", "lun::holder"]);
+    let (code, _, err) = afkd(dir.path(), &["run", "lun::holder"]);
     assert_eq!(code, Some(0), "the fire was accepted; stderr=\n{err}");
     let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
@@ -1161,7 +1161,7 @@ fn a_paused_lane_drains_on_quit_and_logs_no_fire_for_the_wait() {
     );
 
     for service in ["媒体::ingest", "lun::sidecar"] {
-        let (code, _, err) = afkd(dir.path(), &["fire", service]);
+        let (code, _, err) = afkd(dir.path(), &["run", service]);
         assert_eq!(
             code,
             Some(0),

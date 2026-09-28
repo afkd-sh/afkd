@@ -175,8 +175,8 @@ mod host;
 mod top;
 pub use top::{run_top, trace_to_engine};
 
-/// The one-shot control client (ADR-0079 §2a): `afkd start|stop|restart|fire|force
-/// <service>`, sending one operator verb over the same control wire the dashboard uses.
+/// The one-shot control client (ADR-0079 §2a): `afkd start|stop|restart|run <service>` and
+/// `afkd stop --abandon <service>`, sending one operator verb over the same control wire the dashboard uses.
 mod control;
 pub use control::{run_control, ControlVerb};
 
@@ -3814,7 +3814,7 @@ service ingest {
     #[test]
     fn default_config_template_runs_only_the_welcome_service() {
         // Friendly-first-run invariant (the whole point of the reshaped template):
-        // a fresh `afkd run` must do ONLY the harmless `welcome` echo — every
+        // a fresh `afkd` must do ONLY the harmless `welcome` echo — every
         // realistic example is commented out, so it cannot run by default and
         // produce the old placeholder failures (mkdir/watch-arm/rm). Enumerate the
         // ACTIVE services via the same load + build_services path `run` uses and

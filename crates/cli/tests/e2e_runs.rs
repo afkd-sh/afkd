@@ -16,7 +16,7 @@
 //! The listing must not grow between the barrier and the assertion, and a repeating trigger
 //! cannot give that: every fire mints another run dir. So the fixture arms an `every 1h`
 //! interval (which settles idle and never fires on its own) and is fired **once** by
-//! `afkd fire`, which freezes the corpus at exactly one run across the read.
+//! `afkd run`, which freezes the corpus at exactly one run across the read.
 
 mod common;
 
@@ -125,7 +125,7 @@ fn fire_once(dir: &std::path::Path) {
         "the service never armed; log=\n{}",
         log(dir)
     );
-    let (code, out, err) = afkd(dir, &["fire", SVC]);
+    let (code, out, err) = afkd(dir, &["run", SVC]);
     assert_eq!(code, Some(0), "the fire was declined; stdout={out}\n{err}");
     // The barrier is the listing itself: poll the very command under test until the run it must
     // list is on disk **and settled**. Exit 0 alone is too early — a fire whose root has not

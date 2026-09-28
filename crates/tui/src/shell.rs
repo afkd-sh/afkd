@@ -144,7 +144,7 @@ fn control_action(control: &Control) -> Option<keys::Action> {
     match control {
         Control::StartSelected => Some(act::LIST_START),
         Control::StopSelected | Control::ForceConfirmed => Some(act::LIST_STOP),
-        Control::FireSelected => Some(act::LIST_FIRE),
+        Control::FireSelected => Some(act::LIST_RUN),
         Control::RestartSelected => Some(act::LIST_RESTART),
         Control::QueueWiden => Some(act::LIST_QUEUE_WIDEN),
         Control::QueueNarrow => Some(act::LIST_QUEUE_NARROW),
@@ -3608,7 +3608,7 @@ fn overview_control(action: &str) -> Control {
     match action {
         "service_start" => Control::StartSelected,
         "service_stop" => Control::StopSelected,
-        "service_fire" => Control::FireSelected,
+        "service_run" => Control::FireSelected,
         "service_restart" => Control::RestartSelected,
         // A **service** row's Enter/Space toggles its activity peek; a **group** header
         // toggles its collapse — the model dispatches on the selected row kind.
@@ -5531,7 +5531,7 @@ mod tests {
         // all (the dim base) — and each of the two is pinned to the cell kind that owns it,
         // walking the row's hints alongside the spans it produced. Read off the rendered line
         // rather than asserted about the source. A `Busy` card carries `s start` and
-        // `t trigger` dim, so both axes are live in this one fixture.
+        // `t run now` dim, so both axes are live in this one fixture.
         for span in &line.spans {
             assert!(
                 matches!(
@@ -5592,7 +5592,7 @@ mod tests {
         assert_eq!(spans.next(), None, "every span is accounted for");
         assert_eq!(
             recessed, 4,
-            "the Busy fixture recedes `s start`, `t trigger` and the two lane-less queue \
+            "the Busy fixture recedes `s start`, `t run now` and the two lane-less queue \
              cells, so the dim axis is exercised"
         );
         // No bracket glyph renders anywhere, and the spans reproduce the bracket-free footer.
@@ -5749,7 +5749,7 @@ mod tests {
     }
 
     /// The one-service model with its service armed to `Idle`, so the contextual footer
-    /// advertises the full legend (the idle service's `t trigger`/`r restart` plus every
+    /// advertises the full legend (the idle service's `t run now`/`r restart` plus every
     /// global key) — the long legend the wrap tests exercise.
     fn idle_service_model() -> crate::model::DashboardModel {
         use crate::event::ServiceEvent;
@@ -5786,7 +5786,7 @@ mod tests {
             "/ find",
             "? help",
             "q quit",
-            "t trigger",
+            "t run now",
             "r restart",
             "Enter peek",
         ] {
@@ -5916,7 +5916,7 @@ mod tests {
         );
         let terminal = render_list_buf(&idle_service_model(), w, h, Palette::Plain);
         let whole = whole_buf(terminal.backend().buffer(), w, h);
-        for gone in ["trigger", "quit", "reload"] {
+        for gone in ["run now", "quit", "reload"] {
             assert!(
                 !whole.contains(gone),
                 "the hidden hotkey {gone:?} is not painted: {whole:?}",
@@ -5999,7 +5999,7 @@ mod tests {
                 .join("\n");
             let keys = [
                 "x stop",
-                "t trigger",
+                "t run now",
                 "r restart",
                 "o output",
                 "i info",
@@ -6141,7 +6141,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             [
                 "x stop       o output      g/G first/last  / find    Ctrl+R reload",
-                "t trigger    i info        v grouped                 ? help",
+                "t run now    i info        v grouped                 ? help",
                 "r restart    Enter peek    b busy ○                  q quit",
             ]
         );
@@ -6154,7 +6154,7 @@ mod tests {
                 .map(|r| legend::render_text(r))
                 .collect::<Vec<_>>(),
             [
-                // A service still running its `init` sheds `s start`/`t trigger` and keeps
+                // A service still running its `init` sheds `s start`/`t run now` and keeps
                 // `x stop`/`r restart` — the same 13-column actions rail the `Idle` golden
                 // above opens with, `r restart` being the widest cell either way.
                 "x stop       o output      g/G first/last  / find    Ctrl+R reload",
@@ -6283,7 +6283,7 @@ mod tests {
             [
                 "s start    r restart    o output      g/G first/last  / find    Ctrl+R reload",
                 "x stop     + widen      i info        v grouped                 ? help",
-                "t trigger  - narrow     Enter peek    b busy ○                  q quit",
+                "t run now  - narrow     Enter peek    b busy ○                  q quit",
             ],
         );
         // The rails, read off the buffer: each column's cells begin at one screen column.
@@ -6291,7 +6291,7 @@ mod tests {
         // sibling column of its own — one cell tall, so its rail is read from row 0 alone. The
         // actions category is six, which fills two whole columns and spills nothing.
         for column in [
-            ["s start", "x stop", "t trigger"],
+            ["s start", "x stop", "t run now"],
             ["r restart", "+ widen", "- narrow"],
             ["o output", "i info", "Enter peek"],
             ["g/G first/last", "v grouped", "b busy ○"],

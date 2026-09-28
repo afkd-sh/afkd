@@ -1550,7 +1550,7 @@ fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmV
         .filter_map(|(command, _)| match command {
             Command::Start { service }
             | Command::Stop { service }
-            | Command::Fire { service }
+            | Command::Run { service }
             | Command::Restart { service } => Some(service),
             _ => None,
         })
@@ -1600,10 +1600,10 @@ fn command_for_card(
         // members actually wedged in `Stopping` (Decision 5) — a mixed group forces just the
         // stuck ones. No optimistic edge: the poisoned `Crashed` settles from the event.
         Control::ForceConfirmed if matches!(card.badge, Badge::Stopping) => {
-            Some((Command::Force { service: name }, None))
+            Some((Command::Abandon { service: name }, None))
         }
         Control::FireSelected if card.badge.can_fire() => {
-            Some((Command::Fire { service: name }, None))
+            Some((Command::Run { service: name }, None))
         }
         // A live service restarts through the stop edge (optimistic `Stopping`); a
         // stopped/crashed one re-arms with no local edge (the daemon settles it via
@@ -1636,9 +1636,9 @@ fn command_service(command: &proto::Command) -> Option<&str> {
     match command {
         Command::Start { service }
         | Command::Stop { service }
-        | Command::Fire { service }
+        | Command::Run { service }
         | Command::Restart { service }
-        | Command::Force { service } => Some(service.as_str()),
+        | Command::Abandon { service } => Some(service.as_str()),
         Command::Reload
         | Command::Status
         | Command::Runs { .. }
@@ -6068,7 +6068,7 @@ mod tests {
         assert_eq!(
             top_command(&Control::FireSelected, &idle),
             vec![(
-                Command::Fire {
+                Command::Run {
                     service: "a".into()
                 },
                 None
@@ -6265,7 +6265,7 @@ mod tests {
                 [
                     ("s", "start"),
                     ("x", if wedged { "force-stop" } else { "stop" }),
-                    ("t", "trigger"),
+                    ("t", "run now"),
                     ("r", "restart"),
                     ("+", "widen"),
                     ("-", "narrow"),
@@ -6360,13 +6360,13 @@ mod tests {
             top_command(&Control::FireSelected, &m),
             vec![
                 (
-                    Command::Fire {
+                    Command::Run {
                         service: "a".into()
                     },
                     None
                 ),
                 (
-                    Command::Fire {
+                    Command::Run {
                         service: "b".into()
                     },
                     None
@@ -6488,7 +6488,7 @@ mod tests {
     #[test]
     fn confirming_the_force_fans_out_force_and_closes_the_modal() {
         // The confirm `y` on a force verb: `ConfirmAccepted` synthesizes `ForceConfirmed`, so
-        // one `Command::Force` per captured `Stopping` target, the modal then closed. No
+        // one `Command::Abandon` per captured `Stopping` target, the modal then closed. No
         // optimistic edge — the poisoned Crashed settles from the event.
         let mut model = model_with(vec![card("a", Badge::Stopping)]);
         model.request_confirm(ConfirmVerb::Force, vec!["a".into()]);
@@ -6506,7 +6506,7 @@ mod tests {
         }
         assert_eq!(
             recorded,
-            vec![Command::Force {
+            vec![Command::Abandon {
                 service: "a".into()
             }]
         );
@@ -6546,10 +6546,10 @@ mod tests {
         assert_eq!(
             commands.into_iter().map(|(c, _)| c).collect::<Vec<_>>(),
             vec![
-                Command::Force {
+                Command::Abandon {
                     service: "a".into()
                 },
-                Command::Force {
+                Command::Abandon {
                     service: "c".into()
                 },
             ],
@@ -6579,7 +6579,7 @@ mod tests {
         }
         assert_eq!(
             recorded,
-            vec![Command::Fire {
+            vec![Command::Run {
                 service: "a".into()
             }],
             "the single eligible member fires at once"
@@ -6619,7 +6619,7 @@ mod tests {
     #[test]
     fn confirming_the_fire_fans_out_fire_to_the_listed_set_and_closes() {
         // The confirm `y` on a fire verb: `ConfirmAccepted` synthesizes `FireSelected`, writing
-        // one `Command::Fire` per eligible member, then closing the modal.
+        // one `Command::Run` per eligible member, then closing the modal.
         let mut model = grouped_model(vec![
             card("a", Badge::Idle),
             card("b", Badge::Idle),
@@ -6647,10 +6647,10 @@ mod tests {
         assert_eq!(
             recorded,
             vec![
-                Command::Fire {
+                Command::Run {
                     service: "a".into()
                 },
-                Command::Fire {
+                Command::Run {
                     service: "b".into()
                 },
             ],
@@ -6673,7 +6673,7 @@ mod tests {
         let dispatched: Vec<String> = top_command(&Control::FireSelected, &model)
             .into_iter()
             .filter_map(|(command, _)| match command {
-                Command::Fire { service } => Some(service),
+                Command::Run { service } => Some(service),
                 _ => None,
             })
             .collect();
@@ -6715,7 +6715,7 @@ mod tests {
         let dispatched: Vec<String> = top_command(&Control::FireSelected, &model)
             .into_iter()
             .filter_map(|(command, _)| match command {
-                Command::Fire { service } => Some(service),
+                Command::Run { service } => Some(service),
                 _ => None,
             })
             .collect();
@@ -6809,7 +6809,7 @@ mod tests {
 
         assert_eq!(
             recorded,
-            vec![Command::Fire {
+            vec![Command::Run {
                 service: "lunchbox::デプロイ".into()
             }],
             "the keypress reached the wire"
@@ -6933,10 +6933,10 @@ mod tests {
         assert_eq!(
             recorded,
             vec![
-                Command::Fire {
+                Command::Run {
                     service: "lunchbox::デプロイ".into()
                 },
-                Command::Fire {
+                Command::Run {
                     service: "lunchbox::reindex".into()
                 },
             ],

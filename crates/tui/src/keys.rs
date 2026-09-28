@@ -45,8 +45,8 @@ pub(crate) mod act {
     pub(crate) const LIST_START: Action = (Scope::Overview, "service_start");
     /// Stop the selected service (and, twice, force-stop it).
     pub(crate) const LIST_STOP: Action = (Scope::Overview, "service_stop");
-    /// Force-fire an idle service.
-    pub(crate) const LIST_FIRE: Action = (Scope::Overview, "service_fire");
+    /// Run the selected idle service now.
+    pub(crate) const LIST_RUN: Action = (Scope::Overview, "service_run");
     /// Restart the selected service.
     pub(crate) const LIST_RESTART: Action = (Scope::Overview, "service_restart");
     /// Peek the selected service's activity (and toggle a group).
@@ -155,7 +155,7 @@ pub(crate) mod act {
         HELP,
         LIST_START,
         LIST_STOP,
-        LIST_FIRE,
+        LIST_RUN,
         LIST_RESTART,
         LIST_PEEK,
         LIST_OUTPUT,
@@ -254,7 +254,7 @@ fn named_glyph(named: NamedKey) -> &'static str {
 pub(crate) const REFUSED_WHILE_QUITTING: &[Action] = &[
     act::LIST_START,
     act::LIST_STOP,
-    act::LIST_FIRE,
+    act::LIST_RUN,
     act::LIST_RESTART,
     act::LIST_QUEUE_WIDEN,
     act::LIST_QUEUE_NARROW,
@@ -783,7 +783,7 @@ mod tests {
             &[
                 act::LIST_START,
                 act::LIST_STOP,
-                act::LIST_FIRE,
+                act::LIST_RUN,
                 act::LIST_RESTART,
                 act::LIST_QUEUE_WIDEN,
                 act::LIST_QUEUE_NARROW,

@@ -190,14 +190,8 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     )?;
     row(
         out,
-        "fire SERVICE",
-        "Force one run per live copy of an armed service (the only way to fire a none trigger).",
-        ITEM_WIDTH,
-    )?;
-    row(
-        out,
-        "force SERVICE",
-        "Force-abandon a service wedged in a stop, leaking its thread.",
+        "run SERVICE",
+        "Run an armed service now, once per live copy (the only way to run a none trigger).",
         ITEM_WIDTH,
     )?;
     // The sixth verb (ADR-0079 §2a amendment), and the only one with no `SERVICE`: the
@@ -229,6 +223,14 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "--log-format",
         "Format for afkd's own log records (daemon.log + stdout): console (default) or json.",
+        ITEM_WIDTH,
+    )?;
+    // `stop`'s one modifier (ADR-0083 §1.4): an OPTIONS row rather than a
+    // `stop --abandon SERVICE` command row, whose label would overrun ITEM_WIDTH.
+    row(
+        out,
+        "--abandon",
+        "With stop: abandon a service wedged in a stop, leaking its thread.",
         ITEM_WIDTH,
     )?;
     row(out, "-h, --help", "Show this help.", ITEM_WIDTH)?;
@@ -572,8 +574,10 @@ pub(crate) fn control_usage(verb: afkd_app::ControlVerb) {
 /// The exact usage line for a control verb, split from [`control_usage`] so a unit test
 /// pins the wording without capturing process stderr (the [`refusal_lines`] idiom).
 pub(crate) fn control_usage_line(verb: afkd_app::ControlVerb) -> String {
-    let word = verb.word();
-    format!("afkd: {word} needs a service: afkd {word} SERVICE (as the daemon names it)")
+    let invocation = verb.invocation();
+    format!(
+        "afkd: {invocation} needs a service: afkd {invocation} SERVICE (as the daemon names it)"
+    )
 }
 
 /// The usage line for `afkd queue NAME WIDTH` given a width that is not a whole number in
@@ -1418,18 +1422,30 @@ mod tests {
 
     #[test]
     fn the_commands_section_lists_every_control_verb_in_one_column() {
-        // ADR-0079 §2a: the five one-shot control verbs are commands, so they are in
+        // ADR-0079 §2a: the four one-shot control verb words are commands, so they are in
         // COMMANDS with the `SERVICE` positional their grammar requires — and an example
-        // shows the target alongside one.
+        // shows the target alongside one. The fifth verb is `stop`'s `--abandon` flag
+        // (ADR-0083 §1.4), an OPTIONS row, and the retired `fire`/`force` rows are gone.
         let text = plain("0.1.0");
         let commands = section_rows(&text, "COMMANDS", "OPTIONS");
         let labels: Vec<&str> = commands.iter().map(|(label, _)| label.as_str()).collect();
-        for verb in ["start", "stop", "restart", "fire", "force"] {
+        for verb in ["start", "stop", "restart", "run"] {
             assert!(
                 labels.contains(&format!("{verb} SERVICE").as_str()),
                 "`{verb} SERVICE` is not a COMMANDS row: {labels:?}"
             );
         }
+        for retired in ["fire SERVICE", "force SERVICE"] {
+            assert!(
+                !labels.contains(&retired),
+                "`{retired}` is retired: {labels:?}"
+            );
+        }
+        let options = section_rows(&text, "OPTIONS", "EXAMPLES");
+        assert!(
+            options.iter().any(|(label, _)| label == "--abandon"),
+            "`--abandon` is not an OPTIONS row: {options:?}"
+        );
         // …and the asymmetric sixth: `reload` is global on the wire, so its label carries
         // **no** positional. Both halves are asserted — a bare `reload` row exists, and no
         // `reload SERVICE` row does — because a row that grew a positional would still be
@@ -1548,6 +1564,15 @@ mod tests {
             control_usage_line(afkd_app::ControlVerb::Restart),
             "afkd: restart needs a service: afkd restart SERVICE (as the daemon names it)"
         );
+        assert_eq!(
+            control_usage_line(afkd_app::ControlVerb::Run),
+            "afkd: run needs a service: afkd run SERVICE (as the daemon names it)"
+        );
+        // `abandon` is typed as a flag on `stop`, so its line quotes that spelling back.
+        assert_eq!(
+            control_usage_line(afkd_app::ControlVerb::Abandon),
+            "afkd: stop --abandon needs a service: afkd stop --abandon SERVICE (as the daemon names it)"
+        );
     }
 
     #[test]
@@ -1576,8 +1601,9 @@ mod tests {
     #[test]
     fn commands_section_lists_validate_doctor_only() {
         // ADR-0029: the COMMANDS section lists command *forms* — `validate [PATH]` and
-        // `doctor [PATH]` among them — and neither `run` nor `help` is one of them
-        // (running is the bare invocation; help is the `-h`/`--help` flag).
+        // `doctor [PATH]` among them — and neither a `run [PATH]` nor `help` is one of them
+        // (starting the daemon is the bare invocation; help is the `-h`/`--help` flag).
+        // `run SERVICE` is a row now, but it is the service verb, not a config-taking form.
         let text = plain("0.1.0");
         // Anchored on the header *line*, not the bare word: the USAGE line above points
         // the reader at this section by name, so a bare `"COMMANDS"` split would slice
@@ -2348,7 +2374,7 @@ mod tests {
             ConfigWarning::KeySteal {
                 key: "x".to_string(),
                 loser: "service_stop".to_string(),
-                winner: "service_fire".to_string(),
+                winner: "service_run".to_string(),
                 scope: "overview".to_string(),
                 line: 8,
                 file: std::path::PathBuf::from("keys.conf"),

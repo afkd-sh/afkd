@@ -6,7 +6,7 @@
 //! separate `afkd top` client (ADR-0060), not a flag on the run. The run path and the
 //! `validate`/`doctor` modes load configuration through the CLI (ADR-0010/0014); `top`,
 //! `status`, `reload`, `runs`, `queue` and the five service control verbs
-//! (`start`/`stop`/`restart`/`fire`/`force`, ADR-0079 §2a/§2b/§2d/§2e) read it best-effort
+//! (`start`/`stop`/`restart`/`run` and `stop --abandon`, ADR-0079 §2a/§2b/§2d/§2e) read it best-effort
 //! inside `afkd-app` for their client defaults, while `trace`/`unpack-skills` never load
 //! config (they do read the home). The version and help paths resolve entirely from the
 //! parsed arguments and the compile-time version string, and never touch the filesystem.
@@ -142,8 +142,8 @@ fn runs_mode(service: Option<String>, target: Option<String>) -> Result<Outcome>
     }
 }
 
-/// The one-shot control modes (ADR-0079 §2a): `afkd start|stop|restart|fire|force
-/// <service>`, each sending one operator verb to a running daemon over the same control wire
+/// The one-shot control modes (ADR-0079 §2a): `afkd start|stop|restart|run <service>` and
+/// `afkd stop --abandon <service>`, each sending one operator verb to a running daemon over the same control wire
 /// `afkd top` attaches to. All the resolve/attach/send/report logic lives in
 /// `afkd-app::run_control`; the CLI only routes here.
 ///

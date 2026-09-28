@@ -549,7 +549,7 @@ const KEY_INVENTORY: &[(&str, &[&str])] = &[
             "help",
             "service_start",
             "service_stop",
-            "service_fire",
+            "service_run",
             "service_restart",
             "service_peek",
             "show_output",
@@ -2948,12 +2948,20 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // to the help screen (exit 0) **only** when nothing else was unrecognized, so a flag
     // afkd does not know refuses with exit 2 — which makes this one probe both a green
     // and a red. The trailing `console` feeds `--log-format` its value and is a harmless
-    // first positional for everything else.
+    // first positional for everything else. A flag scoped to one command is only accepted
+    // beside it, so the probe hands such a flag its owning command word first.
+    const COMMAND_SCOPED_FLAGS: &[(&str, &str)] = &[("--abandon", "stop")];
     let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     let probe = |flag: &str| {
-        run_subcommand_args(dir.path(), &["--help", flag, PROBE_VALUE])
-            .status
-            .code()
+        let owner = COMMAND_SCOPED_FLAGS
+            .iter()
+            .find_map(|(scoped, command)| (*scoped == flag).then_some(*command));
+        let args: Vec<&str> = ["--help"]
+            .into_iter()
+            .chain(owner)
+            .chain([flag, PROBE_VALUE])
+            .collect();
+        run_subcommand_args(dir.path(), &args).status.code()
     };
 
     // The probe is proved to deny before it is trusted to accept — including the very
@@ -2976,6 +2984,17 @@ fn every_option_the_cli_pages_name_is_accepted() {
         )),
         "docs/cli.md no longer shows the refusal `{REFUSED_EXAMPLE_FLAG}` is driven for"
     );
+    // …and a scoped flag is really scoped: away from its command it refuses, so handing it
+    // the command above is what the acceptance rests on, not a flag accepted everywhere.
+    for (scoped, _) in COMMAND_SCOPED_FLAGS {
+        assert_eq!(
+            run_subcommand_args(dir.path(), &["--help", scoped, PROBE_VALUE])
+                .status
+                .code(),
+            Some(2),
+            "`{scoped}` without its command must refuse"
+        );
+    }
 
     let mut names = BTreeSet::new();
     for (name, doc) in CLI_PAGES {
@@ -2990,7 +3009,13 @@ fn every_option_the_cli_pages_name_is_accepted() {
     }
     // …and the reference really does document the option surface, so the sweep above is
     // not a loop over an empty set.
-    for expected in ["--log-format", "--managed", "--help", "--version"] {
+    for expected in [
+        "--log-format",
+        "--managed",
+        "--abandon",
+        "--help",
+        "--version",
+    ] {
         assert!(
             names.contains(expected),
             "the CLI pages name no `{expected}` — they are supposed to document the options"
