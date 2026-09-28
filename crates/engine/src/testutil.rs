@@ -1324,11 +1324,12 @@ impl SignalSource for ScriptedSignals {
 }
 
 /// A [`ProcessGroups`] double recording whether `kill_all` was called and the
-/// run tokens `kill_group`/`kill_group_now` were asked to cut short.
+/// run tokens `kill_group`/`kill_group_now`/`terminate_group` were asked to cut short.
 #[derive(Default)]
 pub struct MockProcessGroups {
     kills: AtomicUsize,
     killed_groups: Mutex<Vec<String>>,
+    terminated: Mutex<Vec<(String, Duration)>>,
 }
 
 impl MockProcessGroups {
@@ -1349,6 +1350,11 @@ impl MockProcessGroups {
             .unwrap_or_else(|p| p.into_inner())
             .clone()
     }
+
+    /// The `(token, grace)` pairs `terminate_group` was called with, in order.
+    pub fn terminated(&self) -> Vec<(String, Duration)> {
+        lock(&self.terminated).clone()
+    }
 }
 
 impl ProcessGroups for MockProcessGroups {
@@ -1367,6 +1373,10 @@ impl ProcessGroups for MockProcessGroups {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .push(token.to_string());
+    }
+
+    fn terminate_group(&self, token: &str, grace: Duration) {
+        lock(&self.terminated).push((token.to_string(), grace));
     }
 
     fn kill_all(&self) {

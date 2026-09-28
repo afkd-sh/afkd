@@ -622,7 +622,7 @@ Twelve task fields cross:
 | `worker_kind` | your kind, so one executable can serve several |
 | `prompt` | the composed prompt — you receive it, you do not compose it |
 | `working_dir` | the directory to run in |
-| `run_token` | the process-group token this task's children belong to |
+| `run_token` | the process-group token this task's children belong to: the run's name, or inside a `parallel` branch the branch's `<run>+<n>` |
 | `extra_env` | the environment bindings the run carries |
 | `granted_dirs` | the directories the agent may write |
 | `scratch_dir` | the attempt's scratch directory, or `null` |

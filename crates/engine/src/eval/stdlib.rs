@@ -18,6 +18,7 @@ use crate::context::RunContext;
 use crate::control::LifecycleOutcome;
 use crate::interp::{control_of, targets_self};
 use crate::signal::Signal;
+use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 impl Evaluator<'_, '_> {
@@ -142,6 +143,10 @@ impl Evaluator<'_, '_> {
                     }
                 }
             }
+            // The withables are values only `with` takes, which reads them itself.
+            (None, "sandbox") | (Some("git"), "worktree") | (Some("env"), "vars") => {
+                Err(frame.fault("a scope is only valid directly after with (lang-v2 §15.1)"))
+            }
             (ns, name) => {
                 let (qualified, section) = match ns {
                     None => (name.to_string(), "14.1"),
@@ -210,7 +215,7 @@ impl Evaluator<'_, '_> {
             // Named by its family base, the action reaches every copy; as itself,
             // this copy alone.
             let family = ctx.service.as_deref() != Some(name.as_str());
-            self.deferred.borrow_mut().push(SelfAction {
+            lock(&self.deferred).push(SelfAction {
                 command: control_of(action, name),
                 family,
             });
@@ -352,7 +357,7 @@ fn props(flags: &[(&str, bool)]) -> SettingsTree {
 }
 
 /// A string argument, which the checker requires.
-fn string(frame: &Frame, value: Option<Val>, what: &str) -> Result<String, Fault> {
+pub(super) fn string(frame: &Frame, value: Option<Val>, what: &str) -> Result<String, Fault> {
     match value {
         Some(Val::Str(text)) => Ok(text),
         other => Err(frame.fault(expected_opt(what, "a string", other))),
@@ -369,7 +374,7 @@ fn flag(frame: &Frame, value: Option<Val>, what: &str) -> Result<bool, Fault> {
 }
 
 /// The identity of a definition argument of kind `kind`.
-fn def(frame: &Frame, value: Option<Val>, kind: DefKind) -> Result<String, Fault> {
+pub(super) fn def(frame: &Frame, value: Option<Val>, kind: DefKind) -> Result<String, Fault> {
     match value {
         Some(Val::Def(DefRef {
             kind: found,

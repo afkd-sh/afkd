@@ -2884,4 +2884,42 @@ $ touch never"#;
         );
         assert!(!work.path().join("never").exists());
     }
+
+    /// §7.7 over real processes: the first failing branch's running sibling, a real
+    /// `sh` group, is sent SIGTERM (its trap records it) long before its own 30s is up,
+    /// and the statement fails with the failing branch's fault. The overlay the
+    /// enclosing `with env.vars` set is in the sibling's environment.
+    #[test]
+    fn a_failing_branch_terminates_its_running_sibling() {
+        let work = TempDir::new().unwrap();
+        let body = r#"with env.vars({ GREETING: "ünï 日本\nzwei" }) {
+  parallel {
+    $ trap 'printf %s "$GREETING" > terminated; exit 0' TERM; touch started; sleep 30 & wait
+    $ while [ ! -f started ]; do sleep 0.02; done; exit 3
+  }
+}
+$ touch never"#;
+        let runner = v2_runner(&work, &v2_site(body));
+        let started = std::time::Instant::now();
+        let signal = runner.run_once(&base_in(&work));
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the sibling was waited out: {:?}",
+            started.elapsed()
+        );
+        let Signal::Fault(reason) = signal else {
+            panic!("a failing branch must fail the run: {signal:?}");
+        };
+        assert!(
+            reason.ends_with(
+                ": command failed: while [ ! -f started ]; do sleep 0.02; done; exit 3 (exit status 3)"
+            ),
+            "{reason}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("terminated")).unwrap(),
+            "ünï 日本\nzwei"
+        );
+        assert!(!work.path().join("never").exists());
+    }
 }

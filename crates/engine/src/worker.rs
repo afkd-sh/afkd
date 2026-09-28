@@ -44,7 +44,8 @@ pub struct WorkerTask {
     /// The directory the work runs in.
     pub working_dir: PathBuf,
     /// The run token naming this run (string form; a launcher keys its
-    /// process groups by it).
+    /// process groups by it). Inside a `parallel` branch it is the branch's derived
+    /// token, `<run>+<n>`, still prefixed by the run's name.
     pub run_token: String,
     /// Environment values merged on top of the child's environment (added
     /// values win on a name clash) — credentials and the scratch-dir location.

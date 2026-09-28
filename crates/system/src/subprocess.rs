@@ -17,6 +17,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use afkd_engine::context::RunToken;
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::{LaunchPlan, SandboxStack, SpawnDirs};
 use afkd_engine::sync::lock;
@@ -588,6 +589,16 @@ impl ChildProcessGroups {
     pub fn kill_pgid_now(&self, pgid: Pid) {
         let _ = killpg(pgid, Signal::SIGKILL);
     }
+
+    /// The groups registered under `token` or a token derived from it
+    /// ([`RunToken::covers`]), collected so no signal is sent under the lock.
+    fn covered(&self, token: &str) -> Vec<Pid> {
+        lock(&self.groups)
+            .iter()
+            .filter(|g| RunToken::covers(token, &g.token))
+            .map(|g| g.pgid)
+            .collect()
+    }
 }
 
 impl ProcessGroups for ChildProcessGroups {
@@ -596,12 +607,7 @@ impl ProcessGroups for ChildProcessGroups {
     /// (ADR-0006 OQ1: the engine owns the deadline race and calls this on
     /// expiry; the worker provider only registers its group so this can reach it).
     fn kill_group(&self, token: &str) {
-        let targets: Vec<Pid> = lock(&self.groups)
-            .iter()
-            .filter(|g| g.token == token)
-            .map(|g| g.pgid)
-            .collect();
-        for pgid in targets {
+        for pgid in self.covered(token) {
             escalate(pgid);
         }
     }
@@ -612,9 +618,24 @@ impl ProcessGroups for ChildProcessGroups {
     /// to finish a side effect. Best-effort — a group already gone errors and is
     /// ignored.
     fn kill_group_now(&self, token: &str) {
-        for group in lock(&self.groups).iter().filter(|g| g.token == token) {
+        for group in lock(&self.groups)
+            .iter()
+            .filter(|g| RunToken::covers(token, &g.token))
+        {
             let _ = killpg(group.pgid, Signal::SIGKILL);
         }
+    }
+
+    /// SIGTERM, then SIGKILL after `grace`, every group under `token` — a cancelled
+    /// `parallel` branch's. The ladders run one thread per group, so a group that
+    /// ignores SIGTERM does not hold the others' signals back by its grace.
+    fn terminate_group(&self, token: &str, grace: Duration) {
+        let targets = self.covered(token);
+        std::thread::scope(|scope| {
+            for pgid in targets {
+                scope.spawn(move || terminate(pgid, grace));
+            }
+        });
     }
 
     fn kill_all(&self) {
@@ -1213,6 +1234,69 @@ mod tests {
         let _ = spared.wait();
         process_groups.deregister(target_pgid);
         process_groups.deregister(spared_pgid);
+    }
+
+    /// A long `sleep` in its own group, registered under `token`.
+    fn tracked_sleep(process_groups: &ChildProcessGroups, token: &str) -> (Child, Pid) {
+        let mut cmd = Command::new("sleep");
+        cmd.arg("30")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let child = cmd.spawn().expect("spawn sleep");
+        let pgid = Pid::from_raw(child.id() as i32);
+        process_groups.register(token, pgid);
+        (child, pgid)
+    }
+
+    /// A cancelled `parallel` branch's ladder ([`ProcessGroups::terminate_group`])
+    /// reaches a group registered under a token derived from the one it names, and
+    /// spares a token that merely starts with the same characters.
+    #[test]
+    fn terminate_group_reaches_a_derived_token_and_spares_a_lookalike() {
+        let process_groups = ChildProcessGroups::new();
+        let (branch, branch_pgid) = tracked_sleep(&process_groups, "run-1+1");
+        let (mut lookalike, lookalike_pgid) = tracked_sleep(&process_groups, "run-10");
+        let reaper = thread::spawn(move || {
+            let mut branch = branch;
+            branch.wait()
+        });
+
+        process_groups.terminate_group("run-1", Duration::from_secs(5));
+        let status = reaper.join().expect("reaper joins").expect("waited");
+
+        assert!(!status.success(), "a SIGTERMed sleep must not exit success");
+        assert!(
+            !group_present(branch_pgid),
+            "the branch's group must be gone"
+        );
+        assert!(
+            group_present(lookalike_pgid),
+            "`run-10` is not derived from `run-1` and must survive"
+        );
+
+        let _ = killpg(lookalike_pgid, Signal::SIGKILL);
+        let _ = lookalike.wait();
+        process_groups.deregister(branch_pgid);
+        process_groups.deregister(lookalike_pgid);
+    }
+
+    /// The force-stop ([`ProcessGroups::kill_group_now`]) of a run reaches the groups
+    /// its `parallel` branches registered under their own tokens.
+    #[test]
+    fn kill_group_now_reaches_a_branch_group() {
+        let process_groups = ChildProcessGroups::new();
+        let (mut branch, branch_pgid) = tracked_sleep(&process_groups, "run-1+2");
+
+        process_groups.kill_group_now("run-1");
+        let status = branch.wait().expect("waited");
+
+        assert!(!status.success(), "a SIGKILLed sleep must not exit success");
+        assert!(
+            !group_present(branch_pgid),
+            "the branch's group must be gone"
+        );
+        process_groups.deregister(branch_pgid);
     }
 
     /// Forced shutdown (the second interrupt) must kill the whole spawned

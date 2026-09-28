@@ -3,13 +3,14 @@
 //! statement and per §7.9 row, plus results, trace nodes and §6's runtime values, one
 //! per `reply` field (§9.3) and one per std function (§14).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use afkd_config::{Config, Queue, Step};
+use afkd_lang::ir::{self, Callee};
 use afkd_lang::schema::{KindSchema, PluginSchema, Schema, Schemas};
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
 
@@ -25,6 +26,7 @@ use crate::control::{
 use crate::filesystem::FileSystem;
 use crate::interp::Interpreter;
 use crate::logclock::EpochLogClock;
+use crate::process::ProcessGroups;
 use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
 use crate::signal::Signal;
@@ -37,6 +39,9 @@ use crate::testutil::{
 };
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
 use crate::worker::RunOutcome;
+
+use super::frame::Frame;
+use super::{Evaluator, Fault, Seams};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so a service of it may read `run.claim`.
@@ -196,6 +201,11 @@ impl Harness {
         let config = lowered(dir.path(), files)
             .unwrap_or_else(|errors| panic!("the program did not lower:\n{errors}"));
         let queues = config.queues.clone();
+        let sandboxes = config
+            .sandboxes
+            .iter()
+            .map(|s| (s.name.clone(), SandboxPolicy::new(s.policy.clone())))
+            .collect();
         Self {
             dir,
             config,
@@ -208,7 +218,7 @@ impl Harness {
             queues,
             worktrees: MockWorktrees::new(),
             process: MockProcessGroups::new(),
-            sandboxes: Vec::new(),
+            sandboxes,
             skill_prep: SkillPrep::default(),
         }
     }
@@ -251,6 +261,17 @@ impl Harness {
         self.interp(commands).run(steps, ctx)
     }
 
+    /// Runs `site`'s `on_run` in `ctx` over `commands` and `process`.
+    fn run_gated(
+        &self,
+        commands: &(dyn CommandRunner + Sync),
+        process: &(dyn ProcessGroups + Sync),
+        ctx: &RunContext,
+    ) -> Signal {
+        self.interp_over(commands, process)
+            .run(&self.service("site").on_trigger, ctx)
+    }
+
     /// Runs `site`'s `on_run` in `ctx`, collecting the run's facts.
     fn facts(&self, ctx: &RunContext) -> RunFacts {
         self.interp(&self.commands)
@@ -259,6 +280,15 @@ impl Harness {
 
     /// The interpreter over this harness's doubles and the program's registries.
     fn interp<'a>(&'a self, commands: &'a (dyn CommandRunner + Sync)) -> Interpreter<'a> {
+        self.interp_over(commands, &self.process)
+    }
+
+    /// [`Self::interp`] with `process` in place of the harness's process groups.
+    fn interp_over<'a>(
+        &'a self,
+        commands: &'a (dyn CommandRunner + Sync),
+        process: &'a (dyn ProcessGroups + Sync),
+    ) -> Interpreter<'a> {
         Interpreter::new(
             &self.worker,
             commands,
@@ -267,7 +297,7 @@ impl Harness {
             &self.worktrees,
             &self.config.workflows,
             &self.config.agents,
-            &self.process,
+            process,
             &self.clock,
             &self.sandboxes,
             &self.skill_prep,
@@ -322,6 +352,37 @@ impl Harness {
                 _ => None,
             })
             .collect()
+    }
+
+    /// The first node labelled `label`: its id, parent and kind.
+    #[track_caller]
+    fn node(&self, label: &str) -> (u64, Option<u64>, NodeKind) {
+        self.opened()
+            .into_iter()
+            .find(|(_, _, _, l)| l == label)
+            .map(|(id, parent, kind, _)| (id, parent, kind))
+            .unwrap_or_else(|| panic!("no node {label:?}"))
+    }
+
+    /// The ids of the nodes closed, in the order they closed.
+    fn closed_ids(&self) -> Vec<u64> {
+        self.events()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                TraceEvent::Closed { id, .. } => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The policy of the sandbox named `name`, as the interpreter was given it.
+    #[track_caller]
+    fn policy(&self, name: &str) -> SandboxPolicy {
+        self.sandboxes
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, policy)| policy.clone())
+            .unwrap_or_else(|| panic!("no sandbox {name}"))
     }
 
     /// The `Closed` of the first node labelled `label`: its status, span and output.
@@ -616,22 +677,725 @@ fn a_stop_ends_the_code_before_the_next_statement() {
     assert_eq!(commands.inner.seen(), ["echo a"]);
 }
 
+// --- §15 `with` ------------------------------------------------------------------------
+
+/// One way out of a `with git.worktree` block, and how the run and the scope's node end.
+struct Exit {
+    /// `site`'s `on_run`.
+    body: &'static str,
+    /// Beside it in `afkd.conf`.
+    rest: &'static str,
+    /// Scripts the commands the block runs.
+    script: fn(&MockCommands),
+    /// Whether the first command stops the run.
+    stops: bool,
+    signal: fn(&Harness) -> Signal,
+    status: NodeStatus,
+}
+
 #[test]
-fn parallel_and_with_fail_until_their_card() {
-    let h = Harness::new("parallel {\n  $ echo a\n  $ echo b\n}", "");
-    assert_eq!(
-        h.run(),
-        h.fault("parallel", "`parallel` cannot run yet (lang-v2 §7.7)")
-    );
+fn with_tears_down_on_every_exit() {
+    let exits = [
+        Exit {
+            body: "with git.worktree(\"origin/master\") {\n  $ echo in\n}\n$ echo after",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+            status: NodeStatus::Ok,
+        },
+        Exit {
+            body: "tidy()\n$ echo after",
+            rest: "tidy :: proc() {\n  with git.worktree(\"origin/master\") {\n    return\n    $ echo never\n  }\n}\n",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+            status: NodeStatus::Ok,
+        },
+        Exit {
+            body: "for _ in [ 1, 2 ] {\n  with git.worktree(\"origin/master\") {\n    break\n    $ echo never\n  }\n}\n$ echo after",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |_| Signal::Proceed,
+            status: NodeStatus::Ok,
+        },
+        Exit {
+            body: "with git.worktree(\"origin/master\") {\n  fail \"no\"\n  $ echo never\n}",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |h| h.fault("fail \"no\"", "no"),
+            status: NodeStatus::Failed,
+        },
+        Exit {
+            body: "with git.worktree(\"origin/master\") {\n  $ false\n  $ echo never\n}",
+            rest: "",
+            script: |commands| commands.push(CommandStatus::code(1)),
+            stops: false,
+            signal: |h| h.fault("$ false", "command failed: false (exit status 1)"),
+            status: NodeStatus::Failed,
+        },
+        Exit {
+            body: "with git.worktree(\"origin/master\") {\n  sh(\"cargo test\", timeout=1s)\n  $ echo never\n}",
+            rest: "",
+            script: |commands| {
+                commands.push_shell(ShellOutcome {
+                    end: ShellEnd::TimedOut,
+                    ..ShellOutcome::ok()
+                })
+            },
+            stops: false,
+            signal: |h| {
+                h.fault(
+                    "sh(\"cargo test\"",
+                    "command failed: cargo test (timed out after 1s)",
+                )
+            },
+            status: NodeStatus::Failed,
+        },
+        Exit {
+            body: "with git.worktree(\"origin/master\") {\n  $ halt\n  $ echo never\n}",
+            rest: "",
+            script: |_| {},
+            stops: true,
+            signal: |h| h.fault("echo never", "stopped"),
+            status: NodeStatus::Failed,
+        },
+    ];
+    for exit in exits {
+        let h = Harness::new(exit.body, exit.rest);
+        let stop = StopToken::new();
+        let stopping = StopsOnFirstRun {
+            stop: stop.clone(),
+            inner: MockCommands::new(),
+        };
+        let commands = if exit.stops {
+            &stopping.inner
+        } else {
+            &h.commands
+        };
+        (exit.script)(commands);
+        let signal = if exit.stops {
+            h.run_over(&stopping, &h.ctx().with_stop(stop))
+        } else {
+            h.run()
+        };
+        assert_eq!(signal, (exit.signal)(&h), "{}", exit.body);
+        assert_eq!(h.worktrees.created(), ["origin/master"], "{}", exit.body);
+        assert_eq!(h.worktrees.teardown_count(), 1, "{}", exit.body);
+        assert!(
+            !commands.seen().iter().any(|cmd| cmd.contains("never")),
+            "{}",
+            exit.body
+        );
+        assert_eq!(h.closed("origin/master").0, exit.status, "{}", exit.body);
+        assert_eq!(h.node("origin/master").2, NodeKind::Worktree);
+    }
+}
+
+#[test]
+fn a_stop_tears_scopes_down_innermost_first() {
     let h = Harness::new(
-        "$ echo first\nwith sandbox(box) {\n  $ echo a\n}",
+        "with sandbox(box) {\n  with git.worktree(\"main\") {\n    $ halt\n    $ echo never\n  }\n}\n$ echo after",
         "box :: sandbox {\n  network none\n}\n",
     );
+    let stop = StopToken::new();
+    let commands = StopsOnFirstRun {
+        stop: stop.clone(),
+        inner: MockCommands::new(),
+    };
+    assert_eq!(
+        h.run_over(&commands, &h.ctx().with_stop(stop)),
+        h.fault("echo never", "stopped")
+    );
+    assert_eq!(commands.inner.seen(), ["halt"]);
+    assert_eq!(h.worktrees.teardown_count(), 1);
+    // The worktree's node closes only once its teardown has run, so it closing
+    // before the sandbox's is the worktree torn down first.
+    let (worktree, sandbox) = (h.node("main").0, h.node("box").0);
+    let closed = h.closed_ids();
+    let at = |id| closed.iter().position(|&c| c == id).unwrap();
+    assert!(at(worktree) < at(sandbox), "{closed:?}");
+    assert_eq!(h.closed("main").0, NodeStatus::Failed);
+    assert_eq!(h.closed("box").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_worktree_that_cannot_be_cut_fails_at_the_with_and_runs_nothing() {
+    let mut h = Harness::new(
+        "$ echo first\nwith git.worktree(\"origin/gone\") {\n  $ echo never\n}\n$ echo after",
+        "",
+    );
+    h.worktrees = MockWorktrees::failing();
     assert_eq!(
         h.run(),
-        h.fault("with", "`with` cannot run yet (lang-v2 §7.8)")
+        h.fault(
+            "with git.worktree",
+            "could not create worktree from 'origin/gone': mock failure"
+        )
     );
     assert_eq!(h.commands.seen(), ["echo first"]);
+    assert_eq!(h.worktrees.teardown_count(), 0);
+}
+
+/// The evaluator hands the spawn chokepoint the stack of every enclosing sandbox,
+/// outer to inner, which `afkd-sandbox::compose` meets
+/// (`network_host_then_none_composes_to_none`,
+/// `network_child_cannot_escalate_past_parent`, `fs_three_levels_compose_pointwise`):
+/// the engine cannot reach that crate from its tests, which depends on it.
+#[test]
+fn nested_sandboxes_stack_outer_to_inner_for_the_meet() {
+    let h = Harness::new(
+        "with sandbox(outer) {\n  $ echo a\n  with sandbox(inner) {\n    $ echo b\n  }\n  $ echo c\n}\n$ echo d",
+        "outer :: sandbox {\n  network host\n}\n\ninner :: sandbox {\n  network none\n}\n",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let (outer, inner) = (h.policy("outer"), h.policy("inner"));
+    assert_ne!(outer, inner);
+    assert_eq!(
+        h.commands.sandbox_stacks(),
+        [
+            vec![outer.clone()],
+            vec![outer.clone(), inner],
+            vec![outer],
+            vec![]
+        ]
+    );
+    let (outer_id, outer_parent, outer_kind) = h.node("outer");
+    let (_, inner_parent, inner_kind) = h.node("inner");
+    assert_eq!(
+        (outer_kind, inner_kind),
+        (NodeKind::Sandbox, NodeKind::Sandbox)
+    );
+    assert_eq!(outer_parent, None);
+    assert_eq!(inner_parent, Some(outer_id));
+}
+
+#[test]
+fn a_sandbox_scope_confines_sends_too() {
+    let h = Harness::new(
+        "with sandbox(box) {\n  builder <- \"fix the ünï 日本 test\"\n}\n$ echo after",
+        &format!("box :: sandbox {{\n  network none\n}}\n{AGENTS}"),
+    );
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    let tasks = h.worker.tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(tasks[0].sandbox.0, [h.policy("box")]);
+    assert_eq!(h.commands.sandbox_stacks(), [vec![]]);
+}
+
+#[test]
+fn env_overlays_stack_with_the_inner_value_winning() {
+    let h = Harness::new(
+        r#"with env.vars({ A: "outer", B: "outer" }) {
+  with env.vars({ B: "ünï 日本\nsecond line" }) {
+    $ echo one
+    sh("two", env={ A: "call" })
+  }
+  $ echo three
+}
+$ echo four"#,
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let env = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    let inner = "ünï 日本\nsecond line";
+    assert_eq!(h.commands.seen(), ["echo one", "echo three", "echo four"]);
+    assert_eq!(
+        h.commands.extra_envs(),
+        [
+            env(&[("A", "outer"), ("B", inner)]),
+            env(&[("A", "outer"), ("B", "outer")]),
+            env(&[]),
+        ]
+    );
+    assert_eq!(
+        h.commands.shells()[0].extra_env,
+        env(&[("A", "call"), ("B", inner)])
+    );
+    // No node for the env scope: its values may be secrets.
+    assert!(
+        h.opened()
+            .iter()
+            .all(|(_, _, kind, _)| *kind == NodeKind::Cmd),
+        "{:?}",
+        h.opened()
+    );
+}
+
+#[test]
+fn a_worktree_scope_moves_the_current_directory_in() {
+    let h = Harness::new(
+        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := fs.read(\"notes.md\")\n  $ printf %s #{p}\n}\nsh(\"after\")",
+        "",
+    );
+    h.fs.put("/wt/run1/notes.md", "wt ✓ notes\n日本");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.worktrees.created(), ["origin/master"]);
+    let dirs: Vec<PathBuf> = h
+        .commands
+        .shells()
+        .into_iter()
+        .map(|call| call.working_dir)
+        .collect();
+    assert_eq!(dirs, [PathBuf::from("/wt/run1"), PathBuf::from("/work")]);
+    assert_eq!(h.commands.seen(), ["printf %s 'wt ✓ notes\n日本'"]);
+    let (_, _, kind) = h.node("origin/master");
+    assert_eq!(kind, NodeKind::Worktree);
+    assert_eq!(h.closed("origin/master").0, NodeStatus::Ok);
+}
+
+#[test]
+fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
+    // The checker keeps a scope value out of anywhere but `with`, and `@test/kanban`
+    // declares no withable, so both are hand-built.
+    let h = Harness::new("$ echo a", "");
+    let interp = h.interp(&h.commands);
+    let seams = Seams {
+        interp: &interp,
+        commands: &h.commands,
+        process: &h.process,
+        clock: &h.clock,
+        fs: &h.fs,
+        procs: &h.config.workflows,
+        queues: &h.queues,
+    };
+    let evaluator = Evaluator {
+        seams: &seams,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+    };
+    let mut frame = Frame::new(PathBuf::from("afkd.conf"), 3);
+    let plugin = ir::Expr::Call {
+        callee: Callee::Plugin {
+            install: "@test/kanban".into(),
+            action: "lock".into(),
+        },
+        args: Vec::new(),
+    };
+    let Err(Fault(message)) = evaluator.withable(&mut frame, &plugin, &h.ctx()) else {
+        panic!("a plugin withable ran");
+    };
+    assert_eq!(
+        message,
+        "afkd.conf:3: plugin withable `lock` cannot run yet (lang-v2 §16.3)"
+    );
+    let worktree = ir::Expr::Call {
+        callee: Callee::Std {
+            ns: Some("git"),
+            name: "worktree",
+        },
+        args: Vec::new(),
+    };
+    assert_eq!(
+        evaluator.eval(&mut frame, &worktree, &h.ctx()),
+        Err(Fault(
+            "afkd.conf:3: a scope is only valid directly after with (lang-v2 §15.1)".into()
+        ))
+    );
+}
+
+// --- §7.7 `parallel` -------------------------------------------------------------------
+
+/// How long a gated double waits before it gives up, so a regression fails rather
+/// than hangs.
+const GATE_BOUND: Duration = Duration::from_secs(5);
+
+/// What [`GatedCommands`] and [`GatedGroups`] share.
+#[derive(Default)]
+struct GateState {
+    /// The `meet` barrier's generation, and the arrivals in it so far.
+    generation: u64,
+    arrived: usize,
+    /// The commands running now, and the most that ever ran at once.
+    in_flight: usize,
+    peak: usize,
+    /// Whether a `slow` has started.
+    slow_started: bool,
+    /// The run tokens `terminate_group` was called with.
+    terminated: Vec<String>,
+}
+
+#[derive(Default)]
+struct Gate {
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+impl Gate {
+    fn lock(&self) -> MutexGuard<'_, GateState> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Waits at most [`GATE_BOUND`] for `done` to hold: the guard, and whether it did.
+    fn wait<'g>(
+        &self,
+        state: MutexGuard<'g, GateState>,
+        done: impl Fn(&GateState) -> bool,
+    ) -> (MutexGuard<'g, GateState>, bool) {
+        let (state, _) = self
+            .changed
+            .wait_timeout_while(state, GATE_BOUND, |state| !done(state))
+            .unwrap_or_else(|p| p.into_inner());
+        let held = done(&state);
+        (state, held)
+    }
+}
+
+/// A [`CommandRunner`] whose `$` lines wait on a [`Gate`] by their first word: `meet N`
+/// until N lines of its generation have arrived, `fail` until a `slow` has started
+/// and then exits 1, `slow` until its own run token is terminated and then ends by a
+/// signal. Anything else exits 0; a wait that runs out exits 124.
+struct GatedCommands {
+    gate: Arc<Gate>,
+    /// Each line run, and the run token it ran under.
+    seen: Mutex<Vec<(String, String)>>,
+}
+
+impl GatedCommands {
+    fn new(gate: &Arc<Gate>) -> Self {
+        Self {
+            gate: Arc::clone(gate),
+            seen: Mutex::default(),
+        }
+    }
+
+    fn seen(&self) -> Vec<(String, String)> {
+        self.seen.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    #[track_caller]
+    fn token_of(&self, cmd: &str) -> String {
+        self.seen()
+            .into_iter()
+            .find(|(line, _)| line == cmd)
+            .unwrap_or_else(|| panic!("{cmd} never ran"))
+            .1
+    }
+
+    fn peak(&self) -> usize {
+        self.gate.lock().peak
+    }
+}
+
+impl CommandRunner for GatedCommands {
+    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+        let token = ctx.run_token.as_str().to_string();
+        self.seen
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((cmd.to_string(), token.clone()));
+        let mut state = self.gate.lock();
+        state.in_flight += 1;
+        state.peak = state.peak.max(state.in_flight);
+        let mut words = cmd.split_whitespace();
+        let (mut state, status) = match words.next() {
+            Some("meet") => {
+                let n: usize = words.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+                let generation = state.generation;
+                state.arrived += 1;
+                if state.arrived == n {
+                    state.generation += 1;
+                    state.arrived = 0;
+                    self.gate.changed.notify_all();
+                    (state, CommandStatus::ok())
+                } else {
+                    let (state, met) = self.gate.wait(state, |s| s.generation != generation);
+                    let status = if met {
+                        CommandStatus::ok()
+                    } else {
+                        CommandStatus::code(124)
+                    };
+                    (state, status)
+                }
+            }
+            Some("fail") => {
+                let (state, _) = self.gate.wait(state, |s| s.slow_started);
+                (state, CommandStatus::code(1))
+            }
+            Some("slow") => {
+                state.slow_started = true;
+                self.gate.changed.notify_all();
+                let (state, cut) = self.gate.wait(state, |s| s.terminated.contains(&token));
+                let status = if cut {
+                    CommandStatus::signalled()
+                } else {
+                    CommandStatus::code(124)
+                };
+                (state, status)
+            }
+            _ => (state, CommandStatus::ok()),
+        };
+        state.in_flight -= 1;
+        CommandOutcome {
+            status,
+            ..CommandOutcome::ok()
+        }
+    }
+
+    fn spawn_detached(&self, _: &str, _: &RunContext) -> bool {
+        true
+    }
+
+    fn run_shell(&self, _: &ShellRequest, _: &RunContext) -> ShellOutcome {
+        ShellOutcome::ok()
+    }
+}
+
+/// A [`ProcessGroups`] recording each `terminate_group` and marking its token
+/// terminated on the [`Gate`].
+struct GatedGroups {
+    gate: Arc<Gate>,
+    terminated: Mutex<Vec<(String, Duration)>>,
+}
+
+impl GatedGroups {
+    fn new(gate: &Arc<Gate>) -> Self {
+        Self {
+            gate: Arc::clone(gate),
+            terminated: Mutex::default(),
+        }
+    }
+
+    fn terminated(&self) -> Vec<(String, Duration)> {
+        self.terminated
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
+
+impl ProcessGroups for GatedGroups {
+    fn kill_group(&self, _: &str) {}
+
+    fn kill_group_now(&self, _: &str) {}
+
+    fn terminate_group(&self, token: &str, grace: Duration) {
+        self.terminated
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((token.to_string(), grace));
+        self.gate.lock().terminated.push(token.to_string());
+        self.gate.changed.notify_all();
+    }
+
+    fn kill_all(&self) {}
+}
+
+#[test]
+fn parallel_max_one_runs_branches_in_written_order() {
+    let h = Harness::new(
+        "parallel(max=1) for n in [ 3, 1, 2 ] {\n  $ echo #{n}\n}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '3'", "echo '1'", "echo '2'"]);
+    let (id, _, kind) = h.node("parallel(max=1)");
+    assert_eq!(kind, NodeKind::Parallel);
+    let branches: Vec<(Option<u64>, String)> = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, _, label)| label.starts_with("branch"))
+        .map(|(_, parent, _, label)| (parent, label))
+        .collect();
+    assert_eq!(
+        branches,
+        [
+            (Some(id), "branch 1".to_string()),
+            (Some(id), "branch 2".to_string()),
+            (Some(id), "branch 3".to_string()),
+        ]
+    );
+    assert_eq!(h.closed("parallel(max=1)").0, NodeStatus::Ok);
+}
+
+#[test]
+fn parallel_max_caps_branches_in_flight() {
+    // `meet 2` releases its branches in pairs, so under `max=2` the first two meet,
+    // then the third waits for the fourth, which starts once one of the first two
+    // ends. Uncapped, all four would be in flight at once; capped at one, the first
+    // would wait alone and time out.
+    let h = Harness::new(
+        "parallel(max=2) {\n  $ meet 2\n  $ meet 2\n  $ meet 2\n  $ meet 2\n}",
+        "",
+    );
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate);
+    assert_eq!(
+        h.run_gated(&commands, &h.process, &h.ctx()),
+        Signal::Proceed
+    );
+    assert_eq!(commands.seen().len(), 4);
+    assert_eq!(commands.peak(), 2);
+}
+
+#[test]
+fn parallel_without_max_starts_every_branch_at_once() {
+    // One generation of three: only released once all three are in flight.
+    let h = Harness::new("parallel {\n  $ meet 3\n  $ meet 3\n  $ meet 3\n}", "");
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate);
+    assert_eq!(
+        h.run_gated(&commands, &h.process, &h.ctx()),
+        Signal::Proceed
+    );
+    assert_eq!(commands.peak(), 3);
+    assert_eq!(h.node("parallel").2, NodeKind::Parallel);
+}
+
+#[test]
+fn a_runtime_max_below_one_fails() {
+    let h = Harness::new("m := 0\nparallel(max=m) {\n  $ echo a\n}", "");
+    assert_eq!(
+        h.run(),
+        h.fault("parallel(max=m)", "max must be at least 1, not 0")
+    );
+    assert!(h.commands.seen().is_empty());
+}
+
+#[test]
+fn the_first_failing_branch_cancels_the_rest() {
+    let h = Harness::new(
+        "parallel(max=2) {\n  $ slow\n  $ fail\n  $ echo never\n}\n$ echo after",
+        "",
+    );
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate);
+    let groups = GatedGroups::new(&gate);
+    assert_eq!(
+        h.run_gated(&commands, &groups, &h.ctx()),
+        h.fault("$ fail", "command failed: fail (exit status 1)")
+    );
+    let ran: Vec<String> = commands.seen().into_iter().map(|(cmd, _)| cmd).collect();
+    assert_eq!(ran.len(), 2, "{ran:?}");
+    // Only the sibling still running is terminated, by its own token, with §7.7's grace.
+    assert_eq!(
+        groups.terminated(),
+        [(commands.token_of("slow"), Duration::from_secs(10))]
+    );
+    assert_eq!(h.closed("branch 1").0, NodeStatus::Killed);
+    assert_eq!(h.closed("branch 2").0, NodeStatus::Failed);
+    assert!(h
+        .opened()
+        .iter()
+        .all(|(_, _, _, label)| label != "branch 3"));
+    assert_eq!(h.closed("parallel(max=2)").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_branch_send_runs_under_the_branch_token() {
+    let h = Harness::new(
+        "parallel {\n  builder <- \"review the ünï 日本 diff\"\n  $ echo b\n}",
+        AGENTS,
+    );
+    h.worker.push(RunOutcome::finished());
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate);
+    assert_eq!(
+        h.run_gated(&commands, &h.process, &h.ctx()),
+        Signal::Proceed
+    );
+    let sent = h.worker.tasks()[0].run_token.clone();
+    let echoed = commands.token_of("echo b");
+    let mut tokens = [sent.as_str(), echoed.as_str()];
+    tokens.sort_unstable();
+    assert_eq!(tokens, ["run1+1", "run1+2"]);
+}
+
+#[test]
+fn branch_tokens_are_unique_across_slots_of_one_run() {
+    // Two runs of the code over one context are two slots of one run: a fresh
+    // evaluator each, one counter between them.
+    let h = Harness::new("parallel {\n  $ echo a\n  $ echo b\n}", "");
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate);
+    let ctx = h.ctx();
+    assert_eq!(h.run_gated(&commands, &h.process, &ctx), Signal::Proceed);
+    assert_eq!(h.run_gated(&commands, &h.process, &ctx), Signal::Proceed);
+    let tokens: BTreeSet<String> = commands.seen().into_iter().map(|(_, t)| t).collect();
+    assert_eq!(
+        tokens,
+        BTreeSet::from(["run1+1", "run1+2", "run1+3", "run1+4"].map(String::from))
+    );
+}
+
+#[test]
+fn branches_get_copies_of_outer_locals() {
+    let h = Harness::new(
+        "xs := [ \"ünï\" ]\nparallel {\n  {\n    ys := xs\n    ys += [ \"日本\" ]\n    $ echo #{len(ys)}\n  }\n  $ echo #{len(xs)}\n}\n$ echo #{len(xs)}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let seen = h.commands.seen();
+    let mut branches = seen[..2].to_vec();
+    branches.sort();
+    assert_eq!(branches, ["echo '1'", "echo '2'"]);
+    assert_eq!(seen[2], "echo '1'");
+}
+
+#[test]
+fn parallel_for_binds_each_item_in_its_own_branch() {
+    let h = Harness::new(
+        "parallel for i, v in [ \"ünï 日本\", \"two\\nlines\" ] {\n  $ echo #{i} #{v}\n}\nparallel for k, v in { b: \"\", a: \"x y\" } {\n  $ echo #{k} #{v}\n}\nparallel for n in 2..<4 {\n  $ echo #{n}\n}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let mut seen = h.commands.seen();
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            "echo '0' 'ünï 日本'",
+            "echo '1' 'two\nlines'",
+            "echo '2'",
+            "echo '3'",
+            "echo 'a' 'x y'",
+            "echo 'b' ''",
+        ]
+    );
+}
+
+#[test]
+fn branches_inherit_the_enclosing_scopes() {
+    let h = Harness::new(
+        "with env.vars({ K: \"v\" }) {\n  parallel {\n    $ echo a\n    $ echo b\n  }\n}\n$ echo after",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let envs = h.commands.extra_envs();
+    assert!(envs[..2]
+        .iter()
+        .all(|env| env.get("K").map(String::as_str) == Some("v")));
+    assert!(envs[2].is_empty());
+}
+
+#[test]
+fn a_worktree_in_each_branch_gets_its_own_branch() {
+    let h = Harness::new(
+        "parallel {\n  with git.worktree(\"main\") {\n    sh(\"make\")\n  }\n  with git.worktree(\"main\") {\n    sh(\"make\")\n  }\n}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.worktrees.created().len(), 2);
+    assert_eq!(h.worktrees.teardown_count(), 2);
+    let mut dirs: Vec<PathBuf> = h
+        .commands
+        .shells()
+        .into_iter()
+        .map(|call| call.working_dir)
+        .collect();
+    dirs.sort();
+    assert_eq!(
+        dirs,
+        [PathBuf::from("/wt/run1+1"), PathBuf::from("/wt/run1+2")]
+    );
 }
 
 // --- §7.9: a failure fails the run when nothing uses it ------------------------------

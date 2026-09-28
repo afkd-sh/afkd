@@ -59,21 +59,47 @@
 //!   naming git's stderr.
 //! - **`env[name]`** reads the daemon's environment when evaluated; unset or empty is
 //!   absent, and a value that is not unicode fails the run.
+//! - **A `with` scope tears down on every way out** (§15, §19.7): `with sandbox(s)`
+//!   pushes the sandbox onto the context's confinement stack, so nested ones stack outer
+//!   to inner and the spawn chokepoint takes their meet (§10.2); `with
+//!   git.worktree(rev)` is v1's `in_worktree`, its node, narration and teardown
+//!   included; `with env.vars(m)` overlays the context's environment, the inner scope
+//!   winning. The body's end, `return`, `break`, `fail`, a failure and a stop all leave
+//!   through the teardown, and nested scopes unwind innermost first.
+//! - **`with env.vars` opens no trace node**, as v1's `in_env` opens none: its values
+//!   may be secrets, and there is no node kind for it. That is a known gap against
+//!   §19.8's one node per `with` scope.
+//! - **A `parallel` branch runs under a run token of its own**, `<run>+<n>`, `n` drawn
+//!   from the run's counter (`RunContext::branch_seq`), so it is unique across every
+//!   slot and nested `parallel` of one run. The branch's commands, agents and worktree
+//!   branch are keyed by it, and it is the `run_token` its worker is handed; a kill
+//!   aimed at the run still reaches it (`RunToken::covers`). A `with git.worktree`
+//!   directly inside another in one branch reuses the token, so its worktree cannot be
+//!   cut and the inner `with` fails, as v1's nested `in_worktree` does.
+//! - **The first failing branch cancels the rest** (§7.7): no further branch starts,
+//!   the branches' stop is flipped so each ends `stopped` at its next statement, and
+//!   every branch still running has its process groups, its agents' included, sent
+//!   SIGTERM, then SIGKILL after 10s. The statement fails with that first branch's own
+//!   fault; the others' are dropped.
+//! - **`parallel`'s node** is a `Parallel` node labelled `parallel`, or
+//!   `parallel(max=N)`; each branch that started is a child `branch <i>`, 1-based in
+//!   written or iteration order, closed `Killed` when it ended after being cancelled.
 //! - **What a later change builds fails the run** with a located message naming the
-//!   construct and its section: `parallel`, `with`, the withables `sandbox(…)`,
-//!   `git.worktree(…)` and `env.vars(…)`, and plugin actions and values.
+//!   construct and its section: plugin actions, values and withables.
 
 mod agent;
 mod expr;
 mod frame;
+mod parallel;
+mod scope;
 mod stdlib;
 mod value;
 
 #[cfg(test)]
 mod tests;
 
-use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use afkd_config::{Queue, Step, Workflow};
@@ -88,7 +114,9 @@ use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
 use crate::interp::{add_opt, Interpreter};
 use crate::narrate::signal_name;
+use crate::process::ProcessGroups;
 use crate::signal::Signal;
+use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 use frame::{located, Frame, PathStep};
@@ -100,6 +128,8 @@ pub(crate) struct Seams<'a> {
     pub(crate) interp: &'a Interpreter<'a>,
     /// Runs `$` lines, `sh(...)` and `git.*`.
     pub(crate) commands: &'a (dyn CommandRunner + Sync),
+    /// Stops the process groups of a `parallel`'s cancelled branches.
+    pub(crate) process: &'a (dyn ProcessGroups + Sync),
     /// Times proc calls.
     pub(crate) clock: &'a (dyn Clock + Sync),
     /// Reads files and answers the `fs.*` predicates.
@@ -154,8 +184,8 @@ enum Ctl {
 pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
     let evaluator = Evaluator {
         seams,
-        usage: Cell::default(),
-        deferred: RefCell::default(),
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
     };
     let signal = if code.params.is_empty() {
         let mut frame = Frame::new(code.file.clone(), code.line);
@@ -171,14 +201,14 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
         );
         Signal::Fault(reason)
     };
-    for action in evaluator.deferred.take() {
+    for action in std::mem::take(&mut *lock(&evaluator.deferred)) {
         if action.family {
             ctx.control.send_family(action.command);
         } else {
             ctx.control.send(action.command);
         }
     }
-    let usage = evaluator.usage.get();
+    let usage = *lock(&evaluator.usage);
     Ran {
         signal,
         cost: usage.cost,
@@ -187,13 +217,14 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
     }
 }
 
-/// Runs statements and evaluates expressions over the borrowed seams.
+/// Runs statements and evaluates expressions over the borrowed seams. `Sync`, so the
+/// branches of a `parallel` share it.
 struct Evaluator<'s, 'a> {
     seams: &'s Seams<'a>,
-    /// The usage of every send so far, the procs' included.
-    usage: Cell<Usage>,
+    /// The usage of every send so far, the procs' and the branches' included.
+    usage: Mutex<Usage>,
     /// The actions on the running service, in the order they were called.
-    deferred: RefCell<Vec<SelfAction>>,
+    deferred: Mutex<Vec<SelfAction>>,
 }
 
 impl Evaluator<'_, '_> {
@@ -256,12 +287,10 @@ impl Evaluator<'_, '_> {
                 _ => {}
             },
             StmtKind::Shell(parts) => self.dollar(frame, parts, ctx)?,
-            StmtKind::Parallel { .. } => {
-                return Err(frame.fault("`parallel` cannot run yet (lang-v2 §7.7)"))
+            StmtKind::Parallel { max, body } => {
+                return self.parallel(frame, max.as_ref(), body, ctx)
             }
-            StmtKind::With { .. } => {
-                return Err(frame.fault("`with` cannot run yet (lang-v2 §7.8)"))
-            }
+            StmtKind::With { scope, body } => return self.with_(frame, scope, body, ctx),
         }
         Ok(Ctl::Next)
     }
@@ -295,21 +324,7 @@ impl Evaluator<'_, '_> {
                 }
             }
             Iter::Expr(iter) => {
-                let items: Vec<(Val, Val)> = match self.eval(frame, iter, ctx)? {
-                    Val::List(items) => items
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, item)| (Val::Int(i64::try_from(i).unwrap_or(i64::MAX)), item))
-                        .collect(),
-                    Val::Map(entries) => entries
-                        .into_iter()
-                        .map(|(key, value)| (Val::Str(key), value))
-                        .collect(),
-                    other => {
-                        return Err(frame.fault(format!("cannot iterate {}", other.describe())))
-                    }
-                };
-                for (key, value) in items {
+                for (key, value) in self.pairs(frame, iter, ctx)? {
                     match self.iteration(frame, stmt, key, value, ctx)? {
                         Ctl::Next => {}
                         Ctl::Break => break,
@@ -321,8 +336,29 @@ impl Evaluator<'_, '_> {
         Ok(Ctl::Next)
     }
 
-    /// One pass of `stmt`'s body with fresh loop variables: one name binds the value,
-    /// a second puts the key or index in front.
+    /// The collection a `for` iterates, evaluated once, as `(index or key, value)`
+    /// pairs in iteration order: a list's by index, a map's by key.
+    fn pairs(
+        &self,
+        frame: &mut Frame,
+        iter: &ir::Expr,
+        ctx: &RunContext,
+    ) -> Result<Vec<(Val, Val)>, Fault> {
+        match self.eval(frame, iter, ctx)? {
+            Val::List(items) => Ok(items
+                .into_iter()
+                .enumerate()
+                .map(|(i, item)| (Val::Int(i64::try_from(i).unwrap_or(i64::MAX)), item))
+                .collect()),
+            Val::Map(entries) => Ok(entries
+                .into_iter()
+                .map(|(key, value)| (Val::Str(key), value))
+                .collect()),
+            other => Err(frame.fault(format!("cannot iterate {}", other.describe()))),
+        }
+    }
+
+    /// One pass of `stmt`'s body with fresh loop variables.
     fn iteration(
         &self,
         frame: &mut Frame,
@@ -332,15 +368,7 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Ctl, Fault> {
         frame.push();
-        let bound: Vec<Val> = match stmt.binds.len() {
-            1 => vec![value],
-            _ => vec![key, value],
-        };
-        for (name, value) in stmt.binds.iter().zip(bound) {
-            if let Some(name) = name {
-                frame.declare(name, value);
-            }
-        }
+        bind_loop(frame, stmt, key, value);
         let ctl = self.stmts(frame, &stmt.body.stmts, ctx);
         frame.pop();
         ctl
@@ -499,19 +527,7 @@ impl Evaluator<'_, '_> {
             Some(Val::Str(dir)) => Some(ctx.resolve_path(&dir)),
             Some(other) => return Err(frame.fault(expected("cwd", "a string", &other))),
         };
-        let mut vars = BTreeMap::new();
-        match env {
-            None => {}
-            Some(Val::Map(entries)) => {
-                for (name, value) in entries {
-                    match value {
-                        Val::Str(value) => vars.insert(name, value),
-                        other => return Err(frame.fault(expected("env", "a string", &other))),
-                    };
-                }
-            }
-            Some(other) => return Err(frame.fault(expected("env", "a map", &other))),
-        }
+        let vars = vars(frame, env, "env")?;
         let req = ShellRequest {
             cmd,
             cwd,
@@ -576,12 +592,12 @@ impl Evaluator<'_, '_> {
 
     /// Folds a send's usage into the run's.
     fn fold_usage(&self, cost: f64, turns: Option<u32>, tokens: Option<u64>) {
-        let usage = self.usage.get();
-        self.usage.set(Usage {
+        let mut usage = lock(&self.usage);
+        *usage = Usage {
             cost: usage.cost + cost,
             turns: add_opt(usage.turns, turns),
             tokens: add_opt(usage.tokens, tokens),
-        });
+        };
     }
 
     /// `delete_key(m, key)` (§6.7): `m` is a local, or a field or item of one.
@@ -683,6 +699,38 @@ impl Evaluator<'_, '_> {
             other => Err(frame.fault(format!("expected a string, not {}", other.describe()))),
         }
     }
+}
+
+/// Declares a `for`'s loop variables in the innermost scope: one name binds the value,
+/// a second puts the key or index in front.
+fn bind_loop(frame: &mut Frame, stmt: &ir::For, key: Val, value: Val) {
+    let bound: Vec<Val> = match stmt.binds.len() {
+        1 => vec![value],
+        _ => vec![key, value],
+    };
+    for (name, value) in stmt.binds.iter().zip(bound) {
+        if let Some(name) = name {
+            frame.declare(name, value);
+        }
+    }
+}
+
+/// An environment map argument, `what`, as the variables it sets: empty when left out.
+fn vars(frame: &Frame, value: Option<Val>, what: &str) -> Result<BTreeMap<String, String>, Fault> {
+    let mut vars = BTreeMap::new();
+    match value {
+        None => {}
+        Some(Val::Map(entries)) => {
+            for (name, value) in entries {
+                match value {
+                    Val::Str(value) => vars.insert(name, value),
+                    other => return Err(frame.fault(expected(what, "a string", &other))),
+                };
+            }
+        }
+        Some(other) => return Err(frame.fault(expected(what, "a map", &other))),
+    }
+    Ok(vars)
 }
 
 /// `what` given a value of the wrong kind, which the checker rules out.

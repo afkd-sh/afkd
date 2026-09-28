@@ -24,7 +24,9 @@ pub(crate) enum PathStep {
     Index(i64),
 }
 
-/// The locals of one proc call or slot run.
+/// The locals of one proc call or slot run. `Clone` copies every local, as a
+/// `parallel` branch starts from a copy of its statement's (§7.7).
+#[derive(Clone)]
 pub(crate) struct Frame {
     /// The file the code is written in.
     pub(crate) file: PathBuf,

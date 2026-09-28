@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::control::ControlHandle;
@@ -28,8 +29,9 @@ use crate::sync::StopToken;
 use crate::trace::TraceHandle;
 use crate::worktree::BackingStore;
 
-/// A unique token naming one run (used for the per-run worktree branch and for
-/// per-run identity in logs).
+/// A unique token naming one run, or one `parallel` branch of it (`<run>+<n>`, still
+/// prefixed by the run's name): used for the per-run worktree branch, as the key its
+/// process groups are registered under, and for per-run identity in logs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RunToken(String);
 
@@ -42,6 +44,21 @@ impl RunToken {
     /// The token as a string slice.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The token of this run's (or branch's) `n`th `parallel` branch: `run1+3`, and
+    /// `run1+3+5` for a branch nested inside it (lang-v2 §7.7).
+    pub fn branch(&self, n: usize) -> RunToken {
+        RunToken(format!("{}+{n}", self.0))
+    }
+
+    /// Whether `token` is `owner` or a branch token derived from it at any depth, so
+    /// a kill aimed at a run also reaches every `parallel` branch it runs. `run1`
+    /// covers `run1+2` and `run1+2+1`, never `run10`.
+    pub fn covers(owner: &str, token: &str) -> bool {
+        token
+            .strip_prefix(owner)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('+'))
     }
 }
 
@@ -195,6 +212,10 @@ pub struct RunContext {
     /// which resolves an `@{run:thread}` session key against it; the interpreter carries
     /// it onto the worker task with `.with_claim(ctx.claim.clone())`.
     pub claim: Option<String>,
+    /// The run's `parallel` branch counter (lang-v2 §7.7), shared by every clone of
+    /// the context: each branch token is drawn from it, so no two branches anywhere
+    /// in one run, across its slots and nested `parallel`s, share a token.
+    pub(crate) branch_seq: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for RunContext {
@@ -219,6 +240,7 @@ impl std::fmt::Debug for RunContext {
             .field("trace_node", &self.trace_node)
             .field("inbox", &self.inbox)
             .field("claim", &self.claim)
+            .field("branch_seq", &self.branch_seq)
             .finish()
     }
 }
@@ -248,6 +270,23 @@ impl RunContext {
             trace_node: None,
             inbox: Inbox::detached(),
             claim: None,
+            branch_seq: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    /// The token for the next `parallel` branch of this run: [`RunToken::branch`] of
+    /// this context's token, numbered by the run's shared counter.
+    pub(crate) fn next_branch_token(&self) -> RunToken {
+        let n = self.branch_seq.fetch_add(1, Ordering::Relaxed) + 1;
+        self.run_token.branch(n)
+    }
+
+    /// A copy of this context running under `token`, a `parallel` branch's, so the
+    /// branch's worktrees, commands and agents are keyed by it.
+    pub(crate) fn with_run_token(&self, token: RunToken) -> Self {
+        Self {
+            run_token: token,
+            ..self.clone()
         }
     }
 
@@ -650,6 +689,39 @@ mod tests {
         assert!(
             matches!(rx.recv().unwrap().command, ServiceControl::Restart { name } if name == "svc")
         );
+    }
+
+    #[test]
+    fn a_run_token_covers_itself_and_its_branches_only() {
+        for token in ["run1", "run1+1", "run1+1+3"] {
+            assert!(RunToken::covers("run1", token), "{token}");
+        }
+        for token in ["run10", "run1-1", "run", "run10+1"] {
+            assert!(!RunToken::covers("run1", token), "{token}");
+        }
+        assert!(RunToken::covers("run1+1", "run1+1+3"));
+        assert!(!RunToken::covers("run1+1", "run1+10"));
+    }
+
+    #[test]
+    fn branch_tokens_nest() {
+        let token = RunToken::new("run1").branch(1).branch(3);
+        assert_eq!(token.as_str(), "run1+1+3");
+    }
+
+    #[test]
+    fn branch_tokens_are_unique_across_clones_of_one_run() {
+        // Every clone shares the run's counter, a branch's own context included, so a
+        // later slot or a nested `parallel` never reuses a number.
+        let c = ctx();
+        let first = c.next_branch_token();
+        let second = c.with_node(7).next_branch_token();
+        let nested = c.with_run_token(second.clone()).next_branch_token();
+        assert_eq!(
+            [first.as_str(), second.as_str(), nested.as_str()],
+            ["run1+1", "run1+2", "run1+2+3"]
+        );
+        assert_eq!(ctx().next_branch_token().as_str(), "run1+1");
     }
 
     #[test]
