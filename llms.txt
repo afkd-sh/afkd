@@ -1343,7 +1343,7 @@ Trello, Gitea, GitLab and GitHub triggers are plugins, not compiled in. Install 
 you use and its kinds become trigger kinds like any other:
 
 ```text
-afkd install @afkd/trello    # the trello kind
+afkd install @afkd/trello    # trello_card
 afkd install @afkd/gitea     # gitea_issue, gitea_pr
 afkd install @afkd/gitlab    # gitlab_issue, gitlab_mr
 afkd install @afkd/github    # github_issue, github_pr

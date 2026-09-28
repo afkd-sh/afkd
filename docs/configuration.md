@@ -991,7 +991,7 @@ afkd install @afkd/gitlab
 afkd install @afkd/github
 ```
 
-- [`@afkd/trello`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/trello#readme) provides the trello kind;
+- [`@afkd/trello`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/trello#readme) provides trello_card;
 - [`@afkd/gitea`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/gitea#readme) provides gitea_issue and gitea_pr;
 - [`@afkd/gitlab`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/gitlab#readme) provides gitlab_issue and gitlab_mr;
 - [`@afkd/github`](https://github.com/afkd-sh/afkd-plugins/tree/main/@afkd/github#readme) provides github_issue and github_pr.
