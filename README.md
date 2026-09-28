@@ -139,10 +139,10 @@ x stop     + widen      i info        v grouped                 ? help
 t run now  - narrow     Enter peek    b busy ○                  q quit
 ```
 
-## The workspace — 12 product crates
+## The workspace — 13 product crates
 
-Twelve product crates, grouped core → effects → backends → vendor → frontend and
-anchored to the members list in [`Cargo.toml:3-30`](Cargo.toml#L3). The dependency
+Thirteen product crates, grouped core → effects → backends → vendor → frontend and
+anchored to the members list in [`Cargo.toml:3-31`](Cargo.toml#L3). The dependency
 arrows only point one way, and the rule the layering enforces is that the core
 knows no vendor: nothing in `config`, `engine`, `sandbox` or `system` may name
 Claude, Codex, or Bubblewrap. Issue trackers are not in the workspace at all: each is a
@@ -151,7 +151,7 @@ plugin an operator installs. `xtask` is dev tooling and sits outside the DAG.
 ```mermaid
 flowchart TD
   subgraph core["core — pure logic, vendor-blind"]
-    config[config]; config_derive[config-derive]; engine[engine]; sandbox[sandbox]
+    config[config]; config_derive[config-derive]; lang[lang]; engine[engine]; sandbox[sandbox]
   end
   subgraph effects["effects"]
     system[system]
@@ -172,6 +172,7 @@ flowchart TD
 |---|---|
 | [`config`](crates/config) | the DSL: lex → grammar → resolve → validate |
 | [`config-derive`](crates/config-derive) | proc-macro: derives `StripSpans` over the config model |
+| [`lang`](crates/lang) | config language v2 ([spec](docs/lang-v2.md)): the lexer and diagnostics so far; not wired into the daemon yet |
 | [`engine`](crates/engine) | the step interpreter, the trigger seam, the supervisor |
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |
 | [`system`](crates/system) | effectful adapters: command, fs, git worktree, clock, signal |

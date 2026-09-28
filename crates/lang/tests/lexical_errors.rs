@@ -1,0 +1,335 @@
+//! Each lexer-level error of lang-v2 §18.2's "Lexical" row, and the v1 habits the
+//! lexer catches on the way, as the full §18.1 text a user reads.
+//!
+//! The row's three separator checks — a missing `;` between same-line statements, a
+//! missing comma, the trailing-comma rule — need the grammar to tell a setting from an
+//! expression and a map from a block, so the parser raises them (§21.2 files them as
+//! their own work item); this lexer only emits the `Newline`, `;` and `,` tokens and the
+//! bracket-aware newlines they are checked from.
+
+mod support;
+
+use afkd_lang::{lex, TokenKind};
+
+#[track_caller]
+fn assert_diagnostics(src: &str, expected: &str) {
+    assert_eq!(support::diagnostics(src), expected, "for {src:?}");
+}
+
+#[test]
+fn an_unknown_escape() {
+    assert_diagnostics(
+        "greeting :: \"hi\\q there\"\n",
+        r#"kanban/main.conf:1:16: error: unknown escape `\q`
+greeting :: "hi\q there"
+               ^^
+  hint: the escapes are `\"`, `\\`, `\n` and `\t`
+"#,
+    );
+    // The string still lexes, keeping the pair as written.
+    assert_eq!(support::text(&lex("\"hi\\q\"").tokens[0].kind), "hi\\q");
+}
+
+#[test]
+fn an_unterminated_string_at_a_line_end_and_at_the_end_of_the_file() {
+    let expected = r#"kanban/main.conf:1:13: error: unterminated string
+greeting :: "hi there
+            ^^^^^^^^^
+  hint: a "..." string ends on its own line; use a backtick string for multi-line text
+"#;
+    assert_diagnostics("greeting :: \"hi there\n", expected);
+    assert_diagnostics("greeting :: \"hi there", expected);
+    // CRLF: the `\r` is neither underlined nor shown.
+    assert_diagnostics("greeting :: \"hi there\r\n", expected);
+}
+
+#[test]
+fn an_unterminated_backtick_string() {
+    assert_diagnostics(
+        "prompt :: ``\n  text\n  `\n",
+        r#"kanban/main.conf:1:11: error: unterminated backtick string
+prompt :: ``
+          ^^
+  hint: close it with a line holding exactly 2 backticks
+"#,
+    );
+}
+
+#[test]
+fn a_backtick_string_on_one_line() {
+    assert_diagnostics(
+        "note :: `inline`\n",
+        r#"kanban/main.conf:1:9: error: a backtick string cannot open and close on one line
+note :: `inline`
+        ^^^^^^^^
+  hint: use "..." for one line of text
+"#,
+    );
+    // A double fence closes on the first run of exactly two, past single backticks.
+    assert_diagnostics(
+        "note :: ``a `b` c`` + 1\n",
+        r#"kanban/main.conf:1:9: error: a backtick string cannot open and close on one line
+note :: ``a `b` c`` + 1
+        ^^^^^^^^^^^
+  hint: use "..." for one line of text
+"#,
+    );
+    // Lexing resumes after the closing run.
+    let kinds = support::kinds("note :: `inline` + 1");
+    assert_eq!(
+        kinds[2..],
+        [
+            TokenKind::Invalid,
+            TokenKind::Plus,
+            TokenKind::Int(1),
+            TokenKind::Eof
+        ]
+    );
+}
+
+#[test]
+fn text_after_an_opening_fence() {
+    assert_diagnostics(
+        "note :: `` first\n  second\n  ``\n",
+        r#"kanban/main.conf:1:11: error: an opening fence must end its line
+note :: `` first
+          ^^^^^^
+  hint: start the text on the next line
+"#,
+    );
+}
+
+#[test]
+fn a_line_indented_less_than_its_closing_fence() {
+    // Spaces short of the fence, and a tab where the fence has spaces: both are less.
+    assert_diagnostics(
+        "prompt :: `\n    one\n  two\n\tthree\n    `\n",
+        "kanban/main.conf:3:1: error: line indented less than its closing fence
+  two
+^^^
+  note: the closing fence's indentation is stripped from every line (kanban/main.conf:5)
+kanban/main.conf:4:1: error: line indented less than its closing fence
+\tthree
+^^
+  note: the closing fence's indentation is stripped from every line (kanban/main.conf:5)
+",
+    );
+    // The string still lexes, with what indentation there was stripped.
+    let lexed = lex("prompt :: `\n    one\n  two\n    `\n");
+    assert_eq!(support::text(&lexed.tokens[2].kind), "one\ntwo");
+}
+
+#[test]
+fn invalid_numbers() {
+    assert_diagnostics(
+        "a :: 1_\nb :: 1__0\nc :: 1.5\nd :: 0x1f\ne :: 9223372036854775808\n",
+        "kanban/main.conf:1:6: error: invalid number `1_`
+a :: 1_
+     ^^
+  hint: `_` goes between two digits, as in `1_000`
+kanban/main.conf:2:6: error: invalid number `1__0`
+b :: 1__0
+     ^^^^
+  hint: `_` goes between two digits, as in `1_000`
+kanban/main.conf:3:6: error: invalid number `1.5`
+c :: 1.5
+     ^^^
+  hint: numbers are integers; there are no floats
+kanban/main.conf:4:6: error: invalid number `0x1f`
+d :: 0x1f
+     ^^^^
+  hint: numbers are decimal; there is no hex
+kanban/main.conf:5:6: error: invalid number `9223372036854775808`
+e :: 9223372036854775808
+     ^^^^^^^^^^^^^^^^^^^
+  hint: the largest integer is 9223372036854775807
+",
+    );
+    // Each stands in as one operand.
+    let kinds = support::kinds("1_ + 1.5");
+    assert_eq!(
+        kinds,
+        [
+            TokenKind::Invalid,
+            TokenKind::Plus,
+            TokenKind::Invalid,
+            TokenKind::Eof
+        ]
+    );
+}
+
+#[test]
+fn invalid_durations() {
+    assert_diagnostics(
+        "a :: 1h30m\nb :: 3d\nc :: 5min\nd :: 99999999999999999999s\ne :: 1m30s500ms\n",
+        "kanban/main.conf:1:6: error: invalid duration `1h30m`
+a :: 1h30m
+     ^^^^^
+  hint: a duration has one unit: write `90m`
+kanban/main.conf:2:6: error: invalid duration `3d`
+b :: 3d
+     ^^
+  hint: unknown unit `d`; a duration's unit is `ms`, `s`, `m` or `h`
+kanban/main.conf:3:6: error: invalid duration `5min`
+c :: 5min
+     ^^^^
+  hint: unknown unit `min`; a duration's unit is `ms`, `s`, `m` or `h`
+kanban/main.conf:4:6: error: invalid duration `99999999999999999999s`
+d :: 99999999999999999999s
+     ^^^^^^^^^^^^^^^^^^^^^
+  hint: the duration is too large
+kanban/main.conf:5:6: error: invalid duration `1m30s500ms`
+e :: 1m30s500ms
+     ^^^^^^^^^^
+  hint: a duration has one unit: write `90500ms`
+",
+    );
+}
+
+#[test]
+fn an_unterminated_block_comment() {
+    // The inner `/* … */` closes; the outer one never does.
+    assert_diagnostics(
+        "/* open /* nested */\npackage main\n",
+        "kanban/main.conf:1:1: error: unterminated block comment
+/* open /* nested */
+^^
+  hint: close it with `*/`; block comments nest, so every `/*` needs one
+",
+    );
+}
+
+#[test]
+fn an_unterminated_interpolation_is_one_error_not_a_cascade() {
+    // Read as code, the string's closing `"` would open a second, unterminated string;
+    // only the interpolation is reported.
+    assert_diagnostics(
+        "x :: \"try #{attempt + 1\"\n",
+        "kanban/main.conf:1:11: error: unterminated interpolation
+x :: \"try #{attempt + 1\"
+          ^^
+  hint: close it with `}` on the same line; `##{` writes a literal `#{`
+",
+    );
+}
+
+#[test]
+fn a_v1_comment_and_a_shebang_off_line_one() {
+    // Each is skipped to its line end, so its text raises nothing more.
+    assert_diagnostics(
+        "# v1 comment: \"unclosed\npackage main\n#!/bin/sh\n",
+        "kanban/main.conf:1:1: error: `#` does not start a comment
+# v1 comment: \"unclosed
+^
+  hint: use `//`
+kanban/main.conf:3:1: error: `#!` is only allowed as the first line of a file
+#!/bin/sh
+^^
+",
+    );
+}
+
+#[test]
+fn a_v1_range_and_a_v1_continuation() {
+    assert_diagnostics(
+        "poll :: 2m..3m\nx :: 1 + \\\n  2\n",
+        "kanban/main.conf:1:11: error: `..` is not an operator
+poll :: 2m..3m
+          ^^
+  hint: a jitter range is `2m to 3m`; `..<` is the loop range
+kanban/main.conf:2:10: error: `\\` continues a line only on a `$` line
+x :: 1 + \\
+         ^
+  hint: wrap an expression that spans lines in parentheses
+",
+    );
+}
+
+#[test]
+fn a_dollar_line_off_the_start_of_its_line_and_an_empty_one() {
+    assert_diagnostics(
+        "on_run { $ make }\n",
+        "kanban/main.conf:1:10: error: a `$` line must start its own line
+on_run { $ make }
+         ^
+  hint: put the command on a line of its own; after `$`, `//`, `;` and `}` are the shell's
+",
+    );
+    assert_diagnostics(
+        "on_run {\n  $  \n}\n",
+        "kanban/main.conf:2:3: error: a `$` line needs a command\n  $  \n  ^\n",
+    );
+}
+
+#[test]
+fn stray_characters_and_a_non_ascii_identifier() {
+    assert_diagnostics(
+        "x :: a ? b & c @ d\n名前 :: café\n",
+        "kanban/main.conf:1:8: error: unexpected `?`
+x :: a ? b & c @ d
+       ^
+  hint: `??` gives a default for an absent value
+kanban/main.conf:1:12: error: unexpected `&`
+x :: a ? b & c @ d
+           ^
+  hint: `&&` is logical and
+kanban/main.conf:1:16: error: unexpected character `@`
+x :: a ? b & c @ d
+               ^
+kanban/main.conf:2:1: error: invalid identifier `名前`
+名前 :: café
+^^^^
+  hint: an identifier is ASCII letters, digits and `_`
+kanban/main.conf:2:7: error: invalid identifier `café`
+名前 :: café
+        ^^^^
+  hint: an identifier is ASCII letters, digits and `_`
+",
+    );
+}
+
+#[test]
+fn every_error_in_a_file_is_reported_in_source_order() {
+    // One of each kind, interleaved with good lines, the interpolation's inner error
+    // raised after its string's own in lexing order: all of them come back, sorted.
+    let src = "package main\n\
+               a :: \"#{x ?? 1_} \\q\"\n\
+               b :: `one`\n\
+               c :: 3d\n\
+               # old comment\n\
+               d :: `\n    deep\n  shallow\n    `\n\
+               e :: 0..3\n\
+               f :: \"open\n\
+               ok :: 1\n";
+    let lexed = lex(src);
+    let found: Vec<_> = lexed
+        .diagnostics
+        .iter()
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "invalid number `1_`",
+            "unknown escape `\\q`",
+            "a backtick string cannot open and close on one line",
+            "invalid duration `3d`",
+            "`#` does not start a comment",
+            "line indented less than its closing fence",
+            "`..` is not an operator",
+            "unterminated string",
+        ]
+    );
+    // And the good line after them all still lexes.
+    let tail: Vec<_> = lexed.tokens.iter().rev().take(5).map(|t| &t.kind).collect();
+    assert_eq!(
+        tail,
+        [
+            &TokenKind::Eof,
+            &TokenKind::Newline,
+            &TokenKind::Int(1),
+            &TokenKind::ColonColon,
+            &TokenKind::Ident("ok".to_string()),
+        ]
+    );
+}
