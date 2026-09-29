@@ -35,7 +35,7 @@ fn the_specs_example_renders_byte_for_byte() {
             _ => "// filler\n",
         });
     }
-    let file = SourceFile::new("afkd/selfdev.afkd", text);
+    let file = SourceFile::new("selfdev/selfdev.afkd", text);
     let at = |word: &str| {
         let start = file.text().find(word).expect("in the fixture");
         Span::new(start, start + word.len())
