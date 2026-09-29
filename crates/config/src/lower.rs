@@ -293,7 +293,8 @@ impl Lowering {
         let text = match value {
             Value::Str(text) => text.clone(),
             Value::Int(_) | Value::Bool(_) | Value::Duration(_) => value.interp_text()?,
-            Value::List(_) | Value::Map(_) => {
+            // No schema type admits a struct, so one never reaches a setting.
+            Value::List(_) | Value::Map(_) | Value::Struct { .. } => {
                 self.error(
                     at,
                     format!("{key}: a nested list or map has no v1 spelling"),

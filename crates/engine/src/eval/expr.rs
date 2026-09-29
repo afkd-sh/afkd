@@ -306,7 +306,10 @@ fn constant(expr: &Expr) -> Option<&Value> {
     match expr {
         Expr::Value(value) => Some(value),
         Expr::Field { base, name } => match constant(base)? {
-            Value::Map(entries) => entries.get(name),
+            Value::Map(entries)
+            | Value::Struct {
+                fields: entries, ..
+            } => entries.get(name),
             _ => None,
         },
         Expr::Index { base, index } => match (constant(base)?, constant(index)?) {

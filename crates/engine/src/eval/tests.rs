@@ -483,6 +483,54 @@ $ echo #{m.keep} #{m[name]} #{len(m)} #{xs[0]} #{grid.row[1]} #{n} #{d}"#,
 }
 
 #[test]
+fn structs_are_values() {
+    // A struct is copied on assignment, call and return (§5.8), compares by its
+    // fields, and reads and writes its fields like a map's keys.
+    let h = Harness::new(
+        r##"local := afkd_repo
+local.branch = "日本/next"
+rename(local)
+$ echo #{afkd_repo.branch} #{local.branch}
+same := Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
+$ echo #{same == afkd_repo} #{local != afkd_repo} #{afkd_repo in [ same ]}
+grown := grow(afkd_repo)
+$ echo #{len(grown.checks)} #{len(afkd_repo.checks)} #{grown == afkd_repo}
+built := Repo{ path: "#{afkd_repo.path}/sub dir", branch: local.branch, checks: grown.checks }
+$ echo #{built.path} #{built.checks[1]}"##,
+        r#"
+Repo :: struct {
+  path:   string,
+  branch: string,
+  checks: list[string],
+}
+
+afkd_repo :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
+
+rename :: proc(repo: Repo) {
+  repo.branch = "renamed"
+  $ echo #{repo.branch}
+}
+
+grow :: proc(repo: Repo) -> Repo {
+  repo.checks += [ "cargo doc" ]
+  return repo
+}
+"#,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'renamed'",
+            "echo 'master' '日本/next'",
+            "echo 'true' 'true' 'true'",
+            "echo '2' '1' 'false'",
+            "echo '/srv/afkd/sub dir' 'cargo doc'",
+        ]
+    );
+}
+
+#[test]
 fn if_takes_the_first_true_branch() {
     let h = Harness::new(
         "pick(1)\npick(2)\npick(3)",

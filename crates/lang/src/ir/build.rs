@@ -16,6 +16,9 @@
 //!   judges constants.
 //! - **Code is not evaluated**: a proc body or slot keeps its operators and calls for the
 //!   run. Only a name is resolved, a value known at load becoming [`Expr::Value`].
+//! - **A struct is a map at run time** (§5.8): a literal in code builds an [`Expr::Map`]
+//!   of its fields, and a struct known at load is a [`Value::Struct`] the engine reads as
+//!   a map. The checker keeps structs and maps apart, so nothing at run time needs to.
 //! - **A templated name** read in code is its expansion when the index is known at load,
 //!   and a [`Expr::Group`] indexed at run time otherwise, so a key no expansion has fails
 //!   the run, not the load (the checker does not judge it there either).
@@ -33,13 +36,15 @@ use super::{
     ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting, SettingValue,
     Settings, Stmt, StmtKind,
 };
-use crate::ast::{self, BinaryOp, DeclValue, DefKind, ExprKind, Item, Member, StrLit, StrPart};
+use crate::ast::{
+    self, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit, StrPart,
+};
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
 use crate::consts::{apply_binary, apply_unary, OpFault, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
-use crate::resolve::{flatten, member_key, Declared, Resolved, Target, TopName};
+use crate::resolve::{flatten, identity, member_key, Declared, Resolved, Target, TopName};
 use crate::schema::{self, listed_scratch, Schema, ValueType};
 use crate::stdlib;
 
@@ -284,7 +289,7 @@ impl<'a> Builder<'a> {
             line: self.line(file.id, decl.name.ident.span),
         };
         let def = match &decl.value {
-            DeclValue::Const(_) => return,
+            DeclValue::Const(_) | DeclValue::Struct(_) => return,
             DeclValue::Proc(proc) => {
                 let code = self.proc_code(&mut cx, proc, origin.line);
                 self.out.procs.push(Proc { origin, code });
@@ -584,6 +589,9 @@ impl<'a> Builder<'a> {
                 }
                 ok.then_some(Value::Map(map))?
             }
+            ExprKind::StructLit { name, fields } => {
+                self.fold_struct(cx, expr.span, name, fields)?
+            }
             ExprKind::Paren(inner) => return self.fold_absent(cx, inner, absent_ok),
             ExprKind::Unary { op, operand } => {
                 let value = self.fold_value(cx, operand)?;
@@ -620,6 +628,35 @@ impl<'a> Builder<'a> {
             }
         };
         Some(Folded::Value(value))
+    }
+
+    /// A struct literal's value at load: its fields, under the struct's identity.
+    fn fold_struct(
+        &mut self,
+        cx: &mut Cx<'_>,
+        span: Span,
+        name: &QName,
+        fields: &[FieldInit],
+    ) -> Option<Value> {
+        let resolved = self.resolved;
+        let Some((pkg, decl)) = resolved.struct_named(self.program, cx.file, name) else {
+            self.not_known(cx.file, span);
+            return None;
+        };
+        let mut values = BTreeMap::new();
+        let mut ok = true;
+        for field in fields {
+            match self.fold_value(cx, &field.value) {
+                Some(value) => {
+                    values.insert(field.name.name.clone(), value);
+                }
+                None => ok = false,
+            }
+        }
+        ok.then(|| Value::Struct {
+            name: identity(pkg, &decl.name.ident.name),
+            fields: values,
+        })
     }
 
     /// An operator's result at `span`, a fault reported.
@@ -691,6 +728,14 @@ impl<'a> Builder<'a> {
                 Folded::Value(Value::Map(mut entries)) => match entries.remove(&name) {
                     Some(value) => value,
                     None => return self.missing_key(file, span, &name, absent_ok),
+                },
+                // A struct has every field, which the checker saw to.
+                Folded::Value(Value::Struct { mut fields, .. }) => match fields.remove(&name) {
+                    Some(value) => value,
+                    None => {
+                        self.not_known(file, span);
+                        return None;
+                    }
                 },
                 _ => {
                     self.not_known(file, span);
@@ -893,6 +938,13 @@ impl<'a> Builder<'a> {
                     .map(|entry| (entry.key.name.clone(), self.expr(cx, &entry.value, VALUE)))
                     .collect(),
             ),
+            // A struct is a map at run time.
+            ExprKind::StructLit { fields, .. } => Expr::Map(
+                fields
+                    .iter()
+                    .map(|field| (field.name.name.clone(), self.expr(cx, &field.value, VALUE)))
+                    .collect(),
+            ),
             ExprKind::Paren(inner) => {
                 let pos = Pos {
                     absent_ok: pos.absent_ok,
@@ -1003,6 +1055,7 @@ impl<'a> Builder<'a> {
                 );
                 Expr::Value(poisoned())
             }
+            DeclValue::Struct(_) => self.not_a_value(file, span),
         }
     }
 

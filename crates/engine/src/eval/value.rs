@@ -68,7 +68,11 @@ impl Val {
             Value::Str(v) => Val::Str(v.clone()),
             Value::Duration(v) => Val::Duration(*v),
             Value::List(items) => Val::List(items.iter().map(Val::from_value).collect()),
-            Value::Map(entries) => Val::Map(
+            // A struct is a map at run time (§5.8): the checker keeps the two apart.
+            Value::Map(entries)
+            | Value::Struct {
+                fields: entries, ..
+            } => Val::Map(
                 entries
                     .iter()
                     .map(|(k, v)| (k.clone(), Val::from_value(v)))

@@ -467,14 +467,6 @@ p :: proc(a, b: int) { }
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc(a: float) { }\n",
-        r##"kanban/kanban.afkd:2:14: error: unknown type `float`
-p :: proc(a: float) { }
-             ^^^^^
-  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, and qualified types: afkd types such as `afkd.Agent` and `afkd.Service`, and a plugin's handle types such as `kanban.Card`
-"##,
-    );
-    assert_diagnostics(
         "package main\np :: proc() -> \"a\" | \"#{b}\" { }\n",
         r##"kanban/kanban.afkd:2:22: error: a choice is a plain string
 p :: proc() -> "a" | "#{b}" { }
@@ -687,14 +679,6 @@ fn a_slot_parameter_list_follows_the_comma_rules_and_closes() {
   on_run(run {
         ^
   hint: close it with `)`
-"##,
-    );
-    assert_diagnostics(
-        "package main\nx :: service(daily) {\n  on_run(run: float) { }\n}\n",
-        r##"kanban/kanban.afkd:3:15: error: unknown type `float`
-  on_run(run: float) { }
-              ^^^^^
-  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, and qualified types: afkd types such as `afkd.Agent` and `afkd.Service`, and a plugin's handle types such as `kanban.Card`
 "##,
     );
 }

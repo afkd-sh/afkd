@@ -22,6 +22,8 @@
 //! - **A template key** is a string, or an int written in decimal; keys differing only
 //!   in case collide, since identities must stay distinct on case-insensitive
 //!   filesystems (§3.6). Maps iterate in byte-wise key order (§7.5).
+//! - **A struct literal's fields are the checker's.** One with a field missing, unknown
+//!   or set twice has no value, silently, so its error is reported once, by the checker.
 //! - **Expansion is bounded.** A top-level `for` iterates at most [`MAX_ITEMS`] items,
 //!   its nested `for`s' included, counted before a range is built; past that it is an
 //!   error and expands nothing.
@@ -31,15 +33,15 @@ use std::fmt;
 use std::ops::{ControlFlow, Range};
 
 use crate::ast::{
-    self, BinaryOp, DeclValue, Expr, ExprKind, ForHead, ForIter, Item, Member, StrLit, StrPart,
-    TemplateFor, UnaryOp,
+    self, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, ForHead, ForIter, Item, Member, QName,
+    StrLit, StrPart, TemplateFor, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::is_identifier;
 use crate::package::FileId;
 use crate::resolve::{
-    bind_spans, flatten, identity, member_key, member_span, self_outside, unknown_run, Declared,
-    Resolver, Target, Top, TopFor, TopKind,
+    bind_spans, flatten, identity, member_key, member_span, self_outside, type_not_value,
+    unknown_run, Declared, Resolver, Target, Top, TopFor, TopKind, TypeUse,
 };
 use crate::suggest::nearest;
 
@@ -58,6 +60,13 @@ pub enum Value {
     List(Vec<Value>),
     /// A `map`, in byte-wise key order.
     Map(BTreeMap<String, Value>),
+    /// A struct (§5.8): every field of its type, in byte-wise name order.
+    Struct {
+        /// The struct type's qualified identity (§3.6): `Repo`, `shared.Repo`.
+        name: String,
+        /// The fields.
+        fields: BTreeMap<String, Value>,
+    },
 }
 
 impl Value {
@@ -70,7 +79,7 @@ impl Value {
             Value::Int(value) => Some(value.to_string()),
             Value::Bool(value) => Some(value.to_string()),
             Value::Duration(ms) => Some(duration_text(*ms)),
-            Value::List(_) | Value::Map(_) => None,
+            Value::List(_) | Value::Map(_) | Value::Struct { .. } => None,
         }
     }
 
@@ -83,6 +92,7 @@ impl Value {
             Value::Duration(_) => "a duration",
             Value::List(_) => "a list",
             Value::Map(_) => "a map",
+            Value::Struct { .. } => "a struct",
         }
     }
 }
@@ -117,7 +127,8 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
     Ok(())
 }
 
-/// The v2 source form: `"a\"b"`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`.
+/// The v2 source form: `"a\"b"`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
+/// `Repo{ branch: "main", path: "/srv" }`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -141,25 +152,32 @@ impl fmt::Display for Value {
                 f.write_str(" ]")
             }
             Value::Map(entries) if entries.is_empty() => f.write_str("{ }"),
-            Value::Map(entries) => {
-                f.write_str("{ ")?;
-                for (i, (key, value)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str(", ")?;
-                    }
-                    if is_identifier(key) {
-                        f.write_str(key)?;
-                    } else {
-                        f.write_str("\"")?;
-                        escape(key, f)?;
-                        f.write_str("\"")?;
-                    }
-                    write!(f, ": {value}")?;
-                }
-                f.write_str(" }")
+            Value::Map(entries) => entries_text(entries, f),
+            Value::Struct { name, fields } => {
+                f.write_str(name)?;
+                entries_text(fields, f)
             }
         }
     }
+}
+
+/// A non-empty map's or a struct's entries in braces: `{ blog: 1, "web-ui": 2 }`.
+fn entries_text(entries: &BTreeMap<String, Value>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("{ ")?;
+    for (i, (key, value)) in entries.iter().enumerate() {
+        if i > 0 {
+            f.write_str(", ")?;
+        }
+        if is_identifier(key) {
+            f.write_str(key)?;
+        } else {
+            f.write_str("\"")?;
+            escape(key, f)?;
+            f.write_str("\"")?;
+        }
+        write!(f, ": {value}")?;
+    }
+    f.write_str(" }")
 }
 
 // --- The evaluator's state ----------------------------------------------------------
@@ -333,8 +351,8 @@ impl From<Option<Value>> for Ev {
     }
 }
 
-const CONST_HINT: &str =
-    "a constant holds literals, other constants, env.*, operators, interpolation, lists and maps";
+const CONST_HINT: &str = "a constant holds literals, other constants, env.*, operators, \
+     interpolation, lists, maps and struct literals";
 
 // --- Forcing ------------------------------------------------------------------------
 
@@ -903,6 +921,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 ok.then_some(Value::Map(map))
             }
+            ExprKind::StructLit { name, fields } => self.eval_struct(cx, name, fields),
             ExprKind::Unary { op, operand } => {
                 let value = self.eval(cx, operand)?;
                 self.unary(cx, span, *op, value)
@@ -918,6 +937,36 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Send { .. } => self.not_load_time(cx, span, "an agent send"),
             ExprKind::Error => None,
         }
+    }
+
+    /// A struct literal `name{ fields }` (§5.8). A constant's value is walked only here,
+    /// so its name is checked here too, deduplicated with the code walk's.
+    fn eval_struct(
+        &mut self,
+        cx: Cx<'_, 'p>,
+        name: &QName,
+        fields: &'p [FieldInit],
+    ) -> Option<Value> {
+        self.check_type_name(cx.file, name, TypeUse::Literal);
+        let values: Vec<Option<Value>> = fields.iter().map(|f| self.eval(cx, &f.value)).collect();
+        let (pkg, decl) = self.struct_named(cx.file, name)?;
+        let DeclValue::Struct(declared) = &decl.value else {
+            return None;
+        };
+        let mut out = BTreeMap::new();
+        for (field, value) in fields.iter().zip(values) {
+            let known = declared
+                .fields
+                .iter()
+                .any(|d| d.name.name == field.name.name);
+            if !known || out.insert(field.name.name.clone(), value?).is_some() {
+                return None;
+            }
+        }
+        (out.len() == declared.fields.len()).then(|| Value::Struct {
+            name: identity(pkg, &decl.name.ident.name),
+            fields: out,
+        })
     }
 
     /// Reports `what`, at `span`, as not known at load, in the words of `cx`'s site.
@@ -989,6 +1038,10 @@ impl<'p> Resolver<'p, '_> {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }
             DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
+            DeclValue::Struct(_) => {
+                self.push(cx.file, type_not_value(span, written));
+                None
+            }
         }
     }
 
@@ -1001,6 +1054,8 @@ impl<'p> Resolver<'p, '_> {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }
             DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
+            // Reported, and not declared.
+            DeclValue::Struct(_) => None,
         }
     }
 
@@ -1110,9 +1165,18 @@ impl<'p> Resolver<'p, '_> {
         let mut value = value;
         for (i, &(member, base_span)) in members.iter().enumerate().skip(used) {
             let last = i + 1 == members.len();
-            // A field of anything but a map is the checker's.
-            let Value::Map(mut entries) = value else {
-                return Ev::Failed;
+            let mut entries = match value {
+                Value::Map(entries) => entries,
+                // A struct's missing field is the checker's.
+                Value::Struct { mut fields, .. } => match fields.remove(&member_key(member)) {
+                    Some(field) => {
+                        value = field;
+                        continue;
+                    }
+                    None => return Ev::Failed,
+                },
+                // A field of anything else is the checker's.
+                _ => return Ev::Failed,
             };
             let key = member_key(member);
             value = match entries.remove(&key) {
@@ -1412,6 +1476,22 @@ mod tests {
         );
         let list = Value::List(vec![text("日本"), Value::Bool(true), Value::Duration(500)]);
         assert_eq!(list.to_string(), r#"[ "日本", true, 500ms ]"#);
+    }
+
+    #[test]
+    fn structs_print_as_literals() {
+        let repo = Value::Struct {
+            name: "shared.Repo".into(),
+            fields: BTreeMap::from([
+                ("path".into(), text("/srv/日本/afkd")),
+                ("checks".into(), Value::List(vec![text("cargo test")])),
+            ]),
+        };
+        assert_eq!(
+            repo.to_string(),
+            r#"shared.Repo{ checks: [ "cargo test" ], path: "/srv/日本/afkd" }"#
+        );
+        assert_eq!(repo.interp_text(), None);
     }
 
     #[test]

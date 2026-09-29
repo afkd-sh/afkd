@@ -598,15 +598,15 @@ for repo in [ "blog", "api" ] {
         r#"daemon.afkd:9:6: error: a constant must be known at load: a call is not
 X :: retry(1, 2, 3, 4)
      ^^^^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:10:8: error: a constant must be known at load: service "develop" is not
 Y :: [ develop ]
        ^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:11:6: error: a constant must be known at load: proc "some_proc" is not
 Z :: some_proc
      ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:14:8: error: package shared is not a value
   x := shared
        ^^^^^^

@@ -41,6 +41,11 @@
 //! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, and a
 //!   provider plugin's handle types, `kanban.Card`, whose fields are open until the
 //!   manifest types them.
+//! - **Structs (§5.8)** are nominal: a literal sets every field of its type once, each to
+//!   a value of the field's type, and a missing field has no default. A struct compares
+//!   with `==` when every field type does, recursively. Its fields are assignable where a
+//!   map's keys are, on a local or parameter; a constant's are the resolver's to refuse.
+//!   Only a struct is built from a literal: a handle or an `afkd` value is not.
 //! - **Load-time ints** (`daemon.set_slots`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
@@ -53,14 +58,16 @@ use std::rc::Rc;
 
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
-    ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, Member, ParallelBody, Proc,
-    SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
+    FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, Member, ParallelBody,
+    Proc, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
 };
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::is_identifier;
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
-use crate::resolve::{flatten, identity, member_key, member_span, Resolved, Target, TopName};
+use crate::resolve::{
+    flatten, identity, member_key, member_span, type_not_value, Resolved, Target, TopName,
+};
 use crate::schema::Schemas;
 use crate::stdlib::{self, StdFn};
 use crate::suggest::nearest;
@@ -454,6 +461,9 @@ impl<'a> Checker<'a> {
                 "only a literal of the choice, or a value of the same or a narrower choice type, fits",
             );
         }
+        if let (Type::Struct { .. }, Type::Map(_)) = (expected, found) {
+            diag = diag.hint(format!("build a {expected} with {expected}{{ … }}"));
+        }
         self.push(sc.file, diag);
     }
 
@@ -502,6 +512,8 @@ impl<'a> Checker<'a> {
                         }
                     }
                     DeclValue::Proc(proc) => self.proc(sc, decl, proc),
+                    // Its field types are the resolver's; literals and reads type them.
+                    DeclValue::Struct(_) => {}
                 }
             }
             Item::For(tfor) => {
@@ -729,6 +741,13 @@ impl<'a> Checker<'a> {
                 );
                 Type::Unknown
             }
+            // Reported by the evaluator.
+            DeclValue::Struct(_) if sc.site == Site::LoadTime => Type::Unknown,
+            DeclValue::Struct(_) => {
+                let shown = self.text(sc.file, span);
+                self.push(sc.file, type_not_value(span, shown));
+                Type::Unknown
+            }
         }
     }
 
@@ -925,11 +944,22 @@ impl<'a> Checker<'a> {
         sig
     }
 
-    /// The checked type of `ty`, written in `file`. A qualified name is a type of `afkd`,
-    /// or a handle type of a provider plugin the file imports; anything else is the
-    /// resolver's, and `Unknown` here.
+    /// The checked type of `ty`, written in `file`.
     fn written_type(&self, file: FileId, ty: &ast::Type) -> Type {
-        let named = |name: &ast::QName| match name.segments.as_slice() {
+        Type::from_ast(ty, &|name| self.named_type(file, name))
+    }
+
+    /// The type `name` names in `file`: a struct of the file's package or of a package it
+    /// imports, a type of `afkd`, or a handle type of a provider plugin the file imports;
+    /// anything else is the resolver's, and `Unknown` here.
+    fn named_type(&self, file: FileId, name: &QName) -> Type {
+        if let Some((pkg, decl)) = self.resolved.struct_named(self.program, file, name) {
+            return Type::Struct {
+                pkg: pkg.to_string(),
+                name: decl.name.ident.name.clone(),
+            };
+        }
+        match name.segments.as_slice() {
             [ns, ty] if ns.name == "afkd" => Type::afkd(&ty.name).unwrap_or(Type::Unknown),
             [plugin, ty] => {
                 let imported = self
@@ -946,8 +976,60 @@ impl<'a> Checker<'a> {
                 }
             }
             _ => Type::Unknown,
+        }
+    }
+
+    /// The fields of struct type `ty`, in declaration order, each typed in the
+    /// declaration's file; `None` when `ty` is not a struct.
+    fn struct_fields(&self, ty: &Type) -> Option<Vec<(&'a str, Type)>> {
+        let Type::Struct { pkg, name } = ty else {
+            return None;
         };
-        Type::from_ast(ty, &named)
+        let resolved = self.resolved;
+        let Some(TopName::Decl(declared)) = resolved.packages.get(pkg)?.names.get(name) else {
+            return None;
+        };
+        let DeclValue::Struct(decl) = &declared.decl.value else {
+            return None;
+        };
+        let fields = decl
+            .fields
+            .iter()
+            .map(|field| {
+                let ty = match &field.ty {
+                    Some(ty) => self.written_type(declared.file, ty),
+                    // Reported by the parser.
+                    None => Type::Unknown,
+                };
+                (field.name.name.as_str(), ty)
+            })
+            .collect();
+        Some(fields)
+    }
+
+    /// Whether `==` and `!=` take two values of `ty` (§6.3): a struct when every field's
+    /// type does, recursively.
+    fn comparable(&self, ty: &Type) -> bool {
+        self.comparable_in(ty, &mut Vec::new())
+    }
+
+    /// [`Checker::comparable`], `seen` holding the structs already being judged, so a
+    /// struct that holds itself ends.
+    fn comparable_in(&self, ty: &Type, seen: &mut Vec<Type>) -> bool {
+        match ty {
+            Type::Struct { .. } => {
+                if seen.contains(ty) {
+                    return true;
+                }
+                seen.push(ty.clone());
+                self.struct_fields(ty)
+                    .unwrap_or_default()
+                    .iter()
+                    .all(|(_, field)| self.comparable_in(field, seen))
+            }
+            Type::List(item) | Type::Map(item) => self.comparable_in(item, seen),
+            ty => ty.comparable(),
+        }
     }
 
     /// §8.2: the call graph is acyclic. Each cycle is reported once, at its first call.
@@ -1177,7 +1259,7 @@ impl<'a> Checker<'a> {
             },
             ExprKind::Field { base, member } => {
                 let (ty, root) = self.place(sc, base);
-                if matches!(ty, Type::Map(_) | Type::Unknown) {
+                if matches!(ty, Type::Map(_) | Type::Struct { .. } | Type::Unknown) {
                     return (self.member(sc, &ty, member).0, root);
                 }
                 // A handle's and a built-in value's fields are read, never written.
@@ -1333,6 +1415,7 @@ impl<'a> Checker<'a> {
             ExprKind::Name(name) => self.name(sc, name, expr.span, pos),
             ExprKind::List(items) => self.list(sc, expr.span, items, expected),
             ExprKind::Map(entries) => self.map(sc, expr.span, entries, expected),
+            ExprKind::StructLit { name, fields } => self.struct_lit(sc, expr, name, fields),
             ExprKind::Paren(inner) => self.expr(
                 sc,
                 inner,
@@ -1389,8 +1472,8 @@ impl<'a> Checker<'a> {
         why: Why,
     ) -> Type {
         if matches!(expected, Type::Handle { .. }) && is_literal(expr) {
-            // A handle comes only from run data or a plugin; struct literals, when they
-            // come, are refused here too.
+            // A handle comes only from run data or a plugin; a struct literal naming the
+            // handle type is refused here too.
             self.expr(sc, expr, None, pos);
             self.push(
                 sc.file,
@@ -1405,6 +1488,90 @@ impl<'a> Checker<'a> {
         let ty = self.expr(sc, expr, Some(expected), pos);
         if !ty.fits(expected) {
             self.mismatch(sc, expr.span, expected, &ty, why);
+        }
+        ty
+    }
+
+    /// A struct literal, `name{ fields }` (§5.8): each field of the type set once, to a
+    /// value of its type.
+    fn struct_lit(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        name: &'a QName,
+        fields: &'a [FieldInit],
+    ) -> Type {
+        let ty = self.named_type(sc.file, name);
+        let Some(declared) = self.struct_fields(&ty) else {
+            let hint = match ty {
+                // Unknown, which the resolver reports.
+                Type::Unknown => None,
+                Type::Handle { .. } => {
+                    Some("a handle comes from a slot parameter or a plugin action")
+                }
+                _ => Some("afkd values come from slot parameters, calls and sends"),
+            };
+            if let Some(hint) = hint {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        expr.span,
+                        format!("{} cannot be built from a literal", a(&ty)),
+                    )
+                    .hint(hint),
+                );
+            }
+            for field in fields {
+                self.expr(sc, &field.value, None, VALUE);
+            }
+            return Type::Unknown;
+        };
+        let names: Vec<&str> = declared.iter().map(|(name, _)| *name).collect();
+        let mut set: HashMap<&str, Span> = HashMap::new();
+        for field in fields {
+            let field_name = field.name.name.as_str();
+            let Some((_, field_ty)) = declared.iter().find(|(name, _)| *name == field_name) else {
+                let diag = no_field(field.name.span, &ty, field_name, &names);
+                self.push(sc.file, diag);
+                self.expr(sc, &field.value, None, VALUE);
+                continue;
+            };
+            if let Some(&first) = set.get(field_name) {
+                let note = format!("the first is here {}", self.at(sc.file, first));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        field.name.span,
+                        format!("field \"{field_name}\" is set twice"),
+                    )
+                    .note(note),
+                );
+                self.expr(sc, &field.value, None, VALUE);
+                continue;
+            }
+            set.insert(field_name, field.name.span);
+            self.expect(sc, &field.value, field_ty, VALUE, Why::Plain);
+        }
+        let missing: Vec<String> = names
+            .iter()
+            .filter(|name| !set.contains_key(*name))
+            .map(|name| format!("\"{name}\""))
+            .collect();
+        if !missing.is_empty() {
+            let noun = if missing.len() == 1 {
+                "field"
+            } else {
+                "fields"
+            };
+            let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    name.span,
+                    format!("{ty} is missing {noun} {}", and_list(&missing)),
+                )
+                .hint("every field is required; struct fields have no defaults"),
+            );
         }
         ty
     }
@@ -1506,7 +1673,7 @@ impl<'a> Checker<'a> {
                 let ty = self.expr(sc, value, None, VALUE);
                 if !ty.interpolates() {
                     let hint = match ty {
-                        Type::Handle { .. } => {
+                        Type::Handle { .. } | Type::Struct { .. } => {
                             let shown = self.text(sc.file, value.span);
                             format!("interpolate one of its fields: #{{{shown}.<field>}}")
                         }
@@ -1656,7 +1823,7 @@ impl<'a> Checker<'a> {
                 let (l, r) = self.operands(sc, lhs, rhs, None, matches!(op, Eq | Ne));
                 match l.join(&r) {
                     None => self.error(sc, expr.span, format!("cannot compare {l} with {r}")),
-                    Some(ty) if matches!(op, Eq | Ne) && !ty.comparable() => {
+                    Some(ty) if matches!(op, Eq | Ne) && !self.comparable(&ty) => {
                         self.error(sc, expr.span, format!("{ty} values cannot be compared"));
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
@@ -1916,6 +2083,15 @@ impl<'a> Checker<'a> {
             // A handle's fields are the manifest's to type.
             Type::Unknown | Type::Handle { .. } => return (Type::Unknown, false),
             Type::Map(item) => return ((**item).clone(), true),
+            Type::Struct { .. } => {
+                let declared = self.struct_fields(ty).unwrap_or_default();
+                if let Some((_, found)) = declared.iter().find(|(name, _)| *name == field) {
+                    return (found.clone(), false);
+                }
+                let names: Vec<&str> = declared.iter().map(|(name, _)| *name).collect();
+                self.push(sc.file, no_field(name.span, ty, field, &names));
+                return (Type::Unknown, false);
+            }
             Type::Result
             | Type::ProcessResult
             | Type::Run
@@ -2261,6 +2437,9 @@ impl<'a> Checker<'a> {
             ),
             DeclValue::Const(_) => {
                 self.not_callable(sc, callee.span, format!("constant \"{shown}\""))
+            }
+            DeclValue::Struct(_) => {
+                self.not_callable(sc, callee.span, format!("struct \"{shown}\""))
             }
         }
     }
@@ -2646,10 +2825,10 @@ impl<'a> Checker<'a> {
 
 // --- Helpers --------------------------------------------------------------------------
 
-/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`.
+/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`, `an Item`.
 fn a(ty: &Type) -> String {
     let shown = ty.to_string();
-    let article = if shown.starts_with(['a', 'e', 'i', 'o', 'u']) {
+    let article = if shown.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
         "an"
     } else {
         "a"
@@ -2718,7 +2897,7 @@ fn strip_parens(mut expr: &Expr) -> &Expr {
     expr
 }
 
-/// A literal: an int, duration, bool, string, list or map, parentheses aside.
+/// A literal: an int, duration, bool, string, list, map or struct, parentheses aside.
 fn is_literal(expr: &Expr) -> bool {
     matches!(
         strip_parens(expr).kind,
@@ -2728,7 +2907,18 @@ fn is_literal(expr: &Expr) -> bool {
             | ExprKind::Str(_)
             | ExprKind::List(_)
             | ExprKind::Map(_)
+            | ExprKind::StructLit { .. }
     )
+}
+
+/// `Repo has no field "pth"` at `span`, with the nearest of the struct's `fields`, or
+/// all of them.
+fn no_field(span: Span, ty: &Type, field: &str, fields: &[&str]) -> Diagnostic {
+    let diag = Diagnostic::error(span, format!("{ty} has no field \"{field}\""));
+    match nearest(field, fields) {
+        Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
+        None => diag.note(format!("its fields are {}", fields.join(", "))),
+    }
 }
 
 /// `[ ]` or `{ }`.
@@ -2842,6 +3032,13 @@ fn same_expr(a: &Expr, b: &Expr) -> bool {
                 && a.iter()
                     .zip(b)
                     .all(|(a, b)| a.key.name == b.key.name && same_expr(&a.value, &b.value))
+        }
+        (K::StructLit { name: m, fields: a }, K::StructLit { name: n, fields: b }) => {
+            kind_text(m) == kind_text(n)
+                && a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| a.name.name == b.name.name && same_expr(&a.value, &b.value))
         }
         (K::Paren(a), K::Paren(b)) => same_expr(a, b),
         (K::Unary { op: p, operand: a }, K::Unary { op: q, operand: b }) => {

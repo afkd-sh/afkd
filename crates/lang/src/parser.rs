@@ -27,6 +27,16 @@
 //!   or when a `{` follows them, so `key (expr)` still reads as a value. A slot without
 //!   parentheses reads as a code block, which the checker reports with the kind's
 //!   parameters.
+//! - **Struct literals (§5.8).** After a name or a dotted name, a `{` on the same line
+//!   starts a literal when the first thing inside it is `IDENT :`, which no block, body
+//!   or statement starts with, or when it is `}` and the `{` touches the name
+//!   (`Repo{}`, so an empty literal reports its missing fields). Anything else keeps its
+//!   meaning, so `if ok {`, `for r in repos {` and `if r == Repo{ path: p } {` need no
+//!   parentheses.
+//! - **Type names.** A bare word in a type position other than a primitive, `list` and
+//!   `map` is a named type (a struct) for the resolver to judge; only the lowercase
+//!   spellings of built-in types (`agent`, `result`, …) are reported here, with their
+//!   `afkd.` spelling.
 //! - **Comparisons never chain (§6.1).** `a < b < c` is one error spanning the chain;
 //!   the chain still folds left so nothing cascades. Every other level associates
 //!   left to right, `??` included.
@@ -45,10 +55,10 @@
 
 use crate::ast::{
     Arg, AssignOp, BinaryOp, Block, Body, Choice, Daemon, Decl, DeclName, DeclValue, DefKind,
-    Definition, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt, Ident, IfStmt, Import,
-    ImportKind, Item, MapEntry, MapKey, Member, Package, ParallelBody, Param, Proc, QName, Setting,
-    SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, TemplateFor, Type,
-    TypeKind, UnaryOp,
+    Definition, Else, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter, ForStmt, Ident,
+    IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, Package, ParallelBody, Param, Proc,
+    QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
+    StructDecl, TemplateFor, Type, TypeKind, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind};
@@ -146,13 +156,15 @@ enum Noun {
     Map,
     Args,
     Params,
+    /// A struct's fields, declared or set in a literal.
+    Fields,
 }
 
 impl Noun {
     fn open(self) -> &'static str {
         match self {
             Noun::List => "[",
-            Noun::Map => "{",
+            Noun::Map | Noun::Fields => "{",
             Noun::Args | Noun::Params => "(",
         }
     }
@@ -160,7 +172,7 @@ impl Noun {
     fn close(self) -> TokenKind {
         match self {
             Noun::List => TokenKind::RBracket,
-            Noun::Map => TokenKind::RBrace,
+            Noun::Map | Noun::Fields => TokenKind::RBrace,
             Noun::Args | Noun::Params => TokenKind::RParen,
         }
     }
@@ -168,7 +180,7 @@ impl Noun {
     fn close_str(self) -> &'static str {
         match self {
             Noun::List => "]",
-            Noun::Map => "}",
+            Noun::Map | Noun::Fields => "}",
             Noun::Args | Noun::Params => ")",
         }
     }
@@ -180,6 +192,7 @@ impl Noun {
             Noun::Map => "map entries",
             Noun::Args => "arguments",
             Noun::Params => "parameters",
+            Noun::Fields => "fields",
         }
     }
 
@@ -190,6 +203,7 @@ impl Noun {
             Noun::Map => "map",
             Noun::Args => "argument list",
             Noun::Params => "parameter list",
+            Noun::Fields => "field list",
         }
     }
 
@@ -200,6 +214,7 @@ impl Noun {
             Noun::Map => "a map",
             Noun::Args => "an argument list",
             Noun::Params => "a parameter list",
+            Noun::Fields => "a field list",
         }
     }
 
@@ -209,6 +224,7 @@ impl Noun {
         match self {
             Noun::List | Noun::Args => starts_expr(kind),
             Noun::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
+            Noun::Fields => matches!(kind, TokenKind::Ident(_)),
             Noun::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
         }
     }
@@ -746,6 +762,7 @@ impl<'s> Parser<'s> {
         }
         let value = match self.peek_kind() {
             TokenKind::Kw(Keyword::Proc) => DeclValue::Proc(self.proc()?),
+            TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Ident(word) => match self.def_kind(word) {
                 Some(kind) => DeclValue::Def(self.definition(kind)?),
                 None => DeclValue::Const(self.expr()?),
@@ -887,6 +904,58 @@ impl<'s> Parser<'s> {
         })
     }
 
+    /// `struct { field: type, … }` (§5.8), at `struct`. Newlines inside the braces are
+    /// insignificant, as in a map literal.
+    fn struct_decl(&mut self) -> PResult<StructDecl> {
+        let start = self.bump().span.start;
+        let open = self.expect(&TokenKind::LBrace, "`{` and the struct's fields")?;
+        self.map_depth += 1;
+        let empty = self.at(&TokenKind::RBrace);
+        let fields = self.comma_list(open, Noun::Fields, Self::field_decl);
+        self.map_depth -= 1;
+        let span = self.since(start);
+        if empty {
+            self.diags.push(
+                Diagnostic::error(span, "a struct declares at least one field")
+                    .hint("write its fields: `Name :: struct { field: type, … }`"),
+            );
+        }
+        Ok(StructDecl {
+            fields: fields.into_iter().flatten().collect(),
+            span,
+        })
+    }
+
+    /// `name: type`. A default, `name: type = value` or `name := value`, is reported
+    /// and read past, so the fields after it still parse.
+    fn field_decl(&mut self) -> PResult<Option<FieldDecl>> {
+        let name = self.ident("a field name")?;
+        let ty = if self.at(&TokenKind::ColonEq) {
+            None
+        } else {
+            self.expect(&TokenKind::Colon, "`:` and the field's type")?;
+            Some(self.ty()?)
+        };
+        let span = self.since(name.span.start);
+        if let Some(sign) = self
+            .eat(&TokenKind::Eq)
+            .or_else(|| self.eat(&TokenKind::ColonEq))
+        {
+            let default = self.expr()?;
+            self.diags.push(
+                Diagnostic::error(
+                    Span::new(sign.start, default.span.end),
+                    "struct fields have no defaults",
+                )
+                .hint(
+                    "every field is required: set it in each literal, and share a value \
+                     through a constant, as in branch: MASTER",
+                ),
+            );
+        }
+        Ok(Some(FieldDecl { name, ty, span }))
+    }
+
     /// A written type (§5.1).
     fn ty(&mut self) -> PResult<Type> {
         self.enter()?;
@@ -944,27 +1013,25 @@ impl<'s> Parser<'s> {
                             TypeKind::Map(item)
                         }
                     }
-                    _ => {
-                        let hint = match lowercase_builtin(&word) {
-                            Some(builtin) => {
-                                let mut hint =
-                                    format!("built-in types live in afkd: write `{builtin}`");
-                                if word == "agent" {
-                                    hint.push_str("; an agent's kind is not part of its type");
-                                }
-                                hint
+                    _ => match lowercase_builtin(&word) {
+                        Some(builtin) => {
+                            let mut hint =
+                                format!("built-in types live in afkd: write `{builtin}`");
+                            if word == "agent" {
+                                hint.push_str("; an agent's kind is not part of its type");
                             }
-                            None => "the types are `int`, `bool`, `string`, `duration`, `list[T]`, \
-                                     `map[T]`, a choice such as `\"a\" | \"b\"`, and qualified types: \
-                                     afkd types such as `afkd.Agent` and `afkd.Service`, and a \
-                                     plugin's handle types such as `kanban.Card`"
-                                .to_string(),
-                        };
-                        self.diags.push(
-                            Diagnostic::error(span, format!("unknown type `{word}`")).hint(hint),
-                        );
-                        return Err(Bail);
-                    }
+                            self.diags.push(
+                                Diagnostic::error(span, format!("unknown type `{word}`"))
+                                    .hint(hint),
+                            );
+                            return Err(Bail);
+                        }
+                        // A struct, or an unknown type: the resolver's.
+                        None => TypeKind::Named(QName {
+                            segments: vec![Ident { name: word, span }],
+                            span,
+                        }),
+                    },
                 }
             }
             _ => return Err(self.expected("a type")),
@@ -1526,10 +1593,13 @@ impl<'s> Parser<'s> {
         let mut expr = self.primary()?;
         let mut folds = 0;
         let result = loop {
-            if !matches!(
-                self.peek_kind(),
-                TokenKind::Dot | TokenKind::LBracket | TokenKind::LParen
-            ) {
+            let literal = self.at(&TokenKind::LBrace) && self.at_struct_lit(&expr);
+            if !literal
+                && !matches!(
+                    self.peek_kind(),
+                    TokenKind::Dot | TokenKind::LBracket | TokenKind::LParen
+                )
+            {
                 break Ok(expr);
             }
             if let Err(bail) = self.enter() {
@@ -1563,6 +1633,13 @@ impl<'s> Parser<'s> {
                     base: Box::new(expr),
                     index: Box::new(self.bracketed(token.span, &TokenKind::RBracket, "[", "]")),
                 },
+                TokenKind::LBrace => {
+                    let name = Box::new(qname_of(&expr).expect("a struct literal follows a name"));
+                    self.map_depth += 1;
+                    let fields = self.comma_list(token.span, Noun::Fields, Self::field_init);
+                    self.map_depth -= 1;
+                    ExprKind::StructLit { name, fields }
+                }
                 _ => ExprKind::Call {
                     callee: Box::new(expr),
                     args: self.comma_list(token.span, Noun::Args, Self::arg),
@@ -1575,6 +1652,42 @@ impl<'s> Parser<'s> {
         };
         self.depth -= folds;
         result
+    }
+
+    /// Whether the `{` here, after `expr`, opens a struct literal (see the module docs).
+    fn at_struct_lit(&self, expr: &Expr) -> bool {
+        if qname_of(expr).is_none() {
+            return false;
+        }
+        let at = self.index(0);
+        let brace = self.tokens[at].span;
+        if self.src[expr.span.end..brace.start].contains('\n') {
+            return false;
+        }
+        let mut i = at + 1;
+        while self.tokens[i].kind == TokenKind::Newline {
+            i += 1;
+        }
+        match (
+            &self.tokens[i].kind,
+            self.tokens.get(i + 1).map(|t| &t.kind),
+        ) {
+            (TokenKind::Ident(_), Some(TokenKind::Colon)) => true,
+            (TokenKind::RBrace, _) => brace.start == expr.span.end,
+            _ => false,
+        }
+    }
+
+    /// `field: value` in a struct literal.
+    fn field_init(&mut self) -> PResult<FieldInit> {
+        let name = self.ident("a field name")?;
+        self.expect(&TokenKind::Colon, "`:` after the field name")?;
+        let value = self.expr()?;
+        Ok(FieldInit {
+            span: self.since(name.span.start),
+            name,
+            value,
+        })
     }
 
     fn primary(&mut self) -> PResult<Expr> {
@@ -1990,6 +2103,35 @@ fn continues_statement(kind: &TokenKind) -> bool {
             | TokenKind::MinusEq
             | TokenKind::ColonEq
     )
+}
+
+/// `expr` as a struct's name, when it is a name or a dotted name: `Repo`, `shared.Repo`.
+fn qname_of(expr: &Expr) -> Option<QName> {
+    let (mut segments, mut at) = (Vec::new(), expr);
+    loop {
+        match &at.kind {
+            ExprKind::Name(name) => {
+                segments.push(Ident {
+                    name: name.clone(),
+                    span: at.span,
+                });
+                break;
+            }
+            ExprKind::Field {
+                base,
+                member: Member::Name(name),
+            } => {
+                segments.push(name.clone());
+                at = base;
+            }
+            _ => return None,
+        }
+    }
+    segments.reverse();
+    Some(QName {
+        segments,
+        span: expr.span,
+    })
 }
 
 /// Whether `expr` can be assigned to: a name, then any fields and indexes (§7.3).

@@ -121,7 +121,7 @@ elsewhere :: service(manual) {
 daemon.afkd:32:15: error: unknown type "board.Card"
   on_run(run: board.Card) { }
               ^^^^^^^^^^
-  hint: a qualified type is afkd.<Type> or a handle type of a plugin this file imports, such as kanban.Card
+  hint: a qualified type is afkd.<Type>, a handle type of a plugin this file imports, such as kanban.Card, or a struct of a package it imports, such as shared.Repo
 daemon.afkd:6:15: error: parameter "run" of on_run is afkd.Run under service(daily), not string
   on_run(run: string) { }
               ^^^^^^

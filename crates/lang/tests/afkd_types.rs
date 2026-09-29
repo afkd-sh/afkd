@@ -4,9 +4,8 @@
 //! handle types are opaque, and `afkd` names nothing a config declares. Each load error
 //! is a golden of the full §18.1 text a user reads.
 //!
-//! A handle "built from a literal" is any literal where a handle is expected, until
-//! struct literals exist; the structs card refuses `kanban.Card{…}` through the same
-//! check.
+//! A handle "built from a literal" is any literal where a handle is expected, a struct
+//! literal naming the handle type (`kanban.Card{…}`) included.
 
 mod support;
 
@@ -131,6 +130,7 @@ cards :: service(kanban) {
     label({ id: "1" }, "from a map")
     label(("c-2"), "from a string")
     label([card], "from a list")
+    label(kanban.Card{ id: "カード 7" }, "from a struct literal")
     label(card, "a real handle")
   }
 }
@@ -154,6 +154,10 @@ daemon.afkd:21:11: error: a kanban.Card cannot be built from a literal
 daemon.afkd:22:11: error: a kanban.Card cannot be built from a literal
     label([card], "from a list")
           ^^^^^^
+  hint: a handle comes from a slot parameter or a plugin action
+daemon.afkd:23:11: error: a kanban.Card cannot be built from a literal
+    label(kanban.Card{ id: "カード 7" }, "from a struct literal")
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
 "##,
     );

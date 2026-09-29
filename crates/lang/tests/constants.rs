@@ -285,11 +285,11 @@ LIST  :: [ "a", builder ]
         r#"daemon.afkd:9:10: error: a constant must be known at load: a call is not
 CALL  :: len([ 1 ])
          ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:10:10: error: a constant must be known at load: an agent send is not
 SEND  :: builder <- "x"
          ^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:11:10: error: self is valid only in a service's own slots
 SELF  :: self
          ^^^^
@@ -297,35 +297,35 @@ SELF  :: self
 daemon.afkd:12:10: error: a constant must be known at load: agent "builder" is not
 DEF   :: builder
          ^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:13:10: error: a constant must be known at load: proc "gate" is not
 PROC  :: gate
          ^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:14:10: error: a constant must be known at load: prelude function "sh" is not
 FN    :: sh
          ^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:15:10: error: a constant must be known at load: fs.read is not
 FS    :: fs.read
          ^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:16:10: error: a constant must be known at load: plugin value kanban.me is not
 VALUE :: kanban.me
          ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:17:10: error: a constant must be known at load: template hooks is not
 GROUP :: hooks
          ^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:18:10: error: a constant must be known at load: queue "hooks.blog" is not
 HOOK  :: hooks.blog
          ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:19:17: error: a constant must be known at load: agent "builder" is not
 LIST  :: [ "a", builder ]
                 ^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 "#,
     );
 }

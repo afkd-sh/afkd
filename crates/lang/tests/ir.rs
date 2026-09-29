@@ -694,3 +694,53 @@ b :: agent(claude) {
         "{errors}"
     );
 }
+
+#[test]
+fn a_struct_is_a_value_at_load_and_a_map_in_code() {
+    let program = ir_of(
+        r#"package main
+
+Repo :: struct { path: string, branch: string }
+
+afkd_repo :: Repo{ path: "/srv/日本/afkd", branch: "main" }
+
+site :: service(manual) {
+  work_dir afkd_repo.path
+  on_run() {
+    r := Repo{ path: afkd_repo.path, branch: "next" }
+    $ echo #{r.branch}
+  }
+}
+"#,
+        &[],
+    );
+    let settings = service(&program, "site");
+    assert_eq!(
+        settings.get("work_dir"),
+        Some(&SettingValue::Value(text("/srv/日本/afkd")))
+    );
+    let repo = Value::Struct {
+        name: "Repo".into(),
+        fields: [
+            ("branch".to_string(), text("main")),
+            ("path".to_string(), text("/srv/日本/afkd")),
+        ]
+        .into(),
+    };
+    assert_eq!(
+        slot(settings, "on_run")[0].kind,
+        StmtKind::Let {
+            name: "r".into(),
+            value: Expr::Map(vec![
+                (
+                    "path".into(),
+                    Expr::Field {
+                        base: Box::new(Expr::Value(repo)),
+                        name: "path".into(),
+                    },
+                ),
+                ("branch".into(), Expr::Value(text("next"))),
+            ]),
+        }
+    );
+}

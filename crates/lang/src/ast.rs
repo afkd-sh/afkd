@@ -22,7 +22,8 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// A dotted name in a kind or type position: `claude`, `kanban.pr`, `afkd.Run`.
+/// A dotted name in a kind or type position: `claude`, `kanban.pr`, `afkd.Run`,
+/// `shared.Repo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QName {
     /// The segments, at least one.
@@ -139,6 +140,8 @@ pub enum DeclValue {
     Def(Definition),
     /// A `proc`.
     Proc(Proc),
+    /// A struct type: `struct { field: type, … }` (lang-v2 §5.8).
+    Struct(StructDecl),
 }
 
 impl DeclValue {
@@ -148,6 +151,7 @@ impl DeclValue {
             DeclValue::Const(expr) => expr.span,
             DeclValue::Def(def) => def.span,
             DeclValue::Proc(proc) => proc.span,
+            DeclValue::Struct(decl) => decl.span,
         }
     }
 }
@@ -190,6 +194,26 @@ impl DefKind {
             DefKind::Service => "service",
         }
     }
+}
+
+/// `struct { field: type, … }` (lang-v2 §5.8).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StructDecl {
+    /// The fields, in order; the parser reports an empty list.
+    pub fields: Vec<FieldDecl>,
+    /// From `struct` to the closing `}`.
+    pub span: Span,
+}
+
+/// One field of a struct: `name: type`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldDecl {
+    /// The field's name.
+    pub name: Ident,
+    /// Its type; `None` where the parser reported a `:=` default in its place.
+    pub ty: Option<Type>,
+    /// From the name to the end of the type.
+    pub span: Span,
 }
 
 /// `proc(params) -> T { body }` (lang-v2 §8).
@@ -247,8 +271,9 @@ pub enum TypeKind {
     Map(Box<Type>),
     /// `"a" | "b"`, at least one string.
     Choice(Vec<Choice>),
-    /// A qualified name: a built-in type such as `afkd.Run` or `afkd.Agent`, or a
-    /// plugin's handle type such as `kanban.Card`.
+    /// A named type: a built-in type such as `afkd.Run` or `afkd.Agent`, a plugin's
+    /// handle type such as `kanban.Card`, or a user struct, bare (`Repo`) or of another
+    /// package (`shared.Repo`). The resolver judges the name.
     Named(QName),
 }
 
@@ -557,6 +582,13 @@ pub enum ExprKind {
     List(Vec<Expr>),
     /// `{ key: value }`.
     Map(Vec<MapEntry>),
+    /// `Name{ field: value }`, a struct literal (lang-v2 §5.8).
+    StructLit {
+        /// The struct's name: `Repo`, `shared.Repo`; boxed, so no expression grows.
+        name: Box<QName>,
+        /// The fields, in source order.
+        fields: Vec<FieldInit>,
+    },
     /// `( expr )`, kept so the tree records the grouping as written.
     Paren(Box<Expr>),
     /// `-x` or `!x`.
@@ -730,6 +762,17 @@ pub struct MapEntry {
     /// The value.
     pub value: Expr,
     /// From the key to the value's end.
+    pub span: Span,
+}
+
+/// `field: value` in a struct literal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldInit {
+    /// The field's name.
+    pub name: Ident,
+    /// Its value.
+    pub value: Expr,
+    /// From the name to the value's end.
     pub span: Span,
 }
 

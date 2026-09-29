@@ -197,6 +197,21 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
             );
             dump_stmts(&proc.body, depth + 1, out);
         }
+        DeclValue::Struct(decl) => {
+            let fields: Vec<String> = decl
+                .fields
+                .iter()
+                .map(|field| {
+                    let t = field.ty.as_ref().map_or_else(|| "<none>".into(), ty);
+                    format!("{}: {t}", field.name.name)
+                })
+                .collect();
+            line(
+                out,
+                depth,
+                &format!("{name} :: struct {{ {} }}", fields.join(", ")),
+            );
+        }
     }
 }
 
@@ -374,6 +389,13 @@ fn expr(e: &Expr) -> String {
                 })
                 .collect();
             format!("{{{}}}", entries.join(", "))
+        }
+        ExprKind::StructLit { name, fields } => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|field| format!("{}: {}", field.name.name, expr(&field.value)))
+                .collect();
+            format!("{}{{{}}}", qname(name), fields.join(", "))
         }
         ExprKind::Paren(inner) => format!("({})", expr(inner)),
         ExprKind::Unary { op, operand } => format!("({}{})", op.as_str(), expr(operand)),

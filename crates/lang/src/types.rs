@@ -20,6 +20,10 @@
 //! - **No subtyping.** Every agent is an `afkd.Agent`, and a reply of one kind fits no
 //!   other reply type. An agent value keeps its declaration's kind only to type a send
 //!   (§9.3), and loses it when stored ([`Type::unkinded`]).
+//! - **Structs are nominal** (§5.8). A struct type is its declaration, by package and
+//!   name: it fits only itself, never a map or a struct of the same shape. It prints
+//!   bare (`Repo`), as its own package writes it. Whether two values of one compare
+//!   depends on its fields, which the checker looks up.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -69,6 +73,13 @@ pub enum Type {
         /// The plugin's install name, `@scope/name`.
         install: String,
         /// The type's name: `Card`.
+        name: String,
+    },
+    /// A struct (§5.8), declared as `name :: struct { … }` in package `pkg`.
+    Struct {
+        /// The declaring package.
+        pkg: String,
+        /// The struct's name: `Repo`.
         name: String,
     },
     /// `afkd.Result`: what a fallible call other than a process returns (§5.4).
@@ -169,7 +180,8 @@ impl Type {
         })
     }
 
-    /// Whether `==` and `!=` take two values of this type (§6.3).
+    /// Whether `==` and `!=` take two values of this type (§6.3). A struct's fields
+    /// decide for it, which the checker judges.
     pub fn comparable(&self) -> bool {
         match self {
             Type::Result
@@ -239,6 +251,7 @@ impl fmt::Display for Type {
                 let leaf = install.rsplit('/').next().unwrap_or(install);
                 write!(f, "{leaf}.{name}")
             }
+            Type::Struct { name, .. } => f.write_str(name),
             Type::Result => f.write_str("afkd.Result"),
             Type::ProcessResult => f.write_str("afkd.Process_Result"),
             Type::Reply(None) => f.write_str("afkd.Reply"),
@@ -535,6 +548,26 @@ mod tests {
             Type::Reply(Some("codex".into())).to_string(),
             "afkd.Codex_Reply"
         );
+    }
+
+    #[test]
+    fn a_struct_fits_and_joins_only_itself() {
+        let repo = |pkg: &str| Type::Struct {
+            pkg: pkg.into(),
+            name: "Repo".into(),
+        };
+        let fields = Type::Map(Box::new(Type::String));
+        assert!(repo("main").fits(&repo("main")));
+        assert!(!repo("main").fits(&repo("shared")));
+        assert!(!repo("main").fits(&fields) && !fields.fits(&repo("main")));
+        assert!(list(repo("main")).fits(&list(repo("main"))));
+        assert_eq!(repo("main").join(&repo("main")), Some(repo("main")));
+        assert_eq!(repo("main").join(&repo("shared")), None);
+        assert_eq!(repo("main").join(&Type::Unknown), Some(repo("main")));
+        assert_eq!(repo("shared").to_string(), "Repo");
+        assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "map[Repo]");
+        assert!(!repo("main").interpolates() && !repo("main").ordered());
+        assert!(!repo("main").local_only());
     }
 
     #[test]

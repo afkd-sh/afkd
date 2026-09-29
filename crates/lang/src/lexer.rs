@@ -176,6 +176,8 @@ pub enum Keyword {
     Parallel,
     /// `to`, the jitter range's separator.
     To,
+    /// `struct`
+    Struct,
     /// `true`
     True,
     /// `false`
@@ -186,7 +188,7 @@ pub enum Keyword {
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Keyword; 16] = [
+    pub const ALL: [Keyword; 17] = [
         Keyword::Package,
         Keyword::Import,
         Keyword::Proc,
@@ -200,6 +202,7 @@ impl Keyword {
         Keyword::With,
         Keyword::Parallel,
         Keyword::To,
+        Keyword::Struct,
         Keyword::True,
         Keyword::False,
         Keyword::SelfKw,
@@ -221,6 +224,7 @@ impl Keyword {
             Keyword::With => "with",
             Keyword::Parallel => "parallel",
             Keyword::To => "to",
+            Keyword::Struct => "struct",
             Keyword::True => "true",
             Keyword::False => "false",
             Keyword::SelfKw => "self",
