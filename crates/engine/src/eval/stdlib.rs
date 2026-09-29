@@ -1,5 +1,6 @@
 //! The std namespaces (lang-v2 §14.2-§14.5) and `sleep` (§14.1): each over the seam
-//! or the v1 step that already does the same, its outcome a value or a `result`.
+//! or the v1 step that already does the same, its outcome a value, an `afkd.Result` or an
+//! `afkd.Process_Result`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -83,11 +84,11 @@ impl Evaluator<'_, '_> {
             (Some("svc"), "stop") => self.svc(frame, LifecycleAction::Stop, name, args, ctx),
             (Some("svc"), "restart") => self.svc(frame, LifecycleAction::Restart, name, args, ctx),
             (Some("svc"), "run") => self.svc(frame, LifecycleAction::Trigger, name, args, ctx),
-            (Some("daemon"), "reload") => {
+            (Some("afkd"), "reload") => {
                 self.bind(frame, args, [], ctx)?;
                 Ok(self.stepped(&Step::AfkdReload { line: frame.line }, ctx))
             }
-            (Some("daemon"), "quit") => {
+            (Some("afkd"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
                 Ok(self.stepped(&Step::AfkdQuit { line: frame.line }, ctx))
             }
@@ -145,7 +146,7 @@ impl Evaluator<'_, '_> {
             }
             // The withables are values only `with` takes, which reads them itself.
             (None, "sandbox") | (Some("git"), "worktree") | (Some("env"), "vars") => {
-                Err(frame.fault("a scope is only valid directly after with (lang-v2 §15.1)"))
+                Err(frame.fault("an afkd.Scope is only valid directly after with (lang-v2 §15.1)"))
             }
             (ns, name) => {
                 let (qualified, section) = match ns {
@@ -278,8 +279,8 @@ impl Evaluator<'_, '_> {
         self.stepped(&step, ctx)
     }
 
-    /// Runs v1's `step` as its own node: an ok `result`, or one whose error, and unused
-    /// failure, is the step's fault.
+    /// Runs v1's `step` as its own node: an ok `afkd.Result`, or one whose error, and
+    /// unused failure, is the step's fault.
     fn stepped(&self, step: &Step, ctx: &RunContext) -> Val {
         let called = self.seams.interp.call(step, ctx);
         match called.signal {
@@ -305,7 +306,7 @@ impl Evaluator<'_, '_> {
     }
 }
 
-/// An ok `result` of a call that took `elapsed` and ran no process.
+/// An ok `afkd.Result` of a call that took `elapsed` and ran no process.
 fn done(elapsed: Duration) -> Val {
     Val::Result(Box::new(CallResult {
         failure: String::new(),
@@ -318,7 +319,7 @@ fn done(elapsed: Duration) -> Val {
     }))
 }
 
-/// A failed `result` of `function` that ran nothing, failing the run as
+/// A failed `afkd.Result` of `function` that ran nothing, failing the run as
 /// `<function>: <error>` when unused.
 fn failed(function: &str, error: String) -> Val {
     Val::Result(Box::new(CallResult {
@@ -327,7 +328,7 @@ fn failed(function: &str, error: String) -> Val {
     }))
 }
 
-/// A `result` that failed with `error` and no exit status, in no time.
+/// An `afkd.Result` that failed with `error` and no exit status, in no time.
 fn not_ok(error: String) -> CallResult {
     CallResult {
         failure: String::new(),
@@ -400,7 +401,7 @@ fn std_section(ns: &str) -> &'static str {
     match ns {
         "fs" => "14.2",
         "svc" => "14.3",
-        "daemon" | "queue" => "14.4",
+        "afkd" | "queue" => "14.4",
         "git" => "14.5",
         "env" => "14.6",
         _ => "14",

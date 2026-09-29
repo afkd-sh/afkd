@@ -2277,6 +2277,11 @@ source = "https://github.com/example/afkd-notes"
                 "has the leaf `sandbox`, which is a reserved word; a config names a proto 2 \
                  plugin by its leaf, so it cannot be one",
             ),
+            (
+                "@acme/afkd",
+                "has the leaf `afkd`, which is a reserved word; a config names a proto 2 \
+                 plugin by its leaf, so it cannot be one",
+            ),
         ] {
             let fixture = plant_kanban(root.path(), name, name, &|m| m);
             assert_eq!(install_refusal(root.path(), &fixture), expected, "{name}");

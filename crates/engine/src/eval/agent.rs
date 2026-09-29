@@ -1,5 +1,5 @@
 //! Agent sends (lang-v2 §9.3): `agent <- prompt`, run as the interpreter's own
-//! `run_agent`, its outcome a `reply`.
+//! `run_agent`, its outcome a reply (`afkd.Reply` or a kind's reply type).
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr};
@@ -13,7 +13,7 @@ use crate::worker::RunOutcome;
 
 impl Evaluator<'_, '_> {
     /// `agent <- prompt`: the agent, then the prompt, evaluated, and the send as an
-    /// `Agent` node. Its outcome is a `reply`, never a fault of its own.
+    /// `Agent` node. Its outcome is a reply, never a fault of its own.
     pub(super) fn send(
         &self,
         frame: &mut Frame,
@@ -26,7 +26,7 @@ impl Evaluator<'_, '_> {
                 kind: DefKind::Agent,
                 identity,
             }) => identity,
-            other => return Err(frame.fault(expected("a send's target", "an agent", &other))),
+            other => return Err(frame.fault(expected("a send's target", "an afkd.Agent", &other))),
         };
         let prompt = self.text(frame, prompt, ctx)?;
         let sent = self.seams.interp.send(&identity, prompt, ctx);

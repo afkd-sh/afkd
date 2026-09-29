@@ -197,7 +197,7 @@ fn cycles_name_the_chain() {
         (
             "main.afkd",
             r##"package main
-import "afkd"
+import "apps"
 
 SELF  :: SELF
 A     :: B + 1
@@ -212,20 +212,20 @@ for r in [ "a" ] {
 "##,
         ),
         (
-            "afkd/a.afkd",
-            "package afkd\nimport \"shared\"\nA :: shared.B\n",
+            "apps/a.afkd",
+            "package apps\nimport \"shared\"\nA :: shared.B\n",
         ),
         (
             "shared/b.afkd",
-            "package shared\nimport \"afkd\"\nB :: afkd.A\n",
+            "package shared\nimport \"apps\"\nB :: apps.A\n",
         ),
     ]);
     assert_check(
         dir.path(),
         &[],
         &[],
-        r#"shared/b.afkd:2:1: error: import cycle: afkd -> shared -> afkd
-import "afkd"
+        r#"shared/b.afkd:2:1: error: import cycle: apps -> shared -> apps
+import "apps"
 ^^^^^^^^^^^^^
   hint: move what the packages share into one that each of them imports
 main.afkd:4:1: error: constant cycle: SELF -> SELF
@@ -244,7 +244,7 @@ main.afkd:12:3: error: constant cycle: loop.a -> loop.a
   loop[r] :: loop.a
   ^^^^^^^
   hint: a constant cannot depend on itself
-afkd/a.afkd:3:1: error: constant cycle: afkd.A -> shared.B -> afkd.A
+apps/a.afkd:3:1: error: constant cycle: apps.A -> shared.B -> apps.A
 A :: shared.B
 ^
   hint: a constant cannot depend on itself

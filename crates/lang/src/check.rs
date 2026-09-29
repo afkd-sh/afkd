@@ -574,12 +574,7 @@ impl<'a> Checker<'a> {
                     .params
                     .iter()
                     .filter(|p| p.name.name != "_")
-                    .map(|p| {
-                        if let Some(ty) = &p.ty {
-                            self.type_kinds(sc.file, ty);
-                        }
-                        param_local(&p.name, Type::Unknown)
-                    })
+                    .map(|p| param_local(&p.name, Type::Unknown))
                     .collect();
                 self.in_code(sc, Site::Code, code, |this, sc| {
                     sc.frames.push(params);
@@ -816,14 +811,6 @@ impl<'a> Checker<'a> {
     // --- Procs (§8) -------------------------------------------------------------------
 
     fn proc(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, proc: &'a Proc) {
-        for ty in proc
-            .params
-            .iter()
-            .filter_map(|p| p.ty.as_ref())
-            .chain(&proc.ret)
-        {
-            self.type_kinds(sc.file, ty);
-        }
         let (mut defaulted, mut named) = (false, false);
         for param in &proc.params {
             let name = &param.name;
@@ -1047,7 +1034,11 @@ impl<'a> Checker<'a> {
                 };
                 let ty = self.expr(sc, strip_parens(scope), None, pos);
                 if !ty.fits(&Type::Scope) {
-                    self.error(sc, scope.span, format!("with takes a scope, found {ty}"));
+                    self.error(
+                        sc,
+                        scope.span,
+                        format!("with takes an afkd.Scope, found {ty}"),
+                    );
                 }
                 self.block(sc, body);
             }
@@ -1073,13 +1064,15 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Declares local `name` of `ty`, an agent's kind dropped: only a send straight to
+    /// the definition returns its kind's reply (§9.3).
     fn declare(&mut self, sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
         if name.name == "_" {
             return;
         }
         let local = Local {
             name: &name.name,
-            ty,
+            ty: ty.unkinded(),
             branch: sc.branch,
             span: name.span,
             loop_var: false,
@@ -1099,7 +1092,11 @@ impl<'a> Checker<'a> {
                 let discarded = ret.filter(|ty| {
                     !matches!(
                         ty,
-                        Type::Result | Type::Reply(_) | Type::Scope | Type::Unknown
+                        Type::Result
+                            | Type::ProcessResult
+                            | Type::Reply(_)
+                            | Type::Scope
+                            | Type::Unknown
                     )
                 });
                 if let Some(ty) = discarded {
@@ -1180,7 +1177,16 @@ impl<'a> Checker<'a> {
             },
             ExprKind::Field { base, member } => {
                 let (ty, root) = self.place(sc, base);
-                (self.member(sc, &ty, member).0, root)
+                if matches!(ty, Type::Map(_) | Type::Unknown) {
+                    return (self.member(sc, &ty, member).0, root);
+                }
+                // A handle's and a built-in value's fields are read, never written.
+                self.push(
+                    sc.file,
+                    Diagnostic::error(target.span, format!("fields of {ty} are read-only"))
+                        .hint("copy it into a local with :="),
+                );
+                (Type::Unknown, root)
             }
             ExprKind::Index { base, index } => {
                 let (ty, root) = self.place(sc, base);
@@ -1287,7 +1293,9 @@ impl<'a> Checker<'a> {
         }
         let shown = self.text(sc.file, cond.span);
         let hint = match &ty {
-            Type::Result | Type::Reply(_) => Some(format!("test whether it succeeded: {shown}.ok")),
+            Type::Result | Type::ProcessResult | Type::Reply(_) => {
+                Some(format!("test whether it succeeded: {shown}.ok"))
+            }
             Type::String | Type::Choice(_) => Some(format!("compare it: {shown} != \"\"")),
             Type::Int => Some(format!("compare it: {shown} > 0")),
             Type::List(_) | Type::Map(_) => Some(format!("test its length: len({shown}) > 0")),
@@ -1380,6 +1388,20 @@ impl<'a> Checker<'a> {
         pos: Pos,
         why: Why,
     ) -> Type {
+        if matches!(expected, Type::Handle { .. }) && is_literal(expr) {
+            // A handle comes only from run data or a plugin; struct literals, when they
+            // come, are refused here too.
+            self.expr(sc, expr, None, pos);
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    expr.span,
+                    format!("{} cannot be built from a literal", a(expected)),
+                )
+                .hint("a handle comes from a slot parameter or a plugin action"),
+            );
+            return Type::Unknown;
+        }
         let ty = self.expr(sc, expr, Some(expected), pos);
         if !ty.fits(expected) {
             self.mismatch(sc, expr.span, expected, &ty, why);
@@ -1483,10 +1505,17 @@ impl<'a> Checker<'a> {
             if let StrPart::Interp(value) = part {
                 let ty = self.expr(sc, value, None, VALUE);
                 if !ty.interpolates() {
+                    let hint = match ty {
+                        Type::Handle { .. } => {
+                            let shown = self.text(sc.file, value.span);
+                            format!("interpolate one of its fields: #{{{shown}.<field>}}")
+                        }
+                        _ => "#{…} takes a string, int, duration or bool".to_string(),
+                    };
                     self.push(
                         sc.file,
                         Diagnostic::error(value.span, format!("cannot interpolate {}", a(&ty)))
-                            .hint("#{…} takes a string, int, duration or bool"),
+                            .hint(hint),
                     );
                 }
                 types.push(ty);
@@ -1887,18 +1916,26 @@ impl<'a> Checker<'a> {
             // A handle's fields are the manifest's to type.
             Type::Unknown | Type::Handle { .. } => return (Type::Unknown, false),
             Type::Map(item) => return ((**item).clone(), true),
-            Type::Result | Type::Run | Type::Outcome | Type::WebhookRequest => {
-                builtin_field(ty, field).unwrap_or((None, &[]))
-            }
+            Type::Result
+            | Type::ProcessResult
+            | Type::Run
+            | Type::Outcome
+            | Type::WebhookRequest => builtin_field(ty, field).unwrap_or((None, &[])),
             Type::Reply(kind) => match reply_field(kind.as_deref(), field) {
                 ReplyField::Found(ty) => (Some(ty), &[]),
                 ReplyField::Open => return (Type::Unknown, false),
-                ReplyField::NotForKind(kinds) => {
-                    self.push(
-                        sc.file,
+                ReplyField::NotForKind(owners) => {
+                    let mut diag =
                         Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""))
-                            .note(format!("{field} is a {kinds} field")),
-                    );
+                            .note(format!("{field} is a field of {owners}"));
+                    if kind.is_none() {
+                        diag = diag.hint(
+                            "only a send straight to a declared agent returns its kind's reply; \
+                             a send through a parameter or local returns afkd.Reply, which has \
+                             only ok, text, duration and error (no subtyping)",
+                        );
+                    }
+                    self.push(sc.file, diag);
                     return (Type::Unknown, false);
                 }
                 ReplyField::Missing => (None, &REPLY_FIELDS),
@@ -1910,6 +1947,11 @@ impl<'a> Checker<'a> {
             return (found, false);
         }
         let mut diag = Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""));
+        if *ty == Type::Result && matches!(field, "code" | "stdout" | "stderr") {
+            diag = diag.note(format!(
+                "{field} is a field of afkd.Process_Result, which sh and git.fetch return"
+            ));
+        }
         if let Some(near) = nearest(field, fields) {
             diag = diag.hint(format!("did you mean \"{near}\"?"));
         }
@@ -2099,9 +2141,11 @@ impl<'a> Checker<'a> {
         if sig.ret == Some(Type::Scope) && !pos.with_operand {
             self.push(
                 sc.file,
-                Diagnostic::error(expr.span, "a scope is valid only directly after with").hint(
-                    format!("enter it: with {} {{ … }}", self.text(sc.file, expr.span)),
-                ),
+                Diagnostic::error(expr.span, "an afkd.Scope is valid only directly after with")
+                    .hint(format!(
+                        "enter it: with {} {{ … }}",
+                        self.text(sc.file, expr.span)
+                    )),
             );
         }
         sig.ret.clone()
@@ -2577,7 +2621,7 @@ impl<'a> Checker<'a> {
                 self.error(
                     sc,
                     agent.span,
-                    format!("only an agent can be sent to, found {other}"),
+                    format!("only an afkd.Agent can be sent to, found {other}"),
                 );
                 Type::Unknown
             }
@@ -2602,12 +2646,15 @@ impl<'a> Checker<'a> {
 
 // --- Helpers --------------------------------------------------------------------------
 
-/// `ty` with its article: `an int`, `a list[string]`.
+/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`.
 fn a(ty: &Type) -> String {
-    match ty {
-        Type::Int | Type::Agent(_) => format!("an {ty}"),
-        _ => format!("a {ty}"),
-    }
+    let shown = ty.to_string();
+    let article = if shown.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {shown}")
 }
 
 /// A definition's type (§5.1).
@@ -2647,7 +2694,8 @@ fn param_local(name: &Ident, ty: Type) -> Local<'_> {
     }
 }
 
-/// A `for` head's names as loop variables of `types`, at `branch`; `_` binds nothing.
+/// A `for` head's names as loop variables of `types`, at `branch`, an agent's kind
+/// dropped as [`Checker::declare`] drops it; `_` binds nothing.
 fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'a>> {
     head.binds
         .iter()
@@ -2655,7 +2703,7 @@ fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Lo
         .filter(|(bind, _)| bind.name != "_")
         .map(|(bind, ty)| Local {
             name: &bind.name,
-            ty,
+            ty: ty.unkinded(),
             branch,
             span: bind.span,
             loop_var: true,
@@ -2668,6 +2716,19 @@ fn strip_parens(mut expr: &Expr) -> &Expr {
         expr = inner;
     }
     expr
+}
+
+/// A literal: an int, duration, bool, string, list or map, parentheses aside.
+fn is_literal(expr: &Expr) -> bool {
+    matches!(
+        strip_parens(expr).kind,
+        ExprKind::Int(_)
+            | ExprKind::Duration { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::List(_)
+            | ExprKind::Map(_)
+    )
 }
 
 /// `[ ]` or `{ }`.

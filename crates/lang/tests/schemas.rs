@@ -21,8 +21,8 @@ use afkd_lang::ir::{Setting, SettingValue as IrValue, Settings};
 use afkd_lang::{check_top, parse_settings, top_settings, SettingsFile, SourceFile, Value};
 use support::{assert_text, assert_typecheck, companion, config_dir, provider};
 
-/// The main file of a tree whose package `afkd` holds the files under test.
-const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"afkd\"\n");
+/// The main file of a tree whose package `apps` holds the files under test.
+const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"apps\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -69,8 +69,8 @@ fn settings_keys_are_checked() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/settings.afkd",
-            r##"package afkd
+            "apps/settings.afkd",
+            r##"package apps
 
 REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"
@@ -153,106 +153,106 @@ envs :: service(manual) {
         dir.path(),
         &[],
         &[],
-        r##"afkd/settings.afkd:9:22: warning: the run's scratch dir is bound automatically
+        r##"apps/settings.afkd:9:22: warning: the run's scratch dir is bound automatically
   read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ]
                      ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
-afkd/settings.afkd:8:14: error: network has no value "loopbak"
+apps/settings.afkd:8:14: error: network has no value "loopbak"
   network    loopbak
              ^^^^^^^
   hint: did you mean "loopback"?
   note: network takes none, loopback or host
-afkd/settings.afkd:9:48: error: read_write takes an absolute path, not "srv/relative"
+apps/settings.afkd:9:48: error: read_write takes an absolute path, not "srv/relative"
   read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ]
                                                ^^^^^^^^^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
-afkd/settings.afkd:10:14: error: read_only takes a list, even of one item
+apps/settings.afkd:10:14: error: read_only takes a list, even of one item
   read_only  "/usr/"
              ^^^^^^^
   hint: write [ "/usr/" ]
-afkd/settings.afkd:13:23: error: slots must be 0 to 32, not 33
+apps/settings.afkd:13:23: error: slots must be 0 to 32, not 33
 lane :: queue { slots 33 }
                       ^^
-afkd/settings.afkd:15:1: error: sandbox "open" sets none of network, read_only and read_write
+apps/settings.afkd:15:1: error: sandbox "open" sets none of network, read_only and read_write
 open :: sandbox { }
 ^^^^
   hint: set at least one of them
-afkd/settings.afkd:18:12: error: at takes a list, even of one item
+apps/settings.afkd:18:12: error: at takes a list, even of one item
   at       "09:00"
            ^^^^^^^
   hint: write [ "09:00" ]
-afkd/settings.afkd:19:19: error: tue is a bare word here
+apps/settings.afkd:19:19: error: tue is a bare word here
   days     [ mon, "tue", fri ]
                   ^^^^^
   hint: write tue, without quotes
-afkd/settings.afkd:20:3: error: unknown setting "dys" for service(daily)
+apps/settings.afkd:20:3: error: unknown setting "dys" for service(daily)
   dys      [ sat ]
   ^^^
   hint: did you mean "days"?
-afkd/settings.afkd:21:3: error: setting "days" is set twice
+apps/settings.afkd:21:3: error: setting "days" is set twice
   days     [ sat ]
   ^^^^
-  note: the first is here (afkd/settings.afkd:19)
-afkd/settings.afkd:22:12: error: priority has no value "urgent"
+  note: the first is here (apps/settings.afkd:19)
+apps/settings.afkd:22:12: error: priority has no value "urgent"
   priority urgent
            ^^^^^^
   note: priority takes low, normal or high
-afkd/settings.afkd:23:12: error: unknown name "lnae"
+apps/settings.afkd:23:12: error: unknown name "lnae"
   queue    lnae
            ^^^^
-  hint: did you mean "lane" (afkd/settings.afkd:13)?
-afkd/settings.afkd:24:12: error: work_dir takes an absolute path, not "."
+  hint: did you mean "lane" (apps/settings.afkd:13)?
+apps/settings.afkd:24:12: error: work_dir takes an absolute path, not "."
   work_dir "."
            ^^^
   hint: start it with /; a relative path, "." included, is an error here
-afkd/settings.afkd:31:1: error: missing required setting "at" for service(hourly)
+apps/settings.afkd:31:1: error: missing required setting "at" for service(hourly)
 hourly_job :: service(hourly) {
 ^^^^^^^^^^
-afkd/settings.afkd:39:14: error: a path in paths cannot start with ~
+apps/settings.afkd:39:14: error: a path in paths cannot start with ~
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
              ^^^^^^^
   hint: write "#{env.HOME}/…"
-afkd/settings.afkd:40:12: error: debounce takes no jitter range
+apps/settings.afkd:40:12: error: debounce takes no jitter range
   debounce 1s to 2s
            ^^^^^^^^
   hint: write one duration
-afkd/settings.afkd:41:22: error: events has no value "modfy"
+apps/settings.afkd:41:22: error: events has no value "modfy"
   events   [ create, modfy ]
                      ^^^^^
   hint: did you mean "modify"?
   note: events takes create, modify or delete
-afkd/settings.afkd:48:13: error: a jitter range runs from low to high
+apps/settings.afkd:48:13: error: a jitter range runs from low to high
   every     3m to 2m
             ^^^^^^^^
   hint: write 2m to 3m
-afkd/settings.afkd:49:13: error: unknown name "yes"
+apps/settings.afkd:49:13: error: unknown name "yes"
   catch_up  yes
             ^^^
   hint: did you mean "true"?
-afkd/settings.afkd:50:13: error: autostart takes a value, not a { … } block
+apps/settings.afkd:50:13: error: autostart takes a value, not a { … } block
   autostart { }
             ^^^
-afkd/settings.afkd:57:10: error: a jitter range needs two different durations
+apps/settings.afkd:57:10: error: a jitter range needs two different durations
   every  2m to 2m
          ^^^^^^^^
   hint: write one duration for a fixed value
-afkd/settings.afkd:58:10: error: on_run is a code slot
+apps/settings.afkd:58:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
   hint: write on_run(run) { statements }
-afkd/settings.afkd:62:10: error: unknown name "opus"
+apps/settings.afkd:62:10: error: unknown name "opus"
   model  opus
          ^^^^
   hint: a string is quoted: "opus"
-afkd/settings.afkd:63:12: error: unknown name "Bash"
+apps/settings.afkd:63:12: error: unknown name "Bash"
   tools  [ Bash, "Read" ]
            ^^^^
   hint: a string is quoted: "Bash"
-afkd/settings.afkd:64:10: error: high is a bare word here
+apps/settings.afkd:64:10: error: high is a bare word here
   effort "high"
          ^^^^^^
   hint: write high, without quotes
-afkd/settings.afkd:69:5: error: "GH-TOKEN" is not an environment variable name
+apps/settings.afkd:69:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "x",
     ^^^^^^^^^^
   note: a name is letters, digits and _, not starting with a digit
@@ -264,7 +264,7 @@ afkd/settings.afkd:69:5: error: "GH-TOKEN" is not an environment variable name
 fn services_are_checked() {
     let long = "é".repeat(201);
     let services = format!(
-        r##"package afkd
+        r##"package apps
 
 import "@test/kanban"
 import "@test/plain"
@@ -371,10 +371,10 @@ for key in [ "x", "x.0" ] {{
     );
     let dir = config_dir(&[
         MAIN,
-        ("afkd/services.afkd", &services),
+        ("apps/services.afkd", &services),
         (
-            "afkd/other.afkd",
-            r##"package afkd
+            "apps/other.afkd",
+            r##"package apps
 
 // No plugin import in this file: its kinds are not visible here.
 elsewhere :: service(kanban) {
@@ -393,70 +393,70 @@ elsewhere :: service(kanban) {
         dir.path(),
         &installed,
         &[],
-        r#"afkd/other.afkd:4:22: error: unknown service kind "kanban"
+        r#"apps/other.afkd:4:22: error: unknown service kind "kanban"
 elsewhere :: service(kanban) {
                      ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban"
-afkd/services.afkd:6:1: error: missing required setting "on_run" for service(manual)
+apps/services.afkd:6:1: error: missing required setting "on_run" for service(manual)
 bare :: service(manual)
 ^^^^
   hint: add on_run(run) { … }
-afkd/services.afkd:8:1: error: missing required setting "on_run" for service(manual)
+apps/services.afkd:8:1: error: missing required setting "on_run" for service(manual)
 queued :: service(manual) {
 ^^^^^^
   hint: add on_run(run) { … }
-afkd/services.afkd:9:3: error: priority needs a queue
+apps/services.afkd:9:3: error: priority needs a queue
   priority high
   ^^^^^^^^
   hint: add queue <lane>: priority orders the runs waiting on a lane
-afkd/services.afkd:13:13: error: instances must be 1 to 10 or auto, not 0
+apps/services.afkd:13:13: error: instances must be 1 to 10 or auto, not 0
   instances 0
             ^
-afkd/services.afkd:20:13: error: instances must be 1 to 10 or auto, not 11
+apps/services.afkd:20:13: error: instances must be 1 to 10 or auto, not 11
   instances 11
             ^^
-afkd/services.afkd:27:13: error: auto is a bare word here
+apps/services.afkd:27:13: error: auto is a bare word here
   instances "auto"
             ^^^^^^
   hint: write auto, without quotes
-afkd/services.afkd:34:15: error: description is empty
+apps/services.afkd:34:15: error: description is empty
   description ""
               ^^
-afkd/services.afkd:35:15: error: icon is empty
+apps/services.afkd:35:15: error: icon is empty
   icon        ""
               ^^
-afkd/services.afkd:42:15: error: description is 201 characters long, over the 200 allowed
+apps/services.afkd:42:15: error: description is 201 characters long, over the 200 allowed
   description "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-afkd/services.afkd:43:15: error: icon is 10 cells wide, over the 8 allowed
+apps/services.afkd:43:15: error: icon is 10 cells wide, over the 8 allowed
   icon        "🔹🔹🔹🔹🔹"
               ^^^^^^^^^^^^
-afkd/services.afkd:50:15: error: description holds the control character \t
+apps/services.afkd:50:15: error: description holds the control character \t
   description "builds\tand ships"
               ^^^^^^^^^^^^^^^^^^^
-afkd/services.afkd:51:15: error: icon holds the control character \t
+apps/services.afkd:51:15: error: icon holds the control character \t
   icon        "\t🚀"
               ^^^^^^
-afkd/services.afkd:65:23: error: plugin plain marks no main service kind
+apps/services.afkd:65:23: error: plugin plain marks no main service kind
 plain_main :: service(plain) {
                       ^^^^^
   hint: name one of its kinds: service(plain.check)
-afkd/services.afkd:71:22: error: kanban.card is the main kind of plugin kanban
+apps/services.afkd:71:22: error: kanban.card is the main kind of plugin kanban
 qualified :: service(kanban.card) {
                      ^^^^^^^^^^^
   hint: write service(kanban)
-afkd/services.afkd:77:19: error: kanban.fast is an agent kind, not a service kind
+apps/services.afkd:77:19: error: kanban.fast is an agent kind, not a service kind
 worker :: service(kanban.fast) {
                   ^^^^^^^^^^^
   hint: declare an agent of it: agent(kanban.fast)
-afkd/services.afkd:83:17: error: unknown service kind "kanban.prr"
+apps/services.afkd:83:17: error: unknown service kind "kanban.prr"
 typo :: service(kanban.prr) {
                 ^^^^^^^^^^
   hint: did you mean "kanban.pr"?
-afkd/services.afkd:97:3: error: service "afkd.hooks.x.0" takes a name reserved for a copy of "afkd.hooks.x"
+apps/services.afkd:97:3: error: service "apps.hooks.x.0" takes a name reserved for a copy of "apps.hooks.x"
   hooks[key] :: service(manual) {
   ^^^^^
-  note: "afkd.hooks.x" (afkd/services.afkd:97) runs several instances, named afkd.hooks.x.0 to afkd.hooks.x.9
+  note: "apps.hooks.x" (apps/services.afkd:97) runs several instances, named apps.hooks.x.0 to apps.hooks.x.9
 "#,
     );
 }
@@ -466,8 +466,8 @@ fn agents_are_checked() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/agents.afkd",
-            r##"package afkd
+            "apps/agents.afkd",
+            r##"package apps
 
 import "@test/kanban"
 
@@ -498,12 +498,12 @@ main_worker :: agent(kanban) {
   timeout 10m
 }
 
-use_fast :: proc(a: agent(kanban.fast)) -> string {
+use_fast :: proc(a: afkd.Agent) -> string {
   r := a <- "go"
   return r.text
 }
 
-use_slow :: proc(a: agent(kanban.slow)) {
+use_slow :: proc(a: afkd.Agent) {
   a <- "go"
 }
 
@@ -552,39 +552,35 @@ cards :: service(kanban) {
         dir.path(),
         &installed,
         &[],
-        r#"afkd/agents.afkd:8:3: error: unknown setting "tools" for agent(codex)
+        r#"apps/agents.afkd:8:3: error: unknown setting "tools" for agent(codex)
   tools   [ "Bash" ]
   ^^^^^
   note: tools is a setting of claude
-afkd/agents.afkd:9:3: error: unknown setting "modle" for agent(codex)
+apps/agents.afkd:9:3: error: unknown setting "modle" for agent(codex)
   modle   "gpt-5.1-codex"
   ^^^^^
   hint: did you mean "model"?
-afkd/agents.afkd:10:11: error: effort has no value "max"
+apps/agents.afkd:10:11: error: effort has no value "max"
   effort  max
           ^^^
   note: effort takes minimal, low, medium, high or xhigh
-afkd/agents.afkd:11:11: error: expected duration, found string
+apps/agents.afkd:11:11: error: expected duration, found string
   timeout "4h"
           ^^^^
-afkd/agents.afkd:15:11: error: timeout must be longer than 0s
+apps/agents.afkd:15:11: error: timeout must be longer than 0s
   timeout 0s
           ^^
-afkd/agents.afkd:19:11: error: session per_claim needs a trigger that claims work
+apps/agents.afkd:19:11: error: session per_claim needs a trigger that claims work
   session per_claim
           ^^^^^^^^^
-  note: agent "sessioned" is used by service "ticker" (afkd/agents.afkd:53), and service(interval) claims nothing
-afkd/agents.afkd:25:3: error: unknown setting "model" for agent(kanban.fast)
+  note: agent "sessioned" is used by service "ticker" (apps/agents.afkd:53), and service(interval) claims nothing
+apps/agents.afkd:25:3: error: unknown setting "model" for agent(kanban.fast)
   model   "fast-1"
   ^^^^^
-afkd/agents.afkd:28:22: error: plugin kanban marks no main agent kind
+apps/agents.afkd:28:22: error: plugin kanban marks no main agent kind
 main_worker :: agent(kanban) {
                      ^^^^^^
   hint: name one of its kinds: agent(kanban.fast)
-afkd/agents.afkd:37:27: error: unknown agent kind "kanban.slow"
-use_slow :: proc(a: agent(kanban.slow)) {
-                          ^^^^^^^^^^^
-  note: its agent kinds are kanban.fast
 "#,
     );
 }
@@ -1168,8 +1164,8 @@ fn a_provider_without_a_proto_2_manifest_is_an_error_at_each_import() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/services.afkd",
-            r##"package afkd
+            "apps/services.afkd",
+            r##"package apps
 
 import "@test/legacy"
 
@@ -1181,8 +1177,8 @@ inbox :: service(legacy) {
 "##,
         ),
         (
-            "afkd/agents.afkd",
-            "package afkd\nimport \"@test/legacy\"\nimport \"@test/kanban\"\n\nreviewer :: agent(legacy.fast)\n",
+            "apps/agents.afkd",
+            "package apps\nimport \"@test/legacy\"\nimport \"@test/kanban\"\n\nreviewer :: agent(legacy.fast)\n",
         ),
     ]);
     let installed = [
@@ -1193,12 +1189,12 @@ inbox :: service(legacy) {
         dir.path(),
         &installed,
         &[],
-        r##"afkd/agents.afkd:2:1: error: plugin "@test/legacy" has no proto 2 manifest
+        r##"apps/agents.afkd:2:1: error: plugin "@test/legacy" has no proto 2 manifest
 import "@test/legacy"
 ^^^^^^^^^^^^^^^^^^^^^
   note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
   hint: `afkd update @test/legacy` once its author ships one
-afkd/services.afkd:3:1: error: plugin "@test/legacy" has no proto 2 manifest
+apps/services.afkd:3:1: error: plugin "@test/legacy" has no proto 2 manifest
 import "@test/legacy"
 ^^^^^^^^^^^^^^^^^^^^^
   note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest

@@ -112,15 +112,15 @@ import "@test/kanban"
 #[test]
 fn a_file_without_a_package_line() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
         ("limits.afkd", "limit :: 3\n"),
-        ("afkd/agents.afkd", "package afkd\n"),
+        ("apps/agents.afkd", "package apps\n"),
         (
-            "afkd/board.afkd",
+            "apps/board.afkd",
             "// the board's agents\n\nboard :: agent(claude) { model \"opus\" }\n",
         ),
-        ("afkd/number.afkd", "package 3\nx :: (\n"),
-        ("afkd/empty.afkd", ""),
+        ("apps/number.afkd", "package 3\nx :: (\n"),
+        ("apps/empty.afkd", ""),
     ]);
     assert_rendered(
         &dir,
@@ -129,15 +129,15 @@ fn a_file_without_a_package_line() {
 limit :: 3
 ^^^^^
   hint: every config file begins with `package <name>`
-afkd/board.afkd:3:1: error: missing `package` line
+apps/board.afkd:3:1: error: missing `package` line
 board :: agent(claude) { model "opus" }
 ^^^^^
   hint: every config file begins with `package <name>`
-afkd/empty.afkd:1:1: error: missing `package` line
+apps/empty.afkd:1:1: error: missing `package` line
 
 ^
   hint: every config file begins with `package <name>`
-afkd/number.afkd:1:9: error: expected the package name, found `3`
+apps/number.afkd:1:9: error: expected the package name, found `3`
 package 3
         ^
 "#,
@@ -146,18 +146,18 @@ package 3
     let program = load_tree(&dir, &[]);
     assert_eq!(files(&program, &program.packages["main"]), ["main.afkd"]);
     assert_eq!(
-        files(&program, &program.packages["afkd"]),
-        ["afkd/agents.afkd"]
+        files(&program, &program.packages["apps"]),
+        ["apps/agents.afkd"]
     );
 }
 
 #[test]
 fn two_packages_in_one_directory() {
     let dir = tree(&[
-        ("main.afkd", "// main.afkd\npackage main\nimport \"afkd\"\n"),
+        ("main.afkd", "// main.afkd\npackage main\nimport \"apps\"\n"),
         ("board.afkd", "package board\n"),
-        ("afkd/agents.afkd", "package afkd\n"),
-        ("afkd/board.afkd", "package board\n"),
+        ("apps/agents.afkd", "package apps\n"),
+        ("apps/board.afkd", "package board\n"),
     ]);
     assert_rendered(
         &dir,
@@ -167,11 +167,11 @@ package board
 ^^^^^^^^^^^^^
   note: this directory is package main (main.afkd:2)
   hint: one directory holds one package: declare `package main`, or move this file into a directory of its own
-afkd/board.afkd:1:1: error: two packages in one directory
+apps/board.afkd:1:1: error: two packages in one directory
 package board
 ^^^^^^^^^^^^^
-  note: this directory is package afkd (afkd/agents.afkd:1)
-  hint: one directory holds one package: declare `package afkd`, or move this file into a directory of its own
+  note: this directory is package apps (apps/agents.afkd:1)
+  hint: one directory holds one package: declare `package apps`, or move this file into a directory of its own
 "#,
     );
 }
@@ -180,24 +180,24 @@ package board
 fn a_stray_copy_names_both_directories() {
     for stray in ["old", "旧 copy é"] {
         let dir = tree(&[
-            ("main.afkd", "package main\nimport \"afkd\"\n"),
+            ("main.afkd", "package main\nimport \"apps\"\n"),
             (
-                "afkd/selfdev.afkd",
-                "// afkd/selfdev.afkd\npackage afkd\n\nPROMPTS :: \"docs/agents\"\n",
+                "apps/selfdev.afkd",
+                "// apps/selfdev.afkd\npackage apps\n\nPROMPTS :: \"docs/agents\"\n",
             ),
             (
                 &format!("{stray}/main.afkd"),
-                "package afkd\nPROMPTS :: \"old\"\n",
+                "package apps\nPROMPTS :: \"old\"\n",
             ),
         ]);
         assert_rendered(
             &dir,
             &[],
             &format!(
-                r#"{stray}/main.afkd:1:1: error: package "afkd" is in two directories: afkd/ and {stray}/
-package afkd
+                r#"{stray}/main.afkd:1:1: error: package "apps" is in two directories: apps/ and {stray}/
+package apps
 ^^^^^^^^^^^^
-  note: afkd/ declares it first (afkd/selfdev.afkd:2)
+  note: apps/ declares it first (apps/selfdev.afkd:2)
   hint: a package is one directory: rename this one, or delete the stray copy
 "#
             ),
@@ -205,8 +205,8 @@ package afkd
         // The stray copy does not merge in.
         let program = load_tree(&dir, &[]);
         assert_eq!(
-            files(&program, &program.packages["afkd"]),
-            ["afkd/selfdev.afkd"]
+            files(&program, &program.packages["apps"]),
+            ["apps/selfdev.afkd"]
         );
     }
 }
@@ -215,12 +215,12 @@ package afkd
 fn main_only_in_the_entry_directory() {
     let dir = tree(&[
         ("main.afkd", "package main\n"),
-        ("afkd/selfdev.afkd", "package main\n"),
+        ("apps/selfdev.afkd", "package main\n"),
     ]);
     assert_rendered(
         &dir,
         &[],
-        r#"afkd/selfdev.afkd:1:1: error: `package main` belongs only in the entry file's directory
+        r#"apps/selfdev.afkd:1:1: error: `package main` belongs only in the entry file's directory
 package main
 ^^^^^^^^^^^^
   note: the entry file is main.afkd
@@ -230,12 +230,12 @@ package main
     let program = load_tree(&dir, &[]);
     assert_eq!(files(&program, &program.packages["main"]), ["main.afkd"]);
 
-    let dir = tree(&[("main.afkd", "package afkd\n")]);
+    let dir = tree(&[("main.afkd", "package apps\n")]);
     assert_rendered(
         &dir,
         &[],
         r#"main.afkd:1:1: error: the entry file must declare `package main`
-package afkd
+package apps
 ^^^^^^^^^^^^
   hint: write `package main`, and give other packages a directory of their own
 "#,
@@ -248,9 +248,9 @@ fn an_unknown_import_lists_the_found_packages() {
     let dir = tree(&[
         (
             "main.afkd",
-            "package main\nimport \"afkd\"\nimport \"shard\"\n",
+            "package main\nimport \"apps\"\nimport \"shard\"\n",
         ),
-        ("afkd/selfdev.afkd", "package afkd\nimport \"shared\"\n"),
+        ("apps/selfdev.afkd", "package apps\nimport \"shared\"\n"),
         ("shared/queues.afkd", "package shared\n"),
     ]);
     assert_rendered(
@@ -259,7 +259,7 @@ fn an_unknown_import_lists_the_found_packages() {
         r#"main.afkd:3:1: error: unknown package "shard"
 import "shard"
 ^^^^^^^^^^^^^^
-  hint: the scan found: afkd, shared
+  hint: the scan found: apps, shared
 "#,
     );
 
@@ -278,16 +278,16 @@ import "shared"
 #[test]
 fn import_cycles_name_the_chain() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
-        ("afkd/selfdev.afkd", "package afkd\nimport \"shared\"\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("apps/selfdev.afkd", "package apps\nimport \"shared\"\n"),
         ("shared/queues.afkd", "package shared\nimport \"hooks\"\n"),
-        ("hooks/hooks.afkd", "package hooks\nimport \"afkd\"\n"),
+        ("hooks/hooks.afkd", "package hooks\nimport \"apps\"\n"),
     ]);
     assert_rendered(
         &dir,
         &[],
-        r#"hooks/hooks.afkd:2:1: error: import cycle: afkd -> shared -> hooks -> afkd
-import "afkd"
+        r#"hooks/hooks.afkd:2:1: error: import cycle: apps -> shared -> hooks -> apps
+import "apps"
 ^^^^^^^^^^^^^
   hint: move what the packages share into one that each of them imports
 "#,
@@ -295,18 +295,18 @@ import "afkd"
     // Every package on the cycle still loads, so its own errors are reported.
     assert_eq!(
         packages(&load_tree(&dir, &[])),
-        ["afkd", "hooks", "main", "shared"]
+        ["apps", "hooks", "main", "shared"]
     );
 
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
-        ("afkd/selfdev.afkd", "package afkd\nimport \"afkd\"\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("apps/selfdev.afkd", "package apps\nimport \"apps\"\n"),
     ]);
     assert_rendered(
         &dir,
         &[],
-        r#"afkd/selfdev.afkd:2:1: error: import cycle: afkd -> afkd
-import "afkd"
+        r#"apps/selfdev.afkd:2:1: error: import cycle: apps -> apps
+import "apps"
 ^^^^^^^^^^^^^
   hint: a package sees its own names without importing itself
 "#,
@@ -316,13 +316,13 @@ import "afkd"
 #[test]
 fn main_cannot_be_imported() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
-        ("afkd/selfdev.afkd", "package afkd\nimport \"main\"\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("apps/selfdev.afkd", "package apps\nimport \"main\"\n"),
     ]);
     assert_rendered(
         &dir,
         &[],
-        r#"afkd/selfdev.afkd:2:1: error: `main` cannot be imported
+        r#"apps/selfdev.afkd:2:1: error: `main` cannot be imported
 import "main"
 ^^^^^^^^^^^^^
   hint: package main is the entry file's directory; move what others need into a package of its own
@@ -360,14 +360,14 @@ package older
 #[test]
 fn imports_are_per_file() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
         (
-            "afkd/agents.afkd",
-            "package afkd\n\nimport \"shared\"\nimport \"@test/kanban\" as board\n",
+            "apps/agents.afkd",
+            "package apps\n\nimport \"shared\"\nimport \"@test/kanban\" as board\n",
         ),
         (
-            "afkd/services.afkd",
-            "package afkd\nimport \"@acme/kanban\"\n",
+            "apps/services.afkd",
+            "package apps\nimport \"@acme/kanban\"\n",
         ),
         ("shared/queues.afkd", "package shared\n"),
     ]);
@@ -378,13 +378,13 @@ fn imports_are_per_file() {
     let program = load_tree(&dir, &installed);
     assert_eq!(program.render_diagnostics(), "");
 
-    let afkd = &program.packages["afkd"].files;
+    let apps = &program.packages["apps"].files;
     let packages_of = |file: usize| -> Vec<&str> {
-        let imports = &afkd[file].imports.packages;
+        let imports = &apps[file].imports.packages;
         imports.iter().map(|i| i.name.as_str()).collect()
     };
     let plugins_of = |file: usize| -> Vec<(&str, Option<&str>)> {
-        let imports = &afkd[file].imports.plugins;
+        let imports = &apps[file].imports.plugins;
         imports
             .iter()
             .map(|i| (i.name.as_str(), i.alias.as_ref().map(|a| a.name.as_str())))
@@ -395,7 +395,7 @@ fn imports_are_per_file() {
     assert!(packages_of(1).is_empty());
     assert_eq!(plugins_of(1), [("@acme/kanban", None)]);
     // Each import's span is its whole line.
-    let agents = &program.packages["afkd"].files[0];
+    let agents = &program.packages["apps"].files[0];
     let source = program.source(agents.id);
     let span = agents.imports.plugins[0].span;
     assert_eq!(
@@ -550,22 +550,22 @@ import "@acme/notes"
 #[test]
 fn a_conf_pack_import_can_close_a_cycle() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
         (
-            "afkd/selfdev.afkd",
-            "package afkd\nimport \"@local/notes\"\n",
+            "apps/selfdev.afkd",
+            "package apps\nimport \"@local/notes\"\n",
         ),
         (
             "plugins/@local/notes/agents.afkd",
-            "package notes\nimport \"afkd\"\n",
+            "package notes\nimport \"apps\"\n",
         ),
     ]);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
     assert_rendered(
         &dir,
         &installed,
-        r#"plugins/@local/notes/agents.afkd:2:1: error: import cycle: afkd -> @local/notes -> afkd
-import "afkd"
+        r#"plugins/@local/notes/agents.afkd:2:1: error: import cycle: apps -> @local/notes -> apps
+import "apps"
 ^^^^^^^^^^^^^
   hint: move what the packages share into one that each of them imports
 "#,
@@ -575,19 +575,19 @@ import "afkd"
     let dir = tree(&[
         ("main.afkd", "package main\nimport \"@local/notes\"\n"),
         (
-            "afkd/selfdev.afkd",
-            "package afkd\nimport \"@local/notes\"\n",
+            "apps/selfdev.afkd",
+            "package apps\nimport \"@local/notes\"\n",
         ),
         (
             "plugins/@local/notes/agents.afkd",
-            "package notes\nimport \"afkd\"\n",
+            "package notes\nimport \"apps\"\n",
         ),
     ]);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
     assert_rendered(
         &dir,
         &installed,
-        r#"afkd/selfdev.afkd:2:1: error: import cycle: @local/notes -> afkd -> @local/notes
+        r#"apps/selfdev.afkd:2:1: error: import cycle: @local/notes -> apps -> @local/notes
 import "@local/notes"
 ^^^^^^^^^^^^^^^^^^^^^
   hint: move what the packages share into one that each of them imports
@@ -698,10 +698,10 @@ fn daemon_blocks() {
     let dir = tree(&[
         (
             "main.afkd",
-            "package main\nimport \"afkd\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.AFKD_PASSWORD\n}\n",
+            "package main\nimport \"apps\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.AFKD_PASSWORD\n}\n",
         ),
         ("bind.afkd", "package main\n\ndaemon { runs_dir \"/srv/afkd/runs\" }\n"),
-        ("afkd/selfdev.afkd", "package afkd\ndaemon { }\n"),
+        ("apps/selfdev.afkd", "package apps\ndaemon { }\n"),
         ("old/selfdev.afkd", "package old\ndaemon { }\n"),
     ]);
     assert_rendered(
@@ -712,7 +712,7 @@ daemon { runs_dir "/srv/afkd/runs" }
 ^^^^^^
   note: the first is here (main.afkd:4)
   hint: merge their settings into one block
-afkd/selfdev.afkd:2:1: error: a `daemon` block belongs in package main
+apps/selfdev.afkd:2:1: error: a `daemon` block belongs in package main
 daemon { }
 ^^^^^^
   hint: move it into a file of the entry file's directory
@@ -821,18 +821,18 @@ plugins/@nobody/gone.conf:1:1: warning: a plugin's settings file is plugins/@nob
 #[test]
 fn unreadable_files_are_errors() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
-        ("afkd/selfdev.afkd", "package afkd\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("apps/selfdev.afkd", "package apps\n"),
     ]);
     fs::write(
-        dir.path().join("afkd/latin1.afkd"),
-        b"package afkd\n// caf\xe9\n",
+        dir.path().join("apps/latin1.afkd"),
+        b"package apps\n// caf\xe9\n",
     )
     .unwrap();
     assert_rendered(
         &dir,
         &[],
-        r#"afkd/latin1.afkd:1:1: error: the file is not UTF-8 text
+        r#"apps/latin1.afkd:1:1: error: the file is not UTF-8 text
 
 ^
 "#,

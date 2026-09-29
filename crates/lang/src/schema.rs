@@ -338,11 +338,11 @@ pub struct PluginSchema {
     pub workers: BTreeMap<String, KindSchema>,
     /// A companion's config file schema, if it declares one.
     pub config: Option<Schema>,
-    /// Its actions, by name: each returns `result` (§16.3).
+    /// Its actions, by name: each returns an `afkd.Result` (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// Its values, by name.
     pub values: BTreeMap<String, ValueType>,
-    /// What it offers to `with`, by name: each returns `scope` (§15.2).
+    /// What it offers to `with`, by name: each returns an `afkd.Scope` (§15.2).
     pub withables: BTreeMap<String, CallSchema>,
 }
 

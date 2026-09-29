@@ -1,23 +1,25 @@
 //! The types the checker gives expressions (lang-v2 §5.1), and how they relate.
 //!
 //! [`Type`] is the checked type, which is richer than the written one of
-//! [`ast::Type`]: it also covers what only a local can hold, `result`, `reply` and
-//! `scope`, and [`Type::Unknown`], the type of whatever is already reported or not
-//! typeable in this checker (a plugin's members, a setting's bare enum word).
-//! `Unknown` fits everywhere, so it only ever silences a report, never adds one.
+//! [`ast::Type`]: it also covers what only a local can hold, `afkd.Result`,
+//! `afkd.Process_Result`, the reply types and `afkd.Scope` ([`Type::local_only`]), and
+//! [`Type::Unknown`], the type of whatever is already reported or not typeable in this
+//! checker (a plugin's members, a setting's bare enum word). `Unknown` fits everywhere,
+//! so it only ever silences a report, never adds one.
 //!
-//! What a slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
-//! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`]. Their names here are
-//! provisional: the types card moves every built-in type into `afkd`, and a plugin's
-//! manifest names its handle types and their fields.
+//! Every built-in type lives in `afkd` (§5.1): [`Type::afkd`] maps the names. What a
+//! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
+//! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`], whose fields stay open
+//! until the plugin's manifest declares them.
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Choices.** A choice value is a string (§5.2): a choice fits `string` and a
 //!   narrower choice, while a plain `string` fits no choice.
 //! - **Collections are covariant.** `list[a|b]` fits `list[string]`: values are
 //!   copied on assignment and call (§5.6), so nothing can write a wider item back.
-//! - **Agent kinds narrow.** `agent(claude)` fits `agent`, which exposes only the
-//!   reply fields every kind has (§9.3).
+//! - **No subtyping.** Every agent is an `afkd.Agent`, and a reply of one kind fits no
+//!   other reply type. An agent value keeps its declaration's kind only to type a send
+//!   (§9.3), and loses it when stored ([`Type::unkinded`]).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -43,13 +45,17 @@ pub enum Type {
     Map(Box<Type>),
     /// `"a" | "b"`: one of these strings.
     Choice(BTreeSet<String>),
-    /// `agent(kind)`, the kind as written (`claude`, `kanban.fast`), or any agent.
+    /// `afkd.Agent`. `Some(kind)` is the declaration's kind (`claude`, `kanban.fast`),
+    /// carried only by an expression that reaches the agent definition directly, and
+    /// used only to type a send (`builder <- p` is an `afkd.Claude_Reply`). It is erased
+    /// when the value is stored ([`Type::unkinded`]), so every local and parameter is
+    /// `Agent(None)`. Never shown.
     Agent(Option<String>),
-    /// `sandbox`
+    /// `afkd.Sandbox`
     Sandbox,
-    /// `queue`
+    /// `afkd.Queue`
     Queue,
-    /// `service`
+    /// `afkd.Service`
     Service,
     /// `afkd.Run`: what a run slot's first parameter holds (§14.7).
     Run,
@@ -65,11 +71,14 @@ pub enum Type {
         /// The type's name: `Card`.
         name: String,
     },
-    /// What a command-like call returns (§5.4).
+    /// `afkd.Result`: what a fallible call other than a process returns (§5.4).
     Result,
-    /// What a send to an agent of the kind returns (§9.3), or to any agent.
+    /// `afkd.Process_Result`: what `sh` and `git.fetch` return (§5.4).
+    ProcessResult,
+    /// What a send to an agent of the kind returns (§9.3): `afkd.Claude_Reply`,
+    /// `afkd.Codex_Reply`, a plugin kind's `<leaf>.Reply`, or `afkd.Reply` for any agent.
     Reply(Option<String>),
-    /// What a withable returns, for `with` only (§15).
+    /// `afkd.Scope`: what a withable returns, for `with` only (§15).
     Scope,
     /// Already reported, or not typeable here; fits everything.
     Unknown,
@@ -88,10 +97,6 @@ impl Type {
             TypeKind::Choice(choices) => {
                 Type::Choice(choices.iter().map(|c| c.value.clone()).collect())
             }
-            TypeKind::Agent(kind) => Type::Agent(kind.as_ref().map(kind_text)),
-            TypeKind::Sandbox => Type::Sandbox,
-            TypeKind::Queue => Type::Queue,
-            TypeKind::Service => Type::Service,
             TypeKind::Named(name) => named(name),
         }
     }
@@ -101,9 +106,39 @@ impl Type {
         Some(match name {
             "Run" => Type::Run,
             "Outcome" => Type::Outcome,
+            "Process_Result" => Type::ProcessResult,
+            "Result" => Type::Result,
+            "Reply" => Type::Reply(None),
+            "Claude_Reply" => Type::Reply(Some("claude".into())),
+            "Codex_Reply" => Type::Reply(Some("codex".into())),
+            "Scope" => Type::Scope,
             "Webhook_Request" => Type::WebhookRequest,
+            "Service" => Type::Service,
+            "Agent" => Type::Agent(None),
+            "Sandbox" => Type::Sandbox,
+            "Queue" => Type::Queue,
             _ => return None,
         })
+    }
+
+    /// Whether only a local may hold a value of this type: it is never a parameter or
+    /// a return (§5.1).
+    pub fn local_only(&self) -> bool {
+        matches!(
+            self,
+            Type::Result | Type::ProcessResult | Type::Reply(_) | Type::Scope
+        )
+    }
+
+    /// This type with every agent's kind dropped, as a stored value holds it: a local
+    /// or a `for` binding is an `afkd.Agent`, whatever it was assigned.
+    pub fn unkinded(self) -> Type {
+        match self {
+            Type::Agent(Some(_)) => Type::Agent(None),
+            Type::List(item) => Type::List(Box::new(item.unkinded())),
+            Type::Map(item) => Type::Map(Box::new(item.unkinded())),
+            ty => ty,
+        }
     }
 
     /// Whether a value of this type may stand where `expected` is wanted.
@@ -112,7 +147,7 @@ impl Type {
             (Type::Unknown, _) | (_, Type::Unknown) => true,
             (Type::Choice(actual), Type::Choice(expected)) => actual.is_subset(expected),
             (Type::Choice(_), Type::String) => true,
-            (Type::Agent(_), Type::Agent(None)) | (Type::Reply(_), Type::Reply(None)) => true,
+            (Type::Agent(_), Type::Agent(None)) => true,
             (Type::List(actual), Type::List(expected))
             | (Type::Map(actual), Type::Map(expected)) => actual.fits(expected),
             (actual, expected) => actual == expected,
@@ -128,7 +163,6 @@ impl Type {
             (Type::Choice(a), Type::Choice(b)) => Type::Choice(a.union(b).cloned().collect()),
             (Type::Choice(_), Type::String) | (Type::String, Type::Choice(_)) => Type::String,
             (Type::Agent(_), Type::Agent(_)) => Type::Agent(None),
-            (Type::Reply(_), Type::Reply(_)) => Type::Reply(None),
             (Type::List(a), Type::List(b)) => Type::List(Box::new(a.join(b)?)),
             (Type::Map(a), Type::Map(b)) => Type::Map(Box::new(a.join(b)?)),
             _ => return None,
@@ -139,6 +173,7 @@ impl Type {
     pub fn comparable(&self) -> bool {
         match self {
             Type::Result
+            | Type::ProcessResult
             | Type::Reply(_)
             | Type::Scope
             | Type::Run
@@ -176,7 +211,7 @@ impl Type {
     }
 }
 
-/// The §5.1 spelling: `list[string]`, `"a" | "b"`, `agent(claude)`, `reply`.
+/// The §5.1 spelling: `list[string]`, `"a" | "b"`, `afkd.Agent`, `afkd.Claude_Reply`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -193,11 +228,10 @@ impl fmt::Display for Type {
                 let choices: Vec<String> = choices.iter().map(|c| format!("\"{c}\"")).collect();
                 f.write_str(&choices.join(" | "))
             }
-            Type::Agent(None) => f.write_str("agent"),
-            Type::Agent(Some(kind)) => write!(f, "agent({kind})"),
-            Type::Sandbox => f.write_str("sandbox"),
-            Type::Queue => f.write_str("queue"),
-            Type::Service => f.write_str("service"),
+            Type::Agent(_) => f.write_str("afkd.Agent"),
+            Type::Sandbox => f.write_str("afkd.Sandbox"),
+            Type::Queue => f.write_str("afkd.Queue"),
+            Type::Service => f.write_str("afkd.Service"),
             Type::Run => f.write_str("afkd.Run"),
             Type::Outcome => f.write_str("afkd.Outcome"),
             Type::WebhookRequest => f.write_str("afkd.Webhook_Request"),
@@ -205,10 +239,18 @@ impl fmt::Display for Type {
                 let leaf = install.rsplit('/').next().unwrap_or(install);
                 write!(f, "{leaf}.{name}")
             }
-            Type::Result => f.write_str("result"),
-            Type::Reply(None) => f.write_str("reply"),
-            Type::Reply(Some(kind)) => write!(f, "reply({kind})"),
-            Type::Scope => f.write_str("scope"),
+            Type::Result => f.write_str("afkd.Result"),
+            Type::ProcessResult => f.write_str("afkd.Process_Result"),
+            Type::Reply(None) => f.write_str("afkd.Reply"),
+            Type::Reply(Some(kind)) => match kind.as_str() {
+                "claude" => f.write_str("afkd.Claude_Reply"),
+                "codex" => f.write_str("afkd.Codex_Reply"),
+                plugin => {
+                    let leaf = plugin.split('.').next().unwrap_or(plugin);
+                    write!(f, "{leaf}.Reply")
+                }
+            },
+            Type::Scope => f.write_str("afkd.Scope"),
             // Never shown: a mismatch with it is never reported.
             Type::Unknown => f.write_str("unknown"),
         }
@@ -221,19 +263,29 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
     segments.join(".")
 }
 
-/// The fields of a `result` (§5.4).
-pub(crate) const RESULT_FIELDS: [&str; 6] = ["ok", "code", "stdout", "stderr", "error", "duration"];
+/// The built-in types, `afkd.<name>` (§5.1), as [`Type::afkd`] maps them.
+pub(crate) const AFKD_TYPES: [&str; 13] = [
+    "Run",
+    "Outcome",
+    "Process_Result",
+    "Result",
+    "Reply",
+    "Claude_Reply",
+    "Codex_Reply",
+    "Scope",
+    "Webhook_Request",
+    "Service",
+    "Agent",
+    "Sandbox",
+    "Queue",
+];
 
-/// The type of `result` field `name`, if it has one.
-pub(crate) fn result_field(name: &str) -> Option<Type> {
-    Some(match name {
-        "ok" => Type::Bool,
-        "code" => Type::Int,
-        "stdout" | "stderr" | "error" => Type::String,
-        "duration" => Type::Duration,
-        _ => return None,
-    })
-}
+/// The fields of an `afkd.Process_Result` (§5.4).
+pub(crate) const PROCESS_RESULT_FIELDS: [&str; 6] =
+    ["ok", "code", "stdout", "stderr", "error", "duration"];
+
+/// The fields of an `afkd.Result` (§5.4).
+pub(crate) const RESULT_FIELDS: [&str; 3] = ["ok", "error", "duration"];
 
 /// The fields of an `afkd.Run` (§14.7).
 pub(crate) const RUN_FIELDS: [&str; 2] = ["id", "scratch_dir"];
@@ -251,7 +303,25 @@ pub(crate) fn builtin_field(
     name: &str,
 ) -> Option<(Option<Type>, &'static [&'static str])> {
     Some(match ty {
-        Type::Result => (result_field(name), &RESULT_FIELDS),
+        Type::ProcessResult => (
+            match name {
+                "ok" => Some(Type::Bool),
+                "code" => Some(Type::Int),
+                "stdout" | "stderr" | "error" => Some(Type::String),
+                "duration" => Some(Type::Duration),
+                _ => None,
+            },
+            &PROCESS_RESULT_FIELDS,
+        ),
+        Type::Result => (
+            match name {
+                "ok" => Some(Type::Bool),
+                "error" => Some(Type::String),
+                "duration" => Some(Type::Duration),
+                _ => None,
+            },
+            &RESULT_FIELDS,
+        ),
         Type::Run => (
             RUN_FIELDS.contains(&name).then_some(Type::String),
             &RUN_FIELDS,
@@ -277,12 +347,12 @@ pub(crate) fn builtin_field(
     })
 }
 
-/// A `reply` field as a kind reads it (§9.3).
+/// A reply field as a kind reads it (§9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ReplyField {
     /// The kind has it, of this type.
     Found(Type),
-    /// Only the named kinds have it.
+    /// Only the named reply types have it.
     NotForKind(&'static str),
     /// A plugin kind's field other than the core ones, which its manifest types.
     Open,
@@ -295,7 +365,8 @@ pub(crate) const REPLY_FIELDS: [&str; 7] = [
     "ok", "text", "duration", "error", "cost", "turns", "session",
 ];
 
-/// Field `name` of `reply(kind)`, or of `reply` for any agent when `kind` is `None`.
+/// Field `name` of the reply of an agent of `kind`, or of `afkd.Reply` when `kind` is
+/// `None`.
 pub(crate) fn reply_field(kind: Option<&str>, name: &str) -> ReplyField {
     let (ty, kinds): (Type, &[&str]) = match name {
         "ok" => (Type::Bool, &[]),
@@ -312,9 +383,9 @@ pub(crate) fn reply_field(kind: Option<&str>, name: &str) -> ReplyField {
         Some(kind) if kinds.contains(&kind) => ReplyField::Found(ty),
         Some(kind) if is_plugin_kind(kind) => ReplyField::Open,
         _ => ReplyField::NotForKind(if kinds.len() == 1 {
-            "claude"
+            "afkd.Claude_Reply"
         } else {
-            "claude and codex"
+            "afkd.Claude_Reply and afkd.Codex_Reply"
         }),
     }
 }
@@ -396,11 +467,17 @@ mod tests {
     }
 
     #[test]
-    fn agent_kinds_narrow_and_unknown_fits_everything() {
+    fn agent_kinds_only_type_a_send_and_replies_do_not_subtype() {
         let claude = Type::Agent(Some("claude".into()));
         assert!(claude.fits(&Type::Agent(None)));
         assert!(!Type::Agent(None).fits(&claude));
         assert!(!claude.fits(&Type::Agent(Some("kanban.fast".into()))));
+        assert_eq!(
+            list(Type::Map(Box::new(claude.clone()))).unkinded(),
+            list(Type::Map(Box::new(Type::Agent(None))))
+        );
+        assert_eq!(Type::Int.unkinded(), Type::Int);
+        assert!(!Type::Reply(Some("claude".into())).fits(&Type::Reply(None)));
         assert!(Type::Unknown.fits(&claude));
         assert!(Type::Result.fits(&Type::Unknown));
         assert!(!Type::Int.fits(&Type::Duration));
@@ -416,6 +493,10 @@ mod tests {
         assert_eq!(
             Type::Agent(Some("claude".into())).join(&Type::Agent(Some("codex".into()))),
             Some(Type::Agent(None))
+        );
+        assert_eq!(
+            Type::Reply(Some("claude".into())).join(&Type::Reply(Some("codex".into()))),
+            None
         );
         assert_eq!(
             list(list(Type::Unknown)).join(&list(list(Type::Int))),
@@ -437,9 +518,13 @@ mod tests {
         );
         assert_eq!(
             Type::Agent(Some("kanban.fast".into())).to_string(),
-            "agent(kanban.fast)"
+            "afkd.Agent"
         );
-        assert_eq!(Type::Reply(None).to_string(), "reply");
+        assert_eq!(Type::Reply(None).to_string(), "afkd.Reply");
+        assert_eq!(
+            Type::Reply(Some("kanban.fast".into())).to_string(),
+            "kanban.Reply"
+        );
         assert_eq!(Type::WebhookRequest.to_string(), "afkd.Webhook_Request");
         let card = Type::Handle {
             install: "@test/kanban".into(),
@@ -448,8 +533,17 @@ mod tests {
         assert_eq!(card.to_string(), "kanban.Card");
         assert_eq!(
             Type::Reply(Some("codex".into())).to_string(),
-            "reply(codex)"
+            "afkd.Codex_Reply"
         );
+    }
+
+    #[test]
+    fn every_afkd_type_round_trips_through_its_name() {
+        for name in AFKD_TYPES {
+            let ty = Type::afkd(name).unwrap_or_else(|| panic!("afkd.{name} is not mapped"));
+            assert_eq!(ty.to_string(), format!("afkd.{name}"));
+        }
+        assert_eq!(Type::afkd("Servce"), None);
     }
 
     #[test]
@@ -463,7 +557,7 @@ mod tests {
         };
         assert!(card.comparable() && !card.interpolates());
         assert_eq!(Type::afkd("Run"), Some(Type::Run));
-        assert_eq!(Type::afkd("Service"), None);
+        assert_eq!(Type::afkd("Service"), Some(Type::Service));
         assert_eq!(
             builtin_field(&Type::Outcome, "duration"),
             Some((Some(Type::Duration), &OUTCOME_FIELDS[..]))
@@ -473,6 +567,19 @@ mod tests {
             Some(None)
         );
         assert_eq!(builtin_field(&card, "id"), None);
+        assert_eq!(
+            builtin_field(&Type::Result, "code").map(|(ty, _)| ty),
+            Some(None)
+        );
+        assert_eq!(
+            builtin_field(&Type::ProcessResult, "code"),
+            Some((Some(Type::Int), &PROCESS_RESULT_FIELDS[..]))
+        );
+        for ty in [Type::Result, Type::ProcessResult, Type::Scope] {
+            assert!(ty.local_only(), "{ty}");
+        }
+        assert!(Type::Reply(Some("claude".into())).local_only());
+        assert!(!Type::Service.local_only() && !Type::Run.local_only());
     }
 
     #[test]
@@ -483,11 +590,11 @@ mod tests {
         );
         assert_eq!(
             reply_field(Some("codex"), "cost"),
-            ReplyField::NotForKind("claude")
+            ReplyField::NotForKind("afkd.Claude_Reply")
         );
         assert_eq!(
             reply_field(None, "session"),
-            ReplyField::NotForKind("claude and codex")
+            ReplyField::NotForKind("afkd.Claude_Reply and afkd.Codex_Reply")
         );
         assert_eq!(reply_field(None, "text"), ReplyField::Found(Type::String));
         assert_eq!(reply_field(Some("kanban.fast"), "cost"), ReplyField::Open);

@@ -53,11 +53,11 @@ impl Evaluator<'_, '_> {
         match (ran, signal) {
             (Some(result), _) => result,
             (None, Signal::Fault(reason)) => Err(frame.fault(reason)),
-            (None, _) => Err(frame.fault("the scope did not run its block")),
+            (None, _) => Err(frame.fault("the withable did not run its block")),
         }
     }
 
-    /// The scope `scope` names, its arguments evaluated.
+    /// The `afkd.Scope` the call `scope` names, its arguments evaluated.
     pub(super) fn withable(
         &self,
         frame: &mut Frame,
@@ -65,7 +65,7 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Withable, Fault> {
         let Expr::Call { callee, args } = scope else {
-            return Err(frame.fault("with takes a scope"));
+            return Err(frame.fault("with takes an afkd.Scope"));
         };
         match callee {
             Callee::Std {
@@ -93,7 +93,7 @@ impl Evaluator<'_, '_> {
             Callee::Plugin { action, .. } => Err(frame.fault(format!(
                 "plugin withable `{action}` cannot run yet (lang-v2 §16.3)"
             ))),
-            _ => Err(frame.fault("with takes a scope")),
+            _ => Err(frame.fault("with takes an afkd.Scope")),
         }
     }
 }

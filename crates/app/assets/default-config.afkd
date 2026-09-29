@@ -135,7 +135,7 @@ welcome :: service(interval) {
 //     with git.worktree("origin/main") {
 //       for _ in 0..<3 {
 //         coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
-//         // `sh` returns a result; reading `.ok` never fails the run.
+//         // `sh` returns an `afkd.Process_Result`; reading `.ok` never fails the run.
 //         if sh("cargo test").ok {
 //           break
 //         }

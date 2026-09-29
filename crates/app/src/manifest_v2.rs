@@ -13,8 +13,8 @@
 //!   and hooks are passed the run, a claiming one's the claimed item too, and a post-run
 //!   hook's the outcome (lang-v2 §12.6). Until manifests declare handle types, the item
 //!   is the provisional handle `<leaf>.Item`.
-//! - `[[action]]` with typed `[[action.param]]`s, each returning `result`; `[[value]]` with a
-//!   `type`; `[[withable]]` with params like an action, each returning `scope`.
+//! - `[[action]]` with typed `[[action.param]]`s, each returning `afkd.Result`; `[[value]]`
+//!   with a `type`; `[[withable]]` with params like an action, each returning `afkd.Scope`.
 //! - `[config]` with `[[config.setting]]`s: a companion's config file schema.
 //!
 //! A setting is `name`, `type`, and optionally `values` (enum only), `jitter` (duration
@@ -1116,6 +1116,11 @@ name = "lock"
             (
                 "@acme/queue",
                 "has the leaf `queue`, which is a reserved word; a config names a proto 2 \
+                 plugin by its leaf, so it cannot be one",
+            ),
+            (
+                "@acme/afkd",
+                "has the leaf `afkd`, which is a reserved word; a config names a proto 2 \
                  plugin by its leaf, so it cannot be one",
             ),
             (

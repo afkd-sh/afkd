@@ -235,7 +235,7 @@ impl Worker for PluginWorker {
             // — the envelope-verification rule `RunOutcome::Finished`'s own doc states, so
             // a plugin that reports no cost shows no cost rather than zero. The
             // protocol carries no final text and no conversation id, so a plugin kind's
-            // v2 `reply` reads both empty.
+            // reply (`<leaf>.Reply`) reads both empty.
             "finished" => Ok(RunOutcome::Finished {
                 turns: envelope.turns,
                 cost: envelope.cost,

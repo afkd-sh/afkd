@@ -721,7 +721,7 @@ pub(crate) struct Called {
     pub(crate) elapsed: Duration,
 }
 
-/// How an agent a `run_agent` step named ended, for a v2 `reply` (lang-v2 §9.3).
+/// How an agent a `run_agent` step named ended, for a v2 reply (lang-v2 §9.3).
 pub(crate) enum AgentEnd {
     /// The worker was never handed the task, and why: an unknown agent, or a prompt
     /// file that could not be read.
@@ -1698,7 +1698,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// A `run_agent` of the agent named `name` with the call-site `over`: the step's
-    /// [`Flow`], and how the agent ended, for a v2 send to read its `reply` from.
+    /// [`Flow`], and how the agent ended, for a v2 send to read its reply from.
     fn agent_flow(&self, name: &str, over: &AgentOverride, ctx: &RunContext) -> (Flow, AgentEnd) {
         // Breadcrumb for an attached observer (ADR-0024); a no-op handle
         // (the default) makes this zero-cost, so behavior is unchanged.

@@ -59,18 +59,20 @@ use crate::package::{
     FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape, Program,
 };
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
+use crate::stdlib;
 use crate::suggest::nearest;
-use crate::types::Type;
+use crate::types::{Type, AFKD_TYPES};
 
 /// The std namespaces (§2.5, §14).
-const STD: [&str; 6] = ["fs", "svc", "queue", "git", "env", "daemon"];
+const STD: [&str; 6] = ["fs", "svc", "queue", "git", "env", "afkd"];
 
 /// The prelude functions (§14.1).
 const PRELUDE: [&str; 5] = ["sh", "sleep", "sandbox", "len", "delete_key"];
 
-/// §2.5's reserved words: the keywords, the definition kinds, the std namespaces and
-/// the prelude.
-const RESERVED: [&str; 29] = [
+/// §2.5's reserved words: the keywords, the definition kinds and `daemon`'s settings
+/// block, the std namespaces (`afkd` among them, which also holds the built-in types)
+/// and the prelude.
+const RESERVED: [&str; 30] = [
     "package",
     "import",
     "proc",
@@ -96,6 +98,7 @@ const RESERVED: [&str; 29] = [
     "svc",
     "git",
     "env",
+    "afkd",
     "sh",
     "sleep",
     "len",
@@ -103,6 +106,9 @@ const RESERVED: [&str; 29] = [
 ];
 
 const MAIN: &str = "main";
+
+/// Why nothing may be named `afkd`.
+const AFKD_HINT: &str = "afkd holds the built-in types and functions";
 
 /// Why a name cannot be a local, parameter or loop variable (§7.2).
 const SHADOW_HINT: &str =
@@ -436,13 +442,18 @@ impl<'p, 'o> Resolver<'p, 'o> {
     }
 
     fn reserved(&mut self, file: FileId, span: Span, name: &str) {
+        let hint = if name == "afkd" {
+            format!("{AFKD_HINT}, such as afkd.Run and afkd.reload(); pick another name")
+        } else {
+            "pick another name".to_string()
+        };
         self.push(
             file,
             Diagnostic::error(
                 span,
                 format!("\"{name}\" is a reserved word and cannot be a name"),
             )
-            .hint("pick another name"),
+            .hint(hint),
         );
     }
 
@@ -515,6 +526,14 @@ impl<'p, 'o> Resolver<'p, 'o> {
             }
             seen.insert(install, import.span);
             let leaf = leaf(install);
+            if leaf == "afkd" {
+                self.push(
+                    id,
+                    Diagnostic::error(import.span, "no plugin may be named afkd: afkd is reserved")
+                        .hint(AFKD_HINT),
+                );
+                continue;
+            }
             let used = match &import.alias {
                 Some(alias) => {
                     if leaves[leaf].len() < 2 {
@@ -860,13 +879,15 @@ impl Resolved<'_> {
 
 impl<'p> Resolver<'p, '_> {
     /// Reports `name`, read at `span` of `file`, as undefined, with the best hint:
-    /// the plugin or package import it lacks, else the nearest visible name. `locals`
-    /// are the visible locals, innermost first, all in `file`.
+    /// the plugin or package import it lacks, else the one std function named like
+    /// `member`, the member read off it, else the nearest visible name. `locals` are the
+    /// visible locals, innermost first, all in `file`.
     pub(crate) fn undefined(
         &mut self,
         file: FileId,
         span: Span,
         name: &str,
+        member: Option<&str>,
         locals: &[(&str, Span)],
     ) {
         let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
@@ -892,6 +913,8 @@ impl<'p> Resolver<'p, '_> {
             } else {
                 format!("package {name} is not imported in this file: add import \"{name}\"")
             });
+        } else if let Some(hint) = member.and_then(std_member_hint) {
+            diag = diag.hint(hint);
         } else {
             let mut candidates: Vec<(&str, Option<String>)> = locals
                 .iter()
@@ -1091,21 +1114,46 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_type(&mut self, file: FileId, ty: &'p ast::Type) {
         match &ty.kind {
-            TypeKind::Agent(Some(kind)) => self.check_kind(file, DefKind::Agent, kind),
             TypeKind::List(item) | TypeKind::Map(item) => self.walk_type(file, item),
             TypeKind::Named(name) => self.check_type_name(file, name),
             _ => {}
         }
     }
 
-    /// Checks a qualified type (§5.1): `afkd.<Type>`, or a handle type of a plugin the
-    /// file imports, whose names the plugin's manifest gives.
+    /// Checks a qualified type (§5.1): `afkd.<Type>` other than one only a local holds,
+    /// or a handle type of a plugin the file imports, whose names the plugin's manifest
+    /// gives. Only a parameter or a return names a type.
     fn check_type_name(&mut self, file: FileId, name: &QName) {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         let hint = match segments.as_slice() {
+            ["afkd", ty] if Type::afkd(ty).is_some_and(|t| t.local_only()) => {
+                self.push(
+                    file,
+                    Diagnostic::error(
+                        name.span,
+                        format!("afkd.{ty} cannot be a parameter or return type"),
+                    )
+                    .hint(
+                        "afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist \
+                         only as locals; pass or return the field you need, such as r.ok",
+                    ),
+                );
+                return;
+            }
             ["afkd", ty] if Type::afkd(ty).is_some() => return,
-            ["afkd", ..] => {
-                "the afkd types are afkd.Run, afkd.Outcome and afkd.Webhook_Request".to_string()
+            ["afkd", rest @ ..] => {
+                let near = match rest {
+                    [ty] => nearest(ty, &AFKD_TYPES),
+                    _ => None,
+                };
+                match near {
+                    Some(near) => format!("did you mean \"afkd.{near}\"?"),
+                    None => {
+                        let all: Vec<String> =
+                            AFKD_TYPES.iter().map(|t| format!("afkd.{t}")).collect();
+                        format!("the afkd types are {}", all.join(", "))
+                    }
+                }
             }
             [plugin, _] if self.names[&file].plugins.contains_key(plugin) => return,
             [first, ..] => {
@@ -1382,7 +1430,7 @@ impl<'p> Resolver<'p, '_> {
             Some(_) => None,
             None => {
                 if !enum_word {
-                    self.unbound(w, span, name);
+                    self.unbound(w, span, name, None);
                 }
                 None
             }
@@ -1392,13 +1440,13 @@ impl<'p> Resolver<'p, '_> {
     /// Reports `name`, read at `span` in the walk, as unknown: an unbound `run` with where
     /// run data comes from. Not in code the checker reports as a slot missing its
     /// parentheses, whose parameters it would be.
-    fn unbound(&mut self, w: &Walk<'p>, span: Span, name: &str) {
+    fn unbound(&mut self, w: &Walk<'p>, span: Span, name: &str, member: Option<&str>) {
         match w.at {
             In::Bare => {}
             _ if name == "run" => self.push(w.file, unknown_run(span, w.at != In::Load)),
             _ => {
                 let locals = w.visible();
-                self.undefined(w.file, span, name, &locals);
+                self.undefined(w.file, span, name, member, &locals);
             }
         }
     }
@@ -1433,11 +1481,15 @@ impl<'p> Resolver<'p, '_> {
         if w.local(name).is_some() {
             return;
         }
+        let (member, base) = members[0];
         let Some(target) = self.lookup(w.file, name) else {
-            self.unbound(w, root.span, name);
+            let called = match member {
+                Member::Name(called) => Some(called.name.as_str()),
+                _ => None,
+            };
+            self.unbound(w, root.span, name, called);
             return;
         };
-        let (member, base) = members[0];
         match target {
             Target::Package(pkg) => {
                 let key = member_key(member);
@@ -1522,7 +1574,7 @@ impl<'p> Resolver<'p, '_> {
             let fixed = Some("definitions are fixed at load");
             match self.lookup(w.file, name) {
                 None => {
-                    self.unbound(w, root.span, name);
+                    self.unbound(w, root.span, name, None);
                     return;
                 }
                 Some(Target::Unknown) => return,
@@ -1844,11 +1896,20 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
     Diagnostic::error(span, "unknown name \"run\"").hint(hint)
 }
 
+/// A did-you-mean naming the one std function called `member`, for an unknown name read
+/// as `name.member`: `daemon.reload()` is `afkd.reload()`.
+fn std_member_hint(member: &str) -> Option<String> {
+    match stdlib::namespaces_of(member)[..] {
+        [ns] => Some(format!("did you mean \"{ns}.{member}()\"?")),
+        _ => None,
+    }
+}
+
 /// `self` at `span` outside a service's own slots (§12.6): in a proc, or in a constant
 /// or setting.
 pub(crate) fn self_outside(span: Span, in_proc: bool) -> Diagnostic {
     let hint = if in_proc {
-        "a proc takes the service as a parameter, such as s: service, and the slot passes self"
+        "a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self"
     } else {
         "name the service instead"
     };

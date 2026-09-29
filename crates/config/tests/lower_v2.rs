@@ -347,20 +347,20 @@ fn package_identities_name_the_model() {
         fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
         fs::write(path, text).expect("write");
     };
-    write("main.afkd", "package main\n\nimport \"afkd\"\n");
+    write("main.afkd", "package main\n\nimport \"apps\"\n");
     write(
         "shared/queues.afkd",
         "package shared\n\ndevelop :: queue { slots 3 }\n",
     );
     write(
-        "afkd/develop.afkd",
-        "package afkd\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run() {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "apps/develop.afkd",
+        "package apps\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run() {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
     let develop = &config.services[0];
-    assert_eq!(develop.name, "afkd.develop");
-    assert_eq!(develop.group, "afkd");
+    assert_eq!(develop.name, "apps.develop");
+    assert_eq!(develop.group, "apps");
     assert_eq!(
         develop.queue.as_ref().map(|q| q.name.as_str()),
         Some("shared.develop")
@@ -368,8 +368,8 @@ fn package_identities_name_the_model() {
     assert_eq!(config.queues[0].name, "shared.develop");
     assert_eq!(config.queues[0].namespace, "shared");
     assert_eq!(config.queues[0].parallelism, 3);
-    assert_eq!(config.workflows[0].name, "afkd.build");
-    assert_eq!(config.workflows[0].namespace, "afkd");
+    assert_eq!(config.workflows[0].name, "apps.build");
+    assert_eq!(config.workflows[0].namespace, "apps");
 }
 
 #[test]

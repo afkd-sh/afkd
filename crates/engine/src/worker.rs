@@ -306,7 +306,7 @@ pub enum RunOutcome {
     /// show — the turn count, the run cost, and the total tokens consumed — each
     /// `Some` only when the provider's envelope confirmed the field (the
     /// envelope-verification rule); duration is measured at the narration site, not
-    /// carried here. It also carries what a v2 `reply` reads (lang-v2 §9.3): the
+    /// carried here. It also carries what a v2 reply reads (lang-v2 §9.3): the
     /// agent's final message and the conversation it ran in.
     Finished {
         /// The number of agent turns, when the envelope reported it.

@@ -123,7 +123,7 @@ impl Evaluator<'_, '_> {
                     "stderr" => Val::Str(result.stderr),
                     "error" => Val::Str(result.error),
                     "duration" => Val::Duration(result.duration_ms),
-                    _ => return Err(frame.fault(format!("a result has no field {name}"))),
+                    _ => return Err(frame.fault(format!("a call's result has no field {name}"))),
                 },
                 Val::Reply(reply) => match name.as_str() {
                     "ok" => Val::Bool(reply.ok),
@@ -133,7 +133,7 @@ impl Evaluator<'_, '_> {
                     "cost" => Val::Str(reply.cost),
                     "turns" => Val::Int(reply.turns),
                     "session" => Val::Str(reply.session),
-                    _ => return Err(frame.fault(format!("a reply has no field {name}"))),
+                    _ => return Err(frame.fault(format!("an agent's reply has no field {name}"))),
                 },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
                 other => {
@@ -238,7 +238,7 @@ impl Evaluator<'_, '_> {
 
     /// `install.action(args)` (§16.3), sent to the plugin the context's trigger hook
     /// carries: each argument evaluated to data, a bare enum word as its text, and the
-    /// plugin's answer a `result` whose `code` is 0 when ok and -1 otherwise.
+    /// plugin's answer an `afkd.Result`, carried with `code` 0 when ok and -1 otherwise.
     fn plugin_action(
         &self,
         frame: &mut Frame,

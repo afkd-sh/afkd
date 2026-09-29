@@ -1072,7 +1072,7 @@ impl Wire {
     ///
     /// `Err` is a fault of the config: an action the manifest does not declare, or
     /// arguments that do not bind. The plugin's refusal and a wire that failed the call are
-    /// an [`ActionEnd`] that is not ok — the call's `result`.
+    /// an [`ActionEnd`] that is not ok — the call's `afkd.Result`.
     fn action(
         &self,
         action: &str,
@@ -1116,7 +1116,7 @@ impl Wire {
     /// Plugin value `name`: what the child's `hello` supplied for it, typed against the
     /// manifest. A value the manifest does not declare, the `hello` did not supply or
     /// supplied as another type, and a wire that is down, are each a fault — a value has
-    /// no `result` to carry a failure in.
+    /// no `afkd.Result` to carry a failure in.
     fn value(&self, name: &str) -> Result<Value, String> {
         let fault = |problem: String| format!("{}.{name}: {problem}", self.install);
         let declared = self

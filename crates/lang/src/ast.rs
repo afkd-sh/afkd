@@ -247,15 +247,8 @@ pub enum TypeKind {
     Map(Box<Type>),
     /// `"a" | "b"`, at least one string.
     Choice(Vec<Choice>),
-    /// `agent` or `agent(kind)`.
-    Agent(Option<QName>),
-    /// `sandbox`
-    Sandbox,
-    /// `queue`
-    Queue,
-    /// `service`
-    Service,
-    /// A qualified name: `afkd.Run`, or a plugin's handle type such as `kanban.Card`.
+    /// A qualified name: a built-in type such as `afkd.Run` or `afkd.Agent`, or a
+    /// plugin's handle type such as `kanban.Card`.
     Named(QName),
 }
 

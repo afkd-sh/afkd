@@ -1,7 +1,7 @@
 //! Small v2 programs, loaded, checked, built and lowered for real, then run through
 //! the interpreter's `Step::Code` arm over the test doubles: one test per §7
 //! statement and per §7.9 row, plus results, trace nodes and §6's runtime values, one
-//! per `reply` field (§9.3) and one per std function (§14).
+//! per reply field (§9.3) and one per std function (§14).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -196,7 +196,7 @@ struct Harness {
     fs: MockFs,
     /// Stands still unless a test gives it a step.
     clock: SteppingClock,
-    /// What the run reported, `daemon.*` and `queue.*` among it.
+    /// What the run reported, `afkd.*` and `queue.*` among it.
     reporter: Arc<RecordingReporter>,
     /// The declared queues the interpreter is given: the program's, unless a test
     /// takes them away.
@@ -1016,7 +1016,7 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
     assert_eq!(
         evaluator.eval(&mut frame, &worktree, &h.ctx()),
         Err(Fault(
-            "main.afkd:3: a scope is only valid directly after with (lang-v2 §15.1)".into()
+            "main.afkd:3: an afkd.Scope is only valid directly after with (lang-v2 §15.1)".into()
         ))
     );
 }
@@ -1846,7 +1846,7 @@ fn a_proc_with_parameters_is_called_from_code_only() {
     assert!(h.commands.seen().is_empty());
 }
 
-// --- §9.3 agent sends and their `reply` ------------------------------------------------
+// --- §9.3 agent sends and their replies ----------------------------------------------
 
 /// A claude agent and a codex one, beside `site`.
 const AGENTS: &str = "\nbuilder :: agent(claude) {\n  timeout 20m\n}\n\nreviewer :: agent(codex) {\n  timeout 5m\n}\n";
@@ -2152,7 +2152,7 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     assert_eq!(usage("reviewer"), (None, Some(1), Some(24_885)));
 }
 
-/// Parity: a `reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
+/// Parity: an `afkd.Claude_Reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
 /// `@{run:turns}` render the same run's facts, over one fixture of adversarial
 /// envelopes: rounding edges, absent fields, a huge count.
 #[test]
@@ -2249,7 +2249,7 @@ fn fs_exists_answers_for_anything() {
 #[test]
 fn fs_make_dir_makes_a_directory() {
     let h = Harness::new(
-        "a := fs.make_dir(\"out/ünï 日本\", parents=true)\nb := fs.make_dir(\"logs/today\")\n$ echo #{a.ok} #{a.code} #{b.ok} #{b.code} #{b.error}\nfs.make_dir(\"logs/today\")\n$ echo never",
+        "a := fs.make_dir(\"out/ünï 日本\", parents=true)\nb := fs.make_dir(\"logs/today\")\n$ echo #{a.ok} #{b.ok} #{b.error}\nfs.make_dir(\"logs/today\")\n$ echo never",
         "",
     );
     assert_eq!(
@@ -2261,7 +2261,7 @@ fn fs_make_dir_makes_a_directory() {
     );
     assert_eq!(
         h.commands.seen(),
-        ["echo 'true' '0' 'false' '-1' 'could not create logs/today: parent missing'"]
+        ["echo 'true' 'false' 'could not create logs/today: parent missing'"]
     );
     assert!(h.fs.is_dir(Path::new("/work/out/ünï 日本")));
     assert_eq!(h.opened()[0].2, NodeKind::Fs);
@@ -2421,7 +2421,7 @@ fn svc_restart_restarts_another_service_and_waits() {
 #[test]
 fn svc_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := svc.stop(web, wait=true, timeout=30s)\n$ echo #{r.ok} #{r.code} #{r.error}\nsvc.stop(web, wait=true, timeout=30s)\n$ echo never",
+        "r := svc.stop(web, wait=true, timeout=30s)\n$ echo #{r.ok} #{r.error}\nsvc.stop(web, wait=true, timeout=30s)\n$ echo never",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
@@ -2430,10 +2430,7 @@ fn svc_stop_that_times_out_is_a_failed_result() {
         h.run_over(&h.commands, &ctx),
         h.fault("    svc.stop", "svc.stop web: timed out after 30s")
     );
-    assert_eq!(
-        h.commands.seen(),
-        ["echo 'false' '-1' 'timed out after 30s'"]
-    );
+    assert_eq!(h.commands.seen(), ["echo 'false' 'timed out after 30s'"]);
     assert_eq!(
         h.clock.inner.waits(),
         [Duration::from_secs(30), Duration::from_secs(30)]
@@ -2516,7 +2513,7 @@ fn svc_on_self_is_deferred_until_the_slot_ends() {
     // Waiting on it, through a parameter the checker cannot see through, fails.
     let h = Harness::new(
         "bounce(self)",
-        "bounce :: proc(s: service) {\n  svc.restart(s, wait=true)\n}\n",
+        "bounce :: proc(s: afkd.Service) {\n  svc.restart(s, wait=true)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(
@@ -2530,18 +2527,18 @@ fn svc_on_self_is_deferred_until_the_slot_ends() {
 }
 
 #[test]
-fn daemon_reload_asks_for_a_reload() {
-    let h = Harness::new("r := daemon.reload()\n$ echo #{r.ok}", "");
+fn afkd_reload_asks_for_a_reload() {
+    let h = Harness::new("r := afkd.reload()\n$ echo #{r.ok}", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert!(h.reporter.saw("reload_requested:site"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
-    // Neither daemon call is a node.
+    // Neither afkd call is a node.
     assert_eq!(h.opened().len(), 1);
 }
 
 #[test]
-fn daemon_quit_asks_to_quit() {
-    let h = Harness::new("r := daemon.quit()\n$ echo #{r.ok}", "");
+fn afkd_quit_asks_to_quit() {
+    let h = Harness::new("r := afkd.quit()\n$ echo #{r.ok}", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert!(h.reporter.saw("quit_requested:site"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
@@ -2651,7 +2648,7 @@ fn self_passed_to_a_proc_is_the_running_service() {
     // `self` is lexical (§12.6): a proc takes the service as a parameter.
     let h = Harness::new(
         "notify_done(self)",
-        "notify_done :: proc(s: service) {\n  $ notify #{s.name}\n}\n",
+        "notify_done :: proc(s: afkd.Service) {\n  $ notify #{s.name}\n}\n",
     );
     assert_eq!(h.run(), Signal::Proceed);
     // The slot running for another service passes that one.
@@ -2833,7 +2830,7 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
         h.run_hook("on_done", &ctx),
         h.fault(
             "kanban.comment",
-            "@test/kanban.comment: a result is not a value a plugin takes"
+            "@test/kanban.comment: a call's result is not a value a plugin takes"
         )
     );
     assert!(plugin.calls().is_empty());

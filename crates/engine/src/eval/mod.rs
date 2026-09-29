@@ -35,12 +35,12 @@
 //!   `Agent` trace node, narration, deadline, skills and task facts, so `session
 //!   per_claim` keys a conversation by claim, service and agent as `@{run:thread}` does
 //!   (§9.4). Its usage folds into the slot's, as a `run_agent`'s folds into its run.
-//! - **`reply`'s fields**: `session` is the conversation id the provider resumed or
-//!   created, `""` on a cold start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when
-//!   unreported; `turns` is 0 when unreported. A failed send has empty `text` and
-//!   `session`, and an `error` in v1's words: `stopped at its turn limit`, `no reply`,
-//!   `timed out after 20m`, `ended with 2 background tasks running`, `unknown agent`, or
-//!   the worker's own text.
+//! - **A reply's fields** (`afkd.Reply`, `afkd.Claude_Reply`, `afkd.Codex_Reply`):
+//!   `session` is the conversation id the provider resumed or created, `""` on a cold
+//!   start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when unreported; `turns` is 0
+//!   when unreported. A failed send has empty `text` and `session`, and an `error` in
+//!   v1's words: `stopped at its turn limit`, `no reply`, `timed out after 20m`, `ended
+//!   with 2 background tasks running`, `unknown agent`, or the worker's own text.
 //! - **A failure left unused names its call**: `command failed: <cmd> (<error>)` for
 //!   `sh` and `git.fetch`, `agent <identity> did not finish: <error>` for a send, v1's
 //!   own fault text for `fs.*` (`file not found: x`), and `<function>: <error>` for
@@ -85,7 +85,7 @@
 //!   written or iteration order, closed `Killed` when it ended after being cancelled.
 //! - **A plugin action is one request to the plugin** a trigger hook's context carries
 //!   (§13.8, [`crate::action`]): its arguments evaluated to data, a bare enum word as its
-//!   text, its answer a `result` with `code` 0 when ok and -1 otherwise, empty
+//!   text, its answer an `afkd.Result` carried with `code` 0 when ok and -1 otherwise, empty
 //!   `stdout`/`stderr`, and, left unused when it failed, the failure
 //!   `<install>.<action>: <error>`. An action or value outside a hook, or one its plugin
 //!   does not declare, fails the run.
@@ -499,7 +499,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `sh(cmd, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): a `Cmd` node
-    /// whose outcome is a `result` (§5.4), never a fault of its own.
+    /// whose outcome is an `afkd.Process_Result` (§5.4), never a fault of its own.
     fn sh(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [cmd, timeout, detached, capture, cwd, env] = self.bind(
             frame,
@@ -544,7 +544,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and
-    /// its outcome as a `result` whose unused failure names the command.
+    /// its outcome as an `afkd.Process_Result` whose unused failure names the command.
     fn shell(
         &self,
         req: ShellRequest,

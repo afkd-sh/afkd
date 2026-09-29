@@ -32,7 +32,7 @@ pub struct ActionEnd {
 /// `Err` is a fault of the config the checker could not see — an action or value the
 /// plugin does not declare, an argument that binds to no parameter or has the wrong type,
 /// another plugin's action — and fails the hook. A refusal or a broken wire is an
-/// [`ActionEnd`] that is not ok: the call's `result`, which the code may use.
+/// [`ActionEnd`] that is not ok: the call's `afkd.Result`, which the code may use.
 pub trait PluginActions: Send + Sync {
     /// Call `action` of plugin `install` with `args`, in written order, each named or
     /// positional. `action` is the plugin's own name for it, never a file's alias.

@@ -1,8 +1,9 @@
 //! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
 //! checker binds calls against them.
 //!
-//! A std function is *fallible* (§7.9) when it returns a `result`, and a `reply` is
-//! only ever a send's; that is read off the return type rather than kept here.
+//! A std function is *fallible* (§7.9) when it returns an `afkd.Result` or
+//! `afkd.Process_Result`, and a reply is only ever a send's; that is read off the return
+//! type rather than kept here.
 
 use crate::types::{ParamTy, Presence, SigParam, Signature, Type};
 
@@ -19,6 +20,7 @@ enum StdTy {
     Service,
     Queue,
     Result,
+    ProcessResult,
     Scope,
     /// A list, map or string.
     Sized,
@@ -46,6 +48,7 @@ impl StdTy {
             StdTy::Service => Type::Service,
             StdTy::Queue => Type::Queue,
             StdTy::Result => Type::Result,
+            StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
             StdTy::Sized | StdTy::AnyMap => Type::Unknown,
         }
@@ -147,7 +150,7 @@ static FUNCTIONS: &[StdFn] = &[
             named("cwd", StdTy::Str, Presence::Default),
             named("env", StdTy::Env, Presence::Default),
         ],
-        Some(StdTy::Result),
+        Some(StdTy::ProcessResult),
     ),
     fun(None, "sleep", &[pos("d", StdTy::Duration)], None),
     fun(
@@ -222,8 +225,8 @@ static FUNCTIONS: &[StdFn] = &[
     fun(Some("svc"), "restart", SVC, Some(StdTy::Result)),
     fun(Some("svc"), "run", SVC, Some(StdTy::Result)),
     // §14.4
-    fun(Some("daemon"), "reload", &[], Some(StdTy::Result)),
-    fun(Some("daemon"), "quit", &[], Some(StdTy::Result)),
+    fun(Some("afkd"), "reload", &[], Some(StdTy::Result)),
+    fun(Some("afkd"), "quit", &[], Some(StdTy::Result)),
     fun(
         Some("queue"),
         "set_slots",
@@ -241,7 +244,7 @@ static FUNCTIONS: &[StdFn] = &[
         Some("git"),
         "fetch",
         &[pos("remote", StdTy::Str), pos("ref", StdTy::Str)],
-        Some(StdTy::Result),
+        Some(StdTy::ProcessResult),
     ),
     fun(
         Some("git"),
@@ -281,6 +284,15 @@ pub(crate) fn members(ns: &str) -> Vec<&'static str> {
         .collect()
 }
 
+/// The std namespaces holding a function `name`, for a did-you-mean.
+pub(crate) fn namespaces_of(name: &str) -> Vec<&'static str> {
+    FUNCTIONS
+        .iter()
+        .filter(|f| f.name == name)
+        .filter_map(|f| f.ns)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,7 +303,7 @@ mod tests {
         let timeout = sh.params.iter().find(|p| p.name == "timeout").unwrap();
         assert!(timeout.named_only);
         assert_eq!(timeout.presence, Presence::Optional);
-        assert_eq!(sh.ret, Some(Type::Result));
+        assert_eq!(sh.ret, Some(Type::ProcessResult));
         assert!(!sh.params[0].named_only);
     }
 
@@ -299,6 +311,11 @@ mod tests {
     fn namespaces_list_their_members() {
         assert_eq!(members("svc"), ["start", "stop", "restart", "run"]);
         assert_eq!(members("env"), ["vars"]);
+        assert_eq!(members("afkd"), ["reload", "quit"]);
+        assert!(lookup(Some("daemon"), "reload").is_none());
+        assert_eq!(namespaces_of("reload"), ["afkd"]);
+        assert_eq!(namespaces_of("run"), ["svc"]);
+        assert!(namespaces_of("sh").is_empty());
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);

@@ -340,11 +340,6 @@ fn ty(ty: &Type) -> String {
             .map(|c| format!("{:?}", c.value))
             .collect::<Vec<_>>()
             .join(" | "),
-        TypeKind::Agent(None) => "agent".into(),
-        TypeKind::Agent(Some(kind)) => format!("agent({})", qname(kind)),
-        TypeKind::Sandbox => "sandbox".into(),
-        TypeKind::Queue => "queue".into(),
-        TypeKind::Service => "service".into(),
         TypeKind::Named(name) => qname(name),
     }
 }

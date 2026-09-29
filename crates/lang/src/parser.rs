@@ -933,9 +933,6 @@ impl<'s> Parser<'s> {
                     "bool" => TypeKind::Bool,
                     "string" => TypeKind::String,
                     "duration" => TypeKind::Duration,
-                    "sandbox" => TypeKind::Sandbox,
-                    "queue" => TypeKind::Queue,
-                    "service" => TypeKind::Service,
                     "list" | "map" => {
                         let what = format!("`[` and the item type, as in `{word}[string]`");
                         self.expect(&TokenKind::LBracket, &what)?;
@@ -947,35 +944,24 @@ impl<'s> Parser<'s> {
                             TypeKind::Map(item)
                         }
                     }
-                    "agent" => match self.eat(&TokenKind::LParen) {
-                        Some(_) => {
-                            let kind = self.qname("the agent kind")?;
-                            self.expect(&TokenKind::RParen, "`)`")?;
-                            TypeKind::Agent(Some(kind))
-                        }
-                        None => TypeKind::Agent(None),
-                    },
-                    "result" | "reply" | "scope" => {
-                        self.diags.push(
-                            Diagnostic::error(
-                                span,
-                                format!("`{word}` cannot be a parameter or return type"),
-                            )
-                            .hint(
-                                "result, reply and scope values exist only as locals (lang-v2 §5.1); \
-                                 pass or return the field you need, such as r.ok",
-                            ),
-                        );
-                        return Err(Bail);
-                    }
                     _ => {
+                        let hint = match lowercase_builtin(&word) {
+                            Some(builtin) => {
+                                let mut hint =
+                                    format!("built-in types live in afkd: write `{builtin}`");
+                                if word == "agent" {
+                                    hint.push_str("; an agent's kind is not part of its type");
+                                }
+                                hint
+                            }
+                            None => "the types are `int`, `bool`, `string`, `duration`, `list[T]`, \
+                                     `map[T]`, a choice such as `\"a\" | \"b\"`, and qualified types: \
+                                     afkd types such as `afkd.Agent` and `afkd.Service`, and a \
+                                     plugin's handle types such as `kanban.Card`"
+                                .to_string(),
+                        };
                         self.diags.push(
-                            Diagnostic::error(span, format!("unknown type `{word}`")).hint(
-                                "the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, \
-                                 a choice such as `\"a\" | \"b\"`, `agent`, `agent(kind)`, `sandbox`, \
-                                 `queue`, `service`, and qualified types such as `afkd.Run` and \
-                                 `kanban.Card`",
-                            ),
+                            Diagnostic::error(span, format!("unknown type `{word}`")).hint(hint),
                         );
                         return Err(Bail);
                     }
@@ -2017,4 +2003,19 @@ fn is_place(expr: &Expr) -> bool {
         | ExprKind::Index { base, .. } => is_place(base),
         _ => false,
     }
+}
+
+/// The `afkd.` spelling of a lowercase word that names a built-in type, for the error
+/// that reports it (§5.1).
+fn lowercase_builtin(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "agent" => "afkd.Agent",
+        "sandbox" => "afkd.Sandbox",
+        "queue" => "afkd.Queue",
+        "service" => "afkd.Service",
+        "result" => "afkd.Result",
+        "reply" => "afkd.Reply",
+        "scope" => "afkd.Scope",
+        _ => return None,
+    })
 }

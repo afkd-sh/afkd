@@ -423,7 +423,7 @@ x :: 1
 "##,
     );
     assert_diagnostics(
-        "package afkd\nimport \"shared\" as s\nimport \"@test/kanban\" as board\n",
+        "package apps\nimport \"shared\" as s\nimport \"@test/kanban\" as board\n",
         r##"kanban/main.afkd:2:17: error: a package import cannot be renamed
 import "shared" as s
                 ^^^^
@@ -471,7 +471,7 @@ p :: proc(a, b: int) { }
         r##"kanban/main.afkd:2:14: error: unknown type `float`
 p :: proc(a: float) { }
              ^^^^^
-  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, `agent`, `agent(kind)`, `sandbox`, `queue`, `service`, and qualified types such as `afkd.Run` and `kanban.Card`
+  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, and qualified types: afkd types such as `afkd.Agent` and `afkd.Service`, and a plugin's handle types such as `kanban.Card`
 "##,
     );
     assert_diagnostics(
@@ -694,7 +694,7 @@ fn a_slot_parameter_list_follows_the_comma_rules_and_closes() {
         r##"kanban/main.afkd:3:15: error: unknown type `float`
   on_run(run: float) { }
               ^^^^^
-  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, `agent`, `agent(kind)`, `sandbox`, `queue`, `service`, and qualified types such as `afkd.Run` and `kanban.Card`
+  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, and qualified types: afkd types such as `afkd.Agent` and `afkd.Service`, and a plugin's handle types such as `kanban.Card`
 "##,
     );
 }

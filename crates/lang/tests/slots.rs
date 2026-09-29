@@ -117,7 +117,7 @@ elsewhere :: service(manual) {
         r##"main.afkd:27:15: error: unknown type "afkd.Rn"
   on_run(run: afkd.Rn) { }
               ^^^^^^^
-  hint: the afkd types are afkd.Run, afkd.Outcome and afkd.Webhook_Request
+  hint: did you mean "afkd.Run"?
 main.afkd:32:15: error: unknown type "board.Card"
   on_run(run: board.Card) { }
               ^^^^^^^^^^
@@ -264,7 +264,7 @@ fn self_is_valid_only_in_a_services_own_slots() {
 
 ME :: self
 
-report :: proc(s: service) {
+report :: proc(s: afkd.Service) {
   $ notify "#{s.name} failed"
 }
 
@@ -289,7 +289,7 @@ ME :: self
 main.afkd:10:12: error: self is valid only in a service's own slots
   svc.stop(self)
            ^^^^
-  hint: a proc takes the service as a parameter, such as s: service, and the slot passes self
+  hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
 main.afkd:15:18: error: self is valid only in a service's own slots
   description "#{self.name} — nightly"
                  ^^^^
@@ -531,7 +531,7 @@ cards :: service(kanban) {
         r##"main.afkd:31:16: error: cannot interpolate a kanban.Card
       $ echo #{card}
                ^^^^
-  hint: #{…} takes a string, int, duration or bool
+  hint: interpolate one of its fields: #{card.<field>}
 main.afkd:33:10: error: cannot apply + to afkd.Outcome and int
     n := outcome + 1
          ^^^^^^^^^^^

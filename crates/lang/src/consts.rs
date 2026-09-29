@@ -957,7 +957,7 @@ impl<'p> Resolver<'p, '_> {
             }
             None => {
                 let locals = bind_spans(cx.binds);
-                self.undefined(cx.file, span, name, &locals);
+                self.undefined(cx.file, span, name, None, &locals);
                 None
             }
             Some(Target::Decl { pkg, decl }) => self.decl_value(cx, span, pkg, decl),

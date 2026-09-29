@@ -40,10 +40,10 @@ fn assert_expr(expr: &str, tree: &str) {
 
 #[test]
 fn package_and_imports() {
-    let src = "package afkd\n\nimport \"shared\"\nimport \"@test/kanban\"\nimport \"@test/board\" as board2\n";
+    let src = "package apps\n\nimport \"shared\"\nimport \"@test/kanban\"\nimport \"@test/board\" as board2\n";
     assert_eq!(
         support::tree(src),
-        "package afkd\nimport \"shared\" Package\nimport \"@test/kanban\" Plugin\nimport \"@test/board\" Plugin as board2\n"
+        "package apps\nimport \"shared\" Package\nimport \"@test/kanban\" Plugin\nimport \"@test/board\" Plugin as board2\n"
     );
     assert_eq!(support::parse_diagnostics(src), "");
     // A `#!` line and comments may come before the `package` line.
@@ -74,7 +74,7 @@ retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) ->
   return true
 }
 names  :: proc() -> list[string] { return [ ] }
-pick   :: proc(a: agent, b: agent(claude), m: map[list[int]]) -> agent(claude) { return b }
+pick   :: proc(a: afkd.Agent, b: afkd.Agent, m: map[list[int]]) -> afkd.Agent { return b }
 gate   :: proc(target: "staging" | "production") -> "ok" | "no" { return "ok" }
 task   :: proc(run: afkd.Run, pr: kanban.Pull_Request) { }
 for repo, hook in repos {
@@ -112,7 +112,7 @@ retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> 
   return true
 names :: proc() -> list[string]
   return []
-pick :: proc(a: agent, b: agent(claude), m: map[list[int]]) -> agent(claude)
+pick :: proc(a: afkd.Agent, b: afkd.Agent, m: map[list[int]]) -> afkd.Agent
   return b
 gate :: proc(target: "staging" | "production") -> "ok" | "no"
   return "ok"

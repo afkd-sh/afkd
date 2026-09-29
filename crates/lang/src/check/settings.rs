@@ -812,7 +812,6 @@ impl<'a> Checker<'a> {
                 break;
             };
             if let Some(ty) = &param.ty {
-                self.type_kinds(file, ty);
                 let found = self.written_type(file, ty);
                 let unknown = found == Type::Unknown || given.ty == Type::Unknown;
                 if !unknown && found != given.ty {
@@ -835,17 +834,6 @@ impl<'a> Checker<'a> {
             }
         }
         locals
-    }
-
-    /// The agent kinds a written type names (§9.2), each checked.
-    pub(super) fn type_kinds(&mut self, file: FileId, ty: &ast::Type) {
-        match &ty.kind {
-            ast::TypeKind::Agent(Some(kind)) => {
-                self.kind_schema(file, DefKind::Agent, kind);
-            }
-            ast::TypeKind::List(item) | ast::TypeKind::Map(item) => self.type_kinds(file, item),
-            _ => {}
-        }
     }
 
     // --- Values -------------------------------------------------------------------------
@@ -1079,12 +1067,21 @@ impl<'a> Checker<'a> {
     }
 
     /// §16.1, §16.3: each import of a provider plugin whose manifest has no schema, a
-    /// proto 1 one, so the file can use none of it.
+    /// proto 1 one, so the file can use none of it. An import the resolver refused binds
+    /// nothing, and is not reported again.
     pub(super) fn plugin_imports(&mut self) {
         let program = self.program;
         let files = program.packages.values().flat_map(|p| &p.files);
         for (file, import) in files.flat_map(|f| f.imports.plugins.iter().map(|i| (f.id, i))) {
             let name = &import.name;
+            let bound = self
+                .resolved
+                .files
+                .get(&file)
+                .is_some_and(|scope| scope.plugins.values().any(|p| &p.install == name));
+            if !bound {
+                continue;
+            }
             let provider = self
                 .opts
                 .installed

@@ -243,10 +243,10 @@ top["x"] :: queue
 #[test]
 fn colliding_expansions() {
     let dir = config_dir(&[
-        ("main.afkd", "package main\nimport \"afkd\"\n"),
+        ("main.afkd", "package main\nimport \"apps\"\n"),
         (
-            "afkd/a.afkd",
-            r##"package afkd
+            "apps/a.afkd",
+            r##"package apps
 
 for r in [ "blog", "blog" ] { dup[r] :: queue }
 for k, v in { a: "x", b: "x" } { by_value[v] :: queue }
@@ -255,33 +255,33 @@ for r in [ "日本" ] { lanes[r] :: queue }
 "##,
         ),
         (
-            "afkd/b.afkd",
-            "package afkd\n\nfor r in [ \"日本\" ] { lanes[r] :: queue }\n",
+            "apps/b.afkd",
+            "package apps\n\nfor r in [ \"日本\" ] { lanes[r] :: queue }\n",
         ),
     ]);
     assert_check(
         dir.path(),
         &[],
         &[],
-        r#"afkd/a.afkd:3:31: error: afkd.dup.blog is declared twice
+        r#"apps/a.afkd:3:31: error: apps.dup.blog is declared twice
 for r in [ "blog", "blog" ] { dup[r] :: queue }
                               ^^^^^^
-  note: first when r = "blog" (afkd/a.afkd:3)
+  note: first when r = "blog" (apps/a.afkd:3)
   note: again when r = "blog"
-afkd/a.afkd:4:34: error: afkd.by_value.x is declared twice
+apps/a.afkd:4:34: error: apps.by_value.x is declared twice
 for k, v in { a: "x", b: "x" } { by_value[v] :: queue }
                                  ^^^^^^^^^^^
-  note: first when k = "a", v = "x" (afkd/a.afkd:4)
+  note: first when k = "a", v = "x" (apps/a.afkd:4)
   note: again when k = "b", v = "x"
-afkd/a.afkd:5:31: error: afkd.case.blog and afkd.case.Blog differ only in case
+apps/a.afkd:5:31: error: apps.case.blog and apps.case.Blog differ only in case
 for r in [ "Blog", "blog" ] { case[r] :: queue }
                               ^^^^^^^
-  note: first when r = "Blog" (afkd/a.afkd:5)
+  note: first when r = "Blog" (apps/a.afkd:5)
   note: again when r = "blog"
-afkd/b.afkd:3:21: error: afkd.lanes.日本 is declared twice
+apps/b.afkd:3:21: error: apps.lanes.日本 is declared twice
 for r in [ "日本" ] { lanes[r] :: queue }
                       ^^^^^^^^
-  note: first when r = "日本" (afkd/a.afkd:6)
+  note: first when r = "日本" (apps/a.afkd:6)
   note: again when r = "日本"
 "#,
     );

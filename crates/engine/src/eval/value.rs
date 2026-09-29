@@ -30,8 +30,8 @@ pub(crate) enum Val {
     Unit,
 }
 
-/// A `result` (§5.4), plus the message its failure fails the run with when nothing
-/// uses it (§7.9).
+/// An `afkd.Result` or `afkd.Process_Result` (§5.4), which the checker tells apart, plus
+/// the message its failure fails the run with when nothing uses it (§7.9).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallResult {
     pub(crate) failure: String,
@@ -43,8 +43,8 @@ pub(crate) struct CallResult {
     pub(crate) duration_ms: i64,
 }
 
-/// A `reply` (§9.3), plus the message its failure fails the run with when nothing uses
-/// it (§7.9).
+/// A reply of any kind (§9.3), plus the message its failure fails the run with when
+/// nothing uses it (§7.9).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Reply {
     pub(crate) failure: String,
@@ -117,8 +117,10 @@ impl Val {
             Val::Duration(_) => "a duration",
             Val::List(_) => "a list",
             Val::Map(_) => "a map",
-            Val::Result(_) => "a result",
-            Val::Reply(_) => "a reply",
+            // Not a type: an afkd.Result and an afkd.Process_Result are one value here,
+            // and so is every kind's reply.
+            Val::Result(_) => "a call's result",
+            Val::Reply(_) => "an agent's reply",
             Val::Def(_) => "a definition",
             Val::Unit => "nothing",
         }

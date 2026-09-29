@@ -1,0 +1,514 @@
+//! Built-in types live in `afkd` (lang-v2 §5, amendment §5 and §11): `afkd.Result` and
+//! `afkd.Process_Result` are two types, a send's reply is its agent kind's with no
+//! subtyping, the result, reply and scope types exist only as locals, a plugin's
+//! handle types are opaque, `afkd` names nothing a config declares, and
+//! `afkd.reload()` and `afkd.quit()` replace `daemon.*`. Each load error is a golden
+//! of the full §18.1 text a user reads.
+//!
+//! A handle "built from a literal" is any literal where a handle is expected, until
+//! struct literals exist; the structs card refuses `kanban.Card{…}` through the same
+//! check.
+
+mod support;
+
+use afkd_lang::InstalledPlugin;
+use support::{assert_typecheck, build_ir, config_dir, provider, typecheck};
+
+/// The kanban tracker's settings, which every `service(kanban)` below needs.
+const BOARD: &str =
+    r#"board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs""#;
+
+/// A tree whose `main.afkd` is `src`, with `@test/kanban` installed.
+fn tree(src: &str) -> (tempfile::TempDir, Vec<InstalledPlugin>) {
+    let dir = config_dir(&[("main.afkd", &src.replace("BOARD", BOARD))]);
+    let installed = vec![provider(dir.path(), "@test/kanban")];
+    (dir, installed)
+}
+
+#[track_caller]
+fn assert_types(src: &str, expected: &str) {
+    let (dir, installed) = tree(src);
+    assert_typecheck(dir.path(), &installed, &[], expected);
+}
+
+#[test]
+fn afkd_reload_and_quit_check_and_daemon_block_loads() {
+    let src = r##"package main
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+upkeep :: service(manual) {
+  on_run() {
+    r := afkd.reload()
+    $ echo "reload: #{r.ok} in #{r.duration} — 設定を再読込"
+    if !r.ok {
+      $ echo #{r.error}
+    }
+    afkd.quit()
+  }
+}
+"##;
+    assert_types(src, "");
+    let (dir, installed) = tree(src);
+    let program = build_ir(dir.path(), &installed, &[])
+        .unwrap_or_else(|errors| panic!("afkd.reload() and afkd.quit() lower:\n{errors}"));
+    assert_eq!(program.services.len(), 1);
+}
+
+#[test]
+fn daemon_reload_is_unknown_and_names_afkd_reload() {
+    assert_types(
+        r##"package main
+
+daemon {
+  runs_dir "/srv/afkd/runs"
+}
+
+upkeep :: service(manual) {
+  on_run() {
+    r := daemon.reload()
+    $ echo #{r.ok}
+    daemon.quit()
+  }
+}
+"##,
+        r##"main.afkd:9:10: error: unknown name "daemon"
+    r := daemon.reload()
+         ^^^^^^
+  hint: did you mean "afkd.reload()"?
+main.afkd:11:5: error: unknown name "daemon"
+    daemon.quit()
+    ^^^^^^
+  hint: did you mean "afkd.quit()"?
+"##,
+    );
+}
+
+#[test]
+fn a_package_named_afkd_is_an_error() {
+    let dir = config_dir(&[
+        ("main.afkd", "package main\n\nimport \"afkd\"\n"),
+        (
+            "afkd/tools.afkd",
+            "package afkd\n\nnotes :: proc(text: string) {\n  $ echo #{text}\n}\n",
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"afkd/tools.afkd:1:9: error: "afkd" is a reserved word and cannot be a name
+package afkd
+        ^^^^
+  hint: afkd holds the built-in types and functions, such as afkd.Run and afkd.reload(); pick another name
+"##,
+    );
+}
+
+#[test]
+fn a_plugin_named_afkd_is_an_error_even_renamed() {
+    let dir = config_dir(&[
+        (
+            "main.afkd",
+            "package main\n\nimport \"tools\"\nimport \"@acme/afkd\"\n",
+        ),
+        (
+            "tools/tools.afkd",
+            "package tools\n\nimport \"@acme/afkd\" as helpers\n",
+        ),
+    ]);
+    let installed = [provider(dir.path(), "@acme/afkd")];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r##"main.afkd:4:1: error: no plugin may be named afkd: afkd is reserved
+import "@acme/afkd"
+^^^^^^^^^^^^^^^^^^^
+  hint: afkd holds the built-in types and functions
+tools/tools.afkd:3:1: error: no plugin may be named afkd: afkd is reserved
+import "@acme/afkd" as helpers
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: afkd holds the built-in types and functions
+"##,
+    );
+}
+
+#[test]
+fn a_handle_of_the_wrong_type_is_an_error() {
+    assert_types(
+        r##"package main
+import "@test/kanban"
+
+merge :: proc(pr: kanban.Pull_Request) {
+  $ echo merging
+}
+
+cards :: service(kanban) {
+  BOARD
+  on_run(run, card) {
+    merge(card)
+    $ echo "#{run.id}"
+  }
+}
+"##,
+        r##"main.afkd:11:11: error: expected kanban.Pull_Request, found kanban.Card
+    merge(card)
+          ^^^^
+  note: parameter pr of merge is declared here (main.afkd:4)
+"##,
+    );
+}
+
+#[test]
+fn a_handle_cannot_be_built_from_a_literal() {
+    assert_types(
+        r##"package main
+import "@test/kanban"
+
+label :: proc(card: kanban.Card, text: string) {
+  $ echo #{text}
+}
+
+find :: proc() -> kanban.Card {
+  return "c-1"
+}
+
+relabel :: proc(c: kanban.Card) {
+  c = "カード 42"
+  label(c, "ok")
+}
+
+cards :: service(kanban) {
+  BOARD
+  on_run(run, card) {
+    label({ id: "1" }, "from a map")
+    label(("c-2"), "from a string")
+    label([card], "from a list")
+    label(card, "a real handle")
+  }
+}
+"##,
+        r##"main.afkd:9:10: error: a kanban.Card cannot be built from a literal
+  return "c-1"
+         ^^^^^
+  hint: a handle comes from a slot parameter or a plugin action
+main.afkd:13:7: error: a kanban.Card cannot be built from a literal
+  c = "カード 42"
+      ^^^^^^^^^^^
+  hint: a handle comes from a slot parameter or a plugin action
+main.afkd:20:11: error: a kanban.Card cannot be built from a literal
+    label({ id: "1" }, "from a map")
+          ^^^^^^^^^^^
+  hint: a handle comes from a slot parameter or a plugin action
+main.afkd:21:11: error: a kanban.Card cannot be built from a literal
+    label(("c-2"), "from a string")
+          ^^^^^^^
+  hint: a handle comes from a slot parameter or a plugin action
+main.afkd:22:11: error: a kanban.Card cannot be built from a literal
+    label([card], "from a list")
+          ^^^^^^
+  hint: a handle comes from a slot parameter or a plugin action
+"##,
+    );
+}
+
+#[test]
+fn interpolating_a_handle_is_an_error_but_a_field_is_not() {
+    assert_types(
+        r##"package main
+import "@test/kanban"
+
+cards :: service(kanban) {
+  BOARD
+  on_run(run, card) {
+    $ echo "カード #{card}"
+    $ echo "カード #{card.title} (#{card.id})"
+  }
+}
+"##,
+        r##"main.afkd:7:19: error: cannot interpolate a kanban.Card
+    $ echo "カード #{card}"
+                     ^^^^
+  hint: interpolate one of its fields: #{card.<field>}
+"##,
+    );
+}
+
+#[test]
+fn handles_pass_compare_and_read_but_fields_are_read_only() {
+    assert_types(
+        r##"package main
+import "@test/kanban"
+
+same :: proc(a: kanban.Card, b: kanban.Card) -> bool {
+  return a == b
+}
+
+touch :: proc(card: kanban.Card) {
+  $ echo #{card.id}
+}
+
+cards :: service(kanban) {
+  BOARD
+  on_run(run, card) {
+    if same(card, card) {
+      touch(card)
+    }
+    card.id = "x"
+    r := sh("make")
+    r.ok = false
+    run.id = "r-2"
+    m := { title: "t" }
+    m.title = "new"
+  }
+}
+"##,
+        r##"main.afkd:18:5: error: fields of kanban.Card are read-only
+    card.id = "x"
+    ^^^^^^^
+  hint: copy it into a local with :=
+main.afkd:20:5: error: fields of afkd.Process_Result are read-only
+    r.ok = false
+    ^^^^
+  hint: copy it into a local with :=
+main.afkd:21:5: error: fields of afkd.Run are read-only
+    run.id = "r-2"
+    ^^^^^^
+  hint: copy it into a local with :=
+"##,
+    );
+}
+
+#[test]
+fn a_proc_taking_afkd_agent_cannot_read_cost() {
+    assert_types(
+        r##"package main
+
+builder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+ask :: proc(a: afkd.Agent) -> string {
+  r := a <- "go"
+  return r.cost
+}
+
+site :: service(manual) {
+  on_run() {
+    b := builder <- "build it"
+    $ echo "#{b.cost} #{b.turns} #{b.session} #{ask(builder)}"
+    c := reviewer <- "review it"
+    $ echo "#{c.turns} #{c.cost}"
+  }
+}
+"##,
+        r##"main.afkd:8:12: error: afkd.Reply has no field "cost"
+  return r.cost
+           ^^^^
+  note: cost is a field of afkd.Claude_Reply
+  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
+main.afkd:16:28: error: afkd.Codex_Reply has no field "cost"
+    $ echo "#{c.turns} #{c.cost}"
+                           ^^^^
+  note: cost is a field of afkd.Claude_Reply
+"##,
+    );
+}
+
+#[test]
+fn an_agent_stored_in_a_local_loses_its_kind() {
+    assert_types(
+        r##"package main
+
+builder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+site :: service(manual) {
+  on_run() {
+    a := builder
+    r := a <- "go"
+    $ echo #{r.cost}
+    for w in [builder] {
+      s := w <- "x"
+      $ echo #{s.turns}
+    }
+    a = reviewer
+    m := { x: builder }
+    m.y = reviewer
+    l := [builder]
+    l += [reviewer]
+    r2 := builder <- "go"
+    $ echo "#{r2.cost} #{len(m)} #{len(l)}"
+  }
+}
+"##,
+        r##"main.afkd:10:16: error: afkd.Reply has no field "cost"
+    $ echo #{r.cost}
+               ^^^^
+  note: cost is a field of afkd.Claude_Reply
+  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
+main.afkd:13:18: error: afkd.Reply has no field "turns"
+      $ echo #{s.turns}
+                 ^^^^^
+  note: turns is a field of afkd.Claude_Reply and afkd.Codex_Reply
+  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
+"##,
+    );
+}
+
+#[test]
+fn process_result_and_result_have_their_own_fields() {
+    assert_types(
+        r##"package main
+
+site :: service(manual) {
+  on_run() {
+    r := sh("cargo test")
+    $ echo "#{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error} #{r.duration}"
+    d := fs.make_dir("out/ünï")
+    $ echo "#{d.ok} #{d.error} #{d.duration}"
+    $ echo #{d.code}
+    f := git.fetch("origin", "main")
+    $ echo #{f.stdout}
+    q := fs.remove_file("x")
+    $ echo #{q.stdout}
+  }
+}
+"##,
+        r##"main.afkd:9:16: error: afkd.Result has no field "code"
+    $ echo #{d.code}
+               ^^^^
+  note: code is a field of afkd.Process_Result, which sh and git.fetch return
+main.afkd:13:16: error: afkd.Result has no field "stdout"
+    $ echo #{q.stdout}
+               ^^^^^^
+  note: stdout is a field of afkd.Process_Result, which sh and git.fetch return
+"##,
+    );
+}
+
+#[test]
+fn local_only_types_are_never_parameters_or_returns() {
+    assert_types(
+        r##"package main
+
+keep :: proc(r: afkd.Result) { }
+proc_out :: proc(p: afkd.Process_Result) { }
+reply_out :: proc() -> afkd.Claude_Reply {
+  fail "never"
+}
+scoped :: proc(s: afkd.Scope) { }
+replies :: proc(l: list[afkd.Reply]) { }
+fine :: proc(s: afkd.Service, q: afkd.Queue, x: afkd.Sandbox, a: afkd.Agent, run: afkd.Run) { }
+typo :: proc(s: afkd.Servce) { }
+widget :: proc(w: afkd.Widget) { }
+"##,
+        r##"main.afkd:3:17: error: afkd.Result cannot be a parameter or return type
+keep :: proc(r: afkd.Result) { }
+                ^^^^^^^^^^^
+  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+main.afkd:4:21: error: afkd.Process_Result cannot be a parameter or return type
+proc_out :: proc(p: afkd.Process_Result) { }
+                    ^^^^^^^^^^^^^^^^^^^
+  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+main.afkd:5:24: error: afkd.Claude_Reply cannot be a parameter or return type
+reply_out :: proc() -> afkd.Claude_Reply {
+                       ^^^^^^^^^^^^^^^^^
+  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+main.afkd:8:19: error: afkd.Scope cannot be a parameter or return type
+scoped :: proc(s: afkd.Scope) { }
+                  ^^^^^^^^^^
+  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+main.afkd:9:25: error: afkd.Reply cannot be a parameter or return type
+replies :: proc(l: list[afkd.Reply]) { }
+                        ^^^^^^^^^^
+  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+main.afkd:11:17: error: unknown type "afkd.Servce"
+typo :: proc(s: afkd.Servce) { }
+                ^^^^^^^^^^^
+  hint: did you mean "afkd.Service"?
+main.afkd:12:19: error: unknown type "afkd.Widget"
+widget :: proc(w: afkd.Widget) { }
+                  ^^^^^^^^^^^
+  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Process_Result, afkd.Result, afkd.Reply, afkd.Claude_Reply, afkd.Codex_Reply, afkd.Scope, afkd.Webhook_Request, afkd.Service, afkd.Agent, afkd.Sandbox, afkd.Queue
+"##,
+    );
+}
+
+#[test]
+fn lowercase_builtin_type_words_name_their_afkd_spelling() {
+    // The parser stops a file at its first bad type, so each word gets a tree.
+    for (word, write) in [
+        ("service", "write `afkd.Service`"),
+        (
+            "agent",
+            "write `afkd.Agent`; an agent's kind is not part of its type",
+        ),
+        ("sandbox", "write `afkd.Sandbox`"),
+        ("queue", "write `afkd.Queue`"),
+        ("result", "write `afkd.Result`"),
+        ("reply", "write `afkd.Reply`"),
+        ("scope", "write `afkd.Scope`"),
+    ] {
+        let src = format!("package main\n\nuse :: proc(x: {word}) {{ }}\n");
+        let (dir, installed) = tree(&src);
+        let carets = "^".repeat(word.len());
+        let expected = format!(
+            "main.afkd:3:16: error: unknown type `{word}`\n\
+             use :: proc(x: {word}) {{ }}\n\
+             {:15}{carets}\n  \
+             hint: built-in types live in afkd: {write}\n",
+            "",
+        );
+        assert_eq!(typecheck(dir.path(), &installed, &[]), expected, "{word}");
+    }
+}
+
+#[test]
+fn std_signatures_print_afkd_types() {
+    assert_types(
+        r##"package main
+
+builder :: agent(claude) { model "opus" }
+
+code :: proc() -> int {
+  return sh("make")
+}
+
+made :: proc() -> bool {
+  return fs.make_dir("d")
+}
+
+site :: service(manual) {
+  on_run() {
+    svc.stop(builder)
+    x := git.worktree("main")
+    with 3 {
+      $ echo never
+    }
+  }
+}
+"##,
+        r##"main.afkd:6:10: error: expected int, found afkd.Process_Result
+  return sh("make")
+         ^^^^^^^^^^
+  note: code returns int
+main.afkd:10:10: error: expected bool, found afkd.Result
+  return fs.make_dir("d")
+         ^^^^^^^^^^^^^^^^
+  note: made returns bool
+main.afkd:15:14: error: expected afkd.Service, found afkd.Agent
+    svc.stop(builder)
+             ^^^^^^^
+main.afkd:16:10: error: an afkd.Scope is valid only directly after with
+    x := git.worktree("main")
+         ^^^^^^^^^^^^^^^^^^^^
+  hint: enter it: with git.worktree("main") { … }
+main.afkd:17:10: error: with takes an afkd.Scope, found int
+    with 3 {
+         ^
+"##,
+    );
+}
