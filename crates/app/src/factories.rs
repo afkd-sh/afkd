@@ -449,6 +449,12 @@ impl ProviderRegistry {
         self.plugins.lang_installed()
     }
 
+    /// The schemas of the installed proto 2 plugins, keyed by the install names
+    /// [`Self::lang_plugins`] gives: what a v2 config's checker reads of them.
+    pub(crate) fn lang_schemas(&self) -> BTreeMap<String, afkd_lang::PluginSchema> {
+        self.plugins.lang_schemas()
+    }
+
     /// The [`SettingsSchema`] for **this** registry: the built-in tables, plus the
     /// duration keys every installed plugin kind declares.
     pub(crate) fn schema(&self) -> RegistrySchema<'_> {
@@ -870,6 +876,7 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
                 name: block.name.clone(),
                 exec: decl.exec.clone(),
                 dir: installed.dir.clone(),
+                proto: decl.proto,
                 settings: pluginworker::settings_json(decl, &settings),
             })
         })

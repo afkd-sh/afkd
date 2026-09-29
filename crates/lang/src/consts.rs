@@ -33,6 +33,7 @@ use crate::ast::{
     TemplateFor, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
+use crate::lexer::is_identifier;
 use crate::package::FileId;
 use crate::resolve::{
     bind_spans, flatten, identity, member_key, member_span, Declared, Resolver, Target, Top,
@@ -153,14 +154,6 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
     Ok(())
 }
 
-fn is_ident(key: &str) -> bool {
-    let mut chars = key.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
 /// The v2 source form: `"a\"b"`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
 /// `"#{run.scratch_dir}/x"`.
 impl fmt::Display for Value {
@@ -192,7 +185,7 @@ impl fmt::Display for Value {
                     if i > 0 {
                         f.write_str(", ")?;
                     }
-                    if is_ident(key) {
+                    if is_identifier(key) {
                         f.write_str(key)?;
                     } else {
                         f.write_str("\"")?;

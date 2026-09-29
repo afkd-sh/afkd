@@ -458,7 +458,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 continue;
             }
             // A reserved package name is reported on its `package` line.
-            if !is_reserved(name) {
+            if !is_reserved_word(name) {
                 names.packages.insert(name, import.span);
             }
         }
@@ -502,7 +502,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                             .hint(format!("drop \"as {}\" and use it as {leaf}", alias.name)),
                         );
                     }
-                    if is_reserved(&alias.name) {
+                    if is_reserved_word(&alias.name) {
                         self.reserved(id, alias.span, &alias.name);
                         continue;
                     }
@@ -523,7 +523,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                         );
                         continue;
                     }
-                    if is_reserved(leaf) {
+                    if is_reserved_word(leaf) {
                         self.reserved(id, import.span, leaf);
                         continue;
                     }
@@ -582,7 +582,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 .files
                 .first()
                 .and_then(|f| Some((f.id, &f.ast.package.as_ref()?.name)));
-            if let Some((id, name)) = line.filter(|(_, name)| is_reserved(&name.name)) {
+            if let Some((id, name)) = line.filter(|(_, name)| is_reserved_word(&name.name)) {
                 self.reserved(id, name.span, &name.name);
             }
             self.tables.insert(pkg, BTreeMap::new());
@@ -687,7 +687,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             self.discard_declared(file, ident.span);
             return;
         }
-        if is_reserved(name) {
+        if is_reserved_word(name) {
             self.reserved(file, ident.span, name);
             return;
         }
@@ -1473,7 +1473,7 @@ impl<'p> Resolver<'p, '_> {
             span: ident.span,
             role,
         };
-        if is_reserved(name) {
+        if is_reserved_word(name) {
             // Bound all the same, so its uses do not report again.
             self.reserved(file, ident.span, name);
             w.frames
@@ -1674,7 +1674,8 @@ impl<'p> Resolver<'p, '_> {
 
 // --- Helpers --------------------------------------------------------------------------
 
-fn is_reserved(name: &str) -> bool {
+/// Whether `name` is one of §2.5's reserved words, which nothing may declare.
+pub fn is_reserved_word(name: &str) -> bool {
     RESERVED.contains(&name)
 }
 

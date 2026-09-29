@@ -272,3 +272,149 @@ fn a_broken_reload_keeps_the_running_v2_config() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+/// A proto 2 provider as its author ships it, unscoped: a claiming main trigger with typed
+/// settings and hooks either side of the run, a second trigger, a worker, an action, a
+/// value and a withable (docs/plugins.md, "Manifest v2").
+const KANBAN_V2: &str = r#"name = "kanban"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-kanban"
+exec = "afkd-kanban"
+
+[[kind]]
+name = "card"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "board"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "discuss_with"
+  type = "enum"
+  values = ["owner", "anyone"]
+  default = "owner"
+
+  [[kind.hook]]
+  name = "on_claim"
+  when = "pre"
+
+  [[kind.hook]]
+  name = "on_done"
+  when = "post"
+
+[[kind]]
+name = "pr"
+role = "trigger"
+
+  [[kind.setting]]
+  name = "repo"
+  type = "string"
+  required = true
+
+[[kind]]
+name = "fast"
+role = "worker"
+
+[[action]]
+name = "move_to"
+
+  [[action.param]]
+  name = "list"
+  type = "string"
+  required = true
+
+[[value]]
+name = "me"
+type = "string"
+
+[[withable]]
+name = "lock"
+"#;
+
+#[test]
+fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_it() {
+    // `afkd install ./kanban` → `@local/kanban` (lang-v2 §16.2), listed as a v2 config
+    // writes each thing it provides, and its manifest types the service that imports it:
+    // an enum word outside its `values` is `validate`'s error, whole.
+    let home = home_with_tree();
+    let source = home.path().join("sources").join("kanban");
+    std::fs::create_dir_all(&source).expect("mk the source");
+    std::fs::write(source.join("afkd-plugin.toml"), KANBAN_V2).expect("write the manifest");
+    std::fs::write(source.join("afkd-kanban"), "#!/bin/sh\nexec cat\n").expect("write exec");
+
+    let out = run_subcommand_args(home.path(), &["install", "sources/kanban"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{stdout}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.contains("Installed @local/kanban 0.1.0 (provider)"),
+        "{stdout}"
+    );
+    let placed = config_dir(home.path()).join("plugins/@local/kanban");
+    assert!(
+        placed.join("afkd-plugin.toml").is_file(),
+        "placed under @local"
+    );
+    assert!(!config_dir(home.path()).join("plugins/kanban").exists());
+
+    let out = run_subcommand(home.path(), "plugins");
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let row = listing
+        .lines()
+        .find(|line| line.starts_with("@local/kanban "))
+        .unwrap_or_else(|| panic!("no @local/kanban row:\n{listing}"));
+    assert!(
+        row.contains(
+            "service kanban, service kanban.pr, agent kanban.fast, action kanban.move_to, \
+             value kanban.me, withable kanban.lock"
+        ),
+        "{row}"
+    );
+
+    edit(home.path(), "afkd.conf", |s| {
+        let s = s.replacen(
+            "import \"tools\"\n",
+            "import \"tools\"\nimport \"@local/kanban\"\n",
+            1,
+        );
+        format!(
+            "{s}\ncards :: service(kanban) {{\n  board        \"Sprint — 監視\"\n  \
+             discuss_with anyon\n  on_run {{\n    $ make\n  }}\n}}\n"
+        )
+    });
+    let out = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert_eq!(
+        stderr,
+        concat!(
+            "afkd.conf:18:16: error: discuss_with has no value \"anyon\"\n",
+            "  discuss_with anyon\n",
+            "               ^^^^^\n",
+            "  hint: did you mean \"anyone\"?\n",
+            "  note: discuss_with takes owner or anyone\n",
+        )
+    );
+
+    let out = run_subcommand_args(home.path(), &["uninstall", "@local/kanban"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        !config_dir(home.path()).join("plugins/@local").exists(),
+        "the emptied @local scope is reaped"
+    );
+}

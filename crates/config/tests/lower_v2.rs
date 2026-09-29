@@ -34,6 +34,7 @@ impl TestSchemas {
                 Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
             ]),
             claims: true,
+            ..KindSchema::default()
         };
         let fast = KindSchema {
             settings: Schema::new(vec![Key::new(
@@ -41,12 +42,13 @@ impl TestSchemas {
                 ValueType::words(&["small", "large"]),
             )]),
             claims: false,
+            ..KindSchema::default()
         };
         let kanban = PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card)]),
             workers: BTreeMap::from([("fast".into(), fast)]),
-            config: None,
+            ..PluginSchema::default()
         };
         Self {
             plugins: BTreeMap::from([("@test/kanban".into(), kanban)]),

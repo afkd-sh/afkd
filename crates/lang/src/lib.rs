@@ -75,7 +75,9 @@ pub use check::{check, CheckOptions, Checked};
 pub use consts::{Deferred, Piece, Value};
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use ir::build;
-pub use lexer::{lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind};
+pub use lexer::{
+    is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
+};
 pub use package::{
     load, load_settings, FileDiagnostic, FileId, FileImports, InstalledPlugin, LoadOptions,
     LoadedFile, LoadedPackage, PackageImport, PackageOrigin, PluginImport, PluginShape, Program,
@@ -83,8 +85,10 @@ pub use package::{
 };
 pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
 pub use resolve::{
-    resolve, Declared, FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, TopName,
+    is_reserved_word, resolve, Declared, FileScope, ImportedPlugin, PackageNames, ResolveOptions,
+    Resolved, TopName,
 };
 pub use schema::{
-    check_top, top_settings, Key, KindSchema, PluginSchema, Schema, Schemas, TopRead, ValueType,
+    check_top, top_settings, CallSchema, Key, KindSchema, ParamSchema, PluginSchema, Schema,
+    Schemas, TopRead, ValueType,
 };

@@ -479,7 +479,8 @@ pub(crate) fn assert_check(
     assert_text(&check(dir, installed, vars), expected);
 }
 
-/// The plugin manifests the tests install, standing in for step 16's (§16.3, §16.4):
+/// The plugin manifests the tests install, standing in for the app's proto 2 ones
+/// (§16.3, §16.4):
 /// - `@test/kanban`, a tracker whose main trigger kind `card` claims, with a claiming
 ///   `pr` kind, a worker kind `fast`, and the skill `@test/kanban/kanban`;
 /// - `@test/plain`, a provider that marks no main kind;
@@ -506,6 +507,7 @@ impl TestSchemas {
                 Key::new("on_fail", ValueType::Slot(Timing::PostRun)),
             ]),
             claims: true,
+            ..KindSchema::default()
         };
         let pr = KindSchema {
             settings: Schema::new(vec![
@@ -513,6 +515,7 @@ impl TestSchemas {
                 Key::new("on_merged", ValueType::Slot(Timing::PostRun)),
             ]),
             claims: true,
+            ..KindSchema::default()
         };
         let fast = KindSchema {
             settings: Schema::new(vec![Key::new(
@@ -520,12 +523,13 @@ impl TestSchemas {
                 ValueType::words(&["small", "large"]),
             )]),
             claims: false,
+            ..KindSchema::default()
         };
         let kanban = PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card), ("pr".into(), pr)]),
             workers: BTreeMap::from([("fast".into(), fast)]),
-            config: None,
+            ..PluginSchema::default()
         };
         let plain = PluginSchema {
             main: None,
@@ -534,10 +538,11 @@ impl TestSchemas {
                 KindSchema {
                     settings: Schema::new(vec![Key::new("every", ValueType::Duration)]),
                     claims: false,
+                    ..KindSchema::default()
                 },
             )]),
             workers: BTreeMap::new(),
-            config: None,
+            ..PluginSchema::default()
         };
         let web_ui = PluginSchema {
             config: Some(Schema::new(vec![

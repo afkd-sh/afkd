@@ -53,7 +53,7 @@ use afkd_engine::log::LogStream;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
 
 use crate::factories::ProviderRegistry;
-use crate::plugins::{PluginKind, PLUGIN_PROTO};
+use crate::plugins::PluginKind;
 use crate::plugintrigger::{frame_replies, Precall, ReplyLine, OUT_OF_TURN};
 use crate::pluginworker;
 use crate::proto::MAX_LINE;
@@ -238,16 +238,16 @@ impl PluginCommandAdapter {
         // equality gate lives, which is why the `command` reply carries no version field.
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
-            proto: PLUGIN_PROTO,
+            proto: decl.proto,
             verb,
         });
         let reply = live.call(HELLO, &request, self.call_deadline)?;
         let hello: HelloReply = serde_json::from_str(&reply)
             .map_err(|err| format!("it wrote a malformed `hello` reply: {err}"))?;
-        if hello.proto != PLUGIN_PROTO {
+        if hello.proto != decl.proto {
             return Err(format!(
-                "it answered `hello` with plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
-                hello.proto
+                "it answered `hello` with plugin protocol {}; this afkd speaks {}",
+                hello.proto, decl.proto
             ));
         }
         if !hello.ok {

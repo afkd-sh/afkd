@@ -19,14 +19,14 @@ Four kinds of example live here:
   lookup table: copy the two lines you want to change into your own config. It
   declares no service, so it validates on its own.
 
-- **Plugin** — [`plugins/@examples/web-ui/`](plugins/@examples/web-ui/) is the one thing
+- **Plugin** — [`plugins/@examples/web_ui/`](plugins/@examples/web_ui/) is the one thing
   under this directory that is not a config: an installable
   [companion plugin](../docs/plugins.md#companion-plugins-the-control-wire) the daemon runs
   beside itself, serving the service board as a page you can fire from. Two steps, in this
-  order — `afkd install ./examples/plugins/@examples/web-ui` places it, and a
-  `plugin @examples/web-ui { … }` block in your config is what makes the daemon run it. It
+  order — `afkd install ./examples/plugins/@examples/web_ui` places it, and a
+  `plugin @examples/web_ui { … }` block in your config is what makes the daemon run it. It
   also ships a [skill](../docs/plugins.md#shipping-a-skill), `board-tour`, which an agent
-  reaches as `skills @examples/web-ui/board-tour` once the plugin is installed.
+  reaches as `skills @examples/web_ui/board-tour` once the plugin is installed.
 
 **Every example reads define-before-use:** a name is written out above the first
 line that uses it, so reading a file top to bottom you never meet a `run_agent`,

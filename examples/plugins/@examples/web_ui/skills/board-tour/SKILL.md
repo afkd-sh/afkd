@@ -1,12 +1,12 @@
 ---
 name: board-tour
-description: Read the @examples/web-ui companion's service board over HTTP and report what each service is doing. Use when an agent needs the daemon's live state — which services are armed, which are busy, and what ran last — without attaching to the control socket itself.
+description: Read the @examples/web_ui companion's service board over HTTP and report what each service is doing. Use when an agent needs the daemon's live state — which services are armed, which are busy, and what ran last — without attaching to the control socket itself.
 ---
 
 # board-tour
 
-The `@examples/web-ui` companion serves the daemon's whole model as JSON at
-`GET /state`, on the port its `plugin @examples/web-ui { port … }` block names
+The `@examples/web_ui` companion serves the daemon's whole model as JSON at
+`GET /state`, on the port its `plugin @examples/web_ui { port … }` block names
 (`8770` by default). That endpoint is the testable contract; the HTML page is
 just one reader of it.
 

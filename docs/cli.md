@@ -607,11 +607,11 @@ there:
 
 ```text
 afkd: 4 plugins installed
-NAME    VERSION  SHAPE      SUPPLIES                                                           SOURCE
-inbox   0.3.1    conf-pack  skill triage                                                       https://github.com/example/afkd-inbox
-linear  0.3.1    provider   trigger linear, worker linear-bot, command comment, skill triage   https://github.com/example/afkd-linear
-notes   1.2.0    conf-pack  —                                                                  https://github.com/example/afkd-notes
-web     1.0.0    companion  —                                                                  /home/you/src/afkd-web
+NAME           VERSION  SHAPE      SUPPLIES                                                           SOURCE
+@local/inbox   0.3.1    conf-pack  skill triage                                                       https://github.com/example/afkd-inbox
+@local/linear  0.3.1    provider   trigger linear, worker linear-bot, command comment, skill triage   https://github.com/example/afkd-linear
+@local/notes   1.2.0    conf-pack  —                                                                  https://github.com/example/afkd-notes
+@local/web     1.0.0    companion  —                                                                  /home/you/src/afkd-web
 ```
 
 The `SHAPE` column is what a plugin *is*: a **provider** supplies trigger or worker kinds,
@@ -619,7 +619,9 @@ a **companion** a program the daemon runs alongside itself, and a **conf pack** 
 but config fragments. The `SUPPLIES` column is what it actually carries — its kinds, then
 any commands and skills it ships. Only a provider fills it with a kind or a command, but
 **any** shape may fill it with a skill, since a skill is data. A plugin that supplies none
-of the three prints `—`.
+of the three prints `—`. A [proto 2](plugins.md#manifest-v2) provider's cell reads as a
+v2 config writes each thing: `service kanban, service kanban.pr, agent kanban.fast,
+action kanban.move_to`.
 
 With nothing installed it says so and exits `0`:
 
@@ -633,7 +635,7 @@ cannot read, parse or believe is named on stderr and exits `1`, because a config
 whose meaning depends on what is installed must never quietly mean something else:
 
 ```text
-afkd plugins: /home/you/.config/afkd/plugins/zed/afkd-plugin.toml: declares plugin protocol 2; this afkd speaks 1
+afkd plugins: /home/you/.config/afkd/plugins/@local/zed/afkd-plugin.toml: declares plugin protocol 3; this afkd speaks 1 and 2
 ```
 
 Takes no arguments, and no `@host` target — it answers for the machine it runs on.
@@ -652,8 +654,16 @@ afkd install https://example.com/afkd-linear-0.3.1.tar.gz  # an archive
 ```
 
 ```text
-Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear
+Installed @local/linear 0.3.1 (provider) from https://github.com/example/afkd-linear
 ```
+
+**An unscoped plugin is installed in the `@local` scope**: a manifest named `linear` is
+placed at `plugins/@local/linear/`, and `afkd plugins`, `update` and `uninstall` all name
+it `@local/linear` from then on — a config file imports it by that name too. A scoped
+plugin keeps its own name. A plugin placed flat at `plugins/linear/` before the `@local`
+scope existed keeps loading, and updating, where it is, under its old name; installing
+`linear` again beside it is refused as already installed. Two plugins may share a leaf,
+such as `@acme/linear` and `@other/linear`.
 
 **On a terminal you watch it happen.** Each step prints a line on stderr as it starts, and
 under it a live line that is redrawn in place until the step ends: a filling bar for a
@@ -668,15 +678,15 @@ Cloning https://github.com/example/afkd-linear
   3s
 Building `cargo build --release`
   1m12s
-Installed linear 0.3.1 (provider) from https://github.com/example/afkd-linear
+Installed @local/linear 0.3.1 (provider) from https://github.com/example/afkd-linear
 ```
 
 None of it reaches a pipe or a file: with stderr redirected, the confirmation or the fault
 is all there is. A build's own output is never shown as it runs; it is captured, and
 printed in full only if the build fails.
 
-`@examples/web-ui`, the companion in this repository, is installed from a checkout by path
-— `afkd install ./examples/plugins/@examples/web-ui` — and not by name: it is an example that
+`@examples/web_ui`, the companion in this repository, is installed from a checkout by path
+— `afkd install ./examples/plugins/@examples/web_ui` — and not by name: it is an example that
 lives inside this repository, so the index has no entry to answer with. The plugins afkd
 provides are listed there, and `afkd install <name>` places one by name off the index below.
 
@@ -797,13 +807,13 @@ each installed plugin's recorded source and advances it.
 With a name it advances that one plugin; with none it sweeps every installed plugin:
 
 ```sh
-afkd update linear   # one plugin
-afkd update          # every one of them
+afkd update @local/linear   # one plugin
+afkd update                 # every one of them
 ```
 
 ```text
-linear: 0.3.1 → 0.4.0
-notify: already current at 1.2.0
+@local/linear: 0.3.1 → 0.4.0
+@local/notify: already current at 1.2.0
 1 advanced, 1 already current
 ```
 
@@ -828,16 +838,16 @@ a manifest afkd cannot believe, a build that failed — is likewise left exactly
 was while the sweep goes on, and also exits `1`:
 
 ```text
-afkd update: linear: refused — trigger linear is held by service cards
-notify: 1.2.0 → 1.3.0
+afkd update: @local/linear: refused — trigger linear is held by service cards
+@local/notify: 1.2.0 → 1.3.0
 1 advanced, 1 refused
 ```
 
 So a bare `afkd update` exits `0` only when every plugin advanced or was already
 current. A name nobody has installed is a `1`, with the nearest installed spelling as
-a hint — and so is a source that has since renamed itself, which is a *different*
-plugin rather than a new version of this one: uninstall the old name and install the
-new one if that is what the author meant.
+a hint (`@local/linear` for a bare `linear`) — and so is a source that has since renamed
+itself, which is a *different* plugin rather than a new version of this one: uninstall the
+old name and install the new one if that is what the author meant.
 
 ### `afkd uninstall NAME` — remove an installed plugin
 
@@ -848,11 +858,11 @@ but only once nothing else is left in it: a scope still holding another plugin i
 exactly as it was.
 
 ```sh
-afkd uninstall linear
+afkd uninstall @local/linear
 ```
 
 ```text
-Uninstalled linear
+Uninstalled @local/linear
 ```
 
 Like `update`, it refuses while your config still names one of the plugin's kinds,

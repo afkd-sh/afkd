@@ -82,6 +82,10 @@ mod plugins;
 // so nothing on a build path ever walks the plugins root.
 pub use plugins::{installed_plugins, PluginsReport};
 
+mod manifest_v2;
+// A proto 2 manifest's typed tables (ADR-0083), read by discovery into the schema a v2
+// config's checker reads.
+
 mod fetch;
 // The three source legs `install`/`update` resolve a plugin through (ADR-0082 §11) — a
 // local copy, a `git clone`, a streamed `.tar.gz`. Reached only by `install`; nothing here
@@ -2427,7 +2431,7 @@ fn ephemeral_scratch_root(temp: &Path, service: &Service) -> std::path::PathBuf 
 /// Beneath the two, a **third physical tier**: each installed plugin's own `skills`
 /// directory, paired with the plugin's name (ADR-0082 amendment), so a config reaches a
 /// plugin-supplied skill as `<plugin>/<skill>` — `inbox/triage`, or
-/// `@examples/web-ui/board-tour` for a scoped plugin. It sits **below** the two roots
+/// `@examples/web_ui/board-tour` for a scoped plugin. It sits **below** the two roots
 /// above, so an operator dropping `<config dir>/skills/inbox/triage` shadows the plugin's
 /// copy, and **above** the embed, because an installed plugin is the operator's choice
 /// while the embed is afkd's default. The pairs come from the carried
@@ -8896,7 +8900,10 @@ probe_args = ["--version"]
         match strict {
             Err(ConfigError::PluginManifest { path, problem }) => {
                 assert_eq!(path, root.join("zed").join(plugins::MANIFEST_FILENAME));
-                assert_eq!(problem, "declares plugin protocol 4; this afkd speaks 1");
+                assert_eq!(
+                    problem,
+                    "declares plugin protocol 4; this afkd speaks 1 and 2"
+                );
             }
             Err(other) => panic!("expected a PluginManifest fault, got {other:?}"),
             Ok(_) => panic!("installed_strict must refuse a broken manifest"),

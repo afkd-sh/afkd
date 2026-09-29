@@ -65,7 +65,6 @@ use afkd_engine::sandbox::SandboxStack;
 use afkd_engine::sync::{lock, StopToken};
 use afkd_system::{ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::plugins::PLUGIN_PROTO;
 use crate::plugintrigger::{frame_replies, ReplyLine};
 use crate::proto::MAX_LINE;
 use crate::DaemonLog;
@@ -209,6 +208,8 @@ pub(crate) struct CompanionSpec {
     pub(crate) exec: PathBuf,
     /// The plugin's own directory, which is the child's working directory.
     pub(crate) dir: PathBuf,
+    /// The plugin protocol its manifest declares, which `hello` speaks.
+    pub(crate) proto: u32,
     /// The block's tree, lowered the same way a provider's settings are.
     pub(crate) settings: serde_json::Value,
 }
@@ -618,7 +619,7 @@ impl Supervision {
     ) -> Result<(), String> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
-            proto: PLUGIN_PROTO,
+            proto: self.spec.proto,
             name: &self.spec.name,
             socket: &self.socket.to_string_lossy(),
             settings: &self.spec.settings,
@@ -647,10 +648,10 @@ impl Supervision {
         };
         let hello: HelloReply = serde_json::from_str(&reply)
             .map_err(|err| format!("it wrote a malformed `hello` reply: {err}"))?;
-        if hello.proto != PLUGIN_PROTO {
+        if hello.proto != self.spec.proto {
             return Err(format!(
-                "it answered `hello` with plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
-                hello.proto
+                "it answered `hello` with plugin protocol {}; this afkd speaks {}",
+                hello.proto, self.spec.proto
             ));
         }
         if !hello.ok {
@@ -708,6 +709,7 @@ mod tests {
             name: name.to_string(),
             exec: PathBuf::from("/plugins").join(name).join("bin/run"),
             dir: PathBuf::from("/plugins").join(name),
+            proto: crate::plugins::PROTO_V1,
             settings,
         }
     }

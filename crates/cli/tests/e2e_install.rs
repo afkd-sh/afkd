@@ -125,15 +125,18 @@ fn installs_from_a_local_path_and_records_the_source_it_resolved() {
 
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("Installed linear 0.3.1 (provider)"), "{out}");
+    assert!(
+        out.contains("Installed @local/linear 0.3.1 (provider)"),
+        "{out}"
+    );
 
     // The discovery slice then finds it, with its version and the source as resolved.
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
     assert_eq!(
-        listed_source(dir.path(), "linear").as_deref(),
+        listed_source(dir.path(), "@local/linear").as_deref(),
         Some(
             source
                 .canonicalize()
@@ -151,7 +154,7 @@ fn installs_from_a_local_path_and_records_the_source_it_resolved() {
     );
 
     // The tree that was placed is the tree that was fetched, exec bit and all.
-    let placed = plugins_root(dir.path()).join("linear");
+    let placed = plugins_root(dir.path()).join("@local/linear");
     let mode = std::fs::metadata(placed.join("afkd-linear"))
         .expect("stat the exec")
         .permissions()
@@ -210,16 +213,16 @@ fn installs_from_a_git_url() {
     let (out, err, code) = run(dir.path(), &["install", &url]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
     assert_eq!(
-        listed_source(dir.path(), "linear").as_deref(),
+        listed_source(dir.path(), "@local/linear").as_deref(),
         Some(url.as_str()),
         "a URL is recorded exactly as it was typed"
     );
 
-    let placed = plugins_root(dir.path()).join("linear");
+    let placed = plugins_root(dir.path()).join("@local/linear");
     assert!(
         !placed.join(".git").exists(),
         "a checkout must not be carried into the operator's config directory"
@@ -258,15 +261,15 @@ fn installs_from_a_tarball_url() {
     assert_eq!(code, Some(0), "{out}{err}");
 
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
     assert_eq!(
-        listed_source(dir.path(), "linear").as_deref(),
+        listed_source(dir.path(), "@local/linear").as_deref(),
         Some(url.as_str()),
         "a URL is recorded verbatim, archive or not"
     );
-    let placed = plugins_root(dir.path()).join("linear");
+    let placed = plugins_root(dir.path()).join("@local/linear");
     assert!(
         placed.join("afkd-plugin.toml").is_file(),
         "the wrapper directory is stepped through, not placed"
@@ -354,7 +357,7 @@ fn installing_over_an_installed_plugin_refuses_and_names_update() {
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    let placed = manifest_path(dir.path(), "linear");
+    let placed = manifest_path(dir.path(), "@local/linear");
     let before = std::fs::read(&placed).expect("read the placed manifest");
 
     // The source has moved on — which is exactly the case a silent upgrade would swallow.
@@ -363,7 +366,7 @@ fn installing_over_an_installed_plugin_refuses_and_names_update() {
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.contains("already installed"), "{err}");
     assert!(
-        err.contains("afkd update linear"),
+        err.contains("afkd update @local/linear"),
         "the refusal names `update`: {err}"
     );
     assert_eq!(
@@ -372,7 +375,7 @@ fn installing_over_an_installed_plugin_refuses_and_names_update() {
         "a refused install must not touch the plugin that is there"
     );
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
     assert!(!staging_root(dir.path()).exists());
@@ -395,7 +398,7 @@ fn update_advances_every_installed_plugin_and_by_name_only_one() {
     std::fs::write(linear.join("CHANGELOG.md"), "# 0.4.0\n").expect("write");
 
     // Named: only that one moves.
-    let (out, err, code) = run(dir.path(), &["update", "linear"]);
+    let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("linear: 0.3.1 → 0.4.0"), "{out}");
     assert!(
@@ -403,17 +406,17 @@ fn update_advances_every_installed_plugin_and_by_name_only_one() {
         "the summary counts the sweep: {out}"
     );
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.4.0")
     );
     assert_eq!(
-        listed_version(dir.path(), "notify").as_deref(),
+        listed_version(dir.path(), "@local/notify").as_deref(),
         Some("1.2.0"),
         "a named update leaves every other plugin exactly where it was"
     );
     assert!(
         plugins_root(dir.path())
-            .join("linear")
+            .join("@local/linear")
             .join("CHANGELOG.md")
             .is_file(),
         "the whole tree is replaced, not patched"
@@ -426,7 +429,7 @@ fn update_advances_every_installed_plugin_and_by_name_only_one() {
     assert!(out.contains("linear: already current at 0.4.0"), "{out}");
     assert!(out.contains("1 advanced, 1 already current"), "{out}");
     assert_eq!(
-        listed_version(dir.path(), "notify").as_deref(),
+        listed_version(dir.path(), "@local/notify").as_deref(),
         Some("1.3.0")
     );
 }
@@ -440,7 +443,7 @@ fn update_of_a_current_plugin_is_a_no_op_success() {
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
 
-    let placed = plugins_root(dir.path()).join("linear");
+    let placed = plugins_root(dir.path()).join("@local/linear");
     let before = std::fs::read(placed.join("afkd-plugin.toml")).expect("read");
     // The source gains a file but keeps its version — the documented surprise.
     std::fs::write(source.join("NEW.md"), "# not yet released\n").expect("write");
@@ -484,17 +487,20 @@ fn update_of_a_source_that_renamed_itself_is_refused_and_spares_the_other_plugin
         &named_companion_manifest("docs", "9.9.9"),
     );
 
-    let (out, err, code) = run(dir.path(), &["update", "web"]);
+    let (out, err, code) = run(dir.path(), &["update", "@local/web"]);
     assert_eq!(code, Some(1), "{out}{err}");
-    assert!(err.contains("declares plugin `docs`, not `web`"), "{err}");
+    assert!(
+        err.contains("declares plugin `@local/docs`, not `@local/web`"),
+        "{err}"
+    );
 
     assert_eq!(
-        listed_version(dir.path(), "web").as_deref(),
+        listed_version(dir.path(), "@local/web").as_deref(),
         Some("1.0.0"),
         "the plugin that was asked about is untouched"
     );
     assert_eq!(
-        listed_version(dir.path(), "docs").as_deref(),
+        listed_version(dir.path(), "@local/docs").as_deref(),
         Some("2.0.0"),
         "and the plugin that shares the declared name is not overwritten"
     );
@@ -531,16 +537,16 @@ fn update_of_a_name_that_is_not_installed_is_a_named_failure() {
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
 
-    let (out, err, code) = run(dir.path(), &["update", "linaer"]);
+    let (out, err, code) = run(dir.path(), &["update", "@local/linaer"]);
     assert_eq!(code, Some(1), "{out}{err}");
-    assert!(err.contains("no plugin named `linaer`"), "{err}");
+    assert!(err.contains("no plugin named `@local/linaer`"), "{err}");
     assert!(
-        err.contains("did you mean `linear`"),
+        err.contains("did you mean `@local/linear`"),
         "the hint names the near miss: {err}"
     );
 
     // `uninstall` words it identically — one fault, one sentence.
-    let (_, uninstall_err, code) = run(dir.path(), &["uninstall", "linaer"]);
+    let (_, uninstall_err, code) = run(dir.path(), &["uninstall", "@local/linaer"]);
     assert_eq!(code, Some(1), "{uninstall_err}");
     assert_eq!(
         uninstall_err.replace("afkd uninstall:", ""),
@@ -578,17 +584,17 @@ fn update_refuses_while_a_service_names_the_trigger_kind() {
     edit_source(&source, &plugin_manifest("linear", "0.4.0"));
 
     // The negative control: with the neutral config the same update advances.
-    let (out, err, code) = run(dir.path(), &["update", "linear"]);
+    let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.4.0")
     );
 
     // …and once the config names the kind, it does not.
     std::fs::write(main_conf(dir.path()), holding_config()).expect("write the config");
     edit_source(&source, &plugin_manifest("linear", "0.5.0"));
-    let (out, err, code) = run(dir.path(), &["update", "linear"]);
+    let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.contains("refused"), "{err}");
     assert!(
@@ -600,7 +606,7 @@ fn update_refuses_while_a_service_names_the_trigger_kind() {
         "…and the service that holds it: {err}"
     );
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.4.0"),
         "a refused update leaves the plugin exactly where it was"
     );
@@ -628,7 +634,7 @@ fn uninstall_refuses_while_a_service_reaches_the_worker_kind() {
                        }\n";
     std::fs::write(main_conf(dir.path()), worker_only).expect("write the config");
 
-    let (out, err, code) = run(dir.path(), &["uninstall", "linear"]);
+    let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(
         err.contains("worker linear-bot"),
@@ -640,7 +646,7 @@ fn uninstall_refuses_while_a_service_reaches_the_worker_kind() {
         "…and the agent it sits on: {err}"
     );
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1"),
         "a refused uninstall leaves the plugin installed"
     );
@@ -655,14 +661,14 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
 
-    let (_, err, code) = run(dir.path(), &["uninstall", "linear"]);
+    let (_, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(1), "held: {err}");
 
     std::fs::write(main_conf(dir.path()), NEUTRAL_CONFIG).expect("rewrite the config");
-    let (out, err, code) = run(dir.path(), &["uninstall", "linear"]);
+    let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(0), "released: {out}{err}");
-    assert!(out.contains("Uninstalled linear"), "{out}");
-    assert_eq!(listed_version(dir.path(), "linear"), None);
+    assert!(out.contains("Uninstalled @local/linear"), "{out}");
+    assert_eq!(listed_version(dir.path(), "@local/linear"), None);
     let (list, _, code) = run(dir.path(), &["plugins"]);
     assert_eq!(code, Some(0), "{list}");
     assert!(list.contains("no plugins installed"), "{list}");
@@ -705,11 +711,11 @@ fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
     );
 
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1"),
         "the held plugin did not move"
     );
-    for name in ["notify", "pager"] {
+    for name in ["@local/notify", "@local/pager"] {
         assert_eq!(
             listed_version(dir.path(), name).as_deref(),
             Some("0.4.0"),
@@ -754,15 +760,15 @@ fn a_bare_update_that_fails_on_one_plugin_still_advances_the_others() {
     assert!(out.contains("2 advanced, 1 failed"), "{out}");
 
     assert_eq!(
-        listed_version(dir.path(), "notify").as_deref(),
+        listed_version(dir.path(), "@local/notify").as_deref(),
         Some("0.3.1"),
         "the failed plugin is left exactly as it was — nothing half-placed"
     );
     assert!(
-        manifest_path(dir.path(), "notify").is_file(),
+        manifest_path(dir.path(), "@local/notify").is_file(),
         "…and still readable, so the listing has not lost it"
     );
-    for name in ["linear", "pager"] {
+    for name in ["@local/linear", "@local/pager"] {
         assert_eq!(
             listed_version(dir.path(), name).as_deref(),
             Some("0.4.0"),
@@ -807,7 +813,10 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
 
     let (out, err, code) = run(dir.path(), &["install", "sources/web"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("Installed web 1.0.0 (companion)"), "{out}");
+    assert!(
+        out.contains("Installed @local/web 1.0.0 (companion)"),
+        "{out}"
+    );
     assert!(
         out.contains("name it in a `plugin` block and the daemon will run it"),
         "the install has to say what does run it: {out}"
@@ -827,20 +836,20 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
     );
     // The plugin itself is there, with its nested executable intact.
     let exec = plugins_root(dir.path())
-        .join("web")
+        .join("@local/web")
         .join("bin")
         .join("afkd-web");
     assert!(exec.is_file(), "the placed tree keeps its nested exec");
 
-    let (out, err, code) = run(dir.path(), &["uninstall", "web"]);
+    let (out, err, code) = run(dir.path(), &["uninstall", "@local/web"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
         out.trim(),
-        "Uninstalled web",
+        "Uninstalled @local/web",
         "one line: the directory went, and there was nothing else to remove"
     );
     assert!(
-        !plugins_root(dir.path()).join("web").exists(),
+        !plugins_root(dir.path()).join("@local/web").exists(),
         "the directory went with it"
     );
     let (list, _, code) = run(dir.path(), &["plugins"]);
@@ -873,8 +882,8 @@ fn a_broken_manifest_aborts_and_places_nothing() {
         ),
         (
             "skewed",
-            manifest().replace("proto = 1", "proto = 2"),
-            "plugin protocol 2",
+            manifest().replace("proto = 1", "proto = 3"),
+            "plugin protocol 3",
         ),
         (
             "shadowing",
@@ -896,7 +905,7 @@ fn a_broken_manifest_aborts_and_places_nothing() {
             err.contains("afkd-plugin.toml"),
             "{label}: …and the manifest it read: {err}"
         );
-        nothing_was_placed(dir.path(), "linear");
+        nothing_was_placed(dir.path(), "@local/linear");
         // A directory that never existed is the strongest form of "nothing half-placed".
         assert!(
             !plugins_root(dir.path()).exists()
@@ -956,7 +965,7 @@ fn a_scoped_plugin_installs_from_a_path_into_a_created_scope() {
     );
     let (out, err, code) = run(flat.path(), &["install", "sources/webui"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(plugins_root(flat.path()).join("webui").is_dir());
+    assert!(plugins_root(flat.path()).join("@local/webui").is_dir());
     assert!(
         !scope_dir(flat.path(), "@testplugs").exists(),
         "a flat install invented a scope"
@@ -985,7 +994,7 @@ fn a_fetch_that_fails_aborts_and_places_nothing() {
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.contains("404"), "the fault carries the status: {err}");
     assert!(err.contains(&url), "…and the URL it asked: {err}");
-    nothing_was_placed(dir.path(), "linear");
+    nothing_was_placed(dir.path(), "@local/linear");
 }
 
 /// Answer one request with `status` and an empty body — the failure twin of [`serve_once`].
@@ -1022,7 +1031,7 @@ fn a_failing_build_aborts_and_places_nothing() {
     assert!(err.contains("exit 7"), "the status: {err}");
     assert!(err.contains("compiling"), "its stdout: {err}");
     assert!(err.contains("no such target"), "its stderr: {err}");
-    nothing_was_placed(dir.path(), "linear");
+    nothing_was_placed(dir.path(), "@local/linear");
 }
 
 #[test]
@@ -1031,7 +1040,7 @@ fn a_failed_update_leaves_the_previous_plugin_in_place() {
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    let placed = plugins_root(dir.path()).join("linear");
+    let placed = plugins_root(dir.path()).join("@local/linear");
     let before = std::fs::read(placed.join("afkd-plugin.toml")).expect("read");
 
     // The source bumps its version and then fails its build — so the update gets all the
@@ -1044,7 +1053,7 @@ fn a_failed_update_leaves_the_previous_plugin_in_place() {
         ),
     );
 
-    let (out, err, code) = run(dir.path(), &["update", "linear"]);
+    let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(err.contains("exit 3"), "{err}");
     assert_eq!(
@@ -1053,7 +1062,7 @@ fn a_failed_update_leaves_the_previous_plugin_in_place() {
         "the plugin that was installed is byte-identical after the failed swap"
     );
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
     assert!(placed.join("afkd-linear").is_file(), "…and still whole");
@@ -1077,13 +1086,17 @@ fn installs_a_plugin_that_declares_no_build_without_a_toolchain() {
     );
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
-    let mode = std::fs::metadata(plugins_root(dir.path()).join("linear").join("afkd-linear"))
-        .expect("stat the exec")
-        .permissions()
-        .mode();
+    let mode = std::fs::metadata(
+        plugins_root(dir.path())
+            .join("@local/linear")
+            .join("afkd-linear"),
+    )
+    .expect("stat the exec")
+    .permissions()
+    .mode();
     assert_eq!(mode & 0o111, 0o111, "the exec bit survives: {mode:o}");
 
     // The negative control in the same test: the SAME source with a build line naming a
@@ -1108,7 +1121,7 @@ fn installs_a_plugin_that_declares_no_build_without_a_toolchain() {
         "a declared build needs its toolchain: {out}{err}"
     );
     assert!(err.contains("cargo build --release"), "{err}");
-    nothing_was_placed(dir.path(), "linear");
+    nothing_was_placed(dir.path(), "@local/linear");
 }
 
 /// Plant a **conf-pack** source tree at `<root>/sources/notes`: a manifest and the two
@@ -1141,7 +1154,7 @@ fn installing_a_conf_pack_places_fragments_the_documented_include_resolves() {
     let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(
-        out.contains("Installed notes 1.2.0 (conf-pack)"),
+        out.contains("Installed @local/notes 1.2.0 (conf-pack)"),
         "the shape is named in the confirmation: {out}"
     );
     assert!(
@@ -1151,7 +1164,7 @@ fn installing_a_conf_pack_places_fragments_the_documented_include_resolves() {
 
     // The fragments — and only the fragments plus the manifest — are under the plugin's
     // own directory in the plugins root, which is what the include path names.
-    let placed = plugins_root(dir.path()).join("notes");
+    let placed = plugins_root(dir.path()).join("@local/notes");
     for (name, body) in CONF_PACK_FRAGMENTS {
         assert_eq!(
             std::fs::read_to_string(placed.join(name)).expect("placed fragment"),
@@ -1172,8 +1185,11 @@ fn installing_a_conf_pack_places_fragments_the_documented_include_resolves() {
 
     // The documented line, written by the operator (never by afkd): the config loads and
     // validates with the pack's own service in it.
-    std::fs::write(&conf, config_including_the_pack("plugins/notes/*.conf"))
-        .expect("write the include");
+    std::fs::write(
+        &conf,
+        config_including_the_pack("plugins/@local/notes/*.conf"),
+    )
+    .expect("write the include");
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert!(out.contains("valid"), "{out}{err}");
@@ -1222,7 +1238,7 @@ fn a_conf_pack_that_declares_an_executable_or_kinds_is_refused_in_staging() {
             err.contains(needle) && err.contains("conf-pack"),
             "{extra}: the contradiction names both halves: {err}"
         );
-        nothing_was_placed(dir.path(), "notes");
+        nothing_was_placed(dir.path(), "@local/notes");
     }
 }
 
@@ -1247,22 +1263,24 @@ fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
         // The documented glob, written in the config-of-record.
         (
             "the documented glob",
-            config_including_the_pack("plugins/notes/*.conf"),
+            config_including_the_pack("plugins/@local/notes/*.conf"),
             None,
-            vec![format!("`{conf_at}:2` includes `plugins/notes/*.conf`")],
+            vec![format!(
+                "`{conf_at}:2` includes `plugins/@local/notes/*.conf`"
+            )],
         ),
         // Two literal fragments — one directive apiece, so an operator is told about every
         // line they have to delete rather than the first one found.
         (
             "two literal fragments",
             format!(
-                "{NEUTRAL_CONFIG}include \"plugins/notes/10-agents.conf\"\n\
-                 include \"plugins/notes/20-services.conf\"\n"
+                "{NEUTRAL_CONFIG}include \"plugins/@local/notes/10-agents.conf\"\n\
+                 include \"plugins/@local/notes/20-services.conf\"\n"
             ),
             None,
             vec![
-                format!("`{conf_at}:2` includes `plugins/notes/10-agents.conf`"),
-                format!("`{conf_at}:3` includes `plugins/notes/20-services.conf`"),
+                format!("`{conf_at}:2` includes `plugins/@local/notes/10-agents.conf`"),
+                format!("`{conf_at}:3` includes `plugins/@local/notes/20-services.conf`"),
             ],
         ),
         // …and the directive one level down, in a `conf.d/` drop-in the root config globs.
@@ -1271,9 +1289,9 @@ fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
         (
             "a directive one level down",
             config_including_the_pack("conf.d/*.conf"),
-            Some("include \"../plugins/notes/*.conf\"\n"),
+            Some("include \"../plugins/@local/notes/*.conf\"\n"),
             vec![format!(
-                "`{drop_in_at}:1` includes `../plugins/notes/*.conf`"
+                "`{drop_in_at}:1` includes `../plugins/@local/notes/*.conf`"
             )],
         ),
     ];
@@ -1288,7 +1306,7 @@ fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
         }
         let before = std::fs::read(&conf).expect("read the config");
 
-        let (out, err, code) = run(dir.path(), &["uninstall", "notes"]);
+        let (out, err, code) = run(dir.path(), &["uninstall", "@local/notes"]);
         assert_eq!(code, Some(1), "{label}: {out}{err}");
         for sentence in &wanted {
             assert!(
@@ -1297,11 +1315,11 @@ fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
             );
         }
         assert!(
-            plugins_root(dir.path()).join("notes").is_dir(),
+            plugins_root(dir.path()).join("@local/notes").is_dir(),
             "{label}: a refused uninstall removed the plugin anyway"
         );
         assert_eq!(
-            listed_version(dir.path(), "notes").as_deref(),
+            listed_version(dir.path(), "@local/notes").as_deref(),
             Some("1.2.0"),
             "{label}: the listing must still carry it"
         );
@@ -1319,11 +1337,11 @@ fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
     // The refusal is not a constant: take the include out, and the same verb succeeds.
     std::fs::write(&conf, NEUTRAL_CONFIG).expect("drop the include");
     let before = std::fs::read(&conf).expect("read the config");
-    let (out, err, code) = run(dir.path(), &["uninstall", "notes"]);
+    let (out, err, code) = run(dir.path(), &["uninstall", "@local/notes"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("Uninstalled notes"), "{out}");
-    assert!(!plugins_root(dir.path()).join("notes").exists());
-    assert_eq!(listed_version(dir.path(), "notes"), None);
+    assert!(out.contains("Uninstalled @local/notes"), "{out}");
+    assert!(!plugins_root(dir.path()).join("@local/notes").exists());
+    assert_eq!(listed_version(dir.path(), "@local/notes"), None);
     assert_eq!(
         std::fs::read(&conf).expect("re-read the config"),
         before,
@@ -1385,7 +1403,7 @@ fn usage_and_exit_codes_follow_the_documented_table() {
 
     // A bare `update` with nothing left to do is still a success, and says so rather than
     // printing an empty table.
-    let (_, _, code) = run(dir.path(), &["uninstall", "linear"]);
+    let (_, _, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(0));
     let (out, err, code) = run(dir.path(), &["update"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -1481,7 +1499,7 @@ fn installs_by_name_through_the_index() {
     );
     assert_eq!(code, Some(1), "{out}{err}");
     only_this_fault(&err, "no plugin named");
-    nothing_was_placed(dir.path(), "linear");
+    nothing_was_placed(dir.path(), "@local/linear");
     assert_eq!(empty.hits(), 1, "the index is read once per install");
 
     let index = serve_index(&index_listing("linear", &url));
@@ -1491,7 +1509,10 @@ fn installs_by_name_through_the_index() {
         &[("AFKD_PLUGIN_INDEX_URL", &index.url)],
     );
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("Installed linear 0.3.1 (provider)"), "{out}");
+    assert!(
+        out.contains("Installed @local/linear 0.3.1 (provider)"),
+        "{out}"
+    );
     assert_eq!(
         index.hits(),
         1,
@@ -1501,15 +1522,15 @@ fn installs_by_name_through_the_index() {
     // The plugin the entry pointed at is what was placed — and what is **recorded** is the
     // resolved URL, never the name, which is the whole reason `update` needs no index.
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
     assert_eq!(
-        listed_source(dir.path(), "linear").as_deref(),
+        listed_source(dir.path(), "@local/linear").as_deref(),
         Some(url.as_str()),
         "a name-installed plugin records the source it resolved to, not the name"
     );
-    let placed = plugins_root(dir.path()).join("linear");
+    let placed = plugins_root(dir.path()).join("@local/linear");
     assert!(placed.join("afkd-linear").is_file(), "the tree was placed");
     assert!(
         !placed.join(".git").exists(),
@@ -1567,9 +1588,9 @@ fn a_path_or_a_url_never_touches_the_index() {
         let (out, err, code) = run_with_env(dir.path(), &["install", &source], &pointed);
         assert_eq!(code, Some(0), "installing `{source}`: {out}{err}");
         let name = if source.ends_with("notify") || source == git_url {
-            "notify"
+            "@local/notify"
         } else {
-            "linear"
+            "@local/linear"
         };
         assert!(
             listed_version(dir.path(), name).is_some(),
@@ -1599,7 +1620,7 @@ fn a_path_or_a_url_never_touches_the_index() {
         "an offline index blocked a path install: {out}{err}"
     );
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1")
     );
 
@@ -1612,7 +1633,7 @@ fn a_path_or_a_url_never_touches_the_index() {
     );
     assert_eq!(code, Some(1), "{out}{err}");
     only_this_fault(&err, "could not be reached");
-    nothing_was_placed(dir.path(), "notify");
+    nothing_was_placed(dir.path(), "@local/notify");
 }
 
 #[test]
@@ -1715,7 +1736,7 @@ fn each_index_failure_is_its_own_fault() {
         assert_eq!(code, Some(1), "over {body}: {out}{err}");
         only_this_fault(&err, "could not be read");
         assert!(err.contains(problem), "…naming the problem: {err}");
-        nothing_was_placed(dir.path(), "linear");
+        nothing_was_placed(dir.path(), "@local/linear");
     }
 
     // (d) the name IS listed, and the source it is listed at will not fetch. This is the
@@ -1736,7 +1757,7 @@ fn each_index_failure_is_its_own_fault() {
         err.contains("`linear`") && err.contains(&dead),
         "the fault names both the name that was found and the URL it resolved to: {err}"
     );
-    nothing_was_placed(dir.path(), "linear");
+    nothing_was_placed(dir.path(), "@local/linear");
 }
 
 #[test]
@@ -1772,7 +1793,7 @@ fn update_advances_a_name_installed_plugin_from_its_recorded_source() {
     let moved = serve_index(&index_listing("linear", &decoy_url));
     let (out, err, code) = run_with_env(
         dir.path(),
-        &["update", "linear"],
+        &["update", "@local/linear"],
         &[("AFKD_PLUGIN_INDEX_URL", moved.url.as_str())],
     );
     assert_eq!(code, Some(0), "{out}{err}");
@@ -1782,7 +1803,7 @@ fn update_advances_a_name_installed_plugin_from_its_recorded_source() {
         "`update` asked the index, which would let a third party re-point a live plugin"
     );
     assert_eq!(
-        listed_version(dir.path(), "linear").as_deref(),
+        listed_version(dir.path(), "@local/linear").as_deref(),
         Some("0.3.1"),
         "`update` advanced to the index's entry rather than to the recorded source"
     );
@@ -1793,7 +1814,7 @@ fn update_advances_a_name_installed_plugin_from_its_recorded_source() {
     git_commit(&recorded, "bump");
     let (out, err, code) = run_with_env(
         dir.path(),
-        &["update", "linear"],
+        &["update", "@local/linear"],
         &[("AFKD_PLUGIN_INDEX_URL", moved.url.as_str())],
     );
     assert_eq!(code, Some(0), "{out}{err}");
@@ -2217,8 +2238,9 @@ fn a_tarball_install_on_a_terminal_draws_a_full_bar() {
         run.screen
     );
     assert!(
-        run.stdout
-            .contains(&format!("Installed linear 0.3.1 (provider) from {url}")),
+        run.stdout.contains(&format!(
+            "Installed @local/linear 0.3.1 (provider) from {url}"
+        )),
         "{}",
         run.stdout
     );
@@ -2237,7 +2259,7 @@ fn a_path_install_on_a_terminal_shows_copying_and_a_frozen_build_timer() {
     let run = run_with_stderr_on_pty(dir.path(), &["install", "sources/linear"]);
     assert_eq!(run.code, Some(0), "{}\n{}", run.stdout, run.screen);
     assert!(
-        run.stdout.contains("Installed linear 0.3.1"),
+        run.stdout.contains("Installed @local/linear 0.3.1"),
         "{}",
         run.stdout
     );
@@ -2292,7 +2314,7 @@ fn update_on_a_terminal_prefixes_each_header_with_the_plugin() {
     // `update` copies from the source as recorded — the canonical absolute path.
     for (name, source) in [("linear", &linear), ("notify", &notify)] {
         let source = std::fs::canonicalize(source).expect("canonicalize");
-        let header = format!("{name}: Copying {}", source.display());
+        let header = format!("@local/{name}: Copying {}", source.display());
         assert!(
             rows(&run.screen).contains(&header.as_str()),
             "no `{header}` row:\n{}",
@@ -2300,7 +2322,7 @@ fn update_on_a_terminal_prefixes_each_header_with_the_plugin() {
         );
     }
     assert!(
-        frozen_seconds(row_under(&run.screen, "notify: Building `sleep 1`")) >= 1,
+        frozen_seconds(row_under(&run.screen, "@local/notify: Building `sleep 1`")) >= 1,
         "{}",
         run.screen
     );
@@ -2315,7 +2337,7 @@ fn a_piped_install_writes_nothing_to_stderr() {
 
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("Installed linear 0.3.1"), "{out}");
+    assert!(out.contains("Installed @local/linear 0.3.1"), "{out}");
     assert!(
         err.is_empty(),
         "stderr is a pipe, so nothing is drawn: {err:?}"
@@ -2351,5 +2373,5 @@ fn a_failing_build_on_a_terminal_starts_its_fault_on_its_own_line() {
     assert!(after.contains("exit 7"), "{after}");
     assert!(after.contains("compiling"), "{after}");
     assert!(after.contains("no such target"), "{after}");
-    nothing_was_placed(dir.path(), "linear");
+    nothing_was_placed(dir.path(), "@local/linear");
 }

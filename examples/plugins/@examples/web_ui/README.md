@@ -1,4 +1,4 @@
-# `@examples/web-ui`
+# `@examples/web_ui`
 
 A **companion** plugin: a program the daemon runs alongside itself for as long as it runs.
 This one attaches to the control socket as an ordinary client, folds the daemon's frames
@@ -15,15 +15,15 @@ Two steps, and neither of them is "run the plugin" — installing a companion do
 it; the config naming it does.
 
 ```console
-$ afkd install ./examples/plugins/@examples/web-ui
-Installed @examples/web-ui 0.1.0 (companion) from /home/you/src/afkd/examples/plugins/@examples/web-ui
+$ afkd install ./examples/plugins/@examples/web_ui
+Installed @examples/web_ui 0.2.0 (companion) from /home/you/src/afkd/examples/plugins/@examples/web_ui
   name it in a `plugin` block and the daemon will run it
 ```
 
 Then add a block to your main config and start the daemon:
 
 ```conf
-plugin @examples/web-ui {
+plugin @examples/web_ui {
   port 8770
 }
 ```
@@ -32,8 +32,8 @@ The daemon spawns it, hands it the socket it just bound, and pumps its output in
 daemon log under its own tag:
 
 ```text
-companion @examples/web-ui: started (pid=5467)
-companion @examples/web-ui: out (serving http://127.0.0.1:8770)
+companion @examples/web_ui: started (pid=5467)
+companion @examples/web_ui: out (serving http://127.0.0.1:8770)
 ```
 
 An empty block is legal and comes up on the defaults; a key the manifest does not declare
@@ -47,16 +47,19 @@ skills are named by the plugin, then the skill, so a config reaches this one as:
 
 ```conf
 agent watcher {
-  worker claude { skills @examples/web-ui/board-tour }
+  worker claude { skills @examples/web_ui/board-tour }
 }
 ```
 
 Nothing auto-attaches: installing the plugin does not hand the skill to any agent — the
-`skills` list above does. A copy at `~/.config/afkd/skills/@examples/web-ui/board-tour/`
+`skills` list above does. A copy at `~/.config/afkd/skills/@examples/web_ui/board-tour/`
 shadows this one, exactly as it would shadow a skill afkd ships. See
 [Shipping a skill](../../../../docs/plugins.md#shipping-a-skill).
 
 ## Settings
+
+Its manifest is a proto 2 one ([manifest v2](../../../../docs/plugins.md#manifest-v2)),
+declaring each setting as a typed `[[config.setting]]`:
 
 | Key | Default | What it does |
 |---|---|---|

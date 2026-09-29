@@ -176,24 +176,26 @@ the config that will include them:
 
 ```text
 ~/.config/afkd/
-  afkd.conf              include "plugins/notes/*.conf"
+  afkd.conf              include "plugins/@local/notes/*.conf"
   plugins/
-    notes/
-      afkd-plugin.toml   the manifest — read, never run
-      10-agents.conf     ← spliced 1st
-      20-services.conf   ← spliced 2nd
+    @local/
+      notes/
+        afkd-plugin.toml   the manifest — read, never run
+        10-agents.conf     ← spliced 1st
+        20-services.conf   ← spliced 2nd
 ```
 
-So the line you write is one relative pattern:
+So the line you write is one relative pattern, through the name the pack is installed
+under — `@scope/name`, or `@local/<name>` for an unscoped one:
 
 ```text
-include "plugins/<name>/*.conf"
+include "plugins/@local/<name>/*.conf"
 ```
 
 Relative on purpose: the plugins root and the main config hang off the same directory, so
 that one line reads identically whether afkd is anchored at `$AFKD_HOME` or under XDG, and
 there is no absolute path to rewrite when it moves. A pack that groups its fragments one
-level down is named one level down (`plugins/<name>/conf.d/*.conf`) — only the file name
+level down is named one level down (`plugins/@local/<name>/conf.d/*.conf`) — only the file name
 may be patterned, so that is one directive per directory.
 
 **afkd never writes that line for you.** The main config is yours, and a verb that edited
@@ -1942,7 +1944,7 @@ same name.
 first segment is an installed plugin's name: a plugin installed as `inbox/` shipping a
 skill directory `skills/triage/` is written `skills inbox/triage`, and a scoped plugin
 carries its scope too —
-`skills @examples/web-ui/board-tour`. The prefix is the plugin's path under the plugins
+`skills @examples/web_ui/board-tour`. The prefix is the plugin's path under the plugins
 root, so two plugins can never collide, and a plugin can never shadow a bundled name
 (a bundled name carries no plugin prefix). Nothing auto-attaches: a plugin's trigger being
 in use hands its skill to no agent — your `skills` list does. See

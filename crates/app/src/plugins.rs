@@ -7,6 +7,19 @@
 //! each. [`ProviderRegistry`](crate::factories::ProviderRegistry) folds those kinds in
 //! beside its compiled-in ones, so a config naming a plugin kind resolves.
 //!
+//! **Two manifest protocols.** A `proto = 1` manifest declares the untyped
+//! `[[trigger]]`/`[[worker]]`/`[[command]]` lists above, which a v1 config reads. A
+//! `proto = 2` manifest declares typed `[[kind]]`/`[[action]]`/`[[value]]`/`[[withable]]`
+//! tables instead, read by [`crate::manifest_v2`] into the schema a v2 config's checker
+//! reads ([`Plugins::lang_schemas`]); its kinds are not registered for a v1 config. A
+//! proto 2 companion's typed `[config]` still folds into the v1 `plugin NAME { … }`
+//! vocabulary, so a v1 config runs it.
+//!
+//! **Unscoped plugins live under `@local`.** `afkd install` places a manifest named `inbox`
+//! at `plugins/@local/inbox/`, listed as `@local/inbox` ([`install_name`]); discovery
+//! accepts the bare name there ([`same_plugin`]). A flat `plugins/inbox/` placed before
+//! `@local` existed still loads, as `inbox`.
+//!
 //! **The manifest is read, never run.** The schema is static in the file, so `validate`
 //! and `doctor` answer "is this config well-formed, and can this host run it?" without
 //! ever spawning a stranger's binary (ADR-0082 §8). Spawning is the trigger/worker
@@ -33,10 +46,26 @@ use unicode_width::UnicodeWidthStr;
 use afkd_config::ConfigError;
 use afkd_engine::readiness::HostRequirement;
 
-/// The plugin protocol version this build speaks (ADR-0082 §6). Its **own** integer,
-/// deliberately not the control wire's: the two evolve for different reasons, and a plugin
-/// author reads this one.
-pub(crate) const PLUGIN_PROTO: u32 = 1;
+use crate::manifest_v2;
+
+/// The plugin protocol versions this build speaks (ADR-0082 §6), each covering a
+/// manifest's format and the wire its program speaks. Their **own** integers, deliberately
+/// not the control wire's: the two evolve for different reasons, and a plugin author reads
+/// these. Proto 1 is the untyped manifest a v1 config reads; proto 2 the typed one of
+/// config language v2 (ADR-0083), whose wire is proto 1's until its kinds run.
+pub(crate) const PROTO_V1: u32 = 1;
+/// See [`PROTO_V1`].
+pub(crate) const PROTO_V2: u32 = 2;
+
+/// Whether this build speaks plugin protocol `proto`.
+pub(crate) fn speaks(proto: u32) -> bool {
+    matches!(proto, PROTO_V1 | PROTO_V2)
+}
+
+/// The refusal of a manifest declaring a protocol this build does not speak.
+fn unspoken(proto: u32) -> String {
+    format!("declares plugin protocol {proto}; this afkd speaks {PROTO_V1} and {PROTO_V2}")
+}
 
 /// The manifest file every installed plugin's directory must hold (ADR-0082 §9). A
 /// directory without one is not a plugin — an editor backup or a stray checkout — and is
@@ -273,6 +302,8 @@ pub(crate) struct PluginKind {
     pub(crate) plugin: String,
     /// The kind as a config writes it (`trigger linear { … }`).
     pub(crate) kind: String,
+    /// The plugin protocol its manifest declares, which its program's `hello` speaks.
+    pub(crate) proto: u32,
     /// The program the trigger/worker protocols spawn for this kind: the manifest's
     /// `exec`, joined onto the plugin's own directory (ADR-0082 §8 — `exec` is relative
     /// to it). Read here and **never executed by discovery**, which is what keeps
@@ -395,7 +426,13 @@ impl PluginKind {
     /// invariant, spelled once so no fixture hand-rolls a `PluginKind`.
     #[cfg(test)]
     pub(crate) fn companion_stub(name: &str) -> Self {
-        PluginKind::companion(name, Path::new(""), &ConfigDecl::default(), BTreeMap::new())
+        PluginKind::companion(
+            name,
+            PROTO_V1,
+            Path::new(""),
+            &ConfigDecl::default(),
+            BTreeMap::new(),
+        )
     }
 
     /// The companion's own vocabulary, lowered from its manifest's `[config]` table
@@ -407,6 +444,7 @@ impl PluginKind {
     /// for the change that makes the daemon spawn it; nothing runs it here.
     fn companion(
         name: &str,
+        proto: u32,
         exec: &Path,
         decl: &ConfigDecl,
         blocks: BTreeMap<String, BlockVocab>,
@@ -414,6 +452,7 @@ impl PluginKind {
         PluginKind {
             plugin: name.to_string(),
             kind: name.to_string(),
+            proto,
             exec: exec.to_path_buf(),
             settings: decl.settings.clone(),
             required: decl.required.clone(),
@@ -433,13 +472,18 @@ impl PluginKind {
 /// One installed plugin as `afkd plugins` lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InstalledPlugin {
+    /// The path it lives at under the plugins root: `@scope/name`, or a flat `name`.
     pub(crate) name: String,
     pub(crate) version: String,
+    /// The plugin protocol its manifest declares.
+    pub(crate) proto: u32,
     pub(crate) shape: Shape,
     /// Where it was installed from — a git URL, or a local path.
     pub(crate) source: String,
-    /// The kinds it provides, already worded (`trigger linear`, `worker linear`), in
-    /// declaration order; empty for a shape that provides none.
+    /// What it provides, already worded, in declaration order; empty for a shape that
+    /// provides none. Proto 1 words its kinds as a v1 config does (`trigger linear`,
+    /// `worker linear`), proto 2 everything as a v2 config does (`service kanban`,
+    /// `agent kanban.fast`, `action kanban.move_to`).
     pub(crate) kinds: Vec<String>,
     /// The skills it supplies (ADR-0082 amendment), each the **leaf** name of a directory
     /// under its `skills/` holding a `SKILL.md`, sorted; empty for the common case of a
@@ -458,6 +502,8 @@ pub(crate) struct InstalledPlugin {
     /// posture everywhere else). It is the working directory a companion's child runs in;
     /// `config.exec`'s parent is *not* it, because a manifest may write `exec = "bin/web"`.
     pub(crate) dir: PathBuf,
+    /// What a v2 config's checker reads of it — `Some` **iff** its manifest is proto 2.
+    pub(crate) schema: Option<afkd_lang::PluginSchema>,
 }
 
 /// Every plugin installed under one root, indexed by the kinds they provide.
@@ -606,16 +652,15 @@ impl Plugins {
         // to one line: a card message is one column of an aligned card.
         let manifest: Manifest = toml::from_str(&text).map_err(|err| one_line(&err.to_string()))?;
 
-        if manifest.proto != PLUGIN_PROTO {
-            return Err(format!(
-                "declares plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
-                manifest.proto
-            ));
+        if !speaks(manifest.proto) {
+            return Err(unspoken(manifest.proto));
         }
         // The name **is** the path the plugin lives at under the plugins root (ADR-0082
         // §9) — it is what `uninstall` and `update` take — so a mismatch would make the
-        // listing and every later verb incoherent about which directory it means.
-        if manifest.name != expected {
+        // listing and every later verb incoherent about which directory it means. The one
+        // latitude is `@local`: an unscoped name lives there (`same_plugin`), and the plugin
+        // is known by its path from here on.
+        if !same_plugin(expected, &manifest.name) {
             return Err(format!(
                 "declares name `{}`, but it lives at `{expected}` under the plugins root",
                 manifest.name
@@ -657,6 +702,10 @@ impl Plugins {
             }
             (_, Some(exec)) => Some(dir.join(exec)),
         };
+
+        if manifest.proto == PROTO_V2 {
+            return self.load_v2(dir, manifest, &text, expected, exec);
+        }
 
         let declares_kinds = !manifest.trigger.is_empty() || !manifest.worker.is_empty();
         if declares_kinds && manifest.shape != Shape::Provider {
@@ -718,7 +767,9 @@ impl Plugins {
                         manifest.shape
                     ));
                 };
-                Some(PluginKind::companion(&manifest.name, exec, decl, blocks))
+                Some(PluginKind::companion(
+                    expected, PROTO_V1, exec, decl, blocks,
+                ))
             }
             (_, None) => None,
             (shape, Some(_)) => {
@@ -736,9 +787,9 @@ impl Plugins {
         // already refused for declaring kinds, so both lists are empty by construction.
         let (triggers, workers, commands) = match &exec {
             Some(exec) => (
-                self.check_kinds(&manifest, &manifest.trigger, "trigger", builtins, exec)?,
-                self.check_kinds(&manifest, &manifest.worker, "worker", builtins, exec)?,
-                check_commands(&manifest, exec)?,
+                self.check_kinds(expected, &manifest.trigger, "trigger", builtins, exec)?,
+                self.check_kinds(expected, &manifest.worker, "worker", builtins, exec)?,
+                check_commands(expected, &manifest.command, exec)?,
             ),
             None => (Vec::new(), Vec::new(), Vec::new()),
         };
@@ -758,14 +809,16 @@ impl Plugins {
         // manifest is refused supplies no skills" structural rather than a second check.
         let skills = skills_in(&dir.join(SKILLS_SUBDIR));
         self.installed.push(InstalledPlugin {
-            name: manifest.name,
+            name: expected.to_string(),
             version: manifest.version,
+            proto: manifest.proto,
             shape: manifest.shape,
             source: manifest.source.into_inner(),
             kinds,
             skills,
             config,
             dir: dir.to_path_buf(),
+            schema: None,
         });
         for decl in triggers {
             self.triggers.insert(decl.kind.clone(), decl);
@@ -780,12 +833,84 @@ impl Plugins {
         Ok(())
     }
 
+    /// The rest of [`Self::load_one`] for a proto 2 manifest, its header already held to
+    /// the rules every manifest shares: its typed tables read by [`manifest_v2::read`].
+    ///
+    /// Its kinds are not registered: a v1 config cannot name them, and a v2 config reaches
+    /// them through [`Self::lang_schemas`], in the plugin's own namespace — so there is no
+    /// cross-plugin kind collision to refuse, and two plugins may share a leaf.
+    fn load_v2(
+        &mut self,
+        dir: &Path,
+        manifest: Manifest,
+        text: &str,
+        name: &str,
+        exec: Option<PathBuf>,
+    ) -> Result<(), String> {
+        // A proto 1 table in a proto 2 manifest is a half-converted one, refused by name
+        // rather than tolerated as an unknown field and silently providing nothing.
+        let v1_config = manifest.config.as_ref().is_some_and(|c| {
+            !(c.settings.is_empty()
+                && c.required.is_empty()
+                && c.repeatable.is_empty()
+                && c.durations.is_empty()
+                && c.block.is_empty())
+        });
+        for (table, stale) in [
+            ("[[trigger]]", !manifest.trigger.is_empty()),
+            ("[[worker]]", !manifest.worker.is_empty()),
+            ("[[command]]", !manifest.command.is_empty()),
+            ("`[config]` list", v1_config),
+        ] {
+            if stale {
+                return Err(format!(
+                    "declares a {table}, the proto 1 spelling; a proto 2 manifest declares \
+                     `[[kind]]`, `[[action]]` and `[[config.setting]]` tables"
+                ));
+            }
+        }
+        let read = manifest_v2::read(text, &install_name(name), manifest.shape)?;
+        let config = match (read.config_vocab, exec.as_ref()) {
+            (Some(vocab), Some(exec)) => {
+                let decl = ConfigDecl {
+                    settings: vocab.settings,
+                    required: vocab.required,
+                    repeatable: vocab.repeatable,
+                    durations: vocab.durations,
+                    block: Vec::new(),
+                };
+                Some(PluginKind::companion(
+                    name,
+                    PROTO_V2,
+                    exec,
+                    &decl,
+                    BTreeMap::new(),
+                ))
+            }
+            _ => None,
+        };
+        self.installed.push(InstalledPlugin {
+            name: name.to_string(),
+            version: manifest.version,
+            proto: PROTO_V2,
+            shape: manifest.shape,
+            source: manifest.source.into_inner(),
+            kinds: read.listing,
+            skills: skills_in(&dir.join(SKILLS_SUBDIR)),
+            config,
+            dir: dir.to_path_buf(),
+            schema: Some(read.schema),
+        });
+        Ok(())
+    }
+
     /// Validate one manifest's `role` declarations against the built-in vocabulary, what
     /// is already loaded, and the manifest's own self-coherence — returning the lowered
-    /// [`PluginKind`]s, or the one-line problem that refuses the whole manifest.
+    /// [`PluginKind`]s, or the one-line problem that refuses the whole manifest. `name` is
+    /// the plugin's, as it is installed.
     fn check_kinds(
         &self,
-        manifest: &Manifest,
+        name: &str,
         decls: &[KindDecl],
         role: &str,
         builtins: &Builtins<'_>,
@@ -844,8 +969,9 @@ impl Plugins {
                 format!("declares {role} kind `{}` with {problem}", decl.kind)
             })?;
             out.push(PluginKind {
-                plugin: manifest.name.clone(),
+                plugin: name.to_string(),
                 kind: decl.kind.clone(),
+                proto: PROTO_V1,
                 exec: exec.to_path_buf(),
                 settings: decl.settings.clone(),
                 required: decl.required.clone(),
@@ -975,16 +1101,13 @@ impl Plugins {
     }
 
     /// Every installed plugin as config language v2 names it (ADR-0083): its scoped
-    /// install name, an unscoped one read as `@local/<name>`, its directory and its shape.
+    /// install name, a flat one read as `@local/<name>`, its directory and its shape.
     /// The list a v2 config's plugin imports resolve against.
     pub(crate) fn lang_installed(&self) -> Vec<afkd_lang::InstalledPlugin> {
         self.installed
             .iter()
             .map(|p| afkd_lang::InstalledPlugin {
-                name: match p.name.starts_with('@') {
-                    true => p.name.clone(),
-                    false => format!("@local/{}", p.name),
-                },
+                name: install_name(&p.name),
                 dir: p.dir.clone(),
                 shape: match p.shape {
                     Shape::Provider => afkd_lang::PluginShape::Provider,
@@ -992,6 +1115,16 @@ impl Plugins {
                     Shape::ConfPack => afkd_lang::PluginShape::ConfPack,
                 },
             })
+            .collect()
+    }
+
+    /// The schema of every installed proto 2 plugin, keyed by its install name as
+    /// [`Self::lang_installed`] gives it: what a v2 config's checker reads. A proto 1
+    /// plugin has none.
+    pub(crate) fn lang_schemas(&self) -> BTreeMap<String, afkd_lang::PluginSchema> {
+        self.installed
+            .iter()
+            .filter_map(|p| Some((install_name(&p.name), p.schema.clone()?)))
             .collect()
     }
 
@@ -1022,7 +1155,8 @@ impl Plugins {
 /// still in staging under whatever name the fetch produced.
 #[derive(Debug)]
 pub(crate) struct ManifestFacts {
-    /// The plugin's name, which is also the directory name it must be placed under.
+    /// The plugin's name as the manifest declares it; [`install_name`] is the directory it
+    /// is placed under.
     pub(crate) name: String,
     /// The version `update` compares to decide whether there is anything to advance.
     pub(crate) version: String,
@@ -1054,11 +1188,8 @@ pub(crate) struct ManifestFacts {
 pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
     let text = std::fs::read_to_string(path).map_err(|err| format!("could not be read: {err}"))?;
     let manifest: Manifest = toml::from_str(&text).map_err(|err| one_line(&err.to_string()))?;
-    if manifest.proto != PLUGIN_PROTO {
-        return Err(format!(
-            "declares plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
-            manifest.proto
-        ));
+    if !speaks(manifest.proto) {
+        return Err(unspoken(manifest.proto));
     }
     // The name **is** the path the plugin lives at under the plugins root (ADR-0082 §9),
     // and install is the one reader that meets it before any directory exists — so it is
@@ -1081,6 +1212,26 @@ pub(crate) fn manifest_facts(path: &Path) -> Result<ManifestFacts, String> {
         build: manifest.build,
         source_span: manifest.source.span(),
     })
+}
+
+/// The scope an unscoped plugin is installed under (lang-v2 §16.2).
+const LOCAL_SCOPE: &str = "@local";
+
+/// The name a plugin whose manifest declares `name` is installed under: a scoped name as it
+/// is, and an unscoped one in the [`LOCAL_SCOPE`], `inbox` as `@local/inbox`.
+pub(crate) fn install_name(name: &str) -> String {
+    match name.starts_with('@') {
+        true => name.to_string(),
+        false => format!("{LOCAL_SCOPE}/{name}"),
+    }
+}
+
+/// Whether a manifest declaring `manifest_name` may live at `installed` under the plugins
+/// root: at its own name, or at its [`install_name`]. The one predicate discovery and
+/// `update` both hold a manifest to, so they cannot disagree about which directory a
+/// manifest may live in — a flat `x` keeps loading and updating where it is.
+pub(crate) fn same_plugin(installed: &str, manifest_name: &str) -> bool {
+    manifest_name == installed || install_name(manifest_name) == installed
 }
 
 /// Whether `name` is a usable plugin name: one directory segment, or a scoped
@@ -1399,9 +1550,13 @@ fn check_blocks(
 /// carries exactly the four things a bag needs judging against, so
 /// [`validate_plugin_settings`](crate::factories) judges a command bag with no second
 /// validator. `durations`/`requires` are left empty — a `[[command]]` declares neither.
-fn check_commands(manifest: &Manifest, exec: &Path) -> Result<Vec<PluginKind>, String> {
-    let mut out: Vec<PluginKind> = Vec::with_capacity(manifest.command.len());
-    for decl in &manifest.command {
+fn check_commands(
+    name: &str,
+    commands: &[CommandDecl],
+    exec: &Path,
+) -> Result<Vec<PluginKind>, String> {
+    let mut out: Vec<PluginKind> = Vec::with_capacity(commands.len());
+    for decl in commands {
         if decl.verb.trim().is_empty() {
             return Err("declares a command with an empty `verb`".to_string());
         }
@@ -1426,8 +1581,9 @@ fn check_commands(manifest: &Manifest, exec: &Path) -> Result<Vec<PluginKind>, S
         let blocks = check_blocks(&decl.block, &decl.settings)
             .map_err(|problem| format!("declares command `{}` with {problem}", decl.verb))?;
         out.push(PluginKind {
-            plugin: manifest.name.clone(),
+            plugin: name.to_string(),
             kind: decl.verb.clone(),
+            proto: PROTO_V1,
             exec: exec.to_path_buf(),
             settings: decl.settings.clone(),
             required: decl.required.clone(),
@@ -1446,7 +1602,7 @@ fn check_commands(manifest: &Manifest, exec: &Path) -> Result<Vec<PluginKind>, S
 /// Fold a multi-line complaint onto one line, so it fits the single-line column contract
 /// every `card_message` honours. `toml`'s parse errors are three lines (the message, the
 /// offending span, and a caret rule); the span rule is dropped and the rest joined.
-fn one_line(problem: &str) -> String {
+pub(crate) fn one_line(problem: &str) -> String {
     problem
         .lines()
         .map(str::trim)
@@ -1860,19 +2016,229 @@ durations = ["refresh"]
     }
 
     #[test]
+    fn a_proto_2_provider_is_discovered_with_its_schema_and_registers_no_kind() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "@acme/kanban",
+            &crate::manifest_v2::kanban_fixture("@acme/kanban"),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+
+        let kanban = plugins.installed_by_name("@acme/kanban").expect("listed");
+        assert_eq!(kanban.proto, PROTO_V2);
+        assert_eq!(
+            kanban.kinds,
+            [
+                "service kanban",
+                "service kanban.pr",
+                "agent kanban.fast",
+                "action kanban.move_to",
+                "value kanban.me",
+                "withable kanban.lock",
+            ]
+        );
+        let schema = kanban
+            .schema
+            .as_ref()
+            .expect("a proto 2 manifest has a schema");
+        assert_eq!(schema.main.as_deref(), Some("card"));
+        // Its kinds live in its own namespace, never in the v1 registry.
+        assert!(plugins.trigger("card").is_none() && plugins.worker("fast").is_none());
+        assert_eq!(plugins.trigger_kinds().count(), 0);
+    }
+
+    #[test]
+    fn a_proto_2_manifest_carrying_proto_1_tables_is_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let v2 = crate::manifest_v2::kanban_fixture("@acme/kanban");
+        plant(
+            tmp.path(),
+            "@acme/kanban",
+            &format!("{v2}\n[[trigger]]\nkind = \"card\"\n"),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty());
+        assert_eq!(
+            one_problem(&faults),
+            "declares a [[trigger]], the proto 1 spelling; a proto 2 manifest declares \
+             `[[kind]]`, `[[action]]` and `[[config.setting]]` tables"
+        );
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "@examples/web_ui",
+            &companion_manifest()
+                .replace("name = \"webui\"", "name = \"@examples/web_ui\"")
+                .replace("proto = 1", "proto = 2"),
+        );
+        let (_, faults) = load(tmp.path());
+        assert_eq!(
+            one_problem(&faults),
+            "declares a `[config]` list, the proto 1 spelling; a proto 2 manifest declares \
+             `[[kind]]`, `[[action]]` and `[[config.setting]]` tables"
+        );
+    }
+
+    #[test]
+    fn a_proto_2_companion_config_folds_into_the_v1_block_vocabulary() {
+        // A v1 `plugin NAME { … }` block still runs a proto 2 companion: its typed settings
+        // lower to the four lists, a `list[…]` one repeatable and a `duration` one compared
+        // by value.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "@examples/web_ui",
+            "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
+             shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\
+             [[config.setting]]\nname = \"port\"\ntype = \"int\"\nrequired = true\n\
+             [[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
+             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"1m\"\n\
+             [[config.setting]]\nname = \"title\"\ntype = \"string\"\ndefault = \"監視 — afkd\"\n",
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let web = plugins
+            .installed_by_name("@examples/web_ui")
+            .expect("listed");
+        let config = web
+            .config
+            .as_ref()
+            .expect("a companion has a block vocabulary");
+        let root = config.root();
+        assert_eq!(root.allowed(), ["port", "allow", "refresh", "title"]);
+        assert_eq!(root.required().collect::<Vec<_>>(), ["port"]);
+        assert_eq!(root.repeatable(), ["allow"]);
+        assert_eq!(config.durations, ["refresh"]);
+        assert_eq!(
+            config.proto, PROTO_V2,
+            "its `hello` speaks its manifest's proto"
+        );
+        assert_eq!(config.exec, tmp.path().join("@examples/web_ui/web_ui"));
+        // …and the same settings, typed, are what a v2 config's checker reads.
+        let schema = plugins.lang_schemas();
+        let typed = schema["@examples/web_ui"].config.as_ref().expect("typed");
+        assert_eq!(typed.names(), ["port", "allow", "refresh", "title"]);
+    }
+
+    #[test]
+    fn an_unscoped_manifest_lives_under_local_and_a_flat_one_still_loads() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // Where `afkd install` puts an unscoped plugin: the manifest keeps its bare name.
+        plant(
+            tmp.path(),
+            "@local/kanban",
+            &crate::manifest_v2::kanban_fixture("kanban"),
+        );
+        // A proto 1 one there too: its kinds and commands carry the name it is installed
+        // under, which is what `update`'s holder check and `run_plugin` look them up by.
+        plant(tmp.path(), "@local/linear", &linear_manifest());
+        // A flat proto 1 plugin placed before `@local` existed.
+        plant(tmp.path(), "webui", &companion_manifest());
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        assert_eq!(
+            plugins.installed_names(),
+            ["@local/kanban", "@local/linear", "webui"]
+        );
+        assert_eq!(
+            plugins.trigger("linear").map(|k| k.plugin.as_str()),
+            Some("@local/linear")
+        );
+        assert_eq!(
+            plugins
+                .installed_by_name("webui")
+                .and_then(|p| p.config.as_ref())
+                .map(|c| c.plugin.as_str()),
+            Some("webui")
+        );
+        let lang: Vec<String> = plugins
+            .lang_installed()
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(lang, ["@local/kanban", "@local/linear", "@local/webui"]);
+        // Only the proto 2 plugin has a schema for a v2 config.
+        assert_eq!(
+            plugins.lang_schemas().keys().collect::<Vec<_>>(),
+            ["@local/kanban"]
+        );
+    }
+
+    #[test]
+    fn a_flat_manifest_naming_itself_under_local_is_refused() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        plant(
+            tmp.path(),
+            "kanban",
+            &crate::manifest_v2::kanban_fixture("@local/kanban"),
+        );
+        let (plugins, faults) = load(tmp.path());
+        assert!(plugins.is_empty());
+        assert_eq!(
+            one_problem(&faults),
+            "declares name `@local/kanban`, but it lives at `kanban` under the plugins root"
+        );
+    }
+
+    #[test]
+    fn two_proto_2_plugins_may_share_a_leaf_and_their_kind_names() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        for name in ["@acme/kanban", "@other/kanban"] {
+            plant(tmp.path(), name, &crate::manifest_v2::kanban_fixture(name));
+        }
+        let (plugins, faults) = load(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let schemas = plugins.lang_schemas();
+        assert_eq!(
+            schemas.keys().collect::<Vec<_>>(),
+            ["@acme/kanban", "@other/kanban"]
+        );
+        assert_eq!(schemas["@acme/kanban"], schemas["@other/kanban"]);
+    }
+
+    #[test]
+    fn a_manifest_may_live_at_its_name_or_its_install_name() {
+        for (name, installed) in [
+            ("inbox", "@local/inbox"),
+            ("@acme/inbox", "@acme/inbox"),
+            ("@local/inbox", "@local/inbox"),
+        ] {
+            assert_eq!(install_name(name), installed);
+        }
+        for (installed, manifest, same) in [
+            ("x", "x", true),
+            ("@local/x", "x", true),
+            ("@acme/x", "@acme/x", true),
+            ("x", "@local/x", false),
+            ("@acme/x", "x", false),
+            ("@local/x", "@acme/x", false),
+            ("x", "y", false),
+        ] {
+            assert_eq!(
+                same_plugin(installed, manifest),
+                same,
+                "manifest `{manifest}` at `{installed}`"
+            );
+        }
+    }
+
+    #[test]
     fn a_proto_skew_is_a_named_fault() {
         // Both integers, so an operator can tell "upgrade afkd" from "upgrade the plugin".
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
             "linear",
-            &linear_manifest().replace("proto = 1", "proto = 2"),
+            &linear_manifest().replace("proto = 1", "proto = 3"),
         );
         let (plugins, faults) = load(tmp.path());
         assert!(plugins.is_empty());
         assert_eq!(
             one_problem(&faults),
-            "declares plugin protocol 2; this afkd speaks 1"
+            "declares plugin protocol 3; this afkd speaks 1 and 2"
         );
     }
 
@@ -2929,14 +3295,14 @@ durations = ["refresh"]
         plant(
             tmp.path(),
             "linear",
-            &linear_manifest().replace("proto = 1", "proto = 2"),
+            &linear_manifest().replace("proto = 1", "proto = 3"),
         );
         plant_skill(tmp.path(), "linear", "triage", &skill_body("triage"));
 
         let (plugins, faults) = load(tmp.path());
         assert_eq!(
             one_problem(&faults),
-            format!("declares plugin protocol 2; this afkd speaks {PLUGIN_PROTO}")
+            "declares plugin protocol 3; this afkd speaks 1 and 2"
         );
         assert!(plugins.installed_by_name("linear").is_none());
         assert!(
@@ -3264,7 +3630,7 @@ homepage = "https://example.com/afkd-notes"
         assert_eq!(
             report.faults,
             vec![format!(
-                "{}: declares plugin protocol 7; this afkd speaks 1",
+                "{}: declares plugin protocol 7; this afkd speaks 1 and 2",
                 tmp.path().join("zed").join(MANIFEST_FILENAME).display()
             )]
         );

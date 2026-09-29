@@ -392,7 +392,7 @@ fn a_malformed_manifest_is_the_same_named_fault_in_validate_doctor_and_a_run() {
     install(
         dir.path(),
         "linear",
-        &manifest().replace("proto = 1", "proto = 2"),
+        &manifest().replace("proto = 1", "proto = 3"),
     );
     let path = manifest_path(dir.path(), "linear");
 
@@ -407,7 +407,7 @@ fn a_malformed_manifest_is_the_same_named_fault_in_validate_doctor_and_a_run() {
         let card = format!("{out}{err}");
         assert_eq!(code, Some(1), "afkd {args:?}: {card}");
         assert!(
-            card.contains("declares plugin protocol 2; this afkd speaks 1"),
+            card.contains("declares plugin protocol 3; this afkd speaks 1 and 2"),
             "afkd {args:?} does not name the skew: {card}"
         );
         assert!(

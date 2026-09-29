@@ -1,4 +1,4 @@
-//! End-to-end tests for the **shipped `@examples/web-ui` companion example** — the one
+//! End-to-end tests for the **shipped `@examples/web_ui` companion example** — the one
 //! thing in the repo that exercises the whole plugin path at once: a real companion,
 //! installed under a scoped name, named in a config, run by the daemon, serving a page
 //! that drives the daemon.
@@ -43,7 +43,7 @@ use tempfile::TempDir;
 // --- the shipped tree --------------------------------------------------------------
 
 /// The example's name, as the manifest spells it and every verb reads it back.
-const NAME: &str = "@examples/web-ui";
+const NAME: &str = "@examples/web_ui";
 
 /// The example's root — the directory `afkd install` takes, reached from this crate the
 /// way the doc manuals are. Canonicalized, because the install report echoes the resolved
@@ -51,7 +51,7 @@ const NAME: &str = "@examples/web-ui";
 fn example_root() -> PathBuf {
     let root = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../examples/plugins/@examples/web-ui"
+        "/../../examples/plugins/@examples/web_ui"
     );
     std::fs::canonicalize(root).expect("the shipped example resolves")
 }
@@ -403,7 +403,7 @@ impl Stub {
         let stderr = std::fs::File::create(dir.path().join("stderr.log")).expect("stderr log");
         let mut cmd = Command::new(python3_path());
         clear_layout_env(&mut cmd)
-            .arg(example_root().join("web-ui"))
+            .arg(example_root().join("web_ui"))
             .current_dir(example_root())
             .env("HOME", dir.path())
             .stdin(Stdio::piped())
@@ -436,12 +436,13 @@ impl Stub {
         stub
     }
 
-    /// The ordinary `hello`: proto 1, this plugin's name, the stub's socket, `settings`.
+    /// The ordinary `hello`: proto 2 (the manifest's), this plugin's name, the stub's
+    /// socket, `settings`.
     fn spawn_with(settings: serde_json::Value) -> Stub {
         Stub::spawn(|socket| {
             serde_json::json!({
                 "call": "hello",
-                "proto": 1,
+                "proto": 2,
                 "name": NAME,
                 "socket": socket,
                 "settings": settings,
@@ -479,7 +480,7 @@ impl Stub {
             .unwrap_or_else(|e| panic!("the reply is not JSON ({e}): {line}"));
         assert_eq!(
             reply,
-            serde_json::json!({"ok": true, "proto": 1}),
+            serde_json::json!({"ok": true, "proto": 2}),
             "the `hello` reply is the one the protocol fixes"
         );
     }
@@ -650,7 +651,7 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
     );
 
     // The tree is placed whole, two levels down, with the program still executable.
-    let placed = plugins_root(dir.path()).join("@examples").join("web-ui");
+    let placed = plugins_root(dir.path()).join("@examples").join("web_ui");
     assert!(placed.join("afkd-plugin.toml").is_file(), "the manifest");
     assert!(placed.join("README.md").is_file(), "the README");
     // The skills directory travels with the tree — `install` moves it whole, so the skill
@@ -659,7 +660,7 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
         placed.join("skills/board-tour/SKILL.md").is_file(),
         "the shipped skill"
     );
-    let exec = placed.join("web-ui");
+    let exec = placed.join("web_ui");
     assert!(exec.is_file(), "the program");
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(&exec)

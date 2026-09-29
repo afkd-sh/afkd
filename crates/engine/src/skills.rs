@@ -752,8 +752,8 @@ mod tests {
             "testplugs-webui-triage"
         );
         assert_eq!(
-            flatten_name("@examples/web-ui/board-tour"),
-            "examples-web-ui-board-tour"
+            flatten_name("@examples/web_ui/board-tour"),
+            "examples-web_ui-board-tour"
         );
         assert_eq!(flatten_name("@a/b"), "a-b");
         assert_eq!(flatten_name("@x"), "x");

@@ -60,6 +60,7 @@ const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
 const EXAMPLES: &[&str] = &[
     "trigger-manifest",
     "worker-manifest",
+    "manifest-v2",
     "trigger-transcript",
     "trigger-plugin",
     "trigger-config",
@@ -88,6 +89,7 @@ const SECTIONS: &[&str] = &[
     "## The three shapes",
     "## Where a plugin lives",
     "## The manifest",
+    "## Manifest v2",
     "## Shipping a skill",
     "## The trigger protocol",
     "## The worker protocol",
@@ -289,6 +291,46 @@ fn the_guide_carries_every_commissioned_section() {
         });
         at += found + section.len();
     }
+}
+
+#[test]
+fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
+    // The guide's proto 2 manifest, byte for byte, through the real `afkd install`: it
+    // passes every install rule the section lists, lands at its scoped name, and
+    // `afkd plugins` words each thing it provides as the section says a config writes it.
+    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let source = dir.path().join("afkd-kanban");
+    std::fs::create_dir_all(&source).expect("mk the plugin source");
+    std::fs::write(source.join("afkd-plugin.toml"), example("manifest-v2"))
+        .expect("write the manifest");
+    let exec = source.join("afkd-kanban");
+    std::fs::write(&exec, "#!/bin/sh\nexec cat\n").expect("write the exec");
+    make_executable(&exec);
+
+    let (out, err, code) = run(dir.path(), &["install", "afkd-kanban"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert!(
+        out.contains("Installed @acme/kanban 0.1.0 (provider)"),
+        "{out}"
+    );
+    let (list, err, code) = run(dir.path(), &["plugins"]);
+    assert_eq!(code, Some(0), "{list}{err}");
+    let row = list
+        .lines()
+        .find(|line| line.starts_with("@acme/kanban "))
+        .unwrap_or_else(|| panic!("no @acme/kanban row:\n{list}"));
+    let documented = "service kanban, service kanban.pr, agent kanban.fast, action \
+                      kanban.move_to, value kanban.me, withable kanban.lock";
+    assert!(row.contains(documented), "{row}");
+    // …and the section quotes that listing verbatim, reflowed.
+    let section = doc_section(PLUGINS_MD, "## Manifest v2")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        section.contains(documented),
+        "the guide's listing sentence has drifted"
+    );
 }
 
 #[test]
@@ -1108,10 +1150,13 @@ fn the_documented_index_entry_is_the_format_afkd_reads() {
         &[("AFKD_PLUGIN_INDEX_URL", &local.url)],
     );
     assert_eq!(code, Some(0), "{out}{err}");
-    assert!(out.contains("Installed linear 0.3.1 (provider)"), "{out}");
+    assert!(
+        out.contains("Installed @local/linear 0.3.1 (provider)"),
+        "{out}"
+    );
     assert!(
         plugins_root(dir.path())
-            .join("linear")
+            .join("@local/linear")
             .join("afkd-linear")
             .is_file(),
         "the documented entry resolved but placed nothing"

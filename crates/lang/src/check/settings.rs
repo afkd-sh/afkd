@@ -23,7 +23,8 @@
 //!   reach; a templated agent group counts every expansion. `run.claim` in its settings
 //!   under a service whose trigger claims nothing is an error at the setting.
 //! - **Plugin kinds** (§16.3): `K(leaf)` is the plugin's main kind of the role, and
-//!   `K(leaf.kind)` any other. A provider whose manifest has no schema has no kinds.
+//!   `K(leaf.kind)` any other. A provider whose manifest has no schema (a proto 1 one)
+//!   is an error at each import of it, and has no kinds.
 //! - **An invalid agent `timeout`** is one that is not a duration, or is not above `0s`.
 //! - **Monthly warnings follow v1**: days 29 to 31, and `fifth_<mon…sun>`, but not
 //!   `fifth_weekday` or any `last` token (ADR-0078).
@@ -756,10 +757,6 @@ impl<'a> Checker<'a> {
         let written = kind_text(kind);
         let diag = match fault {
             KindFault::Reported => return None,
-            KindFault::NoManifest { install } => {
-                Diagnostic::error(kind.span, format!("unknown {what} kind \"{written}\""))
-                    .note(format!("plugin {install} provides no {what} kinds"))
-            }
             KindFault::NoMain { install, kinds } => {
                 let diag = Diagnostic::error(
                     kind.span,
@@ -1201,6 +1198,32 @@ impl<'a> Checker<'a> {
         )
     }
 
+    /// §16.1, §16.3: each import of a provider plugin whose manifest has no schema, a
+    /// proto 1 one, so the file can use none of it.
+    pub(super) fn plugin_imports(&mut self) {
+        let program = self.program;
+        let files = program.packages.values().flat_map(|p| &p.files);
+        for (file, import) in files.flat_map(|f| f.imports.plugins.iter().map(|i| (f.id, i))) {
+            let name = &import.name;
+            let provider = self
+                .opts
+                .installed
+                .iter()
+                .any(|p| &p.name == name && p.shape == PluginShape::Provider);
+            if provider && self.opts.schemas.plugin(name).is_none() {
+                self.push(
+                    file,
+                    Diagnostic::error(
+                        import.span,
+                        format!("plugin \"{name}\" has no proto 2 manifest"),
+                    )
+                    .note("a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest")
+                    .hint(format!("`afkd update {name}` once its author ships one")),
+                );
+            }
+        }
+    }
+
     /// §16.4: each installed companion's config file against its manifest's schema.
     pub(super) fn plugin_configs(&mut self) {
         let program = self.program;
@@ -1288,11 +1311,10 @@ pub(crate) struct FoundKind {
 
 /// Why [`find_kind`] found no kind.
 pub(crate) enum KindFault {
-    /// The resolver or the loader reported it: a compiled-in kind with more segments, or
-    /// a plugin not imported, not installed or not a provider.
+    /// The resolver, the loader or the import check reported it: a compiled-in kind with
+    /// more segments, or a plugin not imported, not installed, not a provider or without
+    /// a proto 2 manifest.
     Reported,
-    /// The plugin's manifest has no schema.
-    NoManifest { install: String },
     /// `K(leaf)` of a plugin that marks no main kind of the role; `kinds` are its kinds.
     NoMain { install: String, kinds: Vec<String> },
     /// `K(leaf.main)`, the main kind spelled out.
@@ -1326,7 +1348,7 @@ pub(crate) fn find_kind(
         let schema = match role {
             DefKind::Agent => schema::agent(first).map(|settings| KindSchema {
                 settings,
-                claims: false,
+                ..KindSchema::default()
             }),
             _ => schema::trigger(first),
         };
@@ -1338,6 +1360,7 @@ pub(crate) fn find_kind(
             .ok_or(KindFault::Reported);
     }
     // Not imported, not installed, or not a provider: the resolver's or the loader's.
+    // No schema: the import check's.
     let plugin = resolved
         .files
         .get(&file)
@@ -1345,9 +1368,7 @@ pub(crate) fn find_kind(
         .filter(|plugin| plugin.shape == Some(PluginShape::Provider))
         .ok_or(KindFault::Reported)?;
     let install = plugin.install.clone();
-    let Some(manifest) = schemas.plugin(&install) else {
-        return Err(KindFault::NoManifest { install });
-    };
+    let manifest = schemas.plugin(&install).ok_or(KindFault::Reported)?;
     let worker = role == DefKind::Agent;
     let (kinds, others) = if worker {
         (&manifest.workers, &manifest.triggers)

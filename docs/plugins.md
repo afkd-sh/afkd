@@ -45,25 +45,31 @@ Which one do you want?
 
 ## Where a plugin lives
 
-One directory per plugin under your config directory's `plugins` root, named exactly as
-the manifest's `name` — one level for a flat name, two for a scoped `@scope/leaf` one:
+One directory per plugin under your config directory's `plugins` root, two levels down at
+its **install name**: a scoped manifest `name` is its own install name, and an unscoped one
+is installed in the `@local` scope, so a manifest named `inbox` lives at `@local/inbox`:
 
 ```text
 ~/.config/afkd/plugins/
-├── inbox/
-│   ├── afkd-plugin.toml     the manifest — read, never run
-│   └── afkd-inbox           the executable it names
+├── @local/
+│   └── inbox/
+│       ├── afkd-plugin.toml     the manifest — read, never run
+│       └── afkd-inbox           the executable it names
 └── @examples/
-    └── web-ui/
+    └── web_ui/
         ├── afkd-plugin.toml
-        └── web-ui
+        └── web_ui
 ```
 
 A scope holds exactly one level of plugins: `@scope/leaf/deeper` is not a plugin, and
 neither is a manifest sitting in a bare `@scope` directly. `afkd install` creates
 the scope directory, and `afkd uninstall` removes it again once the last plugin leaves —
 so a scope is never something you make by hand. Two scopes may hold the same leaf:
-`@examples/web-ui` and `@other/web-ui` are two different plugins, installed side by side.
+`@examples/web_ui` and `@other/web_ui` are two different plugins, installed side by side,
+and a config file tells them apart by the full install name it imports. Every verb names an
+unscoped plugin by its install name too: `afkd update @local/inbox`. A flat
+`plugins/inbox/` placed before the `@local` scope existed still loads and updates where it
+is, under the name `inbox`.
 
 The config directory is `$AFKD_HOME` when set, else `$XDG_CONFIG_HOME/afkd`, else
 `~/.config/afkd` ([where afkd keeps its files](cli.md#where-afkd-keeps-its-files)).
@@ -92,9 +98,9 @@ Eleven top-level keys:
 
 | Key | Type | Required | What it is |
 |---|---|---|---|
-| `name` | string | yes | the plugin's name, which must equal the path it lives at under the plugins root — one directory, or a scoped `@scope/leaf` |
+| `name` | string | yes | the plugin's name: a scoped `@scope/leaf`, or an unscoped one that installs as `@local/<name>` — the path it lives at under the plugins root either way |
 | `version` | string | yes | your version, shown by `afkd plugins` |
-| `proto` | integer | yes | the plugin protocol version you speak — `1` today |
+| `proto` | integer | yes | the plugin protocol version you speak — `1`, or `2` for [a manifest v2](#manifest-v2) |
 | `shape` | string | yes | `provider`, `companion` or `conf-pack` |
 | `source` | string | yes | where it came from; the install verbs rewrite this in place |
 | `exec` | string | shape-conditional | the program, relative to the plugin's own directory |
@@ -109,7 +115,9 @@ refused, and a `conf-pack` *with* one is refused too, because a conf pack's whol
 is config fragments and there is nothing to run. `build` follows the same rule.
 
 Unknown top-level keys are tolerated, so a newer plugin's extra field is not a fault on an
-older afkd. `proto` is the one version gate.
+older afkd. `proto` is the one version gate. The tables below are `proto = 1`'s; a
+`proto = 2` manifest keeps the same header and declares the rest as
+[typed tables](#manifest-v2).
 
 ### A kind's declaration
 
@@ -300,6 +308,198 @@ manifest at load. A `[[config.block]]` is [a kind's `[[trigger.block]]`](#nested
 under another name, read by the same code and held to the same four rules, so a companion's
 nested block is declared, spell-checked and lowered exactly as a provider's is.
 
+## Manifest v2
+
+A config written in [config language v2](lang-v2.md) — an entry file whose first line is
+`package main` — reads a plugin from a **`proto = 2`** manifest. It keeps the header above
+(`name`, `version`, `shape`, `source`, `exec`, `build`) and declares what the plugin
+provides as **typed** tables, in place of proto 1's name lists: which kind is the main one,
+every setting's type, which settings are code slots and whether each runs before or after
+the run, and every action's signature.
+
+| | Read by a v1 config | Read by a v2 config |
+|---|---|---|
+| a proto 1 provider | its `[[trigger]]`, `[[worker]]` and `[[command]]` tables | refused at the file's `import` line: it has no proto 2 manifest |
+| a proto 2 provider | nothing — its kinds are not v1 kinds | its `[[kind]]`, `[[action]]`, `[[value]]` and `[[withable]]` tables |
+| a proto 1 companion | its `[config]` lists, from a `plugin NAME { … }` block | nothing — it has no config schema |
+| a proto 2 companion | its typed `[config]`, as the block's four lists | its typed `[config]`, from `plugins/@scope/name.conf` |
+
+A proto 2 manifest carrying a proto 1 table — a `[[trigger]]`, a `[[worker]]`, a
+`[[command]]` or a `[config]` name list — is refused, naming it. This afkd type-checks a v2
+config against a proto 2 provider; the protocol requests that run its kinds and actions
+land with the next plugin protocol card, so a proto 2 provider is for checking a config
+against today, not yet for running one.
+
+<!-- example: manifest-v2 -->
+```toml
+name = "@acme/kanban"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-kanban"
+exec = "afkd-kanban"
+
+[[kind]]
+name = "card"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "board"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "discuss_with"
+  type = "enum"
+  values = ["owner", "anyone"]
+  default = "owner"
+
+  [[kind.setting]]
+  name = "min_age"
+  type = "duration"
+  jitter = true
+  default = "10m"
+
+  [[kind.hook]]
+  name = "on_claim"
+  when = "pre"
+
+  [[kind.hook]]
+  name = "on_done"
+  when = "post"
+
+[[kind]]
+name = "pr"
+role = "trigger"
+
+  [[kind.setting]]
+  name = "repo"
+  type = "string"
+  required = true
+
+[[kind]]
+name = "fast"
+role = "worker"
+
+  [[kind.setting]]
+  name = "tier"
+  type = "enum"
+  values = ["small", "large"]
+
+  [[kind.reply]]
+  name = "tokens"
+  type = "int"
+
+[[action]]
+name = "move_to"
+
+  [[action.param]]
+  name = "list"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "at"
+  type = "enum"
+  values = ["top", "bottom"]
+  named_only = true
+  default = "top"
+
+[[value]]
+name = "me"
+type = "string"
+
+[[withable]]
+name = "lock"
+
+  [[withable.param]]
+  name = "card"
+  type = "string"
+  required = true
+```
+
+A config names each of those by the plugin's **leaf**, the last segment of its install
+name, in a file that imports it:
+
+```text
+import "@acme/kanban"
+
+develop :: service(kanban) { … }         the main kind, card
+reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
+fast    :: agent(kanban.fast) { … }
+kanban.move_to("Review", at=top)         an action, returning a result
+kanban.me                                a value
+with kanban.lock(card) { … }             a withable
+```
+
+`afkd plugins` lists them the same way: `service kanban, service kanban.pr, agent
+kanban.fast, action kanban.move_to, value kanban.me, withable kanban.lock`.
+
+### The tables
+
+| Table | Keys |
+|---|---|
+| `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so `run.claim` and afkd's claim keys (`poll_interval`, `max_attempts`, `follow_comments`) apply |
+| `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo to hi` range), `required = true` or a `default` |
+| `[[kind.hook]]` | a trigger's code slot: `name`, starting `on_`, and `when`, `"pre"` or `"post"` the run |
+| `[[kind.reply]]` | a worker's reply field beyond `ok`, `text`, `duration` and `error`: `name` and `type` |
+| `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
+| `[[value]]` | `name` and `type` |
+| `[[withable]]` | `name`, and its `[[withable.param]]`s, as an action's |
+| `[config]` | a companion's config file: its `[[config.setting]]`s, a kind setting's keys |
+
+A `type` is one of:
+
+| `type` | What a config writes |
+|---|---|
+| `int`, `bool`, `string` | a value of that type |
+| `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
+| `enum` | one of `values`, written bare: `discuss_with anyone` |
+| `list[T]` | `[ a, b ]` of `T`, a scalar or `enum` |
+| `map[T]` | `{ key: v }` of `T`, a scalar |
+
+A value's and a reply field's `type` takes the same grammar without `enum`. A `default`
+must be a value of its type, and a key with one is never `required`.
+
+**Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
+`~`: the caller writes `at=top`. A positional parameter is `required` or has a `default`,
+the required ones come first, and every named-only one comes after them; a named-only one
+may be required, defaulted, or neither.
+
+**Hooks** are the settings of a service of the kind that hold code. `when = "pre"` runs
+before the run, like `on_claim`; `"post"` after it, like `on_done`, and only there may the
+code read `run.duration`, `run.cost` and `run.turns`
+([lang-v2 §13.8](lang-v2.md)).
+
+### What install refuses
+
+A manifest v2 that installs is one a config can use: `afkd install` and `afkd update`
+validate the staged tree through discovery, so each rule below refuses the manifest before
+anything is placed, and names the rule.
+
+- **A leaf a config cannot write** (lang-v2 §16.2): not an identifier
+  (`[A-Za-z_][A-Za-z0-9_]*`, so `@acme/kan-ban` is refused), `_`, or a reserved word such
+  as `queue` or `for`.
+- **A name a config cannot write**: a kind, setting, hook, reply field, action, parameter,
+  value or withable that is not an identifier, is `_`, or is a keyword such as `to`, `in`
+  or `return`. A parameter may not be any reserved word at all, `env` and `sandbox`
+  included.
+- **More than one main kind.**
+- **A reserved service key** (lang-v2 §12.1) as a trigger kind's setting or hook:
+  `work_dir`, `env`, `on_run` and the rest of the keys every service has.
+- **Two of the plugin's kinds, actions, values and withables sharing a name**: they share
+  one namespace, so `move_to` cannot be both an action and a value.
+- A hook not starting `on_`, a `when` that is neither `"pre"` nor `"post"`, a setting
+  starting `on_`, `claims` or a hook on a worker, a reply field on a trigger or naming a core
+  field, a type outside the grammar, `values` on a non-enum, `jitter` on a non-duration, a
+  `default` that does not fit or beside `required`, parameters out of order, and one name
+  declared twice.
+
+Two plugins **may** share a leaf, as `@acme/kanban` and `@other/kanban` do: a file imports
+one of them by its full name, and renames the other with `as` if it imports both.
+
 ## Shipping a skill
 
 A work source has two halves: the trigger that notices an item, and the
@@ -332,8 +532,8 @@ agent sorter {
 }
 ```
 
-For a scoped plugin the whole name carries the scope, so `@examples/web-ui` supplying
-`board-tour` is written `skills @examples/web-ui/board-tour`. (afkd flattens that to a
+For a scoped plugin the whole name carries the scope, so `@examples/web_ui` supplying
+`board-tour` is written `skills @examples/web_ui/board-tour`. (afkd flattens that to a
 single directory segment when it stages the skill for the agent's CLI, dropping the `@` —
 which is why a skill directory's own name should be kebab-case.)
 
@@ -892,9 +1092,10 @@ broken plugin, so it restarts the child instead (the row above), and the service
 armed. That holds for the optional calls too: a `{"ok":false}` is only diagnosed, a broken
 reply to any call is the same latched fault, and a late one is a miss.
 
-**Version skew is checked once, at the right moment.** A manifest whose `proto` is not the
-integer this afkd speaks is refused **at discovery**, so a skewed plugin is never spawned
-at all; `hello` and the outcome envelope carry `proto` again as a second gate for a
+**Version skew is checked once, at the right moment.** This afkd speaks plugin protocols 1
+and 2, and a manifest whose `proto` is neither is refused **at discovery**, so a skewed
+plugin is never spawned at all. `hello` and the outcome envelope carry the manifest's own
+`proto` again, and your program answers with that same number, as a second gate for a
 plugin that was installed and then replaced. A `proto` that is absent is a malformed
 reply, and a `proto` that differs is the distinct skew sentence — two faults, not one.
 
@@ -1085,7 +1286,7 @@ event: run_ok nightly
 ```
 
 That client demonstrates the wire; it is not a plugin. A companion of exactly this shape
-ships in the repo: [`examples/plugins/@examples/web-ui/`](../examples/plugins/@examples/web-ui/)
+ships in the repo: [`examples/plugins/@examples/web_ui/`](../examples/plugins/@examples/web_ui/)
 installs with `afkd install`, reads its port out of its own `plugin` block, and serves the
 service list as a page you can run from.
 
@@ -1123,6 +1324,8 @@ Two consequences for how you version:
 - **`install` never upgrades.** A plugin already installed under your name is refused,
   naming `update`. Renaming your plugin is therefore a *different plugin*, not a new
   version of this one.
+- **The operator names it by its install name.** An unscoped `inbox` is installed as
+  `@local/inbox`, and `afkd plugins`, `update` and `uninstall` all call it that.
 - **Both verbs refuse while a live config names one of your kinds**, naming the service
   that holds it. An operator has to stop using your kind before they can move it.
 

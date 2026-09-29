@@ -1863,7 +1863,7 @@ or a bundled one of the same name.
 Tier 3 is reached only by a name whose first segment is an **installed plugin's own
 name**: a plugin installed as `inbox/` shipping a skill directory `skills/triage/` is
 named `inbox/triage`, and a scoped plugin carries its scope —
-`@examples/web-ui/board-tour`. A plugin declares its skills by the tree
+`@examples/web_ui/board-tour`. A plugin declares its skills by the tree
 (`<plugin dir>/skills/<skill>/SKILL.md`) and not by a manifest key; every shape may
 carry them, because a skill is data. Nothing auto-attaches — a config's `skills` list
 is the only thing that hands one to an agent. `afkd validate` raises no note for a

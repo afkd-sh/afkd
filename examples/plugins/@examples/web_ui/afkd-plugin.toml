@@ -1,0 +1,16 @@
+name = "@examples/web_ui"
+version = "0.2.0"
+proto = 2
+shape = "companion"
+source = "https://github.com/afkd-sh/afkd"
+exec = "web_ui"
+
+[[config.setting]]
+name = "port"
+type = "int"
+default = 8770
+
+[[config.setting]]
+name = "log_lines"
+type = "int"
+default = 200

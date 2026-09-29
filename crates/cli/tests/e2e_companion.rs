@@ -438,7 +438,9 @@ fn an_unnamed_companion_is_never_spawned_and_nothing_lands_on_path() {
     );
     // And the positive control for the fixture: the very same tree, once a block names it,
     // does start — so the absence above is the config's doing and not a broken companion.
-    std::fs::write(main_conf(dir.path()), config_with(8770, "1m")).expect("rewrite the config");
+    // Installed unscoped, it is `@local/webui` (lang-v2 §16.2), and the block says so.
+    let named = config_with(8770, "1m").replace("plugin webui {", "plugin @local/webui {");
+    std::fs::write(main_conf(dir.path()), named).expect("rewrite the config");
     let daemon = spawn_headless_streaming(dir.path(), &[]);
     let seen = wait_for_hellos(dir.path(), 1, Duration::from_secs(20));
     daemon.signal(libc::SIGINT);

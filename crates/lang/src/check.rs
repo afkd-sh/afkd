@@ -46,6 +46,7 @@ use crate::ast::{
 };
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::lexer::is_identifier;
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, Program};
 use crate::resolve::{flatten, identity, member_key, member_span, Resolved, Target, TopName};
 use crate::schema::{RunRead, Schemas, Timing};
@@ -118,6 +119,7 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
     checker.recursion();
     checker.reach();
     checker.copies();
+    checker.plugin_imports();
     checker.plugin_configs();
     checker.finish()
 }
@@ -1987,7 +1989,7 @@ impl<'a> Checker<'a> {
     fn key(&mut self, sc: &mut Scope<'a>, index: &'a Expr, shown: &str) {
         self.expect(sc, index, &Type::String, VALUE, Why::Plain);
         if let ExprKind::Str(lit) = &index.kind {
-            if let Some(key) = lit.plain().filter(|k| is_ident(k)) {
+            if let Some(key) = lit.plain().filter(|k| is_identifier(k)) {
                 self.push(
                     sc.file,
                     Diagnostic::error(
@@ -2648,14 +2650,6 @@ fn literal_bool(expr: &Expr) -> Option<bool> {
         ExprKind::Bool(value) => Some(value),
         _ => None,
     }
-}
-
-fn is_ident(key: &str) -> bool {
-    let mut chars = key.chars();
-    chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
-        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// `a, b and c`.

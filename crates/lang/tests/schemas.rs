@@ -1201,3 +1201,50 @@ fn a_setting_reads_the_same_in_a_definition_and_a_settings_file() {
         "{program}"
     );
 }
+
+#[test]
+fn a_provider_without_a_proto_2_manifest_is_an_error_at_each_import() {
+    // `@test/legacy` is installed but has no schema: its manifest is proto 1. Each file
+    // importing it is told so once, at its import line, and a kind of it is not reported
+    // again.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "afkd/services.conf",
+            r##"package afkd
+
+import "@test/legacy"
+
+inbox :: service(legacy) {
+  on_run {
+    $ make
+  }
+}
+"##,
+        ),
+        (
+            "afkd/agents.conf",
+            "package afkd\nimport \"@test/legacy\"\nimport \"@test/kanban\"\n\nreviewer :: agent(legacy.fast)\n",
+        ),
+    ]);
+    let installed = [
+        provider(dir.path(), "@test/kanban"),
+        provider(dir.path(), "@test/legacy"),
+    ];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r##"afkd/agents.conf:2:1: error: plugin "@test/legacy" has no proto 2 manifest
+import "@test/legacy"
+^^^^^^^^^^^^^^^^^^^^^
+  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  hint: `afkd update @test/legacy` once its author ships one
+afkd/services.conf:3:1: error: plugin "@test/legacy" has no proto 2 manifest
+import "@test/legacy"
+^^^^^^^^^^^^^^^^^^^^^
+  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  hint: `afkd update @test/legacy` once its author ships one
+"##,
+    );
+}

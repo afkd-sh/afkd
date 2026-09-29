@@ -1012,6 +1012,16 @@ fn is_word_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// Whether `name` is an identifier, `[A-Za-z_][A-Za-z0-9_]*` (§2.4). A keyword is one
+/// too; the lexer reads it as the keyword.
+pub fn is_identifier(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes
+        .first()
+        .is_some_and(|&b| b.is_ascii_alphabetic() || b == b'_')
+        && bytes.iter().all(|&b| is_word_byte(b))
+}
+
 /// The offset in `text` of the first run of exactly `n` backticks.
 fn run_of(text: &str, n: usize) -> Option<usize> {
     let bytes = text.as_bytes();

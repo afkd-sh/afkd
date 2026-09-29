@@ -102,7 +102,7 @@ use afkd_forge::drive::{
 use afkd_forge::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::plugins::{PluginKind, PLUGIN_PROTO};
+use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
 /// The three calls every plugin answers (ADR-0082 §6).
@@ -177,6 +177,8 @@ pub(crate) struct PluginSpine {
     plugin: String,
     /// The trigger kind as the config writes it.
     kind: String,
+    /// The plugin protocol its manifest declares, which `hello` speaks.
+    proto: u32,
     /// The program to spawn, already resolved against the plugin's directory.
     exec: PathBuf,
     /// The validated `trigger <kind> { … }` block, lowered to JSON once at construction —
@@ -235,6 +237,7 @@ impl PluginSpine {
         Ok(Self {
             plugin: decl.plugin.clone(),
             kind: decl.kind.clone(),
+            proto: decl.proto,
             exec: decl.exec.clone(),
             settings: crate::pluginworker::settings_json(decl, settings),
             poll_interval: settings.opt_duration_spec(
@@ -602,6 +605,7 @@ impl LiveChild {
 struct Wire {
     plugin: String,
     kind: String,
+    proto: u32,
     exec: PathBuf,
     settings: serde_json::Value,
     root: PathBuf,
@@ -774,7 +778,7 @@ impl Wire {
     fn greet(&self, live: &mut LiveChild) -> Result<(), CallFailure> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
-            proto: PLUGIN_PROTO,
+            proto: self.proto,
             kind: &self.kind,
             service: &self.service,
             roster: &self.roster,
@@ -785,10 +789,10 @@ impl Wire {
         let hello: HelloReply = serde_json::from_str(&reply).map_err(|err| {
             CallFailure::Broken(format!("it wrote a malformed `hello` reply: {err}"))
         })?;
-        if hello.proto != PLUGIN_PROTO {
+        if hello.proto != self.proto {
             return Err(CallFailure::Broken(format!(
-                "it answered `hello` with plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
-                hello.proto
+                "it answered `hello` with plugin protocol {}; this afkd speaks {}",
+                hello.proto, self.proto
             )));
         }
         if !hello.ok {
@@ -1154,6 +1158,7 @@ impl ForgeUnits for PluginUnits {
             wire: Arc::new(Wire {
                 plugin: cfg.plugin.clone(),
                 kind: cfg.kind.clone(),
+                proto: cfg.proto,
                 exec: cfg.exec.clone(),
                 settings: cfg.settings.clone(),
                 root: cfg.root.clone(),

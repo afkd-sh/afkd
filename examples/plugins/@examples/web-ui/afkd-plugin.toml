@@ -1,9 +1,0 @@
-name = "@examples/web-ui"
-version = "0.1.0"
-proto = 1
-shape = "companion"
-source = "https://github.com/afkd-sh/afkd"
-exec = "web-ui"
-
-[config]
-settings = ["port", "log_lines"]

@@ -27,6 +27,12 @@
 //! operator can spell, and is never read at all by `update` or `uninstall`, which work from
 //! the source the placed manifest recorded.
 //!
+//! **An unscoped plugin is installed under `@local`** (lang-v2 §16.2): a manifest named
+//! `inbox` is placed at `plugins/@local/inbox/` and is `@local/inbox` to every verb from
+//! then on. A flat `plugins/inbox/` placed before `@local` existed keeps its name and is
+//! updated where it is. Two plugins may share a leaf (`@acme/kanban` and `@other/kanban`):
+//! nothing here keys on the leaf, and a proto 2 plugin's kinds live in its own namespace.
+//!
 //! `update` and `uninstall` both read the config-of-record and refuse while a service
 //! holds one of the plugin's kinds, naming that service. `install` needs no such check:
 //! nothing is installed under that name yet, which is why it refuses an already-installed
@@ -50,7 +56,9 @@ use crate::factories::ProviderRegistry;
 use crate::fetch::{fetch_into, FetchFault, PluginSource};
 use crate::paths::{anchor_unset, config_dir, Family, PLUGINS_SUBDIR_LEAF};
 use crate::pluginindex::{index_url, is_name, resolve, IndexFault};
-use crate::plugins::{manifest_facts, InstalledPlugin, ManifestFacts, MANIFEST_FILENAME};
+use crate::plugins::{
+    install_name, manifest_facts, same_plugin, InstalledPlugin, ManifestFacts, MANIFEST_FILENAME,
+};
 use crate::reconcile::{collect_reachable_refs, ReachableRefs};
 
 /// How long a manifest-declared `build` may run before the install gives up on it.
@@ -75,7 +83,8 @@ const STAGING_LEAF: &str = ".plugin-staging";
 /// warning and a confirmation do not share a stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallReport {
-    /// The plugin's name, which is also its directory under the plugins root.
+    /// The plugin's install name, which is also its directory under the plugins root: an
+    /// unscoped manifest's name under `@local`.
     pub name: String,
     /// The version its manifest declares.
     pub version: String,
@@ -389,7 +398,8 @@ pub enum PluginVerbError {
 }
 
 /// Install the plugin at `source` — a bare name, a local path, a git URL or a `.tar.gz`
-/// URL — into `<config dir>/plugins/<name>` (ADR-0082 §10, §11).
+/// URL — into `<config dir>/plugins/<name>`, an unscoped `name` as `@local/<name>`
+/// (ADR-0082 §10, §11; lang-v2 §16.2).
 ///
 /// A **name** is resolved through the published index first (see [`Requested`]); everything
 /// else is used exactly as it was typed, and the index is never asked.
@@ -420,17 +430,25 @@ pub fn install_plugin(
     let (root, facts) = fetch_and_peek(&requested.source, &stage, &groups, progress)
         .map_err(|err| requested.blame(err))?;
 
-    let live = plugins_root.join(&facts.name);
-    if live.exists() {
+    let place = install_name(&facts.name);
+    let live = plugins_root.join(&place);
+    // A flat `plugins/<name>/` from before `@local` is the same plugin: installing beside it
+    // would list the one plugin twice, as `name` and `@local/name`.
+    let flat = plugins_root.join(&facts.name);
+    if let Some(path) = [&live, &flat].into_iter().find(|path| path.exists()) {
         return Err(PluginVerbError::AlreadyInstalled {
-            name: facts.name,
-            path: live,
+            name: match path == &live {
+                true => place,
+                false => facts.name,
+            },
+            path: path.clone(),
         });
     }
 
     let prepared = prepare(
         &root,
         &facts,
+        &place,
         &recorded,
         &stage,
         &plugins_root,
@@ -445,7 +463,7 @@ pub fn install_plugin(
     // daemon once a `plugin` block names it, which is what keeps the install path from ever
     // being a silent code-execution channel (§12).
     Ok(InstallReport {
-        name: facts.name,
+        name: place,
         version: facts.version,
         shape: facts.shape.to_string(),
         source: recorded,
@@ -546,10 +564,12 @@ fn advance(
     // renamed itself is a *different* plugin: placing it would write under a name this verb
     // was never asked about, and the swap below would take out whatever is installed there.
     // Checked before the version comparison, so a rename is never mistaken for a no-op.
-    if facts.name != entry.name {
+    // Discovery's own predicate: `@local/x` is still manifest `x`, and a flat `x` stays
+    // where it is rather than moving under `@local`.
+    if !same_plugin(&entry.name, &facts.name) {
         return Err(PluginVerbError::Renamed {
             installed: entry.name.clone(),
-            declared: facts.name,
+            declared: install_name(&facts.name),
         });
     }
 
@@ -566,6 +586,7 @@ fn advance(
     let prepared = prepare(
         &root,
         &facts,
+        &entry.name,
         &recorded,
         &stage,
         plugins_root,
@@ -577,8 +598,8 @@ fn advance(
     // The swap: old out, new in. Between the two renames the plugin directory does not
     // exist, which is exactly the guarantee — either the previous plugin or nothing, never
     // a half-written tree. A failed second rename puts the first one back.
-    let live = plugins_root.join(&facts.name);
-    let parked = stage.trash().join(&facts.name);
+    let live = plugins_root.join(&entry.name);
+    let parked = stage.trash().join(&entry.name);
     mkdir_parent(&parked)?;
     rename(&live, &parked)?;
     if let Err(err) = fs::rename(&prepared, &live) {
@@ -674,9 +695,9 @@ impl From<FetchFault> for PluginVerbError {
 /// The staging tree one verb works in: `<config dir>/.plugin-staging/<pid>-<n>/`.
 ///
 /// Three rooms. `work/` is what the fetch produces, under whatever name the source
-/// happened to use. `named/<name>/` is that tree renamed under the manifest's own name —
-/// the rename is what lets discovery's [`Plugins::load_from`](crate::plugins::Plugins)
-/// validate a staged plugin *verbatim*, since it requires the manifest's `name` to be its
+/// happened to use. `named/<name>/` is that tree renamed under the name it will be placed
+/// at — the rename is what lets discovery's [`Plugins::load_from`](crate::plugins::Plugins)
+/// validate a staged plugin *verbatim*, since it requires the manifest's `name` to fit its
 /// directory name. `trash/` is where a plugin being replaced or removed is parked, so the
 /// plugins root never holds a half-cleared tree.
 ///
@@ -840,20 +861,22 @@ fn fetch_and_peek(
     Ok((root, facts))
 }
 
-/// Everything between the peek and the placement: name the staged tree, record the source
-/// it came from, validate it, and run its declared build. Returns the directory to place.
+/// Everything between the peek and the placement: name the staged tree `place`, the name
+/// it is placed under, record the source it came from, validate it, and run its declared
+/// build. Returns the directory to place.
 ///
 /// **Validation runs before the build**, which is the one place this departs from the
 /// obvious order. A manifest afkd is going to refuse anyway must not first get a
 /// stranger's build line run on this host — and discovery deliberately does not check that
 /// `exec` exists (ADR-0082 §8), so nothing about validating first depends on the build
 /// having happened.
-// The staged tree, its facts and source, the two roots, the swap target, the spawn
+// The staged tree, its facts, place and source, the two roots, the swap target, the spawn
 // chokepoint and the progress observer — each one concern, none a data clump worth a struct.
 #[allow(clippy::too_many_arguments)]
 fn prepare(
     root: &Path,
     facts: &ManifestFacts,
+    place: &str,
     recorded: &str,
     stage: &StagingDir,
     plugins_root: &Path,
@@ -862,7 +885,7 @@ fn prepare(
     progress: &dyn Fn(InstallProgress),
 ) -> Result<PathBuf, PluginVerbError> {
     let named = stage.named();
-    let staged = named.join(&facts.name);
+    let staged = named.join(place);
     mkdir_parent(&staged)?;
     rename(root, &staged)?;
 
@@ -1338,7 +1361,8 @@ fn installed_under(root: &Path) -> Vec<InstalledPlugin> {
 }
 
 /// The installed plugin named `name`, or the fault that names the nearest spelling — the
-/// "did you mean …?" idiom the config layer already uses for an unknown name.
+/// "did you mean …?" idiom the config layer already uses for an unknown name. A bare
+/// `inbox` installed as `@local/inbox` names that, which no edit distance would reach.
 fn find_installed<'a>(
     installed: &'a [InstalledPlugin],
     name: &str,
@@ -1348,9 +1372,13 @@ fn find_installed<'a>(
         .find(|plugin| plugin.name == name)
         .ok_or_else(|| {
             let names: Vec<&str> = installed.iter().map(|p| p.name.as_str()).collect();
+            let local = install_name(name);
             PluginVerbError::NotInstalled {
                 name: name.to_string(),
-                hint: nearest_keyword(name, &names),
+                hint: match names.contains(&local.as_str()) {
+                    true => Some(local),
+                    false => nearest_keyword(name, &names),
+                },
             }
         })
 }
@@ -1481,6 +1509,7 @@ settings = ["model"]
             prepare(
                 &tree,
                 &facts,
+                &install_name(&facts.name),
                 &recorded,
                 &stage,
                 plugins_root,
@@ -1617,8 +1646,8 @@ settings = ["model"]
             ),
             (
                 "skewed",
-                &linear_manifest("0.3.1", None, "provider").replace("proto = 1", "proto = 2"),
-                "plugin protocol 2",
+                &linear_manifest("0.3.1", None, "provider").replace("proto = 1", "proto = 3"),
+                "plugin protocol 3",
             ),
             (
                 "shadowing",
@@ -2159,22 +2188,26 @@ source = "https://github.com/example/afkd-notes"
             InstalledPlugin {
                 name: "linear".into(),
                 version: "0.3.1".into(),
+                proto: 1,
                 shape: Shape::Provider,
                 source: "https://github.com/example/afkd-linear".into(),
                 kinds: vec!["trigger linear".into()],
                 skills: Vec::new(),
                 config: None,
                 dir: PathBuf::from("/srv/plugins/linear"),
+                schema: None,
             },
             InstalledPlugin {
                 name: "notify".into(),
                 version: "1.0.0".into(),
+                proto: 1,
                 shape: Shape::Companion,
                 source: "/srv/plugins/notify".into(),
                 kinds: Vec::new(),
                 skills: Vec::new(),
                 config: Some(PluginKind::companion_stub("notify")),
                 dir: PathBuf::from("/srv/plugins/notify"),
+                schema: None,
             },
         ];
         let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");
@@ -2187,6 +2220,265 @@ source = "https://github.com/example/afkd-notes"
         assert!(!fault.to_string().contains("did you mean"), "{fault}");
 
         find_installed(&installed, "notify").expect("an installed name resolves");
+
+        // A bare name installed under `@local` is named outright: no edit distance reaches
+        // `@local/kanban` from `kanban`.
+        let mut local = installed.clone();
+        local[0].name = "@local/kanban".into();
+        let fault = find_installed(&local, "kanban").expect_err("the bare name is not listed");
+        assert!(
+            fault.to_string().contains("did you mean `@local/kanban`"),
+            "{fault}"
+        );
+    }
+
+    /// Plant a proto 2 `kanban` source tree at `<root>/<dir>`, its manifest declaring
+    /// `name` with `edit` applied — how a test makes one rule the thing under test.
+    fn plant_kanban(
+        root: &Path,
+        dir: &str,
+        name: &str,
+        edit: &dyn Fn(String) -> String,
+    ) -> PathBuf {
+        plant_source(root, dir, &edit(crate::manifest_v2::kanban_fixture(name)))
+    }
+
+    /// The problem a staged install of `fixture` is refused with, asserting it placed
+    /// nothing and left no staging tree.
+    fn install_refusal(root: &Path, fixture: &Path) -> String {
+        let plugins_root = root.join("config").join("plugins");
+        let (stage, out) = prepare_fixture(root, fixture, &plugins_root);
+        let fault = out.expect_err("the manifest must be refused");
+        assert!(!cleared(stage).exists(), "staging is cleared");
+        assert!(!plugins_root.exists(), "nothing reaches the plugins root");
+        match fault {
+            PluginVerbError::Manifest { problem, .. } => problem,
+            other => panic!("expected a manifest fault, got {other}"),
+        }
+    }
+
+    #[test]
+    fn install_refuses_a_proto_2_leaf_a_config_cannot_write() {
+        let root = tempfile::tempdir().expect("tempdir");
+        for (name, expected) in [
+            (
+                "@acme/kan-ban",
+                "has the leaf `kan-ban`, which is not an identifier; a config names a proto 2 \
+                 plugin by its leaf, so it matches [A-Za-z_][A-Za-z0-9_]*",
+            ),
+            (
+                "@acme/queue",
+                "has the leaf `queue`, which is a reserved word; a config names a proto 2 \
+                 plugin by its leaf, so it cannot be one",
+            ),
+            (
+                "sandbox",
+                "has the leaf `sandbox`, which is a reserved word; a config names a proto 2 \
+                 plugin by its leaf, so it cannot be one",
+            ),
+        ] {
+            let fixture = plant_kanban(root.path(), name, name, &|m| m);
+            assert_eq!(install_refusal(root.path(), &fixture), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn install_refuses_a_reserved_service_key_two_mains_and_a_shared_name() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let namespace = "a plugin's kinds, actions, values and withables share one namespace";
+        // Each case renames one declaration of the fixture: `from` becomes `to`.
+        let cases: [(&str, &str, &str, String); 7] = [
+            (
+                "work_dir",
+                "name = \"board\"",
+                "name = \"work_dir\"",
+                "declares `work_dir` on kind `card`, a key every service has (lang-v2 §12.1); \
+                 a trigger kind cannot redeclare it"
+                    .to_string(),
+            ),
+            (
+                "on_run",
+                "name = \"on_claim\"",
+                "name = \"on_run\"",
+                "declares `on_run` on kind `card`, a key every service has (lang-v2 §12.1); a \
+                 trigger kind cannot redeclare it"
+                    .to_string(),
+            ),
+            (
+                "two_mains",
+                "name = \"pr\"\n",
+                "name = \"pr\"\nmain = true\n",
+                "marks both kind `card` and kind `pr` main; a plugin has at most one main kind"
+                    .to_string(),
+            ),
+            (
+                "kind_action",
+                "name = \"move_to\"",
+                "name = \"pr\"",
+                format!("declares `pr` as both a kind and an action; {namespace}"),
+            ),
+            (
+                "kind_value",
+                "name = \"me\"",
+                "name = \"fast\"",
+                format!("declares `fast` as both a kind and a value; {namespace}"),
+            ),
+            (
+                "action_value",
+                "name = \"me\"",
+                "name = \"move_to\"",
+                format!("declares `move_to` as both an action and a value; {namespace}"),
+            ),
+            (
+                "action_withable",
+                "name = \"lock\"",
+                "name = \"move_to\"",
+                format!("declares `move_to` as both an action and a withable; {namespace}"),
+            ),
+        ];
+        for (label, from, to, expected) in cases {
+            let fixture =
+                plant_kanban(root.path(), label, "@acme/kanban", &|m| m.replace(from, to));
+            let edited = fs::read_to_string(fixture.join(MANIFEST_FILENAME)).expect("read");
+            assert_ne!(
+                edited,
+                crate::manifest_v2::kanban_fixture("@acme/kanban"),
+                "{label}: the edit landed"
+            );
+            assert_eq!(install_refusal(root.path(), &fixture), expected, "{label}");
+        }
+    }
+
+    #[test]
+    fn two_plugins_sharing_a_leaf_both_install_and_a_proto_1_hyphen_still_does() {
+        // No leaf-uniqueness rule: a proto 2 plugin's kinds live in its own namespace, so
+        // `@acme/kanban` and `@other/kanban` install side by side, same kinds and all.
+        let root = tempfile::tempdir().expect("tempdir");
+        let plugins_root = root.path().join("config").join("plugins");
+        for name in ["@acme/kanban", "@other/kanban"] {
+            let fixture = plant_kanban(root.path(), &name.replace('/', "-"), name, &|m| m);
+            let (stage, prepared) = prepare_fixture(root.path(), &fixture, &plugins_root);
+            let prepared = prepared.unwrap_or_else(|err| panic!("{name} installs: {err}"));
+            let live = plugins_root.join(name);
+            mkdir_parent(&live).expect("scope");
+            rename(&prepared, &live).expect("place");
+            drop(stage);
+        }
+        let installed: Vec<String> = installed_under(&plugins_root)
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(installed, ["@acme/kanban", "@other/kanban"]);
+
+        // The §16.2 leaf rules are proto 2's: an installed proto 1 plugin with a hyphen in
+        // its leaf keeps installing and updating.
+        let fixture = plant_source(
+            root.path(),
+            "web-top",
+            &linear_manifest("0.3.1", None, "provider")
+                .replace("name = \"linear\"", "name = \"@acme/web-top\""),
+        );
+        let (_stage, prepared) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        prepared.expect("a proto 1 hyphenated leaf installs");
+    }
+
+    /// Hand-place a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
+    /// its recorded source a checkout at 0.2.0 declaring `upstream` — what `update` meets
+    /// on a host that installed it before `@local`, or since.
+    fn placed_for_update(root: &Path, dir: &str, name: &str, upstream: &str) -> InstalledPlugin {
+        let source = plant_kanban(root, "upstream", upstream, &|m| {
+            m.replace("version = \"0.1.0\"", "version = \"0.2.0\"")
+        });
+        let plugins_root = root.join("config").join("plugins");
+        let placed = plugins_root.join(dir);
+        fs::create_dir_all(&placed).expect("mk placed");
+        let manifest = crate::manifest_v2::kanban_fixture(name).replace(
+            "https://example.com/afkd-kanban",
+            &source.display().to_string(),
+        );
+        fs::write(placed.join(MANIFEST_FILENAME), manifest).expect("write placed");
+        let installed = installed_under(&plugins_root);
+        assert_eq!(installed.len(), 1, "the placed plugin loads");
+        installed.into_iter().next().expect("one")
+    }
+
+    fn advance_placed(
+        root: &Path,
+        entry: &InstalledPlugin,
+    ) -> Result<UpdateOutcome, PluginVerbError> {
+        let plugins_root = root.join("config").join("plugins");
+        advance(
+            entry,
+            &plugins_root,
+            &root.join("config"),
+            &ChildProcessGroups::new(),
+            &|_| {},
+        )
+    }
+
+    fn placed_version(root: &Path, dir: &str) -> String {
+        let path = root
+            .join("config/plugins")
+            .join(dir)
+            .join(MANIFEST_FILENAME);
+        manifest_facts(&path).expect("placed manifest").version
+    }
+
+    #[test]
+    fn update_advances_a_flat_plugin_where_it_is() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = placed_for_update(root.path(), "kanban", "kanban", "kanban");
+        assert_eq!(entry.name, "kanban");
+        let outcome = advance_placed(root.path(), &entry).expect("a flat plugin advances");
+        assert_eq!(
+            outcome,
+            UpdateOutcome::Advanced {
+                from: "0.1.0".into(),
+                to: "0.2.0".into()
+            }
+        );
+        assert_eq!(placed_version(root.path(), "kanban"), "0.2.0");
+        assert!(
+            !root.path().join("config/plugins/@local").exists(),
+            "update never moves a flat plugin under `@local`"
+        );
+    }
+
+    #[test]
+    fn update_advances_a_local_plugin_whose_manifest_is_unscoped() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = placed_for_update(root.path(), "@local/kanban", "kanban", "kanban");
+        assert_eq!(entry.name, "@local/kanban");
+        let outcome = advance_placed(root.path(), &entry).expect("an @local plugin advances");
+        assert_eq!(
+            outcome,
+            UpdateOutcome::Advanced {
+                from: "0.1.0".into(),
+                to: "0.2.0".into()
+            }
+        );
+        assert_eq!(placed_version(root.path(), "@local/kanban"), "0.2.0");
+        assert!(!root.path().join("config/plugins/kanban").exists());
+    }
+
+    #[test]
+    fn update_of_a_flat_plugin_whose_source_renamed_itself_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = placed_for_update(root.path(), "kanban", "kanban", "other");
+        match advance_placed(root.path(), &entry) {
+            Err(PluginVerbError::Renamed {
+                installed,
+                declared,
+            }) => {
+                assert_eq!(
+                    (installed.as_str(), declared.as_str()),
+                    ("kanban", "@local/other")
+                );
+            }
+            other => panic!("expected a rename refusal, got {other:?}"),
+        }
+        assert_eq!(placed_version(root.path(), "kanban"), "0.1.0", "untouched");
+        assert!(!root.path().join("config/plugins/@local").exists());
     }
 
     #[test]

@@ -4,8 +4,8 @@
 //! A [`Schema`] lists a body's [`Key`]s: each has a [`ValueType`], and may be required,
 //! take a jitter range, carry a default, or be a code slot. The compiled-in schemas are
 //! the functions of this module, one per definition and trigger kind, transcribing the
-//! spec's tables; a plugin's come from its manifest through [`Schemas`], which step 16
-//! fills and the tests fill with a double.
+//! spec's tables; a plugin's come from its proto 2 manifest through [`Schemas`], which
+//! the app fills from the installed manifests and the tests fill with a double.
 //!
 //! `check_body` holds every rule that does not depend on where a body lives, so a
 //! rule has one wording in a definition, the `daemon` block, `top.conf` and a plugin
@@ -283,6 +283,8 @@ pub struct KindSchema {
     /// A trigger that takes one card, issue or merge request per run, so `run.claim`
     /// and afkd's claim keys apply.
     pub claims: bool,
+    /// A worker's reply fields beyond the core ones, by name: a manifest's.
+    pub reply: BTreeMap<String, ValueType>,
 }
 
 /// What a plugin's manifest declares (§16.3, §16.4).
@@ -296,10 +298,38 @@ pub struct PluginSchema {
     pub workers: BTreeMap<String, KindSchema>,
     /// A companion's config file schema, if it declares one.
     pub config: Option<Schema>,
+    /// Its actions, by name: each returns `result` (§16.3).
+    pub actions: BTreeMap<String, CallSchema>,
+    /// Its values, by name.
+    pub values: BTreeMap<String, ValueType>,
+    /// What it offers to `with`, by name: each returns `scope` (§15.2).
+    pub withables: BTreeMap<String, CallSchema>,
 }
 
-/// Where the schemas of installed plugins come from: their manifests. Step 16 fills
-/// this; the tests fill it with a double.
+/// The parameters of a plugin's action or withable (§8.1, §16.3).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct CallSchema {
+    /// In declaration order: the positional ones, then the named-only ones.
+    pub params: Vec<ParamSchema>,
+}
+
+/// One parameter of a [`CallSchema`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamSchema {
+    /// Its name.
+    pub name: String,
+    /// What its argument is.
+    pub ty: ValueType,
+    /// Passed by name only: §8.1's `~`.
+    pub named_only: bool,
+    /// A call must pass it.
+    pub required: bool,
+    /// What it is when not passed, if anything.
+    pub default: Option<Value>,
+}
+
+/// Where the schemas of installed plugins come from: their proto 2 manifests. The app
+/// fills this; the tests fill it with a double.
 pub trait Schemas {
     /// The schema of installed plugin `install` (`@scope/name`), if its manifest has one.
     fn plugin(&self, install: &str) -> Option<&PluginSchema>;
@@ -515,6 +545,7 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
     Some(KindSchema {
         settings: Schema::new(keys),
         claims: false,
+        reply: BTreeMap::new(),
     })
 }
 
@@ -550,6 +581,7 @@ pub fn plugin_kind(kind: &KindSchema, worker: bool) -> KindSchema {
     KindSchema {
         settings: afkd.with(&kind.settings),
         claims: kind.claims && !worker,
+        reply: kind.reply.clone(),
     }
 }
 
@@ -1648,6 +1680,7 @@ mod tests {
                 Key::new("poll_interval", ValueType::string()),
             ]),
             claims: true,
+            ..KindSchema::default()
         };
         let trigger = plugin_kind(&manifest, false);
         assert!(trigger.claims);

@@ -10,6 +10,7 @@
 //! (§17.2). A v2 client never loads the daemon's package tree — the daemon's config is not
 //! the client's business.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use afkd_config::{Config, ConfigError, ConfigLoader, ConfigWarning, Finding, LoadOutcome};
@@ -143,6 +144,7 @@ fn process_env(name: &str) -> Option<String> {
 fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
     let installed = providers.lang_plugins();
     let schemas = LangSchemas {
+        plugins: providers.lang_schemas(),
         plugin_skills: providers.plugin_skill_names(),
     };
     let runs_dir = state_dir().map(|state| state.join(RUNS_LEAF));
@@ -159,17 +161,19 @@ fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
 
 /// The app's answer to config language v2's plugin and skill questions (§16.3, §9.1).
 ///
-/// No installed plugin has a v2 schema yet: its manifest is v1's, which declares none
-/// (ADR-0083 step 16), so a v2 config cannot use a plugin kind until it does. A skill
-/// resolves when the binary bundles it or an installed plugin supplies it as
-/// `<plugin>/<skill>`, the two sources `validate` can prove without touching disk.
+/// A plugin's schema is its proto 2 manifest's, as discovery read it. A proto 1 manifest
+/// declares none, so importing a proto 1 provider is the checker's error, and a proto 1
+/// companion has no config schema. A skill resolves when the binary bundles it or an
+/// installed plugin supplies it as `<plugin>/<skill>`, the two sources `validate` can
+/// prove without touching disk.
 struct LangSchemas {
+    plugins: BTreeMap<String, afkd_lang::PluginSchema>,
     plugin_skills: Vec<String>,
 }
 
 impl afkd_lang::Schemas for LangSchemas {
-    fn plugin(&self, _install: &str) -> Option<&afkd_lang::PluginSchema> {
-        None
+    fn plugin(&self, install: &str) -> Option<&afkd_lang::PluginSchema> {
+        self.plugins.get(install)
     }
 
     fn has_skill(&self, name: &str) -> bool {
@@ -408,6 +412,216 @@ mod tests {
             (Palette::Ansi, None)
         );
         assert!(quit_on(&config.keymap, 'q'));
+    }
+
+    /// A config tree with the proto 2 `@acme/kanban` provider, the proto 2
+    /// `@examples/web_ui` companion and the proto 1 `@local/legacy` provider installed
+    /// under its `plugins/`, and the registry discovery builds over them — the path daemon
+    /// start, reload and `validate` all take.
+    fn installed_tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf, ProviderRegistry) {
+        let web_ui = "name = \"@examples/web_ui\"\nversion = \"0.2.0\"\nproto = 2\n\
+                      shape = \"companion\"\nsource = \"/src/web_ui\"\nexec = \"web_ui\"\n\
+                      [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
+                      [[config.setting]]\nname = \"token\"\ntype = \"string\"\nrequired = true\n";
+        let legacy = "name = \"legacy\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"provider\"\n\
+                      source = \"/src/legacy\"\nexec = \"afkd-legacy\"\n\
+                      [[trigger]]\nkind = \"legacy\"\nsettings = [\"team\"]\n";
+        let kanban = crate::manifest_v2::kanban_fixture("@acme/kanban");
+        let mut all: Vec<(&str, &str)> = vec![
+            ("plugins/@acme/kanban/afkd-plugin.toml", &kanban),
+            ("plugins/@examples/web_ui/afkd-plugin.toml", web_ui),
+            ("plugins/@local/legacy/afkd-plugin.toml", legacy),
+        ];
+        all.extend_from_slice(files);
+        let (dir, entry) = tree(&all);
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(&dir.path().join("plugins"));
+        assert!(faults.is_empty(), "{faults:?}");
+        (dir, entry, ProviderRegistry::with_plugins(plugins))
+    }
+
+    /// Every v2 diagnostic a collecting load of `entry` raised, errors then warnings, in
+    /// the §18.1 text form.
+    fn rendered(entry: &Path, providers: &ProviderRegistry) -> String {
+        let (outcome, lang) = collecting(entry, providers);
+        assert_eq!(lang, Language::V2);
+        let errors = outcome.errors.iter().map(|f| match &f.error {
+            ConfigError::Lang { rendered, .. } => rendered.clone(),
+            other => format!("{other}\n"),
+        });
+        let warnings = outcome.warnings.iter().map(|w| match w {
+            ConfigWarning::Lang { rendered, .. } => rendered.clone(),
+            other => format!("{other}\n"),
+        });
+        errors.chain(warnings).collect()
+    }
+
+    #[test]
+    fn a_proto_2_manifest_types_a_v2_config() {
+        // Each schema-driven check the manifest drives, over the real discovery path: an
+        // unknown key with its near miss, an enum word outside `values`, a missing required
+        // key, a jitter range on a key that takes none, `run.duration` in a pre-run hook,
+        // and a companion's config file against its typed `[config]`. Then the import
+        // rules: a file that does not import the plugin, a plugin that is not installed,
+        // and a proto 1 provider, reported once at its import.
+        let (_dir, entry, providers) = installed_tree(&[
+            ("afkd.conf", "package main\n\nimport \"board\"\n"),
+            (
+                "board/cards.conf",
+                r##"package board
+
+import "@acme/kanban"
+
+develop :: service(kanban) {
+  review_lst   "Ready — 準備"
+  discuss_with nobody
+  settle       10s to 20s
+  on_claim {
+    $ echo "claimed after #{run.duration}"
+  }
+  on_run {
+    $ make
+  }
+}
+"##,
+            ),
+            (
+                "board/elsewhere.conf",
+                r##"package board
+
+import "@acme/absent"
+import "@local/legacy"
+
+stray :: service(kanban.pr) {
+  repo "acme/web"
+  on_run {
+    $ make
+  }
+}
+
+old :: service(legacy) {
+  on_run {
+    $ make
+  }
+}
+"##,
+            ),
+            (
+                "plugins/@examples/web_ui.conf",
+                "port \"8080\"\ntokn \"s3cret\"\n",
+            ),
+        ]);
+        assert_eq!(
+            rendered(&entry, &providers),
+            r##"board/cards.conf:5:1: error: missing required setting "board" for service(kanban)
+develop :: service(kanban) {
+^^^^^^^
+board/cards.conf:6:3: error: unknown setting "review_lst" for service(kanban)
+  review_lst   "Ready — 準備"
+  ^^^^^^^^^^
+  hint: did you mean "review_list"?
+board/cards.conf:7:16: error: discuss_with has no value "nobody"
+  discuss_with nobody
+               ^^^^^^
+  note: discuss_with takes owner or anyone
+board/cards.conf:8:16: error: settle takes no jitter range
+  settle       10s to 20s
+               ^^^^^^^^^^
+  hint: write one duration
+board/cards.conf:10:29: error: run.duration is valid only in a post-run hook
+    $ echo "claimed after #{run.duration}"
+                            ^^^^^^^^^^^^
+  note: on_claim is not a post-run hook
+board/elsewhere.conf:3:1: error: plugin "@acme/absent" is not installed
+import "@acme/absent"
+^^^^^^^^^^^^^^^^^^^^^
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+board/elsewhere.conf:4:1: error: plugin "@local/legacy" has no proto 2 manifest
+import "@local/legacy"
+^^^^^^^^^^^^^^^^^^^^^^
+  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  hint: `afkd update @local/legacy` once its author ships one
+board/elsewhere.conf:6:18: error: unknown service kind "kanban.pr"
+stray :: service(kanban.pr) {
+                 ^^^^^^^^^
+  hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
+plugins/@examples/web_ui.conf:1:1: error: missing required setting "token" for plugin @examples/web_ui
+port "8080"
+^
+plugins/@examples/web_ui.conf:1:6: error: expected int, found string
+port "8080"
+     ^^^^^^
+plugins/@examples/web_ui.conf:2:1: error: unknown setting "tokn" for plugin @examples/web_ui
+tokn "s3cret"
+^^^^
+  hint: did you mean "token"?
+"##
+        );
+    }
+
+    #[test]
+    fn a_config_the_proto_2_manifest_allows_raises_none_of_its_checks() {
+        // The positive twins of the test above. Lang is clean here, but lowering still
+        // stops at the hook slots (step 17 runs plugin kinds), so each twin asserts its
+        // own diagnostic is absent rather than that the load is.
+        let (_dir, entry, providers) = installed_tree(&[
+            (
+                "afkd.conf",
+                r##"package main
+
+import "@acme/kanban"
+
+develop :: service(kanban) {
+  board        "Sprint — 監視"
+  discuss_with anyone
+  min_age      1m to 3m
+  on_claim {
+    $ echo claimed
+  }
+  on_done {
+    $ echo "done in #{run.duration}"
+  }
+  on_run {
+    $ make
+  }
+}
+
+reviews :: service(kanban.pr) {
+  repo "acme/web"
+  on_run {
+    $ make review
+  }
+}
+"##,
+            ),
+            ("plugins/@examples/web_ui.conf", "token \"s3cret — 日本\"\n"),
+        ]);
+        let rendered = rendered(&entry, &providers);
+        for absent in [
+            "missing required setting",
+            "unknown setting",
+            "has no value",
+            "takes no jitter range",
+            "is valid only in a post-run hook",
+            "marks no main service kind",
+            "unknown service kind",
+            "is the main kind of plugin",
+            "has no proto 2 manifest",
+            "expected int",
+        ] {
+            assert!(!rendered.contains(absent), "`{absent}` in:\n{rendered}");
+        }
+        // What is left is lowering's, not the checker's: the two hook slots.
+        let headlines: Vec<&str> = rendered
+            .lines()
+            .filter(|l| l.contains(": error: "))
+            .collect();
+        assert_eq!(
+            headlines,
+            [
+                "afkd.conf:9:3: error: trigger hook slot `on_claim` is not lowered yet (step 17)",
+                "afkd.conf:12:3: error: trigger hook slot `on_done` is not lowered yet (step 17)",
+            ]
+        );
     }
 
     #[test]

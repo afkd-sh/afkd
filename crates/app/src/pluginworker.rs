@@ -54,7 +54,7 @@ use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
-use crate::plugins::{self, PluginKind, PLUGIN_PROTO};
+use crate::plugins::{self, PluginKind};
 use crate::proto::MAX_LINE;
 
 /// The one call this protocol makes. A worker child is task-scoped, so there is no
@@ -72,6 +72,9 @@ pub(crate) struct PluginWorker {
     plugin: String,
     /// The worker kind as the config writes it.
     kind: String,
+    /// The plugin protocol its manifest declares, which the request and the envelope
+    /// speak.
+    proto: u32,
     /// The program to spawn, already resolved against the plugin's directory.
     exec: PathBuf,
     /// Each agent's validated settings block, lowered to JSON once at construction so a
@@ -91,6 +94,7 @@ impl PluginWorker {
         Self {
             plugin: decl.plugin.clone(),
             kind: decl.kind.clone(),
+            proto: decl.proto,
             exec: decl.exec.clone(),
             settings,
             process_groups,
@@ -194,7 +198,7 @@ impl Worker for PluginWorker {
             let empty = serde_json::Value::Object(serde_json::Map::new());
             let request = crate::proto::to_line(&RunRequest {
                 call: CALL,
-                proto: PLUGIN_PROTO,
+                proto: self.proto,
                 task: TaskEnvelope::of(task),
                 // An agent with no settings sends `{}`, never `null`: a plugin reading
                 // `settings["model"]` gets a miss rather than a type error.
@@ -220,10 +224,10 @@ impl Worker for PluginWorker {
         };
         let envelope: OutcomeEnvelope = serde_json::from_str(&reply)
             .map_err(|err| self.fault(format!("it wrote a malformed outcome envelope: {err}")))?;
-        if envelope.proto != PLUGIN_PROTO {
+        if envelope.proto != self.proto {
             return Err(self.fault(format!(
-                "it answered with plugin protocol {}; this afkd speaks {PLUGIN_PROTO}",
-                envelope.proto
+                "it answered with plugin protocol {}; this afkd speaks {}",
+                envelope.proto, self.proto
             )));
         }
         match envelope.outcome.as_str() {

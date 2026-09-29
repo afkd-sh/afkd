@@ -52,12 +52,13 @@ impl Kanban {
         let card = KindSchema {
             settings: Schema::new(Vec::new()),
             claims: true,
+            ..KindSchema::default()
         };
         Self(PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card)]),
             workers: BTreeMap::new(),
-            config: None,
+            ..PluginSchema::default()
         })
     }
 }
