@@ -3,9 +3,9 @@
 //!
 //! The tree is two packages: `main`'s entry file, `daemon.afkd` (a `#!` line and `//` comments
 //! above `package main`: a `#!` line still opens a v2 file), imports `tools`, whose interval
-//! service `tools.beat` calls a proc with a unicode, spaced and quoted argument, branches on
-//! an `sh` result both ways across two runs, and runs a command under a `with env.vars`
-//! overlay. The daemon's own records, each run's `run.log` and `trace.jsonl`, and the
+//! service `tools.beat` calls a proc with a unicode, spaced and quoted argument, reads the
+//! `run` its slot is passed, branches on an `sh` result both ways across two runs, and runs a
+//! command under a `with env.vars` overlay. The daemon's own records, each run's `run.log` and `trace.jsonl`, and the
 //! `validate`/`doctor`/`reload` surfaces on a broken copy of the tree are what is asserted.
 
 mod common;
@@ -98,6 +98,26 @@ fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
         "hej 日本 ✓",
     ] {
         assert!(logs.contains(line), "no `{line}` in the run logs:\n{logs}");
+    }
+
+    // The slot's `run` is its own run: `run.id` is the run dir's name, and
+    // `run.scratch_dir` is that dir, which every run wrote its flag into.
+    let run_logs = run_logs(home.path(), "tools.beat");
+    assert!(run_logs.len() >= 2, "{run_logs:?}");
+    for log in &run_logs {
+        let dir = log.parent().expect("a run dir");
+        let name = dir.file_name().and_then(|n| n.to_str()).expect("a name");
+        let text = std::fs::read_to_string(log).expect("read a run.log");
+        assert!(
+            text.contains(&format!("run: {name}\n")),
+            "{} does not name its own run:\n{text}",
+            log.display()
+        );
+        assert!(
+            dir.join("scratch.flag").is_file(),
+            "no scratch.flag in {}",
+            dir.display()
+        );
     }
 
     // The trace: the proc call is a `workflow` node named by its identity, its `$` line a

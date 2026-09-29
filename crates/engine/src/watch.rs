@@ -13,6 +13,13 @@
 //!   The quiet timer is the existing monotonic [`Clock`] —
 //!   never the `WallClock` — so determinism and stop-responsiveness carry over.
 //!
+//! **The run is passed what changed.** Every event that passes the filter in the window
+//! that fires a run is collected, and the run's context carries the paths as its
+//! [`Payload::Changes`], so a v2 `on_run(run, changes)` reads them (lang-v2 §13.5): each
+//! relative to the service's work dir when under it, else absolute, de-duplicated and
+//! sorted. An operator forced run is passed none, and leaves an open window's paths for
+//! that window's run.
+//!
 //! A source that cannot **start** ([`WatchOutcome::Failed`] — an absent or
 //! unwatchable root at arm) ends the drive with [`DriveOutcome::Faulted`], so the
 //! supervisor parks the service `Crashed` with the reason. The `Trigger::drive`
@@ -51,6 +58,7 @@
 //! *guarantee* comes from the synchronous loop, not from the slot being atomic
 //! (it is not shared across threads here).
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -59,6 +67,7 @@ use afkd_config::glob_matches;
 use crate::clock::{Clock, WaitOutcome};
 use crate::context::RunContext;
 use crate::fswatch::{EventKind, FsWatch, PathEvent, WatchOutcome};
+use crate::payload::Payload;
 use crate::run::{RunGate, RunSlot};
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
@@ -232,6 +241,8 @@ impl WatchTrigger {
         // `armed` is true while a debounce window is open: a matching event has
         // arrived and we are waiting for quiet.
         let mut armed = false;
+        // The paths of the open window's matching events, the run's `changes`.
+        let mut changes = BTreeSet::new();
         loop {
             if stop.is_stopped() {
                 // A real stop drains a still-pending forced run — a shutdown is not a run.
@@ -242,7 +253,7 @@ impl WatchTrigger {
             // while a debounce window was open) runs once at the top of the beat and does
             // not disturb the (possibly still-armed) window.
             if self.gate.take() {
-                let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                let _ = runner.run_once(&self.run_context(Vec::new(), stop));
                 continue;
             }
             if armed {
@@ -255,15 +266,19 @@ impl WatchTrigger {
                 }
                 match outcome {
                     // More events arrived before the window went quiet. A matching
-                    // one resets the window (stay armed, re-arm a fresh timer); a
-                    // batch with no match leaves the window open (also stay armed).
-                    WatchOutcome::Events(_) => {}
+                    // one resets the window (stay armed, re-arm a fresh timer) and joins
+                    // its changes; a batch with no match leaves the window open (also
+                    // stay armed).
+                    WatchOutcome::Events(events) => {
+                        self.collect(&events, &mut changes);
+                    }
                     // The quiet timer elapsed with no new event: run once.
                     WatchOutcome::Interrupted => {
                         armed = false;
                         slot.mark();
+                        let changes = std::mem::take(&mut changes).into_iter().collect();
                         if slot.take() {
-                            let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                            let _ = runner.run_once(&self.run_context(changes, stop));
                         }
                     }
                     // The source died mid-window: end the drive with the fault, and
@@ -283,7 +298,7 @@ impl WatchTrigger {
                 self.gate.end_wait();
                 match outcome {
                     WatchOutcome::Events(events) => {
-                        if self.any_matches(&events) {
+                        if self.collect(&events, &mut changes) {
                             armed = true;
                         }
                         // A batch with no matching event leaves us idle (no window
@@ -311,9 +326,30 @@ impl WatchTrigger {
         }
     }
 
-    /// Whether any event in `batch` passes the filter.
-    fn any_matches(&self, batch: &[PathEvent]) -> bool {
-        batch.iter().any(|e| self.filter.passes(e))
+    /// Adds the path of each event in `batch` that passes the filter to `changes`, as
+    /// the run is passed it: relative to the service's work dir when under it, else as
+    /// the source reported it. Whether any passed.
+    fn collect(&self, batch: &[PathEvent], changes: &mut BTreeSet<String>) -> bool {
+        let mut any = false;
+        for event in batch.iter().filter(|e| self.filter.passes(e)) {
+            let path = event
+                .path
+                .strip_prefix(&self.base.working_dir)
+                .ok()
+                .filter(|rel| !rel.as_os_str().is_empty())
+                .unwrap_or(&event.path);
+            changes.insert(path.to_string_lossy().into_owned());
+            any = true;
+        }
+        any
+    }
+
+    /// The base context of a run passed `changes`, under `stop`.
+    fn run_context(&self, changes: Vec<String>, stop: &StopToken) -> RunContext {
+        self.base
+            .clone()
+            .with_payload(Payload::Changes(changes))
+            .with_stop(stop.clone())
     }
 
     /// Block on the source under a debounce-scoped child stop a one-shot timer flips
@@ -394,7 +430,9 @@ impl crate::trigger::Trigger for WatchTrigger {
 mod tests {
     use super::*;
     use crate::context::RunToken;
-    use crate::testutil::{CountingRunner, FakeClock, FakeFsWatch, Tick, WatchScript};
+    use crate::testutil::{
+        CountingRunner, FakeClock, FakeFsWatch, ScriptRunner, Tick, WatchScript,
+    };
     use crate::trigger::Trigger;
     use std::path::PathBuf;
 
@@ -808,6 +846,63 @@ mod tests {
             DriveOutcome::Faulted(REASON.to_string())
         );
         assert_eq!(runner.runs(), 0, "a dead watcher is not a quiet window");
+    }
+
+    /// The run is passed the paths that passed the filter in its window: relative to the
+    /// work dir under it, absolute outside it, de-duplicated and sorted. A forced run is
+    /// passed none, and leaves the open window's paths for that window's run.
+    #[test]
+    fn a_run_is_passed_the_windows_matching_changes() {
+        let script = WatchScript::new()
+            .events(vec![
+                ev("/work/src/a b.rs", EventKind::Modify),
+                ev("/work/target/debug/out", EventKind::Modify), // ignored
+            ]) // idle → arm
+            .events(vec![
+                ev("/work/src/a b.rs", EventKind::Modify), // again: one entry
+                ev("/work/docs/日本.md", EventKind::Create),
+                ev("/elsewhere/x", EventKind::Delete),
+            ]) // reset
+            .quiet() // run #1
+            .events(vec![ev("/work/src/it's.rs", EventKind::Modify)]) // arm
+            .quiet() // run #2
+            .interrupted();
+        let stop = StopToken::new();
+        let source = Box::new(FakeFsWatch::new(script, stop.clone()));
+        let clock: Arc<dyn Clock + Send + Sync> = Arc::new(FakeClock::new([
+            Tick::UntilStop,
+            Tick::Elapsed,
+            Tick::Elapsed,
+        ]));
+        let trigger = WatchTrigger::new(
+            source,
+            WatchFilter::new(
+                vec![],
+                vec![],
+                vec!["target/**".into()],
+                vec!["/work", "/elsewhere"],
+            ),
+            Duration::from_millis(5),
+            clock,
+            base(),
+        );
+        let runner = ScriptRunner::proceeding();
+        trigger.run_now(); // a forced run first: passed nothing
+        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        let passed: Vec<Option<Payload>> = runner.seen().into_iter().map(|c| c.payload).collect();
+        let changes = |paths: &[&str]| {
+            Some(Payload::Changes(
+                paths.iter().map(|p| p.to_string()).collect(),
+            ))
+        };
+        assert_eq!(
+            passed,
+            [
+                changes(&[]),
+                changes(&["/elsewhere/x", "docs/日本.md", "src/a b.rs"]),
+                changes(&["src/it's.rs"]),
+            ]
+        );
     }
 
     #[test]

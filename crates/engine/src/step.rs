@@ -94,12 +94,19 @@ impl RunFacts {
     }
 
     /// What a post-run hook's context carries of these facts for its `outcome`
-    /// parameter (lang-v2 §12.6, §13.8).
-    pub fn post_run(&self) -> PostRun {
+    /// parameter (lang-v2 §12.6, §13.8), `ok` the hook's verdict. When not ok, the error
+    /// is the run's fault, or `failed` for a run judged failed with none — a bare `fail`'s
+    /// spelling.
+    pub fn post_run(&self, ok: bool) -> PostRun {
+        let error = match (&self.outcome, ok) {
+            (_, true) => String::new(),
+            (Signal::Fault(reason), false) => reason.clone(),
+            (_, false) => "failed".to_string(),
+        };
         PostRun {
+            ok,
             duration: self.duration,
-            cost: self.cost,
-            turns: self.turns,
+            error,
         }
     }
 
@@ -160,4 +167,32 @@ pub trait StepsRunner {
     /// An **empty** body is an immediate [`Signal::Proceed`] — a service with no
     /// `init`/`cleanup` (the default) behaves exactly as before.
     fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_post_runs_error_is_the_fault_or_failed_and_empty_when_ok() {
+        let fault = "daemon.afkd:9: command failed: cargo test — ✗ 日本 (exit status 1)";
+        let faulted =
+            RunFacts::of(Signal::Fault(fault.into())).with_duration(Duration::from_millis(90_500));
+        let failed = faulted.post_run(false);
+        assert_eq!(
+            failed,
+            PostRun {
+                ok: false,
+                duration: Duration::from_millis(90_500),
+                error: fault.into(),
+            }
+        );
+        // A run judged failed with no fault of its own (a classify verdict) reads as a
+        // bare `fail` does.
+        assert_eq!(RunFacts::none().post_run(false).error, "failed");
+        // The verdict wins over the signal: a parked run whose attempt faulted is ok.
+        let parked = faulted.post_run(true);
+        assert!(parked.ok);
+        assert_eq!(parked.error, "");
+    }
 }

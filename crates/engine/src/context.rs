@@ -24,6 +24,7 @@ use crate::action::{ActionHandle, PostRun};
 use crate::control::ControlHandle;
 use crate::inbox::Inbox;
 use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream};
+use crate::payload::Payload;
 use crate::report::ReportHandle;
 use crate::sandbox::{SandboxPolicy, SandboxStack};
 use crate::sync::StopToken;
@@ -221,6 +222,11 @@ pub struct RunContext {
     /// The deciding attempt's facts a **post-run** hook's `outcome` parameter is made
     /// of (§12.6, §13.8). `None` everywhere else, where no slot is passed an outcome.
     pub post_run: Option<PostRun>,
+    /// What the trigger passes its run slots after `run` (lang-v2 §12.6): an
+    /// `fswatch`'s changes, a `webhook`'s request, a tracker's claimed item. Stamped by
+    /// the trigger on the base context it hands the runner; `None` for a kind that passes
+    /// nothing more, and in the base `on_start`/`on_stop`, which take nothing.
+    pub payload: Option<Payload>,
     /// The run's `parallel` branch counter (lang-v2 §7.7), shared by every clone of
     /// the context: each branch token is drawn from it, so no two branches anywhere
     /// in one run, across its slots and nested `parallel`s, share a token.
@@ -251,6 +257,7 @@ impl std::fmt::Debug for RunContext {
             .field("claim", &self.claim)
             .field("actions", &self.actions)
             .field("post_run", &self.post_run)
+            .field("payload", &self.payload)
             .field("branch_seq", &self.branch_seq)
             .finish()
     }
@@ -283,6 +290,7 @@ impl RunContext {
             claim: None,
             actions: ActionHandle::noop(),
             post_run: None,
+            payload: None,
             branch_seq: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -377,6 +385,13 @@ impl RunContext {
     /// `outcome` parameter is made of (§12.6, §13.8).
     pub fn with_post_run(mut self, post_run: PostRun) -> Self {
         self.post_run = Some(post_run);
+        self
+    }
+
+    /// A copy of this context carrying `payload` as what the trigger passes its run
+    /// slots after `run` (lang-v2 §12.6).
+    pub fn with_payload(mut self, payload: Payload) -> Self {
+        self.payload = Some(payload);
         self
     }
 

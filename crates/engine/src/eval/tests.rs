@@ -31,6 +31,7 @@ use crate::control::{
 use crate::filesystem::FileSystem;
 use crate::interp::Interpreter;
 use crate::logclock::EpochLogClock;
+use crate::payload::{Item, Payload, WebhookRequest};
 use crate::process::ProcessGroups;
 use crate::run_ref;
 use crate::sandbox::SandboxPolicy;
@@ -46,12 +47,13 @@ use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, Trace
 use crate::worker::RunOutcome;
 
 use super::frame::Frame;
+use super::value::shell_quote;
 use super::{Evaluator, Fault, Seams};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
-/// pre-run hook `on_claim` and a post-run hook `on_done`, each passed the run and the
-/// card, and `on_done` the outcome too.
+/// pre-run hook `on_claim` and post-run hooks `on_done` and `on_fail`, each passed the run
+/// and the card, and the post-run ones the outcome too.
 struct Kanban(PluginSchema);
 
 impl Kanban {
@@ -67,6 +69,7 @@ impl Kanban {
             settings: Schema::new(vec![
                 Key::new("on_claim", hook(Timing::PreRun)),
                 Key::new("on_done", hook(Timing::PostRun)),
+                Key::new("on_fail", hook(Timing::PostRun)),
             ]),
             on_run: run_params(item()),
             claims: true,
@@ -1812,50 +1815,263 @@ fn runtime_arithmetic_matches_the_constant_folder() {
 }
 
 #[test]
-fn a_slot_parameter_is_named_now_and_delivered_by_the_runtime_card() {
-    // lang-v2 §12.6: a slot names what its kind passes, and the runtime card delivers
-    // the run and its payloads. Until then a slot that only names them runs, and one that
-    // reads one fails the run at that statement, after what came before it ran.
-    let named = service("$ echo named 名前 ✓", "").replacen("on_run()", "on_run(run)", 1);
-    let h = Harness::files(&[("daemon.afkd", &named)]);
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(h.commands.seen(), ["echo named 名前 ✓"]);
-
-    let read = service("$ echo first\nid := run.id\n$ echo #{id}", "").replacen(
-        "on_run()",
-        "on_run(run)",
-        1,
-    );
-    let h = Harness::files(&[("daemon.afkd", &read)]);
+fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
+    // lang-v2 §12.6: every run passes its slot `run`, an ordinary value a proc takes.
+    let src = service(
+        "$ echo #{run.id} #{run.scratch_dir}\nnote(run)",
+        "note :: proc(r: afkd.Run) {\n  $ note #{r.id} in #{r.scratch_dir}\n}\n",
+    )
+    .replacen("on_run()", "on_run(run)", 1);
+    let h = Harness::files(&[("daemon.afkd", &src)]);
+    let dirs = [
+        "/scratch/rün 1 ✓",
+        "/home/u/.local/state/afkd/runs/afkd__develop/260930-000705-card-w9LUcJpj-1",
+        "/scratch/it's; $(id) `x`",
+    ];
+    let mut expected = Vec::new();
+    for dir in dirs {
+        let mut ctx = h.ctx();
+        ctx.scratch_dir = dir.into();
+        assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed, "{dir}");
+        // Parity: `run.id` is the leaf `@{run:name}` renders from the same dir, which is
+        // `RunFacts::run_id` and the `afkd runs` RUN column.
+        let id = &run_ref::context_map(Path::new(dir))["name"];
+        let (id, dir) = (shell_quote(id), shell_quote(dir));
+        expected.push(format!("echo {id} {dir}"));
+        expected.push(format!("note {id} in {dir}"));
+    }
+    assert_eq!(h.commands.seen(), expected);
     assert_eq!(
-        h.run(),
-        h.fault(
-            "id := run.id",
-            "slot parameter run is not delivered yet (lang-v2 §12.6)"
-        )
+        h.commands.seen()[0],
+        "echo 'rün 1 ✓' '/scratch/rün 1 ✓'",
+        "the id is the dir's own name"
     );
-    assert_eq!(h.commands.seen(), ["echo first"]);
+}
 
-    // A post-run hook's outcome and card are the same: named is fine, read fails.
+#[test]
+fn changes_reach_an_fswatch_slot() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        r#"package main
+
+watch :: service(fswatch) {
+  paths [ "src", "docs/日本" ]
+  on_run(run, changes) {
+    for c in changes {
+      $ echo changed #{c}
+    }
+    $ echo done
+  }
+}
+
+short :: service(fswatch) {
+  paths [ "src" ]
+  on_run(run) {
+    $ echo #{run.id}
+  }
+}
+"#,
+    )]);
+    let paths = ["/abs/out.txt", "docs/日本/a b.md", "src/it's.rs"];
+    let ctx = h
+        .ctx()
+        .with_payload(Payload::Changes(paths.map(String::from).to_vec()));
+    let watch = &h.service("watch").on_trigger;
+    assert_eq!(h.run_steps(&h.commands, watch, &ctx), Signal::Proceed);
+    // A forced run is passed no changes.
+    let forced = h.ctx().with_payload(Payload::Changes(Vec::new()));
+    assert_eq!(h.run_steps(&h.commands, watch, &forced), Signal::Proceed);
+    // A slot naming fewer parameters than its kind passes still runs.
+    let short = &h.service("short").on_trigger;
+    assert_eq!(h.run_steps(&h.commands, short, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo changed '/abs/out.txt'",
+            "echo changed 'docs/日本/a b.md'",
+            "echo changed 'src/it'\\''s.rs'",
+            "echo done",
+            "echo done",
+            "echo 'run1'",
+        ]
+    );
+}
+
+#[test]
+fn the_request_reaches_a_webhook_slot() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        r#"package main
+
+hook :: service(webhook) {
+  secret "0123456789abcdef0123456789abcdef"
+  on_run(run, request) {
+    event := request.headers["x-forge-event"] ?? "none"
+    $ echo #{request.method} #{request.path} #{event} #{len(request.headers)}
+    $ echo #{request.body}
+  }
+}
+"#,
+    )]);
+    let body = "{\"ref\": \"refs/heads/main\",\r\n \"msg\": \"fix ünï 日本 — it's\"}\n";
+    let request = WebhookRequest {
+        method: "POST".into(),
+        path: "/hook/***?source=forge".into(),
+        body: body.into(),
+        headers: BTreeMap::from([
+            ("x-forge-event".into(), "push".into()),
+            ("accept".into(), "text/plain, application/json".into()),
+        ]),
+    };
+    let on_run = &h.service("hook").on_trigger;
+    let ctx = h.ctx().with_payload(Payload::Request(request));
+    assert_eq!(h.run_steps(&h.commands, on_run, &ctx), Signal::Proceed);
+    // A forced run is passed the empty request.
+    let forced = h
+        .ctx()
+        .with_payload(Payload::Request(WebhookRequest::default()));
+    assert_eq!(h.run_steps(&h.commands, on_run, &forced), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'POST' '/hook/***?source=forge' 'push' '2'".to_string(),
+            format!("echo {}", shell_quote(body)),
+            "echo '' '' 'none' '0'".to_string(),
+            "echo ''".to_string(),
+        ]
+    );
+}
+
+#[test]
+fn outcome_and_item_reach_the_hooks() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        "  on_claim(_, card) {\n    $ echo claimed ✓\n  }\n  on_done(run, card, outcome) {\n    $ echo landed in #{outcome.duration}\n  }",
+        r#"  on_claim(run, card) {
+    $ echo claimed #{card.id} #{card.key} in #{run.id}
+  }
+  on_done(run, card, outcome) {
+    $ echo done #{card.key} #{outcome.ok} #{outcome.duration} #{outcome.error}
+  }
+  on_fail(_, card, outcome) {
+    if !outcome.ok {
+      $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error}
+    }
+  }"#,
     );
     let h = Harness::files(&[("daemon.afkd", &hooks)]);
-    assert_eq!(h.run_hook("on_claim", &h.ctx()), Signal::Proceed);
-    let post_run = PostRun {
+    let item = Payload::Item(Item {
+        id: "7 ✓".into(),
+        key: "card:7 ✓".into(),
+    });
+    let ctx = h.ctx().with_payload(item);
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    let done = PostRun {
+        ok: true,
         duration: Duration::from_millis(90_000),
-        cost: 0.42,
-        turns: Some(12),
+        error: String::new(),
     };
+    assert_eq!(
+        h.run_hook("on_done", &ctx.clone().with_post_run(done)),
+        Signal::Proceed
+    );
+    let error = "daemon.afkd:9: command failed: cargo test — 日本 (exit status 1)\nsecond line";
+    let failed = PostRun {
+        ok: false,
+        duration: Duration::from_millis(1_500),
+        error: error.into(),
+    };
+    assert_eq!(
+        h.run_hook("on_fail", &ctx.with_post_run(failed)),
+        Signal::Proceed
+    );
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo claimed '7 ✓' 'card:7 ✓' in 'run1'".to_string(),
+            "echo done 'card:7 ✓' 'true' '90s' ''".to_string(),
+            format!(
+                "echo failed 'card:7 ✓' after '1500ms': {}",
+                shell_quote(error)
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_base_slot_binds_nothing() {
+    // `on_start()` takes no run: a context carrying a payload passes it nothing.
+    let src = service("$ true", "").replacen(
+        "  on_run() {",
+        "  on_start() {\n    $ echo up ✓\n  }\n  on_run() {",
+        1,
+    );
+    let h = Harness::files(&[("daemon.afkd", &src)]);
+    let ctx = h
+        .ctx()
+        .with_payload(Payload::Changes(vec!["src/a.rs".into()]));
+    assert_eq!(
+        h.run_steps(&h.commands, &h.service("site").init, &ctx),
+        Signal::Proceed
+    );
+    assert_eq!(h.commands.seen(), ["echo up ✓"]);
+}
+
+#[test]
+fn a_named_parameter_the_run_did_not_pass_fails_when_read() {
+    // Only a trigger bug gets here: every trigger stamps what its kind names. A slot that
+    // only names the parameter runs; reading it fails the run at that statement.
+    let hooks = kanban(
+        "import \"@test/kanban\"",
+        "  on_done(run, card, outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.ok}\n  }",
+    );
+    let h = Harness::files(&[("daemon.afkd", &hooks)]);
+    let post_run = PostRun {
+        ok: true,
+        duration: Duration::ZERO,
+        error: String::new(),
+    };
+    // No item stamped: the outcome sits where the card belongs, so `outcome` is past the
+    // end of what was passed.
     assert_eq!(
         h.run_hook("on_done", &h.ctx().with_post_run(post_run)),
         h.fault(
-            "$ echo landed",
-            "slot parameter outcome is not delivered yet (lang-v2 §12.6)"
+            "$ echo #{outcome.ok}",
+            "slot parameter outcome is not passed to this run"
         )
     );
-    assert_eq!(h.commands.seen(), ["echo claimed ✓"]);
+    assert_eq!(h.commands.seen(), ["echo first 'run1'"]);
+}
+
+/// A sandbox that does not list the scratch dir still binds it read-write (lang-v2
+/// §10.1): the lowered policy carries the run's scratch dir as a deferred reference, and
+/// the spawn chokepoint binds it against the run's own context
+/// (`afkd-sandbox`'s `deferred_scratch_ref_resolves_to_the_current_run_at_spawn`).
+#[test]
+fn a_sandbox_omitting_scratch_still_binds_it() {
+    let src = service(
+        "$ echo unconfined\nwith sandbox(jail) {\n  $ touch #{run.scratch_dir}/x\n}",
+        "jail :: sandbox {\n  read_only [ \"/usr/\" ]\n  network none\n}\n",
+    )
+    .replacen("on_run()", "on_run(run)", 1);
+    let h = Harness::files(&[("daemon.afkd", &src)]);
+    let mut ctx = h.ctx();
+    ctx.scratch_dir = "/scratch/rün 1 ✓".into();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo unconfined", "touch '/scratch/rün 1 ✓'/x"]
+    );
+    let stacks = h.commands.sandbox_stacks();
+    let [policy] = stacks[1].as_slice() else {
+        panic!("one sandbox: {stacks:?}");
+    };
+    let binds: Vec<String> = policy
+        .policy()
+        .list("read_write")
+        .iter()
+        .map(|raw| afkd_config::bind_run_context(raw, &ctx.run_context_map()).unwrap())
+        .collect();
+    assert_eq!(binds, ["/scratch/rün 1 ✓"]);
 }
 
 #[test]
@@ -2107,33 +2323,59 @@ fn a_send_read_through_ok_does_not() {
     assert_eq!(h.commands.seen(), ["echo no"]);
 }
 
+/// §9.4's three modes, as the key each agent's worker keeps its conversation under and
+/// the `(service, agent, claim)` triple the claude and codex workers fold it with
+/// (`plan_session`, whose own tests pin the folding per mode): `none` has no key, a cold
+/// start every send; `per_claim` is the claim's thread; `shared` is one constant key.
 #[test]
-fn session_per_claim_keys_by_claim_and_service() {
-    let src = service("r := builder <- \"groom the card\"\n$ echo #{r.ok}", "")
-        .replacen(
-            "package main\n",
-            "package main\n\nimport \"@test/kanban\"\n",
-            1,
-        )
-        .replacen("service(manual)", "service(kanban)", 1)
-        + "\nbuilder :: agent(claude) {\n  session per_claim\n}\n";
+fn session_none_per_claim_and_shared_key_by_service_and_agent() {
+    let src = service(
+        "a := cold <- \"one\"\nb := groomer <- \"two\"\nc := keeper <- \"three\"\n$ echo #{a.ok} #{b.ok} #{c.ok}",
+        "",
+    )
+    .replacen(
+        "package main\n",
+        "package main\n\nimport \"@test/kanban\"\n",
+        1,
+    )
+    .replacen("service(manual)", "service(kanban)", 1)
+        + "\ncold :: agent(claude) {\n  session none\n}\n\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
     let h = Harness::files(&[("daemon.afkd", &src)]);
-    // The key the claude and codex workers resolve against the task's claim.
-    let builder = h
-        .config
-        .agents
-        .iter()
-        .find(|a| a.name == "builder")
-        .unwrap();
-    assert_eq!(builder.settings.scalar("session"), Ok("@{run:thread}"));
+    let session = |name: &str| {
+        let agent = h.config.agents.iter().find(|a| a.name == name).unwrap();
+        agent.settings.scalar("session").ok().map(str::to_string)
+    };
+    assert_eq!(session("cold"), None);
+    assert_eq!(session("groomer").as_deref(), Some("@{run:thread}"));
+    assert_eq!(session("keeper").as_deref(), Some("shared"));
     let mut ctx = h.ctx();
     ctx.claim = Some("card 42: fix ünï".into());
-    h.worker.push(RunOutcome::finished());
+    for _ in 0..3 {
+        h.worker.push(RunOutcome::finished());
+    }
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
-    let task = &h.worker.tasks()[0];
-    assert_eq!(task.claim.as_deref(), Some("card 42: fix ünï"));
-    assert_eq!(task.service_name.as_deref(), Some("site"));
-    assert_eq!(task.agent_name, "builder");
+    let sent: Vec<_> = h
+        .worker
+        .tasks()
+        .iter()
+        .map(|task| {
+            (
+                task.service_name.clone(),
+                task.agent_name.clone(),
+                task.claim.clone(),
+            )
+        })
+        .collect();
+    let claim = Some("card 42: fix ünï".to_string());
+    let site = Some("site".to_string());
+    assert_eq!(
+        sent,
+        [
+            (site.clone(), "cold".to_string(), claim.clone()),
+            (site.clone(), "groomer".to_string(), claim.clone()),
+            (site, "keeper".to_string(), claim),
+        ]
+    );
 }
 
 #[test]

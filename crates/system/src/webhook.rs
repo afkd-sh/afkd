@@ -1,13 +1,23 @@
 //! The real [`WebhookSource`] adapter: a shared inbound HTTP doorbell over a hand-rolled
-//! blocking accept loop (ADR-0055, amended 2026-09-08).
+//! blocking accept loop (ADR-0055, amended 2026-09-08 and 2026-09-30).
 //!
 //! This is the **only** place in the system that binds an inbound socket. The engine
-//! defines the [`WebhookSource`] port and owns the run policy (run once, coalesce a
-//! burst — [`afkd_engine::webhook`]); this adapter is the **dumb source**: it binds one
+//! defines the [`WebhookSource`] port and owns the run policy (run once per delivery —
+//! [`afkd_engine::webhook`]); this adapter is the **dumb source**: it binds one
 //! port (`127.0.0.1:8787` by default, or whatever `listen` names — bound as-is),
 //! authenticates each request against the registered ids, and rings the
-//! doorbell of the matching id's channel. The request body is **ignored** (doorbell
-//! only), so no untrusted external data reaches the engine.
+//! doorbell of the matching id with the request that rang it: its method, its path with
+//! the id redacted, its headers, and a body of at most [`MAX_BODY`] bytes, which a v2
+//! `on_run(run, request)` is passed (lang-v2 §13.6).
+//!
+//! ## One request per id, however many arrive (the latest wins)
+//!
+//! A run can take hours, and an id may be rung any number of times meanwhile — a busy
+//! repo, a forge's retry storm, a leaked secret. So what an id retains is bounded **at
+//! dispatch**, not where it is consumed: its [`Doorbell`] holds one latest request, which
+//! each authenticated request overwrites, and a one-deep ring. A burst therefore costs one
+//! request (≤ [`MAX_BODY`] of body plus a head of ≤ [`MAX_HEAD`]) and runs once, with the
+//! last request of the burst.
 //!
 //! ## One shared server, many ids (the deviation from `watch`)
 //!
@@ -26,7 +36,10 @@
 //! A request to `/hook/<id>` is authenticated iff `<id>` **constant-time** matches a
 //! registered id ([`ct_eq`]). afkd generates no id and stores no separate token — the
 //! unguessable path *is* the authorization. A non-match is a uniform `404` (so the
-//! endpoint is not an id-existence oracle) and never reaches the engine.
+//! endpoint is not an id-existence oracle) and never reaches the engine. The body is read
+//! **before** the id is matched, for a right and a wrong id alike, so how long the server
+//! waits on a body says nothing about the id either; and the id never leaves this module
+//! — the path the engine sees reads `/hook/***`.
 //!
 //! ## Why the loop is hand-rolled, and what it bounds
 //!
@@ -60,11 +73,12 @@
 //! Each `next_delivery` blocks on its channel in short polls so a flipped [`StopToken`]
 //! drains promptly; the same poll is what notices a dead endpoint.
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -73,12 +87,12 @@ use nix::libc;
 
 use afkd_engine::secret::ct_eq;
 use afkd_engine::sync::{lock, read_lock, write_lock, StopToken, STOP_POLL};
-use afkd_engine::webhooksource::{DeliveryOutcome, WebhookSource};
+use afkd_engine::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 
-/// The largest request body the server will accept before dispatching (64 KiB). The
-/// body is **never read into a decision** (doorbell), but a client must not tie up a
-/// handler with an unbounded upload — an over-cap `Content-Length` is rejected `413`
-/// before the id is even matched, so the cap is not an id oracle either.
+/// The largest request body the server will accept (64 KiB). The body is read into the
+/// delivery, bounded by this cap, and never into a decision: a client must not tie up a
+/// handler or the daemon's memory with an unbounded upload — an over-cap `Content-Length`
+/// is rejected `413` before the id is even matched, so the cap is not an id oracle either.
 const MAX_BODY: usize = 64 * 1024;
 
 /// The largest request head (request line + headers) the server will read (16 KiB).
@@ -86,7 +100,8 @@ const MAX_BODY: usize = 64 * 1024;
 /// not be distinguishable from a merely wrong one — rather than a silent close.
 const MAX_HEAD: usize = 16 * 1024;
 
-/// How long one connection has, in total, to deliver a complete request head. This is a
+/// How long one connection has, in total, to deliver a complete request head and its
+/// declared body. This is a
 /// **whole-connection deadline**, not a per-read timeout: the socket's read timeout is
 /// re-armed with the *remaining* budget before every read, so a peer dribbling a byte at
 /// a time is evicted at the deadline rather than living forever behind a timeout that
@@ -95,8 +110,8 @@ const MAX_HEAD: usize = 16 * 1024;
 /// live link, so 2s is generous for a forge and prompt for a slowloris.
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// One id's doorbell: the channel the accept thread rings, plus how many live
-/// [`WebhookRegistration`]s hold the id.
+/// One id's route: its [`Doorbell`] — the channel the accept thread rings and the latest
+/// request it carries — plus how many live [`WebhookRegistration`]s hold the id.
 ///
 /// The refcount exists because a cold reload rebuilds **every** service's trigger before it
 /// decides which of those builds to keep, so the same id is legitimately held twice for the
@@ -106,14 +121,33 @@ const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// receiver disconnected (it drained and stopped) and the throwaway build's `drop` then took
 /// the id out of the table altogether, so every request 404'd until the daemon restarted.
 /// The entry is therefore created once per id and removed only when the last holder drops,
-/// and the receiver is **shared** rather than re-minted: whichever registration is armed
-/// consumes the doorbell, and a delivery is never routed into a channel nobody reads.
+/// and the doorbell is **shared** rather than re-minted: whichever registration is armed
+/// consumes it, and a delivery is never routed into a channel nobody reads.
 struct Route {
-    tx: Sender<()>,
+    /// Rings [`Doorbell::rx`]: a one-deep channel, so a ring already pending is the whole
+    /// backlog.
+    tx: SyncSender<()>,
     /// Shared with every live registration of this id, so a reload's throwaway build
-    /// cannot orphan the queue the running trigger is blocked on.
-    rx: Arc<Mutex<Receiver<()>>>,
+    /// cannot orphan the doorbell the running trigger is blocked on.
+    bell: Arc<Doorbell>,
     holders: usize,
+}
+
+/// What one id retains between its requests and the run they start: the latest request,
+/// and the receiving end of its one-deep ring.
+///
+/// [`dispatch`] **overwrites** `latest` and then rings; a ring that finds the channel full
+/// is already pending, so it is dropped — the pending ring will deliver this request. The
+/// consumer takes `latest` only **after** it received a ring. So a ring never outruns its
+/// request (the request is written first), and a request is never stranded: either its
+/// ring is still pending, or a later wake already took it. A wake that finds `latest`
+/// empty is spurious — its request went out with the wake before — and waits again.
+struct Doorbell {
+    /// The request of the latest authenticated delivery not yet taken.
+    latest: Mutex<Option<WebhookRequest>>,
+    /// The ring, behind a `Mutex` so the handle is `Sync` (the supervisor holds the trigger
+    /// across a scoped thread).
+    rx: Mutex<Receiver<()>>,
 }
 
 /// The shared id → doorbell routing table, shared between the [`WebhookRegistry`]
@@ -160,7 +194,7 @@ impl WebhookRegistry {
     }
 
     /// Register `id` and return the [`WebhookSource`] a webhook trigger blocks on. Mints
-    /// `id`'s doorbell [`Route`] on the first registration (so the accept thread, whether
+    /// `id`'s [`Route`] and its [`Doorbell`] on the first registration (so the accept thread, whether
     /// already running or bound later, can reach it) or joins the existing one, and hands
     /// back a handle that releases its hold on `id` on drop.
     ///
@@ -168,22 +202,25 @@ impl WebhookRegistry {
     /// replacing it: a reload holds the same id twice (see [`Route`]), and evicting the live
     /// sender there disconnected the running trigger.
     pub fn register(self: &Arc<Self>, id: &str) -> Box<dyn WebhookSource + Send + Sync> {
-        let rx = {
+        let bell = {
             let mut routes = write_lock(&self.routes);
             let route = routes.entry(id.to_string()).or_insert_with(|| {
-                let (tx, rx) = std::sync::mpsc::channel();
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
                 Route {
                     tx,
-                    rx: Arc::new(Mutex::new(rx)),
+                    bell: Arc::new(Doorbell {
+                        latest: Mutex::new(None),
+                        rx: Mutex::new(rx),
+                    }),
                     holders: 0,
                 }
             });
             route.holders += 1;
-            Arc::clone(&route.rx)
+            Arc::clone(&route.bell)
         };
         Box::new(WebhookRegistration {
             id: id.to_string(),
-            rx,
+            bell,
             registry: Arc::clone(self),
         })
     }
@@ -231,18 +268,17 @@ impl WebhookRegistry {
 }
 
 /// A registration handle bound to one id on the shared server — the [`WebhookSource`] a
-/// webhook trigger blocks on. Holds the receiving end of its id's doorbell channel and a
-/// clone of the shared registry (to lazily arm the server and to RAII-unregister on drop).
+/// webhook trigger blocks on. Holds its id's [`Doorbell`] and a clone of the shared
+/// registry (to lazily arm the server and to RAII-unregister on drop).
 pub(crate) struct WebhookRegistration {
     id: String,
-    /// The receiving end of this id's doorbell channel, behind a `Mutex` so the handle is
-    /// `Sync` (the supervisor holds the trigger across a scoped thread) and `Arc`-shared
-    /// with any sibling registration of the same id (see [`Route`]).
-    rx: Arc<Mutex<Receiver<()>>>,
+    /// This id's doorbell, `Arc`-shared with any sibling registration of the same id (see
+    /// [`Route`]).
+    bell: Arc<Doorbell>,
     registry: Arc<WebhookRegistry>,
 }
 
-/// The shared doorbell receiver, unless a sibling registration of the same id currently
+/// The shared doorbell ring, unless a sibling registration of the same id currently
 /// holds it. Poison-tolerant like [`lock`], but never *blocks*: a blocking wait here would
 /// park past the [`StopToken`] the caller polls.
 fn try_hold(rx: &Mutex<Receiver<()>>) -> Option<MutexGuard<'_, Receiver<()>>> {
@@ -285,7 +321,7 @@ impl WebhookSource for WebhookRegistration {
             // Contended only when two *armed* triggers share one id (a config that declares
             // the same id twice): a reload's second holder never reads. Back off rather than
             // block, so stop stays responsive either way.
-            let Some(rx) = try_hold(&self.rx) else {
+            let Some(rx) = try_hold(&self.bell.rx) else {
                 if let Some(cause) = server.death() {
                     return self.lost(&cause);
                 }
@@ -295,12 +331,13 @@ impl WebhookSource for WebhookRegistration {
             // Block until the next authenticated request rings this id's doorbell, waking
             // every STOP_POLL to re-check stop and the endpoint's liveness.
             match rx.recv_timeout(STOP_POLL) {
-                Ok(()) => {
-                    // Drain whatever else buffered so a burst during an in-flight run
-                    // coalesces to one `Delivered` (the single-slot rule, ADR-0016 §4).
-                    while rx.try_recv().is_ok() {}
-                    return DeliveryOutcome::Delivered;
-                }
+                // A burst during an in-flight run left one ring and its last request, so
+                // it is one `Delivered` (the single-slot rule, ADR-0016 §4). An empty slot
+                // is a spurious ring (see [`Doorbell`]): wait for the next.
+                Ok(()) => match lock(&self.bell.latest).take() {
+                    Some(request) => return DeliveryOutcome::Delivered(request),
+                    None => continue,
+                },
                 // The doorbell is quiet: only now ask whether it still exists, so a
                 // delivery that landed just before the endpoint died is still delivered.
                 Err(RecvTimeoutError::Timeout) => match server.death() {
@@ -570,9 +607,9 @@ impl Deadline {
     }
 }
 
-/// Serve one connection: read its head under `budget`, answer, and close. Exactly one
-/// request per connection (the response says `Connection: close`), which is what makes the
-/// budget a bound on the connection's whole life.
+/// Serve one connection: read its head and body under `budget`, answer, and close. Exactly
+/// one request per connection (the response says `Connection: close`), which is what makes
+/// the budget a bound on the connection's whole life.
 fn serve_connection(stream: TcpStream, routes: &Routes, budget: Duration) {
     // A read timeout is meaningless on a non-blocking socket. Linux does not inherit
     // `O_NONBLOCK` across `accept`, but say so rather than depend on it.
@@ -588,7 +625,11 @@ fn serve_connection(stream: TcpStream, routes: &Routes, budget: Duration) {
         return;
     };
     let status = match head {
-        Head::Complete(lines) => classify(&lines, routes),
+        // A body that never completes is the same eviction as a head that never does.
+        Head::Complete(lines) => match classify(&lines, &mut reader, &deadline, routes) {
+            Some(status) => status,
+            None => return,
+        },
         Head::Rejected => 404,
     };
     let mut stream = reader.into_inner();
@@ -685,16 +726,16 @@ fn read_head_line(
 
 /// What a request's `Content-Length` says about its body.
 enum Length {
-    /// Absent, or within [`MAX_BODY`].
-    Bounded,
+    /// Within [`MAX_BODY`]: this many bytes, 0 when absent.
+    Bounded(usize),
     /// Over [`MAX_BODY`] — a `413`, decided before the id is looked at.
     Over,
     /// Present but not a number: a body that cannot be measured cannot be bounded.
     Unparseable,
 }
 
-/// The declared body length's verdict. Header names are matched case-insensitively; the
-/// **first** `Content-Length` decides, and the body itself is never read.
+/// The declared body length's verdict. Header names are matched case-insensitively, and
+/// the **first** `Content-Length` decides.
 fn content_length(headers: &[String]) -> Length {
     for header in headers {
         let Some((name, value)) = header.split_once(':') else {
@@ -705,46 +746,114 @@ fn content_length(headers: &[String]) -> Length {
         }
         return match value.trim().parse::<usize>() {
             Ok(len) if len > MAX_BODY => Length::Over,
-            Ok(_) => Length::Bounded,
+            Ok(len) => Length::Bounded(len),
             Err(_) => Length::Unparseable,
         };
     }
-    Length::Bounded
+    Length::Bounded(0)
 }
 
-/// Authenticate one request head and decide its status. A `POST`/`GET` to `/hook/<id>`
-/// whose `<id>` constant-time matches a registered id rings that doorbell and answers
-/// `200`; every other request — wrong method, malformed path, or an unknown id — gets a
-/// uniform `404` (so the endpoint is not an id-existence oracle); an oversize declared
-/// body is rejected `413` **before** the id is matched (see [`MAX_BODY`]), so the cap is
-/// not an oracle either. The body is never read.
-fn classify(head: &[String], routes: &Routes) -> u16 {
+/// Authenticate one request and decide its status, reading its body from `reader`. A
+/// `POST`/`GET` to `/hook/<id>` whose `<id>` constant-time matches a registered id rings
+/// that doorbell with the request and answers `200`; every other request — wrong method,
+/// malformed path, or an unknown id — gets a uniform `404` (so the endpoint is not an
+/// id-existence oracle); an oversize declared body is rejected `413` **before** the id is
+/// matched (see [`MAX_BODY`]), so the cap is not an oracle either.
+///
+/// The declared body is read after the `/hook/` prefix is stripped and **before** the id is
+/// matched, for every request that got that far, so whether the server waits on a body
+/// does not depend on the id. `None` when the peer stopped before its body was complete:
+/// no response, as for a half-sent head.
+fn classify(
+    head: &[String],
+    reader: &mut BufReader<TcpStream>,
+    deadline: &Deadline,
+    routes: &Routes,
+) -> Option<u16> {
     let Some((request_line, headers)) = head.split_first() else {
-        return 404;
+        return Some(404);
     };
-    match content_length(headers) {
-        Length::Over => return 413,
-        Length::Unparseable => return 404,
-        Length::Bounded => {}
-    }
+    let length = match content_length(headers) {
+        Length::Over => return Some(413),
+        Length::Unparseable => return Some(404),
+        Length::Bounded(length) => length,
+    };
     let mut parts = request_line.split(' ');
     let (Some(method), Some(target)) = (parts.next(), parts.next()) else {
-        return 404;
+        return Some(404);
     };
     if !matches!(method, "GET" | "POST") {
-        return 404;
+        return Some(404);
     }
     // Strip any query string, then take the id after the `/hook/` prefix. Nothing is
     // percent-decoded: the id is matched exactly as it was sent.
-    let path = target.split('?').next().unwrap_or("");
-    let Some(candidate) = path.strip_prefix("/hook/").filter(|id| !id.is_empty()) else {
-        return 404;
+    let (path, query) = match target.split_once('?') {
+        Some((path, query)) => (path, Some(query)),
+        None => (target, None),
     };
-    if dispatch(routes, candidate) {
+    let Some(candidate) = path.strip_prefix("/hook/").filter(|id| !id.is_empty()) else {
+        return Some(404);
+    };
+    let body = read_body(reader, deadline, length)?;
+    let request = WebhookRequest {
+        method: method.to_string(),
+        path: query.map_or_else(|| "/hook/***".to_string(), |q| format!("/hook/***?{q}")),
+        body: String::from_utf8_lossy(&body).into_owned(),
+        headers: header_map(headers),
+    };
+    Some(if dispatch(routes, candidate, request) {
         200
     } else {
         404
+    })
+}
+
+/// Read exactly `length` body bytes, re-arming the read timeout with the connection's
+/// **remaining** budget before every fill, as the head is read. `None` when the peer stopped
+/// short: EOF, a reset, or the budget ran out.
+fn read_body(
+    reader: &mut BufReader<TcpStream>,
+    deadline: &Deadline,
+    length: usize,
+) -> Option<Vec<u8>> {
+    let mut body = Vec::with_capacity(length);
+    while body.len() < length {
+        if !deadline.arm_read(reader.get_ref()) {
+            return None;
+        }
+        let available = match reader.fill_buf() {
+            Ok(available) => available,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if available.is_empty() {
+            return None;
+        }
+        let take = available.len().min(length - body.len());
+        body.extend_from_slice(&available[..take]);
+        reader.consume(take);
     }
+    Some(body)
+}
+
+/// The request's headers as a request value carries them: by lower-cased name, each value
+/// trimmed, a repeated header's values joined with `", "` in the order sent. A line with no
+/// `:` is not a header and is skipped.
+fn header_map(headers: &[String]) -> BTreeMap<String, String> {
+    let mut map: BTreeMap<String, String> = BTreeMap::new();
+    for header in headers {
+        let Some((name, value)) = header.split_once(':') else {
+            continue;
+        };
+        let (name, value) = (name.trim().to_ascii_lowercase(), value.trim());
+        map.entry(name)
+            .and_modify(|joined| {
+                joined.push_str(", ");
+                joined.push_str(value);
+            })
+            .or_insert_with(|| value.to_string());
+    }
+    map
 }
 
 /// Write the whole response: a status line, an empty entity, and `Connection: close` —
@@ -767,9 +876,11 @@ fn write_status(stream: &mut TcpStream, status: u16) -> io::Result<()> {
 ///
 /// Closing a socket that still has unread data in its receive queue makes Linux send an
 /// RST, which destroys the response we just wrote — for exactly the clients that matter, a
-/// forge posting a JSON body. The discard runs strictly **after** the response is written
-/// and the write half is closed, so no byte of a body can reach a decision, be matched,
-/// logged, or influence the status: the doorbell still never reads a body.
+/// forge posting a JSON body. What is left to discard is what arrives **past** the declared
+/// body — a peer that sent more than its `Content-Length`, a chunked body nobody decodes,
+/// or the body of a request refused before it was read. The discard runs strictly
+/// **after** the response is written and the write half is closed, so none of it can reach
+/// a decision, be matched, logged, or influence the status.
 fn lingering_close(stream: TcpStream, deadline: &Deadline) {
     let _ = stream.shutdown(Shutdown::Write);
     let mut scratch = [0u8; 4096];
@@ -785,16 +896,24 @@ fn lingering_close(stream: TcpStream, deadline: &Deadline) {
     }
 }
 
-/// Ring the doorbell of the registered id that constant-time matches `candidate`,
-/// returning whether one did. The match is [`ct_eq`], not a `HashMap` lookup, so a
-/// near-miss cannot be recovered byte-by-byte through a timing oracle.
-fn dispatch(routes: &Routes, candidate: &str) -> bool {
+/// Ring the doorbell of the registered id that constant-time matches `candidate` with
+/// `request`, returning whether one did. The match is [`ct_eq`], not a `HashMap` lookup,
+/// so a near-miss cannot be recovered byte-by-byte through a timing oracle.
+///
+/// The request **replaces** any the id still holds, and a ring already pending is the
+/// ring for it (see [`Doorbell`]): however many arrive while a run is in flight, the id
+/// retains one request and one ring.
+fn dispatch(routes: &Routes, candidate: &str, request: WebhookRequest) -> bool {
     let map = read_lock(routes);
     for (id, route) in map.iter() {
         if ct_eq(id.as_bytes(), candidate.as_bytes()) {
+            *lock(&route.bell.latest) = Some(request);
             // A receiver gone (the trigger dropped) is harmless — the id would have been
-            // unregistered; treat a send failure as "not delivered".
-            return route.tx.send(()).is_ok();
+            // unregistered; treat it as "not delivered".
+            return match route.tx.try_send(()) {
+                Ok(()) | Err(TrySendError::Full(())) => true,
+                Err(TrySendError::Disconnected(())) => false,
+            };
         }
     }
     false
@@ -1027,7 +1146,15 @@ mod tests {
     /// (internally polling `stop` every `STOP_POLL`) until a terminal outcome — a `Delivered`
     /// (the awaited request) or an `Interrupted` (stop/disconnect) — so one call suffices.
     fn drain_for_run(source: &dyn WebhookSource, stop: &StopToken) -> bool {
-        matches!(source.next_delivery(stop), DeliveryOutcome::Delivered)
+        delivered(source, stop).is_some()
+    }
+
+    /// The request of the next delivery, or `None` when it did not run.
+    fn delivered(source: &dyn WebhookSource, stop: &StopToken) -> Option<WebhookRequest> {
+        match source.next_delivery(stop) {
+            DeliveryOutcome::Delivered(request) => Some(request),
+            _ => None,
+        }
     }
 
     #[test]
@@ -1090,14 +1217,25 @@ mod tests {
 
         let ran = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_run(live.as_ref(), &stop)
+            move || delivered(live.as_ref(), &stop)
         });
-        let status = post(bound.addr, "/hook/live-long-secret");
+        let body = "{\"after\": \"reload ✓\"}";
+        let status = raw_request(
+            bound.addr,
+            &format!(
+                "POST /hook/live-long-secret HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            ),
+        );
         assert!(
             status.contains("200"),
             "the rebuilt-and-dropped id still routes, got {status:?}"
         );
-        assert!(ran.join().unwrap(), "and its live source still runs");
+        let request = ran.join().unwrap().expect("its live source still runs");
+        assert_eq!(
+            request.body, body,
+            "and it carries the request, body intact"
+        );
 
         stop.stop();
         bound.registry.shutdown();
@@ -1141,9 +1279,10 @@ mod tests {
 
     #[test]
     fn the_route_goes_only_when_the_last_holder_drops() {
-        // No armed source needed: the doorbell channel is unbounded and its receiver lives in
-        // the `Route`, so a delivery is accepted (`200`) whenever *any* holder is registered,
-        // read or not. That makes the refcount the only thing under test here.
+        // No armed source needed: a ring already pending is the ring for a later request, and
+        // the doorbell lives in the `Route`, so a delivery is accepted (`200`) whenever *any*
+        // holder is registered, read or not. That makes the refcount the only thing under
+        // test here.
         let bound = bound(&["paired-long-secret"]);
         let second = bound.registry.register("paired-long-secret");
 
@@ -1580,9 +1719,12 @@ mod tests {
         }
         // Exactly at the cap is not over it, and a length nobody can parse is the uniform
         // 404 (a body that cannot be measured cannot be bounded).
+        let at_the_cap = "日".repeat(MAX_BODY / 3) + &"x".repeat(MAX_BODY % 3);
         assert!(raw_request(
             bound.addr,
-            &format!("POST /hook/{ID} HTTP/1.1\r\nHost: x\r\nContent-Length: {MAX_BODY}\r\n\r\n"),
+            &format!(
+                "POST /hook/{ID} HTTP/1.1\r\nHost: x\r\nContent-Length: {MAX_BODY}\r\n\r\n{at_the_cap}"
+            ),
         )
         .contains("200"));
         assert!(raw_request(
@@ -1593,39 +1735,273 @@ mod tests {
         bound.registry.shutdown();
     }
 
+    /// A POST whose request line, headers and body are all the awkward kind: a query
+    /// string, a repeated header, a header name in mixed case, and a JSON body of CRLF and
+    /// unicode lines sized exactly by its `Content-Length` in bytes.
+    const RICH_BODY: &str =
+        "{\"ref\": \"refs/heads/main\",\r\n \"msg\": \"fix ünï 日本 — it's \\\"done\\\"\"}\r\n";
+
+    fn rich_post(target: &str) -> String {
+        format!(
+            "POST {target} HTTP/1.1\r\nHost: git.example\r\nX-Forge-Event: push\r\nAccept: text/plain\r\naccept:  application/json \r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{RICH_BODY}",
+            RICH_BODY.len()
+        )
+    }
+
     #[test]
-    fn a_declared_body_is_never_read() {
-        // The sharpest form of "the body is never read": a request that DECLARES a body and
-        // then sends none at all is still answered — and runs — promptly. A server that
-        // waited on the body could not answer this at all.
+    fn a_post_arrives_as_its_request_with_the_id_redacted() {
         const ID: &str = "b7c1f0a94e2d8c3b5a6f7e8d9c0b1a2f3e4d5c6b7a8998776655443322110ff2";
-        let mut bound = bound_under(&[ID], TEST_BUDGET);
+        let mut bound = bound(&[ID]);
         let source = bound.source(0);
         let stop = StopToken::new();
         let ran = std::thread::spawn({
             let stop = stop.clone();
-            move || drain_for_run(source.as_ref(), &stop)
+            move || delivered(source.as_ref(), &stop)
         });
-
-        let mut peer = TcpStream::connect(bound.addr).unwrap();
-        peer.write_all(
-            format!("POST /hook/{ID} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\n").as_bytes(),
-        )
-        .unwrap();
-        peer.flush().unwrap();
-        let started = Instant::now();
-        let status = raw_on(&peer, "");
-        assert!(
-            status.contains("200"),
-            "a declared-but-unsent body does not hold the answer, got {status:?}"
+        let status = raw_request(bound.addr, &rich_post(&format!("/hook/{ID}?source=forge")));
+        assert!(status.contains("200"), "{status:?}");
+        let request = ran.join().unwrap().expect("the request rang the doorbell");
+        assert_eq!(
+            request,
+            WebhookRequest {
+                method: "POST".into(),
+                path: "/hook/***?source=forge".into(),
+                body: RICH_BODY.into(),
+                headers: BTreeMap::from([
+                    ("accept".into(), "text/plain, application/json".into()),
+                    ("content-length".into(), RICH_BODY.len().to_string()),
+                    ("content-type".into(), "application/json".into()),
+                    ("host".into(), "git.example".into()),
+                    ("x-forge-event".into(), "push".into()),
+                ]),
+            }
         );
         assert!(
-            started.elapsed() < TEST_BUDGET,
-            "and it is answered inside the read budget, not at its expiry"
+            !format!("{request:?}").contains(ID),
+            "the secret never leaves the adapter"
         );
-        assert!(ran.join().unwrap(), "and the doorbell rang");
 
+        // A bare GET has no body and no query.
+        let mut bound = bound;
+        drop(bound.sources.drain(..));
+        let source = bound.registry.register(ID);
+        let ran = std::thread::spawn({
+            let stop = stop.clone();
+            move || delivered(source.as_ref(), &stop)
+        });
+        let get = format!("GET /hook/{ID} HTTP/1.1\r\nHost: x\r\n\r\n");
+        assert!(raw_request(bound.addr, &get).contains("200"));
+        let request = ran.join().unwrap().expect("a GET rings too");
+        assert_eq!(
+            (
+                request.method.as_str(),
+                request.path.as_str(),
+                request.body.as_str()
+            ),
+            ("GET", "/hook/***", "")
+        );
         stop.stop();
         bound.registry.shutdown();
+    }
+
+    #[test]
+    fn a_body_sent_after_its_head_still_arrives() {
+        // A forge that writes the head, then the body a moment later, inside the budget.
+        const ID: &str = "split-long-secret";
+        let mut bound = bound(&[ID]);
+        let source = bound.source(0);
+        let stop = StopToken::new();
+        let ran = std::thread::spawn({
+            let stop = stop.clone();
+            move || delivered(source.as_ref(), &stop)
+        });
+        let raw = rich_post(&format!("/hook/{ID}"));
+        let (head, body) = raw.split_at(raw.find("\r\n\r\n").unwrap() + 4);
+        let mut peer = TcpStream::connect(bound.addr).unwrap();
+        peer.write_all(head.as_bytes()).unwrap();
+        peer.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        // Split mid-character too: the body is bytes until it is whole.
+        let (first, rest) = body.as_bytes().split_at(body.find('日').unwrap() + 1);
+        peer.write_all(first).unwrap();
+        peer.flush().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        peer.write_all(rest).unwrap();
+        let status = raw_on(&peer, "");
+        assert!(status.contains("200"), "{status:?}");
+        assert_eq!(ran.join().unwrap().map(|r| r.body), Some(RICH_BODY.into()));
+        stop.stop();
+        bound.registry.shutdown();
+    }
+
+    #[test]
+    fn a_declared_body_never_sent_is_evicted_for_a_right_and_a_wrong_id_alike() {
+        // The body is read before the id is matched, so a peer that declares a body and
+        // sends none is evicted without an answer — whether or not its id is right. The
+        // server's wait on a body is therefore no id oracle, and nothing is delivered.
+        const ID: &str = "b7c1f0a94e2d8c3b5a6f7e8d9c0b1a2f3e4d5c6b7a8998776655443322110ff2";
+        let mut bound = bound_under(&[ID], TEST_BUDGET);
+        let source = Arc::new(bound.source(0));
+        for id in [ID, "wrong-long-secret"] {
+            let mut peer = TcpStream::connect(bound.addr).unwrap();
+            peer.write_all(
+                format!("POST /hook/{id} HTTP/1.1\r\nHost: x\r\nContent-Length: 5\r\n\r\nab")
+                    .as_bytes(),
+            )
+            .unwrap();
+            peer.flush().unwrap();
+            let waited = wait_for_close(&peer, TEST_BUDGET * 20);
+            assert!(
+                waited < TEST_BUDGET * 10,
+                "{id}: evicted on the budget ({waited:?})"
+            );
+        }
+        let stop = StopToken::new();
+        let stopper = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(STOP_POLL * 3);
+                stop.stop();
+            }
+        });
+        assert_eq!(
+            next_delivery_within(&source, &stop, Duration::from_secs(5)),
+            DeliveryOutcome::Interrupted,
+            "a request whose body never came rang nothing"
+        );
+        stopper.join().unwrap();
+        bound.registry.shutdown();
+    }
+
+    #[test]
+    fn a_burst_while_nothing_consumes_retains_one_request() {
+        // The bound on what an id holds while its run is in flight: fifty authenticated
+        // requests, nobody reading. Each is accepted, the id holds the LAST one and a single
+        // pending ring — the channel's whole capacity — and the next delivery is that last
+        // request, with no stale backlog behind it.
+        let registry = WebhookRegistry::new("127.0.0.1:1".parse().unwrap());
+        let source = Arc::new(registry.register("burst-long-secret"));
+        let request = |i: usize| WebhookRequest {
+            method: "POST".into(),
+            path: "/hook/***".into(),
+            body: format!("req #{i} ✓"),
+            headers: BTreeMap::new(),
+        };
+        for i in 1..=50 {
+            assert!(
+                dispatch(&registry.routes, "burst-long-secret", request(i)),
+                "request {i} is accepted"
+            );
+        }
+        {
+            let routes = read_lock(&registry.routes);
+            let route = &routes["burst-long-secret"];
+            assert_eq!(*lock(&route.bell.latest), Some(request(50)));
+            assert!(
+                matches!(route.tx.try_send(()), Err(TrySendError::Full(()))),
+                "one ring is pending, and it is the whole backlog"
+            );
+        }
+        // Arm over an idle listener so `next_delivery` has a live endpoint to wait on.
+        registry.arm_on(ScriptedListener::new(Vec::new()), TEST_BUDGET);
+        let stop = StopToken::new();
+        assert_eq!(
+            next_delivery_within(&source, &stop, Duration::from_secs(5)),
+            DeliveryOutcome::Delivered(request(50))
+        );
+        let stopper = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(STOP_POLL * 3);
+                stop.stop();
+            }
+        });
+        assert_eq!(
+            next_delivery_within(&source, &stop, Duration::from_secs(5)),
+            DeliveryOutcome::Interrupted,
+            "nothing stale is left behind the delivered request"
+        );
+        stopper.join().unwrap();
+        registry.shutdown();
+    }
+
+    #[test]
+    fn a_spurious_ring_delivers_nothing() {
+        // A ring whose request already went out with an earlier wake (see `Doorbell`) finds
+        // the slot empty, and waits again rather than delivering an empty request.
+        let registry = WebhookRegistry::new("127.0.0.1:1".parse().unwrap());
+        let source = Arc::new(registry.register("spurious-long-secret"));
+        registry.arm_on(ScriptedListener::new(Vec::new()), TEST_BUDGET);
+        read_lock(&registry.routes)["spurious-long-secret"]
+            .tx
+            .try_send(())
+            .unwrap();
+        let stop = StopToken::new();
+        let stopper = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                std::thread::sleep(STOP_POLL * 3);
+                stop.stop();
+            }
+        });
+        assert_eq!(
+            next_delivery_within(&source, &stop, Duration::from_secs(5)),
+            DeliveryOutcome::Interrupted
+        );
+        stopper.join().unwrap();
+        registry.shutdown();
+    }
+
+    #[test]
+    fn posts_while_nothing_consumes_deliver_the_last_once() {
+        // Over HTTP: three posts land while the trigger is busy running; the next read is
+        // one delivery of the third.
+        const ID: &str = "latest-long-secret";
+        let mut bound = bound(&[ID]);
+        let source = Arc::new(bound.source(0));
+        for n in 1..=3 {
+            let body = format!("push #{n} — 日本");
+            let status = raw_request(
+                bound.addr,
+                &format!(
+                    "POST /hook/{ID} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                ),
+            );
+            assert!(status.contains("200"), "post {n}: {status:?}");
+        }
+        let stop = StopToken::new();
+        let DeliveryOutcome::Delivered(request) =
+            next_delivery_within(&source, &stop, Duration::from_secs(5))
+        else {
+            panic!("the burst delivers");
+        };
+        assert_eq!(request.body, "push #3 — 日本");
+        stop.stop();
+        bound.registry.shutdown();
+    }
+
+    #[test]
+    fn headers_fold_by_lowercased_name_in_the_order_sent() {
+        let lines: Vec<String> = [
+            "X-Hub-Signature-256: sha256=abc",
+            "Accept: text/plain",
+            "not a header",
+            "ACCEPT:application/json  ",
+            "X-Empty:",
+            "X-Title: ünï: 日本 — colon: inside",
+        ]
+        .map(String::from)
+        .to_vec();
+        assert_eq!(
+            header_map(&lines),
+            BTreeMap::from([
+                ("accept".into(), "text/plain, application/json".into()),
+                ("x-empty".into(), String::new()),
+                ("x-hub-signature-256".into(), "sha256=abc".into()),
+                ("x-title".into(), "ünï: 日本 — colon: inside".into()),
+            ])
+        );
+        assert!(header_map(&[]).is_empty());
     }
 }

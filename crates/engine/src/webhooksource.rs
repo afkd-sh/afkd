@@ -5,13 +5,15 @@
 //! monotonic [`Clock`](crate::clock::Clock) — it sits behind a port defined here
 //! (pure engine) and satisfied in the effectful adapter crate (`afkd-system`, over a
 //! blocking HTTP server), faked in tests. The split is the same SoC: the adapter is a
-//! **dumb source** that authenticates a request and yields a single "the doorbell
-//! rang" signal, while the engine owns the run policy (run once, coalesce a burst).
+//! **dumb source** that authenticates a request and yields it as "the doorbell rang",
+//! while the engine owns the run policy (run once per delivery).
 //!
-//! **Doorbell only.** A [`DeliveryOutcome::Delivered`] carries no payload — the request
-//! body is ignored, so no untrusted external data ever reaches the agent. A valid
-//! authenticated request runs the service's `on_trigger` body exactly as the
-//! [`IntervalTrigger`](crate::trigger::IntervalTrigger) runs on a timer.
+//! **A doorbell that carries its request.** A [`DeliveryOutcome::Delivered`] carries the
+//! [`WebhookRequest`] that rang it — method, redacted path, headers and a body bounded by
+//! the adapter's cap — which a v2 `on_run(run, request)` is passed (lang-v2 §13.6); a v1
+//! service's steps never read it. A valid authenticated request runs the service's
+//! `on_trigger` body exactly as the [`IntervalTrigger`](crate::trigger::IntervalTrigger)
+//! runs on a timer. The body is untrusted text the config author chooses to use.
 //!
 //! **The `id` is the secret.** Authentication is a capability URL: the adapter matches
 //! the request path's id against the registered id (constant-time) and only a match
@@ -29,7 +31,25 @@
 //! [`DriveOutcome::Faulted`](crate::trigger::DriveOutcome::Faulted) and the supervisor
 //! parks the service `Crashed` with the reason.
 
+use std::collections::BTreeMap;
+
 use crate::sync::StopToken;
+
+/// The request that rang a webhook's doorbell: a v2 `on_run`'s `afkd.Webhook_Request`
+/// (lang-v2 §13.6). [`Default`] is the empty request an operator forced run is passed.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebhookRequest {
+    /// The method as sent: `POST`, `GET`.
+    pub method: String,
+    /// The request target with the secret id redacted: `/hook/***`, plus `?query` when
+    /// one was sent.
+    pub path: String,
+    /// Exactly the `Content-Length` bytes of body, lossy UTF-8; empty when the request
+    /// declared none (a chunked body is not decoded).
+    pub body: String,
+    /// Every header by lower-cased name, its value trimmed, repeats joined with `", "`.
+    pub headers: BTreeMap<String, String>,
+}
 
 /// How a [`WebhookSource::next_delivery`] call ended (mirrors
 /// [`WatchOutcome`](crate::fswatch::WatchOutcome) for the filesystem source): an
@@ -37,11 +57,11 @@ use crate::sync::StopToken;
 /// source has no endpoint to listen on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeliveryOutcome {
-    /// One or more authenticated requests for this source's id arrived. Carries no
-    /// payload — the body is ignored (doorbell only). A burst that buffered during an
-    /// in-flight run is coalesced by the adapter's channel into one `Delivered` on the
-    /// next call, so the synchronous drive loop collapses it to a single follow-up.
-    Delivered,
+    /// One or more authenticated requests for this source's id arrived, carrying the
+    /// latest. A burst that arrived during an in-flight run is coalesced by the adapter
+    /// into one `Delivered` of its last request on the next call, so the synchronous
+    /// drive loop collapses it to a single follow-up.
+    Delivered(WebhookRequest),
     /// The stop token was flipped before any delivery arrived: the trigger drains.
     Interrupted,
     /// The source has no endpoint: it could not **start** (the address cannot be bound)
@@ -66,8 +86,8 @@ pub trait WebhookSource {
     /// [`DeliveryOutcome::Interrupted`] when `stop` is flipped, or
     /// [`DeliveryOutcome::Failed`] when there is no endpoint left to wait on — the
     /// source could not start, or the one it had died. Deliveries that arrive
-    /// while the engine is busy running a run are **buffered by the adapter** and
-    /// delivered as one `Delivered` on the next call, so the synchronous drive loop never
+    /// while the engine is busy running a run are **coalesced by the adapter** and
+    /// delivered as one `Delivered` of the latest on the next call, so the synchronous drive loop never
     /// loses a delivery it did not get to read (the single-slot rule, ADR-0016 §4).
     fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome;
 }

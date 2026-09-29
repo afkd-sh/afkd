@@ -7,7 +7,11 @@
 //! each hook's plugin actions as `call` requests, placed against the plugin's own claim
 //! (`poll`), its `classify` and its `finish`. Four units cross it — one whose `on_claim`
 //! fails, one clean whose `on_done` fails, one failed and one parked — so each hook's
-//! moment and each failure rule is read off one run.
+//! moment and each failure rule is read off one run. Each hook reads the item and outcome
+//! its slot is passed into its comment, so what afkd handed each slot crosses the pipe too.
+//!
+//! A gated second test runs a hook under the service's `env` and `sandbox`, where bwrap and
+//! unprivileged user namespaces are usable.
 
 mod common;
 
@@ -93,9 +97,9 @@ const HELLO: &str =
 
 /// The v2 config: `develop` fills all four hooks, or the three post-run ones when
 /// `on_claim` is false, each naming the parameters its kind passes (lang-v2 §12.6).
-/// `on_run` records the unit it ran for, from the unit's environment, into `ran.txt` and
-/// fails for a unit whose environment says so. The hooks' texts are fixed: which unit a
-/// call is for is the request's own `key`.
+/// `on_run` records the unit it ran for, from the unit's environment and from the item it
+/// is passed, into `ran.txt` and fails for a unit whose environment says so. Each post-run
+/// hook's comment names the item's key and the outcome it is passed.
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
         "  on_claim(run, card) {\n    kanban.add_member(kanban.me)\n    kanban.move_to(\"In Progress — 進行中 ✓\", at=top)\n  }\n"
@@ -113,17 +117,17 @@ develop :: service(kanban) {{
   max_attempts  1
 
 {claim}  on_run(run, card) {{
-    $ echo ran $KANBAN_KEY >> '{ran}'
+    $ echo ran $KANBAN_KEY #{{card.id}} >> '{ran}'
     $ test "$KANBAN_FATE" != fail
   }}
   on_done(run, card, outcome) {{
-    kanban.comment("landed ✓ — 着地")
+    kanban.comment("landed ✓ — 着地 #{{card.key}} ok=#{{outcome.ok}}")
   }}
   on_fail(_, card, outcome) {{
-    kanban.comment("failed — 失敗")
+    kanban.comment("failed — 失敗 #{{card.key}} ok=#{{outcome.ok}}: #{{outcome.error}}")
   }}
   on_park(run, card, outcome) {{
-    kanban.comment("parked ✓")
+    kanban.comment("parked ✓ #{{card.key}} ok=#{{outcome.ok}} error=#{{outcome.error}}")
   }}
 }}
 "#,
@@ -205,9 +209,18 @@ fn set_executable(path: &Path) {
 
 /// A home holding `@acme/kanban` running [`exec`] and the [`config`].
 fn home_with(units: &[&str], last: &str, on_claim: bool) -> tempfile::TempDir {
+    home_configured(units, last, |home| config(home, on_claim))
+}
+
+/// A home holding `@acme/kanban` running [`exec`], and the config `config` writes for it.
+fn home_configured(
+    units: &[&str],
+    last: &str,
+    config: impl FnOnce(&Path) -> String,
+) -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(daemon_afkd(home.path()), config(home.path(), on_claim)).expect("write config");
+    std::fs::write(daemon_afkd(home.path()), config(home.path())).expect("write config");
     let plugin = plugins_root(home.path()).join("@acme").join("kanban");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
@@ -319,7 +332,7 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.join("ran.txt")).expect("the runs wrote ran.txt"),
-        "ran kanban:2\nran kanban:3\nran kanban:4\n",
+        "ran kanban:2 2\nran kanban:3 3\nran kanban:4 4\n",
         "on_run never started for kanban:1"
     );
 
@@ -334,25 +347,33 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
         calls[2]["args"],
         serde_json::json!({"list": "In Progress — 進行中 ✓", "at": "top"})
     );
-    // Each post-run hook's comment goes out against the unit it followed.
-    let comment = |i: usize| (calls[i]["key"].clone(), calls[i]["args"]["text"].clone());
+    // Each post-run hook's comment goes out against the unit it followed, and names the
+    // item and the outcome its slot was passed: `on_park` is ok, `on_fail` is not and says
+    // why, in the run's own fault.
+    let comment = |i: usize| {
+        (
+            calls[i]["key"].as_str().unwrap_or_default().to_string(),
+            calls[i]["args"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
+        )
+    };
     assert_eq!(
         comment(3),
-        (
-            serde_json::json!("kanban:2"),
-            serde_json::json!("landed ✓ — 着地")
-        )
+        ("kanban:2".into(), "landed ✓ — 着地 kanban:2 ok=true".into())
     );
-    assert_eq!(
-        comment(6),
-        (
-            serde_json::json!("kanban:3"),
-            serde_json::json!("failed — 失敗")
-        )
+    let (key, failed) = comment(6);
+    assert_eq!(key, "kanban:3");
+    assert!(
+        failed.starts_with("failed — 失敗 kanban:3 ok=false: ")
+            && failed.contains("daemon.afkd:")
+            && failed.contains("exit status 1"),
+        "on_fail is passed the run's fault: {failed:?}"
     );
     assert_eq!(
         comment(9),
-        (serde_json::json!("kanban:4"), serde_json::json!("parked ✓"))
+        ("kanban:4".into(), "parked ✓ kanban:4 ok=true error=".into())
     );
 
     // The failed `on_done` is logged, and the outcome it followed stands.
@@ -374,7 +395,7 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
     assert_eq!(daemon.status.code(), Some(0));
     assert_eq!(
         std::fs::read_to_string(control.path().join("ran.txt")).expect("the run wrote ran.txt"),
-        "ran kanban:1\n"
+        "ran kanban:1 1\n"
     );
     let requests = recorded(control.path());
     assert_eq!(
@@ -388,4 +409,96 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
         ],
         "{requests:#?}"
     );
+}
+
+/// A service's `env` and `sandbox` cover every slot it has (lang-v2 §12.1), a trigger hook
+/// included, and every sandbox binds the run's scratch dir read-write though its policy
+/// never lists it. `develop` runs under `jail`, which grants only system dirs: its `on_run`
+/// writes into its scratch dir both directly and inside a nested `with sandbox(quiet)`, its
+/// `on_done` writes `$HOOK_TAG` into its own scratch dir and then tries to write outside
+/// it, which the sandbox refuses.
+#[test]
+fn a_hook_runs_under_the_services_env_and_sandbox_and_every_sandbox_binds_scratch() {
+    let home = home_configured(&["kanban:1"], "kanban:1", |home| {
+        format!(
+            r##"package main
+
+import "@acme/kanban"
+
+jail :: sandbox {{
+  read_only [ "/usr/", "/etc/" ]
+  network   none
+}}
+
+quiet :: sandbox {{
+  read_only [ "/usr/", "/etc/" ]
+  network   none
+}}
+
+develop :: service(kanban) {{
+  board         "https://kanban.example/b/42/看板"
+  poll_interval 100ms
+  max_attempts  1
+  work_dir      "{work}"
+  env           {{ HOOK_TAG: "hook ✓ 日本 'q'" }}
+  sandbox       jail
+
+  on_run(run, card) {{
+    $ printf '%s\n' "$HOOK_TAG" > #{{run.scratch_dir}}/run.txt
+    with sandbox(quiet) {{
+      $ printf '%s\n' "$HOOK_TAG" > "$AFKD_SCRATCH_DIR/with.txt"
+    }}
+  }}
+  on_done(run, card, outcome) {{
+    $ printf '%s\n' "$HOOK_TAG" > "$AFKD_SCRATCH_DIR/hook-env.txt"
+    escape := sh("touch '{outside}/escaped'")
+    kanban.comment("#{{card.key}} escaped=#{{escape.ok}}")
+  }}
+}}
+"##,
+            work = home.join("work").display(),
+            outside = home.join("outside").display(),
+        )
+    });
+    let dir = home.path();
+    std::fs::create_dir_all(dir.join("work")).expect("mk the work dir");
+    std::fs::create_dir_all(dir.join("outside")).expect("mk the outside dir");
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+    if !sandbox_confinement_usable() {
+        eprintln!(
+            "SKIP a_hook_runs_under_the_services_env_and_sandbox: bwrap or unprivileged user \
+             namespaces are unusable here; the always-on halves are \
+             afkd_app's a_services_env_and_sandbox_cover_its_trigger_hooks and afkd-engine's \
+             a_sandbox_omitting_scratch_still_binds_it"
+        );
+        return;
+    }
+
+    let daemon = run_observing(dir, "done.marker");
+    let said = narration(dir, &daemon.stderr);
+    assert_eq!(daemon.status.code(), Some(0), "{said}");
+
+    // The attempt's own scratch dir holds all three files, each with the env value intact.
+    let attempt = run_logs(dir, "develop")
+        .into_iter()
+        .filter_map(|log| log.parent().map(Path::to_path_buf))
+        .find(|run| run.join("run.txt").is_file())
+        .unwrap_or_else(|| panic!("no attempt wrote run.txt:\n{said}"));
+    for file in ["run.txt", "with.txt", "hook-env.txt"] {
+        assert_eq!(
+            std::fs::read_to_string(attempt.join(file)).ok().as_deref(),
+            Some("hook ✓ 日本 'q'\n"),
+            "{file} in {}:\n{said}",
+            attempt.display()
+        );
+    }
+    // The hook ran inside the sandbox: its write outside the run's scratch dir failed.
+    assert!(!dir.join("outside/escaped").exists(), "{said}");
+    let comments: Vec<String> = recorded(dir)
+        .iter()
+        .filter(|r| r["call"] == "call")
+        .map(|r| r["args"]["text"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(comments, ["kanban:1 escaped=false"], "{said}");
 }

@@ -12,10 +12,12 @@
 //! follow-up via the [`RunSlot`], so — unlike `watch` — the loop needs no
 //! [`Clock`] and no quiet-window timer.
 //!
-//! **Doorbell only.** A delivery carries no payload (the request body is ignored by
-//! the adapter), so the trigger runs `on_trigger` with nothing from outside — the
-//! smallest possible trust surface. Authentication (the capability-URL `id`) is done
-//! by the adapter before a delivery ever reaches this loop.
+//! **The request rides along.** A delivery carries the [`WebhookRequest`] that rang it,
+//! which the trigger stamps on the run's context as its [`Payload::Request`], so a v2
+//! `on_run(run, request)` reads it (lang-v2 §13.6); an operator forced run is passed the
+//! empty request. Authentication (the capability-URL `id`), the body's size cap and the
+//! secret's redaction from the path are done by the adapter before a delivery ever
+//! reaches this loop.
 //!
 //! A source that cannot **start** ([`DeliveryOutcome::Failed`] — the address cannot be
 //! bound) or that has **lost** its endpoint ends the drive with
@@ -25,16 +27,17 @@
 
 use crate::clock::Clock;
 use crate::context::RunContext;
+use crate::payload::Payload;
 use crate::run::{RunGate, RunSlot};
 use crate::step::StepsRunner;
 use crate::sync::StopToken;
 use crate::trigger::{DriveOutcome, Trigger};
-use crate::webhooksource::{DeliveryOutcome, WebhookSource};
+use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 
 /// Runs a service when an authenticated inbound request arrives (ADR-0055): *block on
-/// the source → run once → re-block*. A doorbell — the request body is ignored; a valid
-/// delivery runs `on_trigger` exactly as [`IntervalTrigger`](crate::trigger::IntervalTrigger)
-/// runs on a timer.
+/// the source → run once → re-block*. A valid delivery runs `on_trigger` exactly as
+/// [`IntervalTrigger`](crate::trigger::IntervalTrigger) runs on a timer, passed the request
+/// that rang.
 ///
 /// Owns the [`WebhookSource`] and the operator forced run [`RunGate`]. The drive loop
 /// is single-threaded and synchronous, so runs never overlap and the adapter's channel
@@ -73,7 +76,7 @@ impl WebhookTrigger {
             // An operator `[t]` forced run (set between beats or in the UI-gate race)
             // runs once at the top of the beat, whatever the network does.
             if self.gate.take() {
-                let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                let _ = runner.run_once(&self.run_context(WebhookRequest::default(), stop));
                 continue;
             }
             // Idle: block on the source under the gate's wake child so an operator run
@@ -83,10 +86,10 @@ impl WebhookTrigger {
             let outcome = self.source.next_delivery(&wake);
             self.gate.end_wait();
             match outcome {
-                DeliveryOutcome::Delivered => {
+                DeliveryOutcome::Delivered(request) => {
                     slot.mark();
                     if slot.take() {
-                        let _ = runner.run_once(&self.base.clone().with_stop(stop.clone()));
+                        let _ = runner.run_once(&self.run_context(request, stop));
                     }
                 }
                 DeliveryOutcome::Interrupted => {
@@ -108,6 +111,14 @@ impl WebhookTrigger {
                 }
             }
         }
+    }
+
+    /// The base context of a run passed `request`, under `stop`.
+    fn run_context(&self, request: WebhookRequest, stop: &StopToken) -> RunContext {
+        self.base
+            .clone()
+            .with_payload(Payload::Request(request))
+            .with_stop(stop.clone())
     }
 }
 
@@ -132,7 +143,9 @@ impl Trigger for WebhookTrigger {
 mod tests {
     use super::*;
     use crate::context::RunToken;
-    use crate::testutil::{CountingRunner, DeliveryScript, FakeClock, FakeWebhookSource};
+    use crate::testutil::{
+        CountingRunner, DeliveryScript, FakeClock, FakeWebhookSource, ScriptRunner,
+    };
     use std::sync::Arc;
 
     fn base() -> RunContext {
@@ -263,6 +276,33 @@ mod tests {
             DriveOutcome::Faulted(REASON.to_string())
         );
         assert_eq!(runner.runs(), 1, "the delivery before the death still ran");
+    }
+
+    #[test]
+    fn a_run_is_passed_the_request_that_rang_and_a_forced_run_the_empty_one() {
+        let request = WebhookRequest {
+            method: "POST".into(),
+            path: "/hook/***?source=forge".into(),
+            body: "{\"msg\": \"fix ünï 日本 — it's\"}\r\n".into(),
+            headers: [("x-forge-event".to_string(), "push".to_string())].into(),
+        };
+        let stop = StopToken::new();
+        let script = DeliveryScript::new()
+            .delivered_request(request.clone())
+            .interrupted();
+        let source = Box::new(FakeWebhookSource::new(script, stop.clone()));
+        let trigger = WebhookTrigger::new(source, base());
+        let runner = ScriptRunner::proceeding();
+        trigger.run_now();
+        trigger.drive(&runner, &FakeClock::new([]), &stop);
+        let passed: Vec<Option<Payload>> = runner.seen().into_iter().map(|c| c.payload).collect();
+        assert_eq!(
+            passed,
+            [
+                Some(Payload::Request(WebhookRequest::default())),
+                Some(Payload::Request(request)),
+            ]
+        );
     }
 
     #[test]

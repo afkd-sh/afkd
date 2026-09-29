@@ -90,16 +90,40 @@
 //!   `stdout`/`stderr`, and, left unused when it failed, the failure
 //!   `<install>.<action>: <error>`. An action or value outside a hook, or one its plugin
 //!   does not declare, fails the run.
+//! - **A slot is passed its run's data by position** (§12.6, [`slot`]): `run`, then the
+//!   payload its trigger stamped, then the outcome after the run, bound to the names the
+//!   slot's head gives a prefix of them. A base `on_start()`/`on_stop()` names none, so it
+//!   binds nothing whatever the context carries.
+//! - **`run`** is an `afkd.Run` built from the slot's context: `scratch_dir` its scratch
+//!   dir, and `id` that dir's name, the leaf `@{run:name}` renders and `afkd runs` lists.
+//!   A post-run hook runs in the deciding attempt's dir, so its `run` is that attempt's.
+//!   `on_claim` runs before the first attempt's dir exists, so its `run` is the service's
+//!   runs root, the same for every item: a known gap, and why `item.key` tells claims
+//!   apart there.
+//! - **`changes`** is the list of paths that passed the `fswatch` filter in the window that
+//!   fired the run, relative to the service's work dir when under it, sorted and
+//!   de-duplicated; a forced run's is empty. **`request`** is the `afkd.Webhook_Request`
+//!   that rang the doorbell, the latest of a burst, its path's secret redacted to
+//!   `/hook/***`; a forced run's is empty. **`item`** is the claimed unit's handle, its
+//!   `id` and `key` as the plugin handed them over: another field fails the run with
+//!   `no key`, until manifests declare a handle's fields.
+//! - **`outcome`** is an `afkd.Outcome`: `ok` the hook's verdict (true for `on_done` and
+//!   `on_park`), `duration` the deciding attempt's, and `error` its fault, `failed` when
+//!   it failed with none, `""` when ok.
+//! - **Built-in and handle values are maps at run time**, as structs are: the checker
+//!   keeps their types apart and their fields read-only.
+//! - **A parameter the run did not pass** fails the run when read, `slot parameter <name>
+//!   is not passed to this run`; a slot that only names it runs. Only a trigger that
+//!   stamps no payload its kind names gets there.
 //! - **What a later change builds fails the run** with a located message naming the
-//!   construct and its section: plugin withables, and a slot's parameters (§12.6),
-//!   which a slot names and the run does not pass yet: reading one fails the run, and a
-//!   slot that only names them runs.
+//!   construct and its section: plugin withables.
 
 mod agent;
 mod expr;
 mod frame;
 mod parallel;
 mod scope;
+mod slot;
 mod stdlib;
 mod value;
 
@@ -196,7 +220,12 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
         deferred: Mutex::default(),
     };
     let signal = if code.params.is_empty() {
-        let mut frame = Frame::slot(code.file.clone(), code.line, &code.slot_params);
+        let mut frame = Frame::slot(
+            code.file.clone(),
+            code.line,
+            &code.slot_params,
+            slot::slot_args(ctx),
+        );
         match evaluator.block(&mut frame, &code.body, ctx) {
             Ok(_) => Signal::Proceed,
             Err(Fault(reason)) => Signal::Fault(reason),

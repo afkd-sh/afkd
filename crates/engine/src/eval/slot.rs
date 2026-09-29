@@ -1,0 +1,92 @@
+//! What a run passes its slot (lang-v2 §12.6, §13.8): the run, then the trigger's
+//! payload, then after the run the outcome, each the value its built-in or handle type
+//! reads as. A struct is a map at run time, so each is a [`Val::Map`] the checker keeps
+//! apart from the others and from plain maps.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::action::PostRun;
+use crate::context::RunContext;
+use crate::payload::{Item, Payload, WebhookRequest};
+use crate::run_ref;
+
+use super::value::Val;
+
+/// The arguments `ctx`'s run passes its slot, in the order a slot's parameters name
+/// them: `run`, the payload when the trigger stamped one, the outcome when the run is
+/// over. A slot names a prefix of them; the base `on_start()`/`on_stop()` name none.
+pub(super) fn slot_args(ctx: &RunContext) -> Vec<Val> {
+    let mut args = vec![run(&ctx.scratch_dir)];
+    args.extend(ctx.payload.as_ref().map(payload));
+    args.extend(ctx.post_run.as_ref().map(outcome));
+    args
+}
+
+/// An `afkd.Run`: its scratch dir, and its id, the dir's name — the same leaf
+/// `@{run:name}` renders and `afkd runs` lists.
+fn run(scratch_dir: &Path) -> Val {
+    let id = run_ref::render_context("name", scratch_dir).unwrap_or_else(|| {
+        scratch_dir
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    });
+    record([
+        ("id", Val::Str(id)),
+        (
+            "scratch_dir",
+            Val::Str(scratch_dir.to_string_lossy().into_owned()),
+        ),
+    ])
+}
+
+/// The value a payload reads as: `changes` a list of paths, `request` an
+/// `afkd.Webhook_Request`, `item` the claimed unit's handle.
+fn payload(payload: &Payload) -> Val {
+    match payload {
+        Payload::Changes(paths) => Val::List(paths.iter().cloned().map(Val::Str).collect()),
+        Payload::Request(WebhookRequest {
+            method,
+            path,
+            body,
+            headers,
+        }) => record([
+            ("method", Val::Str(method.clone())),
+            ("path", Val::Str(path.clone())),
+            ("body", Val::Str(body.clone())),
+            (
+                "headers",
+                Val::Map(
+                    headers
+                        .iter()
+                        .map(|(name, value)| (name.clone(), Val::Str(value.clone())))
+                        .collect(),
+                ),
+            ),
+        ]),
+        Payload::Item(Item { id, key }) => {
+            record([("id", Val::Str(id.clone())), ("key", Val::Str(key.clone()))])
+        }
+    }
+}
+
+/// An `afkd.Outcome`.
+fn outcome(post_run: &PostRun) -> Val {
+    let duration = i64::try_from(post_run.duration.as_millis()).unwrap_or(i64::MAX);
+    record([
+        ("ok", Val::Bool(post_run.ok)),
+        ("duration", Val::Duration(duration)),
+        ("error", Val::Str(post_run.error.clone())),
+    ])
+}
+
+/// A built-in or handle value: a map of its fields, as a struct is at run time.
+fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
+    Val::Map(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_string(), value))
+            .collect::<BTreeMap<_, _>>(),
+    )
+}

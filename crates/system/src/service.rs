@@ -502,6 +502,10 @@ impl ServiceRunner {
                 // so `afkd_stop`/`afkd_trigger`/… would silently reach nothing.
                 ctx.control = base.control.clone();
                 ctx.service.clone_from(&base.service);
+                // Carry what the trigger passes its run slots (lang-v2 §12.6) for the
+                // same reason: without it an fswatch run's `changes` and a webhook run's
+                // `request` would never reach the slot that names them.
+                ctx.payload.clone_from(&base.payload);
                 ctx
             }
             // The trigger already prepared (and populated) the scratch directory;
@@ -2289,6 +2293,45 @@ mod tests {
             matches!(sent.as_slice(), [ServiceControl::Stop(name)] if name == "svc"),
             "expected one Stop(\"svc\") through the rebuilt context, got {sent:?}"
         );
+    }
+
+    #[test]
+    fn perrunsubdir_run_carries_the_payload_through_context_for() {
+        // The sibling of the carries above for what the trigger passes its run slots
+        // (lang-v2 §12.6): an fswatch run's `changes` and a webhook run's `request` reach
+        // a rebuilt context, or the slot naming them could never read them.
+        use afkd_engine::payload::{Payload, WebhookRequest};
+
+        let dir = TempDir::new().unwrap();
+        let runner = ServiceRunner::with_scratch_policy(
+            Arc::new(MockWorker::new()),
+            ChildProcessGroups::new(),
+            dir.path(),
+            ServiceDef {
+                on_trigger: Vec::new(),
+                workflows: Vec::new(),
+                agents: Vec::new(),
+                env: Vec::new(),
+            },
+            ScratchPolicy::PerRunSubdir { manual: false },
+            LinePrefix::plain("svc"),
+        );
+        let request = WebhookRequest {
+            method: "POST".into(),
+            path: "/hook/***?source=forge".into(),
+            body: "{\"msg\": \"ünï 日本\"}\r\n".into(),
+            headers: [("x-forge-event".to_string(), "push".to_string())].into(),
+        };
+        for payload in [
+            Payload::Changes(vec!["docs/日本.md".into(), "src/a b.rs".into()]),
+            Payload::Request(request),
+        ] {
+            let base = base_in(&dir).with_payload(payload.clone());
+            let ctx = runner.context_for(&base).unwrap();
+            assert_ne!(ctx.scratch_dir, base.scratch_dir, "a fresh per-run context");
+            assert_eq!(ctx.payload, Some(payload));
+        }
+        assert_eq!(runner.context_for(&base_in(&dir)).unwrap().payload, None);
     }
 
     #[test]

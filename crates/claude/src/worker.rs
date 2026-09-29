@@ -1428,6 +1428,35 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_session_keeps_one_conversation_per_service_and_agent() {
+        // `session shared` lowers to the constant key `shared`: one conversation for the
+        // agent in its service, whatever the run claimed or whether it claimed at all.
+        let cfg = ClaudeAgentConfig {
+            session: Some("shared".into()),
+            ..Default::default()
+        };
+        let task = |service: &str, agent: &str, claim: Option<&str>| {
+            WorkerTask::new(agent, "claude", "go", ".")
+                .with_service_name(Some(service.into()))
+                .with_claim(claim.map(String::from))
+        };
+        let id = |t: WorkerTask| plan_session(&cfg, &t).map(|plan| plan.id);
+        let mine = id(task("site ✓", "builder", Some("card 42")));
+        assert_eq!(
+            mine,
+            Some(crate::session::session_id(
+                Some("site ✓"),
+                "builder",
+                "shared"
+            ))
+        );
+        assert_eq!(id(task("site ✓", "builder", Some("card 43"))), mine);
+        assert_eq!(id(task("site ✓", "builder", None)), mine);
+        assert_ne!(id(task("other", "builder", Some("card 42"))), mine);
+        assert_ne!(id(task("site ✓", "reviewer", Some("card 42"))), mine);
+    }
+
+    #[test]
     fn plan_session_is_none_when_absent_or_claimless() {
         // No `session` setting ⇒ no plan (cold). An `@{run:thread}` key on a claimless
         // run ⇒ no plan (the cold-start fallback), never an id over an empty claim.

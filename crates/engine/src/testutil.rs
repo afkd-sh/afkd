@@ -57,7 +57,7 @@ use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
 use crate::sync::{lock, StopToken};
 use crate::wallclock::{CivilTime, WallClock, Weekday};
-use crate::webhooksource::{DeliveryOutcome, WebhookSource};
+use crate::webhooksource::{DeliveryOutcome, WebhookRequest, WebhookSource};
 use crate::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use crate::worktree::{Worktree, WorktreeError, Worktrees};
 use afkd_config::{Agent, SettingsTree, Step};
@@ -1086,8 +1086,9 @@ fn block_until_stopped(stop: &StopToken) {
 /// modelling what the real webhook adapter would do on the next `next_delivery` call.
 #[derive(Debug, Clone)]
 enum DeliveryStep {
-    /// Return [`DeliveryOutcome::Delivered`] immediately — an authenticated request arrived.
-    Delivered,
+    /// Return [`DeliveryOutcome::Delivered`] of this request immediately — an
+    /// authenticated request arrived.
+    Delivered(WebhookRequest),
     /// Return [`DeliveryOutcome::Interrupted`] immediately — the stop-at-source case
     /// (the real stop is already flipped, or the server drained).
     Interrupted,
@@ -1136,9 +1137,15 @@ impl DeliveryScript {
         Self::default()
     }
 
-    /// The next `next_delivery` returns `Delivered` immediately (an authenticated request).
-    pub fn delivered(mut self) -> Self {
-        self.steps.push(DeliveryStep::Delivered);
+    /// The next `next_delivery` returns `Delivered` immediately (an authenticated
+    /// request), of the empty request.
+    pub fn delivered(self) -> Self {
+        self.delivered_request(WebhookRequest::default())
+    }
+
+    /// The next `next_delivery` returns `Delivered` of `request` immediately.
+    pub fn delivered_request(mut self, request: WebhookRequest) -> Self {
+        self.steps.push(DeliveryStep::Delivered(request));
         self
     }
 
@@ -1194,7 +1201,7 @@ impl WebhookSource for FakeWebhookSource {
     fn next_delivery(&self, stop: &StopToken) -> DeliveryOutcome {
         let step = lock(&self.steps).pop_front();
         match step {
-            Some(DeliveryStep::Delivered) => DeliveryOutcome::Delivered,
+            Some(DeliveryStep::Delivered(request)) => DeliveryOutcome::Delivered(request),
             // The source drains: return `Interrupted` at once. An exhausted script
             // (`None`) behaves the same — a quiet source that ends.
             Some(DeliveryStep::Interrupted) | None => DeliveryOutcome::Interrupted,

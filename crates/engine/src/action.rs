@@ -111,17 +111,20 @@ impl ActionHandle {
     }
 }
 
-/// What a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8):
-/// the facts of the attempt that decided the outcome, as
-/// [`RunFacts::post_run`](crate::step::RunFacts::post_run) takes them.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// What a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8),
+/// an `afkd.Outcome`'s facts: the hook's verdict, and the attempt that decided it, as
+/// [`RunFacts::post_run`](crate::step::RunFacts::post_run) takes them. Cost and turns are
+/// not among them: they live on the replies of the sends that spent them.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostRun {
-    /// The attempt's wall-clock duration.
+    /// Whether the run went well: `true` for `on_done` and `on_park`, `false` for
+    /// `on_fail`.
+    pub ok: bool,
+    /// The deciding attempt's wall-clock duration.
     pub duration: Duration,
-    /// Its summed agent cost in USD.
-    pub cost: f64,
-    /// Its summed agent turns, when every agent reported them.
-    pub turns: Option<u32>,
+    /// Why it did not go well: the run's fault, or `failed` when it failed with none;
+    /// empty when ok.
+    pub error: String,
 }
 
 #[cfg(test)]

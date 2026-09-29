@@ -60,6 +60,8 @@
 //!   values go through, and the [`action::ActionHandle`] carried in the context (leaf,
 //!   lang-v2 §13.8), defaulting to a handle that refuses every call; plus the
 //!   [`action::PostRun`] facts a post-run hook reads.
+//! - [`payload`] — the [`payload::Payload`] a trigger passes its run slots after the run
+//!   (lang-v2 §12.6): an `fswatch`'s changes, a `webhook`'s request, a tracker's item.
 //! - [`context`] — the [`context::RunContext`] threaded through a run, plus
 //!   literal path resolution (leaf; carries a [`report::ReportHandle`] out and a
 //!   [`control::ControlHandle`] in — both opaque, both defaulting to no-ops).
@@ -135,6 +137,7 @@ pub mod log;
 pub mod logclock;
 pub mod logtext;
 pub mod narrate;
+pub mod payload;
 pub mod process;
 pub mod queue;
 pub mod readiness;

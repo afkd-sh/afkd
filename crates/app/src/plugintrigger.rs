@@ -107,6 +107,7 @@ use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions};
 use afkd_engine::clock::Clock;
 use afkd_engine::context::RunContext;
 use afkd_engine::log::{LogSink, LogStream};
+use afkd_engine::payload::{Item, Payload};
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
 use afkd_engine::signal::Signal;
@@ -245,6 +246,9 @@ pub(crate) struct PluginSpine {
     /// The plugin's typed schema — the actions and values a hook reaches — for a proto 2
     /// kind; `None` for a proto 1 one, which has no hooks.
     schema: Option<Arc<PluginSchema>>,
+    /// Whether the kind's schema says it claims work, so its slots are passed the claimed
+    /// item (lang-v2 §12.6); `false` for a proto 1 kind, which has no schema.
+    claims: bool,
     /// The service's trigger hooks.
     hooks: Hooks,
 }
@@ -337,6 +341,11 @@ impl PluginSpine {
             respawn_base: RESPAWN_BASE,
             respawn_ceiling: RESPAWN_CEILING,
             schema: decl.schema.clone(),
+            claims: decl
+                .schema
+                .as_ref()
+                .and_then(|schema| schema.triggers.get(&decl.kind))
+                .is_some_and(|kind| kind.claims),
             hooks: Hooks::of(hooks),
         })
     }
@@ -1206,6 +1215,8 @@ pub(crate) struct PluginUnits {
     /// The service's trigger hooks, which afkd runs around the plugin's own claim and
     /// `finish`.
     hooks: Hooks,
+    /// Whether the kind claims work, so its slots are passed the claimed item.
+    claims: bool,
     /// The counter behind a **bare scheduler**'s synthesised claim. Per run, not
     /// constant: `ctx.claim` keys ADR-0067 session reuse, and one claim for every bare
     /// run would make them all resume a single conversation.
@@ -1408,6 +1419,7 @@ impl ForgeUnits for PluginUnits {
             }),
             run_kind: cfg.run_kind.clone(),
             hooks: cfg.hooks.clone(),
+            claims: cfg.claims,
             bare: AtomicU64::new(1),
         }
     }
@@ -1555,6 +1567,17 @@ impl ForgeUnits for PluginUnits {
 
     fn unit_env(&self, unit: &PluginUnit) -> BTreeMap<String, String> {
         unit.env.clone()
+    }
+
+    /// The claimed item's handle, for a kind that claims work: its `id` and `key` as the
+    /// plugin handed them over. A bare scheduler's synthesised unit is passed its own.
+    fn unit_payload(&self, unit: &PluginUnit) -> Option<Payload> {
+        self.claims.then(|| {
+            Payload::Item(Item {
+                id: unit.id.clone(),
+                key: unit.key.clone(),
+            })
+        })
     }
 
     /// The plugin's files, as data. The spine's `write_layout` is what puts them on disk
@@ -3143,6 +3166,9 @@ durations = ["poll_interval", "follow_comments"]
         let claims: Vec<Option<String>> = runner.seen().into_iter().map(|c| c.claim).collect();
         assert_eq!(claims.len(), 2, "two beats, two runs");
         assert_ne!(claims[0], claims[1], "each bare run gets its own claim");
+        // A proto 1 kind has no schema to say it claims work, so its runs are passed no
+        // item.
+        assert!(runner.seen().iter().all(|c| c.payload.is_none()));
     }
 
     #[test]
@@ -5492,10 +5518,20 @@ durations = ["poll_interval", "follow_comments"]
         let contexts = lock(&runner.contexts).clone();
         assert_eq!(contexts[0].claim.as_deref(), Some("kanban:7"));
         assert_eq!(contexts[0].post_run, None, "on_claim is pre-run");
-        assert!(
-            contexts[1].post_run.is_some(),
-            "on_done reads the run's facts"
+        assert_eq!(
+            contexts[1]
+                .post_run
+                .as_ref()
+                .map(|p| (p.ok, p.error.as_str())),
+            Some((true, "")),
+            "on_done reads the run's outcome"
         );
+        // The card claims work, so both hooks are passed the item the plugin handed over.
+        let item = Some(Payload::Item(Item {
+            id: "7".into(),
+            key: "kanban:7".into(),
+        }));
+        assert_eq!((&contexts[0].payload, &contexts[1].payload), (&item, &item));
         assert_eq!(journal.reapable(), Vec::<String>::new());
     }
 

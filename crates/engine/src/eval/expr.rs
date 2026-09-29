@@ -8,7 +8,7 @@ use afkd_lang::ast::BinaryOp;
 use afkd_lang::ir::{Arg, Callee, Expr, Part};
 use afkd_lang::Value;
 
-use super::frame::{missing_key, not_delivered, out_of_range, Frame};
+use super::frame::{missing_key, not_passed, out_of_range, Frame};
 use super::value::{binary, unary, CallResult, Val};
 use super::{ms, self_ref, Evaluator, Fault};
 use crate::context::RunContext;
@@ -48,7 +48,7 @@ impl Evaluator<'_, '_> {
             Expr::Absent => return Err(frame.fault("the environment variable is not set")),
             Expr::Local(name) => match frame.get(name) {
                 Some(value) => value.clone(),
-                None if frame.is_undelivered(name) => return Err(frame.fault(not_delivered(name))),
+                None if frame.is_unpassed(name) => return Err(frame.fault(not_passed(name))),
                 None => return Err(frame.fault(format!("unknown local {name}"))),
             },
             Expr::SelfRef => self_ref(ctx)

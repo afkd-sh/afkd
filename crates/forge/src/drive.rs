@@ -27,6 +27,7 @@ use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::log::{stdio_sink, JsonlTraceSink, LogSink, LogStream, RunFileTee};
 use afkd_engine::logclock::{EpochLogClock, LogClock};
+use afkd_engine::payload::Payload;
 use afkd_engine::queue::Lane;
 use afkd_engine::report::ReportHandle;
 use afkd_engine::run::RunGate;
@@ -318,6 +319,13 @@ pub trait ForgeUnits: Send + Sync {
     /// The per-unit environment each run carries, merged over
     /// [`SpineSettings::creds_env`].
     fn unit_env(&self, unit: &Self::Unit) -> BTreeMap<String, String>;
+
+    /// What the unit's run slots and hooks are passed after `run` (lang-v2 §12.6,
+    /// §13.8): the claimed item's handle, for a kind whose slots name one. Stamped on
+    /// every attempt's and hook's context. The default passes nothing.
+    fn unit_payload(&self, _unit: &Self::Unit) -> Option<Payload> {
+        None
+    }
 
     /// The files one attempt's scratch directory is minted with, as
     /// `(dir-relative path, contents)` — the brief and the bare number, typically.
@@ -971,7 +979,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         );
         let ctx = self
             .unit_context(unit, stop, scratch, self.hook_token(unit, "finish"))
-            .with_post_run(facts.post_run());
+            .with_post_run(facts.post_run(outcome != UnitOutcome::Failed));
         self.units
             .after_finish(unit, outcome, runner, &ctx, &self.diag);
         matches!(outcome, UnitOutcome::Clean | UnitOutcome::Park)
@@ -979,7 +987,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// The context anything run for `unit` runs in — an attempt or a hook: the service
     /// root, `scratch`, `token`, the credentials plus the unit's own environment, its
-    /// stable claim (ADR-0067) and the run's stop.
+    /// stable claim (ADR-0067), what its slots are passed, and the run's stop.
     fn unit_context(
         &self,
         unit: &U::Unit,
@@ -993,6 +1001,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // Stable across every run of this unit and distinct across units — the
         // `unit_key` unless the vendor's key carries a per-claim component.
         ctx.claim = Some(self.units.unit_claim(unit));
+        ctx.payload = self.units.unit_payload(unit);
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path does not set it.
         ctx.with_stop(stop.clone())
@@ -1416,6 +1425,7 @@ mod tests {
     use afkd_config::QueuePriority;
     use afkd_engine::claimjournal::ClaimJournal;
     use afkd_engine::control::ControlHandle;
+    use afkd_engine::payload::Item;
     use afkd_engine::queue::{QueueSlot, QueuedRunner};
     use afkd_engine::supervisor::ReportingRunner;
     use afkd_engine::testutil::{FakeClock, RecordingReporter, RecordingSink, ScriptRunner, Tick};
@@ -1678,6 +1688,13 @@ mod tests {
 
         fn unit_id(&self, unit: &ScriptUnit) -> String {
             unit.number.to_string()
+        }
+
+        fn unit_payload(&self, unit: &ScriptUnit) -> Option<Payload> {
+            Some(Payload::Item(Item {
+                id: unit.number.to_string(),
+                key: self.unit_key(unit),
+            }))
         }
 
         fn unit_env(&self, unit: &ScriptUnit) -> BTreeMap<String, String> {
@@ -2504,10 +2521,11 @@ mod tests {
             run_id: Some("260708-094000-issue-7-1".into()),
             ..RunFacts::of(Signal::Proceed)
         };
+        let fault = "daemon.afkd:12: command failed: cargo test — 日本 (exit status 1)";
         let failed = RunFacts {
             turns: None,
             run_id: None,
-            ..RunFacts::of(Signal::Fault("exit status 1".into()))
+            ..RunFacts::of(Signal::Fault(fault.into()))
         };
         let runners: [(Box<dyn StepsRunner + Sync>, UnitOutcome); 3] = [
             (
@@ -2538,10 +2556,23 @@ mod tests {
                 "{timeline:?}"
             );
             assert_eq!(script.finished()[0].1, *outcome);
-            let ctx = lock(&script.hook_contexts)[1].clone();
+            let contexts = lock(&script.hook_contexts).clone();
+            let ctx = contexts[1].clone();
             let deciding = &script.finished()[0].2;
-            assert_eq!(ctx.post_run, Some(deciding.post_run()));
+            let ok = *outcome != UnitOutcome::Failed;
+            assert_eq!(ctx.post_run, Some(deciding.post_run(ok)));
+            let error = if ok { "" } else { fault };
+            assert_eq!(
+                ctx.post_run.as_ref().map(|p| (p.ok, p.error.as_str())),
+                Some((ok, error))
+            );
             assert_eq!(ctx.claim.as_deref(), Some("acme/widgets#7"));
+            // Both hooks are passed the unit's item, as every attempt is.
+            let item = Some(Payload::Item(Item {
+                id: "7".into(),
+                key: "acme/widgets#7".into(),
+            }));
+            assert_eq!((&contexts[0].payload, &ctx.payload), (&item, &item));
             let dir = deciding
                 .run_id
                 .as_ref()
@@ -2549,11 +2580,11 @@ mod tests {
             assert_eq!(ctx.scratch_dir, dir);
         }
         assert_eq!(
-            facts.post_run(),
+            facts.post_run(true),
             afkd_engine::action::PostRun {
+                ok: true,
                 duration: Duration::from_millis(83_500),
-                cost: 0.4251,
-                turns: Some(9),
+                error: String::new(),
             }
         );
     }

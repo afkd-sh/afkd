@@ -10,10 +10,10 @@ use afkd_lang::ast::{AssignOp, BinaryOp};
 use super::value::{binary, Val};
 use super::Fault;
 
-/// The fault of reading slot parameter `name`, which the run does not pass yet: the
-/// runtime card delivers it (lang-v2 §12.6).
-pub(crate) fn not_delivered(name: &str) -> String {
-    format!("slot parameter {name} is not delivered yet (lang-v2 §12.6)")
+/// The fault of reading slot parameter `name`, which the run did not pass: a trigger
+/// that stamped no payload its kind names (lang-v2 §12.6).
+pub(crate) fn not_passed(name: &str) -> String {
+    format!("slot parameter {name} is not passed to this run")
 }
 
 /// One step from a local into the collection it holds, its index or key already
@@ -39,9 +39,9 @@ pub(crate) struct Frame {
     pub(crate) line: usize,
     /// The scopes, innermost last.
     scopes: Vec<BTreeMap<String, Val>>,
-    /// The slot parameters the run does not pass yet (lang-v2 §12.6): a slot names
-    /// them, and reading one fails the run.
-    undelivered: Vec<String>,
+    /// The slot parameters the run did not pass (lang-v2 §12.6): a slot names them,
+    /// and reading one fails the run.
+    unpassed: Vec<String>,
 }
 
 impl Frame {
@@ -51,21 +51,34 @@ impl Frame {
             file,
             line,
             scopes: vec![BTreeMap::new()],
-            undelivered: Vec::new(),
+            unpassed: Vec::new(),
         }
     }
 
-    /// A frame for a slot's code, which names the parameters `params`, `None` for `_`.
-    pub(crate) fn slot(file: PathBuf, line: usize, params: &[Option<String>]) -> Self {
-        Self {
-            undelivered: params.iter().flatten().cloned().collect(),
-            ..Self::new(file, line)
+    /// A frame for a slot's code, which names the parameters `params`, `None` for `_`,
+    /// each bound to the argument `args` holds at its position. One named past the end
+    /// of `args` is not passed, and reading it fails the run.
+    pub(crate) fn slot(
+        file: PathBuf,
+        line: usize,
+        params: &[Option<String>],
+        args: Vec<Val>,
+    ) -> Self {
+        let mut frame = Self::new(file, line);
+        let mut args = args.into_iter();
+        for param in params {
+            match (param, args.next()) {
+                (Some(name), Some(arg)) => frame.declare(name, arg),
+                (Some(name), None) => frame.unpassed.push(name.clone()),
+                (None, _) => {}
+            }
         }
+        frame
     }
 
-    /// Whether `name` is a slot parameter the run does not pass yet.
-    pub(crate) fn is_undelivered(&self, name: &str) -> bool {
-        self.undelivered.iter().any(|param| param == name)
+    /// Whether `name` is a slot parameter the run did not pass.
+    pub(crate) fn is_unpassed(&self, name: &str) -> bool {
+        self.unpassed.iter().any(|param| param == name)
     }
 
     /// A fault at the statement running: `<file>:<line>: <message>`.
@@ -156,7 +169,7 @@ impl Frame {
             file,
             line,
             scopes,
-            undelivered,
+            unpassed,
         } = self;
         let fault = |message: String| located(file, *line, message);
         let mut slot = scopes
@@ -164,8 +177,8 @@ impl Frame {
             .rev()
             .find_map(|scope| scope.get_mut(root))
             .ok_or_else(|| {
-                fault(if undelivered.iter().any(|param| param == root) {
-                    not_delivered(root)
+                fault(if unpassed.iter().any(|param| param == root) {
+                    not_passed(root)
                 } else {
                     format!("unknown local {root}")
                 })

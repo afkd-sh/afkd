@@ -762,6 +762,28 @@ mod tests {
     }
 
     #[test]
+    fn a_shared_session_keeps_one_thread_per_service_and_agent() {
+        // `session shared` lowers to the constant key `shared`: one conversation for the
+        // agent in its service, whatever the run claimed or whether it claimed at all.
+        let cfg = CodexAgentConfig {
+            session: Some("shared".into()),
+            ..Default::default()
+        };
+        let task = |service: &str, agent: &str, claim: Option<&str>| {
+            WorkerTask::new(agent, crate::WORKER_KIND, "go", ".")
+                .with_service_name(Some(service.into()))
+                .with_claim(claim.map(String::from))
+        };
+        let key = |t: WorkerTask| plan_session(&cfg, &t);
+        let mine = key(task("site ✓", "reviewer", Some("card 42")));
+        assert_eq!(mine.as_deref(), Some("site ✓/reviewer/shared"));
+        assert_eq!(key(task("site ✓", "reviewer", Some("card 43"))), mine);
+        assert_eq!(key(task("site ✓", "reviewer", None)), mine);
+        assert_ne!(key(task("other", "reviewer", Some("card 42"))), mine);
+        assert_ne!(key(task("site ✓", "builder", Some("card 42"))), mine);
+    }
+
+    #[test]
     fn plan_session_is_none_when_absent_or_claimless() {
         // No `session` setting ⇒ no plan (cold, and nothing is ever recorded). An
         // `@{run:thread}` key on a claimless run ⇒ no plan either (the cold-start

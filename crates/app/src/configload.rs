@@ -653,6 +653,91 @@ reviews :: service(kanban.pr) {
     }
 
     #[test]
+    fn a_services_env_and_sandbox_cover_its_trigger_hooks() {
+        // A service's `env` and `sandbox` cover every slot it has (lang-v2 §12.1): its
+        // trigger hooks are confined by its sandbox exactly as `init`/`cleanup` are, and
+        // run with its env baseline, which `ServiceRunner::context_for` merges for every
+        // body (`service_env_baseline_reaches_every_lifecycle_body`). The sandbox lists no
+        // scratch dir and still binds it read-write.
+        let (_dir, entry, providers) = installed_tree(&[
+            (
+                "daemon.afkd",
+                r##"package main
+
+import "@acme/kanban"
+
+jail :: sandbox {
+  read_only [ "/usr/", "/etc/" ]
+  network   none
+}
+
+develop :: service(kanban) {
+  board   "Sprint — 監視"
+  env     { HOOK_TAG: "hook ✓ 日本" }
+  sandbox jail
+  on_claim(run, card) {
+    $ echo "claimed $HOOK_TAG"
+  }
+  on_done(run, card, outcome) {
+    $ echo "done $HOOK_TAG"
+  }
+  on_park(run, card, outcome) {
+    $ echo "parked $HOOK_TAG"
+  }
+  on_fail(run, card, outcome) {
+    $ echo "failed $HOOK_TAG"
+  }
+  on_run(run, card) {
+    $ make
+  }
+}
+"##,
+            ),
+            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
+        ]);
+        let (outcome, _) = collecting(&entry, &providers);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let config = outcome.config.expect("the config lowers");
+        let develop = config
+            .services
+            .iter()
+            .find(|s| s.name == "develop")
+            .expect("develop");
+        let env: Vec<(&str, &str)> = develop
+            .env
+            .iter()
+            .map(|b| (b.name.as_str(), b.value.as_str()))
+            .collect();
+        assert_eq!(env, [("HOOK_TAG", "hook ✓ 日本")]);
+
+        let hooks = crate::service_hooks(develop);
+        let names: Vec<&str> = hooks.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, ["on_claim", "on_done", "on_park", "on_fail"]);
+        for (hook, written) in hooks.iter().zip(&develop.hooks) {
+            assert!(
+                matches!(
+                    hook.body.as_slice(),
+                    [afkd_config::Step::InSandbox { name, body }]
+                        if name == "jail" && body == &written.body
+                ),
+                "{} runs inside the service's sandbox: {:?}",
+                hook.name,
+                hook.body
+            );
+        }
+        let jail = config
+            .sandboxes
+            .iter()
+            .find(|s| s.name == "jail")
+            .expect("jail");
+        assert_eq!(
+            jail.policy.list("read_write"),
+            ["@{run:scratch_dir}"],
+            "the run's scratch dir, which the sandbox never listed"
+        );
+    }
+
+    #[test]
     fn leftover_conf_settings_files_are_load_warnings() {
         // What `afkd validate` renders: one warning per file, naming its `.afkd` spelling.
         let (dir, entry, providers) = installed_tree(&[
