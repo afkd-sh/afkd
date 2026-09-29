@@ -5086,7 +5086,7 @@ mod tests {
         use afkd_lang::ir::{Block, Code, Stmt, StmtKind};
         let code = |stmts: Vec<Stmt>| Step::Code {
             code: std::sync::Arc::new(Code {
-                file: PathBuf::from("main.afkd"),
+                file: PathBuf::from("daemon.afkd"),
                 line: 3,
                 params: Vec::new(),
                 slot_params: Vec::new(),
@@ -5104,7 +5104,7 @@ mod tests {
         };
         assert_eq!(
             p.run(&[code(vec![fail]), cmd("after")]),
-            Signal::Fault("main.afkd:4: failed".into())
+            Signal::Fault("daemon.afkd:4: failed".into())
         );
         assert!(
             p.commands.seen().is_empty(),

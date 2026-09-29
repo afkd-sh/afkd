@@ -7,7 +7,7 @@ mod support;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
 
 /// §8's `retry`, and a proc with two required parameters.
 const PROCS: (&str, &str) = (

@@ -160,15 +160,15 @@ the daemon may sweep its own cgroup empty as its last act at exit. It is off for
 dev, test, and manual run, and is never inherited, which is exactly what keeps the
 sweep from firing for a transient `afkd`. Never write it into a hand-run command.
 
-When `PATH` is omitted, afkd reads `~/.config/afkd/main.afkd`, or a v1 `afkd.conf`
-when that is the only one present. The run path seeds `main.afkd` on first use, when
+When `PATH` is omitted, afkd reads `~/.config/afkd/daemon.afkd`, or a v1 `afkd.conf`
+when that is the only one present. The run path seeds `daemon.afkd` on first use, when
 neither exists; `validate` and `doctor` do not.
 
 **Where afkd keeps its files.** Two XDG base directories (ADR-0075), each resolved
 independently:
 
 ```text
-config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        main.afkd (or a v1 afkd.conf and
+config  $XDG_CONFIG_HOME/afkd  else ~/.config/afkd        daemon.afkd (or a v1 afkd.conf and
                                                           included fragments), top.afkd,
                                                           skills/, plugins/
 state   $XDG_STATE_HOME/afkd   else ~/.local/state/afkd   lock, sock, status.json, claims.json,

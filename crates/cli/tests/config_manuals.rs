@@ -140,7 +140,7 @@ const ALLOWED_HOME_PATHS: &[&str] = &[
     // it, the user skills tier, and the directory itself (the layout table names it).
     "~/.config/afkd",
     "~/.config/afkd/afkd.conf",
-    "~/.config/afkd/main.afkd",
+    "~/.config/afkd/daemon.afkd",
     "~/.config/afkd/selfdev.conf",
     "~/.config/afkd/skills",
     // State family: the directory — the run corpus's parent too, since the data family is
@@ -3396,7 +3396,7 @@ fn sweepable_files(root: &std::path::Path, dir: &std::path::Path, into: &mut Vec
 /// widened to the whole path token around it (delimiters are the characters a path cannot
 /// contain in prose or code) and kept only if that token hangs off one of [`HOME_ANCHORS`]
 /// — which is what separates the moved files from ADR-0019's project-relative namespace.
-/// A `.afkd` that ends a file name (`~/.config/afkd/main.afkd`) is the v2 extension, not
+/// A `.afkd` that ends a file name (`~/.config/afkd/daemon.afkd`) is the v2 extension, not
 /// the retired directory, so it is not a hit.
 fn home_anchored_afkd_paths(line: &str) -> Vec<String> {
     const OPENERS: &str = " \t`\"'(,=[{|";
@@ -3605,11 +3605,11 @@ fn the_sweep_guards_are_not_vacuous() {
     assert!(home_anchored_afkd_paths("looked in <service root>/.afkd/skills").is_empty());
     assert!(home_anchored_afkd_paths("`work_dir/.afkd/runs` and `.afkd/worktrees/`").is_empty());
     // The v2 extension is not the retired directory.
-    assert!(home_anchored_afkd_paths("seeds `~/.config/afkd/main.afkd`").is_empty());
+    assert!(home_anchored_afkd_paths("seeds `~/.config/afkd/daemon.afkd`").is_empty());
     assert!(home_anchored_afkd_paths("/home/u/.config/afkd/plugins/@a/b.afkd").is_empty());
     assert_eq!(
-        home_anchored_afkd_paths("~/.config/afkd/main.afkd, not ~/.afkd/main.afkd"),
-        vec!["~/.afkd/main.afkd"]
+        home_anchored_afkd_paths("~/.config/afkd/daemon.afkd, not ~/.afkd/daemon.afkd"),
+        vec!["~/.afkd/daemon.afkd"]
     );
     // …and the walk itself reaches the live tree, not just `crates/`.
     let rel: BTreeSet<String> = sweepable_tree(&root)

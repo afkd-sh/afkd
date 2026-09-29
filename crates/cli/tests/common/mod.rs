@@ -94,14 +94,14 @@ pub(crate) fn runs_root(home: &Path) -> PathBuf {
 }
 
 /// The v1 main config under a temp `$HOME` — `<config dir>/afkd.conf`, the default entry
-/// while no `main.afkd` sits beside it (lang-v2 §21.3). The suites here write v1 configs.
+/// while no `daemon.afkd` sits beside it (lang-v2 §21.3). The suites here write v1 configs.
 pub(crate) fn main_conf(home: &Path) -> PathBuf {
     config_dir(home).join("afkd.conf")
 }
 
-/// The default v2 entry file under a temp `$HOME` — `<config dir>/main.afkd`.
-pub(crate) fn main_afkd(home: &Path) -> PathBuf {
-    config_dir(home).join("main.afkd")
+/// The default v2 entry file under a temp `$HOME` — `<config dir>/daemon.afkd`.
+pub(crate) fn daemon_afkd(home: &Path) -> PathBuf {
+    config_dir(home).join("daemon.afkd")
 }
 
 /// The control socket under a temp `$HOME` — `<state dir>/sock` (ADR-0060 §4 as

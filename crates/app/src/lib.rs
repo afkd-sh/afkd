@@ -3843,7 +3843,7 @@ service ingest {
     #[test]
     fn default_config_template_parses_and_validates() {
         // The embedded `assets/default-config.afkd` is the commented template
-        // afkd seeds into ~/.config/afkd/main.afkd on first run (ADR-0020 §5). Its
+        // afkd seeds into ~/.config/afkd/daemon.afkd on first run (ADR-0020 §5). Its
         // one ACTIVE service is the harmless `welcome` echo; the rest is a
         // commented walkthrough. This guard proves the active config parses AND
         // validates structurally through the SAME load + build_services path the
@@ -7222,57 +7222,70 @@ from . import helper
     }
 
     #[test]
-    fn default_config_path_is_the_config_dir_main_afkd() {
+    fn default_config_path_is_the_config_dir_daemon_afkd() {
         // ADR-0075: with `$HOME` set (and nothing else), the default resolves to the
-        // absolute `$HOME/.config/afkd/main.afkd` — the config family, the entry file
+        // absolute `$HOME/.config/afkd/daemon.afkd` — the config family, the entry file
         // named for its `package main`. `swap_home` clears the other three so the developer's env
         // cannot perturb it.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(Some("/home/tester"));
         let got = default_config_path().expect("HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/home/tester/.config/afkd/main.afkd"));
+        assert_eq!(got, PathBuf::from("/home/tester/.config/afkd/daemon.afkd"));
     }
 
     #[test]
-    fn default_config_path_uses_xdg_config_home_main_afkd() {
+    fn default_config_path_uses_xdg_config_home_daemon_afkd() {
         // ADR-0075 step 2: `$XDG_CONFIG_HOME` relocates the main config, leaf included.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_anchors(&[("XDG_CONFIG_HOME", "/xdg/c"), ("HOME", "/home/tester")]);
         let got = default_config_path().expect("XDG_CONFIG_HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/xdg/c/afkd/main.afkd"));
+        assert_eq!(got, PathBuf::from("/xdg/c/afkd/daemon.afkd"));
     }
 
     #[test]
-    fn default_config_path_uses_afkd_home_main_afkd() {
+    fn default_config_path_uses_afkd_home_daemon_afkd() {
         // ADR-0075 step 1: `$AFKD_HOME` anchors the default config **verbatim** —
-        // `$AFKD_HOME/main.afkd`, no `.afkd` directory and no `afkd` leaf — overriding
+        // `$AFKD_HOME/daemon.afkd`, no `.afkd` directory and no `afkd` leaf — overriding
         // `$HOME`.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(Some("/var/lib/afkd"), Some("/home/tester"));
         let got = default_config_path().expect("AFKD_HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/var/lib/afkd/main.afkd"));
+        assert_eq!(got, PathBuf::from("/var/lib/afkd/daemon.afkd"));
     }
 
     #[test]
-    fn entry_in_prefers_main_afkd() {
-        // lang-v2 §3.2, §21.3: `main.afkd` is the entry, and a v1 `afkd.conf` is the
-        // fallback only while it is the one entry file there.
+    fn entry_in_prefers_daemon_afkd() {
+        // lang-v2 §3.2, §21.3: `daemon.afkd` is the entry, and a v1 `afkd.conf` is the
+        // fallback only while it is the one entry file there. A leftover `main.afkd` has
+        // no special meaning (ADR-0069): it neither is the entry nor hides the fallback.
         let dir = tempfile::TempDir::new().expect("tempdir");
-        let (main, v1) = (dir.path().join("main.afkd"), dir.path().join("afkd.conf"));
+        let (entry, v1) = (dir.path().join("daemon.afkd"), dir.path().join("afkd.conf"));
         assert_eq!(
             paths::entry_in(dir.path()),
-            main,
+            entry,
             "neither: the seed's path"
         );
+        std::fs::write(dir.path().join("main.afkd"), "package main\n").expect("write leftover");
+        assert_eq!(
+            paths::entry_in(dir.path()),
+            entry,
+            "only a leftover main.afkd: still the seed's path"
+        );
         std::fs::write(&v1, "service s {\n  trigger none\n}\n").expect("write v1");
+        assert_eq!(
+            paths::entry_in(dir.path()),
+            v1,
+            "afkd.conf beside a leftover main.afkd: v1"
+        );
+        std::fs::remove_file(dir.path().join("main.afkd")).expect("remove leftover");
         assert_eq!(paths::entry_in(dir.path()), v1, "only afkd.conf: v1");
-        std::fs::write(&main, "package main\n").expect("write v2");
-        assert_eq!(paths::entry_in(dir.path()), main, "both: main.afkd");
+        std::fs::write(&entry, "package main\n").expect("write v2");
+        assert_eq!(paths::entry_in(dir.path()), entry, "both: daemon.afkd");
         std::fs::remove_file(&v1).expect("remove v1");
-        assert_eq!(paths::entry_in(dir.path()), main, "only main.afkd");
+        assert_eq!(paths::entry_in(dir.path()), entry, "only daemon.afkd");
     }
 
     #[test]
@@ -7492,7 +7505,7 @@ from . import helper
     fn afkd_paths(home: &Path) -> AfkdPaths {
         let config_dir = config_dir_in(home);
         let skills = config_dir.join(SKILLS_SUBDIR_LEAF);
-        let config = config_dir.join("main.afkd");
+        let config = config_dir.join("daemon.afkd");
         AfkdPaths {
             config_dir,
             skills,
@@ -7607,7 +7620,7 @@ from . import helper
     #[test]
     fn bootstrap_into_leaves_a_v1_afkd_conf_alone() {
         // lang-v2 §21.3: a home still on a v1 `afkd.conf` is its default entry, so the
-        // bootstrap seeds nothing beside it — no `main.afkd` to shadow it on the next start.
+        // bootstrap seeds nothing beside it — no `daemon.afkd` to shadow it on the next start.
         let home = tempfile::TempDir::new().expect("tempdir");
         let p = afkd_paths(home.path());
         std::fs::create_dir_all(&p.config_dir).expect("mk the config dir");
@@ -7619,7 +7632,7 @@ from . import helper
         assert_eq!(std::fs::read_to_string(&v1).expect("read v1"), text);
         assert!(
             !p.config.exists(),
-            "no main.afkd was seeded beside afkd.conf"
+            "no daemon.afkd was seeded beside afkd.conf"
         );
     }
 
@@ -7711,7 +7724,7 @@ from . import helper
     #[test]
     fn bootstrap_home_wrapper_seeds_the_real_home() {
         // ADR-0020 §3, ADR-0075: the thin wrapper resolves `$HOME` and delegates to
-        // `bootstrap_into` — pointed at a temp `$HOME` it seeds `~/.config/afkd/main.afkd`
+        // `bootstrap_into` — pointed at a temp `$HOME` it seeds `~/.config/afkd/daemon.afkd`
         // there, proving the real-`$HOME` shim is wired (never the developer's home).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::TempDir::new().expect("tempdir");
@@ -7720,7 +7733,7 @@ from . import helper
         restore_home(prior);
         result.expect("bootstrap_home seeds the (temp) real home");
         assert!(
-            config_dir_in(home.path()).join("main.afkd").is_file(),
+            config_dir_in(home.path()).join("daemon.afkd").is_file(),
             "the wrapper seeded the temp $HOME's config dir"
         );
         assert!(
@@ -7743,7 +7756,7 @@ from . import helper
         restore_home(prior);
         result.expect("bootstrap_home seeds the AFKD_HOME-resolved directory");
         assert!(
-            override_home.path().join("main.afkd").is_file(),
+            override_home.path().join("daemon.afkd").is_file(),
             "the override directory ($AFKD_HOME) was seeded, flat"
         );
         assert!(

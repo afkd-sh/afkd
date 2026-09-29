@@ -8,7 +8,7 @@
 //! read ([`family_dir`]) — plus the entry filename
 //! ([`ENTRY_FILENAME`]) and which one a config dir uses ([`entry_in`]), the user-skills
 //! leaf ([`SKILLS_SUBDIR_LEAF`]), the installed-plugin leaf ([`PLUGINS_SUBDIR_LEAF`]), the
-//! runs leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/main.afkd` default
+//! runs leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/daemon.afkd` default
 //! resolver ([`default_config_path`]), and the structured
 //! [`DefaultConfigPathError::HomeUnset`] fault — the config-path concern the
 //! `bootstrap` split leaned on but did not own (it imports these from here).
@@ -34,7 +34,7 @@ const AFKD_LEAF: &str = "afkd";
 /// crosses the `anyhow` boundary must say *which* directory could not be resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
-    /// `~/.config/afkd` — `main.afkd` and its packages (or a v1 `afkd.conf` and its
+    /// `~/.config/afkd` — `daemon.afkd` and its packages (or a v1 `afkd.conf` and its
     /// `include`d fragments), `top.afkd`, `skills/`, `plugins/`. The
     /// operator's own files: hand-edited, worth backing up, never rewritten by afkd
     /// (beyond the fill-missing config seed).
@@ -80,11 +80,11 @@ impl std::fmt::Display for Family {
 }
 
 /// The bare filename of the config's entry file (ADR-0020 §2, ADR-0075, lang-v2 §3.2):
-/// the `main.afkd` in `~/.config/afkd/main.afkd`, named for its `package main`. It
-/// **keeps** a name that says afkd, in its extension, where the state files dropped
-/// theirs — it is typed on the command line as an explicit `[PATH]`, the one case where
-/// the leaf really does travel without its directory.
-pub(crate) const ENTRY_FILENAME: &str = "main.afkd";
+/// the `daemon.afkd` in `~/.config/afkd/daemon.afkd`, named for what it configures — the
+/// daemon; it declares `package main`. It **keeps** a name that says afkd, in its
+/// extension, where the state files dropped theirs — it is typed on the command line as an
+/// explicit `[PATH]`, the one case where the leaf really does travel without its directory.
+pub(crate) const ENTRY_FILENAME: &str = "daemon.afkd";
 
 /// The v1 entry file a config dir falls back to while v1 lives (lang-v2 §21.3): a home
 /// still on a v1 `afkd.conf` keeps loading it until it moves to v2. Removed with v1.
@@ -152,7 +152,7 @@ pub(crate) fn anchor_unset(family: Family) -> String {
     )
 }
 
-/// The default main-config path, the absolute `<config dir>/main.afkd` (ADR-0075), or a
+/// The default main-config path, the absolute `<config dir>/daemon.afkd` (ADR-0075), or a
 /// v1 `afkd.conf` that is the only entry there ([`entry_in`]),
 /// shared by `run`/`validate`/`doctor` when no explicit `[PATH]` positional
 /// (ADR-0018) is given. The config dir is resolved at run time by [`config_dir`];

@@ -22,7 +22,7 @@ use afkd_lang::{check_top, parse_settings, top_settings, SettingsFile, SourceFil
 use support::{assert_text, assert_typecheck, companion, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -48,7 +48,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
     let without_board = selfdev.replacen("  board         KANBAN_BOARD\n", "", 1);
     assert_ne!(selfdev, without_board);
     let dir = config_dir(&[
-        ("main.afkd", &read("main.afkd")),
+        ("daemon.afkd", &read("daemon.afkd")),
         ("shared/queues.afkd", &read("shared/queues.afkd")),
         ("selfdev/selfdev.afkd", &without_board),
     ]);
@@ -591,7 +591,7 @@ fn daemon_and_plugin_configs_are_checked() {
     // word outside the enum; the daemon's `listen` without `password`.
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\n\ndaemon {\n  runs_dir \"runs\"\n  listen   \"0.0.0.0:8788\"\n}\n",
         ),
         (
@@ -604,11 +604,11 @@ fn daemon_and_plugin_configs_are_checked() {
         dir.path(),
         &installed,
         &[],
-        r##"main.afkd:4:12: error: runs_dir takes an absolute path, not "runs"
+        r##"daemon.afkd:4:12: error: runs_dir takes an absolute path, not "runs"
   runs_dir "runs"
            ^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
-main.afkd:5:3: error: listen needs a password
+daemon.afkd:5:3: error: listen needs a password
   listen   "0.0.0.0:8788"
   ^^^^^^
   hint: set password, or password none to bind unauthenticated
@@ -632,7 +632,7 @@ thme  dark
     // `run.*` and an unset `env.NAME` in a config file; a file for a companion without
     // a config schema, for a provider, and for a plugin that is not installed.
     let dir = config_dir(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         (
             "plugins/@examples/web_ui.afkd",
             "port  env.WEB_UI_PORT\ntoken \"#{run.id}\"\n",
@@ -673,13 +673,13 @@ volume 3
     );
 
     // No file at all: a required key is still missing, reported at the entry file.
-    let dir = config_dir(&[("main.afkd", "package main\n")]);
+    let dir = config_dir(&[("daemon.afkd", "package main\n")]);
     let installed = [companion(dir.path(), "@examples/web_ui")];
     assert_typecheck(
         dir.path(),
         &installed,
         &[],
-        r##"main.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
+        r##"daemon.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file
 package main
 ^
   hint: create plugins/@examples/web_ui.afkd and set token there
@@ -689,7 +689,7 @@ package main
     // §16.4's example, with the variable set, and a quoted password: clean.
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\n\ndaemon {\n  listen   \"[::1]:8788\"\n  password \"none\"\n}\n",
         ),
         (
@@ -806,75 +806,75 @@ reviewer :: agent(claude) {
 
 "##
     );
-    let dir = config_dir(&[("main.afkd", &main)]);
+    let dir = config_dir(&[("daemon.afkd", &main)]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_typecheck(
         dir.path(),
         &installed,
         &[("HOME", "/home/user")],
-        r##"main.afkd:72:16: warning: the run's scratch dir is bound automatically
+        r##"daemon.afkd:72:16: warning: the run's scratch dir is bound automatically
   read_write [ run.scratch_dir, "#{env.HOME}/src/", "/srv/data" ]
                ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
-main.afkd:5:25: warning: queue "paused" is paused at slots 0
+daemon.afkd:5:25: warning: queue "paused" is paused at slots 0
 paused :: queue { slots 0 }
                         ^
   note: every run on it waits until the lane gets a slot
   hint: give it a slot, or open it at run time with daemon.set_slots
-main.afkd:10:10: warning: webhook secret is shorter than 32 characters
+daemon.afkd:10:10: warning: webhook secret is shorter than 32 characters
   secret "deploy-hook"
          ^^^^^^^^^^^^^
   note: the secret is the only credential the trigger has
-main.afkd:25:13: warning: instances auto behind service(interval) adds runs, not capacity
+daemon.afkd:25:13: warning: instances auto behind service(interval) adds runs, not capacity
   instances auto
             ^^^^
   note: an auto pool grows with claimed work, and service(interval) claims nothing
-main.afkd:34:13: warning: instances auto on a 1-slot lane never grows
+daemon.afkd:34:13: warning: instances auto on a 1-slot lane never grows
   instances auto
             ^^^^
-  note: queue "single" (main.afkd:6) admits one run at a time
+  note: queue "single" (daemon.afkd:6) admits one run at a time
   hint: give the lane more slots, or drop instances auto
-main.afkd:59:16: warning: day 29 never runs in a month shorter than 29 days
+daemon.afkd:59:16: warning: day 29 never runs in a month shorter than 29 days
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ]
                ^^
   note: such a month is skipped, not shifted to its last day
   hint: use last or a last_<weekday> token for the end of every month
-main.afkd:59:20: warning: day 31 never runs in a month shorter than 31 days
+daemon.afkd:59:20: warning: day 31 never runs in a month shorter than 31 days
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ]
                    ^^
   note: such a month is skipped, not shifted to its last day
   hint: use last or a last_<weekday> token for the end of every month
-main.afkd:59:24: warning: fifth_mon never runs in a month with only four Mondays
+daemon.afkd:59:24: warning: fifth_mon never runs in a month with only four Mondays
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ]
                        ^^^^^^^^^
   note: such a month is skipped, not shifted to its last day
   hint: use last or a last_<weekday> token for the end of every month
-main.afkd:76:12: warning: work_dir "/srv/elsewhere" is not under a path the sandbox binds
+daemon.afkd:76:12: warning: work_dir "/srv/elsewhere" is not under a path the sandbox binds
   work_dir "/srv/elsewhere"
            ^^^^^^^^^^^^^^^^
-  note: sandbox "cage" is declared here (main.afkd:71)
+  note: sandbox "cage" is declared here (daemon.afkd:71)
   hint: bind work_dir in read_write or read_only, or move it under a bound path
-main.afkd:92:35: warning: skill "house-style" is not bundled or provided by an installed plugin
+daemon.afkd:92:35: warning: skill "house-style" is not bundled or provided by an installed plugin
   skills [ "@test/kanban/kanban", "house-style" ]
                                   ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
-main.afkd:96:6: warning: this sh command duplicates git.fetch
+daemon.afkd:96:6: warning: this sh command duplicates git.fetch
   sh("git fetch origin master")
      ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call git.fetch(…), which needs no shell
-main.afkd:97:6: warning: this sh command duplicates fs.remove_dir
+daemon.afkd:97:6: warning: this sh command duplicates fs.remove_dir
   sh("rm -rf #{run.scratch_dir}/cache")
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.remove_dir(…), which needs no shell
-main.afkd:98:6: warning: this sh command duplicates fs.make_dir
+daemon.afkd:98:6: warning: this sh command duplicates fs.make_dir
   sh("mkdir -p build/日本")
      ^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.make_dir(…), which needs no shell
-main.afkd:99:6: warning: this sh command duplicates git.is_merged
+daemon.afkd:99:6: warning: this sh command duplicates git.is_merged
   sh("git merge-base --is-ancestor HEAD origin/master")
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call git.is_merged(…), which needs no shell
-main.afkd:108:12: warning: password none binds the TCP endpoint unauthenticated
+daemon.afkd:108:12: warning: password none binds the TCP endpoint unauthenticated
   password none
            ^^^^
   note: anyone who reaches the listen address controls afkd
@@ -1143,7 +1143,7 @@ fn a_setting_reads_the_same_in_a_definition_and_a_settings_file() {
     // `password` is a key of both the `daemon` block and `top.afkd`, checked by the
     // one shared rule, so a wrong value reads the same on both surfaces.
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         "package main\n\ndaemon {\nlisten \"127.0.0.1:8788\"\npassword 8788\n}\n",
     )]);
     let program = support::typecheck(dir.path(), &[], &[]);

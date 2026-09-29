@@ -1,7 +1,7 @@
 //! End-to-end config language v2 (ADR-0083 step 15, lang-v2 §21.3): the real `afkd` binary
 //! on a v2 package tree, `tests/fixtures/v2/`, seeded as a temp home's config directory.
 //!
-//! The tree is two packages: `main`'s entry file, `main.afkd` (a `#!` line and `//` comments
+//! The tree is two packages: `main`'s entry file, `daemon.afkd` (a `#!` line and `//` comments
 //! above `package main`: a `#!` line still opens a v2 file), imports `tools`, whose interval
 //! service `tools.beat` calls a proc with a unicode, spaced and quoted argument, branches on
 //! an `sh` result both ways across two runs, and runs a command under a `with env.vars`
@@ -59,7 +59,7 @@ fn break_tree(home: &Path) {
     edit(home, "tools/tools.afkd", |s| {
         s.replacen("    say(\"héllo", "    sya(\"héllo", 1)
     });
-    edit(home, "main.afkd", |s| {
+    edit(home, "daemon.afkd", |s| {
         let s = s.replacen(
             "    $ echo hello from main\n",
             "    count := 1 + \"日本\"\n    $ echo hello from main\n",
@@ -153,11 +153,11 @@ fn validate_prints_every_v2_error_in_the_18_1_shape() {
     assert_eq!(
         stderr,
         concat!(
-            "main.afkd:11:14: error: cannot apply + to int and string\n",
+            "daemon.afkd:11:14: error: cannot apply + to int and string\n",
             "    count := 1 + \"日本\"\n",
             "             ^^^^^^^^^^\n",
             "  hint: build strings with interpolation: \"#{a}#{b}\"\n",
-            "main.afkd:17:3: error: listen needs a password\n",
+            "daemon.afkd:17:3: error: listen needs a password\n",
             "  listen \"127.0.0.1:0\"\n",
             "  ^^^^^^\n",
             "  hint: set password, or password none to bind unauthenticated\n",
@@ -171,7 +171,7 @@ fn validate_prints_every_v2_error_in_the_18_1_shape() {
         stdout.trim_end(),
         format!(
             "✗ {}: invalid — 3 errors across 2 files, 0 warnings",
-            main_afkd(home.path()).display()
+            daemon_afkd(home.path()).display()
         )
     );
 }
@@ -381,7 +381,7 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
         "{row}"
     );
 
-    edit(home.path(), "main.afkd", |s| {
+    edit(home.path(), "daemon.afkd", |s| {
         let s = s.replacen(
             "import \"tools\"\n",
             "import \"tools\"\nimport \"@local/kanban\"\n",
@@ -398,7 +398,7 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
     assert_eq!(
         stderr,
         concat!(
-            "main.afkd:18:16: error: discuss_with has no value \"anyon\"\n",
+            "daemon.afkd:18:16: error: discuss_with has no value \"anyon\"\n",
             "  discuss_with anyon\n",
             "               ^^^^^\n",
             "  hint: did you mean \"anyone\"?\n",

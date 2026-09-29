@@ -4,12 +4,12 @@
 //!
 //! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
 //! config is absolute (no longer a CWD-relative `afkd.conf`), and since ADR-0075 it
-//! lives in afkd's config directory — `$HOME/.config/afkd/main.afkd`, or a v1 `afkd.conf`
+//! lives in afkd's config directory — `$HOME/.config/afkd/daemon.afkd`, or a v1 `afkd.conf`
 //! when that is the only entry there (lang-v2 §21.3) — so a no-`[PATH]` invocation must
 //! NOT depend on the developer's real `$HOME`: every such test runs the binary with `HOME`
 //! pointed at a fresh temp home and every other anchor cleared, seeded (or not) under
 //! `<home>/.config/afkd/`. The tests that seed a v1 config write `afkd.conf` and so rely
-//! on that fallback; a fresh home's bootstrap seeds `main.afkd`. Tests that operate
+//! on that fallback; a fresh home's bootstrap seeds `daemon.afkd`. Tests that operate
 //! on a *specific* file instead pass the explicit positional `[PATH]` (ADR-0018),
 //! which overrides the default and needs no `$HOME` control. No real worker is ever
 //! contacted — the run mode only describes services and the fault paths never reach
@@ -95,7 +95,7 @@ fn dir_with_config(content: &str) -> TempDir {
 
 /// A controlled **home** directory for the default-config tests: a fresh temp dir
 /// whose `.config/afkd/afkd.conf` holds the v1 `content`, the fallback default entry while
-/// no `main.afkd` sits beside it (lang-v2 §21.3). Pointing the binary's `HOME` at
+/// no `daemon.afkd` sits beside it (lang-v2 §21.3). Pointing the binary's `HOME` at
 /// this dir (via [`cmd_with_home`]) makes a no-`[PATH]` command resolve the
 /// ADR-0020 §2 default to this seeded file — deterministic and independent of the
 /// developer's real `$HOME`.
@@ -134,7 +134,7 @@ fn flat_conf_in(home: &TempDir) -> String {
 
 /// A binary command whose `HOME` is `home` (and whose CWD is also `home`, kept
 /// neutral). A no-`[PATH]` invocation resolves its default config to
-/// `<home>/.config/afkd/main.afkd`, or the v1 `afkd.conf` when that is the only one there
+/// `<home>/.config/afkd/daemon.afkd`, or the v1 `afkd.conf` when that is the only one there
 /// (ADR-0020 §2, ADR-0075, lang-v2 §21.3).
 fn cmd_with_home(home: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
@@ -422,7 +422,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     let child = spawn_bare(&home, &[]);
     // Bootstrap seeds the default config before the supervisor arms.
     let seeded = wait_path(
-        &config_dir_in(home.path()).join("main.afkd"),
+        &config_dir_in(home.path()).join("daemon.afkd"),
         Duration::from_secs(10),
     );
     // Seeding happens during bootstrap, long BEFORE the headless supervisor installs its
@@ -442,7 +442,7 @@ fn bare_run_bootstraps_home_then_supervises() {
     let out = reap(child, Duration::from_secs(10));
     assert!(
         seeded,
-        "a bare run seeds ~/.config/afkd/main.afkd; stderr=\n{}",
+        "a bare run seeds ~/.config/afkd/daemon.afkd; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
@@ -2501,7 +2501,7 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
     // just-seeded default config. We spawn it, wait for the config to appear, then kill
     // it (the seeding precedes any load or supervise).
     let home = empty_home();
-    let conf = config_dir_in(home.path()).join("main.afkd");
+    let conf = config_dir_in(home.path()).join("daemon.afkd");
     let skills = config_dir_in(home.path()).join("skills");
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
@@ -2556,13 +2556,13 @@ fn run_bootstraps_a_fresh_home_seeding_config_and_no_skills() {
 #[test]
 fn run_bootstraps_the_afkd_home_with_home_removed() {
     // ADR-0075: the `$HOME`-less escape hatch. With `$HOME` REMOVED but `$AFKD_HOME` set
-    // at a fresh temp dir, a bare `afkd` (no `[PATH]`) bootstraps `<AFKD_HOME>/main.afkd`
+    // at a fresh temp dir, a bare `afkd` (no `[PATH]`) bootstraps `<AFKD_HOME>/daemon.afkd`
     // — flat, no `.afkd` and no `afkd` leaf — then loads the seeded default, and every
     // other family collapses into that same directory. We spawn, poll for the seeded
     // config, then kill it (the seeding precedes any supervise). Output is nulled; we
     // assert only on the on-disk seed.
     let home = empty_home();
-    let conf = home.path().join("main.afkd");
+    let conf = home.path().join("daemon.afkd");
     let skills = home.path().join("skills");
     assert!(!conf.exists(), "the home starts fresh (no config)");
 
@@ -2588,7 +2588,7 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
 
     assert!(
         seeded,
-        "run seeded `$AFKD_HOME/main.afkd` even with `$HOME` removed (the escape hatch)"
+        "run seeded `$AFKD_HOME/daemon.afkd` even with `$HOME` removed (the escape hatch)"
     );
     // Used verbatim: no dot-directory and no XDG leaf are nested inside `$AFKD_HOME`.
     assert!(
@@ -2650,7 +2650,7 @@ fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
 
 #[test]
 fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
-    // ADR-0020 §3: the run (and ONLY the run) seeds `~/.config/afkd/main.afkd` BEFORE
+    // ADR-0020 §3: the run (and ONLY the run) seeds `~/.config/afkd/daemon.afkd` BEFORE
     // loading, so a no-`[PATH]` bare `afkd` on a never-run home no longer read-errors the
     // way `validate`/`doctor` still do (they are read-only and do not bootstrap — see
     // the `*_with_missing_config_reports_read_error` tests). It bootstraps the default
@@ -2673,7 +2673,7 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
     );
 
     // Give the bootstrap time to seed the default config (top of the run).
-    let conf = config_dir_in(home.path()).join("main.afkd");
+    let conf = config_dir_in(home.path()).join("daemon.afkd");
     let mut seeded = false;
     for _ in 0..50 {
         if conf.is_file() {
@@ -2861,7 +2861,7 @@ fn run_with_include_cycle_is_reported() {
     );
 }
 
-// --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/main.afkd, else a v1 afkd.conf ---
+// --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/daemon.afkd, else a v1 afkd.conf ---
 
 #[test]
 fn no_path_validate_resolves_the_home_default_config() {
@@ -2889,7 +2889,7 @@ fn no_path_validate_resolves_the_home_default_config() {
 #[test]
 fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
     // lang-v2 §21.3: a home still on a v1 `afkd.conf` keeps loading it as v1 while no
-    // `main.afkd` sits beside it, and a read-only verb seeds nothing. Once `main.afkd`
+    // `daemon.afkd` sits beside it, and a read-only verb seeds nothing. Once `daemon.afkd`
     // exists it is the entry, and each leftover `top.conf` / `plugins/@s/n.conf` warns.
     let home = home_with_config(
         "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
@@ -2904,15 +2904,15 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
         )));
     let conf_dir = config_dir_in(home.path());
     assert!(
-        !conf_dir.join("main.afkd").exists(),
+        !conf_dir.join("daemon.afkd").exists(),
         "validate seeds nothing"
     );
 
     std::fs::write(
-        conf_dir.join("main.afkd"),
+        conf_dir.join("daemon.afkd"),
         "#!/usr/bin/env afkd\n// 監視\npackage main\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
     )
-    .expect("write main.afkd");
+    .expect("write daemon.afkd");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");
     std::fs::create_dir_all(conf_dir.join("plugins/@examples")).expect("mk plugins/");
     std::fs::write(
@@ -2920,7 +2920,7 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
         "port 9090\n",
     )
     .expect("web_ui.conf");
-    let main = conf_dir.join("main.afkd").display().to_string();
+    let main = conf_dir.join("daemon.afkd").display().to_string();
     let out = cmd_with_home(&home).arg("validate").assert().code(0);
     let out = out.get_output();
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -3043,7 +3043,7 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
         ));
     // The bootstrap seeded the `$AFKD_HOME` directory (config template present), flat.
     assert!(
-        afkd_home.path().join("main.afkd").is_file(),
+        afkd_home.path().join("daemon.afkd").is_file(),
         "run seeded the $AFKD_HOME directory before loading the explicit path"
     );
 }

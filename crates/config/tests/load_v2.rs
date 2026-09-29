@@ -20,7 +20,7 @@ impl Schemas for NoPlugins {
     }
 }
 
-/// `files` written under a fresh directory, loaded from its `main.afkd`.
+/// `files` written under a fresh directory, loaded from its `daemon.afkd`.
 fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
     let dir = tempfile::tempdir().expect("a temp dir");
     for (rel, text) in files {
@@ -30,7 +30,7 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
     }
     let env = |_: &str| None;
     let outcome = load_v2(
-        &dir.path().join("main.afkd"),
+        &dir.path().join("daemon.afkd"),
         &V2Options {
             installed: &[],
             schemas: &NoPlugins,
@@ -47,7 +47,7 @@ const TOOLS: &str = "package tools\n\nbeat :: service(interval) {\n  every 1h\n 
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
     let (dir, outcome) = load(&[
-        ("main.afkd", MAIN),
+        ("daemon.afkd", MAIN),
         ("tools/tools.afkd", TOOLS),
         ("aaa.afkd", "package main\n"),
         ("aa/stray.afkd", "package stray\n"),
@@ -59,7 +59,7 @@ fn a_clean_tree_lowers_and_lists_main_first() {
     assert_eq!(
         outcome.files,
         [
-            root.join("main.afkd"),
+            root.join("daemon.afkd"),
             root.join("aaa.afkd"),
             root.join("tools/tools.afkd")
         ]
@@ -77,7 +77,7 @@ fn a_clean_tree_lowers_and_lists_main_first() {
 #[test]
 fn a_warning_is_carried_rendered_at_its_file() {
     let (dir, outcome) = load(&[
-        ("main.afkd", MAIN),
+        ("daemon.afkd", MAIN),
         ("tools/tools.afkd", TOOLS),
         ("媒体/stray.afkd", "package stray\n"),
     ]);
@@ -111,7 +111,7 @@ fn a_warning_is_carried_rendered_at_its_file() {
 fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run() {\n    n := 1 + \"x\"\n  }\n}\n",
         ),
         (
@@ -129,7 +129,7 @@ fn every_error_comes_back_in_file_order() {
     assert_eq!(
         located,
         [
-            (format!("{}:7", root.join("main.afkd").display()), Some(7)),
+            (format!("{}:7", root.join("daemon.afkd").display()), Some(7)),
             (
                 format!("{}:4", root.join("tools/tools.afkd").display()),
                 Some(4)
@@ -154,20 +154,20 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // Text the runtime would read as a run reference checks clean but cannot be lowered;
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
-        "main.afkd",
+        "daemon.afkd",
         "package main\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run() {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {
         panic!("one lowering error: {:?}", outcome.errors)
     };
-    assert_eq!(finding.file, dir.path().join("main.afkd"));
+    assert_eq!(finding.file, dir.path().join("daemon.afkd"));
     let ConfigError::Lang { rendered, line, .. } = &finding.error else {
         panic!("a v2 fault: {finding:?}")
     };
     assert_eq!(*line, 4);
     assert_eq!(
         rendered,
-        "main.afkd:4:3: error: description: the text \"keep @{run:name} ✓ literal\" holds @{run:, which the runtime would read as a run reference\n  description \"keep @{run:name} ✓ literal\"\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        "daemon.afkd:4:3: error: description: the text \"keep @{run:name} ✓ literal\" holds @{run:, which the runtime would read as a run reference\n  description \"keep @{run:name} ✓ literal\"\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }

@@ -228,7 +228,7 @@ mod tests {
     use super::*;
 
     fn frame_with(name: &str, value: Val) -> Frame {
-        let mut frame = Frame::new(PathBuf::from("main.afkd"), 4);
+        let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 4);
         frame.declare(name, value);
         frame
     }
@@ -246,7 +246,7 @@ mod tests {
         let Fault(message) = frame
             .assign("m", &deep, AssignOp::Set, Val::Int(1))
             .unwrap_err();
-        assert_eq!(message, "main.afkd:4: no key \"a\"");
+        assert_eq!(message, "daemon.afkd:4: no key \"a\"");
     }
 
     #[test]
@@ -258,7 +258,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 message,
-                format!("main.afkd:4: index {at} is out of range for a list of 1 item")
+                format!("daemon.afkd:4: index {at} is out of range for a list of 1 item")
             );
         }
     }
@@ -274,6 +274,6 @@ mod tests {
                 Val::Int(1),
             )
             .unwrap_err();
-        assert_eq!(message, "main.afkd:4: no key \"n\"");
+        assert_eq!(message, "daemon.afkd:4: no key \"n\"");
     }
 }

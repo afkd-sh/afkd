@@ -459,7 +459,7 @@ mod tests {
     fn a_v2_row_carries_its_rendered_block_and_json_and_no_trail() {
         // A v2 fault is not in any include closure (a v2 tree has none), so it trails
         // nothing even when its file is not the root; its block and JSON are v2's own.
-        let root = "/home/ops/.config/afkd/main.afkd";
+        let root = "/home/ops/.config/afkd/daemon.afkd";
         let rendered = "tools/媒体.afkd:4:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n";
         let json = r#"{"file":"tools/媒体.afkd","line":4}"#;
         let rows = card_rows(

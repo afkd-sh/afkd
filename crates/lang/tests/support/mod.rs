@@ -25,7 +25,7 @@ use afkd_lang::{
 use tempfile::TempDir;
 
 /// The path fixtures render their diagnostics against.
-pub(crate) const PATH: &str = "kanban/main.afkd";
+pub(crate) const PATH: &str = "kanban/kanban.afkd";
 
 /// Every diagnostic `lex` raises for `src`, in the §18.1 text form, back to back.
 pub(crate) fn diagnostics(src: &str) -> String {
@@ -452,13 +452,13 @@ pub(crate) fn companion(dir: &Path, name: &str) -> InstalledPlugin {
     }
 }
 
-/// Loads `dir`'s `main.afkd`.
+/// Loads `dir`'s `daemon.afkd`.
 pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
     let opts = LoadOptions {
         installed,
         runs_dir: None,
     };
-    load(&dir.join("main.afkd"), &opts)
+    load(&dir.join("daemon.afkd"), &opts)
 }
 
 /// Options that read `env` in place of the process environment.
@@ -478,7 +478,7 @@ pub(crate) fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
     move |name| vars.get(name).cloned()
 }
 
-/// The loader's diagnostics for `dir`'s `main.afkd`, then the resolver's, in the
+/// The loader's diagnostics for `dir`'s `daemon.afkd`, then the resolver's, in the
 /// §18.1 text form, under the environment `vars`.
 pub(crate) fn check(dir: &Path, installed: &[InstalledPlugin], vars: &[(&str, &str)]) -> String {
     let program = load_dir(dir, installed);
@@ -625,7 +625,7 @@ impl Schemas for TestSchemas {
     }
 }
 
-/// The loader's diagnostics for `dir`'s `main.afkd`, then the resolver's, then the
+/// The loader's diagnostics for `dir`'s `daemon.afkd`, then the resolver's, then the
 /// checker's, in the §18.1 text form, under the environment `vars`, with the plugin
 /// schemas of [`TestSchemas`].
 pub(crate) fn typecheck(

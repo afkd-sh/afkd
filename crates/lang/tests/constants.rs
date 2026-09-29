@@ -24,7 +24,7 @@ fn evaluated(
 fn constants_evaluate() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r##"package main
 import "shared"
 import "@test/notes"
@@ -107,7 +107,7 @@ WHO [shared.WHO] = "world"
 fn a_constant_holds_no_run_data() {
     // Run data is a slot's parameter; a constant is read at load, before any run.
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 REPO    :: "/srv/afkd"
@@ -125,11 +125,11 @@ CLAIM   :: run.claim ?? "none"
         &[],
         &[],
         &[
-            "main.afkd:4:12: error: unknown name \"run\"\nID      :: run.id\n           ^^^\n",
-            "main.afkd:5:15: error: unknown name \"run\"\nSCRATCH :: \"#{run.scratch_dir}/x\"\n              ^^^\n",
-            "main.afkd:6:20: error: unknown name \"run\"\nPATHS   :: [ REPO, run.scratch_dir ]\n                   ^^^\n",
-            "main.afkd:8:13: error: unknown name \"run\"\nTURNS   :: (run.turns + 1) * 2\n            ^^^\n",
-            "main.afkd:9:12: error: unknown name \"run\"\nCLAIM   :: run.claim ?? \"none\"\n           ^^^\n",
+            "daemon.afkd:4:12: error: unknown name \"run\"\nID      :: run.id\n           ^^^\n",
+            "daemon.afkd:5:15: error: unknown name \"run\"\nSCRATCH :: \"#{run.scratch_dir}/x\"\n              ^^^\n",
+            "daemon.afkd:6:20: error: unknown name \"run\"\nPATHS   :: [ REPO, run.scratch_dir ]\n                   ^^^\n",
+            "daemon.afkd:8:13: error: unknown name \"run\"\nTURNS   :: (run.turns + 1) * 2\n            ^^^\n",
+            "daemon.afkd:9:12: error: unknown name \"run\"\nCLAIM   :: run.claim ?? \"none\"\n           ^^^\n",
         ]
         .map(|diag| format!("{diag}{hint}"))
         .concat(),
@@ -144,7 +144,7 @@ CLAIM   :: run.claim ?? "none"
 #[test]
 fn env_unset_or_empty_without_a_default() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 TOKEN  :: env.GH_TOKEN
@@ -167,23 +167,23 @@ builder :: agent(claude) {
         dir.path(),
         &[],
         &[("EMPTY_VAR", ""), ("HOME", "/home/user")],
-        r##"main.afkd:3:11: error: environment variable GH_TOKEN is not set
+        r##"daemon.afkd:3:11: error: environment variable GH_TOKEN is not set
 TOKEN  :: env.GH_TOKEN
           ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-main.afkd:4:11: error: environment variable EMPTY_VAR is empty
+daemon.afkd:4:11: error: environment variable EMPTY_VAR is empty
 EMPTY  :: env.EMPTY_VAR
           ^^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.EMPTY_VAR ?? "…"
-main.afkd:5:14: error: environment variable GH_TOKEN is not set
+daemon.afkd:5:14: error: environment variable GH_TOKEN is not set
 INSIDE :: "#{env.GH_TOKEN}" ?? "x"
              ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-main.afkd:8:9: error: environment variable MODEL is not set
+daemon.afkd:8:9: error: environment variable MODEL is not set
   model env.MODEL
         ^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.MODEL ?? "…"
-main.afkd:10:14: error: environment variable GH_TOKEN is not set
+daemon.afkd:10:14: error: environment variable GH_TOKEN is not set
     token := env.GH_TOKEN
              ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
@@ -195,7 +195,7 @@ main.afkd:10:14: error: environment variable GH_TOKEN is not set
 fn cycles_name_the_chain() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r##"package main
 import "apps"
 
@@ -228,19 +228,19 @@ for r in [ "a" ] {
 import "apps"
 ^^^^^^^^^^^^^
   hint: move what the packages share into one that each of them imports
-main.afkd:4:1: error: constant cycle: SELF -> SELF
+daemon.afkd:4:1: error: constant cycle: SELF -> SELF
 SELF  :: SELF
 ^^^^
   hint: a constant cannot depend on itself
-main.afkd:5:1: error: constant cycle: A -> B -> A
+daemon.afkd:5:1: error: constant cycle: A -> B -> A
 A     :: B + 1
 ^
   hint: a constant cannot depend on itself
-main.afkd:8:1: error: constant cycle: for r (main.afkd:8) -> for r (main.afkd:8)
+daemon.afkd:8:1: error: constant cycle: for r (daemon.afkd:8) -> for r (daemon.afkd:8)
 for r in [ urls.a ] {
 ^^^^^^^^^^^^^^^^^^^
   hint: a constant cannot depend on itself
-main.afkd:12:3: error: constant cycle: loop.a -> loop.a
+daemon.afkd:12:3: error: constant cycle: loop.a -> loop.a
   loop[r] :: loop.a
   ^^^^^^^
   hint: a constant cannot depend on itself
@@ -255,7 +255,7 @@ A :: shared.B
 #[test]
 fn non_load_time_expressions() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 import "@test/kanban"
 
@@ -282,47 +282,47 @@ LIST  :: [ "a", builder ]
         dir.path(),
         &installed,
         &[],
-        r#"main.afkd:9:10: error: a constant must be known at load: a call is not
+        r#"daemon.afkd:9:10: error: a constant must be known at load: a call is not
 CALL  :: len([ 1 ])
          ^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:10:10: error: a constant must be known at load: an agent send is not
+daemon.afkd:10:10: error: a constant must be known at load: an agent send is not
 SEND  :: builder <- "x"
          ^^^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:11:10: error: self is valid only in a service's own slots
+daemon.afkd:11:10: error: self is valid only in a service's own slots
 SELF  :: self
          ^^^^
   hint: name the service instead
-main.afkd:12:10: error: a constant must be known at load: agent "builder" is not
+daemon.afkd:12:10: error: a constant must be known at load: agent "builder" is not
 DEF   :: builder
          ^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:13:10: error: a constant must be known at load: proc "gate" is not
+daemon.afkd:13:10: error: a constant must be known at load: proc "gate" is not
 PROC  :: gate
          ^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:14:10: error: a constant must be known at load: prelude function "sh" is not
+daemon.afkd:14:10: error: a constant must be known at load: prelude function "sh" is not
 FN    :: sh
          ^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:15:10: error: a constant must be known at load: fs.read is not
+daemon.afkd:15:10: error: a constant must be known at load: fs.read is not
 FS    :: fs.read
          ^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:16:10: error: a constant must be known at load: plugin value kanban.me is not
+daemon.afkd:16:10: error: a constant must be known at load: plugin value kanban.me is not
 VALUE :: kanban.me
          ^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:17:10: error: a constant must be known at load: template hooks is not
+daemon.afkd:17:10: error: a constant must be known at load: template hooks is not
 GROUP :: hooks
          ^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:18:10: error: a constant must be known at load: queue "hooks.blog" is not
+daemon.afkd:18:10: error: a constant must be known at load: queue "hooks.blog" is not
 HOOK  :: hooks.blog
          ^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:19:17: error: a constant must be known at load: agent "builder" is not
+daemon.afkd:19:17: error: a constant must be known at load: agent "builder" is not
 LIST  :: [ "a", builder ]
                 ^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
@@ -333,7 +333,7 @@ LIST  :: [ "a", builder ]
 #[test]
 fn value_errors() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 sites :: { blog: "/srv/blog" }
@@ -354,34 +354,34 @@ TYPE  :: "a" + 1
         dir.path(),
         &[],
         &[],
-        r#"main.afkd:4:10: error: division by zero
+        r#"daemon.afkd:4:10: error: division by zero
 DIV   :: 1 / 0
          ^^^^^
-main.afkd:5:10: error: integer overflow
+daemon.afkd:5:10: error: integer overflow
 ADD   :: 9223372036854775807 + 1
          ^^^^^^^^^^^^^^^^^^^^^^^
-main.afkd:6:10: error: integer overflow
+daemon.afkd:6:10: error: integer overflow
 SUB   :: -9223372036854775807 - 2
          ^^^^^^^^^^^^^^^^^^^^^^^^
-main.afkd:7:10: error: duration overflow
+daemon.afkd:7:10: error: duration overflow
 LIT   :: 3000000000000h
          ^^^^^^^^^^^^^^
-main.afkd:8:10: error: duration overflow
+daemon.afkd:8:10: error: duration overflow
 SUM   :: 2000000000000h + 2000000000000h
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-main.afkd:9:16: error: constant map sites has no key "blgo"
+daemon.afkd:9:16: error: constant map sites has no key "blgo"
 KEY   :: sites.blgo
                ^^^^
   hint: did you mean "blog"?
   hint: give a default with ?? where the key may be missing
-main.afkd:10:16: error: constant map sites has no key "nope"
+daemon.afkd:10:16: error: constant map sites has no key "nope"
 QUOTE :: sites["nope"]
                ^^^^^^
   hint: give a default with ?? where the key may be missing
-main.afkd:11:10: error: index 5 is out of range for a list of 3 items
+daemon.afkd:11:10: error: index 5 is out of range for a list of 3 items
 AT    :: [ 1, 2, 3 ][5]
          ^^^^^^^^^^^^^^
-main.afkd:12:10: error: index -1 is out of range for a list of 1 item
+daemon.afkd:12:10: error: index -1 is out of range for a list of 1 item
 NEG   :: [ 1 ][-1]
          ^^^^^^^^^
 "#,

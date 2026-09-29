@@ -10,7 +10,7 @@ use afkd_lang::ast::{
 };
 use afkd_lang::{parse, Parsed};
 
-const MAIN: &str = include_str!("fixtures/selfdev/main.afkd");
+const MAIN: &str = include_str!("fixtures/selfdev/daemon.afkd");
 const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");
 const SELFDEV: &str = include_str!("fixtures/selfdev/selfdev/selfdev.afkd");
 const BEFORE_AFTER: &str = include_str!("fixtures/before_after.afkd");

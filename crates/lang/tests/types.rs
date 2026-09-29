@@ -9,7 +9,7 @@ use std::path::Path;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -29,7 +29,7 @@ fn the_worked_examples_type_check_clean() {
     assert_typecheck(&root, &installed, &SELFDEV_ENV, "");
 
     let before_after = include_str!("fixtures/before_after.afkd");
-    let dir = config_dir(&[("main.afkd", before_after)]);
+    let dir = config_dir(&[("daemon.afkd", before_after)]);
     assert_typecheck(dir.path(), &[], &[], "");
 }
 
@@ -546,7 +546,7 @@ fn resolver_and_consts_errors_are_reported_once() {
     // adds nothing to it. The last five are the checker's own, each once too.
     let root = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r##"package main
 import "shared"
 import "@test/kanban"
@@ -595,70 +595,70 @@ for repo in [ "blog", "api" ] {
         root.path(),
         &installed,
         &[],
-        r#"main.afkd:9:6: error: a constant must be known at load: a call is not
+        r#"daemon.afkd:9:6: error: a constant must be known at load: a call is not
 X :: retry(1, 2, 3, 4)
      ^^^^^^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:10:8: error: a constant must be known at load: service "develop" is not
+daemon.afkd:10:8: error: a constant must be known at load: service "develop" is not
 Y :: [ develop ]
        ^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:11:6: error: a constant must be known at load: proc "some_proc" is not
+daemon.afkd:11:6: error: a constant must be known at load: proc "some_proc" is not
 Z :: some_proc
      ^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
-main.afkd:14:8: error: package shared is not a value
+daemon.afkd:14:8: error: package shared is not a value
   x := shared
        ^^^^^^
   hint: name one of its members, as in shared.<name>
-main.afkd:15:8: error: plugin kanban is not a value
+daemon.afkd:15:8: error: plugin kanban is not a value
   y := kanban
        ^^^^^^
   hint: name one of its members, as in kanban.<name>
-main.afkd:16:3: error: package shared is not a value
+daemon.afkd:16:3: error: package shared is not a value
   shared()
   ^^^^^^
   hint: name one of its members, as in shared.<name>
-main.afkd:17:3: error: plugin kanban is not a value
+daemon.afkd:17:3: error: plugin kanban is not a value
   kanban()
   ^^^^^^
   hint: name one of its members, as in kanban.<name>
-main.afkd:18:8: error: package shared is not a value
+daemon.afkd:18:8: error: package shared is not a value
   z := shared[1]
        ^^^^^^
   hint: name one of its members, as in shared.<name>
-main.afkd:19:8: error: plugin kanban is not a value
+daemon.afkd:19:8: error: plugin kanban is not a value
   w := kanban["a"]
        ^^^^^^
   hint: name one of its members, as in kanban.<name>
-main.afkd:20:15: error: package shared has no name "nope"
+daemon.afkd:20:15: error: package shared has no name "nope"
   b := shared.nope
               ^^^^
-main.afkd:21:21: error: shared.hooks has no expansion "nope"
+daemon.afkd:21:21: error: shared.hooks has no expansion "nope"
   c := shared.hooks.nope
                     ^^^^
   note: its expansions are api, blog
-main.afkd:22:8: error: environment variable UNSET is not set
+daemon.afkd:22:8: error: environment variable UNSET is not set
   a := env.UNSET
        ^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.UNSET ?? "…"
-main.afkd:23:12: error: package shared is not a value
+daemon.afkd:23:12: error: package shared is not a value
   n := len(shared)
            ^^^^^^
   hint: name one of its members, as in shared.<name>
-main.afkd:24:8: error: proc "some_proc" is not a value: call it
+daemon.afkd:24:8: error: proc "some_proc" is not a value: call it
   p := some_proc
        ^^^^^^^^^
-main.afkd:25:8: error: prelude function "sh" is not a value: call it
+daemon.afkd:25:8: error: prelude function "sh" is not a value: call it
   q := sh
        ^^
-main.afkd:26:11: error: std namespace fs has no member "nope"
+daemon.afkd:26:11: error: std namespace fs has no member "nope"
   t := fs.nope
           ^^^^
-main.afkd:27:8: error: fs.read is a function: call it
+daemon.afkd:27:8: error: fs.read is a function: call it
   r := fs.read
        ^^^^^^^
-main.afkd:28:8: error: std namespace fs is not a value
+daemon.afkd:28:8: error: std namespace fs is not a value
   s := fs["x"]
        ^^
   hint: name one of its members, as in fs.<name>

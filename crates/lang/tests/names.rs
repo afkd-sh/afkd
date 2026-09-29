@@ -10,7 +10,7 @@ use afkd_lang::{resolve, ImportedPlugin, PluginShape, TopName};
 use support::{assert_check, config_dir, env_of, load_dir, provider, with_env};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -318,7 +318,7 @@ apps/b.afkd:12:3: error: "X" and "x" differ only in case
 fn reserved_words_are_not_names() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r#"package main
 import "fs"
 import "@test/kanban" as sh
@@ -345,44 +345,44 @@ gate :: proc(len: int) {
         dir.path(),
         &installed,
         &[],
-        r#"main.afkd:6:1: error: expected a declaration, found `if`
+        r#"daemon.afkd:6:1: error: expected a declaration, found `if`
 if :: 3
 ^^
-main.afkd:3:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
+daemon.afkd:3:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
 import "@test/kanban" as sh
                          ^^
   hint: drop "as sh" and use it as kanban
-main.afkd:3:26: error: "sh" is a reserved word and cannot be a name
+daemon.afkd:3:26: error: "sh" is a reserved word and cannot be a name
 import "@test/kanban" as sh
                          ^^
   hint: pick another name
-main.afkd:5:1: error: "queue" is a reserved word and cannot be a name
+daemon.afkd:5:1: error: "queue" is a reserved word and cannot be a name
 queue :: 3
 ^^^^^
   hint: pick another name
-main.afkd:7:1: error: "_" discards a value and binds only in a for
+daemon.afkd:7:1: error: "_" discards a value and binds only in a for
 _ :: 4
 ^
-main.afkd:8:5: error: "sandbox" is a reserved word and cannot be a name
+daemon.afkd:8:5: error: "sandbox" is a reserved word and cannot be a name
 for sandbox, _ in { a: 1 } {
     ^^^^^^^
   hint: pick another name
-main.afkd:9:3: error: "env" is a reserved word and cannot be a name
+daemon.afkd:9:3: error: "env" is a reserved word and cannot be a name
   env[sandbox] :: 1
   ^^^
   hint: pick another name
-main.afkd:11:14: error: "len" is a reserved word and cannot be a name
+daemon.afkd:11:14: error: "len" is a reserved word and cannot be a name
 gate :: proc(len: int) {
              ^^^
   hint: pick another name
-main.afkd:12:3: error: "git" is a reserved word and cannot be a name
+daemon.afkd:12:3: error: "git" is a reserved word and cannot be a name
   git := 1
   ^^^
   hint: pick another name
-main.afkd:14:3: error: "_" discards a value and binds only in a for
+daemon.afkd:14:3: error: "_" discards a value and binds only in a for
   _ := 3
   ^
-main.afkd:15:8: error: "_" cannot be read
+daemon.afkd:15:8: error: "_" cannot be read
   x := _
        ^
   hint: bind a name in the for to use the value
@@ -398,7 +398,7 @@ package fs
 fn no_shadowing() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r#"package main
 import "shared"
 import "@test/kanban"
@@ -427,37 +427,37 @@ for repo in [ "blog" ] {
         dir.path(),
         &installed,
         &[],
-        r#"main.afkd:8:5: error: "target" is already declared
+        r#"daemon.afkd:8:5: error: "target" is already declared
     target := "x"
     ^^^^^^
-  note: the parameter target is here (main.afkd:7)
+  note: the parameter target is here (daemon.afkd:7)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:11:7: error: "step" is already declared
+daemon.afkd:11:7: error: "step" is already declared
       step := 2
       ^^^^
-  note: the local step is here (main.afkd:9)
+  note: the local step is here (daemon.afkd:9)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:13:5: error: "REPO" is already declared
+daemon.afkd:13:5: error: "REPO" is already declared
     REPO := 2
     ^^^^
-  note: the top-level REPO is here (main.afkd:5)
+  note: the top-level REPO is here (daemon.afkd:5)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:14:5: error: "repo" is already declared
+daemon.afkd:14:5: error: "repo" is already declared
     repo := 3
     ^^^^
-  note: the loop variable repo is here (main.afkd:6)
+  note: the loop variable repo is here (daemon.afkd:6)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:15:5: error: "shared" is already declared
+daemon.afkd:15:5: error: "shared" is already declared
     shared := 4
     ^^^^^^
-  note: the imported package shared is here (main.afkd:2)
+  note: the imported package shared is here (daemon.afkd:2)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:16:5: error: "kanban" is already declared
+daemon.afkd:16:5: error: "kanban" is already declared
     kanban := 5
     ^^^^^^
-  note: the imported plugin kanban is here (main.afkd:3)
+  note: the imported plugin kanban is here (daemon.afkd:3)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:17:14: error: unknown name "fresh"
+daemon.afkd:17:14: error: unknown name "fresh"
     fresh := fresh
              ^^^^^
 "#,
@@ -468,7 +468,7 @@ main.afkd:17:14: error: unknown name "fresh"
 fn assignments_to_what_cannot_change() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r#"package main
 import "shared"
 import "@test/kanban"
@@ -509,51 +509,51 @@ for repo in [ "blog" ] {
         dir.path(),
         &installed,
         &[],
-        r#"main.afkd:12:5: error: cannot assign to constant "REPO"
+        r#"daemon.afkd:12:5: error: cannot assign to constant "REPO"
     REPO = "/x"
     ^^^^
   hint: constants are immutable; copy it into a local with :=
-main.afkd:13:5: error: cannot assign to constant "sites"
+daemon.afkd:13:5: error: cannot assign to constant "sites"
     sites.blog = "/x"
     ^^^^^^^^^^
   hint: constants are immutable; copy it into a local with :=
-main.afkd:14:5: error: cannot assign to constant "GIT_WRITES"
+daemon.afkd:14:5: error: cannot assign to constant "GIT_WRITES"
     GIT_WRITES += [ "Bash(git reset *)" ]
     ^^^^^^^^^^
   hint: constants are immutable; copy it into a local with :=
-main.afkd:15:5: error: cannot assign to agent "builder"
+daemon.afkd:15:5: error: cannot assign to agent "builder"
     builder = 1
     ^^^^^^^
   hint: definitions are fixed at load
-main.afkd:16:5: error: cannot assign to proc "gate"
+daemon.afkd:16:5: error: cannot assign to proc "gate"
     gate = 1
     ^^^^
   hint: definitions are fixed at load
-main.afkd:17:5: error: cannot assign to loop variable "repo"
+daemon.afkd:17:5: error: cannot assign to loop variable "repo"
     repo = "x"
     ^^^^
   hint: copy it into a local with :=
-main.afkd:18:22: error: cannot assign to loop variable "i"
+daemon.afkd:18:22: error: cannot assign to loop variable "i"
     for i in [ 1 ] { i += 1 }
                      ^
   hint: copy it into a local with :=
-main.afkd:19:5: error: cannot assign to template "deploy"
+daemon.afkd:19:5: error: cannot assign to template "deploy"
     deploy = 1
     ^^^^^^
   hint: definitions are fixed at load
-main.afkd:20:5: error: cannot assign to a name of package "shared"
+daemon.afkd:20:5: error: cannot assign to a name of package "shared"
     shared.X = 1
     ^^^^^^^^
-main.afkd:21:5: error: cannot assign to a name of plugin "kanban"
+daemon.afkd:21:5: error: cannot assign to a name of plugin "kanban"
     kanban.me = 1
     ^^^^^^^^^
-main.afkd:22:5: error: cannot assign to a name of std namespace "fs"
+daemon.afkd:22:5: error: cannot assign to a name of std namespace "fs"
     fs.root = 1
     ^^^^^^^
-main.afkd:23:5: error: cannot assign to prelude function "sh"
+daemon.afkd:23:5: error: cannot assign to prelude function "sh"
     sh = 1
     ^^
-main.afkd:28:8: error: unknown name "nope"
+daemon.afkd:28:8: error: unknown name "nope"
     xs[nope] = 3
        ^^^^
 "#,
@@ -564,7 +564,7 @@ main.afkd:28:8: error: unknown name "nope"
 fn plugin_names_per_file() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r#"package main
 import "apps"
 import "shared"
@@ -615,26 +615,26 @@ review :: service(acme_kanban.pr) {
         dir.path(),
         &installed,
         &[],
-        r#"main.afkd:4:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
+        r#"daemon.afkd:4:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
 import "@test/kanban" as k2
                          ^^
   hint: drop "as k2" and use it as kanban
-main.afkd:5:1: error: plugin name "shared" is also a package imported in this file
+daemon.afkd:5:1: error: plugin name "shared" is also a package imported in this file
 import "@test/shared"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: the package import is here (main.afkd:3)
-main.afkd:6:1: error: plugin name "git" is a std namespace
+  note: the package import is here (daemon.afkd:3)
+daemon.afkd:6:1: error: plugin name "git" is a std namespace
 import "@test/git"
 ^^^^^^^^^^^^^^^^^^
   hint: import it under another name: import "@test/git" as test_git
-main.afkd:7:1: error: "@test/kanban" is imported twice in this file
+daemon.afkd:7:1: error: "@test/kanban" is imported twice in this file
 import "@test/kanban"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: the first is here (main.afkd:4)
-main.afkd:8:1: error: package "shared" is imported twice in this file
+  note: the first is here (daemon.afkd:4)
+daemon.afkd:8:1: error: package "shared" is imported twice in this file
 import "shared"
 ^^^^^^^^^^^^^^^
-  note: the first is here (main.afkd:3)
+  note: the first is here (daemon.afkd:3)
 apps/clash.afkd:3:1: error: two plugins imported in this file are both named kanban
 import "@acme/kanban"
 ^^^^^^^^^^^^^^^^^^^^^
@@ -718,7 +718,7 @@ fn enum_words_only_where_a_schema_can_take_them() {
     // a list that is one, or a whole argument of a std or plugin call; elsewhere it is
     // an unknown name.
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r#"package main
 import "@test/kanban"
 
@@ -741,16 +741,16 @@ builder :: agent(claude) {
         dir.path(),
         &installed,
         &[],
-        r#"main.afkd:10:10: error: unknown name "hihg"
+        r#"daemon.afkd:10:10: error: unknown name "hihg"
     gate(hihg)
          ^^^^
-main.afkd:11:14: error: unknown name "hihg"
+daemon.afkd:11:14: error: unknown name "hihg"
     level := hihg
              ^^^^
-main.afkd:12:16: error: unknown name "hihg"
+daemon.afkd:12:16: error: unknown name "hihg"
     items := [ hihg ]
                ^^^^
-main.afkd:14:15: error: unknown name "hihg"
+daemon.afkd:14:15: error: unknown name "hihg"
   env { MODE: hihg }
               ^^^^
 "#,
@@ -761,7 +761,7 @@ main.afkd:14:15: error: unknown name "hihg"
 fn namespaces_are_not_values() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             r#"package main
 import "shared"
 import "@test/kanban"
@@ -782,19 +782,19 @@ gate :: proc() {
         dir.path(),
         &installed,
         &[],
-        r#"main.afkd:6:8: error: package shared is not a value
+        r#"daemon.afkd:6:8: error: package shared is not a value
   a := shared
        ^^^^^^
   hint: name one of its members, as in shared.<name>
-main.afkd:7:8: error: plugin kanban is not a value
+daemon.afkd:7:8: error: plugin kanban is not a value
   b := kanban
        ^^^^^^
   hint: name one of its members, as in kanban.<name>
-main.afkd:8:8: error: std namespace fs is not a value
+daemon.afkd:8:8: error: std namespace fs is not a value
   c := fs
        ^^
   hint: name one of its members, as in fs.<name>
-main.afkd:9:8: error: package shared is not a value
+daemon.afkd:9:8: error: package shared is not a value
   d := shared[1]
        ^^^^^^
   hint: name one of its members, as in shared.<name>

@@ -37,13 +37,13 @@ fn plugin(dir: &TempDir, name: &str, shape: PluginShape) -> InstalledPlugin {
     }
 }
 
-/// Loads `dir`'s `main.afkd`.
+/// Loads `dir`'s `daemon.afkd`.
 fn load_tree(dir: &TempDir, installed: &[InstalledPlugin]) -> Program {
     let opts = LoadOptions {
         installed,
         runs_dir: None,
     };
-    load(&dir.path().join("main.afkd"), &opts)
+    load(&dir.path().join("daemon.afkd"), &opts)
 }
 
 #[track_caller]
@@ -68,7 +68,7 @@ fn files<'p>(program: &'p Program, package: &LoadedPackage) -> Vec<&'p str> {
 #[test]
 fn the_selfdev_fixture_loads_clean() {
     // §24's three-package tree, read in place.
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev/main.afkd");
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev/daemon.afkd");
     let kanban = InstalledPlugin {
         name: "@test/kanban".into(),
         dir: "/nonexistent/plugins/@test/kanban".into(),
@@ -91,7 +91,7 @@ fn the_selfdev_fixture_loads_clean() {
     assert_eq!(names, ["shared"]);
     let names: Vec<&str> = imports.plugins.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["@test/kanban"]);
-    assert_eq!(files(&program, &program.packages["main"]), ["main.afkd"]);
+    assert_eq!(files(&program, &program.packages["main"]), ["daemon.afkd"]);
     assert_eq!(
         files(&program, &program.packages["shared"]),
         ["shared/queues.afkd"]
@@ -112,7 +112,7 @@ import "@test/kanban"
 #[test]
 fn a_file_without_a_package_line() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         ("limits.afkd", "limit :: 3\n"),
         ("apps/agents.afkd", "package apps\n"),
         (
@@ -144,7 +144,7 @@ package 3
     );
     // None of them joins a package.
     let program = load_tree(&dir, &[]);
-    assert_eq!(files(&program, &program.packages["main"]), ["main.afkd"]);
+    assert_eq!(files(&program, &program.packages["main"]), ["daemon.afkd"]);
     assert_eq!(
         files(&program, &program.packages["apps"]),
         ["apps/agents.afkd"]
@@ -154,7 +154,10 @@ package 3
 #[test]
 fn two_packages_in_one_directory() {
     let dir = tree(&[
-        ("main.afkd", "// main.afkd\npackage main\nimport \"apps\"\n"),
+        (
+            "daemon.afkd",
+            "// daemon.afkd\npackage main\nimport \"apps\"\n",
+        ),
         ("board.afkd", "package board\n"),
         ("apps/agents.afkd", "package apps\n"),
         ("apps/board.afkd", "package board\n"),
@@ -165,7 +168,7 @@ fn two_packages_in_one_directory() {
         r#"board.afkd:1:1: error: two packages in one directory
 package board
 ^^^^^^^^^^^^^
-  note: this directory is package main (main.afkd:2)
+  note: this directory is package main (daemon.afkd:2)
   hint: one directory holds one package: declare `package main`, or move this file into a directory of its own
 apps/board.afkd:1:1: error: two packages in one directory
 package board
@@ -180,13 +183,13 @@ package board
 fn a_stray_copy_names_both_directories() {
     for stray in ["old", "旧 copy é"] {
         let dir = tree(&[
-            ("main.afkd", "package main\nimport \"apps\"\n"),
+            ("daemon.afkd", "package main\nimport \"apps\"\n"),
             (
                 "apps/selfdev.afkd",
                 "// apps/selfdev.afkd\npackage apps\n\nPROMPTS :: \"docs/agents\"\n",
             ),
             (
-                &format!("{stray}/main.afkd"),
+                &format!("{stray}/daemon.afkd"),
                 "package apps\nPROMPTS :: \"old\"\n",
             ),
         ]);
@@ -194,7 +197,7 @@ fn a_stray_copy_names_both_directories() {
             &dir,
             &[],
             &format!(
-                r#"{stray}/main.afkd:1:1: error: package "apps" is in two directories: apps/ and {stray}/
+                r#"{stray}/daemon.afkd:1:1: error: package "apps" is in two directories: apps/ and {stray}/
 package apps
 ^^^^^^^^^^^^
   note: apps/ declares it first (apps/selfdev.afkd:2)
@@ -214,7 +217,7 @@ package apps
 #[test]
 fn main_only_in_the_entry_directory() {
     let dir = tree(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         ("apps/selfdev.afkd", "package main\n"),
     ]);
     assert_rendered(
@@ -223,18 +226,18 @@ fn main_only_in_the_entry_directory() {
         r#"apps/selfdev.afkd:1:1: error: `package main` belongs only in the entry file's directory
 package main
 ^^^^^^^^^^^^
-  note: the entry file is main.afkd
+  note: the entry file is daemon.afkd
   hint: give this directory's files a package name of their own
 "#,
     );
     let program = load_tree(&dir, &[]);
-    assert_eq!(files(&program, &program.packages["main"]), ["main.afkd"]);
+    assert_eq!(files(&program, &program.packages["main"]), ["daemon.afkd"]);
 
-    let dir = tree(&[("main.afkd", "package apps\n")]);
+    let dir = tree(&[("daemon.afkd", "package apps\n")]);
     assert_rendered(
         &dir,
         &[],
-        r#"main.afkd:1:1: error: the entry file must declare `package main`
+        r#"daemon.afkd:1:1: error: the entry file must declare `package main`
 package apps
 ^^^^^^^^^^^^
   hint: write `package main`, and give other packages a directory of their own
@@ -247,7 +250,7 @@ package apps
 fn an_unknown_import_lists_the_found_packages() {
     let dir = tree(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\nimport \"apps\"\nimport \"shard\"\n",
         ),
         ("apps/selfdev.afkd", "package apps\nimport \"shared\"\n"),
@@ -256,18 +259,18 @@ fn an_unknown_import_lists_the_found_packages() {
     assert_rendered(
         &dir,
         &[],
-        r#"main.afkd:3:1: error: unknown package "shard"
+        r#"daemon.afkd:3:1: error: unknown package "shard"
 import "shard"
 ^^^^^^^^^^^^^^
   hint: the scan found: apps, shared
 "#,
     );
 
-    let dir = tree(&[("main.afkd", "package main\n\nimport \"shared\"\n")]);
+    let dir = tree(&[("daemon.afkd", "package main\n\nimport \"shared\"\n")]);
     assert_rendered(
         &dir,
         &[],
-        r#"main.afkd:3:1: error: unknown package "shared"
+        r#"daemon.afkd:3:1: error: unknown package "shared"
 import "shared"
 ^^^^^^^^^^^^^^^
   hint: the scan found no packages besides main
@@ -278,7 +281,7 @@ import "shared"
 #[test]
 fn import_cycles_name_the_chain() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         ("apps/selfdev.afkd", "package apps\nimport \"shared\"\n"),
         ("shared/queues.afkd", "package shared\nimport \"hooks\"\n"),
         ("hooks/hooks.afkd", "package hooks\nimport \"apps\"\n"),
@@ -299,7 +302,7 @@ import "apps"
     );
 
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         ("apps/selfdev.afkd", "package apps\nimport \"apps\"\n"),
     ]);
     assert_rendered(
@@ -316,7 +319,7 @@ import "apps"
 #[test]
 fn main_cannot_be_imported() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         ("apps/selfdev.afkd", "package apps\nimport \"main\"\n"),
     ]);
     assert_rendered(
@@ -333,7 +336,7 @@ import "main"
 #[test]
 fn unreachable_packages_warn_and_do_not_load() {
     let dir = tree(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         (
             "old/selfdev.afkd",
             "// the v1 pipeline, kept for reference\npackage old\nimport \"older\"\n\nbroken :: (\n",
@@ -360,7 +363,7 @@ package older
 #[test]
 fn imports_are_per_file() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         (
             "apps/agents.afkd",
             "package apps\n\nimport \"shared\"\nimport \"@test/kanban\" as board\n",
@@ -406,12 +409,12 @@ fn imports_are_per_file() {
 
 #[test]
 fn a_companion_cannot_be_imported() {
-    let dir = tree(&[("main.afkd", "package main\nimport \"@examples/web_ui\"\n")]);
+    let dir = tree(&[("daemon.afkd", "package main\nimport \"@examples/web_ui\"\n")]);
     let installed = [plugin(&dir, "@examples/web_ui", PluginShape::Companion)];
     assert_rendered(
         &dir,
         &installed,
-        r#"main.afkd:2:1: error: companion plugin "@examples/web_ui" cannot be imported
+        r#"daemon.afkd:2:1: error: companion plugin "@examples/web_ui" cannot be imported
 import "@examples/web_ui"
 ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afkd
@@ -435,7 +438,7 @@ fn a_conf_pack_loads_through_its_import() {
         ("plugins/@local/notes/old/services.afkd", BROKEN),
         ("plugins/@local/notes/drafts.afkd/services.afkd", BROKEN),
     ];
-    let mut files_ = vec![("main.afkd", "package main\n\nimport \"@local/notes\"\n")];
+    let mut files_ = vec![("daemon.afkd", "package main\n\nimport \"@local/notes\"\n")];
     files_.extend(pack);
     let dir = tree(&files_);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
@@ -459,7 +462,7 @@ fn a_conf_pack_loads_through_its_import() {
 
     // Not imported, the pack is never read, broken files and all.
     let dir = tree(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         (
             "plugins/@local/notes/agents.afkd",
             "package notes\nx :: (\n",
@@ -475,7 +478,7 @@ fn a_conf_pack_loads_through_its_import() {
 #[test]
 fn a_conf_pack_file_declaring_another_package() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"@local/notes\"\n"),
+        ("daemon.afkd", "package main\nimport \"@local/notes\"\n"),
         ("plugins/@local/notes/agents.afkd", "package notes\n"),
         (
             "plugins/@local/notes/board.afkd",
@@ -503,7 +506,7 @@ queue :: 1
 fn a_conf_pack_sharing_a_package_name() {
     let dir = tree(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\nimport \"notes\"\nimport \"@local/notes\"\n",
         ),
         ("notes/notes.afkd", "package notes\n"),
@@ -513,7 +516,7 @@ fn a_conf_pack_sharing_a_package_name() {
     assert_rendered(
         &dir,
         &installed,
-        r#"main.afkd:3:1: error: package "notes" is in two directories: notes/ and plugins/@local/notes/
+        r#"daemon.afkd:3:1: error: package "notes" is in two directories: notes/ and plugins/@local/notes/
 import "@local/notes"
 ^^^^^^^^^^^^^^^^^^^^^
   note: "@local/notes" is a conf pack, and its files declare package notes
@@ -524,7 +527,7 @@ import "@local/notes"
     // Two packs with one leaf: the second import is refused, and only once.
     let dir = tree(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\nimport \"@local/notes\"\nimport \"@acme/notes\"\n",
         ),
         ("more.afkd", "package main\nimport \"@acme/notes\"\n"),
@@ -538,7 +541,7 @@ import "@local/notes"
     assert_rendered(
         &dir,
         &installed,
-        r#"main.afkd:3:1: error: package "notes" is in two directories: plugins/@local/notes/ and plugins/@acme/notes/
+        r#"daemon.afkd:3:1: error: package "notes" is in two directories: plugins/@local/notes/ and plugins/@acme/notes/
 import "@acme/notes"
 ^^^^^^^^^^^^^^^^^^^^
   note: "@acme/notes" is a conf pack, and its files declare package notes
@@ -550,7 +553,7 @@ import "@acme/notes"
 #[test]
 fn a_conf_pack_import_can_close_a_cycle() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         (
             "apps/selfdev.afkd",
             "package apps\nimport \"@local/notes\"\n",
@@ -573,7 +576,7 @@ import "apps"
 
     // Imported first from main, the pack is the node the cycle closes on.
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"@local/notes\"\n"),
+        ("daemon.afkd", "package main\nimport \"@local/notes\"\n"),
         (
             "apps/selfdev.afkd",
             "package apps\nimport \"@local/notes\"\n",
@@ -598,7 +601,7 @@ import "@local/notes"
 #[test]
 fn the_scan_skips() {
     let dir = tree(&[
-        ("main.afkd", ""),
+        ("daemon.afkd", ""),
         (".scratch.afkd", BROKEN),
         (".git/config.afkd", BROKEN),
         ("notes.txt", BROKEN),
@@ -618,7 +621,7 @@ fn the_scan_skips() {
     // The entry file's `daemon` block names a second runs directory.
     let state_runs = root.join("state/runs");
     write(
-        &root.join("main.afkd"),
+        &root.join("daemon.afkd"),
         &format!(
             "package main\n\ndaemon {{\n  runs_dir \"{}\"\n}}\n",
             state_runs.display()
@@ -639,7 +642,7 @@ fn the_scan_skips() {
         installed: &[],
         runs_dir: Some(&runs),
     };
-    let program = load(&root.join("main.afkd"), &opts);
+    let program = load(&root.join("daemon.afkd"), &opts);
     assert_eq!(
         program.render_diagnostics(),
         r#"sub/top.afkd:1:1: warning: package "sub" is not reachable from package main, so it is not loaded
@@ -660,11 +663,11 @@ plugins/@examples/web_ui.afkd:1:1: warning: no plugin @examples/web_ui is instal
     #[cfg(unix)]
     assert_eq!(
         files(&program, &program.packages["main"]),
-        ["main.afkd", "extra.afkd"]
+        ["daemon.afkd", "extra.afkd"]
     );
 
     // Without the caller's runs directory, the one under the root is scanned.
-    let program = load(&root.join("main.afkd"), &LoadOptions::default());
+    let program = load(&root.join("daemon.afkd"), &LoadOptions::default());
     assert!(program.render_diagnostics().starts_with(
         "runs/afkd.develop/260928-145612/copy.afkd:1:1: error: missing `package` line\n"
     ));
@@ -674,7 +677,7 @@ plugins/@examples/web_ui.afkd:1:1: warning: no plugin @examples/web_ui is instal
 fn a_daemon_runs_dir_is_skipped_whichever_root_file_sets_it() {
     // `settings.afkd` sorts after `runs/`, so the skip must wait for every root file.
     let dir = tree(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         ("runs/afkd.develop/260928-145612/copy.afkd", BROKEN),
     ]);
     let root = dir.path();
@@ -685,11 +688,11 @@ fn a_daemon_runs_dir_is_skipped_whichever_root_file_sets_it() {
             root.join("runs").display()
         ),
     );
-    let program = load(&root.join("main.afkd"), &LoadOptions::default());
+    let program = load(&root.join("daemon.afkd"), &LoadOptions::default());
     assert_eq!(program.render_diagnostics(), "");
     assert_eq!(
         files(&program, &program.packages["main"]),
-        ["main.afkd", "settings.afkd"]
+        ["daemon.afkd", "settings.afkd"]
     );
 }
 
@@ -697,7 +700,7 @@ fn a_daemon_runs_dir_is_skipped_whichever_root_file_sets_it() {
 fn daemon_blocks() {
     let dir = tree(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\nimport \"apps\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.AFKD_PASSWORD\n}\n",
         ),
         ("bind.afkd", "package main\n\ndaemon { runs_dir \"/srv/afkd/runs\" }\n"),
@@ -710,7 +713,7 @@ fn daemon_blocks() {
         r#"bind.afkd:3:1: error: only one `daemon` block
 daemon { runs_dir "/srv/afkd/runs" }
 ^^^^^^
-  note: the first is here (main.afkd:4)
+  note: the first is here (daemon.afkd:4)
   hint: merge their settings into one block
 apps/selfdev.afkd:2:1: error: a `daemon` block belongs in package main
 daemon { }
@@ -727,7 +730,7 @@ package old
 #[test]
 fn companion_config_files_load() {
     let dir = tree(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         // §16.4's example.
         (
             "plugins/@examples/web_ui.afkd",
@@ -777,7 +780,7 @@ plugins/@test/kanban.afkd:1:1: warning: @test/kanban is a provider plugin, which
 #[test]
 fn leftover_conf_settings_files_warn() {
     let dir = tree(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         (
             "top.conf",
             "// 監視 dashboard, left from before v2 took .afkd\nendpoint \"orion:8788\"\ncolor    truecolor\n",
@@ -821,7 +824,7 @@ plugins/@nobody/gone.conf:1:1: warning: a plugin's settings file is plugins/@nob
 #[test]
 fn unreadable_files_are_errors() {
     let dir = tree(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         ("apps/selfdev.afkd", "package apps\n"),
     ]);
     fs::write(
@@ -843,7 +846,7 @@ fn unreadable_files_are_errors() {
     let program = load_tree(&empty, &[]);
     assert!(program
         .render_diagnostics()
-        .starts_with("main.afkd:1:1: error: cannot read the file: No such file or directory"));
+        .starts_with("daemon.afkd:1:1: error: cannot read the file: No such file or directory"));
     assert_eq!(packages(&program), ["main"]);
     assert!(program.packages["main"].files.is_empty());
 

@@ -37,7 +37,7 @@ const HOOKS: [(&str, &str); 2] = [("HOOK_BLOG", "blog-secret"), ("HOOK_API", "ap
 
 #[test]
 fn the_spec_example_expands_to_hooks_blog_and_hooks_api() {
-    let dir = config_dir(&[("main.afkd", &spec_example("main"))]);
+    let dir = config_dir(&[("daemon.afkd", &spec_example("main"))]);
     assert_check(dir.path(), &[], &HOOKS, "");
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&HOOKS);
@@ -59,7 +59,7 @@ fn the_spec_example_expands_to_hooks_blog_and_hooks_api() {
 
     // In another package the identities carry the package (§3.6).
     let dir = config_dir(&[
-        ("main.afkd", "package main\nimport \"web\"\n"),
+        ("daemon.afkd", "package main\nimport \"web\"\n"),
         ("web/hooks.afkd", &spec_example("web")),
     ]);
     assert_check(dir.path(), &[], &HOOKS, "");
@@ -91,7 +91,7 @@ repos [web.repos] = { api: "api-secret", blog: "blog-secret" }
 #[test]
 fn nested_for_ranges_and_lazy_expansion() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 sites :: {
@@ -149,7 +149,7 @@ urls[blog] [urls.blog] (r = "blog") = "https://blog.example"
 #[test]
 fn iterating_a_non_constant() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 builder :: agent(claude) { }
@@ -167,33 +167,33 @@ for r in [ run.id ] { g[r] :: queue }
         dir.path(),
         &[],
         &[],
-        r#"main.afkd:5:10: error: a template for iterates a value known at load
+        r#"daemon.afkd:5:10: error: a template for iterates a value known at load
 for r in builder { a[r] :: queue }
          ^^^^^^^
   note: this is agent "builder"
   hint: iterate a constant list, map or range
-main.afkd:6:10: error: a template for iterates a value known at load
+daemon.afkd:6:10: error: a template for iterates a value known at load
 for r in len([ 1 ]) { b[r] :: queue }
          ^^^^^^^^^^
   note: this is a call
   hint: iterate a constant list, map or range
-main.afkd:7:10: error: unknown name "run"
+daemon.afkd:7:10: error: unknown name "run"
 for r in run.id { c[r] :: queue }
          ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-main.afkd:8:10: error: a template for iterates a value known at load
+daemon.afkd:8:10: error: a template for iterates a value known at load
 for r in NAME { d[r] :: queue }
          ^^^^
   note: this is a string
   hint: iterate a constant list, map or range
-main.afkd:9:14: error: unknown name "run"
+daemon.afkd:9:14: error: unknown name "run"
 for r in 0..<run.turns { e[r] :: queue }
              ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-main.afkd:10:8: error: a range binds one name
+daemon.afkd:10:8: error: a range binds one name
 for i, j in 0..<3 { f[i] :: queue }
        ^
-main.afkd:11:12: error: unknown name "run"
+daemon.afkd:11:12: error: unknown name "run"
 for r in [ run.id ] { g[r] :: queue }
            ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
@@ -204,7 +204,7 @@ for r in [ run.id ] { g[r] :: queue }
 #[test]
 fn un_indexed_and_misplaced_names() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 for repo in [ "blog" ] {
@@ -221,19 +221,19 @@ top["x"] :: queue
         dir.path(),
         &[],
         &[],
-        r#"main.afkd:4:3: error: a template for declares only indexed names
+        r#"daemon.afkd:4:3: error: a template for declares only indexed names
   plain :: queue
   ^^^^^
   hint: write plain[repo] :: …
-main.afkd:5:9: error: the index of lanes[…] must be a string or an int
+daemon.afkd:5:9: error: the index of lanes[…] must be a string or an int
   lanes[[ repo ]] :: queue
         ^^^^^^^^
   note: it is [ "blog" ]
-main.afkd:7:5: error: a template for declares only indexed names
+daemon.afkd:7:5: error: a template for declares only indexed names
     inner :: queue
     ^^^^^
   hint: write inner[repo] :: …
-main.afkd:10:1: error: an indexed name is declared only inside a template for
+daemon.afkd:10:1: error: an indexed name is declared only inside a template for
 top["x"] :: queue
 ^^^^^^^^
 "#,
@@ -243,7 +243,7 @@ top["x"] :: queue
 #[test]
 fn colliding_expansions() {
     let dir = config_dir(&[
-        ("main.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "package main\nimport \"apps\"\n"),
         (
             "apps/a.afkd",
             r##"package apps
@@ -290,7 +290,7 @@ for r in [ "日本" ] { lanes[r] :: queue }
 #[test]
 fn template_binds_follow_the_name_rules() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 REPO :: "/srv"
@@ -311,24 +311,24 @@ for r in [ "a" ] {
         dir.path(),
         &[],
         &[],
-        r#"main.afkd:4:5: error: "REPO" is already declared
+        r#"daemon.afkd:4:5: error: "REPO" is already declared
 for REPO in [ "a" ] { a[REPO] :: queue }
     ^^^^
-  note: the top-level REPO is here (main.afkd:3)
+  note: the top-level REPO is here (daemon.afkd:3)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:7:7: error: "r" is already declared
+daemon.afkd:7:7: error: "r" is already declared
   for r in [ "b" ] { c[r] :: queue }
       ^
-  note: the loop variable r is here (main.afkd:6)
+  note: the loop variable r is here (daemon.afkd:6)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:11:5: error: cannot assign to loop variable "r"
+daemon.afkd:11:5: error: cannot assign to loop variable "r"
     r = "x"
     ^
   hint: copy it into a local with :=
-main.afkd:12:5: error: "r" is already declared
+daemon.afkd:12:5: error: "r" is already declared
     r := "y"
     ^
-  note: the loop variable r is here (main.afkd:9)
+  note: the loop variable r is here (daemon.afkd:9)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
 "#,
     );
@@ -337,7 +337,7 @@ main.afkd:12:5: error: "r" is already declared
 #[test]
 fn a_for_iterates_a_bounded_number_of_items() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 for i in 0..<9223372036854775807 { huge[i] :: queue }
@@ -355,11 +355,11 @@ FIRST :: huge.0
         dir.path(),
         &[],
         &[],
-        r##"main.afkd:3:10: error: a template for iterates at most 10000 items
+        r##"daemon.afkd:3:10: error: a template for iterates at most 10000 items
 for i in 0..<9223372036854775807 { huge[i] :: queue }
          ^^^^^^^^^^^^^^^^^^^^^^^
   note: this range has 9223372036854775807 items
-main.afkd:5:12: error: a template for iterates at most 10000 items
+daemon.afkd:5:12: error: a template for iterates at most 10000 items
   for b in 0..<100 { grid["#{a}-#{b}"] :: queue }
            ^^^^^^^
   note: this range has 100 items
@@ -390,7 +390,7 @@ main.afkd:5:12: error: a template for iterates at most 10000 items
 #[test]
 fn names_in_a_body_that_expands_to_nothing_still_resolve() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r##"package main
 
 repos :: { }
@@ -412,21 +412,21 @@ for r in [ "a", "b" ] { z[r] :: typo }
         dir.path(),
         &[],
         &[],
-        r#"main.afkd:5:26: error: unknown service kind "webhok"
+        r#"daemon.afkd:5:26: error: unknown service kind "webhok"
   hooks[repo] :: service(webhok) { secret hook }
                          ^^^^^^
   hint: did you mean "webhook"?
-main.afkd:7:26: error: unknown name "repp"
+daemon.afkd:7:26: error: unknown name "repp"
     https://日本.example/#{repp} — docs
                            ^^^^
-  hint: did you mean "repo" (main.afkd:4)?
-main.afkd:11:5: error: unknown name "nope"
+  hint: did you mean "repo" (daemon.afkd:4)?
+daemon.afkd:11:5: error: unknown name "nope"
   x[nope] :: 1
     ^^^^
-main.afkd:12:12: error: unknown name "missing"
+daemon.afkd:12:12: error: unknown name "missing"
   for s in missing { y[s] :: queue }
            ^^^^^^^
-main.afkd:15:33: error: unknown name "typo"
+daemon.afkd:15:33: error: unknown name "typo"
 for r in [ "a", "b" ] { z[r] :: typo }
                                 ^^^^
 "#,

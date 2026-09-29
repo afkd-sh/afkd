@@ -200,10 +200,10 @@ mod tests {
 
     /// The e2e's v2 tree: `main` importing `tools`.
     fn fixture_entry() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/main.afkd")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afkd")
     }
 
-    /// `files` under a fresh directory; the path of its `main.afkd`.
+    /// `files` under a fresh directory; the path of its `daemon.afkd`.
     fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("a temp dir");
         for (rel, text) in files {
@@ -211,7 +211,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk a dir");
             std::fs::write(path, text).expect("write a file");
         }
-        let entry = dir.path().join("main.afkd");
+        let entry = dir.path().join("daemon.afkd");
         (dir, entry)
     }
 
@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
         // A `#!` line and a comment above `package` are still v2.
-        let (_dir, v2) = tree(&[("main.afkd", V2_MAIN)]);
+        let (_dir, v2) = tree(&[("daemon.afkd", V2_MAIN)]);
         assert_eq!(language(&v2), Language::V2);
         let (config, _) = strict(&v2, &ProviderRegistry::builtin()).expect("v2 loads");
         assert_eq!(config.services[0].name, "hello");
@@ -269,7 +269,7 @@ mod tests {
         assert_eq!(warnings, outcome.warnings);
 
         let (_dir, broken) = tree(&[
-            ("main.afkd", "package main\n\nimport \"tools\"\n"),
+            ("daemon.afkd", "package main\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
                 "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    sya()\n  }\n}\n",
@@ -300,7 +300,7 @@ mod tests {
     fn a_v2_daemon_block_feeds_runs_dir_and_bind() {
         let daemon = |block: &str| {
             let (dir, entry) =
-                tree(&[("main.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
+                tree(&[("daemon.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
             let config = crate::load(&entry, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
             (dir, entry, config)
@@ -338,7 +338,7 @@ mod tests {
     #[test]
     fn a_v2_client_reads_top_afkd() {
         let (_dir, entry) = tree(&[
-            ("main.afkd", V2_MAIN),
+            ("daemon.afkd", V2_MAIN),
             (
                 "top.afkd",
                 "endpoint \"münchen.example:9000\"\npassword env.AFKD_PASSWORD\ncolor    truecolor\n\nkeys {\n  global   { quit [ \"ctrl-q\" ] }\n  overview { show_info [ ] }\n}\n",
@@ -369,7 +369,7 @@ mod tests {
         );
 
         // No `top.afkd`: the defaults, and nothing to say.
-        let (_dir, bare) = tree(&[("main.afkd", V2_MAIN)]);
+        let (_dir, bare) = tree(&[("daemon.afkd", V2_MAIN)]);
         let client = client_in(&bare, &env_of(&[]));
         assert!(client.notices.is_empty());
         let config = client.config.expect("the defaults");
@@ -380,7 +380,7 @@ mod tests {
     #[test]
     fn a_leftover_top_conf_is_not_the_client_file() {
         let (_dir, entry) = tree(&[
-            ("main.afkd", V2_MAIN),
+            ("daemon.afkd", V2_MAIN),
             (
                 "top.conf",
                 "// before v2 took .afkd\nendpoint \"münchen.example:9000\"\ncolor    truecolor\n",
@@ -417,7 +417,7 @@ mod tests {
     #[test]
     fn a_bad_color_in_top_afkd_falls_back_alone() {
         let (_dir, entry) = tree(&[
-            ("main.afkd", V2_MAIN),
+            ("daemon.afkd", V2_MAIN),
             (
                 "top.afkd",
                 "endpoint \"h:1\"\npassword env.AFKD_PASSWORD\ncolor    neon\nkeys {\n  global { quit [ \"ctrl-q\" ] }\n}\n",
@@ -501,7 +501,7 @@ mod tests {
         // rules: a file that does not import the plugin, a plugin that is not installed,
         // and a proto 1 provider, reported once at its import.
         let (_dir, entry, providers) = installed_tree(&[
-            ("main.afkd", "package main\n\nimport \"board\"\n"),
+            ("daemon.afkd", "package main\n\nimport \"board\"\n"),
             (
                 "board/cards.afkd",
                 r##"package board
@@ -600,7 +600,7 @@ tokn "s3cret"
         // is every other — the hook slots lower too.
         let (_dir, entry, providers) = installed_tree(&[
             (
-                "main.afkd",
+                "daemon.afkd",
                 r##"package main
 
 import "@acme/kanban"
@@ -656,7 +656,7 @@ reviews :: service(kanban.pr) {
     fn leftover_conf_settings_files_are_load_warnings() {
         // What `afkd validate` renders: one warning per file, naming its `.afkd` spelling.
         let (dir, entry, providers) = installed_tree(&[
-            ("main.afkd", V2_MAIN),
+            ("daemon.afkd", V2_MAIN),
             ("top.conf", "endpoint \"orion:8788\"\n"),
             ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
             (
@@ -704,7 +704,7 @@ reviews :: service(kanban.pr) {
             ("a parse error", "endpoint \"h:1\"\nkeys {\n", 1),
             ("two faults", "endpoint 5\npassword env.NOPE\ncolor truecolor\n", 2),
         ] {
-            let (_dir, entry) = tree(&[("main.afkd", V2_MAIN), ("top.afkd", top_file)]);
+            let (_dir, entry) = tree(&[("daemon.afkd", V2_MAIN), ("top.afkd", top_file)]);
             let client = client_in(&entry, &env_of(&[]));
             assert!(client.config.is_none(), "{case}: the defaults apply");
             assert_eq!(client.notices.len(), notices, "{case}: {:?}", client.notices);

@@ -14,9 +14,9 @@ use support::{assert_typecheck, build_ir, config_dir, provider};
 const BOARD: &str =
     r#"board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs""#;
 
-/// A tree whose `main.afkd` is `src`, with `@test/kanban` installed.
+/// A tree whose `daemon.afkd` is `src`, with `@test/kanban` installed.
 fn tree(src: &str) -> (tempfile::TempDir, Vec<InstalledPlugin>) {
-    let dir = config_dir(&[("main.afkd", &src.replace("BOARD", BOARD))]);
+    let dir = config_dir(&[("daemon.afkd", &src.replace("BOARD", BOARD))]);
     let installed = vec![provider(dir.path(), "@test/kanban")];
     (dir, installed)
 }
@@ -58,19 +58,19 @@ plain :: service(manual) {
   on_run() { }
 }
 "##,
-        r##"main.afkd:6:3: error: slot "on_start" needs parentheses
+        r##"daemon.afkd:6:3: error: slot "on_start" needs parentheses
   on_start {
   ^^^^^^^^
   hint: write on_start() { … }
-main.afkd:9:3: error: slot "on_run" needs parentheses
+daemon.afkd:9:3: error: slot "on_run" needs parentheses
   on_run {
   ^^^^^^
   hint: write on_run(run) { … }
-main.afkd:16:3: error: slot "on_done" needs parentheses
+daemon.afkd:16:3: error: slot "on_done" needs parentheses
   on_done {
   ^^^^^^^
   hint: write on_done(run, card, outcome) { … }
-main.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
+daemon.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
   env(run) { }
      ^^^^^
 "##,
@@ -114,23 +114,23 @@ elsewhere :: service(manual) {
   on_run(run: board.Card) { }
 }
 "##,
-        r##"main.afkd:27:15: error: unknown type "afkd.Rn"
+        r##"daemon.afkd:27:15: error: unknown type "afkd.Rn"
   on_run(run: afkd.Rn) { }
               ^^^^^^^
   hint: did you mean "afkd.Run"?
-main.afkd:32:15: error: unknown type "board.Card"
+daemon.afkd:32:15: error: unknown type "board.Card"
   on_run(run: board.Card) { }
               ^^^^^^^^^^
   hint: a qualified type is afkd.<Type> or a handle type of a plugin this file imports, such as kanban.Card
-main.afkd:6:15: error: parameter "run" of on_run is afkd.Run under service(daily), not string
+daemon.afkd:6:15: error: parameter "run" of on_run is afkd.Run under service(daily), not string
   on_run(run: string) { }
               ^^^^^^
   hint: drop the type, or write afkd.Run
-main.afkd:11:23: error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request
+daemon.afkd:11:23: error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request
   on_claim(run, card: kanban.Pull_Request) { }
                       ^^^^^^^^^^^^^^^^^^^
   hint: drop the type, or write kanban.Card
-main.afkd:18:24: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
+daemon.afkd:18:24: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
   on_run(run, changes: list[int]) { }
                        ^^^^^^^^^
   hint: drop the type, or write list[string]
@@ -160,14 +160,14 @@ cards :: service(kanban) {
   on_stop() { }
 }
 "##,
-        r##"main.afkd:6:12: error: too many parameters: on_start gives none
+        r##"daemon.afkd:6:12: error: too many parameters: on_start gives none
   on_start(run) { }
            ^^^
   hint: on_start and on_stop are not part of a run
-main.afkd:7:15: error: too many parameters: on_run under service(daily) gives (run: afkd.Run)
+daemon.afkd:7:15: error: too many parameters: on_run under service(daily) gives (run: afkd.Run)
   on_run(run, card) { }
               ^^^^
-main.afkd:12:31: error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+daemon.afkd:12:31: error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
   on_done(run, card, outcome, extra, more) { }
                               ^^^^^
 "##,
@@ -213,43 +213,43 @@ nightly :: service(daily) {
   }
 }
 "##,
-        r##"main.afkd:4:15: error: unknown name "run"
+        r##"daemon.afkd:4:15: error: unknown name "run"
 SCRATCH :: "#{run.scratch_dir}/cache"
               ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-main.afkd:7:13: error: unknown name "run"
+daemon.afkd:7:13: error: unknown name "run"
   $ touch #{run.scratch_dir}/started
             ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
-main.afkd:15:11: error: unknown name "run"
+daemon.afkd:15:11: error: unknown name "run"
   session run.claim
           ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-main.afkd:19:19: error: unknown name "run"
+daemon.afkd:19:19: error: unknown name "run"
   read_write [ "#{run.scratch_dir}/x" ]
                   ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-main.afkd:24:25: error: unknown name "run"
+daemon.afkd:24:25: error: unknown name "run"
   work_dir "/srv/runs/#{run.id}"
                         ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-main.afkd:25:20: error: unknown name "run"
+daemon.afkd:25:20: error: unknown name "run"
   env      { CARD: run.claim, LABEL: "日本 ✓" }
                    ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-main.afkd:28:14: error: unknown name "run"
+daemon.afkd:28:14: error: unknown name "run"
     $ echo #{run.id}
              ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
-main.afkd:31:10: error: unknown name "run"
+daemon.afkd:31:10: error: unknown name "run"
     keep(run)
          ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
-main.afkd:15:11: error: session takes a bare word
+daemon.afkd:15:11: error: session takes a bare word
   session run.claim
           ^^^^^^^^^
   note: session takes none, per_claim or shared
-main.afkd:31:5: error: proc "keep" takes an afkd.Run, and on_stop has no run
+daemon.afkd:31:5: error: proc "keep" takes an afkd.Run, and on_stop has no run
     keep(run)
     ^^^^
   note: on_start and on_stop are not part of any run (lang-v2 §12.6)
@@ -282,19 +282,19 @@ nightly :: service(daily) {
   }
 }
 "##,
-        r##"main.afkd:3:7: error: self is valid only in a service's own slots
+        r##"daemon.afkd:3:7: error: self is valid only in a service's own slots
 ME :: self
       ^^^^
   hint: name the service instead
-main.afkd:10:15: error: self is valid only in a service's own slots
+daemon.afkd:10:15: error: self is valid only in a service's own slots
   daemon.stop(self)
               ^^^^
   hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
-main.afkd:15:18: error: self is valid only in a service's own slots
+daemon.afkd:15:18: error: self is valid only in a service's own slots
   description "#{self.name} — nightly"
                  ^^^^
   hint: name the service instead
-main.afkd:16:23: error: self is valid only in a service's own slots
+daemon.afkd:16:23: error: self is valid only in a service's own slots
   env         { NAME: self.name }
                       ^^^^
   hint: name the service instead
@@ -332,19 +332,19 @@ nightly :: service(daily) {
   }
 }
 "##,
-        r##"main.afkd:14:10: error: unknown name "run"
+        r##"daemon.afkd:14:10: error: unknown name "run"
     plan(run, "start")
          ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
-main.afkd:18:13: error: unknown name "run"
+daemon.afkd:18:13: error: unknown name "run"
       outer(run)
             ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
-main.afkd:14:5: error: proc "plan" takes an afkd.Run, and on_start has no run
+daemon.afkd:14:5: error: proc "plan" takes an afkd.Run, and on_start has no run
     plan(run, "start")
     ^^^^
   note: on_start and on_stop are not part of any run (lang-v2 §12.6)
-main.afkd:18:7: error: proc "outer" takes an afkd.Run, and on_stop has no run
+daemon.afkd:18:7: error: proc "outer" takes an afkd.Run, and on_stop has no run
       outer(run)
       ^^^^^
   note: on_start and on_stop are not part of any run (lang-v2 §12.6)
@@ -404,11 +404,11 @@ cards :: service(kanban) {
   }
 }
 "##,
-        r##"main.afkd:5:11: error: session per_claim needs a trigger that claims work
+        r##"daemon.afkd:5:11: error: session per_claim needs a trigger that claims work
   session per_claim
           ^^^^^^^^^
-  note: agent "groomer" is used by service "nightly" (main.afkd:24), and service(daily) claims nothing
-main.afkd:17:11: error: per_claim is a bare word here
+  note: agent "groomer" is used by service "nightly" (daemon.afkd:24), and service(daily) claims nothing
+daemon.afkd:17:11: error: per_claim is a bare word here
   session "per_claim"
           ^^^^^^^^^^^
   hint: write per_claim, without quotes
@@ -457,11 +457,11 @@ nightly :: service(daily) {
 "##;
     assert_slots(
         src,
-        r##"main.afkd:5:27: warning: the run's scratch dir is bound automatically
+        r##"daemon.afkd:5:27: warning: the run's scratch dir is bound automatically
   read_write [ "/srv/リポ", run.scratch_dir ]
                             ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
-main.afkd:6:16: warning: the run's scratch dir is bound automatically
+daemon.afkd:6:16: warning: the run's scratch dir is bound automatically
   read_only  [ run.scratch_dir, "/usr/" ]
                ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
@@ -528,17 +528,17 @@ cards :: service(kanban) {
   on_run(run, card) { }
 }
 "##,
-        r##"main.afkd:31:16: error: cannot interpolate a kanban.Card
+        r##"daemon.afkd:31:16: error: cannot interpolate a kanban.Card
       $ echo #{card}
                ^^^^
   hint: interpolate one of its fields: #{card.<field>}
-main.afkd:33:10: error: cannot apply + to afkd.Outcome and int
+daemon.afkd:33:10: error: cannot apply + to afkd.Outcome and int
     n := outcome + 1
          ^^^^^^^^^^^
-main.afkd:34:17: error: afkd.Run has no field "cost"
+daemon.afkd:34:17: error: afkd.Run has no field "cost"
     cost := run.cost
                 ^^^^
-main.afkd:35:20: error: afkd.Outcome has no field "eror"
+daemon.afkd:35:20: error: afkd.Outcome has no field "eror"
     why := outcome.eror
                    ^^^^
   hint: did you mean "error"?

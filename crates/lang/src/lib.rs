@@ -34,11 +34,11 @@
 //! assert!(lexed.diagnostics.is_empty());
 //! assert!(matches!(lexed.tokens[4].kind, TokenKind::ColonColon));
 //!
-//! let file = SourceFile::new("kanban/main.afkd", "limit :: 1_\n");
+//! let file = SourceFile::new("kanban/kanban.afkd", "limit :: 1_\n");
 //! let lexed = lex(file.text());
 //! assert_eq!(
 //!     lexed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/main.afkd:1:10: error: invalid number `1_`"),
+//!     Some("kanban/kanban.afkd:1:10: error: invalid number `1_`"),
 //! );
 //!
 //! let parsed = parse("package main\nheavy :: queue { slots 2 }\n");
@@ -46,11 +46,11 @@
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.ident.name == "heavy"));
 //!
 //! let src = "package main\nb :: agent(claude) { model \"opus\" effort high }\n";
-//! let file = SourceFile::new("kanban/main.afkd", src);
+//! let file = SourceFile::new("kanban/kanban.afkd", src);
 //! let parsed = parse(file.text());
 //! assert_eq!(
 //!     parsed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/main.afkd:2:35: error: missing `;` between two settings on one line"),
+//!     Some("kanban/kanban.afkd:2:35: error: missing `;` between two settings on one line"),
 //! );
 //! ```
 

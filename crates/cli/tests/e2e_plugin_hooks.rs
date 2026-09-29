@@ -207,7 +207,7 @@ fn set_executable(path: &Path) {
 fn home_with(units: &[&str], last: &str, on_claim: bool) -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(main_afkd(home.path()), config(home.path(), on_claim)).expect("write config");
+    std::fs::write(daemon_afkd(home.path()), config(home.path(), on_claim)).expect("write config");
     let plugin = plugins_root(home.path()).join("@acme").join("kanban");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");

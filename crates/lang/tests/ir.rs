@@ -22,20 +22,20 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
     ("GH_TOKEN", "ghp_x"),
 ];
 
-/// The IR of a tree whose `main.afkd` is `src`, under the environment `vars`.
+/// The IR of a tree whose `daemon.afkd` is `src`, under the environment `vars`.
 #[track_caller]
 fn ir_of(src: &str, vars: &[(&str, &str)]) -> Program {
-    let dir = config_dir(&[("main.afkd", src)]);
+    let dir = config_dir(&[("daemon.afkd", src)]);
     match build_ir(dir.path(), &[], vars) {
         Ok(program) => program,
         Err(errors) => panic!("expected a clean build, got:\n{errors}"),
     }
 }
 
-/// The errors of a tree whose `main.afkd` is `src`.
+/// The errors of a tree whose `daemon.afkd` is `src`.
 #[track_caller]
 fn errors_of(src: &str) -> String {
-    let dir = config_dir(&[("main.afkd", src)]);
+    let dir = config_dir(&[("daemon.afkd", src)]);
     match build_ir(dir.path(), &[], &[]) {
         Ok(program) => panic!("expected errors, built {program:#?}"),
         Err(errors) => errors,
@@ -329,7 +329,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r#"package main
 
 import "@test/kanban"
@@ -530,7 +530,7 @@ fn every_installed_companion_is_an_item() {
     // One companion with a schema and a file, one with a file but no schema, one with
     // neither, and a provider, installed out of name order.
     let dir = config_dir(&[
-        ("main.afkd", "package main\n"),
+        ("daemon.afkd", "package main\n"),
         (
             "plugins/@examples/web_ui.afkd",
             "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\n\ntheme dark\ntoken env.WEB_UI_TOKEN\n",
@@ -665,7 +665,7 @@ t :: proc() {
     );
     assert_eq!(
         errors.lines().next(),
-        Some("main.afkd:4:8: error: cannot apply + to int and string"),
+        Some("daemon.afkd:4:8: error: cannot apply + to int and string"),
         "{errors}"
     );
 }
@@ -688,8 +688,8 @@ b :: agent(claude) {
             .filter(|l| l.contains(": error: "))
             .collect::<Vec<_>>(),
         [
-            "main.afkd:3:22: error: integer overflow",
-            "main.afkd:6:11: error: duration overflow",
+            "daemon.afkd:3:22: error: integer overflow",
+            "daemon.afkd:6:11: error: duration overflow",
         ],
         "{errors}"
     );

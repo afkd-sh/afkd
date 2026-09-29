@@ -46,7 +46,7 @@ static BUNDLED_SKILLS: include_dir::Dir<'static> =
 
 /// The self-contained, commented config template (ADR-0020 §5), **compiled into the
 /// binary** (ADR-0020 §4) from the asset co-located with this bootstrap. The
-/// bootstrap writes it verbatim to `~/.config/afkd/main.afkd` when neither that file nor
+/// bootstrap writes it verbatim to `~/.config/afkd/daemon.afkd` when neither that file nor
 /// a v1 `afkd.conf` is there.
 pub(crate) const CONFIG_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -111,7 +111,7 @@ pub fn bootstrap_home() -> Result<(), BootstrapError> {
 /// In order (ADR-0020 §3, ADR-0062 amendment, ADR-0062 §13):
 /// 1. `create_dir_all` for `<config dir>/` **only** — never the state or data
 ///    directories, which their own writers create (ADR-0075).
-/// 2. Seed `<config dir>/main.afkd` with the embedded [`CONFIG_TEMPLATE`] iff
+/// 2. Seed `<config dir>/daemon.afkd` with the embedded [`CONFIG_TEMPLATE`] iff
 ///    neither it nor a v1 `afkd.conf` exists ([`entry_in`]; an existing file —
 ///    edited/empty/malformed — is left untouched).
 ///

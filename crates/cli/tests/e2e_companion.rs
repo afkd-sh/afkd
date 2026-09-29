@@ -638,7 +638,7 @@ fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
 
 // --- v2: installing runs it ----------------------------------------------------------
 
-/// A v2 `main.afkd` with one idle service and nothing about a companion: under v2 no
+/// A v2 `daemon.afkd` with one idle service and nothing about a companion: under v2 no
 /// config line names one (lang-v2 §16.1).
 const V2_MAIN: &str = "package main\n\n\
      tick :: service(interval) {\n  every 1h\n\n  on_run() {\n    $ true\n  }\n}\n";
@@ -670,7 +670,7 @@ fn v2_manifest(name: &str, required: bool) -> String {
 fn v2_home() -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(main_afkd(home.path()), V2_MAIN).expect("write main.afkd");
+    std::fs::write(daemon_afkd(home.path()), V2_MAIN).expect("write daemon.afkd");
     home
 }
 
@@ -915,7 +915,7 @@ fn a_v2_companion_missing_a_required_key_is_refused() {
     assert_ne!(out.status.code(), Some(0), "validate passed:\n{stderr}");
     assert!(
         stderr.contains(
-            "main.afkd:1:1: error: missing required setting \"port\" for plugin @acme/webui, \
+            "daemon.afkd:1:1: error: missing required setting \"port\" for plugin @acme/webui, \
              which has no config file"
         ),
         "validate must name the key and the plugin:\n{stderr}"

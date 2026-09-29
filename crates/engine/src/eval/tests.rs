@@ -91,7 +91,7 @@ impl Schemas for Kanban {
     }
 }
 
-/// `files` in `dir`, `main.afkd` its entry, loaded, resolved, checked, built and
+/// `files` in `dir`, `daemon.afkd` its entry, loaded, resolved, checked, built and
 /// lowered with `@test/kanban` installed and an empty environment: the config, or
 /// every error rendered.
 fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
@@ -109,7 +109,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
     }];
     let env = |_: &str| None;
     let program = afkd_lang::load(
-        &dir.join("main.afkd"),
+        &dir.join("daemon.afkd"),
         &LoadOptions {
             installed: &installed,
             runs_dir: None,
@@ -138,7 +138,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
     afkd_config::lower(&ir).map_err(|errors| errors.iter().map(|e| format!("{e}\n")).collect())
 }
 
-/// `main.afkd` holding service `site`, whose `on_run` is `body`, then `rest`.
+/// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`.
 fn service(body: &str, rest: &str) -> String {
     let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
     format!("package main\n\nsite :: service(manual) {{\n  on_run() {{\n{body}  }}\n}}\n{rest}")
@@ -208,10 +208,10 @@ struct Harness {
 }
 
 impl Harness {
-    /// `site` running `body`, with `rest` beside it in `main.afkd`.
+    /// `site` running `body`, with `rest` beside it in `daemon.afkd`.
     #[track_caller]
     fn new(body: &str, rest: &str) -> Self {
-        Self::files(&[("main.afkd", &service(body, rest))])
+        Self::files(&[("daemon.afkd", &service(body, rest))])
     }
 
     #[track_caller]
@@ -333,11 +333,11 @@ impl Harness {
             .unwrap_or_else(|| panic!("no service {name}"))
     }
 
-    /// `<path>:<line>` of the first line of `main.afkd` holding `needle`, as a fault
+    /// `<path>:<line>` of the first line of `daemon.afkd` holding `needle`, as a fault
     /// names it.
     #[track_caller]
     fn at(&self, needle: &str) -> String {
-        let path = self.dir.path().join("main.afkd");
+        let path = self.dir.path().join("daemon.afkd");
         let text = std::fs::read_to_string(&path).unwrap();
         let line = text
             .lines()
@@ -702,7 +702,7 @@ fn a_stop_ends_the_code_before_the_next_statement() {
 struct Exit {
     /// `site`'s `on_run`.
     body: &'static str,
-    /// Beside it in `main.afkd`.
+    /// Beside it in `daemon.afkd`.
     rest: &'static str,
     /// Scripts the commands the block runs.
     script: fn(&MockCommands),
@@ -991,7 +991,7 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
         usage: Mutex::default(),
         deferred: Mutex::default(),
     };
-    let mut frame = Frame::new(PathBuf::from("main.afkd"), 3);
+    let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
     let plugin = ir::Expr::Call {
         callee: Callee::Plugin {
             install: "@test/kanban".into(),
@@ -1004,7 +1004,7 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
     };
     assert_eq!(
         message,
-        "main.afkd:3: plugin withable `lock` cannot run yet (lang-v2 §16.3)"
+        "daemon.afkd:3: plugin withable `lock` cannot run yet (lang-v2 §16.3)"
     );
     let worktree = ir::Expr::Call {
         callee: Callee::Std {
@@ -1016,7 +1016,7 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
     assert_eq!(
         evaluator.eval(&mut frame, &worktree, &h.ctx()),
         Err(Fault(
-            "main.afkd:3: an afkd.Scope is only valid directly after with (lang-v2 §15.1)".into()
+            "daemon.afkd:3: an afkd.Scope is only valid directly after with (lang-v2 §15.1)".into()
         ))
     );
 }
@@ -1634,7 +1634,7 @@ fn proc_calls_are_workflow_nodes() {
     )
     .replacen("package main\n", "package main\n\nimport \"lib\"\n", 1);
     let h = Harness::files(&[
-        ("main.afkd", &main),
+        ("daemon.afkd", &main),
         (
             "lib/lib.afkd",
             "package lib\n\ntidy :: proc() {\n  $ echo lib\n  r := sh(\"make lint\")\n}\n",
@@ -1752,7 +1752,7 @@ fn runtime_arithmetic_matches_the_constant_folder() {
     ] {
         let dir = tempfile::tempdir().unwrap();
         let src = service("$ true", &format!("BAD :: {fold}\n"));
-        let errors = lowered(dir.path(), &[("main.afkd", &src)]).unwrap_err();
+        let errors = lowered(dir.path(), &[("daemon.afkd", &src)]).unwrap_err();
         let at_load = errors
             .lines()
             .next()
@@ -1769,7 +1769,7 @@ fn a_slot_parameter_is_named_now_and_delivered_by_the_runtime_card() {
     // the run and its payloads. Until then a slot that only names them runs, and one that
     // reads one fails the run at that statement, after what came before it ran.
     let named = service("$ echo named 名前 ✓", "").replacen("on_run()", "on_run(run)", 1);
-    let h = Harness::files(&[("main.afkd", &named)]);
+    let h = Harness::files(&[("daemon.afkd", &named)]);
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo named 名前 ✓"]);
 
@@ -1778,7 +1778,7 @@ fn a_slot_parameter_is_named_now_and_delivered_by_the_runtime_card() {
         "on_run(run)",
         1,
     );
-    let h = Harness::files(&[("main.afkd", &read)]);
+    let h = Harness::files(&[("daemon.afkd", &read)]);
     assert_eq!(
         h.run(),
         h.fault(
@@ -1793,7 +1793,7 @@ fn a_slot_parameter_is_named_now_and_delivered_by_the_runtime_card() {
         "import \"@test/kanban\"",
         "  on_claim(_, card) {\n    $ echo claimed ✓\n  }\n  on_done(run, card, outcome) {\n    $ echo landed in #{outcome.duration}\n  }",
     );
-    let h = Harness::files(&[("main.afkd", &hooks)]);
+    let h = Harness::files(&[("daemon.afkd", &hooks)]);
     assert_eq!(h.run_hook("on_claim", &h.ctx()), Signal::Proceed);
     let post_run = PostRun {
         duration: Duration::from_millis(90_000),
@@ -2069,7 +2069,7 @@ fn session_per_claim_keys_by_claim_and_service() {
         )
         .replacen("service(manual)", "service(kanban)", 1)
         + "\nbuilder :: agent(claude) {\n  session per_claim\n}\n";
-    let h = Harness::files(&[("main.afkd", &src)]);
+    let h = Harness::files(&[("daemon.afkd", &src)]);
     // The key the claude and codex workers resolve against the task's claim.
     let builder = h
         .config
@@ -2719,7 +2719,7 @@ impl PluginActions for RecordingActions {
     }
 }
 
-/// `main.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
+/// `daemon.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
 /// its `card` kind holding `hooks` and a trivial `on_run`.
 fn kanban(import: &str, hooks: &str) -> String {
     format!("package main\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run() {{\n    $ true\n  }}\n}}\n")
@@ -2742,7 +2742,7 @@ impl Harness {
 #[test]
 fn a_hooks_actions_reach_its_plugin_in_written_order() {
     let h = Harness::files(&[(
-        "main.afkd",
+        "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
             r#"  on_claim() {
@@ -2796,7 +2796,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
 #[test]
 fn an_unused_failed_action_fails_the_hook_naming_it() {
     let h = Harness::files(&[(
-        "main.afkd",
+        "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
             "  on_done() {\n    kanban.comment(\"landed ✓\")\n    $ echo after\n  }",
@@ -2814,7 +2814,7 @@ fn an_unused_failed_action_fails_the_hook_naming_it() {
 #[test]
 fn what_the_plugin_cannot_take_fails_the_hook() {
     let h = Harness::files(&[(
-        "main.afkd",
+        "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
             "  on_claim() {\n    kanban.frobnicate()\n  }\n  on_done() {\n    r := sh(\"true\")\n    kanban.comment(r)\n  }",
@@ -2840,7 +2840,7 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
 fn actions_and_values_outside_a_hook_fail_naming_the_rule() {
     // A context no trigger hook stamped carries the handle that refuses every call.
     let h = Harness::files(&[(
-        "main.afkd",
+        "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
             "  on_claim() {\n    kanban.comment(\"x\")\n  }\n  on_done() {\n    $ echo #{kanban.me}\n  }",

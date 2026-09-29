@@ -864,7 +864,7 @@ mod tests {
 
     fn at() -> At<'static> {
         At {
-            file: Path::new("main.afkd"),
+            file: Path::new("daemon.afkd"),
             line: 7,
         }
     }
@@ -976,7 +976,7 @@ mod tests {
         assert_eq!(entry_of, None);
         assert_eq!(
             errors[0].to_string(),
-            "main.afkd:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
+            "daemon.afkd:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
         );
     }
 

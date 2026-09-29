@@ -1,6 +1,6 @@
-// main.afkd - your afkd configuration, in afkd's config language (v2).
+// daemon.afkd - your afkd configuration, in afkd's config language (v2).
 //
-// afkd seeded this file into ~/.config/afkd/main.afkd on first run. Out of the box
+// afkd seeded this file into ~/.config/afkd/daemon.afkd on first run. Out of the box
 // it runs ONE harmless `welcome` service that just echoes that afkd is installed
 // and running - it touches no files, needs no credentials, and cannot fail. Its
 // only purpose is to confirm afkd works on a fresh install. Once you have seen it,
@@ -50,7 +50,7 @@ welcome :: service(interval) {
   // `on_start` runs ONCE at startup, before the trigger arms. A line starting with
   // `$` runs the rest of the line as a shell command.
   on_start() {
-    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/main.afkd) to define your own agents and services - see the commented examples in that file.'
+    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afkd) to define your own agents and services - see the commented examples in that file.'
   }
 
   // `on_run` runs once per run: here, the hourly heartbeat.

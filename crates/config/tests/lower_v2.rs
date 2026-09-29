@@ -111,14 +111,14 @@ fn installed(dir: &Path) -> Vec<InstalledPlugin> {
     }]
 }
 
-/// `src` as a `main.afkd`, lowered by [`lower_dir`].
+/// `src` as a `daemon.afkd`, lowered by [`lower_dir`].
 fn try_v2(src: &str, vars: &[(&str, &str)]) -> Result<Config, String> {
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("main.afkd"), src).expect("write main.afkd");
+    fs::write(dir.path().join("daemon.afkd"), src).expect("write daemon.afkd");
     lower_dir(dir.path(), vars)
 }
 
-/// `dir`'s `main.afkd`, loaded, resolved, checked and built by `afkd_lang` under the
+/// `dir`'s `daemon.afkd`, loaded, resolved, checked and built by `afkd_lang` under the
 /// environment `vars`, then lowered: the lowering's errors, or the build's rendered.
 fn lower_dir(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, String> {
     lower_installed(dir, &installed(dir), vars)
@@ -134,7 +134,7 @@ fn lower_installed(
         installed,
         runs_dir: None,
     };
-    let program = afkd_lang::load(&dir.join("main.afkd"), &load);
+    let program = afkd_lang::load(&dir.join("daemon.afkd"), &load);
     let vars: BTreeMap<String, String> = vars
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -347,7 +347,7 @@ fn package_identities_name_the_model() {
         fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
         fs::write(path, text).expect("write");
     };
-    write("main.afkd", "package main\n\nimport \"apps\"\n");
+    write("daemon.afkd", "package main\n\nimport \"apps\"\n");
     write(
         "shared/queues.afkd",
         "package shared\n\ndevelop :: queue { slots 3 }\n",
@@ -540,7 +540,7 @@ fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
 #[track_caller]
 fn with_companions(webui: &str) -> Config {
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("main.afkd"), "package main\n").expect("write main.afkd");
+    fs::write(dir.path().join("daemon.afkd"), "package main\n").expect("write daemon.afkd");
     fs::create_dir_all(dir.path().join("plugins/@acme")).expect("mkdir plugins/@acme");
     fs::write(dir.path().join("plugins/@acme/webui.afkd"), webui).expect("write webui.afkd");
     let companion = |name: &str| InstalledPlugin {

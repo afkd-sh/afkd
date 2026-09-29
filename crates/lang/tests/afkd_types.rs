@@ -17,9 +17,9 @@ use support::{assert_typecheck, config_dir, provider, typecheck};
 const BOARD: &str =
     r#"board "https://kanban.example/b/1"; api_key "k"; token "t"; pick_from "Up for Grabs""#;
 
-/// A tree whose `main.afkd` is `src`, with `@test/kanban` installed.
+/// A tree whose `daemon.afkd` is `src`, with `@test/kanban` installed.
 fn tree(src: &str) -> (tempfile::TempDir, Vec<InstalledPlugin>) {
-    let dir = config_dir(&[("main.afkd", &src.replace("BOARD", BOARD))]);
+    let dir = config_dir(&[("daemon.afkd", &src.replace("BOARD", BOARD))]);
     let installed = vec![provider(dir.path(), "@test/kanban")];
     (dir, installed)
 }
@@ -33,7 +33,7 @@ fn assert_types(src: &str, expected: &str) {
 #[test]
 fn a_package_named_afkd_is_an_error() {
     let dir = config_dir(&[
-        ("main.afkd", "package main\n\nimport \"afkd\"\n"),
+        ("daemon.afkd", "package main\n\nimport \"afkd\"\n"),
         (
             "afkd/tools.afkd",
             "package afkd\n\nnotes :: proc(text: string) {\n  $ echo #{text}\n}\n",
@@ -55,7 +55,7 @@ package afkd
 fn a_plugin_named_afkd_is_an_error_even_renamed() {
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\n\nimport \"tools\"\nimport \"@acme/afkd\"\n",
         ),
         (
@@ -68,7 +68,7 @@ fn a_plugin_named_afkd_is_an_error_even_renamed() {
         dir.path(),
         &installed,
         &[],
-        r##"main.afkd:4:1: error: no plugin may be named afkd: afkd is reserved
+        r##"daemon.afkd:4:1: error: no plugin may be named afkd: afkd is reserved
 import "@acme/afkd"
 ^^^^^^^^^^^^^^^^^^^
   hint: afkd holds the built-in types
@@ -98,10 +98,10 @@ cards :: service(kanban) {
   }
 }
 "##,
-        r##"main.afkd:11:11: error: expected kanban.Pull_Request, found kanban.Card
+        r##"daemon.afkd:11:11: error: expected kanban.Pull_Request, found kanban.Card
     merge(card)
           ^^^^
-  note: parameter pr of merge is declared here (main.afkd:4)
+  note: parameter pr of merge is declared here (daemon.afkd:4)
 "##,
     );
 }
@@ -135,23 +135,23 @@ cards :: service(kanban) {
   }
 }
 "##,
-        r##"main.afkd:9:10: error: a kanban.Card cannot be built from a literal
+        r##"daemon.afkd:9:10: error: a kanban.Card cannot be built from a literal
   return "c-1"
          ^^^^^
   hint: a handle comes from a slot parameter or a plugin action
-main.afkd:13:7: error: a kanban.Card cannot be built from a literal
+daemon.afkd:13:7: error: a kanban.Card cannot be built from a literal
   c = "カード 42"
       ^^^^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
-main.afkd:20:11: error: a kanban.Card cannot be built from a literal
+daemon.afkd:20:11: error: a kanban.Card cannot be built from a literal
     label({ id: "1" }, "from a map")
           ^^^^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
-main.afkd:21:11: error: a kanban.Card cannot be built from a literal
+daemon.afkd:21:11: error: a kanban.Card cannot be built from a literal
     label(("c-2"), "from a string")
           ^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
-main.afkd:22:11: error: a kanban.Card cannot be built from a literal
+daemon.afkd:22:11: error: a kanban.Card cannot be built from a literal
     label([card], "from a list")
           ^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
@@ -173,7 +173,7 @@ cards :: service(kanban) {
   }
 }
 "##,
-        r##"main.afkd:7:19: error: cannot interpolate a kanban.Card
+        r##"daemon.afkd:7:19: error: cannot interpolate a kanban.Card
     $ echo "カード #{card}"
                      ^^^^
   hint: interpolate one of its fields: #{card.<field>}
@@ -210,15 +210,15 @@ cards :: service(kanban) {
   }
 }
 "##,
-        r##"main.afkd:18:5: error: fields of kanban.Card are read-only
+        r##"daemon.afkd:18:5: error: fields of kanban.Card are read-only
     card.id = "x"
     ^^^^^^^
   hint: copy it into a local with :=
-main.afkd:20:5: error: fields of afkd.Process_Result are read-only
+daemon.afkd:20:5: error: fields of afkd.Process_Result are read-only
     r.ok = false
     ^^^^
   hint: copy it into a local with :=
-main.afkd:21:5: error: fields of afkd.Run are read-only
+daemon.afkd:21:5: error: fields of afkd.Run are read-only
     run.id = "r-2"
     ^^^^^^
   hint: copy it into a local with :=
@@ -248,12 +248,12 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"main.afkd:8:12: error: afkd.Reply has no field "cost"
+        r##"daemon.afkd:8:12: error: afkd.Reply has no field "cost"
   return r.cost
            ^^^^
   note: cost is a field of afkd.Claude_Reply
   hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
-main.afkd:16:28: error: afkd.Codex_Reply has no field "cost"
+daemon.afkd:16:28: error: afkd.Codex_Reply has no field "cost"
     $ echo "#{c.turns} #{c.cost}"
                            ^^^^
   note: cost is a field of afkd.Claude_Reply
@@ -288,12 +288,12 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"main.afkd:10:16: error: afkd.Reply has no field "cost"
+        r##"daemon.afkd:10:16: error: afkd.Reply has no field "cost"
     $ echo #{r.cost}
                ^^^^
   note: cost is a field of afkd.Claude_Reply
   hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
-main.afkd:13:18: error: afkd.Reply has no field "turns"
+daemon.afkd:13:18: error: afkd.Reply has no field "turns"
       $ echo #{s.turns}
                  ^^^^^
   note: turns is a field of afkd.Claude_Reply and afkd.Codex_Reply
@@ -321,11 +321,11 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"main.afkd:9:16: error: afkd.Result has no field "code"
+        r##"daemon.afkd:9:16: error: afkd.Result has no field "code"
     $ echo #{d.code}
                ^^^^
   note: code is a field of afkd.Process_Result, which sh and git.fetch return
-main.afkd:13:16: error: afkd.Result has no field "stdout"
+daemon.afkd:13:16: error: afkd.Result has no field "stdout"
     $ echo #{q.stdout}
                ^^^^^^
   note: stdout is a field of afkd.Process_Result, which sh and git.fetch return
@@ -349,31 +349,31 @@ fine :: proc(s: afkd.Service, q: afkd.Queue, x: afkd.Sandbox, a: afkd.Agent, run
 typo :: proc(s: afkd.Servce) { }
 widget :: proc(w: afkd.Widget) { }
 "##,
-        r##"main.afkd:3:17: error: afkd.Result cannot be a parameter or return type
+        r##"daemon.afkd:3:17: error: afkd.Result cannot be a parameter or return type
 keep :: proc(r: afkd.Result) { }
                 ^^^^^^^^^^^
   hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-main.afkd:4:21: error: afkd.Process_Result cannot be a parameter or return type
+daemon.afkd:4:21: error: afkd.Process_Result cannot be a parameter or return type
 proc_out :: proc(p: afkd.Process_Result) { }
                     ^^^^^^^^^^^^^^^^^^^
   hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-main.afkd:5:24: error: afkd.Claude_Reply cannot be a parameter or return type
+daemon.afkd:5:24: error: afkd.Claude_Reply cannot be a parameter or return type
 reply_out :: proc() -> afkd.Claude_Reply {
                        ^^^^^^^^^^^^^^^^^
   hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-main.afkd:8:19: error: afkd.Scope cannot be a parameter or return type
+daemon.afkd:8:19: error: afkd.Scope cannot be a parameter or return type
 scoped :: proc(s: afkd.Scope) { }
                   ^^^^^^^^^^
   hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-main.afkd:9:25: error: afkd.Reply cannot be a parameter or return type
+daemon.afkd:9:25: error: afkd.Reply cannot be a parameter or return type
 replies :: proc(l: list[afkd.Reply]) { }
                         ^^^^^^^^^^
   hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-main.afkd:11:17: error: unknown type "afkd.Servce"
+daemon.afkd:11:17: error: unknown type "afkd.Servce"
 typo :: proc(s: afkd.Servce) { }
                 ^^^^^^^^^^^
   hint: did you mean "afkd.Service"?
-main.afkd:12:19: error: unknown type "afkd.Widget"
+daemon.afkd:12:19: error: unknown type "afkd.Widget"
 widget :: proc(w: afkd.Widget) { }
                   ^^^^^^^^^^^
   hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Process_Result, afkd.Result, afkd.Reply, afkd.Claude_Reply, afkd.Codex_Reply, afkd.Scope, afkd.Webhook_Request, afkd.Service, afkd.Agent, afkd.Sandbox, afkd.Queue
@@ -400,7 +400,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
         let (dir, installed) = tree(&src);
         let carets = "^".repeat(word.len());
         let expected = format!(
-            "main.afkd:3:16: error: unknown type `{word}`\n\
+            "daemon.afkd:3:16: error: unknown type `{word}`\n\
              use :: proc(x: {word}) {{ }}\n\
              {:15}{carets}\n  \
              hint: built-in types live in afkd: {write}\n",
@@ -435,22 +435,22 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"main.afkd:6:10: error: expected int, found afkd.Process_Result
+        r##"daemon.afkd:6:10: error: expected int, found afkd.Process_Result
   return sh("make")
          ^^^^^^^^^^
   note: code returns int
-main.afkd:10:10: error: expected bool, found afkd.Result
+daemon.afkd:10:10: error: expected bool, found afkd.Result
   return fs.make_dir("d")
          ^^^^^^^^^^^^^^^^
   note: made returns bool
-main.afkd:15:17: error: expected afkd.Service, found afkd.Agent
+daemon.afkd:15:17: error: expected afkd.Service, found afkd.Agent
     daemon.stop(builder)
                 ^^^^^^^
-main.afkd:16:10: error: an afkd.Scope is valid only directly after with
+daemon.afkd:16:10: error: an afkd.Scope is valid only directly after with
     x := git.worktree("main")
          ^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("main") { … }
-main.afkd:17:10: error: with takes an afkd.Scope, found int
+daemon.afkd:17:10: error: with takes an afkd.Scope, found int
     with 3 {
          ^
 "##,

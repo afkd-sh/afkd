@@ -45,7 +45,7 @@ upkeep :: service(manual) {{
 }}
 "##
     );
-    let dir = config_dir(&[("main.afkd", &src)]);
+    let dir = config_dir(&[("daemon.afkd", &src)]);
     assert_typecheck(dir.path(), &[], &[], "");
     let program = build_ir(dir.path(), &[], &[])
         .unwrap_or_else(|errors| panic!("every daemon call lowers:\n{errors}"));
@@ -110,40 +110,40 @@ upkeep :: service(manual) {{
 }}
 "##
     );
-    let dir = config_dir(&[("main.afkd", &src)]);
+    let dir = config_dir(&[("daemon.afkd", &src)]);
     assert_typecheck(
         dir.path(),
         &[],
         &[],
-        r##"main.afkd:20:5: error: unknown name "svc"
+        r##"daemon.afkd:20:5: error: unknown name "svc"
     svc.start(web)
     ^^^
   hint: did you mean "daemon.start()"?
-main.afkd:21:5: error: unknown name "svc"
+daemon.afkd:21:5: error: unknown name "svc"
     svc.stop(web)
     ^^^
   hint: did you mean "daemon.stop()"?
-main.afkd:22:5: error: unknown name "svc"
+daemon.afkd:22:5: error: unknown name "svc"
     svc.restart(web)
     ^^^
   hint: did you mean "daemon.restart()"?
-main.afkd:23:5: error: unknown name "svc"
+daemon.afkd:23:5: error: unknown name "svc"
     svc.run(web)
     ^^^
   hint: did you mean "daemon.run()"?
-main.afkd:24:5: error: unknown name "queue"
+daemon.afkd:24:5: error: unknown name "queue"
     queue.set_slots(heavy, 1)
     ^^^^^
   hint: did you mean "daemon.set_slots()"?
-main.afkd:25:5: error: unknown name "queue"
+daemon.afkd:25:5: error: unknown name "queue"
     queue.reset_slots(heavy)
     ^^^^^
   hint: did you mean "daemon.reset_slots()"?
-main.afkd:26:5: error: unknown name "afkd"
+daemon.afkd:26:5: error: unknown name "afkd"
     afkd.reload()
     ^^^^
   hint: did you mean "daemon.reload()"?
-main.afkd:27:5: error: unknown name "afkd"
+daemon.afkd:27:5: error: unknown name "afkd"
     afkd.quit()
     ^^^^
   hint: did you mean "daemon.quit()"?
@@ -154,7 +154,7 @@ main.afkd:27:5: error: unknown name "afkd"
 #[test]
 fn svc_is_an_ordinary_name() {
     let dir = config_dir(&[(
-        "main.afkd",
+        "daemon.afkd",
         r#"package main
 
 upkeep :: service(manual) {

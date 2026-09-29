@@ -7,7 +7,7 @@ mod support;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
 
 #[test]
 fn every_path_of_a_typed_proc_returns() {
@@ -188,7 +188,7 @@ fn recursion_is_an_error() {
     // two of its files. Each cycle is reported once, at its first call.
     let dir = config_dir(&[
         (
-            "main.afkd",
+            "daemon.afkd",
             "package main\nimport \"apps\"\nimport \"shared\"\n",
         ),
         (
