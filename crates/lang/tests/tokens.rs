@@ -370,7 +370,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         );
     }
     // Definition kinds, std namespaces and prelude names are names in expressions
-    // (`queue.set_slots`, `sandbox(...)`); reserving them is the resolver's job.
+    // (`daemon.set_slots`, `sandbox(...)`); reserving them is the resolver's job.
     for word in [
         "agent",
         "sandbox",
@@ -378,7 +378,6 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         "service",
         "daemon",
         "fs",
-        "svc",
         "git",
         "env",
         "run",

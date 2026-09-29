@@ -114,9 +114,9 @@ const fn named(name: &'static str, ty: StdTy, presence: Presence) -> StdParam {
     }
 }
 
-/// `svc.*`'s parameters: the service, then `wait` and `timeout`, both absent when left
-/// out (§14.3).
-const SVC: &[StdParam] = &[
+/// `daemon.start/stop/restart/run`'s parameters: the service, then `wait` and `timeout`,
+/// both absent when left out (§14.3).
+const SERVICE_ACTION: &[StdParam] = &[
     pos("s", StdTy::Service),
     named("wait", StdTy::Bool, Presence::Optional),
     named("timeout", StdTy::Duration, Presence::Optional),
@@ -220,21 +220,26 @@ static FUNCTIONS: &[StdFn] = &[
         Some(StdTy::Result),
     ),
     // §14.3
-    fun(Some("svc"), "start", SVC, Some(StdTy::Result)),
-    fun(Some("svc"), "stop", SVC, Some(StdTy::Result)),
-    fun(Some("svc"), "restart", SVC, Some(StdTy::Result)),
-    fun(Some("svc"), "run", SVC, Some(StdTy::Result)),
-    // §14.4
-    fun(Some("afkd"), "reload", &[], Some(StdTy::Result)),
-    fun(Some("afkd"), "quit", &[], Some(StdTy::Result)),
+    fun(Some("daemon"), "start", SERVICE_ACTION, Some(StdTy::Result)),
+    fun(Some("daemon"), "stop", SERVICE_ACTION, Some(StdTy::Result)),
     fun(
-        Some("queue"),
+        Some("daemon"),
+        "restart",
+        SERVICE_ACTION,
+        Some(StdTy::Result),
+    ),
+    fun(Some("daemon"), "run", SERVICE_ACTION, Some(StdTy::Result)),
+    // §14.4
+    fun(Some("daemon"), "reload", &[], Some(StdTy::Result)),
+    fun(Some("daemon"), "quit", &[], Some(StdTy::Result)),
+    fun(
+        Some("daemon"),
         "set_slots",
         &[pos("q", StdTy::Queue), pos("slots", StdTy::Int)],
         Some(StdTy::Result),
     ),
     fun(
-        Some("queue"),
+        Some("daemon"),
         "reset_slots",
         &[pos("q", StdTy::Queue)],
         Some(StdTy::Result),
@@ -309,12 +314,26 @@ mod tests {
 
     #[test]
     fn namespaces_list_their_members() {
-        assert_eq!(members("svc"), ["start", "stop", "restart", "run"]);
+        assert_eq!(
+            members("daemon"),
+            [
+                "start",
+                "stop",
+                "restart",
+                "run",
+                "reload",
+                "quit",
+                "set_slots",
+                "reset_slots"
+            ]
+        );
         assert_eq!(members("env"), ["vars"]);
-        assert_eq!(members("afkd"), ["reload", "quit"]);
-        assert!(lookup(Some("daemon"), "reload").is_none());
-        assert_eq!(namespaces_of("reload"), ["afkd"]);
-        assert_eq!(namespaces_of("run"), ["svc"]);
+        assert!(members("svc").is_empty());
+        assert!(members("queue").is_empty());
+        assert!(members("afkd").is_empty());
+        assert_eq!(namespaces_of("reload"), ["daemon"]);
+        assert_eq!(namespaces_of("run"), ["daemon"]);
+        assert_eq!(namespaces_of("set_slots"), ["daemon"]);
         assert!(namespaces_of("sh").is_empty());
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();

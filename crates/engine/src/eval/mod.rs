@@ -44,11 +44,12 @@
 //! - **A failure left unused names its call**: `command failed: <cmd> (<error>)` for
 //!   `sh` and `git.fetch`, `agent <identity> did not finish: <error>` for a send, v1's
 //!   own fault text for `fs.*` (`file not found: x`), and `<function>: <error>` for
-//!   the rest (`svc.stop web: timed out after 30s`).
+//!   the rest (`daemon.stop web: timed out after 30s`).
 //! - **The std namespaces reuse v1's steps** (`create_dir`, `afkd_queue`, `sleep`, …):
 //!   their nodes and narration keep v1's spellings, and their values are not
-//!   late-bound again, so text holding `@{run:` stays literal. `svc.*` opens a
-//!   `Lifecycle` node `svc.<verb> <name>`, and `git.*` a `Cmd` node of its git line.
+//!   late-bound again, so text holding `@{run:` stays literal.
+//!   `daemon.start/stop/restart/run` open a `Lifecycle` node `daemon.<verb> <name>`, and
+//!   `git.*` a `Cmd` node of its git line.
 //! - **An action on the running service is deferred** (§8.4, §19.6): `self`, its own
 //!   identity, or the family base its copy belongs to. It is queued, reads ok, and is
 //!   sent when the slot's code ends, ok or failed, to the one copy, or the whole family
@@ -144,7 +145,7 @@ pub(crate) struct Seams<'a> {
     /// Every proc, as the workflow it lowered to: named by identity, its one step
     /// its [`Step::Code`].
     pub(crate) procs: &'a [Workflow],
-    /// The declared queue lanes, whose slots `queue.reset_slots` restores.
+    /// The declared queue lanes, whose slots `daemon.reset_slots` restores.
     pub(crate) queues: &'a [Queue],
 }
 
@@ -164,7 +165,7 @@ struct Usage {
     tokens: Option<u64>,
 }
 
-/// A `svc.*` action on the running service, sent when its code ends (§19.6).
+/// A `daemon.*` service action on the running service, sent when its code ends (§19.6).
 struct SelfAction {
     command: ServiceControl,
     /// Addressed to the family base the running copy belongs to, so every copy.

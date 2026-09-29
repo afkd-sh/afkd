@@ -820,7 +820,7 @@ main.afkd:5:25: warning: queue "paused" is paused at slots 0
 paused :: queue { slots 0 }
                         ^
   note: every run on it waits until the lane gets a slot
-  hint: give it a slot, or open it at run time with queue.set_slots
+  hint: give it a slot, or open it at run time with daemon.set_slots
 main.afkd:10:10: warning: webhook secret is shorter than 32 characters
   secret "deploy-hook"
          ^^^^^^^^^^^^^

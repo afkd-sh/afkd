@@ -2396,21 +2396,21 @@ fn answered(h: &Harness, outcome: LifecycleOutcome) -> (Signal, ServiceControl, 
 }
 
 #[test]
-fn svc_start_starts_another_service_and_waits() {
-    let h = Harness::new("r := svc.start(web)\n$ echo #{r.ok} #{r.error}", WEB);
+fn daemon_start_starts_another_service_and_waits() {
+    let h = Harness::new("r := daemon.start(web)\n$ echo #{r.ok} #{r.error}", WEB);
     let (signal, command, scope) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Start { name, recipe: None } if name == "web"));
     // A named service is its whole family.
     assert_eq!(scope, ControlScope::Family);
     assert_eq!(h.commands.seen(), ["echo 'true' ''"]);
-    assert_eq!(h.closed("svc.start web").0, NodeStatus::Ok);
+    assert_eq!(h.closed("daemon.start web").0, NodeStatus::Ok);
     assert_eq!(h.opened()[0].2, NodeKind::Lifecycle);
 }
 
 #[test]
-fn svc_restart_restarts_another_service_and_waits() {
-    let h = Harness::new("r := svc.restart(web)\n$ echo #{r.ok}", WEB);
+fn daemon_restart_restarts_another_service_and_waits() {
+    let h = Harness::new("r := daemon.restart(web)\n$ echo #{r.ok}", WEB);
     let (signal, command, _) = answered(&h, LifecycleOutcome::NoOp);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Restart { name } if name == "web"));
@@ -2419,16 +2419,16 @@ fn svc_restart_restarts_another_service_and_waits() {
 }
 
 #[test]
-fn svc_stop_that_times_out_is_a_failed_result() {
+fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := svc.stop(web, wait=true, timeout=30s)\n$ echo #{r.ok} #{r.error}\nsvc.stop(web, wait=true, timeout=30s)\n$ echo never",
+        "r := daemon.stop(web, wait=true, timeout=30s)\n$ echo #{r.ok} #{r.error}\ndaemon.stop(web, wait=true, timeout=30s)\n$ echo never",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx),
-        h.fault("    svc.stop", "svc.stop web: timed out after 30s")
+        h.fault("    daemon.stop", "daemon.stop web: timed out after 30s")
     );
     assert_eq!(h.commands.seen(), ["echo 'false' 'timed out after 30s'"]);
     assert_eq!(
@@ -2439,12 +2439,12 @@ fn svc_stop_that_times_out_is_a_failed_result() {
     assert_eq!(requests.len(), 2);
     assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
     assert!(requests[0].ack.is_some());
-    assert_eq!(h.closed("svc.stop web").0, NodeStatus::Failed);
+    assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Failed);
 }
 
 #[test]
-fn svc_run_without_waiting_sends_and_returns() {
-    let h = Harness::new("r := svc.run(web, wait=false)\n$ echo #{r.ok}", WEB);
+fn daemon_run_without_waiting_sends_and_returns() {
+    let h = Harness::new("r := daemon.run(web, wait=false)\n$ echo #{r.ok}", WEB);
     let (ctx, rx) = h.controlled();
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
@@ -2478,8 +2478,8 @@ impl CommandRunner for WatchesControl {
 }
 
 #[test]
-fn svc_on_self_is_deferred_until_the_slot_ends() {
-    let h = Harness::new("r := svc.stop(self)\n$ echo after #{r.ok}", "");
+fn daemon_on_self_is_deferred_until_the_slot_ends() {
+    let h = Harness::new("r := daemon.stop(self)\n$ echo after #{r.ok}", "");
     let (ctx, rx) = h.controlled();
     let commands = WatchesControl {
         rx: Mutex::new(rx),
@@ -2495,11 +2495,11 @@ fn svc_on_self_is_deferred_until_the_slot_ends() {
     assert!(matches!(&sent[0].command, ServiceControl::Stop(name) if name == "site"));
     assert!(sent[0].ack.is_none());
     assert_eq!(sent[0].scope, ControlScope::One);
-    assert_eq!(h.closed("svc.stop site").0, NodeStatus::Ok);
+    assert_eq!(h.closed("daemon.stop site").0, NodeStatus::Ok);
 
     // A copy naming its family base defers too, and reaches every copy; a failed slot
     // still sends what it deferred.
-    let h = Harness::new("svc.restart(site)\nfail \"boom\"", "");
+    let h = Harness::new("daemon.restart(site)\nfail \"boom\"", "");
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx.with_service("site.1")),
@@ -2513,32 +2513,32 @@ fn svc_on_self_is_deferred_until_the_slot_ends() {
     // Waiting on it, through a parameter the checker cannot see through, fails.
     let h = Harness::new(
         "bounce(self)",
-        "bounce :: proc(s: afkd.Service) {\n  svc.restart(s, wait=true)\n}\n",
+        "bounce :: proc(s: afkd.Service) {\n  daemon.restart(s, wait=true)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx),
         h.fault(
-            "svc.restart(s",
-            "svc.restart cannot wait on the running service"
+            "daemon.restart(s",
+            "daemon.restart cannot wait on the running service"
         )
     );
     assert!(rx.try_recv().is_err());
 }
 
 #[test]
-fn afkd_reload_asks_for_a_reload() {
-    let h = Harness::new("r := afkd.reload()\n$ echo #{r.ok}", "");
+fn daemon_reload_asks_for_a_reload() {
+    let h = Harness::new("r := daemon.reload()\n$ echo #{r.ok}", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert!(h.reporter.saw("reload_requested:site"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
-    // Neither afkd call is a node.
+    // Neither reload nor quit is a node.
     assert_eq!(h.opened().len(), 1);
 }
 
 #[test]
-fn afkd_quit_asks_to_quit() {
-    let h = Harness::new("r := afkd.quit()\n$ echo #{r.ok}", "");
+fn daemon_quit_asks_to_quit() {
+    let h = Harness::new("r := daemon.quit()\n$ echo #{r.ok}", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert!(h.reporter.saw("quit_requested:site"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
@@ -2548,16 +2548,16 @@ fn afkd_quit_asks_to_quit() {
 const HEAVY: &str = "\nheavy :: queue {\n  slots 3\n}\n";
 
 #[test]
-fn queue_set_slots_sets_a_lanes_slots() {
+fn daemon_set_slots_sets_a_lanes_slots() {
     let h = Harness::new(
-        "queue.set_slots(heavy, 1)\nqueue.set_slots(heavy, 0)\nn := 40\nr := queue.set_slots(heavy, n)\nm := -1\nq := queue.set_slots(heavy, m)\n$ echo #{r.ok} #{r.error} #{q.error}\nqueue.set_slots(heavy, n)\n$ echo never",
+        "daemon.set_slots(heavy, 1)\ndaemon.set_slots(heavy, 0)\nn := 40\nr := daemon.set_slots(heavy, n)\nm := -1\nq := daemon.set_slots(heavy, m)\n$ echo #{r.ok} #{r.error} #{q.error}\ndaemon.set_slots(heavy, n)\n$ echo never",
         HEAVY,
     );
     assert_eq!(
         h.run(),
         h.fault(
-            "    queue.set_slots(heavy, n)",
-            "queue.set_slots: slots must be 0 to 32, not 40"
+            "    daemon.set_slots(heavy, n)",
+            "daemon.set_slots: slots must be 0 to 32, not 40"
         )
     );
     assert_eq!(
@@ -2581,9 +2581,9 @@ fn queue_set_slots_sets_a_lanes_slots() {
 }
 
 #[test]
-fn queue_reset_slots_restores_the_declared_slots() {
+fn daemon_reset_slots_restores_the_declared_slots() {
     let h = Harness::new(
-        "queue.set_slots(heavy, 1)\nr := queue.reset_slots(heavy)\n$ echo #{r.ok}",
+        "daemon.set_slots(heavy, 1)\nr := daemon.reset_slots(heavy)\n$ echo #{r.ok}",
         HEAVY,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -2592,15 +2592,15 @@ fn queue_reset_slots_restores_the_declared_slots() {
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := queue.reset_slots(heavy)\n$ echo #{r.ok} #{r.error}\nqueue.reset_slots(heavy)",
+        "r := daemon.reset_slots(heavy)\n$ echo #{r.ok} #{r.error}\ndaemon.reset_slots(heavy)",
         HEAVY,
     );
     h.queues.clear();
     assert_eq!(
         h.run(),
         h.fault(
-            "    queue.reset_slots",
-            "queue.reset_slots: no queue heavy is declared"
+            "    daemon.reset_slots",
+            "daemon.reset_slots: no queue heavy is declared"
         )
     );
     assert_eq!(

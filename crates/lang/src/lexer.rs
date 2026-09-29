@@ -18,7 +18,7 @@
 //!   the parser's to report, with better context.
 //! - **Keywords.** Only §2.5's Keywords row lexes as [`TokenKind::Kw`]. Definition
 //!   kinds, std namespaces and prelude names stay [`TokenKind::Ident`], since they
-//!   are also expression names (`queue.set_slots`, `sandbox(...)`); reserving them
+//!   are also expression names (`daemon.set_slots`, `sandbox(...)`); reserving them
 //!   is the resolver's job.
 //! - **`$` lines (§7.11).** A `$` that is the first thing on its line takes the rest
 //!   of the line raw, `//`, `;` and `}` included, plus every line a trailing `\`

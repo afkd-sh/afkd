@@ -724,12 +724,12 @@ for i in 0..<"3" {
 
 deploy :: proc(n: int) {
   for name, hook in hooks {
-    svc.stop(hook, timeout=1m)
+    daemon.stop(hook, timeout=1m)
   }
-  svc.stop(hooks.blog)
+  daemon.stop(hooks.blog)
   root := roots["api"] + roots[n]
   bad := roots[[ 1 ]]
-  svc.stop(roots.blog)
+  daemon.stop(roots.blog)
   for x in n {
     $ echo #{x}
   }
@@ -754,9 +754,9 @@ apps/templates.afkd:16:11: error: cannot apply + to string and string
 apps/templates.afkd:17:16: error: the index of roots[…] must be a string or an int, found list[int]
   bad := roots[[ 1 ]]
                ^^^^^
-apps/templates.afkd:18:12: error: expected afkd.Service, found string
-  svc.stop(roots.blog)
-           ^^^^^^^^^^
+apps/templates.afkd:18:15: error: expected afkd.Service, found string
+  daemon.stop(roots.blog)
+              ^^^^^^^^^^
 apps/templates.afkd:19:12: error: cannot iterate an int
   for x in n {
            ^

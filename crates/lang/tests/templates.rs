@@ -20,7 +20,7 @@ repos :: {{
 for repo, hook in repos {{
   hooks[repo] :: service(webhook) {{
     secret hook
-    on_run() {{ svc.run(develop) }}
+    on_run() {{ daemon.run(develop) }}
   }}
 }}
 

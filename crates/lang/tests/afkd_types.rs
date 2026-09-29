@@ -1,9 +1,8 @@
 //! Built-in types live in `afkd` (lang-v2 §5, amendment §5 and §11): `afkd.Result` and
 //! `afkd.Process_Result` are two types, a send's reply is its agent kind's with no
 //! subtyping, the result, reply and scope types exist only as locals, a plugin's
-//! handle types are opaque, `afkd` names nothing a config declares, and
-//! `afkd.reload()` and `afkd.quit()` replace `daemon.*`. Each load error is a golden
-//! of the full §18.1 text a user reads.
+//! handle types are opaque, and `afkd` names nothing a config declares. Each load error
+//! is a golden of the full §18.1 text a user reads.
 //!
 //! A handle "built from a literal" is any literal where a handle is expected, until
 //! struct literals exist; the structs card refuses `kanban.Card{…}` through the same
@@ -12,7 +11,7 @@
 mod support;
 
 use afkd_lang::InstalledPlugin;
-use support::{assert_typecheck, build_ir, config_dir, provider, typecheck};
+use support::{assert_typecheck, config_dir, provider, typecheck};
 
 /// The kanban tracker's settings, which every `service(kanban)` below needs.
 const BOARD: &str =
@@ -32,61 +31,6 @@ fn assert_types(src: &str, expected: &str) {
 }
 
 #[test]
-fn afkd_reload_and_quit_check_and_daemon_block_loads() {
-    let src = r##"package main
-
-daemon {
-  runs_dir "/srv/afkd/runs"
-}
-
-upkeep :: service(manual) {
-  on_run() {
-    r := afkd.reload()
-    $ echo "reload: #{r.ok} in #{r.duration} — 設定を再読込"
-    if !r.ok {
-      $ echo #{r.error}
-    }
-    afkd.quit()
-  }
-}
-"##;
-    assert_types(src, "");
-    let (dir, installed) = tree(src);
-    let program = build_ir(dir.path(), &installed, &[])
-        .unwrap_or_else(|errors| panic!("afkd.reload() and afkd.quit() lower:\n{errors}"));
-    assert_eq!(program.services.len(), 1);
-}
-
-#[test]
-fn daemon_reload_is_unknown_and_names_afkd_reload() {
-    assert_types(
-        r##"package main
-
-daemon {
-  runs_dir "/srv/afkd/runs"
-}
-
-upkeep :: service(manual) {
-  on_run() {
-    r := daemon.reload()
-    $ echo #{r.ok}
-    daemon.quit()
-  }
-}
-"##,
-        r##"main.afkd:9:10: error: unknown name "daemon"
-    r := daemon.reload()
-         ^^^^^^
-  hint: did you mean "afkd.reload()"?
-main.afkd:11:5: error: unknown name "daemon"
-    daemon.quit()
-    ^^^^^^
-  hint: did you mean "afkd.quit()"?
-"##,
-    );
-}
-
-#[test]
 fn a_package_named_afkd_is_an_error() {
     let dir = config_dir(&[
         ("main.afkd", "package main\n\nimport \"afkd\"\n"),
@@ -102,7 +46,7 @@ fn a_package_named_afkd_is_an_error() {
         r##"afkd/tools.afkd:1:9: error: "afkd" is a reserved word and cannot be a name
 package afkd
         ^^^^
-  hint: afkd holds the built-in types and functions, such as afkd.Run and afkd.reload(); pick another name
+  hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; pick another name
 "##,
     );
 }
@@ -127,11 +71,11 @@ fn a_plugin_named_afkd_is_an_error_even_renamed() {
         r##"main.afkd:4:1: error: no plugin may be named afkd: afkd is reserved
 import "@acme/afkd"
 ^^^^^^^^^^^^^^^^^^^
-  hint: afkd holds the built-in types and functions
+  hint: afkd holds the built-in types
 tools/tools.afkd:3:1: error: no plugin may be named afkd: afkd is reserved
 import "@acme/afkd" as helpers
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: afkd holds the built-in types and functions
+  hint: afkd holds the built-in types
 "##,
     );
 }
@@ -483,7 +427,7 @@ made :: proc() -> bool {
 
 site :: service(manual) {
   on_run() {
-    svc.stop(builder)
+    daemon.stop(builder)
     x := git.worktree("main")
     with 3 {
       $ echo never
@@ -499,9 +443,9 @@ main.afkd:10:10: error: expected bool, found afkd.Result
   return fs.make_dir("d")
          ^^^^^^^^^^^^^^^^
   note: made returns bool
-main.afkd:15:14: error: expected afkd.Service, found afkd.Agent
-    svc.stop(builder)
-             ^^^^^^^
+main.afkd:15:17: error: expected afkd.Service, found afkd.Agent
+    daemon.stop(builder)
+                ^^^^^^^
 main.afkd:16:10: error: an afkd.Scope is valid only directly after with
     x := git.worktree("main")
          ^^^^^^^^^^^^^^^^^^^^

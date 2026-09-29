@@ -64,15 +64,15 @@ use crate::suggest::nearest;
 use crate::types::{Type, AFKD_TYPES};
 
 /// The std namespaces (§2.5, §14).
-const STD: [&str; 6] = ["fs", "svc", "queue", "git", "env", "afkd"];
+const STD: [&str; 4] = ["fs", "daemon", "git", "env"];
 
 /// The prelude functions (§14.1).
 const PRELUDE: [&str; 5] = ["sh", "sleep", "sandbox", "len", "delete_key"];
 
-/// §2.5's reserved words: the keywords, the definition kinds and `daemon`'s settings
-/// block, the std namespaces (`afkd` among them, which also holds the built-in types)
-/// and the prelude.
-const RESERVED: [&str; 30] = [
+/// §2.5's reserved words: the keywords, the definition kinds and `daemon`, which is also
+/// a std namespace, the std namespaces, `afkd`, which holds the built-in types, and the
+/// prelude.
+const RESERVED: [&str; 29] = [
     "package",
     "import",
     "proc",
@@ -95,7 +95,6 @@ const RESERVED: [&str; 30] = [
     "service",
     "daemon",
     "fs",
-    "svc",
     "git",
     "env",
     "afkd",
@@ -108,7 +107,7 @@ const RESERVED: [&str; 30] = [
 const MAIN: &str = "main";
 
 /// Why nothing may be named `afkd`.
-const AFKD_HINT: &str = "afkd holds the built-in types and functions";
+const AFKD_HINT: &str = "afkd holds the built-in types";
 
 /// Why a name cannot be a local, parameter or loop variable (§7.2).
 const SHADOW_HINT: &str =
@@ -443,7 +442,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
 
     fn reserved(&mut self, file: FileId, span: Span, name: &str) {
         let hint = if name == "afkd" {
-            format!("{AFKD_HINT}, such as afkd.Run and afkd.reload(); pick another name")
+            format!("{AFKD_HINT}, such as afkd.Run and afkd.Result; pick another name")
         } else {
             "pick another name".to_string()
         };
@@ -1897,7 +1896,7 @@ pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
 }
 
 /// A did-you-mean naming the one std function called `member`, for an unknown name read
-/// as `name.member`: `daemon.reload()` is `afkd.reload()`.
+/// as `name.member`: `svc.stop()` is `daemon.stop()`.
 fn std_member_hint(member: &str) -> Option<String> {
     match stdlib::namespaces_of(member)[..] {
         [ns] => Some(format!("did you mean \"{ns}.{member}()\"?")),

@@ -269,7 +269,7 @@ report :: proc(s: afkd.Service) {
 }
 
 stop_all :: proc() {
-  svc.stop(self)
+  daemon.stop(self)
 }
 
 nightly :: service(daily) {
@@ -278,7 +278,7 @@ nightly :: service(daily) {
   env         { NAME: self.name }
   on_run(run) {
     report(self)
-    svc.stop(self)
+    daemon.stop(self)
   }
 }
 "##,
@@ -286,9 +286,9 @@ nightly :: service(daily) {
 ME :: self
       ^^^^
   hint: name the service instead
-main.afkd:10:12: error: self is valid only in a service's own slots
-  svc.stop(self)
-           ^^^^
+main.afkd:10:15: error: self is valid only in a service's own slots
+  daemon.stop(self)
+              ^^^^
   hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
 main.afkd:15:18: error: self is valid only in a service's own slots
   description "#{self.name} — nightly"

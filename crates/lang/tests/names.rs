@@ -138,9 +138,9 @@ for i in 0..<3 {
 develop :: service(manual) {
   queue shared.develp
   on_run() {
-    svc.run(hooks.blgo)
-    svc.run(hooks.shop)
-    svc.run(hooks[repo_name()])
+    daemon.run(hooks.blgo)
+    daemon.run(hooks.shop)
+    daemon.run(hooks[repo_name()])
     x := copies.3
   }
 }
@@ -155,17 +155,17 @@ develop :: service(manual) {
   queue shared.develp
                ^^^^^^
   hint: did you mean "develop" (shared/queues.afkd:2)?
-apps/hooks.afkd:15:19: error: hooks has no expansion "blgo"
-    svc.run(hooks.blgo)
-                  ^^^^
+apps/hooks.afkd:15:22: error: hooks has no expansion "blgo"
+    daemon.run(hooks.blgo)
+                     ^^^^
   hint: did you mean "blog"?
-apps/hooks.afkd:16:19: error: hooks has no expansion "shop"
-    svc.run(hooks.shop)
-                  ^^^^
+apps/hooks.afkd:16:22: error: hooks has no expansion "shop"
+    daemon.run(hooks.shop)
+                     ^^^^
   note: its expansions are api, blog
-apps/hooks.afkd:17:19: error: unknown name "repo_name"
-    svc.run(hooks[repo_name()])
-                  ^^^^^^^^^
+apps/hooks.afkd:17:22: error: unknown name "repo_name"
+    daemon.run(hooks[repo_name()])
+                     ^^^^^^^^^
 apps/hooks.afkd:18:17: error: copies has no expansion "3"
     x := copies.3
                 ^

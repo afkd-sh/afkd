@@ -181,18 +181,18 @@ other :: service(manual) {
 develop :: service(manual) {
   on_run() {
     sh("./server --port 8788", detached=true, timeout=1m)
-    svc.start(self)
-    svc.stop(self, wait=true)
-    svc.restart(develop, wait=true)
-    svc.run(self, timeout=1m)
-    svc.stop(other, wait=false, timeout=1m)
-    svc.stop(other, timeout=5m)
-    svc.stop(self)
-    queue.set_slots(heavy, 33)
-    queue.set_slots(heavy, -1)
-    queue.set_slots(heavy, MAX)
-    queue.set_slots(heavy, 0)
-    queue.set_slots(heavy, 32)
+    daemon.start(self)
+    daemon.stop(self, wait=true)
+    daemon.restart(develop, wait=true)
+    daemon.run(self, timeout=1m)
+    daemon.stop(other, wait=false, timeout=1m)
+    daemon.stop(other, timeout=5m)
+    daemon.stop(self)
+    daemon.set_slots(heavy, 33)
+    daemon.set_slots(heavy, -1)
+    daemon.set_slots(heavy, MAX)
+    daemon.set_slots(heavy, 0)
+    daemon.set_slots(heavy, 32)
     parallel(max=0) {
       $ make a
     }
@@ -217,32 +217,32 @@ develop :: service(manual) {
         r#"apps/std.afkd:17:47: error: detached=true cannot take a timeout
     sh("./server --port 8788", detached=true, timeout=1m)
                                               ^^^^^^^^^^
-apps/std.afkd:18:15: error: a service cannot start itself: it is already running
-    svc.start(self)
-              ^^^^
-apps/std.afkd:19:20: error: a service cannot wait on itself
-    svc.stop(self, wait=true)
-                   ^^^^^^^^^
-apps/std.afkd:20:26: error: a service cannot wait on itself
-    svc.restart(develop, wait=true)
-                         ^^^^^^^^^
-apps/std.afkd:21:19: error: timeout bounds a wait, and this call does not wait
-    svc.run(self, timeout=1m)
-                  ^^^^^^^^^^
+apps/std.afkd:18:18: error: a service cannot start itself: it is already running
+    daemon.start(self)
+                 ^^^^
+apps/std.afkd:19:23: error: a service cannot wait on itself
+    daemon.stop(self, wait=true)
+                      ^^^^^^^^^
+apps/std.afkd:20:29: error: a service cannot wait on itself
+    daemon.restart(develop, wait=true)
+                            ^^^^^^^^^
+apps/std.afkd:21:22: error: timeout bounds a wait, and this call does not wait
+    daemon.run(self, timeout=1m)
+                     ^^^^^^^^^^
   hint: a call on the running service never waits: drop the timeout
-apps/std.afkd:22:33: error: timeout bounds a wait, and this call does not wait
-    svc.stop(other, wait=false, timeout=1m)
-                                ^^^^^^^^^^
+apps/std.afkd:22:36: error: timeout bounds a wait, and this call does not wait
+    daemon.stop(other, wait=false, timeout=1m)
+                                   ^^^^^^^^^^
   hint: drop the timeout, or wait=true
-apps/std.afkd:25:28: error: slots must be 0 to 32, not 33
-    queue.set_slots(heavy, 33)
-                           ^^
-apps/std.afkd:26:28: error: slots must be 0 to 32, not -1
-    queue.set_slots(heavy, -1)
-                           ^^
-apps/std.afkd:27:28: error: slots must be 0 to 32, not 40
-    queue.set_slots(heavy, MAX)
-                           ^^^
+apps/std.afkd:25:29: error: slots must be 0 to 32, not 33
+    daemon.set_slots(heavy, 33)
+                            ^^
+apps/std.afkd:26:29: error: slots must be 0 to 32, not -1
+    daemon.set_slots(heavy, -1)
+                            ^^
+apps/std.afkd:27:29: error: slots must be 0 to 32, not 40
+    daemon.set_slots(heavy, MAX)
+                            ^^^
 apps/std.afkd:30:18: error: max must be at least 1, not 0
     parallel(max=0) {
                  ^

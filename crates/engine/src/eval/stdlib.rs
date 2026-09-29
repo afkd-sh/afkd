@@ -80,37 +80,48 @@ impl Evaluator<'_, '_> {
                 };
                 Ok(self.stepped(&step, ctx))
             }
-            (Some("svc"), "start") => self.svc(frame, LifecycleAction::Start, name, args, ctx),
-            (Some("svc"), "stop") => self.svc(frame, LifecycleAction::Stop, name, args, ctx),
-            (Some("svc"), "restart") => self.svc(frame, LifecycleAction::Restart, name, args, ctx),
-            (Some("svc"), "run") => self.svc(frame, LifecycleAction::Trigger, name, args, ctx),
-            (Some("afkd"), "reload") => {
+            (Some("daemon"), "start") => {
+                self.service_action(frame, LifecycleAction::Start, name, args, ctx)
+            }
+            (Some("daemon"), "stop") => {
+                self.service_action(frame, LifecycleAction::Stop, name, args, ctx)
+            }
+            (Some("daemon"), "restart") => {
+                self.service_action(frame, LifecycleAction::Restart, name, args, ctx)
+            }
+            (Some("daemon"), "run") => {
+                self.service_action(frame, LifecycleAction::Trigger, name, args, ctx)
+            }
+            (Some("daemon"), "reload") => {
                 self.bind(frame, args, [], ctx)?;
                 Ok(self.stepped(&Step::AfkdReload { line: frame.line }, ctx))
             }
-            (Some("afkd"), "quit") => {
+            (Some("daemon"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
                 Ok(self.stepped(&Step::AfkdQuit { line: frame.line }, ctx))
             }
-            (Some("queue"), "set_slots") => {
+            (Some("daemon"), "set_slots") => {
                 let [queue, slots] = self.bind(frame, args, ["q", "slots"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
                 let slots = match slots {
                     Some(Val::Int(slots)) => slots,
                     other => return Err(frame.fault(expected_opt("slots", "an int", other))),
                 };
-                Ok(self.set_slots("queue.set_slots", queue, slots, frame, ctx))
+                Ok(self.set_slots("daemon.set_slots", queue, slots, frame, ctx))
             }
-            (Some("queue"), "reset_slots") => {
+            (Some("daemon"), "reset_slots") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
                 let declared = self.seams.queues.iter().find(|q| q.name == queue);
                 Ok(match declared {
                     Some(declared) => {
                         let slots = i64::try_from(declared.parallelism).unwrap_or(i64::MAX);
-                        self.set_slots("queue.reset_slots", queue, slots, frame, ctx)
+                        self.set_slots("daemon.reset_slots", queue, slots, frame, ctx)
                     }
-                    None => failed("queue.reset_slots", format!("no queue {queue} is declared")),
+                    None => failed(
+                        "daemon.reset_slots",
+                        format!("no queue {queue} is declared"),
+                    ),
                 })
             }
             (Some("git"), "fetch") => {
@@ -151,7 +162,7 @@ impl Evaluator<'_, '_> {
             (ns, name) => {
                 let (qualified, section) = match ns {
                     None => (name.to_string(), "14.1"),
-                    Some(ns) => (format!("{ns}.{name}"), std_section(ns)),
+                    Some(ns) => (format!("{ns}.{name}"), std_section(ns, name)),
                 };
                 Err(frame.fault(format!("`{qualified}` cannot run yet (lang-v2 §{section})")))
             }
@@ -174,9 +185,9 @@ impl Evaluator<'_, '_> {
         Ok(Val::Unit)
     }
 
-    /// `svc.<verb>(s, ~wait, ~timeout)` (§14.3): v1's lifecycle send as a `Lifecycle`
+    /// `daemon.<verb>(s, ~wait, ~timeout)` (§14.3): v1's lifecycle send as a `Lifecycle`
     /// node, or, on the running service, the action deferred until the code ends.
-    fn svc(
+    fn service_action(
         &self,
         frame: &mut Frame,
         action: LifecycleAction,
@@ -195,15 +206,17 @@ impl Evaluator<'_, '_> {
             None => None,
             Some(Val::Duration(ms)) => {
                 Some(Duration::from_millis(u64::try_from(ms).map_err(|_| {
-                    frame.fault(format!("svc.{verb}'s timeout cannot be negative"))
+                    frame.fault(format!("daemon.{verb}'s timeout cannot be negative"))
                 })?))
             }
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
         };
-        let label = format!("svc.{verb} {name}");
+        let label = format!("daemon.{verb} {name}");
         if targets_self(ctx, &name, true) {
             if wait == Some(true) {
-                return Err(frame.fault(format!("svc.{verb} cannot wait on the running service")));
+                return Err(
+                    frame.fault(format!("daemon.{verb} cannot wait on the running service"))
+                );
             }
             let id = ctx.trace.opened(
                 ctx.trace_node,
@@ -248,7 +261,7 @@ impl Evaluator<'_, '_> {
         }
         let error = format!("timed out after {}", spelled(timeout.unwrap_or_default()));
         Ok(Val::Result(Box::new(CallResult {
-            failure: format!("svc.{verb} {name}: {error}"),
+            failure: format!("daemon.{verb} {name}: {error}"),
             duration_ms: ms(elapsed),
             ..not_ok(error)
         })))
@@ -396,14 +409,14 @@ fn expected_opt(what: &str, kind: &str, got: Option<Val>) -> String {
     }
 }
 
-/// The section of lang-v2 a std namespace's functions are specified in.
-fn std_section(ns: &str) -> &'static str {
-    match ns {
-        "fs" => "14.2",
-        "svc" => "14.3",
-        "afkd" | "queue" => "14.4",
-        "git" => "14.5",
-        "env" => "14.6",
+/// The section of lang-v2 std function `ns.name` is specified in.
+fn std_section(ns: &str, name: &str) -> &'static str {
+    match (ns, name) {
+        ("fs", _) => "14.2",
+        ("daemon", "start" | "stop" | "restart" | "run") => "14.3",
+        ("daemon", _) => "14.4",
+        ("git", _) => "14.5",
+        ("env", _) => "14.6",
         _ => "14",
     }
 }

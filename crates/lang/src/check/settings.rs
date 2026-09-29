@@ -253,7 +253,7 @@ impl<'a> Checker<'a> {
                 sc.file,
                 Diagnostic::warning(slots.span, format!("queue \"{name}\" is paused at slots 0"))
                     .note("every run on it waits until the lane gets a slot")
-                    .hint("give it a slot, or open it at run time with queue.set_slots"),
+                    .hint("give it a slot, or open it at run time with daemon.set_slots"),
             );
         }
     }

@@ -41,7 +41,7 @@
 //! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, and a
 //!   provider plugin's handle types, `kanban.Card`, whose fields are open until the
 //!   manifest types them.
-//! - **Load-time ints** (`queue.set_slots`, `parallel(max=N)`) are judged when written
+//! - **Load-time ints** (`daemon.set_slots`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
 //!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
@@ -2458,7 +2458,7 @@ impl<'a> Checker<'a> {
                     self.sh_duplicate(sc, &cmd.value);
                 }
             }
-            (Some("svc"), name) => {
+            (Some("daemon"), name @ ("start" | "stop" | "restart" | "run")) => {
                 let service = arg("s");
                 let running = service.is_some_and(|s| self.is_running(sc, &s.value));
                 let wait = arg("wait");
@@ -2494,7 +2494,7 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            (Some("queue"), "set_slots") => {
+            (Some("daemon"), "set_slots") => {
                 if let Some(slots) = arg("slots") {
                     if let Some(n) = self
                         .load_int(sc, &slots.value)

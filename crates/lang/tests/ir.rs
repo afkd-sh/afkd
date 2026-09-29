@@ -354,7 +354,7 @@ groom :: service(kanban) {
   on_run() {
     label := env.AFKD_LABEL ?? "ラベル"
     other := env.AFKD_OTHER ?? "d"
-    svc.stop(develop.1)
+    daemon.stop(develop.1)
     $ echo #{label} #{other}
   }
 }
@@ -418,7 +418,7 @@ groom :: service(kanban) {
         body[2].kind,
         StmtKind::Expr(Expr::Call {
             callee: Callee::Std {
-                ns: Some("svc"),
+                ns: Some("daemon"),
                 name: "stop",
             },
             args: vec![Arg {
