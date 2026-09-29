@@ -198,7 +198,7 @@ leaves behind, not the job.
 House rules: `rustfmt.toml` wraps at 100 columns, `unreachable_pub` is warned in
 the workspace lints and denied by clippy's `-D warnings`, and `--locked` is
 everywhere because `Cargo.lock` is committed. There are
-**210+ test files across the workspace**, most of them colocated `#[cfg(test)]`
+**230+ test files across the workspace**, most of them colocated `#[cfg(test)]`
 modules rather than integration tests.
 
 The part no contributor guesses: **the prose is under test.**

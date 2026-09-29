@@ -8,6 +8,7 @@ use afkd_lang::consts::{apply_binary, apply_unary, OpFault};
 use afkd_lang::ir::DefRef;
 use afkd_lang::{Deferred, Piece, Value};
 
+use super::ms;
 use crate::context::RunContext;
 
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
@@ -212,9 +213,16 @@ fn resolve(deferred: &Deferred, ctx: &RunContext) -> Result<Val, String> {
     }
 }
 
-/// `run.<field>` for this run. The post-run fields are only in post-run hooks, which
-/// run no code of this evaluator's yet.
+/// `run.<field>` for this run. The post-run fields read the deciding attempt's facts a
+/// post-run hook's context carries (§14.7).
 fn run_field(field: &str, ctx: &RunContext) -> Result<Val, String> {
+    if let (Some(post_run), "duration" | "cost" | "turns") = (&ctx.post_run, field) {
+        return Ok(match field {
+            "duration" => Val::Duration(ms(post_run.duration)),
+            "cost" => Val::Str(dollars(post_run.cost)),
+            _ => Val::Int(i64::from(post_run.turns.unwrap_or(0))),
+        });
+    }
     match field {
         "scratch_dir" => Ok(Val::Str(ctx.scratch_dir.to_string_lossy().into_owned())),
         "id" => ctx
@@ -229,6 +237,11 @@ fn run_field(field: &str, ctx: &RunContext) -> Result<Val, String> {
             .ok_or_else(|| "run.claim: this run claimed nothing".to_string()),
         other => Err(format!("run.{other} is only available in post-run hooks")),
     }
+}
+
+/// A cost as v1's `@{run:cost}` spells it: `$0.42`.
+pub(super) fn dollars(cost: f64) -> String {
+    format!("${cost:.2}")
 }
 
 /// `text` as exactly one `/bin/sh` word: single-quoted, each `'` written `'\''`

@@ -5,7 +5,7 @@ use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr};
 
 use super::frame::Frame;
-use super::value::{Reply, Val};
+use super::value::{dollars, Reply, Val};
 use super::{expected, ms, spelled, Evaluator, Fault};
 use crate::context::RunContext;
 use crate::interp::AgentEnd;
@@ -89,9 +89,4 @@ fn unfinished(outcome: &RunOutcome, timeout: std::time::Duration) -> String {
         }
         RunOutcome::NoReply | RunOutcome::Finished { .. } => "no reply".to_string(),
     }
-}
-
-/// A cost as v1's `@{run:cost}` spells it: `$0.42`.
-fn dollars(cost: f64) -> String {
-    format!("${cost:.2}")
 }

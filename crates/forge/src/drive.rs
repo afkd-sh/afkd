@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use afkd_config::DurationSpec;
 use afkd_engine::claimjournal::ClaimTracker;
@@ -246,8 +246,9 @@ pub trait ForgeUnits: Send + Sync {
 
     /// Find the next eligible unit and claim it, or `None` when nothing is eligible.
     /// Owns the vendor's whole intake: target iteration, eligibility, the
-    /// race-detecting claim, and the `on_claim` moment (whose failure it logs through
-    /// `diag` rather than propagating).
+    /// race-detecting claim, and the vendor's own claim transition (whose failure it
+    /// logs through `diag` rather than propagating). A config's `on_claim` hook is
+    /// [`before_run`](Self::before_run)'s, after this.
     ///
     /// `clock` and `stop` are the beat's own, for a claim that must **settle** before
     /// it is decided: an optimistic claim posts its marker, waits on `clock`, re-reads,
@@ -403,6 +404,49 @@ pub trait ForgeUnits: Send + Sync {
         facts: &RunFacts,
         diag: &Diagnostics,
     ) -> bool;
+
+    /// The unit's **pre-run hook** (lang-v2 §13.8's `on_claim`): run once, after
+    /// [`try_claim_next`](Self::try_claim_next) won the claim and before the first
+    /// attempt, through `runner` in `ctx` — the unit's context, carrying its claim, its
+    /// environment and the run's stop.
+    ///
+    /// `Err(reason)` fails the run: no attempt runs, [`finish`](Self::finish) is not
+    /// called, and the claim is given back through [`release_unrun`](Self::release_unrun).
+    /// The default runs nothing.
+    fn before_run(
+        &self,
+        _unit: &Self::Unit,
+        _runner: &(dyn StepsRunner + Sync),
+        _ctx: &RunContext,
+        _diag: &Diagnostics,
+    ) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// The unit's **post-run hook** for `outcome` (lang-v2 §13.8's `on_done`,
+    /// `on_park`, `on_fail`): run once, after [`finish`](Self::finish) whatever its
+    /// verdict, through `runner` in `ctx`, which also carries the deciding attempt's
+    /// facts ([`RunContext::post_run`]). Failures are logged through `diag` and change
+    /// nothing: not the outcome, not the claim. The default runs nothing.
+    fn after_finish(
+        &self,
+        _unit: &Self::Unit,
+        _outcome: UnitOutcome,
+        _runner: &(dyn StepsRunner + Sync),
+        _ctx: &RunContext,
+        _diag: &Diagnostics,
+    ) {
+    }
+
+    /// Give back a claim no attempt ran under, because [`before_run`](Self::before_run)
+    /// failed. Returns whether the claim is **settled**: `true` clears the journal
+    /// entry, `false` holds it abandoned so the reaper retries
+    /// [`release_stale`](Self::release_stale) on the next beat.
+    ///
+    /// The default releases it as the reaper would.
+    fn release_unrun(&self, unit: &Self::Unit, me: &Self::Identity, diag: &Diagnostics) -> bool {
+        self.release_stale(&self.unit_key(unit), me, diag) != Some(false)
+    }
 }
 
 /// How a `persist_runs false` trigger disposes of an attempt's run dir once the attempt
@@ -872,10 +916,15 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         }
     }
 
-    /// The unit body: attempts until terminal, then the vendor's terminal lifecycle.
-    /// Returns whether the run **did work**: a clean run *or* a park (both ran a unit,
-    /// and a parked unit is not immediately re-claimable, so an immediate re-poll
-    /// cannot hot-loop on it) — only an exhausted failure takes the interval.
+    /// The unit body: the vendor's pre-run hook, attempts until terminal, the vendor's
+    /// terminal lifecycle, then its post-run hook. Returns whether the run **did work**:
+    /// a clean run *or* a park (both ran a unit, and a parked unit is not immediately
+    /// re-claimable, so an immediate re-poll cannot hot-loop on it) — an exhausted
+    /// failure takes the interval.
+    ///
+    /// A failing pre-run hook ([`ForgeUnits::before_run`]) is a failed run that ran no
+    /// attempt: it is reported and diagnosed, the claim is given back through
+    /// [`ForgeUnits::release_unrun`], and the beat takes the interval too.
     fn run_unit_inner(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -884,17 +933,79 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         me: &U::Identity,
         delivered: &AtomicBool,
     ) -> bool {
+        let started = Instant::now();
+        // No attempt dir exists yet, so the hook's scratch is the runs root.
+        let ctx = self.unit_context(
+            unit,
+            stop,
+            self.scratch_root.clone(),
+            self.hook_token(unit, "claim"),
+        );
+        if let Err(reason) = self.units.before_run(unit, runner, &ctx, &self.diag) {
+            let report = self.diag.report();
+            report.run_started();
+            report.run_failed(&reason, started.elapsed());
+            self.diag.err(&reason);
+            delivered.store(
+                self.units.release_unrun(unit, me, &self.diag),
+                Ordering::SeqCst,
+            );
+            return false;
+        }
         let (outcome, facts) = self.run_attempts(runner, stop, unit);
         // The run is over (timed by the runner's own span). The deciding attempt's
         // `facts` (what the run actually did) ride into the terminal dispatch, and its
-        // verdict is stored where `run_unit` reads it back after the unwind. Nothing
-        // between that store and the end of this closure can panic, so the flag is
-        // exact rather than conservative.
+        // verdict is stored where `run_unit` reads it back after the unwind. The flag
+        // stays exact because nothing after this store reads or writes it: a panicking
+        // post-run hook is caught by `run_unit`'s `catch_unwind`, which costs the beat
+        // its `did_work` (it reads `false` and takes the interval), never the claim its
+        // verdict.
         delivered.store(
             self.units.finish(unit, me, outcome, &facts, &self.diag),
             Ordering::SeqCst,
         );
+        // The deciding attempt's dir, whatever `keep_runs` left of it.
+        let scratch = facts.run_id.as_ref().map_or_else(
+            || self.scratch_root.clone(),
+            |id| self.scratch_root.join(id),
+        );
+        let ctx = self
+            .unit_context(unit, stop, scratch, self.hook_token(unit, "finish"))
+            .with_post_run(facts.post_run());
+        self.units
+            .after_finish(unit, outcome, runner, &ctx, &self.diag);
         matches!(outcome, UnitOutcome::Clean | UnitOutcome::Park)
+    }
+
+    /// The context anything run for `unit` runs in — an attempt or a hook: the service
+    /// root, `scratch`, `token`, the credentials plus the unit's own environment, its
+    /// stable claim (ADR-0067) and the run's stop.
+    fn unit_context(
+        &self,
+        unit: &U::Unit,
+        stop: &StopToken,
+        scratch: PathBuf,
+        token: RunToken,
+    ) -> RunContext {
+        let mut ctx = RunContext::new(self.working_dir.clone(), scratch, token);
+        ctx.extra_env = self.creds_env.clone();
+        ctx.extra_env.extend(self.units.unit_env(unit));
+        // Stable across every run of this unit and distinct across units — the
+        // `unit_key` unless the vendor's key carries a per-claim component.
+        ctx.claim = Some(self.units.unit_claim(unit));
+        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
+        // for every trigger kind (ADR-0050 §5), so the vendor path does not set it.
+        ctx.with_stop(stop.clone())
+    }
+
+    /// The run token of `unit`'s hook at `moment`: `<kind>-<id>-<moment>`, as
+    /// branch-safe as the run id it stands beside (the id is the vendor's bare number).
+    fn hook_token(&self, unit: &U::Unit, moment: &str) -> RunToken {
+        RunToken::new(format!(
+            "{}-{}-{moment}",
+            self.units.run_kind(),
+            self.units.unit_id(unit)
+        ))
     }
 
     /// Run the unit's **rounds**: up to `max_attempts` attempts each, stopping at the
@@ -1015,17 +1126,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             live_root,
             &name,
         );
-        let token = RunToken::new(name);
-        let mut ctx = RunContext::new(self.working_dir.clone(), &scratch, token);
-        ctx.extra_env = self.creds_env.clone();
-        ctx.extra_env.extend(self.units.unit_env(unit));
-        // Stamp the stable claim (ADR-0067): stable across every run of
-        // this unit and distinct across units — the `unit_key` unless the vendor's key
-        // carries a per-claim component.
-        ctx.claim = Some(self.units.unit_claim(unit));
-        // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
-        // for every trigger kind (ADR-0050 §5), so the vendor path no longer sets it.
-        ctx = ctx.with_stop(stop.clone());
+        let mut ctx = self.unit_context(unit, stop, scratch.clone(), RunToken::new(name));
         // Open the mid-run watch for the extent of this attempt (`crate::watch`), when
         // the vendor offers one and the settings ask for it. Its inbox rides the
         // context to the worker, which delivers what arrives into the live
@@ -1405,6 +1506,16 @@ mod tests {
         /// terminal lifecycle — so "the rounds all ran before `finish`" is a direct
         /// reading rather than an inference from two counts.
         timeline: Mutex<Vec<String>>,
+        /// The vendor runs lang-v2 §13.8 hooks while set: `before_run` and
+        /// `after_finish` each write a line into `timeline` and their context into
+        /// `hook_contexts`. Unset — the default — they are the trait's no-ops.
+        hooks: AtomicBool,
+        /// `before_run` fails with this reason while set — a failing `on_claim`.
+        claim_hook_fault: Mutex<Option<String>>,
+        /// `after_finish` diagnoses this while set — a failing `on_done`.
+        finish_hook_fault: Mutex<Option<String>>,
+        /// Every context a hook was handed, in order.
+        hook_contexts: Mutex<Vec<RunContext>>,
     }
 
     /// One comment on the scripted board.
@@ -1647,6 +1758,41 @@ mod tests {
             lock(&self.script.timeline).push("finish".into());
             lock(&self.script.finished).push((self.unit_key(unit), outcome, facts.clone()));
             !self.script.undelivered.load(Ordering::SeqCst)
+        }
+
+        fn before_run(
+            &self,
+            _unit: &ScriptUnit,
+            _runner: &(dyn StepsRunner + Sync),
+            ctx: &RunContext,
+            _diag: &Diagnostics,
+        ) -> Result<(), String> {
+            if !self.script.hooks.load(Ordering::SeqCst) {
+                return Ok(());
+            }
+            lock(&self.script.timeline).push(format!("before_run {}", ctx.run_token));
+            lock(&self.script.hook_contexts).push(ctx.clone());
+            lock(&self.script.claim_hook_fault)
+                .clone()
+                .map_or(Ok(()), Err)
+        }
+
+        fn after_finish(
+            &self,
+            _unit: &ScriptUnit,
+            outcome: UnitOutcome,
+            _runner: &(dyn StepsRunner + Sync),
+            ctx: &RunContext,
+            diag: &Diagnostics,
+        ) {
+            if !self.script.hooks.load(Ordering::SeqCst) {
+                return;
+            }
+            lock(&self.script.timeline).push(format!("after_finish {outcome:?} {}", ctx.run_token));
+            lock(&self.script.hook_contexts).push(ctx.clone());
+            if let Some(reason) = lock(&self.script.finish_hook_fault).clone() {
+                diag.err(&reason);
+            }
         }
     }
 
@@ -2255,6 +2401,203 @@ mod tests {
         assert!(
             journal.in_flight("svc").is_empty(),
             "the finished run clears the entry"
+        );
+    }
+
+    /// A script whose vendor runs hooks, `before_run` failing with `claim_fault` when
+    /// set, queued with `unit`.
+    fn hooked(unit: ScriptUnit, claim_fault: Option<&str>) -> Arc<Script> {
+        let script = Script::shared();
+        script.hooks.store(true, Ordering::SeqCst);
+        *lock(&script.claim_hook_fault) = claim_fault.map(str::to_string);
+        script.queue([unit]);
+        script
+    }
+
+    /// The pre-run hook's failure, as `PluginUnits` spells one: wide text, a dash.
+    const ON_CLAIM_FAULT: &str =
+        "on_claim failed for acme/widgets#7: afkd.conf:9: @acme/kanban.move_to: no such list — 看板";
+
+    #[test]
+    fn a_failing_pre_run_hook_runs_no_attempt_and_gives_the_claim_back() {
+        let (tracker, journal) = journal();
+        let script = hooked(ScriptUnit::new("acme/widgets", 7), Some(ON_CLAIM_FAULT));
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker));
+        let runner = ScriptRunner::proceeding();
+
+        let unit = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        let did_work = trigger.run_unit(&runner, &StopToken::new(), &unit, &me());
+
+        assert!(!did_work, "a failed run takes the interval");
+        assert!(runner.seen().is_empty(), "no attempt ran");
+        assert_eq!(
+            lock(&script.timeline).clone(),
+            vec!["before_run issue-7-claim"],
+            "no finish and no post-run hook"
+        );
+        assert!(script.finished().is_empty());
+        // The default `release_unrun` asks the reaper's release, once, for the key.
+        assert_eq!(lock(&script.reaped).clone(), vec!["acme/widgets#7"]);
+        assert!(
+            journal.in_flight("svc").is_empty(),
+            "a landed release clears it"
+        );
+        let events = h.recorder.snapshot();
+        let failed = format!("run_failed:svc:{ON_CLAIM_FAULT}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.starts_with("run_"))
+                .collect::<Vec<_>>(),
+            ["run_started:svc", failed.as_str()],
+            "one failed run: {events:?}"
+        );
+        assert!(
+            h.capture.saw(&format!("afkd: {ON_CLAIM_FAULT}")),
+            "{:?}",
+            h.capture.texts()
+        );
+        // The hook ran in the unit's context: its claim, its env, the runs root.
+        let ctx = lock(&script.hook_contexts)[0].clone();
+        assert_eq!(ctx.claim.as_deref(), Some("acme/widgets#7"));
+        assert_eq!(ctx.scratch_dir, h.scratch_root);
+        assert_eq!(ctx.extra_env["SCRIPT_TOKEN"], "PAT");
+        assert_eq!(ctx.extra_env["SCRIPT_ISSUE_NUMBER"], "7");
+        assert_eq!(ctx.post_run, None);
+    }
+
+    #[test]
+    fn a_pre_run_release_that_does_not_land_is_held_and_reaped_next_beat() {
+        let (tracker, journal) = journal();
+        let script = hooked(ScriptUnit::new("acme/gadgets", 7), Some(ON_CLAIM_FAULT));
+        let h = Harness::new(Arc::clone(&script));
+        let trigger = h.trigger.with_claim_journal(Some(tracker));
+
+        let unit = trigger
+            .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+            .expect("no fatal claim verdict")
+            .expect("claimed");
+        trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
+        assert_eq!(
+            journal.in_flight("svc"),
+            vec!["acme/gadgets#7".to_string()],
+            "an unreleased claim is held"
+        );
+        assert!(lock(&script.reaped).is_empty());
+
+        lock(&script.releasable).push("acme/gadgets".into());
+        trigger.reap_stale_claims(&me());
+        assert_eq!(lock(&script.reaped).clone(), vec!["acme/gadgets#7"]);
+        assert!(journal.in_flight("svc").is_empty());
+    }
+
+    #[test]
+    fn the_post_run_hook_follows_finish_with_its_outcome_and_facts() {
+        let facts = RunFacts {
+            duration: Duration::from_millis(83_500),
+            cost: 0.4251,
+            turns: Some(9),
+            run_id: Some("260708-094000-issue-7-1".into()),
+            ..RunFacts::of(Signal::Proceed)
+        };
+        let failed = RunFacts {
+            turns: None,
+            run_id: None,
+            ..RunFacts::of(Signal::Fault("exit status 1".into()))
+        };
+        let runners: [(Box<dyn StepsRunner + Sync>, UnitOutcome); 3] = [
+            (
+                Box::new(FactsRunner::new([facts.clone()])),
+                UnitOutcome::Clean,
+            ),
+            (Box::new(MarkerRunner::new()), UnitOutcome::Park),
+            (Box::new(FactsRunner::new([failed])), UnitOutcome::Failed),
+        ];
+        for (runner, outcome) in &runners {
+            let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
+            let h = Harness::new(Arc::clone(&script));
+            let did_work = h.trigger.run_unit(
+                runner.as_ref(),
+                &StopToken::new(),
+                &ScriptUnit::new("acme/widgets", 7),
+                &me(),
+            );
+            assert_eq!(did_work, *outcome != UnitOutcome::Failed);
+            let timeline = lock(&script.timeline).clone();
+            assert_eq!(timeline[0], "before_run issue-7-claim");
+            assert_eq!(
+                timeline[timeline.len() - 2..],
+                [
+                    "finish".to_string(),
+                    format!("after_finish {outcome:?} issue-7-finish")
+                ],
+                "{timeline:?}"
+            );
+            assert_eq!(script.finished()[0].1, *outcome);
+            let ctx = lock(&script.hook_contexts)[1].clone();
+            let deciding = &script.finished()[0].2;
+            assert_eq!(ctx.post_run, Some(deciding.post_run()));
+            assert_eq!(ctx.claim.as_deref(), Some("acme/widgets#7"));
+            let dir = deciding
+                .run_id
+                .as_ref()
+                .map_or_else(|| h.scratch_root.clone(), |id| h.scratch_root.join(id));
+            assert_eq!(ctx.scratch_dir, dir);
+        }
+        assert_eq!(
+            facts.post_run(),
+            afkd_engine::action::PostRun {
+                duration: Duration::from_millis(83_500),
+                cost: 0.4251,
+                turns: Some(9),
+            }
+        );
+    }
+
+    #[test]
+    fn a_failing_post_run_hook_changes_neither_the_verdict_nor_the_beat() {
+        let run = |fault: Option<&str>| {
+            let (tracker, journal) = journal();
+            let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
+            *lock(&script.finish_hook_fault) = fault.map(str::to_string);
+            let h = Harness::new(Arc::clone(&script));
+            let trigger = h.trigger.with_claim_journal(Some(tracker));
+            let unit = trigger
+                .poll(&me(), &FakeClock::interrupting([]), &StopToken::new())
+                .expect("no fatal claim verdict")
+                .expect("claimed");
+            let did_work =
+                trigger.run_unit(&ScriptRunner::proceeding(), &StopToken::new(), &unit, &me());
+            let run_events: Vec<String> = h
+                .recorder
+                .snapshot()
+                .into_iter()
+                .filter(|e| e.starts_with("run_"))
+                .collect();
+            (
+                did_work,
+                journal.in_flight("svc"),
+                script.finished()[0].1,
+                run_events,
+                h.capture.texts(),
+            )
+        };
+        let fault = "on_done failed for acme/widgets#7: @acme/kanban.comment: board is read-only";
+        let (did_work, held, outcome, events, texts) = run(Some(fault));
+        let (clean_work, clean_held, clean_outcome, clean_events, _) = run(None);
+        assert_eq!(
+            (did_work, held, outcome, events),
+            (clean_work, clean_held, clean_outcome, clean_events)
+        );
+        assert!(did_work);
+        assert_eq!(outcome, UnitOutcome::Clean);
+        assert!(
+            texts.iter().any(|t| t.contains(&format!("afkd: {fault}"))),
+            "{texts:?}"
         );
     }
 

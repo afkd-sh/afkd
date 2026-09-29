@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use std::env::VarError;
 
 use afkd_lang::ast::BinaryOp;
-use afkd_lang::ir::{Callee, Expr, Part};
+use afkd_lang::ir::{Arg, Callee, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, out_of_range, Frame};
-use super::value::{binary, unary, Val};
-use super::{self_ref, Evaluator, Fault};
+use super::value::{binary, unary, CallResult, Val};
+use super::{ms, self_ref, Evaluator, Fault};
 use crate::context::RunContext;
 
 impl Evaluator<'_, '_> {
@@ -194,24 +194,26 @@ impl Evaluator<'_, '_> {
                     name: "delete_key",
                 } => self.delete_key(frame, args, ctx)?,
                 Callee::Std { ns, name } => self.std(frame, *ns, name, args, ctx)?,
-                Callee::Plugin { action, .. } => {
-                    return Err(frame.fault(format!(
-                        "plugin action `{action}` cannot run yet (lang-v2 §16.3)"
-                    )))
+                Callee::Plugin { install, action } => {
+                    self.plugin_action(frame, install, action, args, ctx)?
                 }
                 Callee::Value(_) => {
                     return Err(frame.fault("only a proc or a function can be called"))
                 }
             },
+            // The checker admits a bare word only as a plugin action's argument, which
+            // `plugin_action` reads without evaluating it.
             Expr::Word(word) => {
                 return Err(frame.fault(format!(
-                    "the word `{word}` is a plugin action's, which cannot run yet (lang-v2 §16.3)"
+                    "the word `{word}` is only a plugin action's argument (lang-v2 §16.3)"
                 )))
             }
-            Expr::PluginValue { name, .. } => {
-                return Err(frame.fault(format!(
-                    "plugin value `{name}` cannot run yet (lang-v2 §16.3)"
-                )))
+            Expr::PluginValue { install, name } => {
+                let value = ctx
+                    .actions
+                    .value(install, name)
+                    .map_err(|m| frame.fault(m))?;
+                Val::from_value(&value, ctx).map_err(|m| frame.fault(m))?
             }
             // §14.6: the daemon's own environment, read now; unset or empty is absent.
             Expr::EnvIndex(name) => {
@@ -234,6 +236,48 @@ impl Evaluator<'_, '_> {
             Expr::Send { agent, prompt } => self.send(frame, agent, prompt, ctx)?,
         };
         Ok(Some(value))
+    }
+
+    /// `install.action(args)` (§16.3), sent to the plugin the context's trigger hook
+    /// carries: each argument evaluated to data, a bare enum word as its text, and the
+    /// plugin's answer a `result` whose `code` is 0 when ok and -1 otherwise.
+    fn plugin_action(
+        &self,
+        frame: &mut Frame,
+        install: &str,
+        action: &str,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let mut values = Vec::with_capacity(args.len());
+        for arg in args {
+            let value = match &arg.value {
+                Expr::Word(word) => Value::Str(word.clone()),
+                expr => {
+                    let value = self.eval(frame, expr, ctx)?;
+                    value.to_data().ok_or_else(|| {
+                        frame.fault(format!(
+                            "{install}.{action}: {} is not a value a plugin takes",
+                            value.describe()
+                        ))
+                    })?
+                }
+            };
+            values.push((arg.name.clone(), value));
+        }
+        let end = ctx
+            .actions
+            .call(install, action, values)
+            .map_err(|m| frame.fault(m))?;
+        Ok(Val::Result(Box::new(CallResult {
+            failure: format!("{install}.{action}: {}", end.error),
+            ok: end.ok,
+            code: if end.ok { 0 } else { -1 },
+            stdout: String::new(),
+            stderr: String::new(),
+            error: end.error,
+            duration_ms: ms(end.duration),
+        })))
     }
 
     /// A string's text, each `#{…}` inserted as is (§2.6).

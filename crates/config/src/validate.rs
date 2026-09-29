@@ -928,6 +928,8 @@ fn lower_services(
                 init: svc.init,
                 on_trigger: svc.on_trigger,
                 cleanup: svc.cleanup,
+                // v1 spells no trigger hook slot (lang-v2 §13.8 is v2's).
+                hooks: Vec::new(),
                 group,
                 icon,
                 description,

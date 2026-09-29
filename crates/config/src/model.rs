@@ -858,6 +858,11 @@ pub struct Service {
     /// The supervisor runs it on every exit path, including a graceful drain under
     /// the run `StopToken` (`engine`'s `run_service_lifecycle`, ADR-0012 Slices B/C).
     pub cleanup: Vec<Step>,
+    /// The trigger's **hook slots** a v2 service fills (`on_claim`, `on_done`, `on_park`,
+    /// `on_fail`, lang-v2 §13.8), in source order: bodies the trigger runs around a claim
+    /// rather than the supervisor around the service. Empty for every v1 service and every
+    /// kind that declares none.
+    pub hooks: Vec<TriggerHook>,
     /// The dashboard **group** this service renders under: the bucket the collapsible
     /// tree view groups it into. Since ADR-0072 step 6 removed the `group` key, this
     /// **is the service's namespace** — a namespaced `service ops::backup` carries
@@ -897,6 +902,34 @@ pub struct Service {
     /// It is **semantic, not a span**: `instances 3 → auto` is a real definition change,
     /// so the running copy 0 marks stale and is adopted by a restart like any other edit.
     pub pool: Option<PoolSpec>,
+}
+
+impl Service {
+    /// Every body the service carries: `init`, `on_trigger`, `cleanup` and each hook's, in
+    /// that order — the one walk for what an agent, skill or sandbox a body names must be
+    /// built or seen for.
+    pub fn bodies(&self) -> impl Iterator<Item = &[Step]> {
+        [&self.init, &self.on_trigger, &self.cleanup]
+            .into_iter()
+            .map(Vec::as_slice)
+            .chain(self.hooks.iter().map(|hook| hook.body.as_slice()))
+    }
+}
+
+/// The trigger hook slots afkd runs, each at its moment (lang-v2 §13.8): `on_claim` after
+/// the plugin claims a unit and before `on_run`, and `on_done`, `on_park` or `on_fail` —
+/// the one the run's outcome picks — after the plugin's own `finish`.
+pub const HOOK_SLOTS: [&str; 4] = ["on_claim", "on_done", "on_park", "on_fail"];
+
+/// One trigger hook slot a v2 service fills (lang-v2 §13.8): the slot's name, as its
+/// plugin's manifest declares it, and its body.
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+pub struct TriggerHook {
+    /// The slot, `on_claim` … `on_fail`.
+    #[strip_spans(keep)]
+    pub name: String,
+    /// The code the trigger runs at the slot's moment.
+    pub body: Vec<Step>,
 }
 
 /// How a service's copies are sized (`instances`) — the one shape that survives

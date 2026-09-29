@@ -193,7 +193,7 @@ pub(crate) fn effective_def(config: &Config, service: &Service) -> EffectiveDef 
     if let Some(name) = &service.sandbox {
         push_unique(&mut refs.sandboxes, name);
     }
-    for body in [&service.init, &service.on_trigger, &service.cleanup] {
+    for body in service.bodies() {
         collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
     }
     EffectiveDef {

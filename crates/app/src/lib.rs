@@ -44,6 +44,7 @@ use std::sync::Arc;
 use afkd_config::{
     instance_base, name_segment, Agent, AgentOverride, Config, ConfigError, ConfigWarning, Finding,
     LoadOutcome, PoolSpec, Sandbox, Service, SettingsTree, SettingsValue, SkillOrigin, Step,
+    TriggerHook,
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -115,6 +116,10 @@ mod plugintrigger;
 // The trigger half of the same protocol (ADR-0082 §6): the `hello`/`poll`/`finish`
 // exchange with one long-lived child, as a `ForgeUnits` half over the vendor-blind
 // unit-drive spine. Reached only by `factories`, exactly as the worker half is.
+
+mod pluginaction;
+// A trigger hook's plugin actions and values typed against the manifest (lang-v2 §16.3):
+// the binding half of the trigger wire's `call` request. Reached only by `plugintrigger`.
 
 mod plugincommand;
 // The command half of ADR-0082 (amending §3): a `run_plugin` step dispatches to one
@@ -754,9 +759,13 @@ fn build_service_trigger(
         // stays hermetic, and a plugin that cannot run is the *drive*-time fault rather
         // than a config error. Constructing it here and on the run path through one
         // function is what keeps `validate` and the daemon from disagreeing.
-        TriggerProvision::Plugin(decl) => {
-            factories::plugin_trigger_factory(decl, &service.trigger.settings, &ctx, process_groups)
-        }
+        TriggerProvision::Plugin(decl) => factories::plugin_trigger_factory(
+            decl,
+            &service.trigger.settings,
+            &service_hooks(service),
+            &ctx,
+            process_groups,
+        ),
     }
 }
 
@@ -774,7 +783,7 @@ fn build_service_trigger(
 fn claim_ref_errors(config: &Config, service: &Service, kind: &str) -> Vec<ConfigError> {
     let mut refs = ReachableRefs::default();
     let mut seen_workflows: Vec<&str> = Vec::new();
-    for body in [&service.init, &service.on_trigger, &service.cleanup] {
+    for body in service.bodies() {
         collect_reachable_refs(body, config, &mut refs, &mut seen_workflows);
     }
     let mut errors = Vec::new();
@@ -1313,7 +1322,7 @@ fn resolved_agents(config: &Config) -> Vec<Agent> {
 fn retuning_calls(config: &Config) -> Vec<(String, AgentOverride)> {
     let mut calls = Vec::new();
     for service in &config.services {
-        for body in [&service.init, &service.on_trigger, &service.cleanup] {
+        for body in service.bodies() {
             collect_retuning(body, &mut calls);
         }
     }
@@ -1426,7 +1435,7 @@ fn collect_unbundled_skill_warnings(
         }
     }
     for service in &config.services {
-        for body in [&service.init, &service.on_trigger, &service.cleanup] {
+        for body in service.bodies() {
             for (agent, skill) in call_site_skills(body) {
                 push(&agent, &skill, SkillOrigin::CallSite, service.line);
             }
@@ -1998,6 +2007,7 @@ fn build_service(
         TriggerProvision::Plugin(decl) => factories::plugin_trigger_factory(
             decl,
             &service.trigger.settings,
+            &service_hooks(service),
             &ctx,
             process_groups,
         )?,
@@ -2332,6 +2342,19 @@ fn wrap_service_sandbox(sandbox: &Option<String>, body: &[Step]) -> Vec<Step> {
     }
 }
 
+/// `service`'s trigger hooks (lang-v2 §13.8), each body confined by the service's
+/// `sandbox` exactly as `init` and `cleanup` are.
+fn service_hooks(service: &Service) -> Vec<TriggerHook> {
+    service
+        .hooks
+        .iter()
+        .map(|hook| TriggerHook {
+            name: hook.name.clone(),
+            body: wrap_service_sandbox(&service.sandbox, &hook.body),
+        })
+        .collect()
+}
+
 /// The central base every service's run tree hangs under, before the per-service
 /// segment (ADR-0050 §2/§6b). A pure seam — the env read (`paths::state_dir()`) lives
 /// in [`scratch_root`], so this stays deterministically testable:
@@ -2534,7 +2557,7 @@ pub(crate) fn confinable_stacks(
     if let Some(name) = &service.sandbox {
         names.push(name.clone());
     }
-    for body in [&service.init, &service.on_trigger, &service.cleanup] {
+    for body in service.bodies() {
         collect_in_sandbox_names(body, config, &mut names, &mut seen_workflows);
     }
     names

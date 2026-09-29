@@ -1,6 +1,3 @@
-//! Lowering a checked v2 program onto the runtime model (lang-v2 §20.2, ADR-0083 step
-//! 11): [`lower`] turns the [`afkd_lang::ir::Program`] a clean `afkd_lang::build`
-//! returns into the [`Config`] the engine runs.
 //!
 //! The declarative half maps onto today's types key for key, spelled the way v1's
 //! grammar spells the same config, so the providers read a lowered settings tree exactly
@@ -18,8 +15,12 @@
 //! - **Only what was written** goes into a trigger's, agent's or sandbox's settings
 //!   tree, in source order, as v1 keeps it; its provider owns the defaults. A typed
 //!   field of the model takes the §12.1 or §9.1 default when absent.
-//! - **A trigger hook slot** (`on_claim`, `on_done`, …) has no place in today's model, so
-//!   it is an error here rather than a slot dropped silently (step 17 lowers it).
+//! - **A trigger hook slot** (`on_claim`, `on_done`, …) is a [`TriggerHook`] on the
+//!   service, not a trigger setting. A slot afkd runs at no moment (a manifest may declare
+//!   any name) is an error here rather than a body that silently never runs.
+//! - **A plugin kind is spelled `<install>.<kind>`** (`@acme/kanban.card`): the key the
+//!   app registers it under, unambiguous across plugins sharing a leaf and never a v1
+//!   kind's spelling.
 //! - **A value the late binder would misread** is an error: text holding `@{run:`
 //!   literally, and a deferred value other than `run.*` itself or an interpolation of it
 //!   (an operator over `run.*`), which a v1 reference cannot spell.
@@ -40,7 +41,7 @@ use crate::grammar::RawInstances;
 use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
     Agent, BindSetting, Config, EnvBinding, KeysSetting, Queue, QueuePriority, QueueRef,
-    RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
+    RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, TriggerHook, Workflow, HOOK_SLOTS,
 };
 use crate::raw::Located;
 use crate::report::Finding;
@@ -392,11 +393,9 @@ impl Lowering {
                 None,
                 Some(self.tree(at.file, settings, &|k| k.to_string(), word)),
             ),
+            // `service` takes every code slot off the tree before it gets here.
             ir::SettingValue::Code(_) => {
-                self.error(
-                    at,
-                    format!("trigger hook slot `{key}` is not lowered yet (step 17)"),
-                );
+                self.error(at, format!("{key} is a code slot"));
                 return None;
             }
         };
@@ -589,7 +588,8 @@ impl Lowering {
         let kind = match &service.kind {
             // v1 spells the trigger that never fires on its own `none` (§20.2).
             Kind::Builtin(kind) if kind == "manual" => "none".to_string(),
-            Kind::Builtin(kind) | Kind::Plugin { kind, .. } => kind.clone(),
+            Kind::Builtin(kind) => kind.clone(),
+            Kind::Plugin { install, kind } => format!("{install}.{kind}"),
         };
         let mut lowered = Service {
             name: origin.identity.clone(),
@@ -609,6 +609,7 @@ impl Lowering {
             init: Vec::new(),
             on_trigger: Vec::new(),
             cleanup: Vec::new(),
+            hooks: Vec::new(),
             group: namespace(origin),
             icon: DEFAULT_ICON.to_string(),
             description: String::new(),
@@ -624,8 +625,23 @@ impl Lowering {
             };
             let (key, value) = (setting.key.as_str(), &setting.value);
             if !reserved.iter().any(|r| r == key) {
-                // A trigger's own key, or a hook slot, which `entry` reports.
-                trigger.push(setting.clone());
+                match value {
+                    ir::SettingValue::Code(code) if HOOK_SLOTS.contains(&key) => {
+                        lowered.hooks.push(TriggerHook {
+                            name: key.to_string(),
+                            body: vec![code_step(code)],
+                        });
+                    }
+                    ir::SettingValue::Code(_) => self.error(
+                        at,
+                        format!(
+                            "trigger hook `{key}` has no moment afkd runs; afkd runs {} (lang-v2 §13.8)",
+                            hook_list()
+                        ),
+                    ),
+                    // A trigger's own key.
+                    _ => trigger.push(setting.clone()),
+                }
                 continue;
             }
             match key {
@@ -782,6 +798,12 @@ impl Lowering {
         });
         (runs_dir, bind)
     }
+}
+
+/// [`HOOK_SLOTS`] as prose: `on_claim, on_done, on_park and on_fail`.
+fn hook_list() -> String {
+    let [rest @ .., last] = HOOK_SLOTS;
+    format!("{} and {last}", rest.join(", "))
 }
 
 fn claude_key(key: &str) -> String {

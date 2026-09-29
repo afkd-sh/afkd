@@ -20,7 +20,8 @@ const WIDE_V2: &str = include_str!("fixtures/wide_v2.conf");
 const WIDE_V1: &str = include_str!("fixtures/wide_v1.conf");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
-/// `card` claims, with a worker kind `fast`.
+/// `card` claims, with a worker kind `fast`. `card` declares a hook afkd runs at no
+/// moment, `on_merged`, beside two it does.
 struct TestSchemas {
     plugins: BTreeMap<String, PluginSchema>,
 }
@@ -32,6 +33,8 @@ impl TestSchemas {
                 Key::new("board", ValueType::string()).required(),
                 Key::new("pick_from", ValueType::string()).required(),
                 Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
+                Key::new("on_done", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_merged", ValueType::Slot(Timing::PostRun)),
             ]),
             claims: true,
             ..KindSchema::default()
@@ -339,7 +342,7 @@ groom :: service(kanban) {
     assert_eq!(config.agents[0].worker_kind, "fast");
     assert_eq!(config.agents[0].settings.opt_scalar("tier"), Some("large"));
     let trigger = &config.services[0].trigger;
-    assert_eq!(trigger.kind, "card");
+    assert_eq!(trigger.kind, "@test/kanban.card");
     assert_eq!(
         trigger.settings.opt_scalar("board"),
         Some("https://kanban.example/b/42/看板")
@@ -348,7 +351,69 @@ groom :: service(kanban) {
 }
 
 #[test]
-fn a_trigger_hook_slot_is_not_lowered_yet() {
+fn trigger_hook_slots_lower_to_the_services_hooks() {
+    let config = v2(
+        r#"package main
+
+import "@test/kanban"
+
+groom :: service(kanban) {
+  on_done {
+    kanban.comment("landed — 着地 ✓ #{run.duration}")
+  }
+  board     "https://kanban.example/b/42/看板"
+  on_claim {
+    kanban.move_to("In Progress — 進行中", at=top)
+    $ echo "claimed #{run.claim}"
+  }
+  pick_from "Discussion"
+  on_run {
+    $ true
+  }
+}
+"#,
+        &[],
+    );
+    let service = &config.services[0];
+    assert_eq!(service.trigger.kind, "@test/kanban.card");
+    let names: Vec<&str> = service.hooks.iter().map(|h| h.name.as_str()).collect();
+    assert_eq!(names, ["on_done", "on_claim"], "in source order");
+    for hook in &service.hooks {
+        let [Step::Code { code }] = hook.body.as_slice() else {
+            panic!("{} is one code step: {:?}", hook.name, hook.body);
+        };
+        let StmtKind::Expr(Expr::Call { callee, .. }) = &code.body.stmts[0].kind else {
+            panic!("{} opens with a call: {:?}", hook.name, code.body.stmts[0]);
+        };
+        let Callee::Plugin { install, action } = callee else {
+            panic!("{} calls a plugin action: {callee:?}", hook.name);
+        };
+        assert_eq!(install, "@test/kanban");
+        let (want, statements) = if hook.name == "on_done" {
+            ("comment", 1)
+        } else {
+            ("move_to", 2)
+        };
+        assert_eq!((action.as_str(), code.body.stmts.len()), (want, statements));
+    }
+    let keys: Vec<&str> = service
+        .trigger
+        .settings
+        .entries()
+        .iter()
+        .map(|e| e.key.as_str())
+        .collect();
+    assert_eq!(keys, ["board", "pick_from"], "no hook is a trigger setting");
+    assert_eq!(service.on_trigger.len(), 1);
+    assert_eq!(
+        service.bodies().count(),
+        5,
+        "init, run, cleanup and two hooks"
+    );
+}
+
+#[test]
+fn a_hook_slot_afkd_runs_at_no_moment_is_an_error() {
     let errors = try_v2(
         r#"package main
 
@@ -357,7 +422,7 @@ import "@test/kanban"
 groom :: service(kanban) {
   board     "b"
   pick_from "Discussion"
-  on_claim {
+  on_merged {
     $ true
   }
   on_run {
@@ -367,10 +432,10 @@ groom :: service(kanban) {
 "#,
         &[],
     )
-    .expect_err("an on_claim slot");
+    .expect_err("an on_merged slot");
     assert_eq!(
         errors,
-        "trigger hook slot `on_claim` is not lowered yet (step 17)\n"
+        "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)\n"
     );
 }
 

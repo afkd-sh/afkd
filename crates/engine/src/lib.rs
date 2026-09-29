@@ -56,6 +56,10 @@
 //!   [`control::ControlHandle::noop`]. Not a leaf only because its reload commands
 //!   carry a [`supervisor::SupervisedService`] recipe by pointer; it names no OS or
 //!   vendor concept and calls nothing.
+//! - [`action`] — the [`action::PluginActions`] seam a trigger hook's plugin actions and
+//!   values go through, and the [`action::ActionHandle`] carried in the context (leaf,
+//!   lang-v2 §13.8), defaulting to a handle that refuses every call; plus the
+//!   [`action::PostRun`] facts a post-run hook reads.
 //! - [`context`] — the [`context::RunContext`] threaded through a run, plus
 //!   literal path resolution (leaf; carries a [`report::ReportHandle`] out and a
 //!   [`control::ControlHandle`] in — both opaque, both defaulting to no-ops).
@@ -112,6 +116,7 @@
 #![warn(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod action;
 pub mod active_runs;
 pub mod claimjournal;
 pub mod clock;

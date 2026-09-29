@@ -22,7 +22,7 @@ use afkd_config::{
     daily_config, fswatch_config, hourly_config, instance_base, interval_config, monthly_config,
     none_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
     DurationSpec, EventKindToken, Finding, Guard, OrdinalDayToken, OrdinalToken, SettingsError,
-    SettingsSchema, SettingsTree, Step,
+    SettingsSchema, SettingsTree, Step, TriggerHook,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -740,7 +740,7 @@ pub(crate) fn validate_plugin_commands(
         check_plugin_commands(providers, &workflow.steps, &mut errors);
     }
     for service in &config.services {
-        for body in [&service.init, &service.on_trigger, &service.cleanup] {
+        for body in service.bodies() {
             check_plugin_commands(providers, body, &mut errors);
         }
     }
@@ -884,7 +884,12 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
 }
 
 /// Build the trigger for a plugin-provided kind (ADR-0082 §6): validate its block against
-/// the manifest, then assemble the unit-drive spine over the plugin's own executable.
+/// the manifest, then assemble the unit-drive spine over the plugin's own executable, with
+/// the service's trigger `hooks` for it to run (lang-v2 §13.8).
+///
+/// Only a proto 1 kind's block is validated here. A proto 2 kind is a v2 service's, whose
+/// block the checker already typed against the manifest — and whose map settings lower to
+/// nested blocks the flat proto 1 vocabulary would refuse.
 ///
 /// It **claims a unit** (`provides_claim: true`) and **prepares scratch**: the plugin
 /// hands work items over as data and the spine writes their files — the `task.md` entry
@@ -897,13 +902,17 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
 pub(crate) fn plugin_trigger_factory(
     decl: &PluginKind,
     settings: &SettingsTree,
+    hooks: &[TriggerHook],
     ctx: &ServiceCtx,
     process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
-    validate_plugin_settings(decl, settings, &decl.kind)?;
+    if decl.proto == plugins::PROTO_V1 {
+        validate_plugin_settings(decl, settings, &decl.kind)?;
+    }
     let spine = PluginSpine::new(
         decl,
         settings,
+        hooks,
         &ctx.root,
         &ctx.service_name,
         &ctx.service_roster,
@@ -2882,6 +2891,7 @@ mod tests {
                 ("api_key", "k"),
                 ("token", "t"),
             ]),
+            &[],
             &ctx,
             &groups,
         )

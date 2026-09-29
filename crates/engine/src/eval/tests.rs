@@ -11,9 +11,10 @@ use std::time::{Duration, Instant};
 
 use afkd_config::{Config, Queue, Step};
 use afkd_lang::ir::{self, Callee};
-use afkd_lang::schema::{KindSchema, PluginSchema, Schema, Schemas};
-use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
+use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, ValueType};
+use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions, Value};
 
+use crate::action::{ActionEnd, ActionHandle, PluginActions, PostRun};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{
     CommandOutcome, CommandRunner, CommandStatus, NoopPluginCommands, ShellEnd, ShellOutcome,
@@ -44,13 +45,17 @@ use super::frame::Frame;
 use super::{Evaluator, Fault, Seams};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
-/// work, so a service of it may read `run.claim`.
+/// work, so a service of it may read `run.claim`, and has a pre-run hook `on_claim` and
+/// a post-run hook `on_done`.
 struct Kanban(PluginSchema);
 
 impl Kanban {
     fn new() -> Self {
         let card = KindSchema {
-            settings: Schema::new(Vec::new()),
+            settings: Schema::new(vec![
+                Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
+                Key::new("on_done", ValueType::Slot(Timing::PostRun)),
+            ]),
             claims: true,
             ..KindSchema::default()
         };
@@ -2644,5 +2649,248 @@ fn self_in_a_proc_is_the_calling_service() {
     assert_eq!(
         h.commands.seen(),
         ["notify 'site'", "notify 'afkd.develop'"]
+    );
+}
+
+// --- §13.8 trigger hooks and §16.3 plugin actions --------------------------------------
+
+/// One call a [`RecordingActions`] was handed: install, action and arguments.
+type ActionCall = (String, String, Vec<(Option<String>, Value)>);
+
+/// A plugin that records each action call and answers it: `refused` actions fail with
+/// their text, `unknown` ones are a fault, the rest are ok; its one value `me` is
+/// `afkd-bot ✓`.
+#[derive(Default)]
+struct RecordingActions {
+    calls: Mutex<Vec<ActionCall>>,
+    refused: BTreeMap<String, String>,
+}
+
+impl RecordingActions {
+    fn refusing(action: &str, error: &str) -> Arc<Self> {
+        Arc::new(Self {
+            refused: BTreeMap::from([(action.to_string(), error.to_string())]),
+            ..Self::default()
+        })
+    }
+
+    fn calls(&self) -> Vec<ActionCall> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl PluginActions for RecordingActions {
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+    ) -> Result<ActionEnd, String> {
+        if action == "frobnicate" {
+            return Err(format!("{install} has no action {action}"));
+        }
+        self.calls
+            .lock()
+            .unwrap()
+            .push((install.to_string(), action.to_string(), args));
+        let error = self.refused.get(action).cloned().unwrap_or_default();
+        Ok(ActionEnd {
+            ok: error.is_empty(),
+            error,
+            duration: Duration::from_millis(1_500),
+        })
+    }
+
+    fn value(&self, install: &str, name: &str) -> Result<Value, String> {
+        match name {
+            "me" => Ok(Value::Str("afkd-bot ✓".into())),
+            _ => Err(format!("{install} supplied no value {name}")),
+        }
+    }
+}
+
+/// `afkd.conf` importing `@test/kanban` as `import` spells it, with service `site` of
+/// its `card` kind holding `hooks` and a trivial `on_run`.
+fn kanban(import: &str, hooks: &str) -> String {
+    format!("package main\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run {{\n    $ true\n  }}\n}}\n")
+}
+
+impl Harness {
+    /// Runs `site`'s hook `name` in `ctx`.
+    #[track_caller]
+    fn run_hook(&self, name: &str, ctx: &RunContext) -> Signal {
+        let hook = self
+            .service("site")
+            .hooks
+            .iter()
+            .find(|hook| hook.name == name)
+            .unwrap_or_else(|| panic!("no hook {name}"));
+        self.run_steps(&self.commands, &hook.body, ctx)
+    }
+}
+
+#[test]
+fn a_hooks_actions_reach_its_plugin_in_written_order() {
+    let h = Harness::files(&[(
+        "afkd.conf",
+        &kanban(
+            "import \"@test/kanban\"",
+            r#"  on_claim {
+    kanban.move_to("In Progress — 進行中 ✓", at=top)
+    kanban.add_member(kanban.me)
+    r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
+    if !r.ok {
+      $ echo #{r.error} #{r.code} #{r.duration} #{r.stdout}
+    }
+  }"#,
+        ),
+    )]);
+    let plugin = RecordingActions::refusing("comment", "board is read-only — 読み取り専用");
+    let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    let text = |t: &str| Value::Str(t.into());
+    assert_eq!(
+        plugin.calls(),
+        [
+            (
+                "@test/kanban".to_string(),
+                "move_to".to_string(),
+                vec![
+                    (None, text("In Progress — 進行中 ✓")),
+                    (Some("at".into()), text("top")),
+                ],
+            ),
+            (
+                "@test/kanban".into(),
+                "add_member".into(),
+                vec![(None, text("afkd-bot ✓"))],
+            ),
+            (
+                "@test/kanban".into(),
+                "comment".into(),
+                vec![
+                    (None, text("two\nlines `$(id)` ✓")),
+                    (None, Value::Int(3)),
+                    (None, Value::List(vec![Value::Int(1), Value::Int(2)])),
+                ],
+            ),
+        ]
+    );
+    // A failed action the code reads is a result, and fails nothing.
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'board is read-only — 読み取り専用' '-1' '1500ms' ''"]
+    );
+}
+
+#[test]
+fn an_unused_failed_action_fails_the_hook_naming_it() {
+    let h = Harness::files(&[(
+        "afkd.conf",
+        &kanban(
+            "import \"@test/kanban\"",
+            "  on_done {\n    kanban.comment(\"landed ✓\")\n    $ echo after\n  }",
+        ),
+    )]);
+    let plugin = RecordingActions::refusing("comment", "no such card");
+    let ctx = h.ctx().with_actions(ActionHandle::new(plugin));
+    assert_eq!(
+        h.run_hook("on_done", &ctx),
+        h.fault("kanban.comment", "@test/kanban.comment: no such card")
+    );
+    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
+}
+
+#[test]
+fn what_the_plugin_cannot_take_fails_the_hook() {
+    let h = Harness::files(&[(
+        "afkd.conf",
+        &kanban(
+            "import \"@test/kanban\"",
+            "  on_claim {\n    kanban.frobnicate()\n  }\n  on_done {\n    r := sh(\"true\")\n    kanban.comment(r)\n  }",
+        ),
+    )]);
+    let plugin = Arc::new(RecordingActions::default());
+    let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
+    assert_eq!(
+        h.run_hook("on_claim", &ctx),
+        h.fault("kanban.frobnicate", "@test/kanban has no action frobnicate")
+    );
+    assert_eq!(
+        h.run_hook("on_done", &ctx),
+        h.fault(
+            "kanban.comment",
+            "@test/kanban.comment: a result is not a value a plugin takes"
+        )
+    );
+    assert!(plugin.calls().is_empty());
+}
+
+#[test]
+fn actions_and_values_outside_a_hook_fail_naming_the_rule() {
+    // A context no trigger hook stamped carries the handle that refuses every call.
+    let h = Harness::files(&[(
+        "afkd.conf",
+        &kanban(
+            "import \"@test/kanban\"",
+            "  on_claim {\n    kanban.comment(\"x\")\n  }\n  on_done {\n    $ echo #{kanban.me}\n  }",
+        ),
+    )]);
+    let rule = "a plugin's actions and values run only in the trigger hooks of a service its trigger kind runs (lang-v2 §13.8)";
+    assert_eq!(
+        h.run_hook("on_claim", &h.ctx()),
+        h.fault("kanban.comment", &format!("@test/kanban.comment: {rule}"))
+    );
+    assert_eq!(
+        h.run_hook("on_done", &h.ctx()),
+        h.fault("$ echo", &format!("@test/kanban.me: {rule}"))
+    );
+    assert!(h.commands.seen().is_empty());
+}
+
+#[test]
+fn post_run_fields_read_the_deciding_attempts_facts() {
+    let h = Harness::files(&[(
+        "afkd.conf",
+        &kanban(
+            "import \"@test/kanban\"",
+            "  on_done {\n    msg := \"landed in #{run.duration} - #{run.cost}, #{run.turns} turns\\n#{run.claim}\"\n    $ echo #{msg}\n  }",
+        ),
+    )]);
+    let facts = [
+        (
+            90_000,
+            0.4251,
+            Some(12),
+            "landed in 90s - $0.43, 12 turns\n",
+        ),
+        (1_500, 0.0, None, "landed in 1500ms - $0.00, 0 turns\n"),
+        (
+            3 * 3_600_000,
+            12_345.678_9,
+            Some(u32::MAX),
+            "landed in 3h - $12345.68, 4294967295 turns\n",
+        ),
+    ];
+    let mut ctx = h.ctx();
+    ctx.claim = Some("kanban:42 — 看板".into());
+    for (ms, cost, turns, _) in facts {
+        let post_run = PostRun {
+            duration: Duration::from_millis(ms),
+            cost,
+            turns,
+        };
+        let ctx = ctx.clone().with_post_run(post_run);
+        assert_eq!(h.run_hook("on_done", &ctx), Signal::Proceed);
+    }
+    let want: Vec<String> = facts
+        .iter()
+        .map(|(.., text)| format!("echo '{text}kanban:42 — 看板'"))
+        .collect();
+    assert_eq!(h.commands.seen(), want);
+    // Without the facts no post-run hook runs, so the field has nothing to read.
+    assert_eq!(
+        h.run_hook("on_done", &ctx),
+        h.fault("msg :=", "run.duration is only available in post-run hooks")
     );
 }

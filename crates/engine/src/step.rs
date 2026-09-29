@@ -22,6 +22,7 @@ use std::time::Duration;
 
 use afkd_config::Step;
 
+use crate::action::PostRun;
 use crate::context::RunContext;
 use crate::signal::Signal;
 
@@ -90,6 +91,16 @@ impl RunFacts {
     /// loop already derives from the terminal signal.
     pub fn succeeded(&self) -> bool {
         !matches!(self.outcome, Signal::Fault(_))
+    }
+
+    /// What a post-run hook reads of these facts as `run.duration`, `run.cost` and
+    /// `run.turns` (lang-v2 §14.7).
+    pub fn post_run(&self) -> PostRun {
+        PostRun {
+            duration: self.duration,
+            cost: self.cost,
+            turns: self.turns,
+        }
     }
 
     /// Stamp the run's measured wall-clock span onto these facts (the

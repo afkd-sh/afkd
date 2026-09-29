@@ -346,11 +346,11 @@ mod tests {
         let error = LowerError {
             file: PathBuf::from("/cfg/tools/tools.conf"),
             line: 3,
-            message: "trigger hook slot `on_done` is not lowered yet (step 17)".into(),
+            message: "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)".into(),
         };
         assert_eq!(
             line_diagnostic(&error, &source).render(&source),
-            "tools/tools.conf:3:3: error: trigger hook slot `on_done` is not lowered yet (step 17)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+            "tools/tools.conf:3:3: error: trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
         );
     }
 }

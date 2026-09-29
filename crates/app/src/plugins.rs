@@ -11,9 +11,10 @@
 //! `[[trigger]]`/`[[worker]]`/`[[command]]` lists above, which a v1 config reads. A
 //! `proto = 2` manifest declares typed `[[kind]]`/`[[action]]`/`[[value]]`/`[[withable]]`
 //! tables instead, read by [`crate::manifest_v2`] into the schema a v2 config's checker
-//! reads ([`Plugins::lang_schemas`]); its kinds are not registered for a v1 config. A
-//! proto 2 companion's typed `[config]` still folds into the v1 `plugin NAME { … }`
-//! vocabulary, so a v1 config runs it.
+//! reads ([`Plugins::lang_schemas`]). Its trigger kinds are registered under
+//! `<install>.<kind>` (`@acme/kanban.card`), the spelling a lowered v2 service names and no
+//! v1 config writes. A proto 2 companion's typed `[config]` still folds into the v1
+//! `plugin NAME { … }` vocabulary, so a v1 config runs it.
 //!
 //! **Unscoped plugins live under `@local`.** `afkd install` places a manifest named `inbox`
 //! at `plugins/@local/inbox/`, listed as `@local/inbox` ([`install_name`]); discovery
@@ -39,6 +40,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use unicode_width::UnicodeWidthStr;
@@ -52,7 +54,8 @@ use crate::manifest_v2;
 /// manifest's format and the wire its program speaks. Their **own** integers, deliberately
 /// not the control wire's: the two evolve for different reasons, and a plugin author reads
 /// these. Proto 1 is the untyped manifest a v1 config reads; proto 2 the typed one of
-/// config language v2 (ADR-0083), whose wire is proto 1's until its kinds run.
+/// config language v2 (ADR-0083), whose trigger wire is proto 1's plus the `call` request
+/// a hook's plugin actions send and the `values` its `hello` reply supplies.
 pub(crate) const PROTO_V1: u32 = 1;
 /// See [`PROTO_V1`].
 pub(crate) const PROTO_V2: u32 = 2;
@@ -334,6 +337,9 @@ pub(crate) struct PluginKind {
     /// key is `repeatable` — resolved once here, so the dashboard renders a list key as
     /// a list without re-reading the vocabulary.
     pub(crate) info_keys: Vec<(String, bool)>,
+    /// The typed schema of the plugin that provides it — `Some` **iff** its manifest is
+    /// proto 2, whose trigger hooks call the actions and read the values it declares.
+    pub(crate) schema: Option<Arc<afkd_lang::PluginSchema>>,
 }
 
 /// One resolved [`BlockDecl`]: what a nested block at one path may carry. Owned, because
@@ -465,6 +471,51 @@ impl PluginKind {
             run_kind: None,
             display_name: None,
             info_keys: Vec::new(),
+            schema: None,
+        }
+    }
+
+    /// Trigger kind `kind` of proto 2 plugin `name`, read off its typed `schema`: every
+    /// key afkd checks it against (§13.8's claim keys included) but its hook slots, which
+    /// are code rather than settings, a `list` key repeatable and a `duration` one a
+    /// duration. It declares no nested block and no host requirement, and a v2 config's
+    /// checker has already typed its block.
+    fn v2_trigger(
+        name: &str,
+        kind: &str,
+        exec: &Path,
+        decl: &afkd_lang::schema::KindSchema,
+        schema: &Arc<afkd_lang::PluginSchema>,
+    ) -> Self {
+        use afkd_lang::ValueType;
+        let checked = afkd_lang::schema::plugin_kind(decl, false);
+        let keys: Vec<_> = checked
+            .settings
+            .keys
+            .iter()
+            .filter(|key| !matches!(key.ty, ValueType::Slot(_)))
+            .collect();
+        let names = |pick: fn(&afkd_lang::schema::Key) -> bool| {
+            keys.iter()
+                .filter(|key| pick(key))
+                .map(|key| key.name.clone())
+                .collect()
+        };
+        PluginKind {
+            plugin: name.to_string(),
+            kind: kind.to_string(),
+            proto: PROTO_V2,
+            exec: exec.to_path_buf(),
+            settings: names(|_| true),
+            required: names(|key| key.required),
+            repeatable: names(|key| matches!(key.ty, ValueType::List(_))),
+            durations: names(|key| matches!(key.ty, ValueType::Duration)),
+            requires: Vec::new(),
+            blocks: BTreeMap::new(),
+            run_kind: None,
+            display_name: None,
+            info_keys: Vec::new(),
+            schema: Some(Arc::clone(schema)),
         }
     }
 }
@@ -515,6 +566,10 @@ pub(crate) struct InstalledPlugin {
 pub(crate) struct Plugins {
     installed: Vec<InstalledPlugin>,
     triggers: BTreeMap<String, PluginKind>,
+    /// The proto 2 plugins' trigger kinds, keyed `<install>.<kind>` — apart from
+    /// `triggers`, whose v1 vocabulary (the listing, the collision refusal, the schema a
+    /// v1 config is checked against) they are not part of.
+    v2_triggers: BTreeMap<String, PluginKind>,
     workers: BTreeMap<String, PluginKind>,
     /// The commands the installed providers supply (ADR-0082, amending §3), keyed
     /// `(plugin, verb)`. A **tuple** key rather than a joined string: a scoped plugin
@@ -836,9 +891,10 @@ impl Plugins {
     /// The rest of [`Self::load_one`] for a proto 2 manifest, its header already held to
     /// the rules every manifest shares: its typed tables read by [`manifest_v2::read`].
     ///
-    /// Its kinds are not registered: a v1 config cannot name them, and a v2 config reaches
-    /// them through [`Self::lang_schemas`], in the plugin's own namespace — so there is no
-    /// cross-plugin kind collision to refuse, and two plugins may share a leaf.
+    /// A v2 config's checker reaches its kinds through [`Self::lang_schemas`], in the
+    /// plugin's own namespace, and a provider's trigger kinds are registered under
+    /// `<install>.<kind>` for the lowered service to run — so there is no cross-plugin kind
+    /// collision to refuse, and two plugins may share a leaf.
     fn load_v2(
         &mut self,
         dir: &Path,
@@ -869,7 +925,17 @@ impl Plugins {
                 ));
             }
         }
-        let read = manifest_v2::read(text, &install_name(name), manifest.shape)?;
+        let install = install_name(name);
+        let read = manifest_v2::read(text, &install, manifest.shape)?;
+        if let (Shape::Provider, Some(exec)) = (manifest.shape, exec.as_ref()) {
+            let schema = Arc::new(read.schema.clone());
+            for (kind, decl) in &schema.triggers {
+                self.v2_triggers.insert(
+                    format!("{install}.{kind}"),
+                    PluginKind::v2_trigger(name, kind, exec, decl, &schema),
+                );
+            }
+        }
         let config = match (read.config_vocab, exec.as_ref()) {
             (Some(vocab), Some(exec)) => {
                 let decl = ConfigDecl {
@@ -993,14 +1059,18 @@ impl Plugins {
                     .iter()
                     .map(|key| (key.clone(), decl.repeatable.contains(key)))
                     .collect(),
+                schema: None,
             });
         }
         Ok(out)
     }
 
-    /// The plugin-provided trigger kind `kind`, if one provides it.
+    /// The plugin-provided trigger kind `kind`, if one provides it: a proto 1 kind by its
+    /// name, a proto 2 one as `<install>.<kind>`.
     pub(crate) fn trigger(&self, kind: &str) -> Option<&PluginKind> {
-        self.triggers.get(kind)
+        self.triggers
+            .get(kind)
+            .or_else(|| self.v2_triggers.get(kind))
     }
 
     /// The plugin-provided worker kind `kind`, if one provides it.
@@ -1594,6 +1664,7 @@ fn check_commands(
             run_kind: None,
             display_name: None,
             info_keys: Vec::new(),
+            schema: None,
         });
     }
     Ok(out)
@@ -2016,7 +2087,7 @@ durations = ["refresh"]
     }
 
     #[test]
-    fn a_proto_2_provider_is_discovered_with_its_schema_and_registers_no_kind() {
+    fn a_proto_2_provider_is_discovered_with_its_schema_and_registers_its_triggers_by_install() {
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
@@ -2044,9 +2115,40 @@ durations = ["refresh"]
             .as_ref()
             .expect("a proto 2 manifest has a schema");
         assert_eq!(schema.main.as_deref(), Some("card"));
-        // Its kinds live in its own namespace, never in the v1 registry.
+        // Its kinds live in its own namespace, never in the v1 registry: a trigger kind is
+        // reached as the `<install>.<kind>` a lowered v2 service names, never bare.
         assert!(plugins.trigger("card").is_none() && plugins.worker("fast").is_none());
-        assert_eq!(plugins.trigger_kinds().count(), 0);
+        assert_eq!(
+            plugins.trigger_kinds().count(),
+            0,
+            "nothing in the v1 listing"
+        );
+        let card = plugins
+            .trigger("@acme/kanban.card")
+            .expect("the main trigger kind, by install");
+        assert_eq!(
+            (card.plugin.as_str(), card.kind.as_str(), card.proto),
+            ("@acme/kanban", "card", PROTO_V2)
+        );
+        assert_eq!(card.exec, tmp.path().join("@acme/kanban/afkd-kanban"));
+        assert_eq!(card.schema.as_deref(), Some(schema));
+        let allowed = card.root().allowed();
+        for key in ["board", "labels", "limits", "poll_interval", "max_attempts"] {
+            assert!(allowed.contains(&key), "{key} in {allowed:?}");
+        }
+        for hook in ["on_claim", "on_done", "on_park", "on_fail"] {
+            assert!(
+                !allowed.contains(&hook),
+                "a hook slot is code, not a setting"
+            );
+        }
+        assert_eq!(card.root().repeatable(), ["labels"]);
+        assert_eq!(card.root().required().collect::<Vec<_>>(), ["board"]);
+        assert!(plugins.trigger("@acme/kanban.pr").is_some());
+        assert!(
+            plugins.trigger("@acme/kanban.fast").is_none(),
+            "a worker is no trigger"
+        );
     }
 
     #[test]

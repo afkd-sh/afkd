@@ -1289,7 +1289,7 @@ fn config_holders(
         }
         let mut refs = ReachableRefs::default();
         let mut seen: Vec<&str> = Vec::new();
-        for body in [&service.init, &service.on_trigger, &service.cleanup] {
+        for body in service.bodies() {
             collect_reachable_refs(body, config, &mut refs, &mut seen);
         }
         for name in &refs.agents {

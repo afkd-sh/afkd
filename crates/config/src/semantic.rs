@@ -139,6 +139,9 @@ impl StripSpans for Service {
             init,
             on_trigger,
             cleanup,
+            // Not a span: a hook body is code the trigger runs, so an edited one marks the
+            // running service stale like any other body.
+            hooks,
             // Not a span: `group` (the service's namespace, ADR-0072) is part of the
             // service's qualified identity (`ns::name`). Re-namespacing changes the
             // qualified name, so the reconcile sees an orphan + a fresh add — not a
@@ -178,6 +181,7 @@ impl StripSpans for Service {
         init.strip_spans();
         on_trigger.strip_spans();
         cleanup.strip_spans();
+        hooks.strip_spans();
     }
 }
 

@@ -11,6 +11,7 @@
 //!      "roster":["triage","review"],"owner":"afkd-4242",
 //!      "settings":{"api_key":"…","team":"ENG"}}
 //! ← {"ok":true,"proto":1,"calls":["release","renew","comments"]}   (`calls` optional)
+//! ← {"ok":true,"proto":2,"calls":[…],"values":{"me":"afkd-bot"}}   (`values`, proto 2)
 //!
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
 //! ← {"fire":false}                                                     … nothing to do
@@ -30,6 +31,10 @@
 //! → {"call":"attempt_failed","key":"…","n":1,"max":2,"reason":"…"}  ← {"ok":true}
 //! → {"call":"classify","key":"…","scratch":"…","outcome":"clean"}
 //!                                             ← {"outcome":"clean"|"park"|"failed"}
+//!
+//! → {"call":"call","action":"move_to","args":{"list":"In Progress","at":"top"},
+//!      "key":"linear:ENG-421"}                    (proto 2: a trigger hook's action)
+//! ← {"ok":true}                           or {"ok":false,"error":"no such list"}
 //! ```
 //!
 //! **The spine is reused, not re-implemented.** A plugin trigger is
@@ -57,6 +62,16 @@
 //!
 //! The calls share the one child and its lock, so a `renew` from the renewal thread and a
 //! `comments` from the watch thread queue on the pipe behind whatever the lane is asking.
+//!
+//! **A proto 2 kind's hooks are afkd's to run** (lang-v2 §13.8, ADR-0083). A v2 service
+//! fills its kind's hook slots with code: `on_claim` runs after the claim and before the
+//! first attempt, and `on_done`, `on_park` or `on_fail` — the one the outcome picks — after
+//! the plugin's own `finish`, whatever its verdict. Each plugin action a hook calls is one
+//! `call` request, typed against the manifest ([`crate::pluginaction`]) and named by the
+//! action's own name, with the unit's `key` (`null` for a bare run); `hello`'s `values`
+//! are what its plugin values read. A failing `on_claim` fails the run — no attempt, no
+//! `finish` — and gives the claim back with `release`; a failing post-run hook is
+//! diagnosed and changes nothing. afkd retries no hook action.
 //!
 //! **Every protocol failure but a missed reply is terminal.** A child that will not spawn,
 //! dies, or answers malformed / version-skewed — on any call, optional or not — lands the
@@ -87,8 +102,10 @@ use std::time::{Duration, Instant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use afkd_config::{DurationSpec, SettingsError, SettingsTree};
+use afkd_config::{DurationSpec, SettingsError, SettingsTree, Step, TriggerHook};
+use afkd_engine::action::{ActionEnd, ActionHandle, PluginActions};
 use afkd_engine::clock::Clock;
+use afkd_engine::context::RunContext;
 use afkd_engine::log::{LogSink, LogStream};
 use afkd_engine::process::ProcessGroups;
 use afkd_engine::sandbox::SandboxStack;
@@ -105,6 +122,8 @@ use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, Sp
 use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
+use afkd_lang::{PluginSchema, Value};
+
 /// The three calls every plugin answers (ADR-0082 §6).
 const HELLO: &str = "hello";
 const POLL: &str = "poll";
@@ -117,6 +136,10 @@ const RENEW: &str = "renew";
 const COMMENTS: &str = "comments";
 const ATTEMPT_FAILED: &str = "attempt_failed";
 const CLASSIFY: &str = "classify";
+
+/// A trigger hook's plugin action (lang-v2 §13.8): answered by every proto 2 plugin, so
+/// sent without being listed.
+const CALL: &str = "call";
 
 /// How long one call may take before the trigger gives up on its child (ADR-0082 §7).
 /// A constructor argument on [`PluginSpine`] rather than a bare constant read at the call
@@ -175,7 +198,10 @@ pub(crate) struct PluginSpine {
     /// The plugin providing this kind — named in every sentence this trigger composes, so
     /// an operator knows which directory to open.
     plugin: String,
-    /// The trigger kind as the config writes it.
+    /// Its install name as config language v2 spells it (`@acme/kanban`, or `@local/x` for
+    /// a flat plugin): what a hook's plugin actions and values name it by.
+    install: String,
+    /// The trigger kind as its manifest names it.
     kind: String,
     /// The plugin protocol its manifest declares, which `hello` speaks.
     proto: u32,
@@ -216,6 +242,49 @@ pub(crate) struct PluginSpine {
     respawn_base: Duration,
     /// The longest restart wait ([`RESPAWN_CEILING`] in production).
     respawn_ceiling: Duration,
+    /// The plugin's typed schema — the actions and values a hook reaches — for a proto 2
+    /// kind; `None` for a proto 1 one, which has no hooks.
+    schema: Option<Arc<PluginSchema>>,
+    /// The service's trigger hooks.
+    hooks: Hooks,
+}
+
+/// A v2 service's trigger hooks (lang-v2 §13.8): each the body afkd runs at its moment,
+/// empty when the service fills no such slot — and for every v1 service.
+#[derive(Debug, Clone, Default)]
+struct Hooks {
+    on_claim: Vec<Step>,
+    on_done: Vec<Step>,
+    on_park: Vec<Step>,
+    on_fail: Vec<Step>,
+}
+
+impl Hooks {
+    /// The bodies `hooks` fills, by name. Lowering refuses a slot of any other name, so
+    /// nothing is dropped here.
+    fn of(hooks: &[TriggerHook]) -> Self {
+        let mut out = Self::default();
+        for hook in hooks {
+            let slot = match hook.name.as_str() {
+                "on_claim" => &mut out.on_claim,
+                "on_done" => &mut out.on_done,
+                "on_park" => &mut out.on_park,
+                "on_fail" => &mut out.on_fail,
+                _ => continue,
+            };
+            slot.clone_from(&hook.body);
+        }
+        out
+    }
+
+    /// The post-run hook `outcome` picks, by name and body.
+    fn after(&self, outcome: UnitOutcome) -> (&'static str, &[Step]) {
+        match outcome {
+            UnitOutcome::Clean => ("on_done", &self.on_done),
+            UnitOutcome::Park => ("on_park", &self.on_park),
+            UnitOutcome::Failed => ("on_fail", &self.on_fail),
+        }
+    }
 }
 
 impl PluginSpine {
@@ -225,9 +294,12 @@ impl PluginSpine {
     ///
     /// `service_name` is the real name (a pool copy's `.1` included) and `roster` the
     /// daemon's [`service_roster`](crate::service_roster); the park owner is derived here.
+    /// `hooks` are the service's trigger hooks, already confined like its other bodies.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         decl: &PluginKind,
         settings: &SettingsTree,
+        hooks: &[TriggerHook],
         root: &Path,
         service_name: &str,
         roster: &[String],
@@ -236,6 +308,7 @@ impl PluginSpine {
     ) -> Result<Self, SettingsError> {
         Ok(Self {
             plugin: decl.plugin.clone(),
+            install: crate::plugins::install_name(&decl.plugin),
             kind: decl.kind.clone(),
             proto: decl.proto,
             exec: decl.exec.clone(),
@@ -263,6 +336,8 @@ impl PluginSpine {
             call_deadline: CALL_DEADLINE,
             respawn_base: RESPAWN_BASE,
             respawn_ceiling: RESPAWN_CEILING,
+            schema: decl.schema.clone(),
+            hooks: Hooks::of(hooks),
         })
     }
 
@@ -307,7 +382,9 @@ pub(crate) struct PluginUnit {
     /// The attempt's scratch layout, as the spine's `(relative path, contents)` pairs.
     files: Vec<(PathBuf, String)>,
     /// A **bare scheduler**'s synthesised unit: nothing the plugin handed over, so no
-    /// optional call is ever asked about it — the plugin has no record to act on.
+    /// optional call is ever asked about it — not even `release` after a failing
+    /// `on_claim` — and its hooks' `call` requests carry no `key`: the plugin has no
+    /// record to act on.
     bare: bool,
 }
 
@@ -497,6 +574,9 @@ pub(crate) enum ReplyLine {
 struct LiveChild {
     /// The optional calls it listed at `hello`.
     calls: Calls,
+    /// The values it supplied at `hello`, by name, as JSON: read by a hook's plugin
+    /// values, each typed against the manifest only when one is read.
+    values: BTreeMap<String, serde_json::Value>,
     stdin: std::process::ChildStdin,
     /// The reader thread's framed lines, over a **bounded** channel: a child that writes
     /// with no call outstanding parks its reader on the second line instead of growing a
@@ -604,6 +684,7 @@ impl LiveChild {
 /// `comments`, whose fetch is a `'static` closure that cannot borrow [`PluginUnits`].
 struct Wire {
     plugin: String,
+    install: String,
     kind: String,
     proto: u32,
     exec: PathBuf,
@@ -632,6 +713,9 @@ struct Wire {
     /// rather than interleave; it is also what makes the `&self` trait methods able to
     /// write.
     child: Mutex<ChildState>,
+    /// The plugin's typed schema, for a proto 2 kind: the actions and values a hook's
+    /// code reaches.
+    schema: Option<Arc<PluginSchema>>,
 }
 
 impl Wire {
@@ -763,6 +847,7 @@ impl Wire {
         Ok(LiveChild {
             // Learned at `hello`, which has not happened yet.
             calls: Calls::default(),
+            values: BTreeMap::new(),
             stdin,
             replies,
             pgid,
@@ -774,7 +859,8 @@ impl Wire {
     /// The `hello` call: the protocol version, the kind the plugin is being asked to
     /// provide, who is asking — the park owner, the daemon's roster and the claim owner —
     /// and the operator's whole settings block. The reply's `calls` is recorded on the
-    /// child: it is what every optional call is gated on.
+    /// child: it is what every optional call is gated on. So are its `values`, which a
+    /// hook's plugin values read.
     fn greet(&self, live: &mut LiveChild) -> Result<(), CallFailure> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
@@ -801,6 +887,7 @@ impl Wire {
             ));
         }
         live.calls = Calls::listed(&hello.calls);
+        live.values = hello.values;
         Ok(())
     }
 
@@ -955,6 +1042,7 @@ impl Wire {
     fn end(&self, live: LiveChild) {
         let LiveChild {
             calls: _,
+            values: _,
             stdin,
             replies,
             pgid,
@@ -974,6 +1062,83 @@ impl Wire {
             let _ = reader.join();
         }
         self.process_groups.deregister(pgid);
+    }
+
+    /// Plugin action `action` with `args`, about the unit keyed `key` (`None` for a bare
+    /// run), as one `call` request (lang-v2 §13.8): bound and typed against the manifest's
+    /// declaration ([`pluginaction::bind`](crate::pluginaction::bind)), then sent through
+    /// [`exchange`](Self::exchange), so a missed reply backs the wire off and a malformed
+    /// one latches it, exactly as for every other call.
+    ///
+    /// `Err` is a fault of the config: an action the manifest does not declare, or
+    /// arguments that do not bind. The plugin's refusal and a wire that failed the call are
+    /// an [`ActionEnd`] that is not ok — the call's `result`.
+    fn action(
+        &self,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        key: Option<&str>,
+    ) -> Result<ActionEnd, String> {
+        let declared = self
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.actions.get(action))
+            .ok_or_else(|| {
+                format!(
+                    "{}.{action}: plugin `{}` declares no action {action}",
+                    self.install, self.plugin
+                )
+            })?;
+        let request = CallRequest {
+            call: CALL,
+            action,
+            args: crate::pluginaction::bind(&self.install, action, declared, args)?,
+            key,
+        };
+        let started = Instant::now();
+        let (ok, error) = match self.exchange::<CallReply>(CALL, &request) {
+            Ok(CallReply { ok: true, .. }) => (true, String::new()),
+            Ok(CallReply { ok: false, error }) => (
+                false,
+                error
+                    .filter(|error| !error.is_empty())
+                    .unwrap_or_else(|| "the plugin refused the action".to_string()),
+            ),
+            Err(problem) => (false, self.fault(problem)),
+        };
+        Ok(ActionEnd {
+            ok,
+            error,
+            duration: started.elapsed(),
+        })
+    }
+
+    /// Plugin value `name`: what the child's `hello` supplied for it, typed against the
+    /// manifest. A value the manifest does not declare, the `hello` did not supply or
+    /// supplied as another type, and a wire that is down, are each a fault — a value has
+    /// no `result` to carry a failure in.
+    fn value(&self, name: &str) -> Result<Value, String> {
+        let fault = |problem: String| format!("{}.{name}: {problem}", self.install);
+        let declared = self
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.values.get(name))
+            .ok_or_else(|| fault(format!("plugin `{}` declares no value {name}", self.plugin)))?;
+        let supplied = {
+            let mut state = lock(&self.child);
+            let live = self
+                .ensure_child(&mut state)
+                .map_err(|problem| fault(self.fault(problem)))?;
+            live.values.get(name).cloned()
+        };
+        let supplied =
+            supplied.ok_or_else(|| fault("the plugin's `hello` supplied no value".to_string()))?;
+        crate::pluginaction::from_json(&supplied, declared).ok_or_else(|| {
+            fault(format!(
+                "the plugin's `hello` supplied {supplied}, which is not a {}",
+                crate::pluginaction::spelled(declared)
+            ))
+        })
     }
 
     /// The `comments` call, as the watch's fetch: the unit's current comments, or `None`
@@ -1038,6 +1203,9 @@ pub(crate) struct PluginUnits {
     wire: Arc<Wire>,
     /// The run-id word, from the manifest's `run_kind`.
     run_kind: String,
+    /// The service's trigger hooks, which afkd runs around the plugin's own claim and
+    /// `finish`.
+    hooks: Hooks,
     /// The counter behind a **bare scheduler**'s synthesised claim. Per run, not
     /// constant: `ctx.claim` keys ADR-0067 session reuse, and one claim for every bare
     /// run would make them all resume a single conversation.
@@ -1134,6 +1302,68 @@ impl PluginUnits {
     pub(crate) fn shutdown(&self) {
         self.wire.shutdown();
     }
+
+    /// Run hook `body` for `unit` through `runner`, in the spine's `ctx` with this
+    /// plugin's actions and values stamped on it: the fault that failed it, if any.
+    fn run_hook(
+        &self,
+        unit: &PluginUnit,
+        body: &[Step],
+        runner: &(dyn StepsRunner + Sync),
+        ctx: &RunContext,
+    ) -> Option<String> {
+        let actions = HookActions {
+            wire: Arc::clone(&self.wire),
+            key: (!unit.bare).then(|| unit.key.clone()),
+        };
+        let ctx = ctx
+            .clone()
+            .with_actions(ActionHandle::new(Arc::new(actions)));
+        match runner.run_body(&ctx, body) {
+            Signal::Fault(reason) => Some(reason),
+            Signal::Proceed | Signal::Break => None,
+        }
+    }
+}
+
+/// The plugin a trigger hook's actions and values go to: this trigger's own, about the
+/// unit the hook runs for.
+struct HookActions {
+    wire: Arc<Wire>,
+    /// The unit's key, `None` for a bare run's synthesised unit.
+    key: Option<String>,
+}
+
+impl HookActions {
+    /// Refuse `install.member` of a plugin other than this trigger's: a hook reaches only
+    /// the plugin whose kind it is a slot of.
+    fn own(&self, install: &str, member: &str) -> Result<(), String> {
+        if install == self.wire.install {
+            return Ok(());
+        }
+        Err(format!(
+            "{install}.{member}: this hook is a slot of plugin {}'s trigger, and a hook \
+             reaches only its own trigger's plugin (lang-v2 §13.8)",
+            self.wire.install
+        ))
+    }
+}
+
+impl PluginActions for HookActions {
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+    ) -> Result<ActionEnd, String> {
+        self.own(install, action)?;
+        self.wire.action(action, args, self.key.as_deref())
+    }
+
+    fn value(&self, install: &str, name: &str) -> Result<Value, String> {
+        self.own(install, name)?;
+        self.wire.value(name)
+    }
 }
 
 impl ForgeUnits for PluginUnits {
@@ -1157,6 +1387,7 @@ impl ForgeUnits for PluginUnits {
         Self {
             wire: Arc::new(Wire {
                 plugin: cfg.plugin.clone(),
+                install: cfg.install.clone(),
                 kind: cfg.kind.clone(),
                 proto: cfg.proto,
                 exec: cfg.exec.clone(),
@@ -1173,8 +1404,10 @@ impl ForgeUnits for PluginUnits {
                 respawn_ceiling: cfg.respawn_ceiling,
                 misses: AtomicU32::new(0),
                 child: Mutex::new(ChildState::NotStarted),
+                schema: cfg.schema.clone(),
             }),
             run_kind: cfg.run_kind.clone(),
+            hooks: cfg.hooks.clone(),
             bare: AtomicU64::new(1),
         }
     }
@@ -1412,8 +1645,10 @@ impl ForgeUnits for PluginUnits {
         self.acknowledged(ATTEMPT_FAILED, &request, &unit.key, diag);
     }
 
-    /// Report the unit's terminal outcome back to the plugin, which runs its own remote
-    /// lifecycle — afkd never learns the vendor's verbs.
+    /// Report the unit's terminal outcome back to the plugin, which completes its own
+    /// claim transition. What an operator does about the outcome beyond that is a v2
+    /// service's post-run hook ([`after_finish`](Self::after_finish)), whose actions afkd
+    /// sends one `call` at a time — `finish` itself still names no vendor verb.
     ///
     /// A `held` reply returns `false` with the child still live: the plugin took the
     /// outcome but its remote moment did not land, so the spine holds the journal entry
@@ -1441,6 +1676,67 @@ impl ForgeUnits for PluginUnits {
                 false
             }
         }
+    }
+
+    /// Run the service's `on_claim` (lang-v2 §13.8): after the plugin's claim, before the
+    /// first attempt. Its fault fails the run; the spine then gives the claim back through
+    /// [`release_unrun`](Self::release_unrun).
+    fn before_run(
+        &self,
+        unit: &PluginUnit,
+        runner: &(dyn StepsRunner + Sync),
+        ctx: &RunContext,
+        _diag: &Diagnostics,
+    ) -> Result<(), String> {
+        if self.hooks.on_claim.is_empty() {
+            return Ok(());
+        }
+        match self.run_hook(unit, &self.hooks.on_claim, runner, ctx) {
+            Some(reason) => Err(format!("on_claim failed for {}: {reason}", unit.key)),
+            None => Ok(()),
+        }
+    }
+
+    /// Run the post-run hook `outcome` picks — `on_done`, `on_park` or `on_fail` — after
+    /// the plugin's `finish`. Its fault is diagnosed and changes nothing.
+    fn after_finish(
+        &self,
+        unit: &PluginUnit,
+        outcome: UnitOutcome,
+        runner: &(dyn StepsRunner + Sync),
+        ctx: &RunContext,
+        diag: &Diagnostics,
+    ) {
+        let (name, body) = self.hooks.after(outcome);
+        if body.is_empty() {
+            return;
+        }
+        if let Some(reason) = self.run_hook(unit, body, runner, ctx) {
+            diag.err(&format_args!("{name} failed for {}: {reason}", unit.key));
+        }
+    }
+
+    /// Give back the claim a failing `on_claim` ran no attempt under, with `release`. A
+    /// bare run's synthesised unit has no claim on the plugin's side, so nothing is sent
+    /// for it; a plugin that lists no `release` cannot be asked, so its claim stays on the
+    /// remote, which is said once — neither is retried. Otherwise the verdict is
+    /// [`release_stale`](Self::release_stale)'s, a broken wire's `false` holding the entry
+    /// for the reaper.
+    fn release_unrun(&self, unit: &PluginUnit, me: &(), diag: &Diagnostics) -> bool {
+        if unit.bare {
+            return true;
+        }
+        if let Ok(calls) = self.wire.calls() {
+            if !calls.release {
+                diag.diagnose(&format!(
+                    "afkd: cannot release the claim on {}: plugin `{}` has no release call; \
+                     it stays claimed on the remote",
+                    unit.key, self.wire.plugin
+                ));
+                return true;
+            }
+        }
+        self.release_stale(&unit.key, me, diag) != Some(false)
     }
 }
 
@@ -1535,7 +1831,7 @@ fn discard_to_newline(reader: &mut impl BufRead) -> bool {
 }
 
 /// [`UnitOutcome`]'s three values as the wire spells them — the `on_done` / `on_park` /
-/// `on_fail` moments, so the plugin runs its own remote lifecycle.
+/// `on_fail` moments, so the plugin completes its own claim transition for each.
 fn outcome_word(outcome: UnitOutcome) -> &'static str {
     match outcome {
         UnitOutcome::Clean => "clean",
@@ -1651,6 +1947,28 @@ struct HelloReply {
     /// written against the first cut is asked exactly what it always was.
     #[serde(default)]
     calls: Vec<String>,
+    /// A proto 2 plugin's values, by name (`"me":"afkd-bot"`), for a hook's plugin values
+    /// to read. Absent is none; one the manifest does not declare is never read.
+    #[serde(default)]
+    values: BTreeMap<String, serde_json::Value>,
+}
+
+/// The `call` request (proto 2): a trigger hook's plugin action by its own name, its
+/// arguments bound by parameter name, and the unit it is about — `null` for a bare run.
+#[derive(Debug, Serialize)]
+struct CallRequest<'a> {
+    call: &'static str,
+    action: &'a str,
+    args: serde_json::Map<String, serde_json::Value>,
+    key: Option<&'a str>,
+}
+
+/// The `call` reply: whether the plugin did the action, and why not.
+#[derive(Debug, Deserialize)]
+struct CallReply {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 /// The `poll` reply: whether to run, and the unit to run on if there is one.
@@ -1925,19 +2243,40 @@ durations = ["poll_interval", "follow_comments"]
         fn by_call(calls: &[&str], replies: &[(&str, &[&str])], manifest_extra: &str) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let log = tmp.path().join("calls.jsonl");
-            let arms = call_arms(calls, replies, &log);
-            // `call` is the first member of every request, and the alphabet the `sed`
-            // keeps is the only one the `eval` below ever sees.
-            let body = format!(
-                "#!/bin/sh\nwhile IFS= read -r request; do\n\
-                 \x20 printf '%s\\n' \"$request\" >> {log}\n\
-                 \x20 call=$(printf '%s\\n' \"$request\" | sed -n 's/^{{\"call\":\"\\([a-z_]*\\)\".*/\\1/p')\n\
-                 \x20 eval \"n=\\$((\\${{seen_$call:-0}}+1)); seen_$call=\\$n\"\n\
-                 \x20 case \"$call:$n\" in\n{arms}  esac\ndone\n",
-                log = shell_quote(&log.to_string_lossy()),
-            );
+            let body = by_call_script(&call_arms(calls, replies, &log), &log);
             let manifest = format!("{MANIFEST}{manifest_extra}\n");
             Self::planted_with(tmp, log, &body, &manifest)
+        }
+
+        /// The proto 2 `@acme/kanban` of the manifest fixture, answering by call as
+        /// [`by_call`](Self::by_call)'s plugin does, but greeting in proto 2: its `hello`
+        /// lists `calls` and supplies `values`. Its [`decl`](Self::decl) is its main
+        /// trigger kind, registered as `@acme/kanban.card`.
+        fn kanban(calls: &[&str], values: serde_json::Value, replies: &[(&str, &[&str])]) -> Self {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let log = tmp.path().join("calls.jsonl");
+            let hello =
+                serde_json::json!({"ok": true, "proto": 2, "calls": calls, "values": values})
+                    .to_string();
+            let hello_row = [hello.as_str()];
+            let mut rows: Vec<(&str, &[&str])> = vec![("hello", &hello_row)];
+            rows.extend_from_slice(replies);
+            let body = by_call_script(&call_arms(&[], &rows, &log), &log);
+            let dir = tmp.path().join("@acme").join("kanban");
+            std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+            let manifest = crate::manifest_v2::kanban_fixture("@acme/kanban")
+                .replace("exec = \"afkd-kanban\"", "exec = \"bot\"");
+            std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest)
+                .expect("manifest");
+            let exec = dir.join("bot");
+            std::fs::write(&exec, body).expect("write the plugin executable");
+            std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            let decl = discovered(tmp.path(), "@acme/kanban.card");
+            Self {
+                tmp,
+                decl,
+                calls: log,
+            }
         }
 
         /// [`by_call`](Self::by_call)'s plugin, but counting each call **across children**:
@@ -2055,6 +2394,11 @@ durations = ["poll_interval", "follow_comments"]
 
     /// The `linear` trigger declaration discovered under `root`.
     fn declared(root: &std::path::Path) -> PluginKind {
+        discovered(root, "linear")
+    }
+
+    /// Trigger kind `kind` as discovery registers it under `root`.
+    fn discovered(root: &std::path::Path, kind: &str) -> PluginKind {
         let builtin = crate::factories::ProviderRegistry::builtin();
         let (plugins, faults) = Plugins::load_from(
             root,
@@ -2065,9 +2409,23 @@ durations = ["poll_interval", "follow_comments"]
         );
         assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
         plugins
-            .trigger("linear")
+            .trigger(kind)
             .expect("the manifest declares it")
             .clone()
+    }
+
+    /// The script a by-call plugin runs: log each request, count it by its `call`, and
+    /// answer from `arms`. `call` is the first member of every request, and the alphabet
+    /// the `sed` keeps is the only one the `eval` ever sees.
+    fn by_call_script(arms: &str, log: &Path) -> String {
+        format!(
+            "#!/bin/sh\nwhile IFS= read -r request; do\n\
+             \x20 printf '%s\\n' \"$request\" >> {log}\n\
+             \x20 call=$(printf '%s\\n' \"$request\" | sed -n 's/^{{\"call\":\"\\([a-z_]*\\)\".*/\\1/p')\n\
+             \x20 eval \"n=\\$((\\${{seen_$call:-0}}+1)); seen_$call=\\$n\"\n\
+             \x20 case \"$call:$n\" in\n{arms}  esac\ndone\n",
+            log = shell_quote(&log.to_string_lossy()),
+        )
     }
 
     /// `'…'`-quote one argument for `/bin/sh`, so a reply carrying a quote of its own
@@ -2230,6 +2588,7 @@ durations = ["poll_interval", "follow_comments"]
                 None,
                 None,
                 Some(Self::temp_base(plugin)),
+                &[],
             )
         }
 
@@ -2249,7 +2608,35 @@ durations = ["poll_interval", "follow_comments"]
             renew: Option<Duration>,
         ) -> Self {
             Self::assemble(
-                plugin, settings, service, roster, queue, journal, renew, None,
+                plugin,
+                settings,
+                service,
+                roster,
+                queue,
+                journal,
+                renew,
+                None,
+                &[],
+            )
+        }
+
+        /// Arm `plugin` as a v2 service filling `hooks`, against `journal` (ADR-0059).
+        fn hooked(plugin: &Plugin, hooks: &[TriggerHook], journal: &Arc<RecordingJournal>) -> Self {
+            let tracker = afkd_engine::claimjournal::ClaimTracker::new(
+                Arc::clone(journal) as Arc<dyn afkd_engine::claimjournal::ClaimJournal>,
+                "cards",
+            );
+            let settings = vec![scalar("board", "https://kanban.example/b/42/看板")];
+            Self::assemble(
+                plugin,
+                settings,
+                "cards",
+                &["cards"],
+                None,
+                Some(tracker),
+                None,
+                None,
+                hooks,
             )
         }
 
@@ -2263,6 +2650,7 @@ durations = ["poll_interval", "follow_comments"]
             journal: Option<afkd_engine::claimjournal::ClaimTracker>,
             renew: Option<Duration>,
             ephemeral: Option<PathBuf>,
+            hooks: &[TriggerHook],
         ) -> Self {
             let root = plugin.tmp.path().join("work");
             let scratch = plugin.tmp.path().join("runs");
@@ -2272,6 +2660,7 @@ durations = ["poll_interval", "follow_comments"]
             let spine = PluginSpine::new(
                 &plugin.decl,
                 &SettingsTree::from_entries(settings),
+                hooks,
                 &root,
                 service,
                 &roster
@@ -4925,5 +5314,463 @@ durations = ["poll_interval", "follow_comments"]
                 "the documented `{call}` is not what afkd sends"
             );
         }
+    }
+
+    // --- Trigger hooks (lang-v2 §13.8) -----------------------------------------------------
+
+    /// Hook `name` for [`HookRunner`]: one `RunCmd` naming it, so the runner knows which
+    /// hook the spine handed it.
+    fn hook(name: &str) -> TriggerHook {
+        TriggerHook {
+            name: name.to_string(),
+            body: vec![Step::RunCmd {
+                cmd: name.to_string(),
+                timeout: None,
+                detached: false,
+            }],
+        }
+    }
+
+    /// What a hook does through its context's plugin actions.
+    #[derive(Clone)]
+    enum Act {
+        /// Call an action of `@acme/kanban` with these arguments.
+        Call(&'static str, Vec<(Option<String>, Value)>),
+        /// Read a value of `@acme/kanban`.
+        Read(&'static str),
+    }
+
+    /// A runner standing in for the interpreter: an attempt proceeds, and a hook runs its
+    /// scripted [`Act`]s through the context's plugin actions, failing as the evaluator
+    /// does — on a fault, and on a failed call it leaves unused (§7.9).
+    #[derive(Default)]
+    struct HookRunner {
+        acts: BTreeMap<String, Vec<Act>>,
+        /// `attempt` or the hook's name, for each thing run, in order.
+        ran: Mutex<Vec<String>>,
+        /// Each hook's context, in order.
+        contexts: Mutex<Vec<RunContext>>,
+        /// Each value a hook read, in order.
+        read: Mutex<Vec<Value>>,
+    }
+
+    impl HookRunner {
+        fn new(acts: &[(&str, Vec<Act>)]) -> Self {
+            Self {
+                acts: acts
+                    .iter()
+                    .map(|(hook, acts)| (hook.to_string(), acts.clone()))
+                    .collect(),
+                ..Self::default()
+            }
+        }
+
+        fn ran(&self) -> Vec<String> {
+            lock(&self.ran).clone()
+        }
+    }
+
+    impl StepsRunner for HookRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            lock(&self.ran).push("attempt".to_string());
+            Signal::Proceed
+        }
+
+        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+            let [Step::RunCmd { cmd: name, .. }] = body else {
+                return Signal::Fault(format!("not a hook: {body:?}"));
+            };
+            lock(&self.ran).push(name.clone());
+            lock(&self.contexts).push(base.clone());
+            for act in self.acts.get(name).into_iter().flatten() {
+                match act {
+                    Act::Call(action, args) => {
+                        match base.actions.call("@acme/kanban", action, args.clone()) {
+                            Err(fault) => return Signal::Fault(fault),
+                            Ok(end) if !end.ok => {
+                                return Signal::Fault(format!(
+                                    "@acme/kanban.{action}: {}",
+                                    end.error
+                                ))
+                            }
+                            Ok(_) => {}
+                        }
+                    }
+                    Act::Read(name) => match base.actions.value("@acme/kanban", name) {
+                        Ok(value) => lock(&self.read).push(value),
+                        Err(fault) => return Signal::Fault(fault),
+                    },
+                }
+            }
+            Signal::Proceed
+        }
+    }
+
+    /// A poll reply handing over `key`, whose id is the part after `kanban:`.
+    fn card(key: &str) -> String {
+        let id = key.trim_start_matches("kanban:");
+        serde_json::json!({"fire": true, "unit": {"id": id, "key": key}}).to_string()
+    }
+
+    fn text(t: &str) -> Value {
+        Value::Str(t.to_string())
+    }
+
+    /// `armed`'s next unit, run to its end through `runner`: whether the beat did work.
+    fn run_next(armed: &Armed, runner: &HookRunner) -> bool {
+        let unit = armed
+            .beat()
+            .expect("no fatal claim verdict")
+            .expect("a unit is handed over");
+        armed
+            .trigger
+            .inner
+            .run_unit(runner, &StopToken::new(), &unit, &())
+    }
+
+    #[test]
+    fn a_hooks_action_is_one_call_by_its_own_name_with_its_arguments_bound() {
+        let plugin = Plugin::kanban(
+            &[],
+            serde_json::json!({"me": "afkd-bot ✓", "unused": [1, 2]}),
+            &[("poll", &[&card("kanban:7"), IDLE])],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::hooked(&plugin, &[hook("on_claim"), hook("on_done")], &journal);
+        let runner = HookRunner::new(&[
+            (
+                "on_claim",
+                vec![
+                    Act::Call(
+                        "move_to",
+                        vec![
+                            (None, text("In Progress — 進行中 ✓\nline two")),
+                            (Some("note".into()), text("`$(id)` \"q\" ; rm")),
+                        ],
+                    ),
+                    Act::Read("me"),
+                ],
+            ),
+            (
+                "on_done",
+                vec![Act::Call(
+                    "move_to",
+                    vec![(Some("at".into()), text("bottom")), (None, text("Done"))],
+                )],
+            ),
+        ]);
+
+        assert!(run_next(&armed, &runner), "a clean run did work");
+        assert_eq!(runner.ran(), ["on_claim", "attempt", "on_done"]);
+        assert_eq!(
+            plugin.call_names(),
+            ["hello", "poll", "call", "finish", "call"],
+            "on_claim's call before the run, on_done's after `finish`; a value is no call"
+        );
+        assert_eq!(
+            plugin.calls_named("call"),
+            [
+                serde_json::json!({
+                    "call": "call",
+                    "action": "move_to",
+                    "args": {
+                        "list": "In Progress — 進行中 ✓\nline two",
+                        "at": "top",
+                        "note": "`$(id)` \"q\" ; rm",
+                    },
+                    "key": "kanban:7",
+                }),
+                serde_json::json!({
+                    "call": "call",
+                    "action": "move_to",
+                    "args": {"list": "Done", "at": "bottom"},
+                    "key": "kanban:7",
+                }),
+            ]
+        );
+        assert_eq!(lock(&runner.read).clone(), [text("afkd-bot ✓")]);
+        let contexts = lock(&runner.contexts).clone();
+        assert_eq!(contexts[0].claim.as_deref(), Some("kanban:7"));
+        assert_eq!(contexts[0].post_run, None, "on_claim is pre-run");
+        assert!(
+            contexts[1].post_run.is_some(),
+            "on_done reads the run's facts"
+        );
+        assert_eq!(journal.reapable(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_bare_runs_hook_actions_carry_no_key() {
+        let plugin = Plugin::kanban(
+            &["release"],
+            serde_json::json!({}),
+            &[("poll", &[r#"{"fire":true}"#, IDLE])],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::hooked(&plugin, &[hook("on_done")], &journal);
+        let runner = HookRunner::new(&[(
+            "on_done",
+            vec![Act::Call("move_to", vec![(None, text("Done ✓"))])],
+        )]);
+
+        assert!(run_next(&armed, &runner));
+        let call = plugin.call("call");
+        assert_eq!(call["key"], serde_json::Value::Null);
+        assert_eq!(
+            call["args"],
+            serde_json::json!({"list": "Done ✓", "at": "top"})
+        );
+    }
+
+    #[test]
+    fn a_refused_action_is_a_failed_end_and_a_malformed_reply_latches_the_wire() {
+        let plugin = Plugin::kanban(
+            &[],
+            serde_json::json!({}),
+            &[(
+                "call",
+                &[
+                    r#"{"ok":false,"error":"no such list — 看板"}"#,
+                    r#"{"ok":false}"#,
+                    r#"{"ok":true}"#,
+                    "done, I think",
+                ],
+            )],
+        );
+        let armed = Armed::new(&plugin, Vec::new());
+        armed.idle_beat();
+        let wire = &armed.trigger.inner.units().wire;
+        let call = || {
+            wire.action("move_to", vec![(None, text("Doing"))], Some("kanban:7"))
+                .expect("the call binds")
+        };
+
+        let refused = call();
+        assert_eq!(
+            (refused.ok, refused.error.as_str()),
+            (false, "no such list — 看板")
+        );
+        let bare = call();
+        assert_eq!(
+            (bare.ok, bare.error.as_str()),
+            (false, "the plugin refused the action")
+        );
+        // A refusal leaves the wire in step: the next call and the next poll are answered.
+        let done = call();
+        assert_eq!((done.ok, done.error.as_str()), (true, ""));
+        armed.idle_beat();
+
+        let malformed = call();
+        assert!(!malformed.ok);
+        assert!(
+            malformed
+                .error
+                .contains("it wrote a malformed `call` reply"),
+            "{}",
+            malformed.error
+        );
+        let Err(fault) = armed.beat() else {
+            panic!("a latched wire faults the next beat");
+        };
+        assert!(fault.contains("malformed `call` reply"), "{fault}");
+    }
+
+    #[test]
+    fn what_the_manifest_or_hello_does_not_back_is_a_fault_and_sends_nothing() {
+        let plugin = Plugin::kanban(&[], serde_json::json!({"me": 42}), &[]);
+        let armed = Armed::new(&plugin, Vec::new());
+        armed.idle_beat();
+        let wire = &armed.trigger.inner.units().wire;
+
+        assert_eq!(
+            wire.value("me"),
+            Err("@acme/kanban.me: the plugin's `hello` supplied 42, which is not a string".into())
+        );
+        assert_eq!(
+            wire.value("board_id"),
+            Err("@acme/kanban.board_id: plugin `@acme/kanban` declares no value board_id".into())
+        );
+        assert_eq!(
+            wire.action("frobnicate", Vec::new(), None),
+            Err(
+                "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no action frobnicate"
+                    .into()
+            )
+        );
+        assert_eq!(
+            wire.action("move_to", vec![(Some("colour".into()), text("red"))], None),
+            Err("@acme/kanban.move_to: has no parameter colour".into())
+        );
+        let other = HookActions {
+            wire: Arc::clone(wire),
+            key: None,
+        };
+        let refused = other
+            .call("@other/kanban", "move_to", vec![(None, text("x"))])
+            .expect_err("another plugin's action");
+        assert!(
+            refused.starts_with(
+                "@other/kanban.move_to: this hook is a slot of plugin @acme/kanban's trigger"
+            ),
+            "{refused}"
+        );
+        assert!(
+            plugin.calls_named("call").is_empty(),
+            "no fault reached the wire"
+        );
+
+        let silent = Plugin::kanban(&[], serde_json::json!({}), &[]);
+        let armed = Armed::new(&silent, Vec::new());
+        armed.idle_beat();
+        assert_eq!(
+            armed.trigger.inner.units().wire.value("me"),
+            Err("@acme/kanban.me: the plugin's `hello` supplied no value".into())
+        );
+    }
+
+    #[test]
+    fn the_post_run_hook_is_the_one_the_outcome_picks() {
+        let all = [hook("on_done"), hook("on_park"), hook("on_fail")];
+        for (verdict, hooks, want) in [
+            ("clean", &all[..], Some("on_done")),
+            ("park", &all[..], Some("on_park")),
+            ("failed", &all[..], Some("on_fail")),
+            // No hook for the outcome: nothing runs after `finish`.
+            ("park", &all[..1], None),
+        ] {
+            let classify = format!(r#"{{"outcome":"{verdict}"}}"#);
+            let plugin = Plugin::kanban(
+                &["classify"],
+                serde_json::json!({}),
+                &[
+                    ("poll", &[&card("kanban:7"), IDLE]),
+                    ("classify", &[&classify]),
+                ],
+            );
+            let journal = Arc::new(RecordingJournal::default());
+            let armed = Armed::hooked(&plugin, hooks, &journal);
+            let runner = HookRunner::new(&[]);
+
+            run_next(&armed, &runner);
+            let mut ran = vec!["attempt".to_string()];
+            ran.extend(want.map(str::to_string));
+            assert_eq!(runner.ran(), ran, "{verdict}");
+            assert_eq!(plugin.call("finish")["outcome"], verdict);
+        }
+    }
+
+    /// The failure a failing `on_claim` reports, for a refused `move_to`.
+    const READ_ONLY: &str = r#"{"ok":false,"error":"board is read-only"}"#;
+
+    /// A runner whose `on_claim` moves the card, and whose attempt must never run.
+    fn claiming() -> HookRunner {
+        HookRunner::new(&[(
+            "on_claim",
+            vec![Act::Call("move_to", vec![(None, text("In Progress"))])],
+        )])
+    }
+
+    #[test]
+    fn a_failing_on_claim_releases_the_claim_and_runs_nothing() {
+        for (released, held) in [
+            (r#"{"released":true}"#, false),
+            (r#"{"released":false}"#, true),
+        ] {
+            let plugin = Plugin::kanban(
+                &["release"],
+                serde_json::json!({}),
+                &[
+                    ("poll", &[&card("kanban:7"), IDLE]),
+                    ("call", &[READ_ONLY]),
+                    ("release", &[released]),
+                ],
+            );
+            let journal = Arc::new(RecordingJournal::default());
+            let armed = Armed::hooked(&plugin, &[hook("on_claim"), hook("on_fail")], &journal);
+            let runner = claiming();
+
+            assert!(
+                !run_next(&armed, &runner),
+                "a failed run takes the interval"
+            );
+            assert_eq!(
+                runner.ran(),
+                ["on_claim"],
+                "no attempt and no post-run hook"
+            );
+            assert_eq!(plugin.call_names(), ["hello", "poll", "call", "release"]);
+            assert_eq!(
+                plugin.call("release"),
+                serde_json::json!({"call": "release", "key": "kanban:7"})
+            );
+            let reason = "on_claim failed for kanban:7: @acme/kanban.move_to: board is read-only";
+            assert_eq!(armed.runs_failed(), [reason]);
+            assert!(
+                armed.logged().contains(&format!("afkd: {reason}")),
+                "{}",
+                armed.logged()
+            );
+            let want: Vec<String> = if held {
+                vec!["kanban:7".into()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(journal.reapable(), want, "released: {released}");
+        }
+    }
+
+    #[test]
+    fn a_failing_on_claim_asks_no_release_of_a_bare_run() {
+        let plugin = Plugin::kanban(
+            &["release"],
+            serde_json::json!({}),
+            &[
+                ("poll", &[r#"{"fire":true}"#, IDLE]),
+                ("call", &[READ_ONLY]),
+            ],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::hooked(&plugin, &[hook("on_claim")], &journal);
+        let runner = claiming();
+
+        assert!(!run_next(&armed, &runner));
+        assert_eq!(runner.ran(), ["on_claim"]);
+        assert_eq!(
+            plugin.call_names(),
+            ["hello", "poll", "call"],
+            "no release and no finish for a unit the plugin holds no record of"
+        );
+        assert!(journal.reapable().is_empty());
+        assert!(
+            journal
+                .calls()
+                .last()
+                .is_some_and(|c| c.starts_with("release:cards:card#")),
+            "the journal entry is cleared: {:?}",
+            journal.calls()
+        );
+    }
+
+    #[test]
+    fn a_failing_on_claim_under_a_plugin_with_no_release_says_it_stays_claimed() {
+        let plugin = Plugin::kanban(
+            &[],
+            serde_json::json!({}),
+            &[("poll", &[&card("kanban:7"), IDLE]), ("call", &[READ_ONLY])],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::hooked(&plugin, &[hook("on_claim")], &journal);
+
+        assert!(!run_next(&armed, &claiming()));
+        assert_eq!(plugin.call_names(), ["hello", "poll", "call"]);
+        assert!(
+            armed.logged().contains(
+                "afkd: cannot release the claim on kanban:7: plugin `@acme/kanban` has no \
+                 release call; it stays claimed on the remote"
+            ),
+            "{}",
+            armed.logged()
+        );
+        assert!(journal.reapable().is_empty(), "nothing to retry");
     }
 }

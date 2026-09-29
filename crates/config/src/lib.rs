@@ -87,7 +87,7 @@ pub use model::{
     instance_base, instance_family, instance_name, instance_split, variant_name, Agent,
     AgentOverride, BindSetting, Config, EnvBinding, Guard, LifecycleAction, LifecycleTarget,
     PluginBlock, PoolSpec, Prompt, Queue, QueuePriority, QueueRef, RunsDirSetting, Sandbox,
-    Service, Step, TopSetting, Trigger, Workflow, ENV_INSTANCE,
+    Service, Step, TopSetting, Trigger, TriggerHook, Workflow, ENV_INSTANCE, HOOK_SLOTS,
 };
 pub use namespace::{fold_name, name_segment};
 pub use report::{Finding, IncludeEdge, LoadOutcome};

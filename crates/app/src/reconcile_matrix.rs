@@ -2925,9 +2925,9 @@ mod alphabet {
             census_steps(&wf.steps, &mut out);
         }
         for svc in &cfg.services {
-            census_steps(&svc.init, &mut out);
-            census_steps(&svc.on_trigger, &mut out);
-            census_steps(&svc.cleanup, &mut out);
+            for body in svc.bodies() {
+                census_steps(body, &mut out);
+            }
         }
         out
     }
@@ -3094,6 +3094,7 @@ mod surface {
             init,
             on_trigger,
             cleanup,
+            hooks,
             group,
             icon,
             description,
@@ -3166,6 +3167,13 @@ mod surface {
             ),
             excused(init, bodies),
             excused(cleanup, bodies),
+            excused(
+                hooks,
+                "v2 trigger hook slots: no v1 config spells one, so the generator — which \
+                 renders v1 — never emits one. `StripSpans` strips each hook body exactly as \
+                 it strips `init`/`cleanup`, and `effective_def` walks them through the same \
+                 `Service::bodies` loop",
+            ),
         ];
         out.extend(trigger(trig));
         out.extend(env.iter().flat_map(env_binding));

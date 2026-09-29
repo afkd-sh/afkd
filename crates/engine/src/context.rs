@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+use crate::action::{ActionHandle, PostRun};
 use crate::control::ControlHandle;
 use crate::inbox::Inbox;
 use crate::log::{stdio_sink, CapturedOutput, LogSink, LogStream};
@@ -212,6 +213,15 @@ pub struct RunContext {
     /// which resolves an `@{run:thread}` session key against it; the interpreter carries
     /// it onto the worker task with `.with_claim(ctx.claim.clone())`.
     pub claim: Option<String>,
+    /// The plugin a **trigger hook**'s actions and values go to (lang-v2 §13.8), beside
+    /// `claim` as the other thing a claiming trigger stamps. Defaults to
+    /// [`ActionHandle::noop`], which fails every call: only a hook's context carries a
+    /// live one.
+    pub actions: ActionHandle,
+    /// The deciding attempt's facts a **post-run** hook reads as `run.duration`,
+    /// `run.cost` and `run.turns` (§14.7). `None` everywhere else, where the checker
+    /// already refuses those fields.
+    pub post_run: Option<PostRun>,
     /// The run's `parallel` branch counter (lang-v2 §7.7), shared by every clone of
     /// the context: each branch token is drawn from it, so no two branches anywhere
     /// in one run, across its slots and nested `parallel`s, share a token.
@@ -240,6 +250,8 @@ impl std::fmt::Debug for RunContext {
             .field("trace_node", &self.trace_node)
             .field("inbox", &self.inbox)
             .field("claim", &self.claim)
+            .field("actions", &self.actions)
+            .field("post_run", &self.post_run)
             .field("branch_seq", &self.branch_seq)
             .finish()
     }
@@ -270,6 +282,8 @@ impl RunContext {
             trace_node: None,
             inbox: Inbox::detached(),
             claim: None,
+            actions: ActionHandle::noop(),
+            post_run: None,
             branch_seq: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -349,6 +363,21 @@ impl RunContext {
     /// run with no watcher behaves exactly as it did before the seam existed.
     pub fn with_inbox(mut self, inbox: Inbox) -> Self {
         self.inbox = inbox;
+        self
+    }
+
+    /// A copy of this context carrying `actions` as the plugin a trigger hook's actions
+    /// and values go to (lang-v2 §13.8). Left [`ActionHandle::noop`] unless a trigger
+    /// running one of its hooks stamps it.
+    pub fn with_actions(mut self, actions: ActionHandle) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    /// A copy of this context carrying `post_run` as the facts a post-run hook's
+    /// `run.duration`, `run.cost` and `run.turns` read (§14.7).
+    pub fn with_post_run(mut self, post_run: PostRun) -> Self {
+        self.post_run = Some(post_run);
         self
     }
 

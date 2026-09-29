@@ -84,8 +84,17 @@
 //! - **`parallel`'s node** is a `Parallel` node labelled `parallel`, or
 //!   `parallel(max=N)`; each branch that started is a child `branch <i>`, 1-based in
 //!   written or iteration order, closed `Killed` when it ended after being cancelled.
+//! - **A plugin action is one request to the plugin** a trigger hook's context carries
+//!   (§13.8, [`crate::action`]): its arguments evaluated to data, a bare enum word as its
+//!   text, its answer a `result` with `code` 0 when ok and -1 otherwise, empty
+//!   `stdout`/`stderr`, and, left unused when it failed, the failure
+//!   `<install>.<action>: <error>`. An action or value outside a hook, or one its plugin
+//!   does not declare, fails the run.
+//! - **`run.duration`, `run.cost` and `run.turns`** are the deciding attempt's facts a
+//!   post-run hook's context carries: `cost` spelled like a reply's, `turns` 0 when
+//!   unreported.
 //! - **What a later change builds fails the run** with a located message naming the
-//!   construct and its section: plugin actions, values and withables.
+//!   construct and its section: plugin withables.
 
 mod agent;
 mod expr;

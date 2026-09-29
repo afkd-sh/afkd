@@ -560,9 +560,8 @@ tokn "s3cret"
 
     #[test]
     fn a_config_the_proto_2_manifest_allows_raises_none_of_its_checks() {
-        // The positive twins of the test above. Lang is clean here, but lowering still
-        // stops at the hook slots (step 17 runs plugin kinds), so each twin asserts its
-        // own diagnostic is absent rather than that the load is.
+        // The positive twins of the test above: each twin's diagnostic is absent, and so
+        // is every other — the hook slots lower too.
         let (_dir, entry, providers) = installed_tree(&[
             (
                 "afkd.conf",
@@ -610,18 +609,11 @@ reviews :: service(kanban.pr) {
         ] {
             assert!(!rendered.contains(absent), "`{absent}` in:\n{rendered}");
         }
-        // What is left is lowering's, not the checker's: the two hook slots.
         let headlines: Vec<&str> = rendered
             .lines()
             .filter(|l| l.contains(": error: "))
             .collect();
-        assert_eq!(
-            headlines,
-            [
-                "afkd.conf:9:3: error: trigger hook slot `on_claim` is not lowered yet (step 17)",
-                "afkd.conf:12:3: error: trigger hook slot `on_done` is not lowered yet (step 17)",
-            ]
-        );
+        assert_eq!(headlines, Vec::<&str>::new(), "{rendered}");
     }
 
     #[test]
