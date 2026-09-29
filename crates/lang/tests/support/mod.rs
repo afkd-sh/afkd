@@ -432,6 +432,15 @@ pub(crate) fn provider(dir: &Path, name: &str) -> InstalledPlugin {
     }
 }
 
+/// Companion plugin `name` installed under `dir`'s `plugins/`.
+pub(crate) fn companion(dir: &Path, name: &str) -> InstalledPlugin {
+    InstalledPlugin {
+        name: name.into(),
+        dir: dir.join("plugins").join(name),
+        shape: PluginShape::Companion,
+    }
+}
+
 /// Loads `dir`'s `main.afkd`.
 pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
     let opts = LoadOptions {

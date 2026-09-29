@@ -43,6 +43,7 @@ use afkd_forge::drive::{DisposeRunDir, UnitTrigger};
 use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock, WebhookRegistry};
 
 use crate::companion::CompanionSpec;
+use crate::pluginaction;
 use crate::plugins::{self, Builtins, InstalledPlugin, PluginKind, Plugins, Shape};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
@@ -418,6 +419,14 @@ impl ProviderRegistry {
     /// so `validate` and `doctor` stay hermetic (ADR-0082 §8).
     pub(crate) fn installed_plugin(&self, name: &str) -> Option<&InstalledPlugin> {
         self.plugins.installed_by_name(name)
+    }
+
+    /// The installed plugin a v2 config names by its install name `install` — the seam a
+    /// v2 companion resolves through. Not [`Self::installed_plugin`]: a flat `webui/` is
+    /// `webui` to a v1 `plugin` block but `@local/webui` to a v2 config. Carried-only,
+    /// like its neighbour.
+    pub(crate) fn installed_by_install_name(&self, install: &str) -> Option<&InstalledPlugin> {
+        self.plugins.installed_by_install_name(install)
     }
 
     /// Every installed plugin's name — the candidate set for a "did you mean …?" hint on
@@ -848,39 +857,101 @@ fn plugin_command_error(providers: &ProviderRegistry, step: &Step) -> Option<Con
     validate_plugin_settings(decl, props, &format!("{name} {verb}")).err()
 }
 
-/// Resolve every `plugin NAME { … }` block into the companion the daemon runs for it
+/// Resolve every companion the config runs into the spec the daemon runs it by
 /// (ADR-0082 §1/§7) — the registry+config fold the supervisor is handed, so
-/// [`companion`](crate::companion) itself never learns what a registry is.
+/// [`companion`](crate::companion) itself never learns what a registry is. A v1 config
+/// runs one per `plugin NAME { … }` block; a v2 config runs every installed companion, its
+/// [`Config::companions`] (lang-v2 §16.1).
 ///
 /// Read at boot and again on every reload, and the reload's whole diff is over what this
-/// returns: the settings are lowered to JSON **after** the block's declared duration
+/// returns: a v1 block's settings are lowered to JSON **after** its declared duration
 /// scalars are canonicalized, so `refresh 1m` and `refresh 60s` produce the same
 /// [`CompanionSpec`] and a respelling does not bounce a child. That canonicalization is
 /// deliberately local rather than [`afkd_config::canonicalize_durations`]'s: that function
-/// keys its lookup on a *kind* through [`SettingsSchema`], and a companion has none.
+/// keys its lookup on a *kind* through [`SettingsSchema`], and a companion has none. A v2
+/// companion's settings are typed values already, a duration its milliseconds, so the same
+/// holds with nothing to canonicalize.
 ///
 /// A block naming nothing installed, or naming a shape that is not a companion, is
 /// **skipped**: [`validate_plugin_blocks`] already refused that config on both the boot and
 /// the reload path, so the arm is unreachable and skipping keeps this function total.
 pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> Vec<CompanionSpec> {
-    config
-        .plugins
-        .iter()
-        .filter_map(|block| {
-            let installed = providers.installed_plugin(&block.name)?;
-            let decl = installed.config.as_ref()?;
-            let mut settings = block.settings.clone();
-            let durations: Vec<&str> = decl.durations.iter().map(String::as_str).collect();
-            afkd_config::canonicalize_tree(&mut settings, &durations);
-            Some(CompanionSpec {
-                name: block.name.clone(),
-                exec: decl.exec.clone(),
-                dir: installed.dir.clone(),
-                proto: decl.proto,
-                settings: pluginworker::settings_json(decl, &settings),
-            })
+    let blocks = config.plugins.iter().filter_map(|block| {
+        let installed = providers.installed_plugin(&block.name)?;
+        let decl = installed.config.as_ref()?;
+        let mut settings = block.settings.clone();
+        let durations: Vec<&str> = decl.durations.iter().map(String::as_str).collect();
+        afkd_config::canonicalize_tree(&mut settings, &durations);
+        Some(CompanionSpec {
+            name: block.name.clone(),
+            exec: decl.exec.clone(),
+            dir: installed.dir.clone(),
+            proto: decl.proto,
+            settings: pluginworker::settings_json(decl, &settings),
         })
-        .collect()
+    });
+    // Each v2 companion was listed from this registry's `lang_installed`, which this lookup
+    // inverts, so every one resolves, flat or scoped; the skip only keeps the fold total
+    // against a registry other than the one the config was loaded against.
+    let installed = config.companions.iter().filter_map(|companion| {
+        let installed = providers.installed_by_install_name(&companion.install)?;
+        let decl = installed.config.as_ref()?;
+        let schema = installed.schema.as_ref().and_then(|s| s.config.as_ref());
+        Some(CompanionSpec {
+            name: companion.install.clone(),
+            exec: decl.exec.clone(),
+            dir: installed.dir.clone(),
+            proto: decl.proto,
+            settings: companion_settings(schema, &companion.settings),
+        })
+    });
+    blocks.chain(installed).collect()
+}
+
+/// A v2 companion's `hello` settings (lang-v2 §16.4): what its file sets, typed by its
+/// manifest's `[config]` schema as a proto 2 action's arguments are, and the schema's
+/// default for each key it leaves out. A key with neither is omitted, and a companion with
+/// no schema gets `{}` — its file, if any, was warned about and ignored.
+///
+/// A written value that does not fit its key is omitted too, never a panic: the checker
+/// typed every value against the same schema and refused a jitter in a settings file, so
+/// that arm is unreachable.
+fn companion_settings(
+    schema: Option<&afkd_lang::schema::Schema>,
+    written: &[(String, afkd_lang::ir::SettingValue)],
+) -> serde_json::Value {
+    let mut settings = serde_json::Map::new();
+    for key in schema.map(|s| s.keys.as_slice()).unwrap_or_default() {
+        let value = match written.iter().find(|(name, _)| *name == key.name) {
+            Some((_, value)) => setting_value(value),
+            None => key.default.clone(),
+        };
+        if let Some(json) = value.and_then(|v| pluginaction::to_json(&v, &key.ty)) {
+            settings.insert(key.name.clone(), json);
+        }
+    }
+    serde_json::Value::Object(settings)
+}
+
+/// A setting a companion's file writes, as the value [`pluginaction::to_json`] types: an
+/// enum word as its text. `None` for what a settings file cannot hold.
+fn setting_value(value: &afkd_lang::ir::SettingValue) -> Option<afkd_lang::Value> {
+    use afkd_lang::ir::SettingValue;
+    Some(match value {
+        SettingValue::Value(value) => value.clone(),
+        SettingValue::Word(word) => afkd_lang::Value::Str(word.clone()),
+        SettingValue::List(items) => {
+            afkd_lang::Value::List(items.iter().map(setting_value).collect::<Option<_>>()?)
+        }
+        SettingValue::Tree(settings) => afkd_lang::Value::Map(
+            settings
+                .entries
+                .iter()
+                .map(|s| Some((s.key.clone(), setting_value(&s.value)?)))
+                .collect::<Option<_>>()?,
+        ),
+        SettingValue::Jitter(..) | SettingValue::Ref(_) | SettingValue::Code(_) => return None,
+    })
 }
 
 /// Build the trigger for a plugin-provided kind (ADR-0082 §6): validate its block against
@@ -1496,6 +1567,9 @@ pub(crate) fn build_worker_router(
 mod tests {
     use std::time::Duration;
 
+    use afkd_config::Companion;
+    use afkd_lang::ir::SettingValue;
+
     use super::*;
 
     /// A minimal agent naming `worker_kind` with empty (all-optional) settings — enough
@@ -2062,6 +2136,166 @@ mod tests {
             ["webui"],
             "a provider, a conf pack and an unknown name each contribute nothing"
         );
+    }
+
+    /// A v2 config's companion, `install` with the file values `settings`.
+    fn v2_companion(install: &str, settings: &[(&str, SettingValue)]) -> Companion {
+        Companion {
+            install: install.into(),
+            settings: settings
+                .iter()
+                .map(|(key, value)| (key.to_string(), value.clone()))
+                .collect(),
+        }
+    }
+
+    /// A v2 config runs every installed companion by its install name, its `hello`
+    /// settings typed by the manifest's `[config]` schema: the file's values as a proto 2
+    /// action's arguments cross, and each unwritten key's default. The file is rich — a
+    /// two-item list, a map, a unicode/wide string, an enum word, a bool and a duration —
+    /// the shapes the JSON table maps.
+    #[test]
+    fn companion_specs_runs_every_v2_companion_with_typed_settings() {
+        use afkd_lang::Value;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path();
+        let plant = |dir: &str, body: &str| {
+            std::fs::create_dir_all(root.join(dir)).expect("plugin dir");
+            std::fs::write(root.join(dir).join("afkd-plugin.toml"), body).expect("manifest");
+        };
+        plant(
+            "@acme/webui",
+            "name = \"@acme/webui\"\nversion = \"0.2.0\"\nproto = 2\nshape = \"companion\"\n\
+             source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
+             [[config.setting]]\nname = \"port\"\ntype = \"int\"\ndefault = 8770\n\
+             [[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
+             [[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
+             [[config.setting]]\nname = \"limits\"\ntype = \"map[int]\"\n\
+             [[config.setting]]\nname = \"title\"\ntype = \"string\"\n\
+             [[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
+             values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
+             [[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n",
+        );
+        // A proto 2 companion declaring no `[config]`: it runs, and is told nothing.
+        plant(
+            "@acme/bare",
+            "name = \"@acme/bare\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"companion\"\n\
+             source = \"/srv/bare\"\nexec = \"bare\"\n",
+        );
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(root);
+        assert!(faults.is_empty(), "{faults:?}");
+        let providers = ProviderRegistry::with_plugins(plugins);
+
+        let text = |t: &str| Value::Str(t.into());
+        let written = |refresh: i64| {
+            v2_companion(
+                "@acme/webui",
+                &[
+                    ("refresh", SettingValue::Value(Value::Duration(refresh))),
+                    (
+                        "allow",
+                        SettingValue::Value(Value::List(vec![text("10.0.0.1"), text("::1")])),
+                    ),
+                    (
+                        "limits",
+                        SettingValue::Value(Value::Map(BTreeMap::from([
+                            ("burst".into(), Value::Int(20)),
+                            ("rate".into(), Value::Int(5)),
+                        ]))),
+                    ),
+                    ("title", SettingValue::Value(text("監視サービス — afkd"))),
+                    ("theme", SettingValue::Word("light".into())),
+                    ("verbose", SettingValue::Value(Value::Bool(true))),
+                ],
+            )
+        };
+        let config = Config {
+            companions: vec![v2_companion("@acme/bare", &[]), written(60_000)],
+            ..Config::default()
+        };
+        let specs = companion_specs(&providers, &config);
+        let [bare, webui] = specs.as_slice() else {
+            panic!("two companions: {specs:?}");
+        };
+        assert_eq!(bare.name, "@acme/bare");
+        assert_eq!(bare.settings, serde_json::json!({}));
+        assert_eq!(webui.name, "@acme/webui");
+        assert_eq!(webui.proto, plugins::PROTO_V2);
+        assert_eq!(webui.dir, root.join("@acme/webui"));
+        assert_eq!(webui.exec, root.join("@acme/webui/bin/webui"));
+        assert_eq!(
+            webui.settings,
+            serde_json::json!({
+                // Unwritten, so its default.
+                "port": 8770,
+                "refresh": 60000,
+                "allow": ["10.0.0.1", "::1"],
+                "limits": {"burst": 20, "rate": 5},
+                "title": "監視サービス — afkd",
+                "theme": "light",
+                "verbose": true,
+            }),
+        );
+
+        // With no file at all: the defaults, and a key with none is left out.
+        let fileless = Config {
+            companions: vec![v2_companion("@acme/webui", &[])],
+            ..Config::default()
+        };
+        assert_eq!(
+            companion_specs(&providers, &fileless)[0].settings,
+            serde_json::json!({"port": 8770, "refresh": 30000, "theme": "dark"}),
+        );
+
+        // `refresh 1m` and `refresh 60s` both reach here as 60 000 ms (lowered by value), so
+        // only a changed value is a different spec — the reload's whole diff.
+        let changed = Config {
+            companions: vec![v2_companion("@acme/bare", &[]), written(90_000)],
+            ..Config::default()
+        };
+        assert_eq!(
+            companion_specs(&providers, &config),
+            specs,
+            "the fold is a pure function of the config"
+        );
+        assert_ne!(companion_specs(&providers, &changed), specs);
+
+        // A v1 block and a v2 companion in one config both come back, the block first.
+        let both = Config {
+            plugins: load_src("plugin @acme/webui { port 8771 }\n").plugins,
+            companions: vec![v2_companion("@acme/bare", &[])],
+            ..Config::default()
+        };
+        let names: Vec<String> = companion_specs(&providers, &both)
+            .into_iter()
+            .map(|s| s.name)
+            .collect();
+        assert_eq!(names, ["@acme/webui", "@acme/bare"]);
+    }
+
+    /// A companion placed flat, `plugins/webui/`, is `webui` to the registry but
+    /// `@local/webui` to a v2 config, which names it through `lang_installed`. The v2 fold
+    /// resolves it by that install name, so it starts rather than being silently skipped.
+    #[test]
+    fn a_flat_directory_companion_starts_under_its_local_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let providers = registry_with_three_shapes(tmp.path());
+        assert!(
+            providers.installed_plugin("@local/webui").is_none(),
+            "the v1 lookup is by directory name"
+        );
+        let config = Config {
+            companions: vec![v2_companion("@local/webui", &[])],
+            ..Config::default()
+        };
+        let specs = companion_specs(&providers, &config);
+        let [spec] = specs.as_slice() else {
+            panic!("one companion: {specs:?}");
+        };
+        assert_eq!(spec.name, "@local/webui");
+        assert_eq!(spec.dir, tmp.path().join("webui"));
+        assert_eq!(spec.proto, plugins::PROTO_V1);
+        assert_eq!(spec.settings, serde_json::json!({}));
     }
 
     /// A companion's block and a provider's `trigger` block are validated by the **same**

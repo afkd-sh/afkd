@@ -19,6 +19,8 @@
 //! - **A templated name** read in code is its expansion when the index is known at load,
 //!   and a [`Expr::Group`] indexed at run time otherwise, so a key no expansion has fails
 //!   the run, not the load (the checker does not judge it there either).
+//! - **Every installed companion is an item** (§16.1), whether or not a file configures
+//!   it: installing one is what runs it, so one with no file is there with no settings.
 //! - **A fault the checker should have caught** is an error too, never a panic: the
 //!   builder then returns every error it met, and no program.
 
@@ -27,7 +29,7 @@ use std::path::Path;
 use std::ptr;
 
 use super::{
-    Agent, Arg, Block, Callee, Code, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
+    Agent, Arg, Block, Callee, Code, Companion, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
     ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting, SettingValue,
     Settings, Stmt, StmtKind,
 };
@@ -38,7 +40,7 @@ use crate::consts::{
 };
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
-use crate::package::{self, FileDiagnostic, FileId, LoadedFile};
+use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::resolve::{flatten, member_key, Declared, Resolved, Target, TopName};
 use crate::schema::{self, Schema, ValueType};
 use crate::stdlib;
@@ -77,6 +79,7 @@ pub fn build<'p>(
             }
         }
     }
+    builder.companions();
     if builder.diags.is_empty() {
         Ok(builder.out)
     } else {
@@ -215,6 +218,44 @@ impl<'a> Builder<'a> {
                     settings,
                 });
             }
+        }
+    }
+
+    /// Every installed companion (§16.1), by install name, with what its config file
+    /// sets when its manifest declares a schema to read it against (§16.4).
+    fn companions(&mut self) {
+        let mut installed: Vec<_> = self
+            .opts
+            .installed
+            .iter()
+            .filter(|p| p.shape == PluginShape::Companion)
+            .collect();
+        installed.sort_by(|a, b| a.name.cmp(&b.name));
+        for plugin in installed {
+            let schema = self
+                .opts
+                .schemas
+                .plugin(&plugin.name)
+                .and_then(|p| p.config.as_ref());
+            let settings = match (self.program.plugin_configs.get(&plugin.name), schema) {
+                (Some(file), Some(_)) => match schema::file_settings(file, self.opts.env) {
+                    Ok(settings) => settings,
+                    Err(diagnostic) => {
+                        if let Some(id) = file.file {
+                            self.diags.push(FileDiagnostic {
+                                file: id,
+                                diagnostic,
+                            });
+                        }
+                        Settings::default()
+                    }
+                },
+                _ => Settings::default(),
+            };
+            self.out.companions.push(Companion {
+                install: plugin.name.clone(),
+                settings,
+            });
         }
     }
 

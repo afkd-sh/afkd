@@ -1138,6 +1138,16 @@ impl Plugins {
         self.installed.iter().find(|p| p.name == name)
     }
 
+    /// The installed plugin a v2 config names `install`, if one is — by its install name as
+    /// [`Self::lang_installed`] gives it, so a flat `webui/` answers to `@local/webui`. The
+    /// inverse of `lang_installed`, and the lookup every v2 name goes through:
+    /// [`Self::installed_by_name`] is the v1 `plugin` block's byte-exact directory lookup.
+    pub(crate) fn installed_by_install_name(&self, install: &str) -> Option<&InstalledPlugin> {
+        self.installed
+            .iter()
+            .find(|p| install_name(&p.name) == install)
+    }
+
     /// Every installed plugin's name, in discovery order — the candidate set for a
     /// "did you mean …?" hint on a `plugin` block naming nothing installed.
     pub(crate) fn installed_names(&self) -> Vec<&str> {
@@ -2262,6 +2272,27 @@ durations = ["refresh"]
             .map(|p| p.name)
             .collect();
         assert_eq!(lang, ["@local/kanban", "@local/linear", "@local/webui"]);
+        // …and every name `lang_installed` gives resolves back through the install-name
+        // lookup, the flat directory included; its directory name is the v1 lookup's alone.
+        for install in &lang {
+            assert!(
+                plugins.installed_by_install_name(install).is_some(),
+                "{install} resolves"
+            );
+        }
+        assert_eq!(
+            plugins
+                .installed_by_install_name("@local/webui")
+                .map(|p| p.name.as_str()),
+            Some("webui")
+        );
+        assert_eq!(
+            plugins
+                .installed_by_install_name("@local/kanban")
+                .map(|p| p.name.as_str()),
+            Some("@local/kanban")
+        );
+        assert!(plugins.installed_by_install_name("webui").is_none());
         // Only the proto 2 plugin has a schema for a v2 config.
         assert_eq!(
             plugins.lang_schemas().keys().collect::<Vec<_>>(),

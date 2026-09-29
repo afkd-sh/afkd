@@ -8,10 +8,11 @@ use std::path::Path;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{
-    Arg, Callee, DefRef, Expr, Iter, Kind, Part, Program, SettingValue, Settings, StmtKind,
+    Arg, Callee, Companion, DefRef, Expr, Iter, Kind, Part, Program, Setting, SettingValue,
+    Settings, StmtKind,
 };
 use afkd_lang::{Deferred, Piece, Value};
-use support::{build_ir, config_dir, provider};
+use support::{build_ir, companion, config_dir, provider};
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -486,6 +487,65 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         panic!("one discuss_task");
     };
     assert_eq!(prompt.origin.package, "afkd");
+}
+
+#[test]
+fn every_installed_companion_is_an_item() {
+    // One companion with a schema and a file, one with a file but no schema, one with
+    // neither, and a provider, installed out of name order.
+    let dir = config_dir(&[
+        ("main.afkd", "package main\n"),
+        (
+            "plugins/@examples/web_ui.afkd",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\n\ntheme dark\ntoken env.WEB_UI_TOKEN\n",
+        ),
+        ("plugins/@local/quiet.afkd", "volume 3\n"),
+    ]);
+    let installed = [
+        companion(dir.path(), "@local/quiet"),
+        provider(dir.path(), "@test/kanban"),
+        companion(dir.path(), "@examples/web_ui"),
+        companion(dir.path(), "@acme/bare"),
+    ];
+    let program = build_ir(
+        dir.path(),
+        &installed,
+        &[("WEB_UI_TOKEN", "d6f1c0de-web-ui — 監視")],
+    )
+    .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+    let setting = |key: &str, value: SettingValue, line: usize| Setting {
+        key: key.into(),
+        value,
+        line,
+    };
+    assert_eq!(
+        program.companions,
+        [
+            Companion {
+                install: "@acme/bare".into(),
+                settings: Settings::default(),
+            },
+            Companion {
+                install: "@examples/web_ui".into(),
+                settings: Settings {
+                    entries: vec![
+                        setting("port", SettingValue::Value(Value::Int(8080)), 2),
+                        setting("theme", SettingValue::Word("dark".into()), 4),
+                        setting(
+                            "token",
+                            SettingValue::Value(text("d6f1c0de-web-ui — 監視")),
+                            5,
+                        ),
+                    ],
+                },
+            },
+            // Its file was warned about and is ignored: it has no schema to read it by.
+            Companion {
+                install: "@local/quiet".into(),
+                settings: Settings::default(),
+            },
+        ]
+    );
 }
 
 #[test]

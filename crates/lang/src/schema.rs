@@ -1223,6 +1223,20 @@ pub fn top_settings(
     }
 }
 
+/// Reads settings-only `file`, which checked clean, as what it sets: a bare word as a
+/// word, every other value evaluated, `env.NAME` read from `env` (§16.4).
+pub(crate) fn file_settings(
+    file: &SettingsFile,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<ir::Settings, Diagnostic> {
+    let cx = FileCx {
+        file,
+        env,
+        diags: Vec::new(),
+    };
+    cx.settings(file.body.settings.iter())
+}
+
 /// Checks settings-only `file` against `schema`: its values are literals and `env.NAME`
 /// only (§16.4, §17.2).
 pub(crate) fn check_file(

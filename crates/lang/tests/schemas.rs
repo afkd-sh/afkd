@@ -18,11 +18,8 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::ir::{Setting, SettingValue as IrValue, Settings};
-use afkd_lang::{
-    check_top, parse_settings, top_settings, InstalledPlugin, PluginShape, SettingsFile,
-    SourceFile, Value,
-};
-use support::{assert_text, assert_typecheck, config_dir, provider};
+use afkd_lang::{check_top, parse_settings, top_settings, SettingsFile, SourceFile, Value};
+use support::{assert_text, assert_typecheck, companion, config_dir, provider};
 
 /// The main file of a tree whose package `afkd` holds the files under test.
 const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"afkd\"\n");
@@ -34,15 +31,6 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
     ("KANBAN_TOKEN", "token"),
     ("GH_TOKEN", "ghp_x"),
 ];
-
-/// Companion plugin `name` installed under `dir`'s `plugins/`.
-fn companion(dir: &Path, name: &str) -> InstalledPlugin {
-    InstalledPlugin {
-        name: name.into(),
-        dir: dir.join("plugins").join(name),
-        shape: PluginShape::Companion,
-    }
-}
 
 #[test]
 fn the_complete_example_checks_clean_against_the_kanban_double() {

@@ -40,7 +40,7 @@ use afkd_lang::{Deferred, Piece, Value};
 use crate::grammar::RawInstances;
 use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
-    Agent, BindSetting, Config, EnvBinding, KeysSetting, Queue, QueuePriority, QueueRef,
+    Agent, BindSetting, Companion, Config, EnvBinding, KeysSetting, Queue, QueuePriority, QueueRef,
     RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, TriggerHook, Workflow, HOOK_SLOTS,
 };
 use crate::raw::Located;
@@ -141,6 +141,7 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
             .enumerate()
             .map(|(order, queue)| lowering.queue(queue, order))
             .collect(),
+        companions: program.companions.iter().map(lower_companion).collect(),
         runs_dir,
         bind,
         ..Config::default()
@@ -149,6 +150,20 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
         Ok(config)
     } else {
         Err(lowering.errors)
+    }
+}
+
+/// An installed companion, its settings kept typed: they go to the plugin as JSON, not
+/// through a v1 settings tree.
+fn lower_companion(companion: &ir::Companion) -> Companion {
+    Companion {
+        install: companion.install.clone(),
+        settings: companion
+            .settings
+            .entries
+            .iter()
+            .map(|setting| (setting.key.clone(), setting.value.clone()))
+            .collect(),
     }
 }
 

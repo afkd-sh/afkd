@@ -1,7 +1,9 @@
 //! End-to-end **companion plugins** against the real binary (ADR-0082 §1/§7): a controlled
 //! `$HOME`, a hand-placed (or really installed) companion, a headless daemon, and the one
 //! question the shape exists to answer — does naming a plugin in a `plugin NAME { … }` block
-//! make the daemon run it, and only then.
+//! make the daemon run it, and only then. Under a v2 config the answer moves (lang-v2
+//! §16.1/§16.4): installing a companion runs it, with settings from its
+//! `plugins/@scope/name.afkd`, and the `v2_*` legs below drive that half.
 //!
 //! `e2e_plugins.rs` drives the *provider* halves of the same protocol, and `e2e_install.rs`
 //! drives the verbs that place a tree; this suite is the lifecycle in between. Everything is
@@ -84,7 +86,7 @@ fn set_executable(path: &Path) {
     std::fs::set_permissions(path, perms).expect("chmod");
 }
 
-/// The cooperative companion: it answers `hello`, **attaches to the socket the daemon told
+/// The cooperative companion: it answers `hello` in the protocol it was greeted in, **attaches to the socket the daemon told
 /// it about** as any control client does (ADR-0060), appends everything it learned to
 /// `$HOME/hello.jsonl`, and then parks on stdin — appending to `$HOME/shutdown.log` when it
 /// reads EOF, which is the daemon's shutdown signal.
@@ -96,7 +98,7 @@ fn cooperative_companion() -> String {
      import json, os, socket, sys\n\
      home = os.environ['HOME']\n\
      hello = json.loads(sys.stdin.readline())\n\
-     sys.stdout.write(json.dumps({'ok': True, 'proto': 1}) + '\\n')\n\
+     sys.stdout.write(json.dumps({'ok': True, 'proto': hello['proto']}) + '\\n')\n\
      sys.stdout.flush()\n\
      welcome = None\n\
      try:\n\
@@ -632,4 +634,378 @@ fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
         "the daemon must come up despite the refusal:\n{stderr}"
     );
     assert_eq!(out.status.code(), Some(0), "and drain cleanly:\n{stderr}");
+}
+
+// --- v2: installing runs it ----------------------------------------------------------
+
+/// A v2 `main.afkd` with one idle service and nothing about a companion: under v2 no
+/// config line names one (lang-v2 §16.1).
+const V2_MAIN: &str = "package main\n\n\
+     tick :: service(interval) {\n  every 1h\n\n  on_run {\n    $ true\n  }\n}\n";
+
+/// A proto 2 companion's manifest, `name`, with typed `[[config.setting]]`s covering each
+/// shape the `hello` JSON table maps: an int (`required`, or defaulted), a defaulted
+/// duration, a list, a string, a defaulted enum, a bool, and a string read from the
+/// daemon's environment.
+fn v2_manifest(name: &str, required: bool) -> String {
+    let port = match required {
+        true => "required = true",
+        false => "default = 8770",
+    };
+    format!(
+        "name = \"{name}\"\nversion = \"0.2.0\"\nproto = 2\nshape = \"companion\"\n\
+         source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
+         \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\n{port}\n\
+         \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
+         \n[[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
+         \n[[config.setting]]\nname = \"title\"\ntype = \"string\"\n\
+         \n[[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
+         values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
+         \n[[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n\
+         \n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n"
+    )
+}
+
+/// A home whose config directory holds [`V2_MAIN`] and nothing else.
+fn v2_home() -> tempfile::TempDir {
+    let home = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    std::fs::write(main_afkd(home.path()), V2_MAIN).expect("write main.afkd");
+    home
+}
+
+/// Hand-place a companion at `<config dir>/plugins/<name>/` with `manifest` and the
+/// [`cooperative_companion`] as its program.
+fn place_v2_companion(home: &Path, name: &str, manifest: &str) {
+    let dir = plugins_root(home).join(name);
+    std::fs::create_dir_all(dir.join("bin")).expect("mk the plugin dir");
+    std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("manifest");
+    let exec = dir.join("bin").join("webui");
+    std::fs::write(&exec, cooperative_companion()).expect("exec");
+    set_executable(&exec);
+}
+
+/// Write `<config dir>/plugins/<name>.afkd`, the file a v2 companion reads (§16.4).
+fn write_plugin_file(home: &Path, name: &str, body: &str) {
+    let path = plugins_root(home).join(format!("{name}.afkd"));
+    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the scope dir");
+    std::fs::write(path, body).expect("write the plugin file");
+}
+
+/// A realistic `plugins/@local/webui.afkd`: a comment, a two-item list with an IPv6
+/// address, a wide-glyph title with an escaped line break, an enum word, a bool, and a
+/// token read from the daemon's environment — with `port` at `port` and `refresh` as
+/// written.
+fn webui_file(port: u16, refresh: &str) -> String {
+    format!(
+        "// ~/.config/afkd/plugins/@local/webui.afkd\n\
+         port    {port}\n\
+         refresh {refresh}\n\
+         allow   [ \"10.0.0.1\", \"::1\" ]\n\
+         title   \"監視サービス — afkd\\n第二行\"\n\
+         theme   light\n\
+         verbose true\n\
+         token   env.WEBUI_TOKEN\n"
+    )
+}
+
+/// The token [`webui_file`] reads from the daemon's environment.
+const WEBUI_TOKEN: (&str, &str) = ("WEBUI_TOKEN", "d6f1c0de-トークン");
+
+#[test]
+fn a_v2_companion_starts_on_install_with_its_manifest_defaults() {
+    // Installed and no file: it runs, and its `hello` carries the manifest's defaults typed
+    // — the unwritten keys with no default absent. Removing the install stops it on the next
+    // reload: under v2 the install set is the configuration.
+    if !python3_available() {
+        eprintln!("skipping: python3 is not on PATH, and the companion is python");
+        return;
+    }
+    let home = v2_home();
+    place_v2_companion(
+        home.path(),
+        "@acme/webui",
+        &v2_manifest("@acme/webui", false),
+    );
+
+    let daemon = spawn_headless_streaming(home.path(), &[]);
+    assert!(
+        daemon.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(20)),
+        "the daemon never reached its banner"
+    );
+    let seen = wait_for_hellos(home.path(), 1, Duration::from_secs(20));
+    assert_eq!(
+        seen.len(),
+        1,
+        "the installed companion never got its `hello`"
+    );
+    let hello = &seen[0]["hello"];
+    assert_eq!(
+        hello["name"], "@acme/webui",
+        "its install name crosses: {hello}"
+    );
+    assert_eq!(hello["proto"], 2);
+    assert_eq!(
+        hello["settings"],
+        serde_json::json!({"port": 8770, "refresh": 30000, "theme": "dark"}),
+        "the manifest's defaults, typed, and nothing else"
+    );
+    assert_eq!(
+        seen[0]["welcome"]["afkd"], "welcome",
+        "the companion's own attach was not welcomed: {}",
+        seen[0]["welcome"]
+    );
+    let pid = seen[0]["pid"].as_i64().expect("pid") as i32;
+
+    // Uninstalled, then reloaded: it stops.
+    std::fs::remove_dir_all(plugins_root(home.path()).join("@acme").join("webui"))
+        .expect("remove the install");
+    daemon.signal(libc::SIGHUP);
+    let log = wait_for_daemon_log(
+        home.path(),
+        "companion `@acme/webui` stopped",
+        Duration::from_secs(20),
+    );
+    let gone = std::time::Instant::now() + Duration::from_secs(10);
+    while proc_live(pid) && std::time::Instant::now() < gone {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(Duration::from_secs(20));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert!(
+        stderr.contains("supervising 1 service(s), 1 companion(s)"),
+        "the boot banner must count the installed companion:\n{stderr}"
+    );
+    assert!(
+        log.contains("companion @acme/webui: started"),
+        "the daemon log never named the start:\n{log}"
+    );
+    assert!(
+        log.contains("companion `@acme/webui` stopped (no longer configured)"),
+        "the reload must narrate the stop:\n{log}"
+    );
+    assert!(!proc_live(pid), "an uninstalled companion is still running");
+    assert_eq!(out.status.code(), Some(0), "a clean drain:\n{stderr}");
+}
+
+#[test]
+fn a_v2_companion_reads_its_settings_file_and_restarts_when_it_changes() {
+    // Installed through the real verb — unscoped, so `@local/webui` — and configured by
+    // `plugins/@local/webui.afkd`. The file's values cross typed; a respelled duration
+    // under a new comment is the same value and bounces nothing; a changed port restarts it.
+    if !python3_available() {
+        eprintln!("skipping: python3 is not on PATH, and the companion is python");
+        return;
+    }
+    let home = v2_home();
+    let source = home.path().join("sources").join("webui");
+    std::fs::create_dir_all(source.join("bin")).expect("mk source");
+    std::fs::write(source.join("afkd-plugin.toml"), v2_manifest("webui", true)).expect("manifest");
+    let exec = source.join("bin").join("webui");
+    std::fs::write(&exec, cooperative_companion()).expect("exec");
+    set_executable(&exec);
+    let installed = run_subcommand_args(home.path(), &["install", "sources/webui"]);
+    assert_eq!(
+        installed.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&installed.stdout),
+        String::from_utf8_lossy(&installed.stderr)
+    );
+    write_plugin_file(home.path(), "@local/webui", &webui_file(8771, "1m"));
+
+    let daemon = spawn_headless_streaming_with_env(home.path(), &[], &[WEBUI_TOKEN]);
+    let seen = wait_for_hellos(home.path(), 1, Duration::from_secs(20));
+    assert_eq!(seen.len(), 1, "the installed companion never started");
+    let hello = &seen[0]["hello"];
+    assert_eq!(hello["name"], "@local/webui");
+    assert_eq!(hello["proto"], 2);
+    assert_eq!(
+        hello["settings"],
+        serde_json::json!({
+            "port": 8771,
+            "refresh": 60000,
+            "allow": ["10.0.0.1", "::1"],
+            "title": "監視サービス — afkd\n第二行",
+            "theme": "light",
+            "verbose": true,
+            "token": "d6f1c0de-トークン",
+        }),
+        "the file's values, typed by the manifest"
+    );
+    let first = seen[0]["pid"].as_i64().expect("pid") as i32;
+
+    let rewrite = |body: String| {
+        write_plugin_file(home.path(), "@local/webui", &body);
+        daemon.signal(libc::SIGHUP);
+    };
+
+    // A comment and `1m` respelled `60s`: the same companion. The barrier is the reload
+    // summary itself, so "no second hello" is read after the reload finished.
+    rewrite(format!(
+        "// respelled, same value\n{}",
+        webui_file(8771, "60s")
+    ));
+    let log = wait_for_daemon_log_count(
+        home.path(),
+        "reload: Config reloaded",
+        1,
+        Duration::from_secs(20),
+    );
+    assert!(
+        log.contains("reload: Config reloaded"),
+        "the daemon never finished the first reload:\n{log}"
+    );
+    assert_eq!(
+        hellos(home.path()).len(),
+        1,
+        "a comment and `60s` for `1m` restarted the child; it is the same value"
+    );
+    assert!(proc_live(first), "and the same child is still running");
+
+    // A changed port restarts it, and the new settings cross.
+    rewrite(webui_file(8772, "60s"));
+    let seen = wait_for_hellos(home.path(), 2, Duration::from_secs(20));
+    let log = wait_for_daemon_log(
+        home.path(),
+        "companion `@local/webui` restarted",
+        Duration::from_secs(10),
+    );
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(Duration::from_secs(20));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert_eq!(
+        seen.len(),
+        2,
+        "the port change did not restart it:\n{stderr}"
+    );
+    assert_eq!(seen[1]["hello"]["settings"]["port"], 8772);
+    assert_ne!(
+        seen[1]["pid"].as_i64().expect("pid") as i32,
+        first,
+        "a restart is a new child"
+    );
+    assert!(
+        log.contains("companion `@local/webui` restarted (settings changed)"),
+        "the reload must narrate the restart:\n{log}"
+    );
+    assert_eq!(
+        log.matches("restarted (settings changed)").count(),
+        1,
+        "only the port change restarted it:\n{log}"
+    );
+}
+
+#[test]
+fn a_v2_companion_missing_a_required_key_is_refused() {
+    // `port` is required: with no file, and with a file that leaves it out, `validate`
+    // names it and the daemon refuses to start — nothing is spawned.
+    let home = v2_home();
+    place_v2_companion(
+        home.path(),
+        "@acme/webui",
+        &v2_manifest("@acme/webui", true),
+    );
+
+    let out = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "validate passed:\n{stderr}");
+    assert!(
+        stderr.contains(
+            "main.afkd:1:1: error: missing required setting \"port\" for plugin @acme/webui, \
+             which has no config file"
+        ),
+        "validate must name the key and the plugin:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: create plugins/@acme/webui.afkd and set port there"),
+        "and say where it goes:\n{stderr}"
+    );
+
+    let daemon = spawn_headless_streaming(home.path(), &[]);
+    let out = daemon.reap(Duration::from_secs(20));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "the daemon started:\n{stderr}");
+    assert!(
+        stderr.contains("missing required setting \"port\" for plugin @acme/webui"),
+        "the daemon's refusal names the key:\n{stderr}"
+    );
+    assert!(
+        !home.path().join("hello.jsonl").exists(),
+        "a refused config spawned the companion"
+    );
+
+    // A file that sets every other key still misses `port`, now reported at the file.
+    write_plugin_file(
+        home.path(),
+        "@acme/webui",
+        "// plugins/@acme/webui.afkd\ntheme   light\nallow   [ \"::1\" ]\n",
+    );
+    let out = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_ne!(out.status.code(), Some(0), "validate passed:\n{stderr}");
+    assert!(
+        stderr.contains(
+            "plugins/@acme/webui.afkd:1:1: error: missing required setting \"port\" for plugin \
+             @acme/webui\n"
+        ),
+        "validate must name the key at the file:\n{stderr}"
+    );
+}
+
+#[test]
+fn an_orphan_v2_plugin_file_is_a_warning_and_ignored() {
+    // A file for a plugin nobody installed, and one for a companion with no config schema:
+    // each is a warning, never an error, and ignored — the schema-less companion still runs,
+    // told nothing, and the orphan starts nothing.
+    let home = v2_home();
+    write_plugin_file(home.path(), "@acme/ghost", "haunt true\n");
+    place_v2_companion(
+        home.path(),
+        "@acme/bare",
+        "name = \"@acme/bare\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"companion\"\n\
+         source = \"/srv/bare\"\nexec = \"bin/webui\"\n",
+    );
+    write_plugin_file(home.path(), "@acme/bare", "volume 3\ntitle \"監視\"\n");
+
+    let out = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "warnings only:\n{stderr}");
+    for warning in [
+        "plugins/@acme/ghost.afkd:1:1: warning: no plugin @acme/ghost is installed, so this \
+         file is ignored",
+        "plugins/@acme/bare.afkd:1:1: warning: plugin @acme/bare has no config schema, so \
+         this file is ignored",
+    ] {
+        assert!(stderr.contains(warning), "no `{warning}`:\n{stderr}");
+    }
+
+    if !python3_available() {
+        eprintln!("skipping the daemon half: python3 is not on PATH, and the companion is python");
+        return;
+    }
+    let daemon = spawn_headless_streaming(home.path(), &[]);
+    let seen = wait_for_hellos(home.path(), 1, Duration::from_secs(20));
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(Duration::from_secs(20));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+
+    assert_eq!(
+        seen.len(),
+        1,
+        "the schema-less companion never started:\n{stderr}"
+    );
+    assert_eq!(seen[0]["hello"]["name"], "@acme/bare");
+    assert_eq!(
+        seen[0]["hello"]["settings"],
+        serde_json::json!({}),
+        "its ignored file tells it nothing"
+    );
+    assert!(
+        stderr.contains("supervising 1 service(s), 1 companion(s)"),
+        "the orphan file started nothing:\n{stderr}"
+    );
 }

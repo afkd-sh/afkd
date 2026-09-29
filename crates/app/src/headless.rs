@@ -387,10 +387,11 @@ pub fn run_headless(
     // its own host-gated twin for the same reason.
     reporter.set_lanes(Arc::clone(&queues) as Arc<dyn crate::host::QueueLanes>);
 
-    // The companion set (ADR-0082 §1/§7): one child per `plugin NAME { … }` block, started
-    // **after** the socket is bound — a companion's whole purpose is that socket — and
-    // before the supervisor runs. It sits here rather than lower because `attach_build`
-    // below moves `providers` into an `Arc`, and this is the last point it is borrowable.
+    // The companion set (ADR-0082 §1/§7): one child per `plugin NAME { … }` block, or per
+    // installed companion under a v2 config (lang-v2 §16.1), started **after** the socket is
+    // bound — a companion's whole purpose is that socket — and before the supervisor runs.
+    // It sits here rather than lower because `attach_build` below moves `providers` into an
+    // `Arc`, and this is the last point it is borrowable.
     //
     // **No socket, no companions**: a child told nothing would spin against a path that does
     // not exist, so the degraded daemon says so in its log, by name, and starts none.
@@ -809,13 +810,13 @@ fn headless_reload(
                 log_detail(BIND_RESTART_NOTICE);
             }
 
-            // The companion set, reconciled to the new config: a block that arrived starts a
-            // child, one that left stops its child, and one whose settings changed **by
-            // value** restarts it. Deliberately not ADR-0028's restart-to-adopt exception —
-            // that rule protects a running service's in-flight work, and a companion has
-            // none. A reload whose staged tree names an uninstalled plugin never reaches
-            // here: `build_selected`'s `validate_plugin_blocks` already refused it and the
-            // live companions are untouched.
+            // The companion set, reconciled to the new config: a block (or a v2 install)
+            // that arrived starts a child, one that left stops its child, and one whose
+            // settings changed **by value** restarts it. Deliberately not ADR-0028's
+            // restart-to-adopt exception — that rule protects a running service's in-flight
+            // work, and a companion has none. A reload whose staged tree names an uninstalled
+            // plugin never reaches here: `build_selected`'s `validate_plugin_blocks` already
+            // refused it and the live companions are untouched.
             if let Some(companions) = companions {
                 let moved = companions.reconcile(companion_specs(&providers, &new));
                 for name in &moved.started {

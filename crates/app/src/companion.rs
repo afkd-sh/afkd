@@ -1,10 +1,12 @@
 //! The **companion supervisor** (ADR-0082 §1/§7): the daemon runs one child per
-//! `plugin NAME { … }` block, keeps it alive, tells it where the control socket is, and
-//! ends it on the way down.
+//! `plugin NAME { … }` block of a v1 config, or per installed companion under a v2 config,
+//! keeps it alive, tells it where the control socket is, and ends it on the way down.
 //!
-//! Installing a companion does not run it; naming it in the config does. That is the whole
-//! trust boundary (§12): a companion is trusted exactly as the config that names it is, and
-//! nothing afkd places on disk is ever a silent code-execution channel.
+//! Under a v1 config, installing a companion does not run it; naming it in the config does.
+//! That is the whole trust boundary (§12): a companion is trusted exactly as the config that
+//! names it is, and nothing afkd places on disk is ever a silent code-execution channel.
+//! Under a v2 config installing it is the opt-in (lang-v2 §16.1): the boundary is the config
+//! directory the operator installed it into, whose `plugins/@scope/name.afkd` configures it.
 //!
 //! One line in, one line out, in the framing §6 already fixes — newline-delimited JSON,
 //! [`MAX_LINE`] capped, unknown fields ignored, `proto` equality:
@@ -201,7 +203,8 @@ impl Restarts {
 /// is not a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CompanionSpec {
-    /// The plugin's name, as the `plugin NAME { … }` block writes it.
+    /// The plugin's name, as the `plugin NAME { … }` block writes it, or a v2 companion's
+    /// install name, `@scope/name`.
     pub(crate) name: String,
     /// The program to spawn — the manifest's `exec`, already joined onto the plugin's own
     /// directory by discovery.
@@ -210,7 +213,8 @@ pub(crate) struct CompanionSpec {
     pub(crate) dir: PathBuf,
     /// The plugin protocol its manifest declares, which `hello` speaks.
     pub(crate) proto: u32,
-    /// The block's tree, lowered the same way a provider's settings are.
+    /// The block's tree, lowered the same way a provider's settings are; for a v2
+    /// companion, its `plugins/@scope/name.afkd` typed by its manifest, defaults filled.
     pub(crate) settings: serde_json::Value,
 }
 

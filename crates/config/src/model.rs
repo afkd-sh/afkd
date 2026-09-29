@@ -42,6 +42,11 @@ pub struct Config {
     /// [`Sandbox`]'s policy; the app layer resolves the name against the plugin tier
     /// and judges the keys against the manifest's `[config]` vocabulary.
     pub plugins: Vec<PluginBlock>,
+    /// The installed **companion** plugins a **v2** config runs (lang-v2 §16.1/§16.4),
+    /// by install name: every one installed, whether or not a file configures it.
+    /// Always empty for a v1 config, whose companions are its [`plugins`](Self::plugins)
+    /// blocks.
+    pub companions: Vec<Companion>,
     /// The process-global root under which every service's run tree lives,
     /// declared by the top-level `runs_dir <path>` directive; `None` (the
     /// default) when omitted, in which case the app anchors runs on the afkd
@@ -1088,6 +1093,20 @@ pub struct Sandbox {
     /// `StripSpans` so it never affects config equality.
     #[strip_spans(span)]
     pub order: usize,
+}
+
+/// One installed **companion** plugin a v2 config runs (lang-v2 §16.1), and what its
+/// `plugins/@scope/name.afkd` sets (§16.4). The settings are the checked file's values as
+/// written, in source order, with no line — so a reload compares a companion by value,
+/// and a comment added to its file is not a change. The app fills the manifest's defaults.
+#[derive(Debug, Clone, PartialEq, Eq, StripSpans)]
+pub struct Companion {
+    /// Its install name, `@scope/name`.
+    #[strip_spans(keep)]
+    pub install: String,
+    /// What its file sets, key by key; empty with no file, or with no config schema.
+    #[strip_spans(keep)]
+    pub settings: Vec<(String, afkd_lang::ir::SettingValue)>,
 }
 
 /// A `plugin NAME { … }` block: the settings one installed **companion** plugin is

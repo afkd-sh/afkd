@@ -7,9 +7,10 @@ use std::fs;
 use std::path::Path;
 
 use afkd_config::{
-    lower, semantically_eq, Config, ConfigLoader, MemoryLoader, SettingsValue, Step, StripSpans,
+    lower, semantically_eq, Companion, Config, ConfigLoader, MemoryLoader, SettingsValue, Step,
+    StripSpans,
 };
-use afkd_lang::ir::{Callee, Expr, StmtKind};
+use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
 use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, ValueType};
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
 
@@ -21,7 +22,8 @@ const WIDE_V1: &str = include_str!("fixtures/wide_v1.conf");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
 /// `card` claims, with a worker kind `fast`. `card` declares a hook afkd runs at no
-/// moment, `on_merged`, beside two it does.
+/// moment, `on_merged`, beside two it does. `@acme/webui` is a companion with a config
+/// schema, for the tests that install it.
 struct TestSchemas {
     plugins: BTreeMap<String, PluginSchema>,
 }
@@ -53,8 +55,28 @@ impl TestSchemas {
             workers: BTreeMap::from([("fast".into(), fast)]),
             ..PluginSchema::default()
         };
+        let webui = PluginSchema {
+            config: Some(Schema::new(vec![
+                Key::new(
+                    "port",
+                    ValueType::Int {
+                        min: 1,
+                        max: 65_535,
+                    },
+                )
+                .required(),
+                Key::new("refresh", ValueType::Duration),
+                Key::new("allow", ValueType::list(ValueType::string())),
+                Key::new("title", ValueType::string()),
+                Key::new("theme", ValueType::words(&["dark", "light"])),
+            ])),
+            ..PluginSchema::default()
+        };
         Self {
-            plugins: BTreeMap::from([("@test/kanban".into(), kanban)]),
+            plugins: BTreeMap::from([
+                ("@test/kanban".into(), kanban),
+                ("@acme/webui".into(), webui),
+            ]),
         }
     }
 }
@@ -87,9 +109,17 @@ fn try_v2(src: &str, vars: &[(&str, &str)]) -> Result<Config, String> {
 /// `dir`'s `main.afkd`, loaded, resolved, checked and built by `afkd_lang` under the
 /// environment `vars`, then lowered: the lowering's errors, or the build's rendered.
 fn lower_dir(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, String> {
-    let installed = installed(dir);
+    lower_installed(dir, &installed(dir), vars)
+}
+
+/// [`lower_dir`] with `installed` in place of [`installed`]'s.
+fn lower_installed(
+    dir: &Path,
+    installed: &[InstalledPlugin],
+    vars: &[(&str, &str)],
+) -> Result<Config, String> {
     let load = LoadOptions {
-        installed: &installed,
+        installed,
         runs_dir: None,
     };
     let program = afkd_lang::load(&dir.join("main.afkd"), &load);
@@ -101,13 +131,13 @@ fn lower_dir(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, String> {
     let resolved = afkd_lang::resolve(
         &program,
         &ResolveOptions {
-            installed: &installed,
+            installed,
             env: &env,
         },
     );
     let schemas = TestSchemas::new();
     let opts = CheckOptions {
-        installed: &installed,
+        installed,
         schemas: &schemas,
         env: &env,
     };
@@ -475,4 +505,78 @@ fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
 
     let edited = v2(&body.replace("make all", "make check"), &[]);
     assert!(!semantically_eq(&base, &edited));
+}
+
+/// A config tree whose `plugins/@acme/webui.afkd` is `webui`, lowered with `@acme/webui`
+/// and a schema-less, fileless `@local/bare` installed as companions.
+#[track_caller]
+fn with_companions(webui: &str) -> Config {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    fs::write(dir.path().join("main.afkd"), "package main\n").expect("write main.afkd");
+    fs::create_dir_all(dir.path().join("plugins/@acme")).expect("mkdir plugins/@acme");
+    fs::write(dir.path().join("plugins/@acme/webui.afkd"), webui).expect("write webui.afkd");
+    let companion = |name: &str| InstalledPlugin {
+        name: name.into(),
+        dir: dir.path().join("plugins").join(name),
+        shape: PluginShape::Companion,
+    };
+    let mut installed = installed(dir.path());
+    installed.extend([companion("@local/bare"), companion("@acme/webui")]);
+    lower_installed(
+        dir.path(),
+        &installed,
+        &[("WEBUI_TITLE", "監視サービス — afkd")],
+    )
+    .unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"))
+}
+
+#[test]
+fn every_installed_companion_lowers_with_its_file_by_value() {
+    let file = "port    8771\nrefresh 1m\nallow   [ \"10.0.0.1\", \"::1\" ]\ntitle   env.WEBUI_TITLE\ntheme   light\n";
+    let config = with_companions(file);
+    let text = |t: &str| afkd_lang::Value::Str(t.into());
+    assert_eq!(
+        config.companions,
+        [
+            Companion {
+                install: "@acme/webui".into(),
+                settings: vec![
+                    (
+                        "port".into(),
+                        SettingValue::Value(afkd_lang::Value::Int(8771))
+                    ),
+                    (
+                        "refresh".into(),
+                        SettingValue::Value(afkd_lang::Value::Duration(60_000))
+                    ),
+                    (
+                        "allow".into(),
+                        SettingValue::Value(afkd_lang::Value::List(vec![
+                            text("10.0.0.1"),
+                            text("::1")
+                        ]))
+                    ),
+                    (
+                        "title".into(),
+                        SettingValue::Value(text("監視サービス — afkd"))
+                    ),
+                    ("theme".into(), SettingValue::Word("light".into())),
+                ],
+            },
+            Companion {
+                install: "@local/bare".into(),
+                settings: Vec::new(),
+            },
+        ]
+    );
+    assert!(config.plugins.is_empty(), "no v1 block stands in for one");
+
+    // A comment and a respelled duration move nothing; a changed value does.
+    let commented = with_companions(
+        &format!("// plugins/@acme/webui.afkd\n\n{file}").replace("refresh 1m", "refresh 60s"),
+    );
+    assert_eq!(config, commented);
+    assert!(semantically_eq(&config, &commented));
+    let edited = with_companions(&file.replace("8771", "8772"));
+    assert!(!semantically_eq(&config, &edited));
 }

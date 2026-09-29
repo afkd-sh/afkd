@@ -373,6 +373,8 @@ fn collect_semantic(
             sandboxes: raw.sandboxes,
             queues: raw.queues,
             plugins: raw.plugins,
+            // v1 runs a companion its `plugin` block names; only v2 runs every installed one.
+            companions: Vec::new(),
             runs_dir,
             bind,
             top,

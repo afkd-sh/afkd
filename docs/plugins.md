@@ -38,8 +38,9 @@ Which one do you want?
 - You want to watch or drive a running daemon from something that is not `afkd top`. That
   is a **companion**, and it extends nothing: the daemon runs it alongside itself, and it
   attaches to the daemon's control socket and speaks the same protocol the dashboard and
-  the scripted verbs already speak. You configure it from your `.conf`, with a
-  `plugin NAME { … }` block.
+  the scripted verbs already speak. A v1 `.conf` runs it once a `plugin NAME { … }` block
+  names it; a [v2 config](lang-v2.md) runs every installed companion, configured by its
+  `plugins/@scope/name.afkd`.
 - You want to ship a working recipe — a service, a sandbox policy, a set of agents — for
   someone to drop into their config. That is a **conf pack**, and it runs nothing.
 
@@ -321,7 +322,7 @@ the run, and every action's signature.
 |---|---|---|
 | a proto 1 provider | its `[[trigger]]`, `[[worker]]` and `[[command]]` tables | refused at the file's `import` line: it has no proto 2 manifest |
 | a proto 2 provider | nothing — its kinds are not v1 kinds | its `[[kind]]`, `[[action]]`, `[[value]]` and `[[withable]]` tables |
-| a proto 1 companion | its `[config]` lists, from a `plugin NAME { … }` block | nothing — it has no config schema |
+| a proto 1 companion | its `[config]` lists, from a `plugin NAME { … }` block | nothing — it has no config schema, so it runs with `settings` `{}` |
 | a proto 2 companion | its typed `[config]`, as the block's four lists | its typed `[config]`, from `plugins/@scope/name.afkd` |
 
 A proto 2 manifest carrying a proto 1 table — a `[[trigger]]`, a `[[worker]]`, a
@@ -1110,15 +1111,30 @@ A companion extends nothing. It is a client: the daemon starts it beside itself,
 which control socket to attach to, and from there it speaks the same protocol `afkd top`
 and the scripted verbs speak.
 
-**Installing your companion does not run it — the operator naming it in their config
-does.** That is the whole arrangement, and it is worth the one extra line of `.conf`: the
-daemon executes your program, so it may only ever do so because the config it already
-trusts says to.
+**Under a v1 config, installing your companion does not run it — the operator naming it
+in their config does.** That is the whole arrangement, and it is worth the one extra line
+of `.conf`: the daemon executes your program, so it may only ever do so because the config
+it already trusts says to.
 
 ```conf
 plugin webui {
   port 8770
 }
+```
+
+**Under a [v2 config](lang-v2.md), installing is the opt-in** (§16.1): every installed
+companion runs, and there is no block to write. The boundary is the config directory the
+operator installed you into, and your settings sit beside your install directory in
+`plugins/@scope/name.afkd`, checked against your typed `[config]` at load (§16.4). With no
+file you run on your defaults; a missing required setting refuses the config, naming it.
+An unscoped install is `@local/<name>`, so its file is `plugins/@local/<name>.afkd`:
+
+```text
+// ~/.config/afkd/plugins/@acme/webui.afkd
+port    8771
+refresh 1m
+allow   [ "10.0.0.1", "::1" ]
+token   env.WEBUI_TOKEN
 ```
 
 ### Phase 0: the daemon greets you
@@ -1132,6 +1148,21 @@ piped, and sends **one line**, in the same framing the trigger and worker protoc
    "socket":"/home/you/.local/state/afkd/sock",
    "settings":{"port":"8770"}}
 ← {"ok":true,"proto":1}
+```
+
+Under a v2 config, `name` is your install name and `settings` is your file **typed** by
+your manifest's `[config]`, the same table a proto 2 action's arguments cross by: a string
+or an enum word is a string, an int a number, a bool a bool, a duration its whole
+milliseconds, a list an array and a map an object. afkd fills in the default of every
+setting the file leaves out, and a setting with no default that the file leaves out is
+absent. A companion that declares no `[config]` gets `{}`:
+
+```text
+→ {"call":"hello","proto":2,"name":"@acme/webui",
+   "socket":"/home/you/.local/state/afkd/sock",
+   "settings":{"port":8771,"refresh":60000,"allow":["10.0.0.1","::1"],
+               "theme":"dark","token":"…"}}
+← {"ok":true,"proto":2}
 ```
 
 `socket` is the path the daemon **actually bound** — take it, do not re-derive it, or a
@@ -1155,8 +1186,8 @@ stdout or stderr is pumped into the daemon log under `companion <name>: out` / `
 |---|---|
 | your child exits, for any reason | restarts it after 1 s, doubling to a 60 s ceiling; the backoff resets once you have stayed up 60 s |
 | it keeps failing | **parks** you after five consecutive failures with no 60 s of uptime between them, with one daemon-log line naming you and the count. A reload re-arms you |
-| the operator changes your block | restarts you, and only you. Settings are compared **by value** through your manifest's `durations` list, so `refresh 1m` rewritten `refresh 60s` does **not** bounce you |
-| the block is removed, or added | stops you, or starts one |
+| the operator changes your block, or your `plugins/@scope/name.afkd` under a v2 config | restarts you, and only you. Settings are compared **by value** — through your manifest's `durations` list for a block, as typed values for a v2 file — so `refresh 1m` rewritten `refresh 60s`, or a comment added, does **not** bounce you |
+| the block is removed, or added; under a v2 config, you are uninstalled or installed | stops you, or starts one |
 | the daemon shuts down | **closes your stdin.** EOF is your signal: close your listener and your streams. Five seconds later your process group is ended |
 | the daemon's socket never bound | you are not started at all, and the daemon log says so by name — there would be nothing for you to attach to |
 

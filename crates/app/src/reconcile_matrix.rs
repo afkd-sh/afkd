@@ -3307,6 +3307,7 @@ mod surface {
             top,
             keymap,
             plugins,
+            companions,
         } = cfg;
         let walked = "a definition vector: walked element-wise by the per-kind covers below, \
              each of which destructures its own type";
@@ -3342,6 +3343,14 @@ mod surface {
                  nothing here names a service, and the daemon that runs a companion \
                  reconciles it against its own lifecycle rather than a service's — so a \
                  `plugin` edit can never drift one",
+            ),
+            excused(
+                companions,
+                "a v2 config's installed companions and their settings (lang-v2 \
+                 §16.1/§16.4), not any service's: nothing here names a service, and the \
+                 daemon reconciles a companion against its own lifecycle rather than a \
+                 service's — so an install or a `plugins/@scope/name.afkd` edit can never \
+                 drift one, exactly as the `plugins` row above",
             ),
             excused(
                 keymap,
