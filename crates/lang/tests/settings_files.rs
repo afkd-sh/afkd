@@ -128,6 +128,19 @@ on_run { sh("make deploy") }
   hint: code lives in the config tree's services; this file takes `key value` settings
 "#,
     );
+    // A slot, parameters and all, and one with nothing in its body.
+    assert_diagnostics(
+        "on_run(run) {\n  $ echo #{run.id} → 本番\n}\non_stop() { }\n",
+        r#"top.afkd:1:7: error: a settings file holds no code
+on_run(run) {
+      ^^^^^^^
+  hint: code lives in the config tree's services; this file takes `key value` settings
+top.afkd:4:8: error: a settings file holds no code
+on_stop() { }
+       ^^^^^^
+  hint: code lives in the config tree's services; this file takes `key value` settings
+"#,
+    );
     // At any depth, and a block spanning lines is underlined to the end of its first.
     assert_diagnostics(
         "keys {\n  global {\n    quit {\n      notify(\"通知 👋\")\n    }\n  }\n}\n",

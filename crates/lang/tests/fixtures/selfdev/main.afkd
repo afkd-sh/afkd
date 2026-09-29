@@ -1,4 +1,4 @@
 // main.afkd
 package main
 
-import "afkd"
+import "selfdev"

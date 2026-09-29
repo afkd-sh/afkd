@@ -175,12 +175,12 @@ jail  :: sandbox { network none }
 cage  :: sandbox { network host }
 
 wrapped :: service(manual) {
-  on_start {
+  on_start() {
     with sandbox(jail) {
       $ make setup
     }
   }
-  on_run {
+  on_run() {
     with sandbox(jail) {
       $ make
     }
@@ -189,17 +189,17 @@ wrapped :: service(manual) {
 
 overlaid :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
-  on_start {
+  on_start() {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make setup
     }
   }
-  on_run {
+  on_run() {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make
     }
   }
-  on_done {
+  on_done() {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make report
     }
@@ -207,10 +207,10 @@ overlaid :: service(kanban) {
 }
 
 partial :: service(manual) {
-  on_start {
+  on_start() {
     $ make setup
   }
-  on_run {
+  on_run() {
     with sandbox(jail) {
       $ make
     }
@@ -218,12 +218,12 @@ partial :: service(manual) {
 }
 
 different :: service(manual) {
-  on_start {
+  on_start() {
     with sandbox(jail) {
       $ make setup
     }
   }
-  on_run {
+  on_run() {
     with sandbox(cage) {
       $ make
     }

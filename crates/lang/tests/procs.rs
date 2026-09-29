@@ -90,7 +90,7 @@ label :: proc() -> string {
 }
 
 nightly :: service(manual) {
-  on_run {
+  on_run() {
     return 1
   }
 }
@@ -154,6 +154,14 @@ afkd/params.afkd:9:19: error: `scope` cannot be a parameter or return type
 scoped :: proc(s: scope) { }
                   ^^^^^
   hint: result, reply and scope values exist only as locals (lang-v2 §5.1); pass or return the field you need, such as r.ok
+afkd/params.afkd:10:71: error: self is valid only in a service's own slots
+defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
+                                                                      ^^^^
+  hint: a proc takes the service as a parameter, such as s: service, and the slot passes self
+afkd/params.afkd:10:85: error: unknown name "run"
+defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
+                                                                                    ^^^
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
 afkd/params.afkd:6:50: error: positional parameter force follows a named-only one
 ship :: proc(target: string, ~dry: bool = false, force: bool) { }
                                                  ^^^^^
@@ -166,12 +174,6 @@ defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir
 afkd/params.afkd:10:51: error: a default is a load-time value: literals and constants
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                                   ^^^^^^^^^^
-afkd/params.afkd:10:71: error: a default is a load-time value: literals and constants
-defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
-                                                                      ^^^^
-afkd/params.afkd:10:85: error: a default is a load-time value: literals and constants
-defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
-                                                                                    ^^^^^^^^^^^^^^^
 "#,
     );
 }

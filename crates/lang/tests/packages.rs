@@ -81,12 +81,12 @@ fn the_selfdev_fixture_loads_clean() {
     };
     let program = load(&entry, &opts);
     assert_eq!(program.render_diagnostics(), "");
-    assert_eq!(packages(&program), ["afkd", "main", "shared"]);
+    assert_eq!(packages(&program), ["main", "selfdev", "shared"]);
 
-    let afkd = &program.packages["afkd"];
-    assert_eq!(afkd.origin, PackageOrigin::Tree);
-    assert_eq!(files(&program, afkd), ["afkd/selfdev.afkd"]);
-    let imports = &afkd.files[0].imports;
+    let selfdev = &program.packages["selfdev"];
+    assert_eq!(selfdev.origin, PackageOrigin::Tree);
+    assert_eq!(files(&program, selfdev), ["selfdev/selfdev.afkd"]);
+    let imports = &selfdev.files[0].imports;
     let names: Vec<&str> = imports.packages.iter().map(|i| i.name.as_str()).collect();
     assert_eq!(names, ["shared"]);
     let names: Vec<&str> = imports.plugins.iter().map(|i| i.name.as_str()).collect();
@@ -101,7 +101,7 @@ fn the_selfdev_fixture_loads_clean() {
     let program = load(&entry, &LoadOptions::default());
     assert_eq!(
         program.render_diagnostics(),
-        r#"afkd/selfdev.afkd:8:1: error: plugin "@test/kanban" is not installed
+        r#"selfdev/selfdev.afkd:8:1: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
 ^^^^^^^^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin

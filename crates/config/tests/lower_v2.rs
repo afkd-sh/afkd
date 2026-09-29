@@ -10,8 +10,12 @@ use afkd_config::{
     lower, semantically_eq, Companion, Config, ConfigLoader, MemoryLoader, SettingsValue, Step,
     StripSpans,
 };
-use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
-use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, ValueType};
+use afkd_lang::ir::{Arg, Callee, Expr, SettingValue, StmtKind};
+use afkd_lang::schema::{
+    hook_params, run_params, Key, KindSchema, PluginSchema, Schema, Schemas, SlotSig, Timing,
+    ValueType,
+};
+use afkd_lang::types::Type;
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
 
 /// §20.5's v2 half, the fixture the lang crate type-checks: one copy of it.
@@ -30,14 +34,22 @@ struct TestSchemas {
 
 impl TestSchemas {
     fn new() -> Self {
+        let item = || {
+            Some(Type::Handle {
+                install: "@test/kanban".into(),
+                name: "Card".into(),
+            })
+        };
+        let hook = |timing| ValueType::Slot(SlotSig::new(timing, hook_params(timing, item())));
         let card = KindSchema {
             settings: Schema::new(vec![
                 Key::new("board", ValueType::string()).required(),
                 Key::new("pick_from", ValueType::string()).required(),
-                Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
-                Key::new("on_done", ValueType::Slot(Timing::PostRun)),
-                Key::new("on_merged", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_claim", hook(Timing::PreRun)),
+                Key::new("on_done", hook(Timing::PostRun)),
+                Key::new("on_merged", hook(Timing::PostRun)),
             ]),
+            on_run: run_params(item()),
             claims: true,
             ..KindSchema::default()
         };
@@ -213,14 +225,28 @@ fn the_before_after_pair_lowers_to_the_v1_model() {
         panic!("one workflow: {:?}", after.workflows);
     };
     assert_eq!(task.name, "task");
-    assert!(code(&task.steps).params.is_empty());
+    let params: Vec<&str> = code(&task.steps)
+        .params
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect();
+    assert_eq!(params, ["run"]);
     let roadmap = &after.services[0];
-    let body = &code(&roadmap.on_trigger).body.stmts;
+    let on_run = code(&roadmap.on_trigger);
+    assert_eq!(on_run.slot_params, [Some("run".to_string())]);
     assert_eq!(
-        body.iter().map(|s| &s.kind).collect::<Vec<_>>(),
+        on_run
+            .body
+            .stmts
+            .iter()
+            .map(|s| &s.kind)
+            .collect::<Vec<_>>(),
         [&StmtKind::Expr(Expr::Call {
             callee: Callee::Proc("task".into()),
-            args: Vec::new(),
+            args: vec![Arg {
+                name: None,
+                value: Expr::Local("run".into()),
+            }],
         })]
     );
     assert!(roadmap.init.is_empty() && roadmap.cleanup.is_empty());
@@ -328,7 +354,7 @@ fn package_identities_name_the_model() {
     );
     write(
         "afkd/develop.afkd",
-        "package afkd\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "package afkd\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run() {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -362,7 +388,7 @@ groom :: service(kanban) {
   pick_from     "Discussion"
   poll_interval 1m to 3m
 
-  on_run {
+  on_run() {
     $ true
   }
 }
@@ -388,16 +414,16 @@ fn trigger_hook_slots_lower_to_the_services_hooks() {
 import "@test/kanban"
 
 groom :: service(kanban) {
-  on_done {
-    kanban.comment("landed — 着地 ✓ #{run.duration}")
+  on_done(run, card, outcome) {
+    kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
   }
   board     "https://kanban.example/b/42/看板"
-  on_claim {
-    kanban.move_to("In Progress — 進行中", at=top)
-    $ echo "claimed #{run.claim}"
+  on_claim(run, card) {
+    kanban.move_to(card, "In Progress — 進行中", at=top)
+    $ echo "claimed #{run.id}"
   }
   pick_from "Discussion"
-  on_run {
+  on_run() {
     $ true
   }
 }
@@ -425,6 +451,8 @@ groom :: service(kanban) {
             ("move_to", 2)
         };
         assert_eq!((action.as_str(), code.body.stmts.len()), (want, statements));
+        let params = code.slot_params.len();
+        assert_eq!(params, if hook.name == "on_done" { 3 } else { 2 });
     }
     let keys: Vec<&str> = service
         .trigger
@@ -452,10 +480,10 @@ import "@test/kanban"
 groom :: service(kanban) {
   board     "b"
   pick_from "Discussion"
-  on_merged {
+  on_merged() {
     $ true
   }
-  on_run {
+  on_run() {
     $ true
   }
 }
@@ -478,7 +506,7 @@ fn text_the_late_binder_would_misread_is_an_error() {
 
 odd :: service(manual) {
   env { NOTE: "keep @{run:name} literal" }
-  on_run {
+  on_run() {
     $ true
   }
 }
@@ -494,7 +522,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "package main\n\ns :: service(manual) {\n  on_run {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "package main\n\ns :: service(manual) {\n  on_run() {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(
         &body.replace("package main\n", "package main\n// a comment\n\n"),

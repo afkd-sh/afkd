@@ -28,7 +28,19 @@
 //! - **Parentheses are transparent** to the expression-statement rule, the left side of
 //!   `??` and the operand of `with`.
 //! - **The running service** (§14.3) is `self`, and in a slot of a service that is not
-//!   templated, that service's own name.
+//!   templated, that service's own name. `self` is lexical (§12.6): anywhere but a
+//!   service's own slots the resolver reports it, and it is `Unknown` here.
+//! - **Slot parameters (§12.6)** take their types from the slot's signature: the base
+//!   service's `on_start()` and `on_stop()` are passed nothing, and the trigger kind gives
+//!   its run slots theirs. A slot may name a prefix of them; a written type must be the
+//!   kind's. A slot written without parentheses declares none of them, and its unknown
+//!   names are `Unknown`, since the resolver leaves them to the parentheses error.
+//! - **A proc taking an `afkd.Run`** cannot be called in `on_start` or `on_stop`, which
+//!   are part of no run. That is judged where the call is written: a proc can hold a run
+//!   only when it was given one.
+//! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, and a
+//!   provider plugin's handle types, `kanban.Card`, whose fields are open until the
+//!   manifest types them.
 //! - **Load-time ints** (`queue.set_slots`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
@@ -47,14 +59,14 @@ use crate::ast::{
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::is_identifier;
-use crate::package::{FileDiagnostic, FileId, InstalledPlugin, Program};
+use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::resolve::{flatten, identity, member_key, member_span, Resolved, Target, TopName};
-use crate::schema::{RunRead, Schemas, Timing};
+use crate::schema::Schemas;
 use crate::stdlib::{self, StdFn};
 use crate::suggest::nearest;
 use crate::types::{
-    kind_text, reply_field, result_field, ParamTy, Presence, ReplyField, SigParam, Signature, Type,
-    REPLY_FIELDS, RESULT_FIELDS,
+    builtin_field, kind_text, reply_field, ParamTy, Presence, ReplyField, SigParam, Signature,
+    Type, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -153,14 +165,13 @@ enum Owner {
     Proc(DeclKey),
 }
 
-/// A service's code slot, for where `run.*` may appear in what it reaches (§14.7).
+/// A service's code slot, for the agents it reaches (§9.4).
 struct Slot<'a> {
     service: &'a ast::Decl,
     /// The service's file.
     file: FileId,
     /// `on_run`, `on_claim`, …
     key: String,
-    timing: Timing,
     /// The service's trigger kind as written.
     kind: String,
     /// Whether that kind claims work.
@@ -194,14 +205,12 @@ struct Checker<'a> {
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
-    /// Each `run.<field>` code reads, by the code it is in.
-    runs: Vec<(Owner, FileId, RunRead)>,
     /// Each proc a slot or proc calls.
     calls: Vec<(Owner, DeclKey)>,
     /// Each agent a slot or proc names.
     agent_refs: Vec<(Owner, DeclKey)>,
-    /// Each agent's settings that read `run.claim`.
-    agent_claims: HashMap<DeclKey, Vec<(FileId, RunRead)>>,
+    /// Each agent whose `session` is `per_claim`, and where that word is.
+    agent_per_claim: HashMap<DeclKey, (FileId, Span)>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -224,11 +233,13 @@ enum Site {
 enum Code<'a> {
     /// Not in code.
     None,
-    /// A code slot: of this service when it is one and not templated, and its index
-    /// into [`Checker::slots`] when it is a service's.
+    /// A code slot: of this service when it is one and not templated, its index into
+    /// [`Checker::slots`] when it is a service's, and whether it is the base service's
+    /// `on_start` or `on_stop`, which no run is part of.
     Slot {
         service: Option<&'a ast::Decl>,
         slot: Option<usize>,
+        base: bool,
     },
     /// A proc's body, with its return type.
     Proc {
@@ -358,10 +369,9 @@ impl<'a> Checker<'a> {
             absent: HashSet::new(),
             edges: Vec::new(),
             slots: Vec::new(),
-            runs: Vec::new(),
             calls: Vec::new(),
             agent_refs: Vec::new(),
-            agent_claims: HashMap::new(),
+            agent_per_claim: HashMap::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -447,7 +457,7 @@ impl<'a> Checker<'a> {
         self.push(sc.file, diag);
     }
 
-    /// A call, send, `self` or `run.*` in a parameter's default (§8.1).
+    /// A call or send in a parameter's default (§8.1).
     fn not_default(&mut self, sc: &Scope<'a>, span: Span) {
         self.error(
             sc,
@@ -550,8 +560,32 @@ impl<'a> Checker<'a> {
                 let code = Code::Slot {
                     service,
                     slot: None,
+                    base: false,
                 };
                 self.in_code(sc, Site::Code, code, |this, sc| this.block(sc, block));
+            }
+            SettingValue::Slot(slot) => {
+                let code = Code::Slot {
+                    service,
+                    slot: None,
+                    base: false,
+                };
+                let params = slot
+                    .params
+                    .iter()
+                    .filter(|p| p.name.name != "_")
+                    .map(|p| {
+                        if let Some(ty) = &p.ty {
+                            self.type_kinds(sc.file, ty);
+                        }
+                        param_local(&p.name, Type::Unknown)
+                    })
+                    .collect();
+                self.in_code(sc, Site::Code, code, |this, sc| {
+                    sc.frames.push(params);
+                    this.block(sc, &slot.body);
+                    sc.frames.pop();
+                });
             }
             SettingValue::Body(body) => {
                 for setting in &body.settings {
@@ -570,6 +604,7 @@ impl<'a> Checker<'a> {
             .filter(|s| s.key.name.starts_with("on_"))
             .filter_map(|s| match &s.value {
                 SettingValue::Block(block) => Some(block),
+                SettingValue::Slot(slot) => Some(&slot.body),
                 _ => None,
             })
             .collect();
@@ -670,7 +705,7 @@ impl<'a> Checker<'a> {
         ty
     }
 
-    /// The code `sc` is in, when `run.*` reads, calls and agents there are recorded.
+    /// The code `sc` is in, when calls and agents there are recorded.
     fn owner(sc: &Scope<'a>) -> Option<Owner> {
         match (sc.site, &sc.code) {
             (Site::Code, Code::Slot { slot: Some(i), .. }) => Some(Owner::Slot(*i)),
@@ -681,18 +716,9 @@ impl<'a> Checker<'a> {
 
     /// The type a name of `decl` has as a value, read at `span`.
     fn decl_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, span: Span) -> Type {
-        if let Some(owner) = Self::owner(sc) {
-            match &decl.value {
-                DeclValue::Const(_) => {
-                    let mut reads = Vec::new();
-                    self.const_reads(decl, span, &mut reads);
-                    self.runs
-                        .extend(reads.into_iter().map(|read| (owner, sc.file, read)));
-                }
-                DeclValue::Def(def) if def.kind == DefKind::Agent => {
-                    self.agent_refs.push((owner, key(decl)));
-                }
-                _ => {}
+        if let (Some(owner), DeclValue::Def(def)) = (Self::owner(sc), &decl.value) {
+            if def.kind == DefKind::Agent {
+                self.agent_refs.push((owner, key(decl)));
             }
         }
         match &decl.value {
@@ -824,7 +850,7 @@ impl<'a> Checker<'a> {
             defaulted |= param.default.is_some();
         }
         let sig = self.proc_sig(decl);
-        let ret = proc.ret.as_ref().map(Type::from_ast);
+        let ret = proc.ret.as_ref().map(|ty| self.written_type(sc.file, ty));
         let code = Code::Proc {
             decl,
             ret: ret.clone(),
@@ -880,7 +906,7 @@ impl<'a> Checker<'a> {
             .params
             .iter()
             .map(|param| {
-                let written = param.ty.as_ref().map(Type::from_ast);
+                let written = param.ty.as_ref().map(|ty| self.written_type(sc.file, ty));
                 let ty = match (written, &param.default) {
                     (Some(ty), Some(default)) => {
                         self.expect(&mut sc, default, &ty, VALUE, Why::Plain);
@@ -906,10 +932,35 @@ impl<'a> Checker<'a> {
             .collect();
         let sig = Rc::new(Signature {
             params,
-            ret: proc.ret.as_ref().map(Type::from_ast),
+            ret: proc.ret.as_ref().map(|ty| self.written_type(sc.file, ty)),
         });
         self.sigs.insert(key(decl), Rc::clone(&sig));
         sig
+    }
+
+    /// The checked type of `ty`, written in `file`. A qualified name is a type of `afkd`,
+    /// or a handle type of a provider plugin the file imports; anything else is the
+    /// resolver's, and `Unknown` here.
+    fn written_type(&self, file: FileId, ty: &ast::Type) -> Type {
+        let named = |name: &ast::QName| match name.segments.as_slice() {
+            [ns, ty] if ns.name == "afkd" => Type::afkd(&ty.name).unwrap_or(Type::Unknown),
+            [plugin, ty] => {
+                let imported = self
+                    .resolved
+                    .files
+                    .get(&file)
+                    .and_then(|scope| scope.plugins.get(&plugin.name));
+                match imported {
+                    Some(p) if p.shape == Some(PluginShape::Provider) => Type::Handle {
+                        install: p.install.clone(),
+                        name: ty.name.clone(),
+                    },
+                    _ => Type::Unknown,
+                }
+            }
+            _ => Type::Unknown,
+        };
+        Type::from_ast(ty, &named)
     }
 
     /// §8.2: the call graph is acyclic. Each cycle is reported once, at its first call.
@@ -1266,14 +1317,10 @@ impl<'a> Checker<'a> {
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(lit) => self.string(sc, expr, lit, expected),
-            ExprKind::SelfRef => match sc.site {
-                // Not known at load, which the evaluator reports.
-                Site::LoadTime => Type::Unknown,
-                Site::Default => {
-                    self.not_default(sc, expr.span);
-                    Type::Unknown
-                }
-                Site::Code | Site::Setting => Type::Service,
+            ExprKind::SelfRef => match (sc.site, &sc.code) {
+                (Site::Code, Code::Slot { .. }) => Type::Service,
+                // Outside a service's slots, which the resolver or the evaluator reports.
+                _ => Type::Unknown,
             },
             ExprKind::Name(name) => self.name(sc, name, expr.span, pos),
             ExprKind::List(items) => self.list(sc, expr.span, items, expected),
@@ -1783,30 +1830,6 @@ impl<'a> Checker<'a> {
                     Head::done(all)
                 }
             },
-            Target::Std("run") => {
-                if sc.site == Site::Default {
-                    self.not_default(sc, through(member));
-                    return Head::done(all);
-                }
-                let key = member_key(member);
-                match stdlib::run_field(&key) {
-                    Some(ty) => {
-                        if let Some(owner) = Self::owner(sc) {
-                            let read = RunRead {
-                                field: key,
-                                span: through(member),
-                                via: None,
-                            };
-                            self.runs.push((owner, sc.file, read));
-                        }
-                        Head::value(ty, 1)
-                    }
-                    None => {
-                        self.no_member(sc, member_span(member), "run", &key);
-                        Head::done(all)
-                    }
-                }
-            }
             Target::Std(ns) => {
                 // Not known at load, which the evaluator reports.
                 if sc.site == Site::LoadTime {
@@ -1861,9 +1884,12 @@ impl<'a> Checker<'a> {
         };
         let field = name.name.as_str();
         let (found, fields): (Option<Type>, &[&str]) = match ty {
-            Type::Unknown => return (Type::Unknown, false),
+            // A handle's fields are the manifest's to type.
+            Type::Unknown | Type::Handle { .. } => return (Type::Unknown, false),
             Type::Map(item) => return ((**item).clone(), true),
-            Type::Result => (result_field(field), &RESULT_FIELDS),
+            Type::Result | Type::Run | Type::Outcome | Type::WebhookRequest => {
+                builtin_field(ty, field).unwrap_or((None, &[]))
+            }
             Type::Reply(kind) => match reply_field(kind.as_deref(), field) {
                 ReplyField::Found(ty) => (Some(ty), &[]),
                 ReplyField::Open => return (Type::Unknown, false),
@@ -2035,7 +2061,26 @@ impl<'a> Checker<'a> {
                         span: expr.span,
                     });
                 }
-                (self.proc_sig(decl), None)
+                let sig = self.proc_sig(decl);
+                if let Code::Slot {
+                    slot: Some(slot),
+                    base: true,
+                    ..
+                } = sc.code
+                {
+                    let takes_run = sig
+                        .params
+                        .iter()
+                        .any(|p| matches!(p.ty, ParamTy::Is(Type::Run)));
+                    if takes_run {
+                        self.run_outside_a_run(sc, callee, slot);
+                        for arg in args {
+                            self.expr(sc, &arg.value, None, VALUE);
+                        }
+                        return sig.ret.clone();
+                    }
+                }
+                (sig, None)
             }
             Callee::Std(f) => (Rc::new(f.signature()), Some(f)),
             Callee::Open => {
@@ -2118,7 +2163,7 @@ impl<'a> Checker<'a> {
                     return self.decl_callee(sc, declared.decl, callee);
                 }
                 (Some(Target::Std(ns)), [(Member::Name(member), _)])
-                    if (ns != "env" && ns != "run") || (ns == "env" && member.name == "vars") =>
+                    if ns != "env" || member.name == "vars" =>
                 {
                     return match stdlib::lookup(Some(ns), &member.name) {
                         Some(f) => Callee::Std(f),
@@ -2144,6 +2189,18 @@ impl<'a> Checker<'a> {
                 self.not_callable(sc, callee.span, what)
             }
         }
+    }
+
+    /// §12.6: a proc taking an `afkd.Run`, called at `callee` in base slot `slot`.
+    fn run_outside_a_run(&mut self, sc: &Scope<'a>, callee: &'a Expr, slot: usize) {
+        let shown = self.text(sc.file, callee.span);
+        let key = &self.slots[slot].key;
+        let diag = Diagnostic::error(
+            callee.span,
+            format!("proc \"{shown}\" takes an afkd.Run, and {key} has no run"),
+        )
+        .note("on_start and on_stop are not part of any run (lang-v2 §12.6)");
+        self.push(sc.file, diag);
     }
 
     fn decl_callee(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, callee: &'a Expr) -> Callee<'a> {
@@ -2577,6 +2634,17 @@ fn bind_types(ty: &Type, n: usize) -> Option<Vec<Type>> {
     } else {
         vec![key, value]
     })
+}
+
+/// Parameter `name` of type `ty`, outside any `parallel` branch.
+fn param_local(name: &Ident, ty: Type) -> Local<'_> {
+    Local {
+        name: &name.name,
+        ty,
+        branch: 0,
+        span: name.span,
+        loop_var: false,
+    }
 }
 
 /// A `for` head's names as loop variables of `types`, at `branch`; `_` binds nothing.

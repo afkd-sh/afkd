@@ -8,7 +8,7 @@ use afkd_lang::ast::BinaryOp;
 use afkd_lang::ir::{Arg, Callee, Expr, Part};
 use afkd_lang::Value;
 
-use super::frame::{missing_key, out_of_range, Frame};
+use super::frame::{missing_key, not_delivered, out_of_range, Frame};
 use super::value::{binary, unary, CallResult, Val};
 use super::{ms, self_ref, Evaluator, Fault};
 use crate::context::RunContext;
@@ -38,21 +38,19 @@ impl Evaluator<'_, '_> {
         absent_ok: bool,
         ctx: &RunContext,
     ) -> Result<Option<Val>, Fault> {
-        // A field or item of a value known at load resolves only what it reads, so a
-        // `run.claim` elsewhere in the same constant does not fault an unclaimed run.
+        // A field or item of a value known at load converts only what it reads.
         if let Some(value) = constant(expr) {
-            return Val::from_value(value, ctx)
-                .map(Some)
-                .map_err(|m| frame.fault(m));
+            return Ok(Some(Val::from_value(value)));
         }
         let value = match expr {
-            Expr::Value(value) => Val::from_value(value, ctx).map_err(|m| frame.fault(m))?,
+            Expr::Value(value) => Val::from_value(value),
             Expr::Absent if absent_ok => return Ok(None),
             Expr::Absent => return Err(frame.fault("the environment variable is not set")),
-            Expr::Local(name) => frame
-                .get(name)
-                .cloned()
-                .ok_or_else(|| frame.fault(format!("unknown local {name}")))?,
+            Expr::Local(name) => match frame.get(name) {
+                Some(value) => value.clone(),
+                None if frame.is_undelivered(name) => return Err(frame.fault(not_delivered(name))),
+                None => return Err(frame.fault(format!("unknown local {name}"))),
+            },
             Expr::SelfRef => self_ref(ctx)
                 .ok_or_else(|| frame.fault("self is not available outside a service run"))?,
             Expr::Def(def) => Val::Def(def.clone()),
@@ -82,7 +80,7 @@ impl Evaluator<'_, '_> {
             Expr::Str(parts) => Val::Str(self.interpolate(frame, parts, ctx)?),
             Expr::Unary { op, operand } => {
                 let operand = self.eval(frame, operand, ctx)?;
-                unary(*op, &operand, ctx).map_err(|m| frame.fault(m))?
+                unary(*op, &operand).map_err(|m| frame.fault(m))?
             }
             Expr::Binary {
                 op: BinaryOp::Coalesce,
@@ -110,7 +108,7 @@ impl Evaluator<'_, '_> {
             Expr::Binary { op, lhs, rhs } => {
                 let lhs = self.eval(frame, lhs, ctx)?;
                 let rhs = self.eval(frame, rhs, ctx)?;
-                binary(*op, &lhs, &rhs, ctx).map_err(|m| frame.fault(m))?
+                binary(*op, &lhs, &rhs).map_err(|m| frame.fault(m))?
             }
             Expr::Field { base, name } => match self.eval(frame, base, ctx)? {
                 Val::Map(mut entries) => match entries.remove(name) {
@@ -213,7 +211,7 @@ impl Evaluator<'_, '_> {
                     .actions
                     .value(install, name)
                     .map_err(|m| frame.fault(m))?;
-                Val::from_value(&value, ctx).map_err(|m| frame.fault(m))?
+                Val::from_value(&value)
             }
             // §14.6: the daemon's own environment, read now; unset or empty is absent.
             Expr::EnvIndex(name) => {

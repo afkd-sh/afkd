@@ -7,7 +7,7 @@ package main
 import "tools"
 
 hello :: service(manual) {
-  on_run {
+  on_run() {
     $ echo hello from main
   }
 }

@@ -35,20 +35,30 @@ fn shell_lines(src: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn comments_separators_and_braces_on_a_dollar_line_are_the_shells() {
-    let src = "on_run {\n  $ echo a // b; c } /* d\n}\n";
+    let src = "on_run(run) {\n  $ echo a // b; c } /* d\n}\n";
     assert_eq!(shell_lines(src), [["echo a // b; c } /* d"]]);
     // The `}` on the `$` line closes nothing: the block ends at the next line's.
     use TokenKind::*;
     let kinds = support::kinds(src);
-    assert!(matches!(kinds[3], Shell(_)), "{kinds:?}");
-    assert_eq!(kinds[..3], [Ident("on_run".into()), LBrace, Newline]);
-    assert_eq!(kinds[4..], [Newline, RBrace, Newline, Eof]);
+    assert!(matches!(kinds[6], Shell(_)), "{kinds:?}");
+    assert_eq!(
+        kinds[..6],
+        [
+            Ident("on_run".into()),
+            LParen,
+            Ident("run".into()),
+            RParen,
+            LBrace,
+            Newline
+        ]
+    );
+    assert_eq!(kinds[7..], [Newline, RBrace, Newline, Eof]);
 }
 
 #[test]
 fn the_specs_on_start_example() {
     // §7.11's example, its file removal swapped for an `ls` of the same shape.
-    let src = "on_start {
+    let src = "on_start() {
   $ git fetch origin master
   $ git reset --hard
   $ ls -l #{path} $AFKD_SCRATCH_DIR/*.ok

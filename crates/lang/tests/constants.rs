@@ -104,7 +104,8 @@ WHO [shared.WHO] = "world"
 }
 
 #[test]
-fn run_values_stay_deferred() {
+fn a_constant_holds_no_run_data() {
+    // Run data is a slot's parameter; a constant is read at load, before any run.
     let dir = config_dir(&[(
         "main.afkd",
         r##"package main
@@ -118,17 +119,25 @@ TURNS   :: (run.turns + 1) * 2
 CLAIM   :: run.claim ?? "none"
 "##,
     )]);
-    assert_check(dir.path(), &[], &[], "");
+    let hint = "  hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR\n";
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        &[
+            "main.afkd:4:12: error: unknown name \"run\"\nID      :: run.id\n           ^^^\n",
+            "main.afkd:5:15: error: unknown name \"run\"\nSCRATCH :: \"#{run.scratch_dir}/x\"\n              ^^^\n",
+            "main.afkd:6:20: error: unknown name \"run\"\nPATHS   :: [ REPO, run.scratch_dir ]\n                   ^^^\n",
+            "main.afkd:8:13: error: unknown name \"run\"\nTURNS   :: (run.turns + 1) * 2\n            ^^^\n",
+            "main.afkd:9:12: error: unknown name \"run\"\nCLAIM   :: run.claim ?? \"none\"\n           ^^^\n",
+        ]
+        .map(|diag| format!("{diag}{hint}"))
+        .concat(),
+    );
+    // What reads a failed constant fails silently.
     assert_text(
         &evaluated(dir.path(), &[], &[], "main"),
-        r##"CLAIM [CLAIM] = run.claim ?? "none"
-ID [ID] = run.id
-NESTED [NESTED] = "#{run.scratch_dir}/x/plan.md"
-PATHS [PATHS] = [ "/srv/afkd", run.scratch_dir ]
-REPO [REPO] = "/srv/afkd"
-SCRATCH [SCRATCH] = "#{run.scratch_dir}/x"
-TURNS [TURNS] = (run.turns + 1) * 2
-"##,
+        "CLAIM [CLAIM] = -\nID [ID] = -\nNESTED [NESTED] = -\nPATHS [PATHS] = -\nREPO [REPO] = \"/srv/afkd\"\nSCRATCH [SCRATCH] = -\nTURNS [TURNS] = -\n",
     );
 }
 
@@ -144,7 +153,7 @@ INSIDE :: "#{env.GH_TOKEN}" ?? "x"
 FINE   :: env.GH_TOKEN ?? env.EMPTY_VAR ?? "x"
 builder :: agent(claude) {
   model env.MODEL
-  on_stop {
+  on_stop() {
     token := env.GH_TOKEN
     with env.vars({ A: "b" }) {
       $ echo #{env.HOME}
@@ -276,47 +285,47 @@ LIST  :: [ "a", builder ]
         r#"main.afkd:9:10: error: a constant must be known at load: a call is not
 CALL  :: len([ 1 ])
          ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:10:10: error: a constant must be known at load: an agent send is not
 SEND  :: builder <- "x"
          ^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-main.afkd:11:10: error: a constant must be known at load: self is not
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
+main.afkd:11:10: error: self is valid only in a service's own slots
 SELF  :: self
          ^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: name the service instead
 main.afkd:12:10: error: a constant must be known at load: agent "builder" is not
 DEF   :: builder
          ^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:13:10: error: a constant must be known at load: proc "gate" is not
 PROC  :: gate
          ^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:14:10: error: a constant must be known at load: prelude function "sh" is not
 FN    :: sh
          ^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:15:10: error: a constant must be known at load: fs.read is not
 FS    :: fs.read
          ^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:16:10: error: a constant must be known at load: plugin value kanban.me is not
 VALUE :: kanban.me
          ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:17:10: error: a constant must be known at load: template hooks is not
 GROUP :: hooks
          ^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:18:10: error: a constant must be known at load: queue "hooks.blog" is not
 HOOK  :: hooks.blog
          ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:19:17: error: a constant must be known at load: agent "builder" is not
 LIST  :: [ "a", builder ]
                 ^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 "#,
     );
 }

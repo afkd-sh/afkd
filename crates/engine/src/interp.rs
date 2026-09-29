@@ -5089,6 +5089,7 @@ mod tests {
                 file: PathBuf::from("main.afkd"),
                 line: 3,
                 params: Vec::new(),
+                slot_params: Vec::new(),
                 body: Block { stmts },
             }),
         };

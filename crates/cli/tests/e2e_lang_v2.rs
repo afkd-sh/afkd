@@ -389,7 +389,7 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
         );
         format!(
             "{s}\ncards :: service(kanban) {{\n  board        \"Sprint — 監視\"\n  \
-             discuss_with anyon\n  on_run {{\n    $ make\n  }}\n}}\n"
+             discuss_with anyon\n  on_run() {{\n    $ make\n  }}\n}}\n"
         )
     });
     let out = run_subcommand(home.path(), "validate");

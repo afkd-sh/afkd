@@ -20,12 +20,12 @@ repos :: {{
 for repo, hook in repos {{
   hooks[repo] :: service(webhook) {{
     secret hook
-    on_run {{ svc.run(develop) }}
+    on_run() {{ svc.run(develop) }}
   }}
 }}
 
 develop :: service(manual) {{
-  on_run {{
+  on_run() {{
     $ make deploy
   }}
 }}
@@ -177,28 +177,26 @@ for r in len([ 1 ]) { b[r] :: queue }
          ^^^^^^^^^^
   note: this is a call
   hint: iterate a constant list, map or range
-main.afkd:7:10: error: a template for iterates a value known at load
+main.afkd:7:10: error: unknown name "run"
 for r in run.id { c[r] :: queue }
-         ^^^^^^
-  note: this is run.* (deferred)
-  hint: iterate a constant list, map or range
+         ^^^
+  hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
 main.afkd:8:10: error: a template for iterates a value known at load
 for r in NAME { d[r] :: queue }
          ^^^^
   note: this is a string
   hint: iterate a constant list, map or range
-main.afkd:9:10: error: a template for iterates a value known at load
+main.afkd:9:14: error: unknown name "run"
 for r in 0..<run.turns { e[r] :: queue }
-         ^^^^^^^^^^^^^
-  note: this is run.* (deferred)
-  hint: iterate a constant list, map or range
+             ^^^
+  hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
 main.afkd:10:8: error: a range binds one name
 for i, j in 0..<3 { f[i] :: queue }
        ^
-main.afkd:11:25: error: the index of g[…] must be a string or an int
+main.afkd:11:12: error: unknown name "run"
 for r in [ run.id ] { g[r] :: queue }
-                        ^
-  note: it is run.id
+           ^^^
+  hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
 "#,
     );
 }
@@ -318,10 +316,6 @@ for REPO in [ "a" ] { a[REPO] :: queue }
     ^^^^
   note: the top-level REPO is here (main.afkd:3)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-main.afkd:5:5: error: "run" is a reserved word and cannot be a name
-for run in [ "a" ] { b[run] :: queue }
-    ^^^
-  hint: pick another name
 main.afkd:7:7: error: "r" is already declared
   for r in [ "b" ] { c[r] :: queue }
       ^

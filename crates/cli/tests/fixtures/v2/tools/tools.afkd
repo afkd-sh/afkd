@@ -10,7 +10,7 @@ say :: proc(line: string) {
 beat :: service(interval) {
   every 100ms
 
-  on_run {
+  on_run() {
     say("héllo wörld ✓ 'q' 日本")
     probe := sh("test -f v2.flag")
     if probe.ok {

@@ -1,6 +1,6 @@
 //! lang-v2's two worked examples parse without an error: §24's selfdev package tree
 //! and §20.5's v2 half, copied verbatim under `fixtures/` with the tracker plugin
-//! renamed `kanban`.
+//! renamed `kanban`. `schemas.rs` checks them and `ir.rs` builds them.
 
 mod support;
 
@@ -10,9 +10,9 @@ use afkd_lang::ast::{
 };
 use afkd_lang::{parse, Parsed};
 
-const AFKD: &str = include_str!("fixtures/selfdev/main.afkd");
+const MAIN: &str = include_str!("fixtures/selfdev/main.afkd");
 const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");
-const SELFDEV: &str = include_str!("fixtures/selfdev/afkd/selfdev.afkd");
+const SELFDEV: &str = include_str!("fixtures/selfdev/selfdev/selfdev.afkd");
 const BEFORE_AFTER: &str = include_str!("fixtures/before_after.afkd");
 
 #[track_caller]
@@ -64,16 +64,16 @@ fn excerpt(src: &str, name: &str) -> String {
 
 #[test]
 fn the_complete_example_parses_clean() {
-    let afkd = parse_clean(AFKD);
-    assert_eq!(afkd.file.package.unwrap().name.name, "main");
-    assert_eq!(afkd.file.imports[0].path, "afkd");
+    let main = parse_clean(MAIN);
+    assert_eq!(main.file.package.unwrap().name.name, "main");
+    assert_eq!(main.file.imports[0].path, "selfdev");
 
     let queues = parse_clean(QUEUES);
     assert_eq!(outline(&queues), ["develop queue", "discuss queue"]);
 
     let selfdev = parse_clean(SELFDEV);
     let file = &selfdev.file;
-    assert_eq!(file.package.as_ref().unwrap().name.name, "afkd");
+    assert_eq!(file.package.as_ref().unwrap().name.name, "selfdev");
     let imports: Vec<_> = file
         .imports
         .iter()
@@ -115,7 +115,7 @@ fn the_complete_example_parses_clean() {
         ]
     );
 
-    // `develop`'s settings come out as values, a jitter, code blocks and a map.
+    // `develop`'s settings come out as values, a jitter, code slots and a map.
     let develop = file
         .items
         .iter()
@@ -144,14 +144,30 @@ fn the_complete_example_parses_clean() {
         setting("queue"),
         SettingValue::Expr(e) if matches!(e.kind, ExprKind::Field { .. })
     ));
-    let SettingValue::Block(on_claim) = setting("on_claim") else {
-        panic!("on_claim is a code block")
+    let SettingValue::Slot(on_claim) = setting("on_claim") else {
+        panic!("on_claim is a code slot")
     };
-    assert_eq!(on_claim.stmts.len(), 2);
+    let params: Vec<_> = on_claim
+        .params
+        .iter()
+        .map(|p| (p.name.name.as_str(), p.ty.is_some()))
+        .collect();
+    assert_eq!(params, [("run", false), ("card", false)]);
+    assert_eq!(on_claim.body.stmts.len(), 2);
     assert!(on_claim
+        .body
         .stmts
         .iter()
         .all(|s| matches!(&s.kind, StmtKind::Expr(e) if matches!(e.kind, ExprKind::Call { .. }))));
+    let SettingValue::Slot(on_done) = setting("on_done") else {
+        panic!("on_done is a code slot")
+    };
+    let params: Vec<_> = on_done
+        .params
+        .iter()
+        .map(|p| p.name.name.as_str())
+        .collect();
+    assert_eq!(params, ["run", "card", "outcome"]);
     let SettingValue::Expr(env) = setting("env") else {
         panic!("env is a map literal")
     };
@@ -173,6 +189,15 @@ fn the_complete_example_parses_clean() {
     let DeclValue::Proc(proc) = &gate.value else {
         panic!("gate is a proc")
     };
+    // Its first parameter is the run, written with its qualified type.
+    let TypeKind::Named(run) = &proc.params[0].ty.as_ref().unwrap().kind else {
+        panic!("gate takes a run")
+    };
+    let run: Vec<_> = run.segments.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        (proc.params[0].name.name.as_str(), run),
+        ("run", vec!["afkd", "Run"])
+    );
     let Some(TypeKind::Choice(choices)) = proc.ret.as_ref().map(|t| &t.kind) else {
         panic!("gate returns a choice")
     };
@@ -186,7 +211,7 @@ fn the_complete_example_reads_as_written() {
     // paths, early returns and the choice return type.
     assert_eq!(
         excerpt(SELFDEV, "gate"),
-        r##"gate :: proc(phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected"
+        r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected"
   for _ in 0..<3
     (builder <- fs.read("#{PROMPTS}/#{build}"))
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
@@ -210,6 +235,33 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         excerpt(SELFDEV, "discuss_task"),
         "discuss_task :: proc()\n  git.fetch(\"origin\", \"master\")\n  with git.worktree(\"origin/master\")\n    (discusser <- DISCUSS_PROMPT)\n"
+    );
+    // Slots name their parameters; the item is passed to each action explicitly.
+    let develop = excerpt(SELFDEV, "develop");
+    let hooks: String = develop
+        .lines()
+        .skip_while(|l| !l.starts_with("  on_claim"))
+        .take_while(|l| !l.starts_with("  work_dir"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(
+        hooks,
+        r##"  on_claim(run, card)
+    kanban.add_member(card, kanban.me)
+    kanban.move_to(card, "In Progress", at=top)
+  on_done(run, card, outcome)
+    kanban.move_to(card, "Review", at=top)
+    kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
+  on_park(run, card, outcome)
+    kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
+  on_fail(run, card, outcome)
+    kanban.move_to(card, "Backlog", at=bottom)
+    kanban.add_label(card, "Problem")
+"##
+    );
+    assert!(
+        develop.ends_with("  on_run(run)\n    task(run)\n"),
+        "{develop}"
     );
 }
 
@@ -262,10 +314,10 @@ fn the_before_and_after_example_parses_clean() {
         .iter()
         .find(|s| s.key.name == "on_run")
         .unwrap();
-    assert!(matches!(on_run.value, SettingValue::Block(_)));
+    assert!(matches!(&on_run.value, SettingValue::Slot(slot) if slot.params.len() == 1));
     assert_eq!(
         excerpt(BEFORE_AFTER, "task"),
-        r##"task :: proc()
+        r##"task :: proc(run: afkd.Run)
   for _ in 0..<3
     (builder <- "Implement the next item in TODO.md.")
     (critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")

@@ -23,8 +23,7 @@
 //!   `code` is -1 whenever there is no exit status, and a detached call that launched
 //!   is ok with code 0.
 //! - **`??` evaluates its right side only when its left is absent** (§6.4 says what
-//!   the value is, not that the unused side runs), and a deferred `run.*` on the left,
-//!   never absent, is the value with its right side unresolved.
+//!   the value is, not that the unused side runs).
 //! - **Operators are lang's**: over plain data every arithmetic, comparison and `in`
 //!   goes through the function the constant evaluator applies, so load and run agree
 //!   by construction.
@@ -34,7 +33,7 @@
 //!   service runner sets to its `work_dir`; a per-call `cwd` resolves against it.
 //! - **A send is a v1 `run_agent`** of the agent with the prompt inline: the same
 //!   `Agent` trace node, narration, deadline, skills and task facts, so `session
-//!   run.claim` keys a conversation by claim, service and agent as `@{run:thread}` did
+//!   per_claim` keys a conversation by claim, service and agent as `@{run:thread}` does
 //!   (§9.4). Its usage folds into the slot's, as a `run_agent`'s folds into its run.
 //! - **`reply`'s fields**: `session` is the conversation id the provider resumed or
 //!   created, `""` on a cold start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when
@@ -90,11 +89,10 @@
 //!   `stdout`/`stderr`, and, left unused when it failed, the failure
 //!   `<install>.<action>: <error>`. An action or value outside a hook, or one its plugin
 //!   does not declare, fails the run.
-//! - **`run.duration`, `run.cost` and `run.turns`** are the deciding attempt's facts a
-//!   post-run hook's context carries: `cost` spelled like a reply's, `turns` 0 when
-//!   unreported.
 //! - **What a later change builds fails the run** with a located message naming the
-//!   construct and its section: plugin withables.
+//!   construct and its section: plugin withables, and a slot's parameters (§12.6),
+//!   which a slot names and the run does not pass yet: reading one fails the run, and a
+//!   slot that only names them runs.
 
 mod agent;
 mod expr;
@@ -197,7 +195,7 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
         deferred: Mutex::default(),
     };
     let signal = if code.params.is_empty() {
-        let mut frame = Frame::new(code.file.clone(), code.line);
+        let mut frame = Frame::slot(code.file.clone(), code.line, &code.slot_params);
         match evaluator.block(&mut frame, &code.body, ctx) {
             Ok(_) => Signal::Proceed,
             Err(Fault(reason)) => Signal::Fault(reason),
@@ -269,7 +267,7 @@ impl Evaluator<'_, '_> {
             StmtKind::Assign { target, op, value } => {
                 let (root, path) = self.target(frame, target, ctx)?;
                 let value = self.eval(frame, value, ctx)?;
-                frame.assign(root, &path, *op, value, ctx)?;
+                frame.assign(root, &path, *op, value)?;
             }
             StmtKind::If(stmt) => return self.if_(frame, stmt, ctx),
             StmtKind::For(stmt) => return self.for_(frame, stmt, ctx),
@@ -470,9 +468,7 @@ impl Evaluator<'_, '_> {
             };
             let value = match (passed, &param.default) {
                 (Some(value), _) => value,
-                (None, Some(default)) => {
-                    Val::from_value(default, ctx).map_err(|m| frame.fault(m))?
-                }
+                (None, Some(default)) => Val::from_value(default),
                 (None, None) => {
                     return Err(
                         frame.fault(format!("{identity} is missing its argument {}", param.name))

@@ -3,11 +3,11 @@
 //! model and for the engine's v2 evaluator to run.
 //!
 //! The IR owns everything it holds, so it outlives the parsed [`Program`] it came from.
-//! Its declarative half is evaluated: every setting is the value it has at load, a
-//! `run.*` in it kept [`Deferred`](crate::Deferred). Its code half, the proc bodies and
-//! code slots, is the statement tree of the source with every name resolved: a local, a
-//! value known at load, a definition by identity, a proc, a std function or a plugin's
-//! member. Nothing in code is evaluated early.
+//! Its declarative half is evaluated: every setting is the value it has at load. Its code
+//! half, the proc bodies and code slots, is the statement tree of the source with every
+//! name resolved: a local (a slot's parameters included), a value known at load, a
+//! definition by identity, a proc, a std function or a plugin's member. Nothing in code
+//! is evaluated early.
 //!
 //! Decisions the spec leaves to the IR:
 //! - **Settings are what was written**, in source order: a key left out is absent, not
@@ -19,6 +19,8 @@
 //! - **Templates are expanded.** Each expansion of a templated definition or proc is one
 //!   item, its bindings folded into its values, in key order, named by its identity.
 //! - **Parentheses are gone**, and lines are 1-based, from the start of what they mark.
+//! - **A sandbox's listed scratch dir is dropped**: `run.scratch_dir` in `read_write` or
+//!   `read_only`, which every sandbox binds anyway (§10.1).
 //!
 //! [`Program`]: crate::Program
 
@@ -180,7 +182,7 @@ pub struct Setting {
 /// A setting's value, shaped by its key's schema.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingValue {
-    /// A value known at load, or deferred to the run. Never an enum word.
+    /// A value known at load. Never an enum word.
     Value(Value),
     /// A bare enum word the key takes (§5.2): `effort high`, `password none`.
     Word(String),
@@ -204,8 +206,11 @@ pub struct Code {
     pub file: PathBuf,
     /// The line of the proc's name, or of the slot's key.
     pub line: usize,
-    /// The parameters, in order; a code slot has none.
+    /// A proc's parameters, in order; a code slot has none.
     pub params: Vec<Param>,
+    /// A code slot's named parameters, in the order its kind passes them, `None` for
+    /// `_` (§12.6); a proc has none.
+    pub slot_params: Vec<Option<String>>,
     /// The statements.
     pub body: Block,
 }
@@ -396,8 +401,7 @@ pub enum ParallelBody {
 /// An expression, every name in it resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
-    /// A value known at load, or deferred: a literal, a constant, a template binding,
-    /// `env.NAME`, `run.<field>`.
+    /// A value known at load: a literal, a constant, a template binding, `env.NAME`.
     Value(Value),
     /// A bare enum word passed to a plugin action (§16.3): `at=top`.
     Word(String),

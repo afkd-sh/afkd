@@ -8,10 +8,10 @@ use std::path::Path;
 
 use afkd_lang::ast::{BinaryOp, DefKind};
 use afkd_lang::ir::{
-    Arg, Callee, Companion, DefRef, Expr, Iter, Kind, Part, Program, Setting, SettingValue,
-    Settings, StmtKind,
+    Arg, Callee, Code, Companion, DefRef, Expr, Iter, Kind, Param, Part, Program, Setting,
+    SettingValue, Settings, StmtKind,
 };
-use afkd_lang::{Deferred, Piece, Value};
+use afkd_lang::Value;
 use support::{build_ir, companion, config_dir, provider};
 
 /// The environment §24's selfdev fixture reads.
@@ -46,8 +46,17 @@ fn text(value: &str) -> Value {
     Value::Str(value.into())
 }
 
-fn run(field: &str) -> Value {
-    Value::Deferred(Box::new(Deferred::Run(field.into())))
+/// Field `name` of local `local`.
+fn field(local: &str, name: &str) -> Expr {
+    Expr::Field {
+        base: Box::new(Expr::Local(local.into())),
+        name: name.into(),
+    }
+}
+
+/// A positional argument.
+fn arg(value: Expr) -> Arg {
+    Arg { name: None, value }
 }
 
 fn service<'p>(program: &'p Program, identity: &str) -> &'p Settings {
@@ -77,7 +86,15 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     };
     assert_eq!(task.origin.identity, "task");
     assert_eq!(task.origin.line, 24);
-    assert!(task.code.params.is_empty());
+    assert_eq!(
+        task.code.params,
+        [Param {
+            name: "run".into(),
+            named_only: false,
+            default: None,
+        }]
+    );
+    assert!(task.code.slot_params.is_empty());
     let stmts = &task.code.body.stmts;
     assert_eq!(stmts.len(), 3);
 
@@ -115,7 +132,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         args: vec![Arg {
             name: None,
             value: Expr::Str(vec![
-                Part::Interp(Expr::Value(run("scratch_dir"))),
+                Part::Interp(field("run", "scratch_dir")),
                 Part::Text("/review.ok".into()),
             ]),
         }],
@@ -138,13 +155,14 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     );
     assert_eq!(stmts[2].line, 33);
 
-    // The service's slot calls the proc by identity; its settings are as written.
+    // The service's slot passes its run to the proc, called by identity; its settings
+    // are as written.
     let roadmap = service(&program, "roadmap");
     assert_eq!(
         slot(roadmap, "on_run")[0].kind,
         StmtKind::Expr(Expr::Call {
             callee: Callee::Proc("task".into()),
-            args: Vec::new(),
+            args: vec![arg(Expr::Local("run".into()))],
         })
     );
     let keys: Vec<&str> = roadmap.entries.iter().map(|s| s.key.as_str()).collect();
@@ -164,13 +182,13 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
             identity: "repo_only".into(),
         }))
     );
+    // No scratch dir is listed: every sandbox binds it.
     let jail = &program.sandboxes[0].settings;
     assert_eq!(
         jail.get("read_write"),
-        Some(&SettingValue::Value(Value::List(vec![
-            text("/srv/widgets"),
-            run("scratch_dir"),
-        ])))
+        Some(&SettingValue::Value(Value::List(vec![text(
+            "/srv/widgets"
+        )])))
     );
     assert_eq!(
         jail.get("network"),
@@ -190,7 +208,7 @@ for repo, dir in REPOS {
     secret "hook-#{repo}-secret-long-enough-to-pass-the-length-check"
     listen "127.0.0.1:9000"
     work_dir dir
-    on_run {
+    on_run() {
       $ deploy #{repo} → 本番
     }
   }
@@ -263,7 +281,7 @@ b :: agent(claude) {
 m :: service(monthly) {
   day [ 1, first_mon, last ]
   at  [ "09:00" ]
-  on_run {
+  on_run() {
     $ true
   }
 }
@@ -318,7 +336,7 @@ import "@test/kanban"
 
 develop :: service(manual) {
   instances 2
-  on_run {
+  on_run() {
     $ true
   }
 }
@@ -329,11 +347,11 @@ groom :: service(kanban) {
   token     "t"
   pick_from "Discussion"
 
-  on_claim {
-    kanban.move_to("In Progress", at=top)
-    kanban.move_to("In Progress", at="top")
+  on_claim(_, card) {
+    kanban.move_to(card, "In Progress", at=top)
+    kanban.move_to(card, "In Progress", at="top")
   }
-  on_run {
+  on_run() {
     label := env.AFKD_LABEL ?? "ラベル"
     other := env.AFKD_OTHER ?? "d"
     svc.stop(develop.1)
@@ -359,10 +377,8 @@ groom :: service(kanban) {
                 action: "move_to".into(),
             },
             args: vec![
-                Arg {
-                    name: None,
-                    value: Expr::Value(text("In Progress")),
-                },
+                arg(Expr::Local("card".into())),
+                arg(Expr::Value(text("In Progress"))),
                 Arg {
                     name: Some("at".into()),
                     value: at,
@@ -370,6 +386,10 @@ groom :: service(kanban) {
             ],
         })
     };
+    let Some(SettingValue::Code(Code { slot_params, .. })) = groom.get("on_claim") else {
+        panic!("on_claim is a code slot");
+    };
+    assert_eq!(slot_params, &[None, Some("card".to_string())]);
     let claim = slot(groom, "on_claim");
     assert_eq!(claim[0].kind, move_to(Expr::Word("top".into())));
     assert_eq!(claim[1].kind, move_to(Expr::Value(text("top"))));
@@ -433,8 +453,8 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         .map(|q| q.origin.identity.as_str())
         .collect();
     assert_eq!(queues, ["shared.develop", "shared.discuss"]);
-    let develop = service(&program, "afkd.develop");
-    assert_eq!(program.services[0].origin.package, "afkd");
+    let develop = service(&program, "selfdev.develop");
+    assert_eq!(program.services[0].origin.package, "selfdev");
     assert_eq!(
         develop.get("queue"),
         Some(&SettingValue::Ref(DefRef {
@@ -453,40 +473,56 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         develop.get("api_key"),
         Some(&SettingValue::Value(text("key")))
     );
-    // `"#{env.HOME}/.cargo/"` folds at load; `run.scratch_dir` stays deferred.
+    // `"#{env.HOME}/.cargo/"` folds at load.
     let jail = &program.sandboxes[0].settings;
     let Some(SettingValue::Value(Value::List(binds))) = jail.get("read_write") else {
         panic!("read_write is a list: {jail:?}");
     };
-    assert_eq!(binds[2], run("scratch_dir"));
-    assert_eq!(binds[4], text("/home/user/.cargo/"));
-    // `session run.claim` is deferred to the run.
+    assert_eq!(binds[3], text("/home/user/.cargo/"));
+    // `session per_claim` is the enum word.
     let discusser = program
         .agents
         .iter()
-        .find(|a| a.origin.identity == "afkd.discusser")
+        .find(|a| a.origin.identity == "selfdev.discusser")
         .expect("the discusser agent");
     assert_eq!(
         discusser.settings.get("session"),
-        Some(&SettingValue::Value(run("claim")))
+        Some(&SettingValue::Word("per_claim".into()))
     );
-    // A post-run hook's interpolation keeps its run fields deferred.
+    // Each slot names what its kind passes, or a prefix of it.
+    let slot_params = |settings: &Settings, key: &str| match settings.get(key) {
+        Some(SettingValue::Code(code)) => code.slot_params.clone(),
+        other => panic!("{key} is not a code slot: {other:?}"),
+    };
+    let named = |names: &[&str]| -> Vec<Option<String>> {
+        names.iter().map(|n| Some(n.to_string())).collect()
+    };
+    assert_eq!(slot_params(develop, "on_claim"), named(&["run", "card"]));
+    assert_eq!(
+        slot_params(develop, "on_done"),
+        named(&["run", "card", "outcome"])
+    );
+    assert_eq!(slot_params(develop, "on_run"), named(&["run"]));
+    let discuss = service(&program, "selfdev.discuss");
+    assert_eq!(slot_params(discuss, "on_run"), named(&[]));
+    // A post-run hook reads its outcome and passes its card, both slot parameters.
     let StmtKind::Expr(Expr::Call { args, .. }) = &slot(develop, "on_done")[1].kind else {
         panic!("a call");
     };
-    let Expr::Str(parts) = &args[0].value else {
-        panic!("an interpolated string: {:?}", args[0]);
+    assert_eq!(args[0], arg(Expr::Local("card".into())));
+    let Expr::Str(parts) = &args[1].value else {
+        panic!("an interpolated string: {:?}", args[1]);
     };
-    assert_eq!(parts[1], Part::Interp(Expr::Value(run("duration"))));
+    assert_eq!(parts[1], Part::Interp(field("outcome", "duration")));
     let [prompt] = program
         .procs
         .iter()
-        .filter(|p| p.origin.identity == "afkd.discuss_task")
+        .filter(|p| p.origin.identity == "selfdev.discuss_task")
         .collect::<Vec<_>>()[..]
     else {
         panic!("one discuss_task");
     };
-    assert_eq!(prompt.origin.package, "afkd");
+    assert_eq!(prompt.origin.package, "selfdev");
 }
 
 #[test]
@@ -549,16 +585,27 @@ fn every_installed_companion_is_an_item() {
 }
 
 #[test]
-fn a_deferred_interpolation_folds_its_known_pieces() {
+fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
     let program = ir_of(
         r##"package main
 
 BASE :: "/srv/ünïcödé"
 
-w :: service(manual) {
-  work_dir "#{BASE}/runs/#{run.id}/日本"
-  env { RUN_DIR: "#{run.scratch_dir}/out", EMPTY: "" }
-  on_run {
+jail :: sandbox {
+  read_write [ "#{BASE}/runs", run.scratch_dir, "/tmp/日本" ]
+  read_only  [ run.scratch_dir ]
+}
+
+w :: service(fswatch) {
+  paths    [ "src" ]
+  work_dir "#{BASE}/日本"
+  sandbox  jail
+  on_run(run, changes: list[string]) {
+    for c in changes {
+      $ echo #{run.id} #{c} → 本番
+    }
+  }
+  on_stop() {
     $ true
   }
 }
@@ -566,20 +613,44 @@ w :: service(manual) {
         &[],
     );
     let w = service(&program, "w");
-    assert_eq!(
-        w.get("work_dir"),
-        Some(&SettingValue::Value(Value::Deferred(Box::new(
-            Deferred::Interp(vec![
-                Piece::Text("/srv/ünïcödé/runs/".into()),
-                Piece::Value(run("id")),
-                Piece::Text("/日本".into()),
-            ])
-        ))))
-    );
-    let Some(SettingValue::Value(Value::Map(env))) = w.get("env") else {
-        panic!("env is a map: {w:?}");
+    let Some(SettingValue::Code(on_run)) = w.get("on_run") else {
+        panic!("on_run is a code slot: {w:?}");
     };
-    assert_eq!(env["EMPTY"], text(""));
+    assert_eq!(
+        on_run.slot_params,
+        [Some("run".to_string()), Some("changes".to_string())]
+    );
+    assert!(on_run.params.is_empty());
+    let StmtKind::For(each) = &on_run.body.stmts[0].kind else {
+        panic!("a for: {:?}", on_run.body.stmts);
+    };
+    assert_eq!(each.iter, Iter::Expr(Expr::Local("changes".into())));
+    assert_eq!(
+        each.body.stmts[0].kind,
+        StmtKind::Shell(vec![
+            Part::Text("echo ".into()),
+            Part::Interp(field("run", "id")),
+            Part::Text(" ".into()),
+            Part::Interp(Expr::Local("c".into())),
+            Part::Text(" → 本番".into()),
+        ])
+    );
+    assert!(matches!(
+        w.get("on_stop"),
+        Some(SettingValue::Code(Code { slot_params, .. })) if slot_params.is_empty()
+    ));
+    let jail = &program.sandboxes[0].settings;
+    assert_eq!(
+        jail.get("read_write"),
+        Some(&SettingValue::Value(Value::List(vec![
+            text("/srv/ünïcödé/runs"),
+            text("/tmp/日本"),
+        ])))
+    );
+    assert_eq!(
+        jail.get("read_only"),
+        Some(&SettingValue::Value(Value::List(Vec::new())))
+    );
 }
 
 #[test]

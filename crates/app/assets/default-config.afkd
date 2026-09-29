@@ -49,12 +49,12 @@ welcome :: service(interval) {
 
   // `on_start` runs ONCE at startup, before the trigger arms. A line starting with
   // `$` runs the rest of the line as a shell command.
-  on_start {
+  on_start() {
     $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/main.afkd) to define your own agents and services - see the commented examples in that file.'
   }
 
   // `on_run` runs once per run: here, the hourly heartbeat.
-  on_run {
+  on_run() {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }
@@ -111,12 +111,13 @@ welcome :: service(interval) {
 // ===========================================================================
 // A sandbox names WHAT to confine, never HOW: `network none|loopback|host` and the
 // `read_only`/`read_write` paths, enforced by the platform backend. Paths MUST be
-// absolute. `run.scratch_dir` is the run's own scratch directory, resolved per run.
+// absolute. Every sandbox binds the run's own scratch directory ($AFKD_SCRATCH_DIR)
+// read-write on its own, so it is never listed.
 //
 // repo_only :: sandbox {
-//   network    none                                       // no network at all
-//   read_write [ "/REPLACE_ME/project", run.scratch_dir ]  // the working tree is writable
-//   read_only  [ "/usr", "/etc/ssl" ]                      // toolchain + TLS roots, read-only
+//   network    none                        // no network at all
+//   read_write [ "/REPLACE_ME/project" ]    // the working tree is writable
+//   read_only  [ "/usr", "/etc/ssl" ]       // toolchain + TLS roots, read-only
 // }
 
 
@@ -148,9 +149,11 @@ welcome :: service(interval) {
 
 // ===========================================================================
 // SERVICES - a service binds a trigger + up to three code slots: `on_start` (once
-// at start), `on_run` (each run) and `on_stop` (once at stop). The trigger kind is
-// named in the header and its settings sit flat in the block. One service per
-// trigger kind follows, as a complete reference.
+// at start), `on_run` (each run) and `on_stop` (once at stop). Every slot is written
+// with parentheses; a run slot may name what its trigger kind passes it, such as
+// `on_run(run)` for the run itself. The trigger kind is named in the header and its
+// settings sit flat in the block. One service per trigger kind follows, as a complete
+// reference.
 // ===========================================================================
 
 // ---- interval: a simple clock-driven job -----------------------------------
@@ -161,20 +164,20 @@ welcome :: service(interval) {
 //   autostart false                  // boot parked; start it with `s` in `afkd top`
 //
 //   // Once when the service starts, before the trigger arms: setup the runs assume.
-//   on_start {
+//   on_start() {
 //     fs.make_dir(".afkd/cache", parents=true)
 //     if fs.is_file(".env") {
 //       $ ./scripts/load-secrets.sh
 //     }
 //   }
 //
-//   on_run {
+//   on_run() {
 //     ship_task("docs/TODO.md")
 //   }
 //
 //   // Once when the service stops - on every exit path, including a failed
 //   // `on_start`, so it is written to tolerate a half-finished setup.
-//   on_stop {
+//   on_stop() {
 //     fs.remove_dir(".afkd/cache", recursive=true, force=true)
 //   }
 // }
@@ -187,7 +190,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run {
+//   on_run() {
 //     reviewer <- "Summarize what changed since the last run and flag anything urgent."
 //   }
 // }
@@ -200,7 +203,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run {
+//   on_run() {
 //     $ ./scripts/check-inbox.sh
 //   }
 // }
@@ -213,7 +216,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run {
+//   on_run() {
 //     $ ./scripts/reconcile.sh
 //   }
 // }
@@ -231,7 +234,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run {
+//   on_run() {
 //     $ make docs
 //   }
 // }
@@ -244,7 +247,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run {
+//   on_run() {
 //     $ ./scripts/deploy.sh
 //   }
 // }
@@ -255,7 +258,7 @@ welcome :: service(interval) {
 // deploy :: service(manual) {
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run {
+//   on_run() {
 //     $ ./scripts/deploy.sh
 //   }
 // }

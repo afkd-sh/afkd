@@ -6,10 +6,13 @@
 //! `[[trigger]]`/`[[worker]]`/`[[command]]` lists with typed tables, read here:
 //!
 //! - `[[kind]]`: `name`, `role` (`trigger` or `worker`), `main = true` on at most one kind,
-//!   and `claims = true` on a trigger that takes one item per run (`run.claim` and afkd's
-//!   claim keys apply). Its `[[kind.setting]]` tables are typed settings; its
+//!   and `claims = true` on a trigger that takes one item per run (afkd's claim keys and
+//!   `session per_claim` apply). Its `[[kind.setting]]` tables are typed settings; its
 //!   `[[kind.hook]]` tables (triggers only) are code slots, `when = "pre"` or `"post"` the
-//!   run; its `[[kind.reply]]` tables (workers only) are reply fields.
+//!   run; its `[[kind.reply]]` tables (workers only) are reply fields. A trigger's `on_run`
+//!   and hooks are passed the run, a claiming one's the claimed item too, and a post-run
+//!   hook's the outcome (lang-v2 §12.6). Until manifests declare handle types, the item
+//!   is the provisional handle `<leaf>.Item`.
 //! - `[[action]]` with typed `[[action.param]]`s, each returning `result`; `[[value]]` with a
 //!   `type`; `[[withable]]` with params like an action, each returning `scope`.
 //! - `[config]` with `[[config.setting]]`s: a companion's config file schema.
@@ -40,7 +43,8 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use afkd_lang::schema::{self, CallSchema, Key, KindSchema, MapKeys, ParamSchema, Timing};
+use afkd_lang::schema::{self, CallSchema, Key, KindSchema, MapKeys, ParamSchema, SlotSig, Timing};
+use afkd_lang::types::Type;
 use afkd_lang::{Keyword, PluginSchema, Schema, TokenKind, Value, ValueType};
 
 use crate::plugins::Shape;
@@ -219,7 +223,7 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     for decl in &manifest.kind {
         declared("kind", &decl.name, "")?;
         claim(&mut names, &decl.name, "kind")?;
-        let (kind, worker) = read_kind(decl)?;
+        let (kind, worker) = read_kind(decl, install)?;
         if decl.main {
             schema.main = Some(decl.name.clone());
         }
@@ -343,7 +347,7 @@ fn claim(
 }
 
 /// One `[[kind]]`'s schema, and whether it is a worker.
-fn read_kind(decl: &KindDecl) -> Result<(KindSchema, bool), String> {
+fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), String> {
     let name = &decl.name;
     let owner = format!(" on kind `{name}`");
     let worker = match decl.role.as_str() {
@@ -372,6 +376,12 @@ fn read_kind(decl: &KindDecl) -> Result<(KindSchema, bool), String> {
         ));
     }
 
+    // The item a claiming trigger's slots are passed: a provisional handle type until
+    // manifests declare theirs (lang-v2 §12.6).
+    let item = (!worker && decl.claims).then(|| Type::Handle {
+        install: install.to_string(),
+        name: "Item".to_string(),
+    });
     let reserved = schema::service_reserved();
     let service_key = |key: &str| -> Result<(), String> {
         match !worker && reserved.key(key).is_some() {
@@ -422,7 +432,11 @@ fn read_kind(decl: &KindDecl) -> Result<(KindSchema, bool), String> {
             }
         };
         service_key(&hook.name)?;
-        take(Key::new(&hook.name, ValueType::Slot(timing)))?;
+        let params = schema::hook_params(timing, item.clone());
+        take(Key::new(
+            &hook.name,
+            ValueType::Slot(SlotSig::new(timing, params)),
+        ))?;
     }
     let mut reply = BTreeMap::new();
     for field in &decl.reply {
@@ -451,6 +465,10 @@ fn read_kind(decl: &KindDecl) -> Result<(KindSchema, bool), String> {
     Ok((
         KindSchema {
             settings: Schema::new(keys),
+            on_run: match worker {
+                true => Vec::new(),
+                false => schema::run_params(item),
+            },
             claims: decl.claims,
             reply,
         },
@@ -884,6 +902,16 @@ name = "lock"
             min: i64::MIN,
             max: i64::MAX,
         };
+        // A claiming trigger's slots are passed the run and its provisional item handle,
+        // and a post-run hook the outcome too.
+        let item = || {
+            Some(Type::Handle {
+                install: "@acme/kanban".into(),
+                name: "Item".into(),
+            })
+        };
+        let hook =
+            |timing| ValueType::Slot(SlotSig::new(timing, schema::hook_params(timing, item())));
         let card = KindSchema {
             settings: Schema::new(vec![
                 Key::new("board", ValueType::string()).required(),
@@ -906,19 +934,21 @@ name = "lock"
                         ("open".into(), Value::Int(3)),
                     ])),
                 ),
-                Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
-                Key::new("on_done", ValueType::Slot(Timing::PostRun)),
-                Key::new("on_park", ValueType::Slot(Timing::PostRun)),
-                Key::new("on_fail", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_claim", hook(Timing::PreRun)),
+                Key::new("on_done", hook(Timing::PostRun)),
+                Key::new("on_park", hook(Timing::PostRun)),
+                Key::new("on_fail", hook(Timing::PostRun)),
             ]),
+            on_run: schema::run_params(item()),
             claims: true,
             reply: BTreeMap::new(),
         };
         let pr = KindSchema {
             settings: Schema::new(vec![
                 Key::new("repo", ValueType::string()).required(),
-                Key::new("on_merged", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_merged", hook(Timing::PostRun)),
             ]),
+            on_run: schema::run_params(item()),
             claims: true,
             reply: BTreeMap::new(),
         };
@@ -927,6 +957,7 @@ name = "lock"
                 "tier",
                 ValueType::words(&["small", "large"]),
             )]),
+            on_run: Vec::new(),
             claims: false,
             reply: BTreeMap::from([
                 ("labels".into(), ValueType::list(ValueType::string())),

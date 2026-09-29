@@ -4,24 +4,19 @@
 //!
 //! [`schema::check_body`] runs every body-local rule through [`CheckerCx`], which types
 //! values with the checker, evaluates them with [`Checker::load_value`] and walks code
-//! slots as code. What is left here needs more than one body: a plugin's kinds, looked
-//! up through the file's imports (§16.3); a service's lane and sandbox; which service
-//! reaches which proc and agent, for where `run.*` may appear (§14.7, §9.4); the names
-//! instance copies reserve (§12.5); and the companions' config files (§16.4).
+//! slots as code, with the parameters their signatures give (§12.6). What is left here
+//! needs more than one body: a plugin's kinds, looked up through the file's imports
+//! (§16.3); a service's lane and sandbox; which service reaches which proc and agent, for
+//! `session per_claim` (§9.4); the names instance copies reserve (§12.5); and the
+//! companions' config files (§16.4).
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Load-time values** for value checks are literals, negated literals, interpolated
-//!   strings, constants, `pkg.NAME`, `env.NAME` and `run.<field>` (deferred). Anything
-//!   else is unknown, and its value checks are skipped.
-//! - **`run.*` in code is judged by reachability.** A proc's `run.claim` is an error when
-//!   a slot of a service whose trigger claims nothing calls it, directly or through other
-//!   procs, and `run.duration`, `run.cost` and `run.turns` when a slot other than a
-//!   post-run hook does; a proc no slot reaches is not judged. One error per use, noting
-//!   the first offending service. A constant holding `run.*` contributes its fields at
-//!   each use.
+//!   strings, constants, `pkg.NAME` and `env.NAME`. Anything else is unknown, and its
+//!   value checks are skipped.
 //! - **An agent used by a service** is one named anywhere in code the service's slots
-//!   reach; a templated agent group counts every expansion. `run.claim` in its settings
-//!   under a service whose trigger claims nothing is an error at the setting.
+//!   reach; a templated agent group counts every expansion. `session per_claim` on it
+//!   under a service whose trigger claims nothing is an error at the word, once.
 //! - **Plugin kinds** (§16.3): `K(leaf)` is the plugin's main kind of the role, and
 //!   `K(leaf.kind)` any other. A provider whose manifest has no schema (a proto 1 one)
 //!   is an error at each import of it, and has no kinds.
@@ -32,27 +27,28 @@
 //!   [`MIN_SECRET_LEN`](schema::MIN_SECRET_LEN) characters (ADR-0055).
 //! - **`instances auto`** warns under a trigger that claims nothing, and on a lane of one
 //!   slot; a paused lane has its own warning only.
-//! - **A sandboxed `work_dir`** is judged only when it and every bind are known: a bind
-//!   holding `run.*` never covers it, and a path covers itself and what is under it.
+//! - **A sandboxed `work_dir`** is judged only when it and every bind are known, a listed
+//!   `run.scratch_dir` aside (it is bound anyway): a path covers itself and what is under
+//!   it.
 //! - **An unresolved skill** is a known name no bundled or installed plugin skill has;
 //!   `afkd doctor` still looks in the project's and the config directory's skills.
 
 use std::collections::{HashMap, HashSet};
 
-use super::{key, Checker, Code, DeclKey, Owner, Scope, Site, Slot, VALUE};
+use super::{key, param_local, Checker, Code, DeclKey, Local, Owner, Scope, Site, Slot, VALUE};
 use crate::ast::{
     self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
     StrPart, UnaryOp,
 };
-use crate::consts::{Deferred, Piece, Value};
+use crate::consts::Value;
 use crate::diag::{Diagnostic, Span};
 use crate::ir;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
-use crate::resolve::{flatten, member_key, member_span, Resolved, Target, TopName};
+use crate::resolve::{flatten, member_key, Resolved, Target, TopName};
 use crate::schema::{
-    self, check_body, check_file, BodySite, Key, KindSchema, RunRead, Schema, Schemas, SettingsCx,
-    Timing, ValueType, AGENT_KINDS, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH, MIN_SECRET_LEN,
-    TRIGGER_KINDS,
+    self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, Schema, Schemas,
+    SettingsCx, SlotSig, Timing, ValueType, AGENT_KINDS, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH,
+    MIN_SECRET_LEN, TRIGGER_KINDS,
 };
 use crate::suggest::nearest;
 use crate::types::{kind_text, Type};
@@ -93,12 +89,6 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         self.checker.load_value(self.sc, expr)
     }
 
-    fn run_reads(&mut self, expr: &'a Expr) -> Vec<RunRead> {
-        let mut out = Vec::new();
-        self.checker.run_reads(self.sc, expr, &mut out);
-        out
-    }
-
     fn resolves(&self, name: &str) -> bool {
         self.sc.local(name).is_some() || self.checker.lookup(self.sc.file, name).is_some()
     }
@@ -133,25 +123,43 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         ))
     }
 
-    fn code(&mut self, key: &Key, timing: Timing, block: &'a Block) {
+    fn code(
+        &mut self,
+        key: &Key,
+        sig: &SlotSig,
+        written: Option<&'a [ast::SlotParam]>,
+        block: &'a Block,
+    ) {
         let slot = self.service.map(|service| {
             self.checker.slots.push(Slot {
                 service: service.decl,
                 file: self.sc.file,
                 key: key.name.clone(),
-                timing,
                 kind: kind_text(service.kind),
                 claims: service.claims,
             });
             self.checker.slots.len() - 1
         });
+        let kind = self.service.map(|s| kind_text(s.kind));
+        let params = match written {
+            Some(written) => {
+                self.checker
+                    .slot_params(self.sc.file, key, sig, written, kind.as_deref())
+            }
+            // Reported as a slot missing its parentheses; its unknown names are Unknown.
+            None => Vec::new(),
+        };
         let running = self.service.and_then(|s| s.running);
         let code = Code::Slot {
             service: running,
             slot,
+            base: sig.timing == Timing::Base,
         };
-        self.checker
-            .in_code(self.sc, Site::Code, code, |this, sc| this.block(sc, block));
+        self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
+            sc.frames.push(params);
+            this.block(sc, block);
+            sc.frames.pop();
+        });
     }
 
     fn untyped(&mut self, value: &'a SettingValue) {
@@ -271,33 +279,6 @@ impl<'a> Checker<'a> {
                 )
                 .hint("set at least one of them"),
             );
-            return;
-        }
-        if binds == [false, false] {
-            return;
-        }
-        let reaches = match expr_of(&set, "read_write") {
-            None => false,
-            Some(rw) => {
-                let mut reads = Vec::new();
-                self.run_reads(sc, rw, &mut reads);
-                // A bind not known at load may hold it.
-                reads.iter().any(|r| r.field == "scratch_dir") || self.load_value(sc, rw).is_none()
-            }
-        };
-        if !reaches {
-            self.push(
-                sc.file,
-                Diagnostic::warning(
-                    name.span,
-                    format!(
-                        "sandbox \"{}\" does not bind the run scratch dir",
-                        name.name
-                    ),
-                )
-                .note("a step that writes to $AFKD_SCRATCH_DIR inside it fails")
-                .hint("add run.scratch_dir to read_write"),
-            );
         }
     }
 
@@ -341,25 +322,9 @@ impl<'a> Checker<'a> {
         if let Some(skills) = expr_of(&set, "skills") {
             self.skills(sc, skills);
         }
-        for setting in &body.settings {
-            let allows_claim = found
-                .settings
-                .key(&setting.key.name)
-                .is_some_and(|k| k.run.allows("claim"));
-            let SettingValue::Expr(value) = &setting.value else {
-                continue;
-            };
-            if !allows_claim {
-                continue;
-            }
-            let mut reads = Vec::new();
-            self.run_reads(sc, value, &mut reads);
-            for read in reads.into_iter().filter(|r| r.field == "claim") {
-                self.agent_claims
-                    .entry(key(decl))
-                    .or_default()
-                    .push((sc.file, read));
-            }
+        if let Some(session) = expr_of(&set, "session").filter(|e| is_word(e, "per_claim")) {
+            self.agent_per_claim
+                .insert(key(decl), (sc.file, session.span));
         }
     }
 
@@ -410,7 +375,7 @@ impl<'a> Checker<'a> {
             return self.untyped_body(sc, body, running);
         };
         let written = kind_text(kind);
-        let schema = schema::service_reserved().with(&found.settings);
+        let schema = schema::service(&found);
         let site = BodySite {
             what: format!("service({written})"),
             span: decl.name.ident.span,
@@ -650,16 +615,27 @@ impl<'a> Checker<'a> {
             let SettingValue::Expr(value) = &setting.value else {
                 return;
             };
-            match self.load_value(&jail_sc, value) {
-                Some(Value::List(items)) => binds.extend(items),
-                _ => return,
+            // A listed scratch dir, which is bound per run anyway, never covers.
+            let loaded = match &value.kind {
+                ExprKind::List(items) => items
+                    .iter()
+                    .filter(|item| !listed_scratch(item))
+                    .map(|item| self.load_value(&jail_sc, item))
+                    .collect::<Option<Vec<_>>>(),
+                _ => match self.load_value(&jail_sc, value) {
+                    Some(Value::List(items)) => Some(items),
+                    _ => None,
+                },
+            };
+            match loaded {
+                Some(items) => binds.extend(items),
+                None => return,
             }
         }
         let under = |bind: &str| {
             let (dir, bind) = (dir.trim_end_matches('/'), bind.trim_end_matches('/'));
             dir == bind || dir.starts_with(&format!("{bind}/"))
         };
-        // A bind holding `run.*` is resolved per run, so it never covers.
         let covered = binds
             .iter()
             .any(|b| matches!(b, Value::Str(bind) if under(bind)));
@@ -804,6 +780,63 @@ impl<'a> Checker<'a> {
         None
     }
 
+    /// The locals slot `key` declares for its `written` parameters against `sig`, the
+    /// signature trigger kind `kind` gives it (§12.6): each typed by the kind, a written
+    /// type checked against the kind's, and a parameter past the kind's last reported.
+    pub(super) fn slot_params(
+        &mut self,
+        file: FileId,
+        key: &Key,
+        sig: &SlotSig,
+        written: &'a [ast::SlotParam],
+        kind: Option<&str>,
+    ) -> Vec<Local<'a>> {
+        let name = key.name.as_str();
+        let under = kind.map_or_else(String::new, |kind| format!(" under service({kind})"));
+        let mut locals = Vec::new();
+        for (i, param) in written.iter().enumerate() {
+            let Some(given) = sig.params.get(i) else {
+                let diag = if sig.timing == Timing::Base {
+                    Diagnostic::error(
+                        param.span,
+                        format!("too many parameters: {name} gives none"),
+                    )
+                    .hint("on_start and on_stop are not part of a run")
+                } else {
+                    Diagnostic::error(
+                        param.span,
+                        format!("too many parameters: {name}{under} gives {}", sig.shown()),
+                    )
+                };
+                self.push(file, diag);
+                break;
+            };
+            if let Some(ty) = &param.ty {
+                self.type_kinds(file, ty);
+                let found = self.written_type(file, ty);
+                let unknown = found == Type::Unknown || given.ty == Type::Unknown;
+                if !unknown && found != given.ty {
+                    let expected = &given.ty;
+                    self.push(
+                        file,
+                        Diagnostic::error(
+                            ty.span,
+                            format!(
+                                "parameter \"{}\" of {name} is {expected}{under}, not {found}",
+                                param.name.name
+                            ),
+                        )
+                        .hint(format!("drop the type, or write {expected}")),
+                    );
+                }
+            }
+            if param.name.name != "_" {
+                locals.push(param_local(&param.name, given.ty.clone()));
+            }
+        }
+        locals
+    }
+
     /// The agent kinds a written type names (§9.2), each checked.
     pub(super) fn type_kinds(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
@@ -818,7 +851,7 @@ impl<'a> Checker<'a> {
     // --- Values -------------------------------------------------------------------------
 
     /// `expr`'s value, when known at load: literals, negated literals, interpolated
-    /// strings, constants, `pkg.NAME`, `env.NAME`, and `run.<field>` (deferred).
+    /// strings, constants, `pkg.NAME` and `env.NAME`.
     pub(super) fn load_value(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
         let expr = super::strip_parens(expr);
         Some(match &expr.kind {
@@ -828,38 +861,16 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Bool(b) => Value::Bool(*b),
             ExprKind::Str(lit) => {
-                let mut pieces: Vec<Piece> = Vec::new();
-                let mut deferred = false;
+                let mut text = String::new();
                 for part in &lit.parts {
-                    let text = match part {
-                        StrPart::Text(text) => text.clone(),
+                    match part {
+                        StrPart::Text(part) => text.push_str(part),
                         StrPart::Interp(inner) => {
-                            let value = self.load_value(sc, inner)?;
-                            if value.is_deferred() {
-                                deferred = true;
-                                pieces.push(Piece::Value(value));
-                                continue;
-                            }
-                            value.interp_text()?
+                            text.push_str(&self.load_value(sc, inner)?.interp_text()?);
                         }
-                    };
-                    match pieces.last_mut() {
-                        Some(Piece::Text(last)) => last.push_str(&text),
-                        _ => pieces.push(Piece::Text(text)),
                     }
                 }
-                if deferred {
-                    Value::Deferred(Box::new(Deferred::Interp(pieces)))
-                } else {
-                    let text = pieces
-                        .into_iter()
-                        .map(|p| match p {
-                            Piece::Text(text) => text,
-                            Piece::Value(_) => String::new(),
-                        })
-                        .collect();
-                    Value::Str(text)
-                }
+                Value::Str(text)
             }
             ExprKind::Unary {
                 op: UnaryOp::Neg,
@@ -897,9 +908,6 @@ impl<'a> Checker<'a> {
                     Target::Std("env") => {
                         Value::Str((self.opts.env)(&member_key(member)).filter(|v| !v.is_empty())?)
                     }
-                    Target::Std("run") => {
-                        Value::Deferred(Box::new(Deferred::Run(member_key(member))))
-                    }
                     Target::Package(pkg) => {
                         match self
                             .resolved
@@ -934,93 +942,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Every `run.<field>` `expr` reads, written or through a constant.
-    pub(super) fn run_reads(&self, sc: &Scope<'a>, expr: &Expr, out: &mut Vec<RunRead>) {
-        match &expr.kind {
-            ExprKind::Str(lit) => {
-                for part in &lit.parts {
-                    if let StrPart::Interp(inner) = part {
-                        self.run_reads(sc, inner, out);
-                    }
-                }
-            }
-            ExprKind::List(items) => {
-                for item in items {
-                    self.run_reads(sc, item, out);
-                }
-            }
-            ExprKind::Map(entries) => {
-                for entry in entries {
-                    self.run_reads(sc, &entry.value, out);
-                }
-            }
-            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
-                self.run_reads(sc, inner, out);
-            }
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.run_reads(sc, lhs, out);
-                self.run_reads(sc, rhs, out);
-            }
-            ExprKind::Index { base, index } => {
-                self.run_reads(sc, base, out);
-                self.run_reads(sc, index, out);
-            }
-            ExprKind::Name(name) if sc.local(name).is_none() => {
-                if let Some(Target::Decl { decl, .. }) = self.lookup(sc.file, name) {
-                    self.const_reads(decl, expr.span, out);
-                }
-            }
-            ExprKind::Field { .. } => {
-                let (root, members) = flatten(expr);
-                let (member, _) = members[0];
-                let target = match &root.kind {
-                    ExprKind::Name(name) if sc.local(name).is_none() => self.lookup(sc.file, name),
-                    _ => None,
-                };
-                match target {
-                    Some(Target::Std("run")) => out.push(RunRead {
-                        field: member_key(member),
-                        span: Span::new(root.span.start, member_span(member).end),
-                        via: None,
-                    }),
-                    Some(Target::Package(pkg)) => {
-                        let names = &self.resolved.packages[pkg].names;
-                        if let Some(TopName::Decl(declared)) = names.get(&member_key(member)) {
-                            self.const_reads(declared.decl, expr.span, out);
-                        }
-                    }
-                    _ => self.run_reads(sc, root, out),
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// The `run.*` fields constant `decl` holds, read at `span`.
-    pub(super) fn const_reads(&self, decl: &ast::Decl, span: Span, out: &mut Vec<RunRead>) {
-        let Some(value) = self.const_value(decl) else {
-            return;
-        };
-        let mut fields = Vec::new();
-        run_fields(value, &mut fields);
-        if fields.is_empty() {
-            return;
-        }
-        let file = self.sites[&key(decl)].file;
-        let via = format!(
-            "{} {}",
-            decl.name.ident.name,
-            self.at(file, decl.name.ident.span)
-        );
-        for field in fields {
-            out.push(RunRead {
-                field,
-                span,
-                via: Some(via.clone()),
-            });
-        }
-    }
-
     /// The package `file` belongs to.
     fn file_pkg(&self, file: FileId) -> Option<&'a str> {
         self.program
@@ -1032,15 +953,20 @@ impl<'a> Checker<'a> {
 
     // --- After the walk -----------------------------------------------------------------
 
-    /// §9.4, §13.8, §14.7: the `run.*` fields code reads, and the agents it uses, judged
-    /// per service slot over every proc the slot reaches.
+    /// §9.4, §13.8: an agent whose `session` is `per_claim`, used by code a slot of a
+    /// service whose trigger claims nothing reaches, directly or through other procs.
+    /// Each is reported once, noting the first such service.
     pub(super) fn reach(&mut self) {
         let mut graph: HashMap<Owner, Vec<DeclKey>> = HashMap::new();
         for (from, to) in &self.calls {
             graph.entry(*from).or_default().push(*to);
         }
         let mut reported: HashSet<(FileId, usize)> = HashSet::new();
-        for i in 0..self.slots.len() {
+        let mut diags = Vec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            if slot.claims {
+                continue;
+            }
             let mut owners: HashSet<Owner> = HashSet::from([Owner::Slot(i)]);
             let mut queue = vec![Owner::Slot(i)];
             while let Some(owner) = queue.pop() {
@@ -1050,76 +976,30 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            let slot = &self.slots[i];
             let service = &slot.service.name.ident;
-            let service_at = self.at(slot.file, service.span);
-            let mut diags = Vec::new();
-            for (owner, file, read) in &self.runs {
+            for (owner, agent) in &self.agent_refs {
                 if !owners.contains(owner) {
                     continue;
                 }
-                let message = match read.field.as_str() {
-                    "claim" if !slot.claims => {
-                        "run.claim is valid only under a trigger that claims work".to_string()
-                    }
-                    "duration" | "cost" | "turns" if slot.timing != Timing::PostRun => {
-                        format!("run.{} is valid only in a post-run hook", read.field)
-                    }
-                    _ => continue,
+                let Some(&(file, span)) = self.agent_per_claim.get(agent) else {
+                    continue;
                 };
-                if !reported.insert((*file, read.span.start)) {
+                if !reported.insert((file, span.start)) {
                     continue;
                 }
-                let mut diag = Diagnostic::error(read.span, message);
-                if let Owner::Proc(proc) = owner {
-                    diag = diag.note(format!(
-                        "{} is called from {} of service \"{}\" {service_at}",
-                        self.proc_name(*proc),
-                        slot.key,
-                        service.name
+                let agent_name = &self.sites[agent].decl.name.ident.name;
+                let diag = Diagnostic::error(span, "session per_claim needs a trigger that claims work")
+                    .note(format!(
+                        "agent \"{agent_name}\" is used by service \"{}\" {}, and service({}) claims nothing",
+                        service.name,
+                        self.at(slot.file, service.span),
+                        slot.kind
                     ));
-                }
-                diag = if read.field == "claim" {
-                    diag.note(format!("service({}) claims nothing", slot.kind))
-                } else {
-                    diag.note(format!("{} is not a post-run hook", slot.key))
-                };
-                if let Some(via) = &read.via {
-                    diag = diag.note(format!("it comes from constant {via}"));
-                }
-                diags.push((*file, diag));
+                diags.push((file, diag));
             }
-            if !slot.claims {
-                for (owner, agent) in &self.agent_refs {
-                    if !owners.contains(owner) {
-                        continue;
-                    }
-                    let Some(claims) = self.agent_claims.get(agent) else {
-                        continue;
-                    };
-                    let agent_name = &self.sites[agent].decl.name.ident.name;
-                    for (file, read) in claims {
-                        if !reported.insert((*file, read.span.start)) {
-                            continue;
-                        }
-                        let mut diag = Diagnostic::error(
-                            read.span,
-                            "run.claim is valid only under a trigger that claims work",
-                        )
-                        .note(format!(
-                            "agent \"{agent_name}\" is used by service \"{}\" {service_at}, and service({}) claims nothing",
-                            service.name, slot.kind
-                        ));
-                        if let Some(via) = &read.via {
-                            diag = diag.note(format!("it comes from constant {via}"));
-                        }
-                        diags.push((*file, diag));
-                    }
-                }
-            }
-            for (file, diag) in diags {
-                self.push(file, diag);
-            }
+        }
+        for (file, diag) in diags {
+            self.push(file, diag);
         }
     }
 
@@ -1451,33 +1331,5 @@ fn article(word: &str) -> String {
         format!("an {word}")
     } else {
         format!("a {word}")
-    }
-}
-
-/// Every `run.<field>` a value holds, once each, in order.
-fn run_fields(value: &Value, out: &mut Vec<String>) {
-    match value {
-        Value::Deferred(deferred) => match &**deferred {
-            Deferred::Run(field) => {
-                if !out.contains(field) {
-                    out.push(field.clone());
-                }
-            }
-            Deferred::Interp(pieces) => {
-                for piece in pieces {
-                    if let Piece::Value(value) = piece {
-                        run_fields(value, out);
-                    }
-                }
-            }
-            Deferred::Unary(_, value) => run_fields(value, out),
-            Deferred::Binary(_, lhs, rhs) => {
-                run_fields(lhs, out);
-                run_fields(rhs, out);
-            }
-        },
-        Value::List(items) => items.iter().for_each(|v| run_fields(v, out)),
-        Value::Map(entries) => entries.values().for_each(|v| run_fields(v, out)),
-        Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Duration(_) => {}
     }
 }

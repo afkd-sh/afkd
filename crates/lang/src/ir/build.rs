@@ -35,14 +35,12 @@ use super::{
 };
 use crate::ast::{self, BinaryOp, DeclValue, DefKind, ExprKind, Item, Member, StrLit, StrPart};
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
-use crate::consts::{
-    apply_binary, apply_unary, deferred, push_text, Deferred, OpFault, Piece, Value,
-};
+use crate::consts::{apply_binary, apply_unary, OpFault, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::resolve::{flatten, member_key, Declared, Resolved, Target, TopName};
-use crate::schema::{self, Schema, ValueType};
+use crate::schema::{self, listed_scratch, Schema, ValueType};
 use crate::stdlib;
 
 /// Builds the IR of `program`, which `resolved` resolved and `checked` checked with
@@ -301,7 +299,7 @@ impl<'a> Builder<'a> {
                 self.out.queues.push(Queue { origin, settings });
             }
             DefKind::Sandbox => {
-                let settings = self.settings(&mut cx, body, &schema::sandbox());
+                let settings = self.sandbox_settings(&mut cx, body);
                 self.out.sandboxes.push(Sandbox { origin, settings });
             }
             DefKind::Agent => {
@@ -319,7 +317,7 @@ impl<'a> Builder<'a> {
                 let Some(FoundKind { kind, schema }) = self.kind(file.id, decl, def) else {
                     return;
                 };
-                let schema = schema::service_reserved().with(&schema.settings);
+                let schema = schema::service(&schema);
                 let settings = self.settings(&mut cx, body, &schema);
                 self.out.services.push(Service {
                     origin,
@@ -363,6 +361,7 @@ impl<'a> Builder<'a> {
             file: cx.path.to_path_buf(),
             line,
             params,
+            slot_params: Vec::new(),
             body,
         }
     }
@@ -371,23 +370,66 @@ impl<'a> Builder<'a> {
 
     /// `body`'s settings, each shaped by its key in `schema`.
     fn settings(&mut self, cx: &mut Cx<'_>, body: Option<&ast::Body>, schema: &Schema) -> Settings {
+        let entries = body
+            .iter()
+            .flat_map(|body| &body.settings)
+            .filter_map(|setting| self.setting(cx, setting, schema))
+            .collect();
+        Settings { entries }
+    }
+
+    /// `setting`, shaped by its key in `schema`; `None` for a key it has not, reported.
+    fn setting(
+        &mut self,
+        cx: &mut Cx<'_>,
+        setting: &ast::Setting,
+        schema: &Schema,
+    ) -> Option<Setting> {
+        let line = self.line(cx.file, setting.key.span);
+        let Some(key) = schema.key(&setting.key.name) else {
+            let name = &setting.key.name;
+            self.fault(
+                cx.file,
+                setting.key.span,
+                format!("unknown setting \"{name}\""),
+            );
+            return None;
+        };
+        Some(Setting {
+            key: setting.key.name.clone(),
+            value: self.setting_value(cx, &key.ty, &setting.value, line),
+            line,
+        })
+    }
+
+    /// A sandbox's settings (§10.1), a listed `run.scratch_dir` dropped from its binds:
+    /// every sandbox binds the scratch dir.
+    fn sandbox_settings(&mut self, cx: &mut Cx<'_>, body: Option<&ast::Body>) -> Settings {
+        let schema = schema::sandbox();
         let mut entries = Vec::new();
         for setting in body.iter().flat_map(|body| &body.settings) {
-            let line = self.line(cx.file, setting.key.span);
-            let Some(key) = schema.key(&setting.key.name) else {
-                let name = &setting.key.name;
-                self.fault(
-                    cx.file,
-                    setting.key.span,
-                    format!("unknown setting \"{name}\""),
-                );
-                continue;
+            let binds = match (setting.key.name.as_str(), &setting.value) {
+                (
+                    "read_write" | "read_only",
+                    ast::SettingValue::Expr(ast::Expr {
+                        kind: ExprKind::List(items),
+                        ..
+                    }),
+                ) => items,
+                _ => {
+                    entries.extend(self.setting(cx, setting, &schema));
+                    continue;
+                }
             };
-            let value = self.setting_value(cx, &key.ty, &setting.value, line);
+            let paths = binds
+                .iter()
+                .filter(|item| !listed_scratch(item))
+                .map(|item| self.fold(cx, item))
+                .collect();
             entries.push(Setting {
                 key: setting.key.name.clone(),
-                value,
-                line,
+                value: SettingValue::Value(Value::List(paths)),
+                line: self.line(cx.file, setting.key.span),
             });
         }
         Settings { entries }
@@ -401,12 +443,21 @@ impl<'a> Builder<'a> {
         line: usize,
     ) -> SettingValue {
         match (ty, value) {
-            (ValueType::Slot(_), ast::SettingValue::Block(block)) => {
-                let body = self.block(cx, block);
+            (ValueType::Slot(_), ast::SettingValue::Slot(slot)) => {
+                let slot_params: Vec<Option<String>> = slot
+                    .params
+                    .iter()
+                    .map(|param| (param.name.name != "_").then(|| param.name.name.clone()))
+                    .collect();
+                let mark = cx.locals.len();
+                cx.locals.extend(slot_params.iter().flatten().cloned());
+                let body = self.block(cx, &slot.body);
+                cx.leave(mark);
                 SettingValue::Code(Code {
                     file: cx.path.to_path_buf(),
                     line,
                     params: Vec::new(),
+                    slot_params,
                     body,
                 })
             }
@@ -551,9 +602,6 @@ impl<'a> Builder<'a> {
                 );
                 match (left?, right?) {
                     (Folded::Absent, right) => return Some(right),
-                    (Folded::Value(left), Folded::Value(right)) if left.is_deferred() => {
-                        deferred(Deferred::Binary(BinaryOp::Coalesce, left, right))
-                    }
                     (Folded::Value(left), _) => left,
                 }
             }
@@ -611,28 +659,16 @@ impl<'a> Builder<'a> {
         ms.map(Value::Duration)
     }
 
-    /// A string's value: its interpolations folded into its text, or kept deferred
-    /// (§2.6, §19.2).
+    /// A string's value: its interpolations folded into its text (§2.6).
     fn fold_str(&mut self, cx: &mut Cx<'_>, lit: &StrLit) -> Option<Value> {
-        let mut pieces = Vec::new();
+        let mut text = String::new();
         let mut ok = true;
         for part in &lit.parts {
             match part {
-                StrPart::Text(text) => push_text(&mut pieces, text),
+                StrPart::Text(part) => text.push_str(part),
                 StrPart::Interp(inner) => match self.fold_value(cx, inner) {
-                    Some(Value::Deferred(value)) => match *value {
-                        Deferred::Interp(inner) => {
-                            for piece in inner {
-                                match piece {
-                                    Piece::Text(text) => push_text(&mut pieces, &text),
-                                    piece => pieces.push(piece),
-                                }
-                            }
-                        }
-                        value => pieces.push(Piece::Value(deferred(value))),
-                    },
                     Some(value) => match value.interp_text() {
-                        Some(text) => push_text(&mut pieces, &text),
+                        Some(part) => text.push_str(&part),
                         None => {
                             self.not_known(cx.file, inner.span);
                             ok = false;
@@ -642,14 +678,7 @@ impl<'a> Builder<'a> {
                 },
             }
         }
-        if !ok {
-            return None;
-        }
-        Some(match pieces.as_slice() {
-            [] => Value::Str(String::new()),
-            [Piece::Text(text)] => Value::Str(text.clone()),
-            _ => deferred(Deferred::Interp(pieces)),
-        })
+        ok.then_some(Value::Str(text))
     }
 
     /// What a name, a field chain or an index at `span`, built as `built`, is at load
@@ -1015,8 +1044,7 @@ impl<'a> Builder<'a> {
     }
 
     /// A field chain, `a.b.c` (§6.5): its static part, a package's or template's
-    /// member, `env.NAME`, `run.<field>` or a plugin's member, then each field of the
-    /// value.
+    /// member, `env.NAME` or a plugin's member, then each field of the value.
     fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, absent_ok: bool) -> Expr {
         let (root, members) = flatten(expr);
         let (file, span) = (cx.file, expr.span);
@@ -1056,10 +1084,6 @@ impl<'a> Builder<'a> {
                             (Expr::Value(poisoned()), members.len())
                         }
                     }
-                }
-                Some(Target::Std("run")) => {
-                    let field = Deferred::Run(member_key(first));
-                    (Expr::Value(deferred(field)), 1)
                 }
                 Some(Target::Plugin) => {
                     let value = Expr::PluginValue {

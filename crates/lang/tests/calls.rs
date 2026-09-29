@@ -173,13 +173,13 @@ NONE :: 0
 heavy :: queue { slots 1 }
 
 other :: service(manual) {
-  on_run {
+  on_run() {
     $ echo other
   }
 }
 
 develop :: service(manual) {
-  on_run {
+  on_run() {
     sh("./server --port 8788", detached=true, timeout=1m)
     svc.start(self)
     svc.stop(self, wait=true)

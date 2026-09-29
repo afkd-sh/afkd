@@ -1,7 +1,7 @@
-// afkd/selfdev.afkd - Kanban-driven pipeline: afkd develops itself. Markers live under
-// $AFKD_SCRATCH_DIR.
+// selfdev/selfdev.afkd - Kanban-driven pipeline: afkd develops itself. Markers live in
+// the run's scratch dir.
 
-package afkd
+package selfdev
 
 import "shared"
 import "@test/kanban"
@@ -49,13 +49,13 @@ critic :: agent(claude) {
 }
 
 // Confine the pipeline to the repo plus its Rust/claude toolchain.
+// The run's scratch dir is bound automatically.
 repo_jail :: sandbox {
   network host
 
   read_write [
     REPO,
     PLUGINS,
-    run.scratch_dir,
     "#{env.HOME}/.config/afkd/",
     "#{env.HOME}/.cargo/",
     "#{env.HOME}/.cache/pnpm/",
@@ -93,7 +93,7 @@ prep :: proc() {
 }
 
 // Build, then critique, up to three times.
-gate :: proc(phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected" {
+gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected" {
   for _ in 0..<3 {
     builder <- fs.read("#{PROMPTS}/#{build}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return "blocked" }
@@ -104,8 +104,8 @@ gate :: proc(phase: string, build: string, critique: string) -> "blocked" | "app
   return "rejected"
 }
 
-plan :: proc() {
-  verdict := gate("plan", "20-plan-build.md", "21-plan-critique.md")
+plan :: proc(run: afkd.Run) {
+  verdict := gate(run, "plan", "20-plan-build.md", "21-plan-critique.md")
   if verdict == "blocked" {
     fail "card unimplementable as written - see card comment"
   } else if verdict == "rejected" {
@@ -113,8 +113,8 @@ plan :: proc() {
   }
 }
 
-implement :: proc() {
-  verdict := gate("impl", "30-implement-build.md", "31-implement-critique.md")
+implement :: proc(run: afkd.Run) {
+  verdict := gate(run, "impl", "30-implement-build.md", "31-implement-critique.md")
   if verdict == "blocked" {
     fail "implementation blocked - see card comment"
   } else if verdict == "rejected" {
@@ -123,7 +123,7 @@ implement :: proc() {
 }
 
 // Commit the approved work, then check the fact rather than the agent's word.
-commit :: proc() {
+commit :: proc(run: afkd.Run) {
   builder <- fs.read("#{PROMPTS}/40-commit.md")
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
     fail "commit blocked: approval stale, real change needed - see card comment"
@@ -135,11 +135,11 @@ commit :: proc() {
   }
 }
 
-task :: proc() {
+task :: proc(run: afkd.Run) {
   prep()
-  plan()
-  implement()
-  commit()
+  plan(run)
+  implement(run)
+  commit(run)
 }
 
 develop :: service(kanban) {
@@ -151,20 +151,20 @@ develop :: service(kanban) {
   max_attempts  2
   poll_interval 1m to 3m
 
-  on_claim {
-    kanban.add_member(kanban.me)
-    kanban.move_to("In Progress", at=top)
+  on_claim(run, card) {
+    kanban.add_member(card, kanban.me)
+    kanban.move_to(card, "In Progress", at=top)
   }
-  on_done {
-    kanban.move_to("Review", at=top)
-    kanban.comment("afkd landed this card in #{run.duration} - #{run.cost}, #{run.turns} agent turns.")
+  on_done(run, card, outcome) {
+    kanban.move_to(card, "Review", at=top)
+    kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
   }
-  on_park {
-    kanban.comment("parked after #{run.duration}: waiting for a reply.")
+  on_park(run, card, outcome) {
+    kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
   }
-  on_fail {
-    kanban.move_to("Backlog", at=bottom)
-    kanban.add_label("Problem")
+  on_fail(run, card, outcome) {
+    kanban.move_to(card, "Backlog", at=bottom)
+    kanban.add_label(card, "Problem")
   }
 
   work_dir    REPO
@@ -177,7 +177,7 @@ develop :: service(kanban) {
     PNPM_CONFIG_STORE_DIR: PNPM_STORE,
   }
 
-  on_run { task() }
+  on_run(run) { task(run) }
 }
 
 DISCUSS_PROMPT :: ``
@@ -185,7 +185,7 @@ You are refining a card on the Kanban board with the person who asked for it.
 ... (the rest of the prompt; its backticks need no escaping inside a double fence) ...
 ``
 
-// Discusses a card until it is a buildable spec. One session per card, resumed each poll.
+// Discusses a card until it is a buildable spec. One conversation per card.
 discusser :: agent(claude) {
   timeout         1h
   model           "opus"
@@ -194,7 +194,7 @@ discusser :: agent(claude) {
   skills          [ "@test/kanban/kanban" ]
   tools           [ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch" ]
   deny            GIT_WRITES
-  session         run.claim
+  session         per_claim
 }
 
 // Fetch refs in the shared checkout, read inside a throwaway worktree.
@@ -226,5 +226,5 @@ discuss :: service(kanban) {
     GH_TOKEN: GH_TOKEN,
   }
 
-  on_run { discuss_task() }
+  on_run() { discuss_task() }
 }

@@ -11,7 +11,11 @@ use std::time::{Duration, Instant};
 
 use afkd_config::{Config, Queue, Step};
 use afkd_lang::ir::{self, Callee};
-use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, ValueType};
+use afkd_lang::schema::{
+    hook_params, run_params, Key, KindSchema, PluginSchema, Schema, Schemas, SlotSig, Timing,
+    ValueType,
+};
+use afkd_lang::types::Type;
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions, Value};
 
 use crate::action::{ActionEnd, ActionHandle, PluginActions, PostRun};
@@ -45,17 +49,26 @@ use super::frame::Frame;
 use super::{Evaluator, Fault, Seams};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
-/// work, so a service of it may read `run.claim`, and has a pre-run hook `on_claim` and
-/// a post-run hook `on_done`.
+/// work, so an agent of a service of it may keep a `per_claim` session, and has a
+/// pre-run hook `on_claim` and a post-run hook `on_done`, each passed the run and the
+/// card, and `on_done` the outcome too.
 struct Kanban(PluginSchema);
 
 impl Kanban {
     fn new() -> Self {
+        let item = || {
+            Some(Type::Handle {
+                install: "@test/kanban".into(),
+                name: "Card".into(),
+            })
+        };
+        let hook = |timing| ValueType::Slot(SlotSig::new(timing, hook_params(timing, item())));
         let card = KindSchema {
             settings: Schema::new(vec![
-                Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
-                Key::new("on_done", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_claim", hook(Timing::PreRun)),
+                Key::new("on_done", hook(Timing::PostRun)),
             ]),
+            on_run: run_params(item()),
             claims: true,
             ..KindSchema::default()
         };
@@ -128,7 +141,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
 /// `main.afkd` holding service `site`, whose `on_run` is `body`, then `rest`.
 fn service(body: &str, rest: &str) -> String {
     let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
-    format!("package main\n\nsite :: service(manual) {{\n  on_run {{\n{body}  }}\n}}\n{rest}")
+    format!("package main\n\nsite :: service(manual) {{\n  on_run() {{\n{body}  }}\n}}\n{rest}")
 }
 
 /// A recording [`TraceSink`].
@@ -1751,51 +1764,50 @@ fn runtime_arithmetic_matches_the_constant_folder() {
 }
 
 #[test]
-fn deferred_run_values_resolve_per_run() {
-    let src = service(
-        r##"p := "#{run.scratch_dir}/x y"
-$ ls #{p} #{run.id}
-$ ls #{C.dir ?? "x"}
-$ ls #{D}
-$ ls #{E.c ?? run.claim}"##,
-        "C :: { dir: run.scratch_dir }\nD :: C.dir ?? \"x\"\nE :: { c: run.scratch_dir }\n",
-    )
-    .replacen(
-        "package main\n",
-        "package main\n\nimport \"@test/kanban\"\n",
-        1,
-    )
-    .replacen("service(manual)", "service(kanban)", 1);
-    let h = Harness::files(&[("main.afkd", &src)]);
+fn a_slot_parameter_is_named_now_and_delivered_by_the_runtime_card() {
+    // lang-v2 §12.6: a slot names what its kind passes, and the runtime card delivers
+    // the run and its payloads. Until then a slot that only names them runs, and one that
+    // reads one fails the run at that statement, after what came before it ran.
+    let named = service("$ echo named 名前 ✓", "").replacen("on_run()", "on_run(run)", 1);
+    let h = Harness::files(&[("main.afkd", &named)]);
     assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        [
-            "ls '/scratch/run1/x y' 'run1'",
-            "ls '/scratch/run1'",
-            "ls '/scratch/run1'",
-            // The unclaimed run's `run.claim`, on the unused right side, is never read.
-            "ls '/scratch/run1'",
-        ]
-    );
+    assert_eq!(h.commands.seen(), ["echo named 名前 ✓"]);
 
-    // Under a claiming trigger: the claim when the run has one, else a fault.
-    let src = service("$ echo #{run.claim}", "")
-        .replacen(
-            "package main\n",
-            "package main\n\nimport \"@test/kanban\"\n",
-            1,
-        )
-        .replacen("service(manual)", "service(kanban)", 1);
-    let claim = Harness::files(&[("main.afkd", &src)]);
-    assert_eq!(
-        claim.run(),
-        claim.fault("$ echo", "run.claim: this run claimed nothing")
+    let read = service("$ echo first\nid := run.id\n$ echo #{id}", "").replacen(
+        "on_run()",
+        "on_run(run)",
+        1,
     );
-    let mut ctx = claim.ctx();
-    ctx.claim = Some("card 42: fix ünï".into());
-    assert_eq!(claim.run_over(&claim.commands, &ctx), Signal::Proceed);
-    assert_eq!(claim.commands.seen(), ["echo 'card 42: fix ünï'"]);
+    let h = Harness::files(&[("main.afkd", &read)]);
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "id := run.id",
+            "slot parameter run is not delivered yet (lang-v2 §12.6)"
+        )
+    );
+    assert_eq!(h.commands.seen(), ["echo first"]);
+
+    // A post-run hook's outcome and card are the same: named is fine, read fails.
+    let hooks = kanban(
+        "import \"@test/kanban\"",
+        "  on_claim(_, card) {\n    $ echo claimed ✓\n  }\n  on_done(run, card, outcome) {\n    $ echo landed in #{outcome.duration}\n  }",
+    );
+    let h = Harness::files(&[("main.afkd", &hooks)]);
+    assert_eq!(h.run_hook("on_claim", &h.ctx()), Signal::Proceed);
+    let post_run = PostRun {
+        duration: Duration::from_millis(90_000),
+        cost: 0.42,
+        turns: Some(12),
+    };
+    assert_eq!(
+        h.run_hook("on_done", &h.ctx().with_post_run(post_run)),
+        h.fault(
+            "$ echo landed",
+            "slot parameter outcome is not delivered yet (lang-v2 §12.6)"
+        )
+    );
+    assert_eq!(h.commands.seen(), ["echo claimed ✓"]);
 }
 
 #[test]
@@ -2048,7 +2060,7 @@ fn a_send_read_through_ok_does_not() {
 }
 
 #[test]
-fn session_run_claim_keys_by_claim_and_service() {
+fn session_per_claim_keys_by_claim_and_service() {
     let src = service("r := builder <- \"groom the card\"\n$ echo #{r.ok}", "")
         .replacen(
             "package main\n",
@@ -2056,7 +2068,7 @@ fn session_run_claim_keys_by_claim_and_service() {
             1,
         )
         .replacen("service(manual)", "service(kanban)", 1)
-        + "\nbuilder :: agent(claude) {\n  session run.claim\n}\n";
+        + "\nbuilder :: agent(claude) {\n  session per_claim\n}\n";
     let h = Harness::files(&[("main.afkd", &src)]);
     // The key the claude and codex workers resolve against the task's claim.
     let builder = h
@@ -2363,7 +2375,7 @@ fn git_is_merged_asks_merge_base() {
 }
 
 /// `web`, another manual service beside `site`.
-const WEB: &str = "\nweb :: service(manual) {\n  on_run {\n    $ true\n  }\n}\n";
+const WEB: &str = "\nweb :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
 
 /// Runs `h`'s `site` with a control handle, answering the one request it sends with
 /// `outcome` as the supervisor would: the run's signal, and the request's command
@@ -2635,13 +2647,14 @@ fn sleep_waits_on_the_clock() {
 }
 
 #[test]
-fn self_in_a_proc_is_the_calling_service() {
+fn self_passed_to_a_proc_is_the_running_service() {
+    // `self` is lexical (§12.6): a proc takes the service as a parameter.
     let h = Harness::new(
-        "notify_done()",
-        "notify_done :: proc() {\n  $ notify #{self.name}\n}\n",
+        "notify_done(self)",
+        "notify_done :: proc(s: service) {\n  $ notify #{s.name}\n}\n",
     );
     assert_eq!(h.run(), Signal::Proceed);
-    // A proc called from another service sees that one.
+    // The slot running for another service passes that one.
     assert_eq!(
         h.run_over(&h.commands, &h.ctx().with_service("afkd.develop")),
         Signal::Proceed
@@ -2712,7 +2725,7 @@ impl PluginActions for RecordingActions {
 /// `main.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
 /// its `card` kind holding `hooks` and a trivial `on_run`.
 fn kanban(import: &str, hooks: &str) -> String {
-    format!("package main\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run {{\n    $ true\n  }}\n}}\n")
+    format!("package main\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run() {{\n    $ true\n  }}\n}}\n")
 }
 
 impl Harness {
@@ -2735,7 +2748,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         "main.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            r#"  on_claim {
+            r#"  on_claim() {
     kanban.move_to("In Progress — 進行中 ✓", at=top)
     kanban.add_member(kanban.me)
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
@@ -2789,7 +2802,7 @@ fn an_unused_failed_action_fails_the_hook_naming_it() {
         "main.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_done {\n    kanban.comment(\"landed ✓\")\n    $ echo after\n  }",
+            "  on_done() {\n    kanban.comment(\"landed ✓\")\n    $ echo after\n  }",
         ),
     )]);
     let plugin = RecordingActions::refusing("comment", "no such card");
@@ -2807,7 +2820,7 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
         "main.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim {\n    kanban.frobnicate()\n  }\n  on_done {\n    r := sh(\"true\")\n    kanban.comment(r)\n  }",
+            "  on_claim() {\n    kanban.frobnicate()\n  }\n  on_done() {\n    r := sh(\"true\")\n    kanban.comment(r)\n  }",
         ),
     )]);
     let plugin = Arc::new(RecordingActions::default());
@@ -2833,7 +2846,7 @@ fn actions_and_values_outside_a_hook_fail_naming_the_rule() {
         "main.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim {\n    kanban.comment(\"x\")\n  }\n  on_done {\n    $ echo #{kanban.me}\n  }",
+            "  on_claim() {\n    kanban.comment(\"x\")\n  }\n  on_done() {\n    $ echo #{kanban.me}\n  }",
         ),
     )]);
     let rule = "a plugin's actions and values run only in the trigger hooks of a service its trigger kind runs (lang-v2 §13.8)";
@@ -2846,51 +2859,4 @@ fn actions_and_values_outside_a_hook_fail_naming_the_rule() {
         h.fault("$ echo", &format!("@test/kanban.me: {rule}"))
     );
     assert!(h.commands.seen().is_empty());
-}
-
-#[test]
-fn post_run_fields_read_the_deciding_attempts_facts() {
-    let h = Harness::files(&[(
-        "main.afkd",
-        &kanban(
-            "import \"@test/kanban\"",
-            "  on_done {\n    msg := \"landed in #{run.duration} - #{run.cost}, #{run.turns} turns\\n#{run.claim}\"\n    $ echo #{msg}\n  }",
-        ),
-    )]);
-    let facts = [
-        (
-            90_000,
-            0.4251,
-            Some(12),
-            "landed in 90s - $0.43, 12 turns\n",
-        ),
-        (1_500, 0.0, None, "landed in 1500ms - $0.00, 0 turns\n"),
-        (
-            3 * 3_600_000,
-            12_345.678_9,
-            Some(u32::MAX),
-            "landed in 3h - $12345.68, 4294967295 turns\n",
-        ),
-    ];
-    let mut ctx = h.ctx();
-    ctx.claim = Some("kanban:42 — 看板".into());
-    for (ms, cost, turns, _) in facts {
-        let post_run = PostRun {
-            duration: Duration::from_millis(ms),
-            cost,
-            turns,
-        };
-        let ctx = ctx.clone().with_post_run(post_run);
-        assert_eq!(h.run_hook("on_done", &ctx), Signal::Proceed);
-    }
-    let want: Vec<String> = facts
-        .iter()
-        .map(|(.., text)| format!("echo '{text}kanban:42 — 看板'"))
-        .collect();
-    assert_eq!(h.commands.seen(), want);
-    // Without the facts no post-run hook runs, so the field has nothing to read.
-    assert_eq!(
-        h.run_hook("on_done", &ctx),
-        h.fault("msg :=", "run.duration is only available in post-run hooks")
-    );
 }

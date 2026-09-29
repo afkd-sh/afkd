@@ -6,6 +6,11 @@
 //! typeable in this checker (a plugin's members, a setting's bare enum word).
 //! `Unknown` fits everywhere, so it only ever silences a report, never adds one.
 //!
+//! What a slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
+//! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`]. Their names here are
+//! provisional: the types card moves every built-in type into `afkd`, and a plugin's
+//! manifest names its handle types and their fields.
+//!
 //! Decisions the spec leaves to the checker:
 //! - **Choices.** A choice value is a string (§5.2): a choice fits `string` and a
 //!   narrower choice, while a plain `string` fits no choice.
@@ -46,6 +51,20 @@ pub enum Type {
     Queue,
     /// `service`
     Service,
+    /// `afkd.Run`: what a run slot's first parameter holds (§14.7).
+    Run,
+    /// `afkd.Outcome`: how a run ended, for a post-run hook (§13.8).
+    Outcome,
+    /// `afkd.Webhook_Request`: what a webhook's `on_run` receives (§13.6).
+    WebhookRequest,
+    /// A plugin's handle type, such as `kanban.Card`: opaque, its fields open until the
+    /// manifest declares them.
+    Handle {
+        /// The plugin's install name, `@scope/name`.
+        install: String,
+        /// The type's name: `Card`.
+        name: String,
+    },
     /// What a command-like call returns (§5.4).
     Result,
     /// What a send to an agent of the kind returns (§9.3), or to any agent.
@@ -57,15 +76,15 @@ pub enum Type {
 }
 
 impl Type {
-    /// The checked type of a written one.
-    pub fn from_ast(ty: &ast::Type) -> Self {
+    /// The checked type of a written one, `named` giving a qualified type's.
+    pub fn from_ast(ty: &ast::Type, named: &dyn Fn(&ast::QName) -> Type) -> Self {
         match &ty.kind {
             TypeKind::Int => Type::Int,
             TypeKind::Bool => Type::Bool,
             TypeKind::String => Type::String,
             TypeKind::Duration => Type::Duration,
-            TypeKind::List(item) => Type::List(Box::new(Type::from_ast(item))),
-            TypeKind::Map(item) => Type::Map(Box::new(Type::from_ast(item))),
+            TypeKind::List(item) => Type::List(Box::new(Type::from_ast(item, named))),
+            TypeKind::Map(item) => Type::Map(Box::new(Type::from_ast(item, named))),
             TypeKind::Choice(choices) => {
                 Type::Choice(choices.iter().map(|c| c.value.clone()).collect())
             }
@@ -73,7 +92,18 @@ impl Type {
             TypeKind::Sandbox => Type::Sandbox,
             TypeKind::Queue => Type::Queue,
             TypeKind::Service => Type::Service,
+            TypeKind::Named(name) => named(name),
         }
+    }
+
+    /// Built-in type `afkd.<name>`, if it is one.
+    pub fn afkd(name: &str) -> Option<Type> {
+        Some(match name {
+            "Run" => Type::Run,
+            "Outcome" => Type::Outcome,
+            "Webhook_Request" => Type::WebhookRequest,
+            _ => return None,
+        })
     }
 
     /// Whether a value of this type may stand where `expected` is wanted.
@@ -108,7 +138,12 @@ impl Type {
     /// Whether `==` and `!=` take two values of this type (§6.3).
     pub fn comparable(&self) -> bool {
         match self {
-            Type::Result | Type::Reply(_) | Type::Scope => false,
+            Type::Result
+            | Type::Reply(_)
+            | Type::Scope
+            | Type::Run
+            | Type::Outcome
+            | Type::WebhookRequest => false,
             Type::List(item) | Type::Map(item) => item.comparable(),
             _ => true,
         }
@@ -163,6 +198,13 @@ impl fmt::Display for Type {
             Type::Sandbox => f.write_str("sandbox"),
             Type::Queue => f.write_str("queue"),
             Type::Service => f.write_str("service"),
+            Type::Run => f.write_str("afkd.Run"),
+            Type::Outcome => f.write_str("afkd.Outcome"),
+            Type::WebhookRequest => f.write_str("afkd.Webhook_Request"),
+            Type::Handle { install, name } => {
+                let leaf = install.rsplit('/').next().unwrap_or(install);
+                write!(f, "{leaf}.{name}")
+            }
             Type::Result => f.write_str("result"),
             Type::Reply(None) => f.write_str("reply"),
             Type::Reply(Some(kind)) => write!(f, "reply({kind})"),
@@ -189,6 +231,48 @@ pub(crate) fn result_field(name: &str) -> Option<Type> {
         "code" => Type::Int,
         "stdout" | "stderr" | "error" => Type::String,
         "duration" => Type::Duration,
+        _ => return None,
+    })
+}
+
+/// The fields of an `afkd.Run` (§14.7).
+pub(crate) const RUN_FIELDS: [&str; 2] = ["id", "scratch_dir"];
+
+/// The fields of an `afkd.Outcome` (§13.8).
+pub(crate) const OUTCOME_FIELDS: [&str; 3] = ["ok", "duration", "error"];
+
+/// The fields of an `afkd.Webhook_Request` (§13.6).
+pub(crate) const WEBHOOK_FIELDS: [&str; 4] = ["method", "path", "body", "headers"];
+
+/// The type of field `name` of a value of built-in type `ty`, and the fields it has;
+/// `None` for a type whose fields are not these.
+pub(crate) fn builtin_field(
+    ty: &Type,
+    name: &str,
+) -> Option<(Option<Type>, &'static [&'static str])> {
+    Some(match ty {
+        Type::Result => (result_field(name), &RESULT_FIELDS),
+        Type::Run => (
+            RUN_FIELDS.contains(&name).then_some(Type::String),
+            &RUN_FIELDS,
+        ),
+        Type::Outcome => (
+            match name {
+                "ok" => Some(Type::Bool),
+                "duration" => Some(Type::Duration),
+                "error" => Some(Type::String),
+                _ => None,
+            },
+            &OUTCOME_FIELDS,
+        ),
+        Type::WebhookRequest => (
+            match name {
+                "method" | "path" | "body" => Some(Type::String),
+                "headers" => Some(Type::Map(Box::new(Type::String))),
+                _ => None,
+            },
+            &WEBHOOK_FIELDS,
+        ),
         _ => return None,
     })
 }
@@ -356,10 +440,39 @@ mod tests {
             "agent(kanban.fast)"
         );
         assert_eq!(Type::Reply(None).to_string(), "reply");
+        assert_eq!(Type::WebhookRequest.to_string(), "afkd.Webhook_Request");
+        let card = Type::Handle {
+            install: "@test/kanban".into(),
+            name: "Card".into(),
+        };
+        assert_eq!(card.to_string(), "kanban.Card");
         assert_eq!(
             Type::Reply(Some("codex".into())).to_string(),
             "reply(codex)"
         );
+    }
+
+    #[test]
+    fn run_data_types_are_neither_compared_nor_interpolated() {
+        for ty in [Type::Run, Type::Outcome, Type::WebhookRequest] {
+            assert!(!ty.comparable() && !ty.interpolates(), "{ty}");
+        }
+        let card = Type::Handle {
+            install: "@test/kanban".into(),
+            name: "Card".into(),
+        };
+        assert!(card.comparable() && !card.interpolates());
+        assert_eq!(Type::afkd("Run"), Some(Type::Run));
+        assert_eq!(Type::afkd("Service"), None);
+        assert_eq!(
+            builtin_field(&Type::Outcome, "duration"),
+            Some((Some(Type::Duration), &OUTCOME_FIELDS[..]))
+        );
+        assert_eq!(
+            builtin_field(&Type::Run, "cost").map(|(ty, _)| ty),
+            Some(None)
+        );
+        assert_eq!(builtin_field(&card, "id"), None);
     }
 
     #[test]

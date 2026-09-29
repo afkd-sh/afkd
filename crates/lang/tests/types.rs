@@ -377,9 +377,10 @@ fn interpolation_rules() {
             "afkd/interp.afkd",
             r##"package afkd
 
+MODEL :: "opus"
+
 builder :: agent(claude) {
-  model   "opus"
-  session "#{run.claim}"
+  model   "#{MODEL}"
 }
 
 notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: string) {
@@ -402,27 +403,27 @@ notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: strin
         dir.path(),
         &[],
         &[],
-        r##"afkd/interp.afkd:5:11: error: a string that is only #{run.claim} is run.claim itself
-  session "#{run.claim}"
-          ^^^^^^^^^^^^^^
-  hint: write run.claim
-afkd/interp.afkd:9:12: error: cannot interpolate a list[string]
+        r##"afkd/interp.afkd:6:11: error: a string that is only #{MODEL} is MODEL itself
+  model   "#{MODEL}"
+          ^^^^^^^^^^
+  hint: write MODEL
+afkd/interp.afkd:10:12: error: cannot interpolate a list[string]
   $ echo #{repos}
            ^^^^^
   hint: #{…} takes a string, int, duration or bool
-afkd/interp.afkd:11:27: error: cannot interpolate a result
+afkd/interp.afkd:12:27: error: cannot interpolate a result
   builder <- "summarise #{r} and #{ports}"
                           ^
   hint: #{…} takes a string, int, duration or bool
-afkd/interp.afkd:11:36: error: cannot interpolate a map[int]
+afkd/interp.afkd:12:36: error: cannot interpolate a map[int]
   builder <- "summarise #{r} and #{ports}"
                                    ^^^^^
   hint: #{…} takes a string, int, duration or bool
-afkd/interp.afkd:14:15: error: cannot interpolate a list[string]
+afkd/interp.afkd:15:15: error: cannot interpolate a list[string]
     日本語のメモ: #{repos} is not text.
                     ^^^^^
   hint: #{…} takes a string, int, duration or bool
-afkd/interp.afkd:16:12: error: a string that is only #{reason} is reason itself
+afkd/interp.afkd:17:12: error: a string that is only #{reason} is reason itself
   label := "#{reason}"
            ^^^^^^^^^^^
   hint: write reason
@@ -482,14 +483,14 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 develop :: service(manual) {
   instances 2
-  on_run {
+  on_run() {
     $ notify "#{self.name} as #{develop.1.name}"
     r := sh("cargo test")
     code := r.code + r.exit
     reply := reviewer <- "review the diff"
     cost := reply.cost
     turns := reply.turns + 1
-    dir := run.scrtch_dir
+    dir := fs.scrtch_dir
     read := fs.read
     copy := develop.1
     other := self.names
@@ -516,10 +517,9 @@ afkd/fields.afkd:12:19: error: reply(codex) has no field "cost"
     cost := reply.cost
                   ^^^^
   note: cost is a claude field
-afkd/fields.afkd:14:16: error: std namespace run has no member "scrtch_dir"
-    dir := run.scrtch_dir
-               ^^^^^^^^^^
-  hint: did you mean "scratch_dir"?
+afkd/fields.afkd:14:15: error: std namespace fs has no member "scrtch_dir"
+    dir := fs.scrtch_dir
+              ^^^^^^^^^^
 afkd/fields.afkd:15:13: error: fs.read is a function: call it
     read := fs.read
             ^^^^^^^
@@ -552,7 +552,7 @@ import "@test/kanban"
 
 retry :: proc(cmd: string, tries := 3) -> bool { return tries > 0 }
 some_proc :: proc() { }
-develop :: service(manual) { on_run { some_proc() } }
+develop :: service(manual) { on_run() { some_proc() } }
 
 X :: retry(1, 2, 3, 4)
 Y :: [ develop ]
@@ -597,15 +597,15 @@ for repo in [ "blog", "api" ] {
         r#"main.afkd:9:6: error: a constant must be known at load: a call is not
 X :: retry(1, 2, 3, 4)
      ^^^^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:10:8: error: a constant must be known at load: service "develop" is not
 Y :: [ develop ]
        ^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:11:6: error: a constant must be known at load: proc "some_proc" is not
 Z :: some_proc
      ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists and maps
 main.afkd:14:8: error: package shared is not a value
   x := shared
        ^^^^^^
@@ -686,7 +686,7 @@ nightly :: service(monthly) {
   day      [ 1, 15, last ]; at [ "02:30" ]
   work_dir "/srv/#{REPOS}"
   env { }
-  on_run {
+  on_run() {
     $ echo nightly
   }
 }
@@ -714,7 +714,7 @@ fn templated_names_and_loops_are_typed() {
             r##"package afkd
 
 for repo in [ "blog", "api" ] {
-  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run { sleep(1s) } }
+  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run() { sleep(1s) } }
   roots[repo] :: "/srv/#{repo}"
 }
 for i in 0..<"3" {

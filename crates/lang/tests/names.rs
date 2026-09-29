@@ -23,7 +23,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 #[test]
 fn the_selfdev_fixture_resolves_clean() {
     // §24's tree: enum words (`effort high`, `network host`, `instances auto`,
-    // `at=top`), `run.*`, `shared.develop`, plugin members, `for _` and `env.*` reads
+    // `at=top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.*` reads
     // in constants, settings and interpolations.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
@@ -36,9 +36,9 @@ fn the_selfdev_fixture_resolves_clean() {
         TopName::Decl(decl) => decl.identity.clone(),
         TopName::Group(_) => panic!("{name} is templated"),
     };
-    assert_eq!(identity("afkd", "builder"), "afkd.builder");
+    assert_eq!(identity("selfdev", "builder"), "selfdev.builder");
     assert_eq!(identity("shared", "develop"), "shared.develop");
-    let selfdev = program.packages["afkd"].files[0].id;
+    let selfdev = program.packages["selfdev"].files[0].id;
     let scope = &resolved.files[&selfdev];
     assert_eq!(scope.packages.iter().collect::<Vec<_>>(), ["shared"]);
     assert_eq!(
@@ -54,7 +54,7 @@ fn the_selfdev_fixture_resolves_clean() {
         &root,
         &installed,
         &SELFDEV_ENV[..3],
-        r#"afkd/selfdev.afkd:20:13: error: environment variable GH_TOKEN is not set
+        r#"selfdev/selfdev.afkd:20:13: error: environment variable GH_TOKEN is not set
 GH_TOKEN :: env.GH_TOKEN
             ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
@@ -137,7 +137,7 @@ for i in 0..<3 {
 
 develop :: service(manual) {
   queue shared.develp
-  on_run {
+  on_run() {
     svc.run(hooks.blgo)
     svc.run(hooks.shop)
     svc.run(hooks[repo_name()])
@@ -188,7 +188,7 @@ import "@test/kanban"
 
 develop :: service(kanban) {
   queue shared.develop
-  on_claim { kanban.move_to("In Progress", at=top) }
+  on_claim() { kanban.move_to("In Progress", at=top) }
 }
 "#,
         ),
@@ -198,7 +198,7 @@ develop :: service(kanban) {
 
 discuss :: service(kanban) {
   queue shared.develop
-  on_run { kanban.comment("hi") }
+  on_run() { kanban.comment("hi") }
 }
 reviewer :: agent(kanban.fast) { }
 "#,
@@ -225,9 +225,9 @@ afkd/b.afkd:4:9: error: unknown name "shared"
   queue shared.develop
         ^^^^^^
   hint: package shared is not imported in this file: add import "shared"
-afkd/b.afkd:5:12: error: unknown name "kanban"
-  on_run { kanban.comment("hi") }
-           ^^^^^^
+afkd/b.afkd:5:14: error: unknown name "kanban"
+  on_run() { kanban.comment("hi") }
+             ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
 afkd/b.afkd:7:19: error: unknown agent kind "kanban.fast"
 reviewer :: agent(kanban.fast) { }
@@ -378,10 +378,6 @@ gate :: proc(len: int) {
 main.afkd:12:3: error: "git" is a reserved word and cannot be a name
   git := 1
   ^^^
-  hint: pick another name
-main.afkd:13:7: error: "run" is a reserved word and cannot be a name
-  for run in [ 1 ] { }
-      ^^^
   hint: pick another name
 main.afkd:14:3: error: "_" discards a value and binds only in a for
   _ := 3
@@ -586,7 +582,7 @@ import "shared"
 import "@test/kanban"
 import "@acme/kanban"
 
-develop :: service(kanban) { on_run { kanban.move_to("Review", at=top) } }
+develop :: service(kanban) { on_run() { kanban.move_to("Review", at=top) } }
 "#,
         ),
         (
@@ -596,7 +592,7 @@ import "@test/kanban"
 import "@acme/kanban" as acme_kanban
 
 review :: service(acme_kanban.pr) {
-  on_run {
+  on_run() {
     acme_kanban.comment("hi")
     kanban.comment("hi")
   }
@@ -734,7 +730,7 @@ gate :: proc(level: string) { }
 builder :: agent(claude) {
   effort hihg
   days   [ mon, tue, "wed" ]
-  on_stop {
+  on_stop() {
     kanban.move_to("Review", at=tpo)
     gate(hihg)
     level := hihg

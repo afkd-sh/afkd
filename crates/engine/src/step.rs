@@ -93,8 +93,8 @@ impl RunFacts {
         !matches!(self.outcome, Signal::Fault(_))
     }
 
-    /// What a post-run hook reads of these facts as `run.duration`, `run.cost` and
-    /// `run.turns` (lang-v2 §14.7).
+    /// What a post-run hook's context carries of these facts for its `outcome`
+    /// parameter (lang-v2 §12.6, §13.8).
     pub fn post_run(&self) -> PostRun {
         PostRun {
             duration: self.duration,

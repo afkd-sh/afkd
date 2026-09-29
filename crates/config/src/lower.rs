@@ -2,9 +2,8 @@
 //! The declarative half maps onto today's types key for key, spelled the way v1's
 //! grammar spells the same config, so the providers read a lowered settings tree exactly
 //! as they read a parsed one: a list of one item is a scalar and of more a list, a
-//! duration is its largest whole unit (`30m`), a jitter range is `lo..hi`, and a
-//! `run.*` value is the `@{run:…}` reference the runtime late-binds. Code (proc bodies
-//! and the service slots) is carried whole as [`Step::Code`], which the engine's v2
+//! duration is its largest whole unit (`30m`), and a jitter range is `lo..hi`. Code
+//! (proc bodies and the service slots) is carried whole as [`Step::Code`], which the engine's v2
 //! evaluator runs. [`lower_top`] lowers the client's `top.afkd` (§17.2) the same way, onto
 //! the `top`/`keys` settings a v1 config carries.
 //!
@@ -22,8 +21,13 @@
 //!   app registers it under, unambiguous across plugins sharing a leaf and never a v1
 //!   kind's spelling.
 //! - **A value the late binder would misread** is an error: text holding `@{run:`
-//!   literally, and a deferred value other than `run.*` itself or an interpolation of it
-//!   (an operator over `run.*`), which a v1 reference cannot spell.
+//!   literally.
+//! - **Every sandbox binds the run's scratch dir** read-write (§10.1): its policy gets the
+//!   `@{run:scratch_dir}` bind the runtime late-binds, after what was written, so a
+//!   service's sandbox and a `with sandbox(…)` alike reach `$AFKD_SCRATCH_DIR`.
+//! - **`session`** lowers to the key a worker keeps its conversation under (§9.4): none
+//!   for `none`, the claimed item's thread (`@{run:thread}`) for `per_claim`, and the
+//!   one key `shared` for `shared`, which the worker scopes by service and agent.
 //! - **Claude's spellings** are the one vendor table: `allow`/`deny` become
 //!   `allowed_tools`/`disallowed_tools`, and a `permission_mode` word its camelCase
 //!   (§20.2). It is scoped to worker kind `claude`, the only place config names it.
@@ -35,7 +39,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang::ir::{self, Kind};
-use afkd_lang::{Deferred, Piece, Value};
+use afkd_lang::Value;
 
 use crate::grammar::RawInstances;
 use crate::keymap::{lower_keymap, Keymap};
@@ -67,16 +71,14 @@ impl fmt::Display for LowerError {
 
 impl std::error::Error for LowerError {}
 
-/// `run.<field>` as the `@{run:<key>}` reference the runtime late-binds: v1's names for
-/// the three fields a setting may hold (§14.7, §20.2).
-const RUN_KEYS: [(&str, &str); 3] = [
-    ("scratch_dir", "scratch_dir"),
-    ("id", "name"),
-    ("claim", "thread"),
-];
-
 /// The opening of a run reference, which lowered text must not hold literally.
 const RUN_REF: &str = "@{run:";
+
+/// The run's scratch dir, which the runtime binds into every sandbox (§10.1).
+const SCRATCH_BIND: &str = "@{run:scratch_dir}";
+
+/// The key a `per_claim` session is kept under: the claimed item's thread (§9.4).
+const CLAIM_SESSION: &str = "@{run:thread}";
 
 /// Claude's v1 key names for v2's (§20.2).
 const CLAUDE_KEYS: [(&str, &str); 2] = [("allow", "allowed_tools"), ("deny", "disallowed_tools")];
@@ -286,11 +288,10 @@ impl Lowering {
     // --- Values -------------------------------------------------------------------------
 
     /// `value` as one v1 atom: text as it is, an int in decimal, a bool as
-    /// `true`/`false`, a duration in its largest whole unit, a `run.*` as its reference.
+    /// `true`/`false`, a duration in its largest whole unit.
     fn atom(&mut self, at: At<'_>, key: &str, value: &Value) -> Option<String> {
         let text = match value {
             Value::Str(text) => text.clone(),
-            Value::Deferred(deferred) => return self.deferred(at, key, deferred),
             Value::Int(_) | Value::Bool(_) | Value::Duration(_) => value.interp_text()?,
             Value::List(_) | Value::Map(_) => {
                 self.error(
@@ -315,42 +316,6 @@ impl Lowering {
             return None;
         }
         Some(text)
-    }
-
-    /// A deferred value as the `@{run:…}` text the runtime late-binds.
-    fn deferred(&mut self, at: At<'_>, key: &str, deferred: &Deferred) -> Option<String> {
-        match deferred {
-            Deferred::Run(field) => match RUN_KEYS.iter().find(|(f, _)| f == field) {
-                Some((_, v1)) => Some(format!("{RUN_REF}{v1}}}")),
-                None => {
-                    self.error(
-                        at,
-                        format!("{key}: run.{field} cannot be represented in the runtime model"),
-                    );
-                    None
-                }
-            },
-            Deferred::Interp(pieces) => {
-                let mut out = String::new();
-                for piece in pieces {
-                    match piece {
-                        Piece::Text(text) => out += &self.literal(at, key, text.clone())?,
-                        Piece::Value(Value::Deferred(inner)) => {
-                            out += &self.deferred(at, key, inner)?;
-                        }
-                        Piece::Value(value) => out += &self.atom(at, key, value)?,
-                    }
-                }
-                Some(out)
-            }
-            Deferred::Unary(..) | Deferred::Binary(..) => {
-                self.error(
-                    at,
-                    format!("{key}: {deferred} cannot be represented in the runtime model"),
-                );
-                None
-            }
-        }
     }
 
     /// `value`'s atoms: a list's items, or the value alone.
@@ -448,9 +413,7 @@ impl Lowering {
     /// A setting that must be text: a path, an icon, a lane.
     fn text(&mut self, at: At<'_>, key: &str, value: &ir::SettingValue) -> Option<String> {
         match value {
-            ir::SettingValue::Value(value @ (Value::Str(_) | Value::Deferred(_))) => {
-                self.atom(at, key, value)
-            }
+            ir::SettingValue::Value(value @ Value::Str(_)) => self.atom(at, key, value),
             _ => {
                 self.error(at, format!("{key}: expected text"));
                 None
@@ -518,17 +481,18 @@ impl Lowering {
 
     fn sandbox(&mut self, sandbox: &ir::Sandbox, order: usize) -> Sandbox {
         let origin = &sandbox.origin;
+        let policy = self.tree(
+            &origin.file,
+            &sandbox.settings,
+            &|key| key.to_string(),
+            &|word| word.to_string(),
+        );
         Sandbox {
             name: origin.identity.clone(),
             namespace: namespace(origin),
             line: origin.line,
             file: origin.file.clone(),
-            policy: self.tree(
-                &origin.file,
-                &sandbox.settings,
-                &|key| key.to_string(),
-                &|word| word.to_string(),
-            ),
+            policy: bind_scratch(policy, origin.line),
             order,
         }
     }
@@ -581,6 +545,7 @@ impl Lowering {
                 word.to_string()
             })
         };
+        let settings = session_key(settings);
         Agent {
             name: origin.identity.clone(),
             namespace: namespace(origin),
@@ -815,6 +780,59 @@ impl Lowering {
     }
 }
 
+/// `policy` with the run's scratch dir bound read-write (§10.1): appended to the one
+/// `read_write` entry, or as its own entry at `line` when none is written. A policy
+/// that lists it already is left as it is.
+fn bind_scratch(policy: SettingsTree, line: usize) -> SettingsTree {
+    let mut entries = policy.entries().to_vec();
+    match entries.iter_mut().find(|entry| entry.key == "read_write") {
+        Some(entry) => {
+            let mut paths = match entry.value.take() {
+                Some(SettingsValue::Scalar(path)) => vec![path],
+                Some(SettingsValue::List(paths)) => paths,
+                None => Vec::new(),
+            };
+            if !paths.iter().any(|path| path == SCRATCH_BIND) {
+                paths.push(SCRATCH_BIND.to_string());
+            }
+            entry.value = Some(atoms_value(paths));
+        }
+        None => entries.push(SettingsEntry {
+            key: "read_write".to_string(),
+            line,
+            value: Some(SettingsValue::Scalar(SCRATCH_BIND.to_string())),
+            block: None,
+        }),
+    }
+    SettingsTree::from_entries(entries)
+}
+
+/// An agent's settings with `session`'s word as the key the worker keeps its
+/// conversation under (§9.4): no key for `none`, the claim's thread for `per_claim`,
+/// and `shared` as it is.
+fn session_key(settings: SettingsTree) -> SettingsTree {
+    let entries = settings
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            let word = match (entry.key.as_str(), &entry.value) {
+                ("session", Some(SettingsValue::Scalar(word))) => word.as_str(),
+                _ => return Some(entry.clone()),
+            };
+            let key = match word {
+                "none" => return None,
+                "per_claim" => CLAIM_SESSION,
+                other => other,
+            };
+            Some(SettingsEntry {
+                value: Some(SettingsValue::Scalar(key.to_string())),
+                ..entry.clone()
+            })
+        })
+        .collect();
+    SettingsTree::from_entries(entries)
+}
+
 /// [`HOOK_SLOTS`] as prose: `on_claim, on_done, on_park and on_fail`.
 fn hook_list() -> String {
     let [rest @ .., last] = HOOK_SLOTS;
@@ -849,10 +867,6 @@ mod tests {
             file: Path::new("main.afkd"),
             line: 7,
         }
-    }
-
-    fn run(field: &str) -> Value {
-        Value::Deferred(Box::new(Deferred::Run(field.into())))
     }
 
     fn entry(value: ir::SettingValue) -> (Option<SettingsEntry>, Vec<LowerError>) {
@@ -903,24 +917,56 @@ mod tests {
         );
     }
 
+    /// A tree of `entries`, each a key and its atoms.
+    fn tree_of(entries: &[(&str, &[&str])]) -> SettingsTree {
+        SettingsTree::from_entries(
+            entries
+                .iter()
+                .map(|(key, atoms)| SettingsEntry {
+                    key: key.to_string(),
+                    line: 3,
+                    value: Some(atoms_value(atoms.iter().map(|a| a.to_string()).collect())),
+                    block: None,
+                })
+                .collect(),
+        )
+    }
+
     #[test]
-    fn run_fields_become_the_references_the_runtime_binds() {
-        let interp = Value::Deferred(Box::new(Deferred::Interp(vec![
-            Piece::Text("/srv/ünï/".into()),
-            Piece::Value(run("id")),
-            Piece::Text("/".into()),
-            Piece::Value(run("scratch_dir")),
-        ])));
-        assert_eq!(
-            scalar(ir::SettingValue::Value(interp)),
-            Some(SettingsValue::Scalar(
-                "/srv/ünï/@{run:name}/@{run:scratch_dir}".into()
-            ))
+    fn every_sandbox_binds_the_scratch_dir_once() {
+        // Appended to what was written, one path or several…
+        let one = bind_scratch(
+            tree_of(&[("network", &["none"]), ("read_write", &["/srv/リポ"])]),
+            9,
         );
         assert_eq!(
-            scalar(ir::SettingValue::Value(run("claim"))),
-            Some(SettingsValue::Scalar("@{run:thread}".into()))
+            one,
+            tree_of(&[
+                ("network", &["none"]),
+                ("read_write", &["/srv/リポ", SCRATCH_BIND]),
+            ])
         );
+        let many = bind_scratch(tree_of(&[("read_write", &["/a", "/b c"])]), 9);
+        assert_eq!(many.list("read_write"), ["/a", "/b c", SCRATCH_BIND]);
+        // …its own entry when none is written, and never twice.
+        let none = bind_scratch(tree_of(&[("read_only", &["/usr/"])]), 9);
+        assert_eq!(none.opt_scalar("read_write"), Some(SCRATCH_BIND));
+        assert_eq!(none.line_of("read_write"), 9);
+        assert_eq!(bind_scratch(none.clone(), 9), none);
+    }
+
+    #[test]
+    fn session_words_become_the_key_a_worker_keeps() {
+        let session = |word: &str| {
+            session_key(tree_of(&[("model", &["opus"]), ("session", &[word])]))
+                .opt_scalar("session")
+                .map(str::to_string)
+        };
+        assert_eq!(session("none"), None);
+        assert_eq!(session("per_claim").as_deref(), Some(CLAIM_SESSION));
+        assert_eq!(session("shared").as_deref(), Some("shared"));
+        let kept = session_key(tree_of(&[("model", &["opus"]), ("session", &["none"])]));
+        assert_eq!(kept, tree_of(&[("model", &["opus"])]));
     }
 
     #[test]
@@ -931,21 +977,6 @@ mod tests {
         assert_eq!(
             errors[0].to_string(),
             "main.afkd:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
-        );
-        let sum = Value::Deferred(Box::new(Deferred::Binary(
-            afkd_lang::ast::BinaryOp::Add,
-            run("id"),
-            Value::Str("x".into()),
-        )));
-        let (_, errors) = entry(ir::SettingValue::Value(sum));
-        assert_eq!(
-            errors[0].message,
-            "key: run.id + \"x\" cannot be represented in the runtime model"
-        );
-        let (_, errors) = entry(ir::SettingValue::Value(run("cost")));
-        assert_eq!(
-            errors[0].message,
-            "key: run.cost cannot be represented in the runtime model"
         );
     }
 

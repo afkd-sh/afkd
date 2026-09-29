@@ -1,9 +1,8 @@
 //! Load-time values (lang-v2 §4.1, §4.4, §5.7, §6, §19.2): the constant evaluator and
 //! template expansion, which [`resolve`](crate::resolve()) drives.
 //!
-//! A constant evaluates to a [`Value`]. One that holds `run.*` is partly
-//! [`Deferred`]: what is known at load is folded, and the rest is kept as a tree to be
-//! resolved per run (§19.2). Expansion of a top-level `for` computes its keys, and the
+//! A constant evaluates to a [`Value`], known whole at load: run data reaches only
+//! code, as a slot's parameters (§14.7, §19.2). Expansion of a top-level `for` computes its keys, and the
 //! values of the templated constants it declares, lazily and memoized together with
 //! the constants, so a template may iterate a constant that reads another template's
 //! expansion, and a cycle through either is one error naming the chain.
@@ -15,6 +14,9 @@
 //!   key without `??`, a list index out of range, an unset or empty `env.NAME`.
 //! - **No cascades.** A failed constant has no value, and whatever reads it fails
 //!   silently.
+//! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
+//!   whose hint says a constant is read before any run, and `self` is valid only in a
+//!   service's own slots (§12.6).
 //! - **Both operands of `&&` and `||` are evaluated.** A constant has no effects, so
 //!   short-circuiting would only hide a wrong name on the right.
 //! - **A template key** is a string, or an int written in decimal; keys differing only
@@ -36,12 +38,12 @@ use crate::diag::{Diagnostic, Span};
 use crate::lexer::is_identifier;
 use crate::package::FileId;
 use crate::resolve::{
-    bind_spans, flatten, identity, member_key, member_span, Declared, Resolver, Target, Top,
-    TopFor, TopKind,
+    bind_spans, flatten, identity, member_key, member_span, self_outside, unknown_run, Declared,
+    Resolver, Target, Top, TopFor, TopKind,
 };
 use crate::suggest::nearest;
 
-/// A value known at load, or partly known and partly [`Deferred`].
+/// A value known at load.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Value {
     /// An `int`.
@@ -56,53 +58,19 @@ pub enum Value {
     List(Vec<Value>),
     /// A `map`, in byte-wise key order.
     Map(BTreeMap<String, Value>),
-    /// A value that holds `run.*`, resolved per run.
-    Deferred(Box<Deferred>),
-}
-
-/// What a value holding `run.*` keeps until the run (§19.2).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Deferred {
-    /// `run.<field>`; the field is the checker's to validate.
-    Run(String),
-    /// A string with a deferred interpolation.
-    Interp(Vec<Piece>),
-    /// A unary operator over a deferred operand.
-    Unary(UnaryOp, Value),
-    /// A binary operator with a deferred operand.
-    Binary(BinaryOp, Value, Value),
-}
-
-/// A piece of a [`Deferred::Interp`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Piece {
-    /// Text, known at load.
-    Text(String),
-    /// A deferred value, interpolated per run.
-    Value(Value),
 }
 
 impl Value {
     /// The text `#{…}` inserts for this value (§2.6): a string as is, an int in
     /// decimal, a bool as `true` or `false`, a duration in its largest whole unit.
-    /// `None` for a value that does not interpolate, or a deferred one.
+    /// `None` for a value that does not interpolate.
     pub fn interp_text(&self) -> Option<String> {
         match self {
             Value::Str(text) => Some(text.clone()),
             Value::Int(value) => Some(value.to_string()),
             Value::Bool(value) => Some(value.to_string()),
             Value::Duration(ms) => Some(duration_text(*ms)),
-            Value::List(_) | Value::Map(_) | Value::Deferred(_) => None,
-        }
-    }
-
-    /// Whether the value, or any item or entry of it, is deferred.
-    pub fn is_deferred(&self) -> bool {
-        match self {
-            Value::Deferred(_) => true,
-            Value::List(items) => items.iter().any(Value::is_deferred),
-            Value::Map(entries) => entries.values().any(Value::is_deferred),
-            Value::Int(_) | Value::Bool(_) | Value::Str(_) | Value::Duration(_) => false,
+            Value::List(_) | Value::Map(_) => None,
         }
     }
 
@@ -115,13 +83,8 @@ impl Value {
             Value::Duration(_) => "a duration",
             Value::List(_) => "a list",
             Value::Map(_) => "a map",
-            Value::Deferred(_) => "run.* (deferred)",
         }
     }
-}
-
-pub(crate) fn deferred(value: Deferred) -> Value {
-    Value::Deferred(Box::new(value))
 }
 
 /// `ms` in the largest of `h`, `m`, `s` and `ms` that divides it: `90m`, `1500ms`,
@@ -154,8 +117,7 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
     Ok(())
 }
 
-/// The v2 source form: `"a\"b"`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
-/// `"#{run.scratch_dir}/x"`.
+/// The v2 source form: `"a\"b"`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -195,41 +157,6 @@ impl fmt::Display for Value {
                     write!(f, ": {value}")?;
                 }
                 f.write_str(" }")
-            }
-            Value::Deferred(value) => write!(f, "{value}"),
-        }
-    }
-}
-
-impl fmt::Display for Deferred {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        /// An operand, in parentheses when it is itself an operator.
-        fn operand(value: &Value, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match value {
-                Value::Deferred(d) if matches!(**d, Deferred::Binary(..)) => write!(f, "({d})"),
-                value => write!(f, "{value}"),
-            }
-        }
-        match self {
-            Deferred::Run(field) => write!(f, "run.{field}"),
-            Deferred::Interp(pieces) => {
-                f.write_str("\"")?;
-                for piece in pieces {
-                    match piece {
-                        Piece::Text(text) => escape(text, f)?,
-                        Piece::Value(value) => write!(f, "#{{{value}}}")?,
-                    }
-                }
-                f.write_str("\"")
-            }
-            Deferred::Unary(op, value) => {
-                f.write_str(op.as_str())?;
-                operand(value, f)
-            }
-            Deferred::Binary(op, lhs, rhs) => {
-                operand(lhs, f)?;
-                write!(f, " {} ", op.as_str())?;
-                operand(rhs, f)
             }
         }
     }
@@ -406,7 +333,8 @@ impl From<Option<Value>> for Ev {
     }
 }
 
-const CONST_HINT: &str = "a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps";
+const CONST_HINT: &str =
+    "a constant holds literals, other constants, env.*, operators, interpolation, lists and maps";
 
 // --- Forcing ------------------------------------------------------------------------
 
@@ -700,10 +628,6 @@ impl<'p> Resolver<'p, '_> {
                 let (Some(lo), Some(hi)) = (lo, hi) else {
                     return Iterated::Failed;
                 };
-                if lo.is_deferred() || hi.is_deferred() {
-                    self.not_iterable(file, span, "run.* (deferred)");
-                    return Iterated::Failed;
-                }
                 // Bounds of another type are the checker's.
                 let (Value::Int(lo), Value::Int(hi)) = (lo, hi) else {
                     return Iterated::Failed;
@@ -931,9 +855,6 @@ impl<'p> Resolver<'p, '_> {
                 match (left, right) {
                     (Ev::Failed, _) | (_, Ev::Failed) => Ev::Failed,
                     (Ev::Absent, right) => right,
-                    (Ev::Value(left), Ev::Value(right)) if left.is_deferred() => {
-                        Ev::Value(deferred(Deferred::Binary(BinaryOp::Coalesce, left, right)))
-                    }
                     (Ev::Value(left), _) => Ev::Value(left),
                 }
             }
@@ -956,7 +877,10 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Str(lit) => self.interpolate(cx, lit),
             ExprKind::Bool(value) => Some(Value::Bool(*value)),
-            ExprKind::SelfRef => self.not_load_time(cx, span, "self"),
+            ExprKind::SelfRef => {
+                self.push(cx.file, self_outside(span, false));
+                None
+            }
             ExprKind::Name(name) => self.eval_name(cx, name, span),
             ExprKind::List(items) => {
                 let items: Vec<Option<Value>> =
@@ -1027,6 +951,10 @@ impl<'p> Resolver<'p, '_> {
             return Some(bind.value.clone());
         }
         match self.lookup(cx.file, name) {
+            None if name == "run" => {
+                self.push(cx.file, unknown_run(span, false));
+                None
+            }
             None => {
                 let locals = bind_spans(cx.binds);
                 self.undefined(cx.file, span, name, &locals);
@@ -1099,8 +1027,8 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// A field chain, `a.b.c` (§6.5): a package's or template's member, `env.NAME`,
-    /// `run.<field>`, or a constant map's key.
+    /// A field chain, `a.b.c` (§6.5): a package's or template's member, `env.NAME`, or a
+    /// constant map's key.
     fn eval_chain(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr, absent_ok: bool) -> Ev {
         let (root, members) = flatten(expr);
         let (member, base_span) = members[0];
@@ -1154,13 +1082,6 @@ impl<'p> Resolver<'p, '_> {
                             Some(None) => return Ev::Absent,
                             None => return Ev::Failed,
                         }
-                    }
-                    Some(Target::Std("run")) => {
-                        // A run field has no fields: that is the checker's.
-                        if members.len() > 1 {
-                            return Ev::Failed;
-                        }
-                        (deferred(Deferred::Run(member_key(member))), 1)
                     }
                     Some(Target::Std(ns)) => {
                         let what = format!("{ns}.{}", member_key(member));
@@ -1311,49 +1232,21 @@ impl<'p> Resolver<'p, '_> {
         Ev::Failed
     }
 
-    /// A string's interpolations, folded into its text when known at load (§2.6).
+    /// A string's interpolations, folded into its text (§2.6).
     fn interpolate(&mut self, cx: Cx<'_, 'p>, lit: &'p StrLit) -> Option<Value> {
-        let mut pieces = Vec::new();
+        let mut text = String::new();
         let mut ok = true;
         for part in &lit.parts {
             match part {
-                StrPart::Text(text) => push_text(&mut pieces, text),
-                StrPart::Interp(expr) => match self.eval(cx, expr) {
-                    Some(Value::Deferred(value)) => match *value {
-                        Deferred::Interp(inner) => {
-                            for piece in inner {
-                                match piece {
-                                    Piece::Text(text) => push_text(&mut pieces, &text),
-                                    piece => pieces.push(piece),
-                                }
-                            }
-                        }
-                        value => pieces.push(Piece::Value(deferred(value))),
-                    },
-                    // A value that does not interpolate is the checker's.
-                    Some(value) => match value.interp_text() {
-                        Some(text) => push_text(&mut pieces, &text),
-                        None => ok = false,
-                    },
+                StrPart::Text(part) => text.push_str(part),
+                // A value that does not interpolate is the checker's.
+                StrPart::Interp(expr) => match self.eval(cx, expr).and_then(|v| v.interp_text()) {
+                    Some(part) => text.push_str(&part),
                     None => ok = false,
                 },
             }
         }
-        if !ok {
-            return None;
-        }
-        if pieces.iter().all(|p| matches!(p, Piece::Text(_))) {
-            let text = pieces
-                .into_iter()
-                .map(|p| match p {
-                    Piece::Text(text) => text,
-                    Piece::Value(_) => unreachable!("every piece is text"),
-                })
-                .collect();
-            Some(Value::Str(text))
-        } else {
-            Some(deferred(Deferred::Interp(pieces)))
-        }
+        ok.then_some(Value::Str(text))
     }
 
     fn unary(&mut self, cx: Cx<'_, 'p>, span: Span, op: UnaryOp, value: Value) -> Option<Value> {
@@ -1407,13 +1300,10 @@ impl OpFault {
     }
 }
 
-/// `op value` (§6.2): a deferred operand keeps the operator for the run. `Ok(None)` is
-/// an operand of the wrong type, which is the checker's. The engine's evaluator applies
-/// the same function at run time, so the two cannot disagree.
+/// `op value` (§6.2). `Ok(None)` is an operand of the wrong type, which is the
+/// checker's. The engine's evaluator applies the same function at run time, so the two
+/// cannot disagree.
 pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> {
-    if value.is_deferred() {
-        return Ok(Some(deferred(Deferred::Unary(op, value))));
-    }
     match (op, value) {
         (UnaryOp::Neg, Value::Int(v)) => checked(v.checked_neg(), Value::Int),
         (UnaryOp::Neg, Value::Duration(v)) => checked(v.checked_neg(), Value::Duration),
@@ -1423,14 +1313,11 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
     }
 }
 
-/// `lhs op rhs` (§6.1-§6.3), `??` aside: a deferred operand keeps the operator for the
-/// run. `Ok(None)` is a pairing of the wrong types, which is the checker's. The engine's
-/// evaluator applies the same function at run time, so the two cannot disagree.
+/// `lhs op rhs` (§6.1-§6.3), `??` aside. `Ok(None)` is a pairing of the wrong types,
+/// which is the checker's. The engine's evaluator applies the same function at run
+/// time, so the two cannot disagree.
 pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
     use Value::{Bool, Duration, Int, List, Map, Str};
-    if lhs.is_deferred() || rhs.is_deferred() {
-        return Ok(Some(deferred(Deferred::Binary(op, lhs, rhs))));
-    }
     let value = match (op, lhs, rhs) {
         (BinaryOp::Add, Int(a), Int(b)) => return checked(a.checked_add(b), Int),
         (BinaryOp::Sub, Int(a), Int(b)) => return checked(a.checked_sub(b), Int),
@@ -1482,14 +1369,6 @@ fn checked(result: Option<i64>, wrap: fn(i64) -> Value) -> Result<Option<Value>,
     }
 }
 
-/// Appends `text` to `pieces`, joining it to text before it.
-pub(crate) fn push_text(pieces: &mut Vec<Piece>, text: &str) {
-    match pieces.last_mut() {
-        Some(Piece::Text(last)) => last.push_str(text),
-        _ => pieces.push(Piece::Text(text.to_string())),
-    }
-}
-
 /// `repo = "blog", hook = "h1"`, or `None` for no bindings.
 fn binds_text(binds: &[Bind<'_>]) -> Option<String> {
     (!binds.is_empty()).then(|| {
@@ -1533,26 +1412,6 @@ mod tests {
         );
         let list = Value::List(vec![text("日本"), Value::Bool(true), Value::Duration(500)]);
         assert_eq!(list.to_string(), r#"[ "日本", true, 500ms ]"#);
-    }
-
-    #[test]
-    fn deferred_values_print_as_source() {
-        let scratch = deferred(Deferred::Run("scratch_dir".into()));
-        let path = deferred(Deferred::Interp(vec![
-            Piece::Value(scratch.clone()),
-            Piece::Text("/\"x\"".into()),
-        ]));
-        assert_eq!(path.to_string(), r##""#{run.scratch_dir}/\"x\"""##);
-        let turns = deferred(Deferred::Run("turns".into()));
-        let sum = deferred(Deferred::Binary(BinaryOp::Add, turns, Value::Int(1)));
-        let product = deferred(Deferred::Binary(BinaryOp::Mul, sum.clone(), Value::Int(2)));
-        assert_eq!(product.to_string(), "(run.turns + 1) * 2");
-        assert_eq!(
-            deferred(Deferred::Unary(UnaryOp::Neg, sum)).to_string(),
-            "-(run.turns + 1)"
-        );
-        assert!(Value::List(vec![Value::Int(1), scratch]).is_deferred());
-        assert!(!Value::List(vec![Value::Int(1)]).is_deferred());
     }
 
     #[test]

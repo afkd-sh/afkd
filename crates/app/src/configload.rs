@@ -223,7 +223,7 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\npackage main\n\nhello :: service(manual) {\n  on_run {\n    $ true\n  }\n}\n";
+    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\npackage main\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
 
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
@@ -272,7 +272,7 @@ mod tests {
             ("main.afkd", "package main\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
-                "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run {\n    sya()\n  }\n}\n",
+                "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    sya()\n  }\n}\n",
             ),
         ]);
         let (outcome, _) = collecting(&broken, &providers);
@@ -495,8 +495,9 @@ mod tests {
     fn a_proto_2_manifest_types_a_v2_config() {
         // Each schema-driven check the manifest drives, over the real discovery path: an
         // unknown key with its near miss, an enum word outside `values`, a missing required
-        // key, a jitter range on a key that takes none, `run.duration` in a pre-run hook,
-        // and a companion's config file against its typed `[config]`. Then the import
+        // key, a jitter range on a key that takes none, a hook naming more parameters than
+        // its kind passes it (the item a provisional handle until manifests type it), and
+        // a companion's config file against its typed `[config]`. Then the import
         // rules: a file that does not import the plugin, a plugin that is not installed,
         // and a proto 1 provider, reported once at its import.
         let (_dir, entry, providers) = installed_tree(&[
@@ -511,10 +512,10 @@ develop :: service(kanban) {
   review_lst   "Ready — 準備"
   discuss_with nobody
   settle       10s to 20s
-  on_claim {
-    $ echo "claimed after #{run.duration}"
+  on_claim(run, card, outcome) {
+    $ echo "claimed #{card.title}"
   }
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -529,13 +530,13 @@ import "@local/legacy"
 
 stray :: service(kanban.pr) {
   repo "acme/web"
-  on_run {
+  on_run() {
     $ make
   }
 }
 
 old :: service(legacy) {
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -563,10 +564,9 @@ board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s to 20s
                ^^^^^^^^^^
   hint: write one duration
-board/cards.afkd:10:29: error: run.duration is valid only in a post-run hook
-    $ echo "claimed after #{run.duration}"
-                            ^^^^^^^^^^^^
-  note: on_claim is not a post-run hook
+board/cards.afkd:9:23: error: too many parameters: on_claim under service(kanban) gives (run: afkd.Run, item: kanban.Item)
+  on_claim(run, card, outcome) {
+                      ^^^^^^^
 board/elsewhere.afkd:3:1: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
 ^^^^^^^^^^^^^^^^^^^^^
@@ -609,20 +609,20 @@ develop :: service(kanban) {
   board        "Sprint — 監視"
   discuss_with anyone
   min_age      1m to 3m
-  on_claim {
+  on_claim(run, card) {
     $ echo claimed
   }
-  on_done {
-    $ echo "done in #{run.duration}"
+  on_done(run, card, outcome) {
+    $ echo "done in #{outcome.duration}"
   }
-  on_run {
+  on_run(run, card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_run {
+  on_run() {
     $ make review
   }
 }
@@ -636,7 +636,7 @@ reviews :: service(kanban.pr) {
             "unknown setting",
             "has no value",
             "takes no jitter range",
-            "is valid only in a post-run hook",
+            "too many parameters",
             "marks no main service kind",
             "unknown service kind",
             "is the main kind of plugin",

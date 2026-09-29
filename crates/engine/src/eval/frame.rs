@@ -9,7 +9,12 @@ use afkd_lang::ast::{AssignOp, BinaryOp};
 
 use super::value::{binary, Val};
 use super::Fault;
-use crate::context::RunContext;
+
+/// The fault of reading slot parameter `name`, which the run does not pass yet: the
+/// runtime card delivers it (lang-v2 §12.6).
+pub(crate) fn not_delivered(name: &str) -> String {
+    format!("slot parameter {name} is not delivered yet (lang-v2 §12.6)")
+}
 
 /// One step from a local into the collection it holds, its index or key already
 /// evaluated. The evaluator's own, not the IR's: it is what a target's `Field` and
@@ -34,6 +39,9 @@ pub(crate) struct Frame {
     pub(crate) line: usize,
     /// The scopes, innermost last.
     scopes: Vec<BTreeMap<String, Val>>,
+    /// The slot parameters the run does not pass yet (lang-v2 §12.6): a slot names
+    /// them, and reading one fails the run.
+    undelivered: Vec<String>,
 }
 
 impl Frame {
@@ -43,7 +51,21 @@ impl Frame {
             file,
             line,
             scopes: vec![BTreeMap::new()],
+            undelivered: Vec::new(),
         }
+    }
+
+    /// A frame for a slot's code, which names the parameters `params`, `None` for `_`.
+    pub(crate) fn slot(file: PathBuf, line: usize, params: &[Option<String>]) -> Self {
+        Self {
+            undelivered: params.iter().flatten().cloned().collect(),
+            ..Self::new(file, line)
+        }
+    }
+
+    /// Whether `name` is a slot parameter the run does not pass yet.
+    pub(crate) fn is_undelivered(&self, name: &str) -> bool {
+        self.undelivered.iter().any(|param| param == name)
     }
 
     /// A fault at the statement running: `<file>:<line>: <message>`.
@@ -82,7 +104,6 @@ impl Frame {
         path: &[PathStep],
         op: AssignOp,
         value: Val,
-        ctx: &RunContext,
     ) -> Result<(), Fault> {
         let (file, line) = (self.file.clone(), self.line);
         let slot = self.place(root, path, op == AssignOp::Set)?;
@@ -100,7 +121,7 @@ impl Frame {
                     AssignOp::Sub => BinaryOp::Sub,
                     _ => BinaryOp::Add,
                 };
-                binary(op, slot, &value, ctx).map(|sum| *slot = sum)
+                binary(op, slot, &value).map(|sum| *slot = sum)
             }
         };
         result.map_err(|message| located(&file, line, message))
@@ -131,13 +152,24 @@ impl Frame {
     /// The value at `root` then `path`, to be written. With `insert`, a missing map
     /// key at the last step is added, for `=` to fill.
     fn place(&mut self, root: &str, path: &[PathStep], insert: bool) -> Result<&mut Val, Fault> {
-        let Frame { file, line, scopes } = self;
+        let Frame {
+            file,
+            line,
+            scopes,
+            undelivered,
+        } = self;
         let fault = |message: String| located(file, *line, message);
         let mut slot = scopes
             .iter_mut()
             .rev()
             .find_map(|scope| scope.get_mut(root))
-            .ok_or_else(|| fault(format!("unknown local {root}")))?;
+            .ok_or_else(|| {
+                fault(if undelivered.iter().any(|param| param == root) {
+                    not_delivered(root)
+                } else {
+                    format!("unknown local {root}")
+                })
+            })?;
         for (i, step) in path.iter().enumerate() {
             let last = i + 1 == path.len();
             slot = match (step, slot) {
@@ -194,11 +226,6 @@ pub(crate) fn missing_key(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context::RunToken;
-
-    fn ctx() -> RunContext {
-        RunContext::new("/work", "/scratch/run1", RunToken::new("run1"))
-    }
 
     fn frame_with(name: &str, value: Val) -> Frame {
         let mut frame = Frame::new(PathBuf::from("main.afkd"), 4);
@@ -210,16 +237,14 @@ mod tests {
     fn set_inserts_a_missing_last_key_but_not_a_missing_middle_one() {
         let mut frame = frame_with("m", Val::Map(BTreeMap::new()));
         let key = vec![PathStep::Key("web-ui".into())];
-        frame
-            .assign("m", &key, AssignOp::Set, Val::Int(1), &ctx())
-            .unwrap();
+        frame.assign("m", &key, AssignOp::Set, Val::Int(1)).unwrap();
         assert_eq!(
             frame.get("m"),
             Some(&Val::Map(BTreeMap::from([("web-ui".into(), Val::Int(1))])))
         );
         let deep = vec![PathStep::Field("a".into()), PathStep::Field("b".into())];
         let Fault(message) = frame
-            .assign("m", &deep, AssignOp::Set, Val::Int(1), &ctx())
+            .assign("m", &deep, AssignOp::Set, Val::Int(1))
             .unwrap_err();
         assert_eq!(message, "main.afkd:4: no key \"a\"");
     }
@@ -229,13 +254,7 @@ mod tests {
         let mut frame = frame_with("xs", Val::List(vec![Val::Int(1)]));
         for at in [-1, 1] {
             let Fault(message) = frame
-                .assign(
-                    "xs",
-                    &[PathStep::Index(at)],
-                    AssignOp::Set,
-                    Val::Int(0),
-                    &ctx(),
-                )
+                .assign("xs", &[PathStep::Index(at)], AssignOp::Set, Val::Int(0))
                 .unwrap_err();
             assert_eq!(
                 message,
@@ -253,7 +272,6 @@ mod tests {
                 &[PathStep::Field("n".into())],
                 AssignOp::Add,
                 Val::Int(1),
-                &ctx(),
             )
             .unwrap_err();
         assert_eq!(message, "main.afkd:4: no key \"n\"");

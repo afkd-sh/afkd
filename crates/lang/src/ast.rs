@@ -22,7 +22,7 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// A dotted name in a kind position: `claude`, `kanban`, `kanban.pr`.
+/// A dotted name in a kind or type position: `claude`, `kanban.pr`, `afkd.Run`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QName {
     /// The segments, at least one.
@@ -255,6 +255,8 @@ pub enum TypeKind {
     Queue,
     /// `service`
     Service,
+    /// A qualified name: `afkd.Run`, or a plugin's handle type such as `kanban.Card`.
+    Named(QName),
 }
 
 /// One string of a choice type.
@@ -347,10 +349,12 @@ pub enum SettingValue {
         /// From `lo` to `hi`.
         span: Span,
     },
-    /// A code slot's statements. Empty braces `{ }` read as an empty block too, so the
-    /// checker takes an empty `Block` for an empty map or body where its schema wants
-    /// one.
+    /// Statements in braces with no parameter list. Empty braces `{ }` read as an empty
+    /// block too, so the checker takes an empty `Block` for an empty map or body where
+    /// its schema wants one; a code slot written this way lacks its parentheses.
     Block(Block),
+    /// A code slot: `on_run(run, card) { … }` (lang-v2 §12.6).
+    Slot(Slot),
     /// A nested settings body: `keys { global { quit [ "ctrl-q" ] } }`.
     Body(Body),
 }
@@ -362,9 +366,35 @@ impl SettingValue {
             SettingValue::Expr(expr) => expr.span,
             SettingValue::Jitter { span, .. } => *span,
             SettingValue::Block(block) => block.span,
+            SettingValue::Slot(slot) => slot.span,
             SettingValue::Body(body) => body.span,
         }
     }
+}
+
+/// `(params) { statements }` after a code slot's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Slot {
+    /// The parameters, in order.
+    pub params: Vec<SlotParam>,
+    /// From `(` to `)`.
+    pub params_span: Span,
+    /// The statements.
+    pub body: Block,
+    /// From `(` to the body's `}`.
+    pub span: Span,
+}
+
+/// A slot parameter: `name` or `name: T`. The trigger kind gives its type; a written
+/// one must match it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotParam {
+    /// The parameter's name; `_` skips it.
+    pub name: Ident,
+    /// Its type, if written.
+    pub ty: Option<Type>,
+    /// From the name to the end of the type.
+    pub span: Span,
 }
 
 /// `{ statements }` (lang-v2 §7.1).

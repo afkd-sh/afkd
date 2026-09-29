@@ -35,29 +35,29 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 #[test]
 fn the_complete_example_checks_clean_against_the_kanban_double() {
     // §24 as a tree, the tracker renamed `kanban`: every agent, sandbox, lane and
-    // service setting, the plugin's main kind and hooks, `run.claim` in `session` of an
-    // agent only claiming services use, and `run.duration`/`run.cost`/`run.turns` in
-    // post-run hooks.
+    // service setting, the plugin's main kind and hooks with their parameters, procs
+    // taking the run as `afkd.Run`, `session per_claim` on an agent only claiming
+    // services use, and the outcome in post-run hooks.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
     assert_typecheck(&root, &installed, &SELFDEV_ENV, "");
 
     // The same tree with `board` dropped from `develop`: the pass above is not vacuous.
     let read = |path: &str| fs::read_to_string(root.join(path)).unwrap();
-    let selfdev = read("afkd/selfdev.afkd");
+    let selfdev = read("selfdev/selfdev.afkd");
     let without_board = selfdev.replacen("  board         KANBAN_BOARD\n", "", 1);
     assert_ne!(selfdev, without_board);
     let dir = config_dir(&[
         ("main.afkd", &read("main.afkd")),
         ("shared/queues.afkd", &read("shared/queues.afkd")),
-        ("afkd/selfdev.afkd", &without_board),
+        ("selfdev/selfdev.afkd", &without_board),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_typecheck(
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r##"afkd/selfdev.afkd:146:1: error: missing required setting "board" for service(kanban)
+        r##"selfdev/selfdev.afkd:146:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
 "##,
@@ -73,8 +73,8 @@ fn settings_keys_are_checked() {
             r##"package afkd
 
 REPO    :: "/srv/afkd"
-SCRATCH :: "#{run.scratch_dir}/cache"
-CLAIMED :: "/tmp/#{run.claim}"
+SCRATCH :: "/srv/afkd/cache"
+CLAIMED :: "/tmp/claimed"
 
 jail :: sandbox {
   network    loopbak
@@ -94,15 +94,15 @@ nightly :: service(daily) {
   priority urgent
   queue    lnae
   work_dir "."
-  description "run #{run.id} of the nightly build"
-  on_run {
+  description "the nightly build ✓ 日本"
+  on_run() {
     $ make
   }
 }
 
 hourly_job :: service(hourly) {
-  between [ "#{run.id}:00", "18:00" ]
-  on_run {
+  between [ "08:00", "18:00" ]
+  on_run() {
     $ make
   }
 }
@@ -111,7 +111,7 @@ watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
   debounce 1s to 2s
   events   [ create, modfy ]
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -120,7 +120,7 @@ ticker :: service(interval) {
   every     3m to 2m
   catch_up  yes
   autostart { }
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -139,10 +139,10 @@ tuned :: agent(claude) {
 envs :: service(manual) {
   env {
     "GH-TOKEN": "x",
-    CACHE_DIR:  "#{run.scratch_dir}/cache",
-    CARD:       run.claim,
+    CACHE_DIR:  "/srv/afkd/cache",
+    CARD:       "カード",
   }
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -153,7 +153,11 @@ envs :: service(manual) {
         dir.path(),
         &[],
         &[],
-        r##"afkd/settings.afkd:8:14: error: network has no value "loopbak"
+        r##"afkd/settings.afkd:9:22: warning: the run's scratch dir is bound automatically
+  read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ]
+                     ^^^^^^^^^^^^^^^
+  hint: remove it: every sandbox binds the run's scratch dir read-write
+afkd/settings.afkd:8:14: error: network has no value "loopbak"
   network    loopbak
              ^^^^^^^
   hint: did you mean "loopback"?
@@ -162,11 +166,6 @@ afkd/settings.afkd:9:48: error: read_write takes an absolute path, not "srv/rela
   read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ]
                                                ^^^^^^^^^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
-afkd/settings.afkd:9:64: error: run.claim is not available in read_write
-  read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ]
-                                                               ^^^^^^^
-  note: read_write takes run.scratch_dir and run.id only
-  note: it comes from constant CLAIMED (afkd/settings.afkd:5)
 afkd/settings.afkd:10:14: error: read_only takes a list, even of one item
   read_only  "/usr/"
              ^^^^^^^
@@ -206,17 +205,9 @@ afkd/settings.afkd:24:12: error: work_dir takes an absolute path, not "."
   work_dir "."
            ^^^
   hint: start it with /; a relative path, "." included, is an error here
-afkd/settings.afkd:25:22: error: run.id is not available in description
-  description "run #{run.id} of the nightly build"
-                     ^^^^^^
-  note: description takes no run.* field
 afkd/settings.afkd:31:1: error: missing required setting "at" for service(hourly)
 hourly_job :: service(hourly) {
 ^^^^^^^^^^
-afkd/settings.afkd:32:16: error: run.id is not available in between
-  between [ "#{run.id}:00", "18:00" ]
-               ^^^^^^
-  note: between takes no run.* field
 afkd/settings.afkd:39:14: error: a path in paths cannot start with ~
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
              ^^^^^^^
@@ -248,7 +239,7 @@ afkd/settings.afkd:57:10: error: a jitter range needs two different durations
 afkd/settings.afkd:58:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
-  hint: write on_run { statements }
+  hint: write on_run(run) { statements }
 afkd/settings.afkd:62:10: error: unknown name "opus"
   model  opus
          ^^^^
@@ -265,10 +256,6 @@ afkd/settings.afkd:69:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "x",
     ^^^^^^^^^^
   note: a name is letters, digits and _, not starting with a digit
-afkd/settings.afkd:71:17: error: run.claim is not available in env
-    CARD:       run.claim,
-                ^^^^^^^^^
-  note: env takes run.scratch_dir and run.id only
 "##,
     );
 }
@@ -290,21 +277,21 @@ queued :: service(manual) {{
 
 none :: service(manual) {{
   instances 0
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
 
 many :: service(manual) {{
   instances 11
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
 
 quoted :: service(manual) {{
   instances "auto"
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
@@ -312,7 +299,7 @@ quoted :: service(manual) {{
 empty :: service(manual) {{
   description ""
   icon        ""
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
@@ -320,7 +307,7 @@ empty :: service(manual) {{
 wordy :: service(manual) {{
   description "{long}"
   icon        "🔹🔹🔹🔹🔹"
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
@@ -328,7 +315,7 @@ wordy :: service(manual) {{
 tabbed :: service(manual) {{
   description "builds\tand ships"
   icon        "\t🚀"
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
@@ -336,38 +323,38 @@ tabbed :: service(manual) {{
 fine :: service(manual) {{
   description "ビルドして出荷する: builds and ships 🚀"
   icon        "🚀 ok"
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
 
 plain_main :: service(plain) {{
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
 
 qualified :: service(kanban.card) {{
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
 
 worker :: service(kanban.fast) {{
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
 
 typo :: service(kanban.prr) {{
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
 
 prs :: service(kanban.pr) {{
   repo "afkd"
-  on_run {{
+  on_run() {{
     $ make
   }}
 }}
@@ -375,7 +362,7 @@ prs :: service(kanban.pr) {{
 for key in [ "x", "x.0" ] {{
   hooks[key] :: service(manual) {{
     instances 2
-    on_run {{
+    on_run() {{
       $ make
     }}
   }}
@@ -391,7 +378,7 @@ for key in [ "x", "x.0" ] {{
 
 // No plugin import in this file: its kinds are not visible here.
 elsewhere :: service(kanban) {
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -406,18 +393,18 @@ elsewhere :: service(kanban) {
         dir.path(),
         &installed,
         &[],
-        r##"afkd/other.afkd:4:22: error: unknown service kind "kanban"
+        r#"afkd/other.afkd:4:22: error: unknown service kind "kanban"
 elsewhere :: service(kanban) {
                      ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban"
 afkd/services.afkd:6:1: error: missing required setting "on_run" for service(manual)
 bare :: service(manual)
 ^^^^
-  hint: add on_run { … }
+  hint: add on_run(run) { … }
 afkd/services.afkd:8:1: error: missing required setting "on_run" for service(manual)
 queued :: service(manual) {
 ^^^^^^
-  hint: add on_run { … }
+  hint: add on_run(run) { … }
 afkd/services.afkd:9:3: error: priority needs a queue
   priority high
   ^^^^^^^^
@@ -470,7 +457,7 @@ afkd/services.afkd:97:3: error: service "afkd.hooks.x.0" takes a name reserved f
   hooks[key] :: service(manual) {
   ^^^^^
   note: "afkd.hooks.x" (afkd/services.afkd:97) runs several instances, named afkd.hooks.x.0 to afkd.hooks.x.9
-"##,
+"#,
     );
 }
 
@@ -484,7 +471,7 @@ fn agents_are_checked() {
 
 import "@test/kanban"
 
-CARD :: "card-#{run.claim}"
+CARD :: "card"
 
 coder :: agent(codex) {
   tools   [ "Bash" ]
@@ -498,7 +485,7 @@ zero :: agent(claude) {
 }
 
 sessioned :: agent(claude) {
-  session CARD
+  session per_claim
 }
 
 fast :: agent(kanban.fast) {
@@ -524,19 +511,19 @@ ask :: proc() {
   sessioned <- "summarise the card"
 }
 
-note :: proc() {
-  $ echo "took #{run.duration}"
+note :: proc(run: afkd.Run) {
+  $ echo "took #{run.id}"
 }
 
-report :: proc() {
-  $ echo "cost #{run.cost} over #{run.turns} turns"
+report :: proc(outcome: afkd.Outcome) {
+  $ echo "ok #{outcome.ok} after #{outcome.duration}: #{outcome.error}"
 }
 
 ticker :: service(interval) {
-  on_run {
+  on_run(run) {
     ask()
-    $ echo #{run.claim}
-    $ echo #{run.duration}
+    $ echo #{run.id} #{CARD}
+    $ echo #{run.scratch_dir}
   }
 }
 
@@ -545,16 +532,16 @@ cards :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim {
-    $ echo claimed #{run.claim}
+  on_claim(run, card) {
+    $ echo claimed #{run.id}
   }
-  on_run {
-    note()
+  on_run(run) {
+    note(run)
     ask()
   }
-  on_done {
-    report()
-    $ echo "done in #{run.duration}"
+  on_done(_, card, outcome) {
+    report(outcome)
+    $ echo "done in #{outcome.duration}"
   }
 }
 "##,
@@ -565,7 +552,7 @@ cards :: service(kanban) {
         dir.path(),
         &installed,
         &[],
-        r##"afkd/agents.afkd:8:3: error: unknown setting "tools" for agent(codex)
+        r#"afkd/agents.afkd:8:3: error: unknown setting "tools" for agent(codex)
   tools   [ "Bash" ]
   ^^^^^
   note: tools is a setting of claude
@@ -583,11 +570,10 @@ afkd/agents.afkd:11:11: error: expected duration, found string
 afkd/agents.afkd:15:11: error: timeout must be longer than 0s
   timeout 0s
           ^^
-afkd/agents.afkd:19:11: error: run.claim is valid only under a trigger that claims work
-  session CARD
-          ^^^^
+afkd/agents.afkd:19:11: error: session per_claim needs a trigger that claims work
+  session per_claim
+          ^^^^^^^^^
   note: agent "sessioned" is used by service "ticker" (afkd/agents.afkd:53), and service(interval) claims nothing
-  note: it comes from constant CARD (afkd/agents.afkd:5)
 afkd/agents.afkd:25:3: error: unknown setting "model" for agent(kanban.fast)
   model   "fast-1"
   ^^^^^
@@ -599,20 +585,7 @@ afkd/agents.afkd:37:27: error: unknown agent kind "kanban.slow"
 use_slow :: proc(a: agent(kanban.slow)) {
                           ^^^^^^^^^^^
   note: its agent kinds are kanban.fast
-afkd/agents.afkd:46:18: error: run.duration is valid only in a post-run hook
-  $ echo "took #{run.duration}"
-                 ^^^^^^^^^^^^
-  note: afkd.note is called from on_run of service "cards" (afkd/agents.afkd:61)
-  note: on_run is not a post-run hook
-afkd/agents.afkd:56:14: error: run.claim is valid only under a trigger that claims work
-    $ echo #{run.claim}
-             ^^^^^^^^^
-  note: service(interval) claims nothing
-afkd/agents.afkd:57:14: error: run.duration is valid only in a post-run hook
-    $ echo #{run.duration}
-             ^^^^^^^^^^^^
-  note: on_run is not a post-run hook
-"##,
+"#,
     );
 }
 
@@ -693,10 +666,9 @@ plugins/@examples/web_ui.afkd:1:7: error: environment variable WEB_UI_PORT is no
 port  env.WEB_UI_PORT
       ^^^^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.WEB_UI_PORT ?? "…"
-plugins/@examples/web_ui.afkd:2:10: error: run.* is not available in a settings file
+plugins/@examples/web_ui.afkd:2:10: error: a settings file value is a literal or env.NAME
 token "#{run.id}"
          ^^^^^^
-  note: a settings file is read once, at load
 plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
 volume 3
 ^
@@ -752,14 +724,14 @@ wide   :: queue { slots 3 }
 
 short_hook :: service(webhook) {
   secret "deploy-hook"
-  on_run {
+  on_run() {
     $ make
   }
 }
 
 long_hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -767,7 +739,7 @@ long_hook :: service(webhook) {
 pool :: service(interval) {
   every     5m
   instances auto
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -776,7 +748,7 @@ narrow :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     single
   instances auto
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -785,7 +757,7 @@ held :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     paused
   instances auto
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -794,7 +766,7 @@ roomy :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     wide
   instances auto
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -802,7 +774,7 @@ roomy :: service(kanban) {
 month_end :: service(monthly) {
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ]
   at  [ "18:00" ]
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -813,13 +785,13 @@ jail :: sandbox {
 }
 
 cage :: sandbox {
-  read_write [ "#{run.scratch_dir}/x", "#{env.HOME}/src/", "/srv/data" ]
+  read_write [ run.scratch_dir, "#{env.HOME}/src/", "/srv/data" ]
 }
 
 outside :: service(manual) {
   work_dir "/srv/elsewhere"
   sandbox  cage
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -827,7 +799,7 @@ outside :: service(manual) {
 inside :: service(manual) {
   work_dir "#{env.HOME}/src/app"
   sandbox  cage
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -844,7 +816,11 @@ reviewer :: agent(claude) {
         dir.path(),
         &installed,
         &[("HOME", "/home/user")],
-        r##"main.afkd:5:25: warning: queue "paused" is paused at slots 0
+        r##"main.afkd:72:16: warning: the run's scratch dir is bound automatically
+  read_write [ run.scratch_dir, "#{env.HOME}/src/", "/srv/data" ]
+               ^^^^^^^^^^^^^^^
+  hint: remove it: every sandbox binds the run's scratch dir read-write
+main.afkd:5:25: warning: queue "paused" is paused at slots 0
 paused :: queue { slots 0 }
                         ^
   note: every run on it waits until the lane gets a slot
@@ -877,11 +853,6 @@ main.afkd:59:24: warning: fifth_mon never runs in a month with only four Mondays
                        ^^^^^^^^^
   note: such a month is skipped, not shifted to its last day
   hint: use last or a last_<weekday> token for the end of every month
-main.afkd:66:1: warning: sandbox "jail" does not bind the run scratch dir
-jail :: sandbox {
-^^^^
-  note: a step that writes to $AFKD_SCRATCH_DIR inside it fails
-  hint: add run.scratch_dir to read_write
 main.afkd:76:12: warning: work_dir "/srv/elsewhere" is not under a path the sandbox binds
   work_dir "/srv/elsewhere"
            ^^^^^^^^^^^^^^^^
@@ -918,7 +889,7 @@ main.afkd:108:12: warning: password none binds the TCP endpoint unauthenticated
 
 /// The tail of `warnings_are_reported`'s main file: `sh` commands a std function
 /// covers and ones it does not, and the `daemon` block.
-const TIDY: &str = r##"tidy :: proc() {
+const TIDY: &str = r##"tidy :: proc(run: afkd.Run) {
   sh("git fetch origin master")
   sh("rm -rf #{run.scratch_dir}/cache")
   sh("mkdir -p build/日本")
@@ -993,7 +964,7 @@ keys { }
 "#,
             &[],
         ),
-        r##"top.afkd:1:10: error: unknown name "orion"
+        r#"top.afkd:1:10: error: unknown name "orion"
 endpoint orion
          ^^^^^
   hint: a string is quoted: "orion"
@@ -1005,10 +976,9 @@ top.afkd:3:10: error: color has no value "rainbow"
 color    rainbow
          ^^^^^^^
   note: color takes ansi, truecolor or auto
-top.afkd:4:10: error: run.* is not available in a settings file
+top.afkd:4:10: error: a settings file value is a literal or env.NAME
 password run.id
          ^^^^^^
-  note: a settings file is read once, at load
 top.afkd:6:17: error: quit takes a list, even of one item
   global { quit "ctrl-q" }
                 ^^^^^^^^
@@ -1020,7 +990,7 @@ top.afkd:9:1: error: setting "keys" is set twice
 keys { }
 ^^^^
   note: the first is here (top.afkd:5)
-"##,
+"#,
     );
 }
 
@@ -1204,7 +1174,7 @@ fn a_provider_without_a_proto_2_manifest_is_an_error_at_each_import() {
 import "@test/legacy"
 
 inbox :: service(legacy) {
-  on_run {
+  on_run() {
     $ make
   }
 }

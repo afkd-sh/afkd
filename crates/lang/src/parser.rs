@@ -22,6 +22,11 @@
 //!   nested body whose first value is a list (`quit [ "ctrl-q" ]`). Everything else,
 //!   empty braces included, is a code block. The checker matches the result against
 //!   the key's schema.
+//! - **Code slots (§12.6)** are `key(params) { … }`: a key followed by `(` is a slot
+//!   when the parentheses cannot hold an expression (`()`, a name then `,`, `:` or `{`)
+//!   or when a `{` follows them, so `key (expr)` still reads as a value. A slot without
+//!   parentheses reads as a code block, which the checker reports with the kind's
+//!   parameters.
 //! - **Comparisons never chain (§6.1).** `a < b < c` is one error spanning the chain;
 //!   the chain still folds left so nothing cascades. Every other level associates
 //!   left to right, `??` included.
@@ -42,7 +47,8 @@ use crate::ast::{
     Arg, AssignOp, BinaryOp, Block, Body, Choice, Daemon, Decl, DeclName, DeclValue, DefKind,
     Definition, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt, Ident, IfStmt, Import,
     ImportKind, Item, MapEntry, MapKey, Member, Package, ParallelBody, Param, Proc, QName, Setting,
-    SettingValue, Stmt, StmtKind, StrKind, StrLit, StrPart, TemplateFor, Type, TypeKind, UnaryOp,
+    SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, TemplateFor, Type,
+    TypeKind, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind};
@@ -108,15 +114,20 @@ fn run<T>(src: &str, top: impl FnOnce(&mut Parser<'_>) -> T) -> (T, Vec<Diagnost
     (out, diagnostics)
 }
 
-/// Reports each code block with statements in `body`, at any depth: a settings file
-/// holds no code. Empty braces stay legal, since they also read as an empty map or body.
+/// Reports each code slot, and each code block with statements, in `body`, at any
+/// depth: a settings file holds no code. Empty braces stay legal, since they also read
+/// as an empty map or body.
 fn reject_code(body: &Body, diags: &mut Vec<Diagnostic>) {
+    let no_code = |span| {
+        Diagnostic::error(span, "a settings file holds no code")
+            .hint("code lives in the config tree's services; this file takes `key value` settings")
+    };
     for setting in &body.settings {
         match &setting.value {
-            SettingValue::Block(block) if !block.stmts.is_empty() => diags.push(
-                Diagnostic::error(block.span, "a settings file holds no code")
-                    .hint("code lives in the config tree's services; this file takes `key value` settings"),
-            ),
+            SettingValue::Block(block) if !block.stmts.is_empty() => {
+                diags.push(no_code(block.span));
+            }
+            SettingValue::Slot(slot) => diags.push(no_code(slot.span)),
             SettingValue::Body(inner) => reject_code(inner, diags),
             _ => {}
         }
@@ -911,6 +922,9 @@ impl<'s> Parser<'s> {
                 }
                 TypeKind::Choice(choices)
             }
+            TokenKind::Ident(_) if self.nth(1) == &TokenKind::Dot => {
+                TypeKind::Named(self.qname("a type")?)
+            }
             TokenKind::Ident(word) => {
                 let word = word.clone();
                 let span = self.bump().span;
@@ -959,7 +973,8 @@ impl<'s> Parser<'s> {
                             Diagnostic::error(span, format!("unknown type `{word}`")).hint(
                                 "the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, \
                                  a choice such as `\"a\" | \"b\"`, `agent`, `agent(kind)`, `sandbox`, \
-                                 `queue` and `service`",
+                                 `queue`, `service`, and qualified types such as `afkd.Run` and \
+                                 `kanban.Card`",
                             ),
                         );
                         return Err(Bail);
@@ -1085,11 +1100,12 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `key value`, `key lo to hi` or `key { … }`.
+    /// `key value`, `key lo to hi`, `key { … }` or `key(params) { … }`.
     fn setting(&mut self) -> PResult<Setting> {
         let key = self.ident("a setting")?;
         let value = match self.peek_kind() {
             TokenKind::LBrace => self.brace_value()?,
+            TokenKind::LParen if self.at_slot() => SettingValue::Slot(self.slot()?),
             TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof => {
                 self.diags.push(
                     Diagnostic::error(key.span, format!("setting `{}` has no value", key.name))
@@ -1142,6 +1158,57 @@ impl<'s> Parser<'s> {
             SettingValue::Body(self.body()?)
         } else {
             SettingValue::Block(self.block()?)
+        })
+    }
+
+    /// Whether the `(` after a setting's key opens a slot's parameter list rather than
+    /// a parenthesized value (see the module docs).
+    fn at_slot(&self) -> bool {
+        match (self.nth(1), self.nth(2)) {
+            (TokenKind::RParen, _) => true,
+            (TokenKind::Ident(_), TokenKind::Comma | TokenKind::Colon | TokenKind::LBrace) => true,
+            _ => self.after_brackets(self.index(0)) == Some(&TokenKind::LBrace),
+        }
+    }
+
+    /// `(params) { … }`, at its `(`. A parameter list missing its `)` ends at the `{`.
+    fn slot(&mut self) -> PResult<Slot> {
+        let closed = self.after_brackets(self.index(0)) == Some(&TokenKind::LBrace);
+        let open = self.bump().span;
+        let params = if closed {
+            self.comma_list(open, Noun::Params, Self::slot_param)
+        } else {
+            self.unclosed(open, "(", ")");
+            let mut params = Vec::new();
+            while matches!(self.peek_kind(), TokenKind::Ident(_)) {
+                params.push(self.slot_param()?);
+                if self.eat(&TokenKind::Comma).is_none() {
+                    break;
+                }
+            }
+            params
+        };
+        let params_span = self.since(open.start);
+        let body = self.block()?;
+        Ok(Slot {
+            params,
+            params_span,
+            body,
+            span: self.since(open.start),
+        })
+    }
+
+    /// `name` or `name: T`.
+    fn slot_param(&mut self) -> PResult<SlotParam> {
+        let name = self.ident("a parameter name")?;
+        let ty = match self.eat(&TokenKind::Colon) {
+            Some(_) => Some(self.ty()?),
+            None => None,
+        };
+        Ok(SlotParam {
+            span: self.since(name.span.start),
+            name,
+            ty,
         })
     }
 

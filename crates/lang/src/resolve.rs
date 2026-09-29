@@ -28,6 +28,19 @@
 //! - **`env.NAME` is read wherever it is written** (§14.6), code included, so an unset
 //!   or empty one is an error there too unless it is the direct left side of `??`.
 //!   `env.vars(…)` is the withable, not a read.
+//! - **There is no `run` namespace** (§14.7). Run data is a run slot's first parameter,
+//!   so `run` is a name like any other, and an unbound one is an unknown name whose hint
+//!   says where run data comes from: a slot's parameter in code, and nowhere in a setting
+//!   or constant, which are read at load. The one exception is a sandbox's
+//!   `read_write` or `read_only` item that is exactly `run.scratch_dir`, which only
+//!   warns: every sandbox binds the scratch dir already (§10.1).
+//! - **`self` is lexical** (§12.6): valid in a service's own slots, and an error in a
+//!   proc, a constant or a setting.
+//! - **Slot parameters** are declared like a proc's; `_` skips one. A slot written
+//!   without parentheses is the checker's to report, with the kind's parameters, so an
+//!   unknown name inside it is not reported here: the parameters it lacks would be.
+//! - **Qualified types** (`afkd.Run`, `kanban.Card`) name a built-in type of `afkd` or a
+//!   handle type of a plugin the file imports; anything else is an unknown type.
 //! - **No cascades.** A failed import still binds its name, to nothing, and a failed
 //!   constant has no value, so neither reports again where it is used. Diagnostics are
 //!   deduplicated, since a template body's constants are evaluated once per expansion.
@@ -45,18 +58,19 @@ use crate::diag::{Diagnostic, Severity, Span};
 use crate::package::{
     FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape, Program,
 };
-use crate::schema::{AGENT_KINDS, TRIGGER_KINDS};
+use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::suggest::nearest;
+use crate::types::Type;
 
 /// The std namespaces (§2.5, §14).
-const STD: [&str; 7] = ["fs", "svc", "queue", "git", "env", "run", "daemon"];
+const STD: [&str; 6] = ["fs", "svc", "queue", "git", "env", "daemon"];
 
 /// The prelude functions (§14.1).
 const PRELUDE: [&str; 5] = ["sh", "sleep", "sandbox", "len", "delete_key"];
 
 /// §2.5's reserved words: the keywords, the definition kinds, the std namespaces and
 /// the prelude.
-const RESERVED: [&str; 30] = [
+const RESERVED: [&str; 29] = [
     "package",
     "import",
     "proc",
@@ -82,7 +96,6 @@ const RESERVED: [&str; 30] = [
     "svc",
     "git",
     "env",
-    "run",
     "sh",
     "sleep",
     "len",
@@ -306,12 +319,26 @@ impl Role {
     }
 }
 
-/// Where the code walk is: the file, its package, and the scope stack, template `for`
-/// bindings outermost.
+/// What the code walk is in, for `self` and an unbound `run`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum In {
+    /// A setting's value, a constant or a template head: read at load.
+    Load,
+    /// A proc's body or a parameter's default.
+    Proc,
+    /// A code slot, written with its parentheses.
+    Slot,
+    /// Code written as a slot without its parentheses, which the checker reports.
+    Bare,
+}
+
+/// Where the code walk is: the file, its package, the scope stack, template `for`
+/// bindings outermost, and what it is in.
 struct Walk<'p> {
     file: FileId,
     pkg: &'p str,
     frames: Vec<Vec<Local<'p>>>,
+    at: In,
 }
 
 impl<'p> Walk<'p> {
@@ -988,6 +1015,7 @@ impl<'p> Resolver<'p, '_> {
                     file: file.id,
                     pkg,
                     frames: Vec::new(),
+                    at: In::Load,
                 };
                 for item in &file.ast.items {
                     self.walk_item(&mut walk, item);
@@ -1016,13 +1044,14 @@ impl<'p> Resolver<'p, '_> {
                         self.check_kind(w.file, def.kind, kind);
                     }
                     if let Some(body) = &def.body {
-                        self.walk_body(w, body);
+                        self.walk_body(w, body, Some(def.kind));
                     }
                 }
                 DeclValue::Proc(proc) => {
                     if let Some(index) = &decl.name.index {
                         self.walk_expr(w, index, VALUE);
                     }
+                    w.at = In::Proc;
                     for param in &proc.params {
                         if let Some(ty) = &param.ty {
                             self.walk_type(w.file, ty);
@@ -1040,6 +1069,7 @@ impl<'p> Resolver<'p, '_> {
                     }
                     self.walk_block(w, &proc.body);
                     w.frames.pop();
+                    w.at = In::Load;
                 }
             },
             Item::For(tfor) => {
@@ -1055,7 +1085,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 w.frames.pop();
             }
-            Item::Daemon(daemon) => self.walk_body(w, &daemon.body),
+            Item::Daemon(daemon) => self.walk_body(w, &daemon.body, None),
         }
     }
 
@@ -1063,17 +1093,68 @@ impl<'p> Resolver<'p, '_> {
         match &ty.kind {
             TypeKind::Agent(Some(kind)) => self.check_kind(file, DefKind::Agent, kind),
             TypeKind::List(item) | TypeKind::Map(item) => self.walk_type(file, item),
+            TypeKind::Named(name) => self.check_type_name(file, name),
             _ => {}
         }
     }
 
-    fn walk_body(&mut self, w: &mut Walk<'p>, body: &'p Body) {
+    /// Checks a qualified type (§5.1): `afkd.<Type>`, or a handle type of a plugin the
+    /// file imports, whose names the plugin's manifest gives.
+    fn check_type_name(&mut self, file: FileId, name: &QName) {
+        let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
+        let hint = match segments.as_slice() {
+            ["afkd", ty] if Type::afkd(ty).is_some() => return,
+            ["afkd", ..] => {
+                "the afkd types are afkd.Run, afkd.Outcome and afkd.Webhook_Request".to_string()
+            }
+            [plugin, _] if self.names[&file].plugins.contains_key(plugin) => return,
+            [first, ..] => {
+                let names = &self.names[&file];
+                let imported: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
+                let installs: Vec<&str> = self
+                    .opts
+                    .installed
+                    .iter()
+                    .filter(|p| p.leaf() == *first && !imported.contains(p.name.as_str()))
+                    .map(|p| p.name.as_str())
+                    .collect();
+                if installs.is_empty() {
+                    "a qualified type is afkd.<Type> or a handle type of a plugin this file imports, such as kanban.Card".to_string()
+                } else {
+                    import_hint(first, &installs)
+                }
+            }
+            [] => return,
+        };
+        let written = segments.join(".");
+        self.push(
+            file,
+            Diagnostic::error(name.span, format!("unknown type \"{written}\"")).hint(hint),
+        );
+    }
+
+    /// A definition's or the `daemon` block's settings, `def` being the definition's
+    /// kind.
+    fn walk_body(&mut self, w: &mut Walk<'p>, body: &'p Body, def: Option<DefKind>) {
         for setting in &body.settings {
             match &setting.value {
                 SettingValue::Expr(value) => match &value.kind {
                     ExprKind::Name(_) => self.walk_expr(w, value, ENUM),
                     ExprKind::List(items) => {
+                        let paths = def == Some(DefKind::Sandbox)
+                            && matches!(setting.key.name.as_str(), "read_write" | "read_only");
                         for item in items {
+                            if paths && listed_scratch(item) && w.local("run").is_none() {
+                                self.push(
+                                    w.file,
+                                    Diagnostic::warning(
+                                        item.span,
+                                        "the run's scratch dir is bound automatically",
+                                    )
+                                    .hint("remove it: every sandbox binds the run's scratch dir read-write"),
+                                );
+                                continue;
+                            }
                             let pos = match item.kind {
                                 ExprKind::Name(_) => ENUM,
                                 _ => VALUE,
@@ -1087,8 +1168,25 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_expr(w, lo, VALUE);
                     self.walk_expr(w, hi, VALUE);
                 }
-                SettingValue::Block(block) => self.walk_block(w, block),
-                SettingValue::Body(body) => self.walk_body(w, body),
+                SettingValue::Block(block) => {
+                    w.at = In::Bare;
+                    self.walk_block(w, block);
+                    w.at = In::Load;
+                }
+                SettingValue::Slot(slot) => {
+                    for ty in slot.params.iter().filter_map(|p| p.ty.as_ref()) {
+                        self.walk_type(w.file, ty);
+                    }
+                    w.at = In::Slot;
+                    w.frames.push(Vec::new());
+                    for param in slot.params.iter().filter(|p| p.name.name != "_") {
+                        self.declare(w, &param.name, Role::Param);
+                    }
+                    self.walk_block(w, &slot.body);
+                    w.frames.pop();
+                    w.at = In::Load;
+                }
+                SettingValue::Body(body) => self.walk_body(w, body, None),
             }
         }
     }
@@ -1183,11 +1281,12 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_expr(&mut self, w: &mut Walk<'p>, expr: &'p Expr, pos: Pos) {
         match &expr.kind {
-            ExprKind::Int(_)
-            | ExprKind::Duration { .. }
-            | ExprKind::Bool(_)
-            | ExprKind::SelfRef
-            | ExprKind::Error => {}
+            ExprKind::Int(_) | ExprKind::Duration { .. } | ExprKind::Bool(_) | ExprKind::Error => {}
+            ExprKind::SelfRef => match w.at {
+                In::Slot | In::Bare => {}
+                In::Proc => self.push(w.file, self_outside(expr.span, true)),
+                In::Load => self.push(w.file, self_outside(expr.span, false)),
+            },
             ExprKind::Str(lit) => self.walk_str(w, lit),
             ExprKind::Name(name) => {
                 if let Some(target) = self.walk_root(w, name, expr.span, pos.enum_word) {
@@ -1283,10 +1382,23 @@ impl<'p> Resolver<'p, '_> {
             Some(_) => None,
             None => {
                 if !enum_word {
-                    let locals = w.visible();
-                    self.undefined(w.file, span, name, &locals);
+                    self.unbound(w, span, name);
                 }
                 None
+            }
+        }
+    }
+
+    /// Reports `name`, read at `span` in the walk, as unknown: an unbound `run` with where
+    /// run data comes from. Not in code the checker reports as a slot missing its
+    /// parentheses, whose parameters it would be.
+    fn unbound(&mut self, w: &Walk<'p>, span: Span, name: &str) {
+        match w.at {
+            In::Bare => {}
+            _ if name == "run" => self.push(w.file, unknown_run(span, w.at != In::Load)),
+            _ => {
+                let locals = w.visible();
+                self.undefined(w.file, span, name, &locals);
             }
         }
     }
@@ -1322,8 +1434,7 @@ impl<'p> Resolver<'p, '_> {
             return;
         }
         let Some(target) = self.lookup(w.file, name) else {
-            let locals = w.visible();
-            self.undefined(w.file, root.span, name, &locals);
+            self.unbound(w, root.span, name);
             return;
         };
         let (member, base) = members[0];
@@ -1411,8 +1522,7 @@ impl<'p> Resolver<'p, '_> {
             let fixed = Some("definitions are fixed at load");
             match self.lookup(w.file, name) {
                 None => {
-                    let locals = w.visible();
-                    self.undefined(w.file, root.span, name, &locals);
+                    self.unbound(w, root.span, name);
                     return;
                 }
                 Some(Target::Unknown) => return,
@@ -1722,6 +1832,27 @@ fn and_list(items: &[&str]) -> String {
         [one] => one.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// `unknown name "run"` at `span`, in code or in what is read at load (§14.7).
+pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
+    let hint = if in_code {
+        "there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run"
+    } else {
+        "settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR"
+    };
+    Diagnostic::error(span, "unknown name \"run\"").hint(hint)
+}
+
+/// `self` at `span` outside a service's own slots (§12.6): in a proc, or in a constant
+/// or setting.
+pub(crate) fn self_outside(span: Span, in_proc: bool) -> Diagnostic {
+    let hint = if in_proc {
+        "a proc takes the service as a parameter, such as s: service, and the slot passes self"
+    } else {
+        "name the service instead"
+    };
+    Diagnostic::error(span, "self is valid only in a service's own slots").hint(hint)
 }
 
 /// §2.4's case-only duplicate, `name` at `span` against `other`, which `note` locates.

@@ -67,7 +67,7 @@ jail   :: sandbox {
 open   :: sandbox
 coder  :: agent(claude) { model "opus"; effort high }
 board  :: service(kanban.pr) {
-  on_run { task() }
+  on_run(run, pr: kanban.Pull_Request) { task(run, pr) }
 }
 ship   :: sandbox(jail)
 retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool {
@@ -76,6 +76,7 @@ retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) ->
 names  :: proc() -> list[string] { return [ ] }
 pick   :: proc(a: agent, b: agent(claude), m: map[list[int]]) -> agent(claude) { return b }
 gate   :: proc(target: "staging" | "production") -> "ok" | "no" { return "ok" }
+task   :: proc(run: afkd.Run, pr: kanban.Pull_Request) { }
 for repo, hook in repos {
   hooks[repo] :: service(webhook) {
     secret hook
@@ -104,8 +105,8 @@ coder :: agent(claude)
   model "opus"
   effort high
 board :: service(kanban.pr)
-  on_run {code}
-    task()
+  on_run(run, pr: kanban.Pull_Request)
+    task(run, pr)
 ship :: sandbox(jail)
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool
   return true
@@ -115,6 +116,7 @@ pick :: proc(a: agent, b: agent(claude), m: map[list[int]]) -> agent(claude)
   return b
 gate :: proc(target: "staging" | "production") -> "ok" | "no"
   return "ok"
+task :: proc(run: afkd.Run, pr: kanban.Pull_Request)
 for repo, hook in repos
   hooks[repo] :: service(webhook)
     secret hook
@@ -153,7 +155,7 @@ s :: service(interval) {
   }
   extra { paths [ "/x" ] + TRUST }
   unset { }
-  on_run {
+  on_run() {
     $ make
   }
 }
@@ -179,17 +181,76 @@ s :: service(interval) {
   extra {body}
     paths (["/x"] + TRUST)
   unset {code}
-  on_run {code}
+  on_run()
     $ make
 "##,
     );
 }
 
 #[test]
+fn a_slot_names_its_parameters_and_may_type_them() {
+    // §12.6: `key(params) { … }`, each parameter bare or with a written type, a
+    // qualified one included; `_` skips one. A key followed by a parenthesized value is
+    // still a value.
+    let src = r##"package main
+s :: service(kanban) {
+  on_claim(run, card: kanban.Card) {
+    kanban.move_to(card, "進行中 🚧", at=top)
+  }
+  on_done(_, card, outcome: afkd.Outcome) { kanban.comment(card, "#{outcome.duration}") }
+  on_run() { }
+  on_fail(
+    run: afkd.Run,
+    card,
+    outcome,
+  ) {
+    $ echo #{run.id}
+  }
+  timeout (1m)
+  env ({ A: "b" })
+}
+t :: proc(run: afkd.Run, request: afkd.Webhook_Request) -> list[kanban.Card] { fail }
+"##;
+    assert_tree(
+        src,
+        r##"s :: service(kanban)
+  on_claim(run, card: kanban.Card)
+    kanban.move_to(card, "進行中 🚧", at=top)
+  on_done(_, card, outcome: afkd.Outcome)
+    kanban.comment(card, "#{outcome.duration}")
+  on_run()
+  on_fail(run: afkd.Run, card, outcome)
+    $ echo #{run.id}
+  timeout (1m)
+  env ({A: "b"})
+t :: proc(run: afkd.Run, request: afkd.Webhook_Request) -> list[kanban.Card]
+  fail
+"##,
+    );
+    // The slot keeps where its parameter list and the whole slot are, for diagnostics.
+    let parsed = parse(src);
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Def(def) = &decl.value else {
+        panic!("a definition");
+    };
+    let SettingValue::Slot(slot) = &def.body.as_ref().unwrap().settings[0].value else {
+        panic!("a slot");
+    };
+    let text = |span: Span| &src[span.start..span.end];
+    assert_eq!(text(slot.params_span), "(run, card: kanban.Card)");
+    assert_eq!(text(slot.params[1].span), "card: kanban.Card");
+    assert!(text(slot.span).starts_with("(run, card: kanban.Card) {\n"));
+    assert!(text(slot.span).ends_with("🚧\", at=top)\n  }"));
+}
+
+#[test]
 fn code_slot_or_body_after_an_index() {
     // `key { IDENT [ … ] … }` looks past the `]`: a call, send, field or assignment
-    // through the index is a code slot, as in a service stamped out by a template
-    // `for` (§4.4) ...
+    // through the index is a code block, as in the slots of a service stamped out by a
+    // template `for` (§4.4) written without their parentheses, which the checker
+    // reports ...
     let src = r##"package main
 for repo, dir in repos {
   build[repo] :: proc() {

@@ -8,8 +8,8 @@
 //! Everywhere else the context carries [`ActionHandle::noop`], which refuses every call, so
 //! an action written outside a hook fails the run with a sentence naming the rule.
 //!
-//! It also defines [`PostRun`], the facts a post-run hook's `run.duration`, `run.cost` and
-//! `run.turns` read (§14.7).
+//! It also defines [`PostRun`], the facts of the attempt that decided a run's outcome,
+//! which a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -111,8 +111,8 @@ impl ActionHandle {
     }
 }
 
-/// What a post-run hook's `run.duration`, `run.cost` and `run.turns` read (§14.7): the
-/// facts of the attempt that decided the outcome, as
+/// What a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8):
+/// the facts of the attempt that decided the outcome, as
 /// [`RunFacts::post_run`](crate::step::RunFacts::post_run) takes them.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PostRun {

@@ -641,7 +641,7 @@ fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
 /// A v2 `main.afkd` with one idle service and nothing about a companion: under v2 no
 /// config line names one (lang-v2 §16.1).
 const V2_MAIN: &str = "package main\n\n\
-     tick :: service(interval) {\n  every 1h\n\n  on_run {\n    $ true\n  }\n}\n";
+     tick :: service(interval) {\n  every 1h\n\n  on_run() {\n    $ true\n  }\n}\n";
 
 /// A proto 2 companion's manifest, `name`, with typed `[[config.setting]]`s covering each
 /// shape the `hello` JSON table maps: an int (`required`, or defaulted), a defaulted

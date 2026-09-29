@@ -2910,7 +2910,7 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
 
     std::fs::write(
         conf_dir.join("main.afkd"),
-        "#!/usr/bin/env afkd\n// 監視\npackage main\n\nhello :: service(manual) {\n  on_run {\n    $ true\n  }\n}\n",
+        "#!/usr/bin/env afkd\n// 監視\npackage main\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
     )
     .expect("write main.afkd");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");

@@ -4,7 +4,7 @@ REPO :: "/srv/widgets"
 
 repo_only :: sandbox {
   network    loopback
-  read_write [ REPO, run.scratch_dir ]
+  read_write [ REPO ]
   read_only  [ "/usr", "/etc/ssl", "/etc/resolv.conf" ]
 }
 
@@ -21,7 +21,7 @@ critic :: agent(claude) {
   deny    [ "Edit", "Write", "Bash(git push *)" ]
 }
 
-task :: proc() {
+task :: proc(run: afkd.Run) {
   for _ in 0..<3 {
     builder <- "Implement the next item in TODO.md."
     critic  <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound."
@@ -39,5 +39,5 @@ roadmap :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run { task() }
+  on_run(run) { task(run) }
 }

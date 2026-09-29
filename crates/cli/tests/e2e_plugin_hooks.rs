@@ -92,11 +92,13 @@ const HELLO: &str =
     r#"{"ok":true,"proto":2,"calls":["release","classify"],"values":{"me":"afkd-bot ✓"}}"#;
 
 /// The v2 config: `develop` fills all four hooks, or the three post-run ones when
-/// `on_claim` is false. `on_run` records the claim it ran for into `ran.txt` and fails for
-/// a unit whose environment says so.
+/// `on_claim` is false, each naming the parameters its kind passes (lang-v2 §12.6).
+/// `on_run` records the unit it ran for, from the unit's environment, into `ran.txt` and
+/// fails for a unit whose environment says so. The hooks' texts are fixed: which unit a
+/// call is for is the request's own `key`.
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim {\n    kanban.add_member(kanban.me)\n    kanban.move_to(\"In Progress — 進行中 ✓\", at=top)\n  }\n"
+        "  on_claim(run, card) {\n    kanban.add_member(kanban.me)\n    kanban.move_to(\"In Progress — 進行中 ✓\", at=top)\n  }\n"
     } else {
         ""
     };
@@ -110,18 +112,18 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  1
 
-{claim}  on_run {{
-    $ echo ran #{{run.claim}} >> '{ran}'
+{claim}  on_run(run, card) {{
+    $ echo ran $KANBAN_KEY >> '{ran}'
     $ test "$KANBAN_FATE" != fail
   }}
-  on_done {{
-    kanban.comment("landed in #{{run.duration}} - #{{run.cost}}, #{{run.turns}} turns\nclaim #{{run.claim}}")
+  on_done(run, card, outcome) {{
+    kanban.comment("landed ✓ — 着地")
   }}
-  on_fail {{
-    kanban.comment("failed — 失敗: #{{run.claim}}")
+  on_fail(_, card, outcome) {{
+    kanban.comment("failed — 失敗")
   }}
-  on_park {{
-    kanban.comment("parked ✓ #{{run.claim}}")
+  on_park(run, card, outcome) {{
+    kanban.comment("parked ✓")
   }}
 }}
 "#,
@@ -130,7 +132,8 @@ develop :: service(kanban) {{
 }
 
 /// The plugin's executable: it logs every request to `calls.jsonl`, hands `units` out on
-/// its first polls (the third one with `KANBAN_FATE=fail` in its environment) and is idle
+/// its first polls, each with its key as `KANBAN_KEY` in its environment and the third
+/// with `KANBAN_FATE=fail` too, and is idle
 /// after, counting polls in a file so a restarted child would carry on where the last left
 /// off. Its `call` answers by action and key: `add_member` refuses `kanban:1`, `comment`
 /// refuses `kanban:2`, everything else is done, and the `comment` for `last` also touches
@@ -139,9 +142,9 @@ fn exec(home: &Path, units: &[&str], last: &str) -> String {
     let mut polls = String::new();
     for (i, key) in units.iter().enumerate() {
         let env = if *key == "kanban:3" {
-            serde_json::json!({"KANBAN_FATE": "fail"})
+            serde_json::json!({"KANBAN_KEY": key, "KANBAN_FATE": "fail"})
         } else {
-            serde_json::json!({})
+            serde_json::json!({"KANBAN_KEY": key})
         };
         let id = key.trim_start_matches("kanban:");
         let unit = serde_json::json!({"fire": true, "unit": {"id": id, "key": key, "env": env}});
@@ -331,24 +334,26 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
         calls[2]["args"],
         serde_json::json!({"list": "In Progress — 進行中 ✓", "at": "top"})
     );
-    // A post-run hook reads `run.duration`, `run.cost`, `run.turns` and `run.claim`.
-    let landed = calls[3]["args"]["text"]
-        .as_str()
-        .expect("on_done's comment");
-    let (head, tail) = landed
-        .split_once(" - $0.00, 0 turns\nclaim kanban:2")
-        .unwrap_or_else(|| panic!("run.* resolved in on_done: {landed:?}"));
-    let duration = head
-        .strip_prefix("landed in ")
-        .expect("the text's own head");
-    assert!(
-        tail.is_empty()
-            && duration.ends_with(char::is_alphabetic)
-            && duration.starts_with(|c: char| c.is_ascii_digit()),
-        "a duration in its largest whole unit: {landed:?}"
+    // Each post-run hook's comment goes out against the unit it followed.
+    let comment = |i: usize| (calls[i]["key"].clone(), calls[i]["args"]["text"].clone());
+    assert_eq!(
+        comment(3),
+        (
+            serde_json::json!("kanban:2"),
+            serde_json::json!("landed ✓ — 着地")
+        )
     );
-    assert_eq!(calls[6]["args"]["text"], "failed — 失敗: kanban:3");
-    assert_eq!(calls[9]["args"]["text"], "parked ✓ kanban:4");
+    assert_eq!(
+        comment(6),
+        (
+            serde_json::json!("kanban:3"),
+            serde_json::json!("failed — 失敗")
+        )
+    );
+    assert_eq!(
+        comment(9),
+        (serde_json::json!("kanban:4"), serde_json::json!("parked ✓"))
+    );
 
     // The failed `on_done` is logged, and the outcome it followed stands.
     assert!(

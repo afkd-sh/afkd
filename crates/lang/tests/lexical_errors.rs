@@ -248,15 +248,15 @@ x :: 1 + \\
 #[test]
 fn a_dollar_line_off_the_start_of_its_line_and_an_empty_one() {
     assert_diagnostics(
-        "on_run { $ make }\n",
-        "kanban/main.afkd:1:10: error: a `$` line must start its own line
-on_run { $ make }
-         ^
+        "on_run() { $ make }\n",
+        "kanban/main.afkd:1:12: error: a `$` line must start its own line
+on_run() { $ make }
+           ^
   hint: put the command on a line of its own; after `$`, `//`, `;` and `}` are the shell's
 ",
     );
     assert_diagnostics(
-        "on_run {\n  $  \n}\n",
+        "on_run() {\n  $  \n}\n",
         "kanban/main.afkd:2:3: error: a `$` line needs a command\n  $  \n  ^\n",
     );
 }

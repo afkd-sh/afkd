@@ -11,8 +11,9 @@
 //! rule has one wording in a definition, the `daemon` block, `top.afkd` and a plugin
 //! config file alike: unknown and duplicate keys, missing required keys, a value's
 //! shape and type, enum words, list vs single value, jitter, int ranges, paths, env
-//! var names, and where `run.*` may appear. What needs the rest of the program (lanes,
-//! the sandbox a service names, identities, the call graph) is the checker's.
+//! var names, and a code slot's parentheses. What needs the rest of the program (lanes,
+//! the sandbox a service names, identities, the call graph, a slot's parameters) is the
+//! checker's.
 //! [`check_top`] checks `top.afkd` (§17.2) with it, and [`top_settings`] reads a
 //! checked `top.afkd` back as the client's settings.
 //!
@@ -25,17 +26,19 @@
 //! - **String formats are not checked here**: `"HH:MM"`, `":MM"`, `between`'s two
 //!   items, IANA zones and `host:port` are typed only; lowering parses them.
 //! - **Absolute paths.** A known string not starting with `/` is an error, `"."`
-//!   included. A deferred value whose first piece is `run.scratch_dir` or `run.id` is
-//!   exempt (§10.1); one whose first piece is text is judged on that text. fswatch
-//!   `paths` may be relative, but not start with `~` (§13.5).
+//!   included. fswatch `paths` may be relative, but not start with `~` (§13.5).
+//! - **Slot signatures (§12.6).** The base service owns `on_start()` and `on_stop()`,
+//!   which take nothing; the trigger kind owns its run slots and their parameters, a
+//!   compiled-in kind's `on_run` from [`trigger`] and a plugin's from its manifest.
+//!   [`service`] puts the two together.
 //! - **Values not known at load** (a template binding, `??` over a constant) skip every
 //!   value check rather than guess.
 //! - **An enum default** is held as a [`Value::Str`] of its word.
 
 use std::collections::{BTreeMap, HashMap};
 
-use crate::ast::{Block, Body, Expr, ExprKind, Setting, SettingValue, StrPart};
-use crate::consts::{Deferred, Piece, Value};
+use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
+use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::ir;
 use crate::package::SettingsFile;
@@ -101,12 +104,10 @@ pub struct Key {
     pub jitter: bool,
     /// What it is when not set, if anything.
     pub default: Option<Value>,
-    /// Which `run.*` fields its value may hold (§14.7).
-    pub run: RunUse,
 }
 
 impl Key {
-    /// An optional key of type `ty`, with no default, jitter or `run.*`.
+    /// An optional key of type `ty`, with no default or jitter.
     pub fn new(name: &str, ty: ValueType) -> Self {
         Self {
             name: name.into(),
@@ -114,7 +115,6 @@ impl Key {
             required: false,
             jitter: false,
             default: None,
-            run: RunUse::None,
         }
     }
 
@@ -133,12 +133,6 @@ impl Key {
     /// The key, defaulting to `value`.
     pub fn default(mut self, value: Value) -> Self {
         self.default = Some(value);
-        self
-    }
-
-    /// The key, taking the `run.*` fields `run` allows.
-    pub fn run(mut self, run: RunUse) -> Self {
-        self.run = run;
         self
     }
 }
@@ -174,8 +168,8 @@ pub enum ValueType {
     Queue,
     /// Nested settings bodies whose leaves are of the type: `top.afkd`'s `keys`.
     Tree(Box<ValueType>),
-    /// A code slot: `{ statements }`, run at the time given.
-    Slot(Timing),
+    /// A code slot: `(params) { statements }`, with its parameters and when it runs.
+    Slot(SlotSig),
 }
 
 impl ValueType {
@@ -232,56 +226,102 @@ pub enum MapKeys {
     EnvNames,
 }
 
-/// When a code slot runs (§12.3, §13.8).
+/// When a code slot runs (§12.3, §12.6, §13.8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Timing {
-    /// The service's own `on_start`, `on_run` and `on_stop`.
-    Service,
+    /// The base service's `on_start` and `on_stop`, which are not part of any run.
+    Base,
+    /// The trigger kind's `on_run`.
+    Run,
     /// A trigger hook run before the run, such as `on_claim`.
     PreRun,
-    /// A trigger hook run after it, such as `on_done`: `run.duration`, `run.cost` and
-    /// `run.turns` are valid only here.
+    /// A trigger hook run after it, such as `on_done`, which also gets the outcome.
     PostRun,
 }
 
-/// Which `run.*` fields a setting's value may hold (§14.7).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunUse {
-    /// None: the value is read once, at load.
-    None,
-    /// `run.scratch_dir` and `run.id`: `work_dir`, `env` values, sandbox paths and agent
-    /// settings.
-    ScratchId,
-    /// Those and `run.claim`, where the service's trigger claims: `session`.
-    ScratchIdClaim,
+/// A code slot's signature (§12.6): when it runs, and the parameters its kind passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotSig {
+    /// When it runs.
+    pub timing: Timing,
+    /// What it is passed, in order; a slot names a prefix of them.
+    pub params: Vec<SlotParam>,
 }
 
-impl RunUse {
-    /// Whether `run.<field>` may appear.
-    pub fn allows(self, field: &str) -> bool {
-        match self {
-            RunUse::None => false,
-            RunUse::ScratchId => matches!(field, "scratch_dir" | "id"),
-            RunUse::ScratchIdClaim => matches!(field, "scratch_dir" | "id" | "claim"),
-        }
+impl SlotSig {
+    /// A slot run at `timing`, passed `params`.
+    pub fn new(timing: Timing, params: Vec<SlotParam>) -> Self {
+        Self { timing, params }
     }
 
-    fn fields(self) -> &'static str {
-        match self {
-            RunUse::None => "no run.* field",
-            RunUse::ScratchId => "run.scratch_dir and run.id only",
-            RunUse::ScratchIdClaim => "run.scratch_dir, run.id and run.claim only",
+    /// `key(a, b)`, the slot's head naming every parameter, as a hint writes it.
+    pub fn head(&self, key: &str) -> String {
+        let names: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
+        format!("{key}({})", names.join(", "))
+    }
+
+    /// `(a: T, b: U)`, or `none` for a slot passed nothing.
+    pub fn shown(&self) -> String {
+        if self.params.is_empty() {
+            return "none".into();
+        }
+        let params: Vec<String> = self
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, p.ty))
+            .collect();
+        format!("({})", params.join(", "))
+    }
+}
+
+/// One parameter a slot is passed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotParam {
+    /// Its name, as a hint writes it.
+    pub name: String,
+    /// Its type.
+    pub ty: Type,
+}
+
+impl SlotParam {
+    /// A parameter `name` of type `ty`.
+    pub fn new(name: &str, ty: Type) -> Self {
+        Self {
+            name: name.into(),
+            ty,
         }
     }
 }
 
-/// A trigger or worker kind: its settings, and whether it claims work (§13.8).
+/// The parameters of a run slot (§12.6): the run, then the claimed item when the kind
+/// claims one.
+pub fn run_params(item: Option<Type>) -> Vec<SlotParam> {
+    let mut params = vec![SlotParam::new("run", Type::Run)];
+    params.extend(item.map(|ty| SlotParam::new("item", ty)));
+    params
+}
+
+/// The parameters of a trigger hook run at `timing` (§13.8): a run slot's, and the
+/// outcome after the run.
+pub fn hook_params(timing: Timing, item: Option<Type>) -> Vec<SlotParam> {
+    let mut params = run_params(item);
+    if timing == Timing::PostRun {
+        params.push(SlotParam::new("outcome", Type::Outcome));
+    }
+    params
+}
+
+/// A trigger or worker kind: its settings, its `on_run`'s parameters, and whether it
+/// claims work (§12.6, §13.8).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct KindSchema {
-    /// The kind's own keys: a manifest's, or the spec's table.
+    /// The kind's own keys: a manifest's, or the spec's table. A trigger hook is a key
+    /// of type [`ValueType::Slot`].
     pub settings: Schema,
-    /// A trigger that takes one card, issue or merge request per run, so `run.claim`
-    /// and afkd's claim keys apply.
+    /// What a trigger's `on_run` is passed; empty for a worker.
+    pub on_run: Vec<SlotParam>,
+    /// A trigger that takes one card, issue or merge request per run, so afkd's claim
+    /// keys and `session per_claim` apply.
     pub claims: bool,
     /// A worker's reply fields beyond the core ones, by name: a manifest's.
     pub reply: BTreeMap<String, ValueType>,
@@ -373,25 +413,21 @@ pub fn sandbox() -> Schema {
     Schema::new(vec![
         Key::new("network", ValueType::words(&["none", "loopback", "host"]))
             .default(str_value("none")),
-        Key::new("read_only", paths())
-            .default(Value::List(Vec::new()))
-            .run(RunUse::ScratchId),
-        Key::new("read_write", paths())
-            .default(Value::List(Vec::new()))
-            .run(RunUse::ScratchId),
+        Key::new("read_only", paths()).default(Value::List(Vec::new())),
+        Key::new("read_write", paths()).default(Value::List(Vec::new())),
     ])
 }
 
 /// The keys every worker kind has, compiled in or a plugin's (§9.1).
 pub fn worker_common() -> Schema {
     Schema::new(vec![
-        Key::new("timeout", ValueType::Duration)
-            .default(ms(HOUR))
-            .run(RunUse::ScratchId),
-        Key::new("skills", ValueType::list(ValueType::string()))
-            .default(Value::List(Vec::new()))
-            .run(RunUse::ScratchId),
-        Key::new("session", ValueType::string()).run(RunUse::ScratchIdClaim),
+        Key::new("timeout", ValueType::Duration).default(ms(HOUR)),
+        Key::new("skills", ValueType::list(ValueType::string())).default(Value::List(Vec::new())),
+        Key::new(
+            "session",
+            ValueType::words(&["none", "per_claim", "shared"]),
+        )
+        .default(str_value("none")),
     ])
 }
 
@@ -400,16 +436,15 @@ pub const AGENT_KINDS: [&str; 2] = ["claude", "codex"];
 
 /// `agent(kind) { … }` for compiled-in `kind` (§9.1), afkd's common keys included.
 pub fn agent(kind: &str) -> Option<Schema> {
-    let agent_key = |name: &str, ty: ValueType| Key::new(name, ty).run(RunUse::ScratchId);
     let strings = || ValueType::list(ValueType::string());
     let own = match kind {
         "claude" => vec![
-            agent_key("model", ValueType::string()),
-            agent_key(
+            Key::new("model", ValueType::string()),
+            Key::new(
                 "effort",
                 ValueType::words(&["low", "medium", "high", "xhigh", "max"]),
             ),
-            agent_key(
+            Key::new(
                 "permission_mode",
                 ValueType::words(&[
                     "accept_edits",
@@ -420,13 +455,13 @@ pub fn agent(kind: &str) -> Option<Schema> {
                     "plan",
                 ]),
             ),
-            agent_key("tools", strings()),
-            agent_key("allow", strings()),
-            agent_key("deny", strings()),
+            Key::new("tools", strings()),
+            Key::new("allow", strings()),
+            Key::new("deny", strings()),
         ],
         "codex" => vec![
-            agent_key("model", ValueType::string()),
-            agent_key(
+            Key::new("model", ValueType::string()),
+            Key::new(
                 "effort",
                 ValueType::words(&["minimal", "low", "medium", "high", "xhigh"]),
             ),
@@ -436,13 +471,15 @@ pub fn agent(kind: &str) -> Option<Schema> {
     Some(worker_common().with(&Schema::new(own)))
 }
 
-/// The keys every service has, whatever its trigger kind (§12.1).
+/// The keys every service has, whatever its trigger kind (§12.1): `on_run` passed
+/// nothing, as [`service`] fills it from the kind.
 pub fn service_reserved() -> Schema {
+    let slot = |timing| ValueType::Slot(SlotSig::new(timing, Vec::new()));
     Schema::new(vec![
-        Key::new("on_run", ValueType::Slot(Timing::Service)).required(),
-        Key::new("on_start", ValueType::Slot(Timing::Service)),
-        Key::new("on_stop", ValueType::Slot(Timing::Service)),
-        Key::new("work_dir", ValueType::Str(StrRule::Absolute)).run(RunUse::ScratchId),
+        Key::new("on_run", slot(Timing::Run)).required(),
+        Key::new("on_start", slot(Timing::Base)),
+        Key::new("on_stop", slot(Timing::Base)),
+        Key::new("work_dir", ValueType::Str(StrRule::Absolute)),
         Key::new("sandbox", ValueType::Sandbox),
         Key::new("queue", ValueType::Queue),
         Key::new("priority", ValueType::words(&["low", "normal", "high"]))
@@ -451,8 +488,7 @@ pub fn service_reserved() -> Schema {
             "env",
             ValueType::Map(Box::new(ValueType::string()), MapKeys::EnvNames),
         )
-        .default(Value::Map(BTreeMap::new()))
-        .run(RunUse::ScratchId),
+        .default(Value::Map(BTreeMap::new())),
         Key::new("autostart", ValueType::Bool).default(Value::Bool(true)),
         Key::new("keep_runs", ValueType::words(&["always", "on_fail"]))
             .default(str_value("always")),
@@ -473,6 +509,20 @@ pub fn service_reserved() -> Schema {
     ])
 }
 
+/// `service(kind) { … }` for trigger `kind` (§12.1, §12.6): the reserved keys, `on_run`
+/// passed what the kind passes, then the kind's own keys and hooks.
+pub fn service(kind: &KindSchema) -> Schema {
+    let mut schema = service_reserved();
+    for key in &mut schema.keys {
+        if let ValueType::Slot(sig) = &mut key.ty {
+            if sig.timing == Timing::Run {
+                sig.params = kind.on_run.clone();
+            }
+        }
+    }
+    schema.with(&kind.settings)
+}
+
 /// The compiled-in trigger kinds (§13).
 pub const TRIGGER_KINDS: [&str; 7] = [
     "interval", "daily", "hourly", "monthly", "fswatch", "webhook", "manual",
@@ -490,7 +540,8 @@ pub fn monthly_day_words() -> Vec<String> {
     words
 }
 
-/// Compiled-in trigger `kind`'s schema (§13.1-§13.7). None of them claims.
+/// Compiled-in trigger `kind`'s schema (§13.1-§13.7), with its `on_run`'s parameters
+/// (§12.6). None of them claims.
 pub fn trigger(kind: &str) -> Option<KindSchema> {
     let strings = || ValueType::list(ValueType::string());
     let days = || Key::new("days", ValueType::list(ValueType::words(&WEEKDAYS)));
@@ -542,8 +593,18 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
         "manual" => Vec::new(),
         _ => return None,
     };
+    let mut on_run = run_params(None);
+    match kind {
+        "fswatch" => on_run.push(SlotParam::new(
+            "changes",
+            Type::List(Box::new(Type::String)),
+        )),
+        "webhook" => on_run.push(SlotParam::new("request", Type::WebhookRequest)),
+        _ => {}
+    }
     Some(KindSchema {
         settings: Schema::new(keys),
+        on_run,
         claims: false,
         reply: BTreeMap::new(),
     })
@@ -580,6 +641,7 @@ pub fn plugin_kind(kind: &KindSchema, worker: bool) -> KindSchema {
     };
     KindSchema {
         settings: afkd.with(&kind.settings),
+        on_run: kind.on_run.clone(),
         claims: kind.claims && !worker,
         reply: kind.reply.clone(),
     }
@@ -614,15 +676,6 @@ pub fn top() -> Schema {
 
 // --- The shared key-level check -------------------------------------------------------
 
-/// One `run.<field>` a value reads, where, and the constant it comes through, as
-/// `NAME (path:line)`.
-#[derive(Debug, Clone)]
-pub(crate) struct RunRead {
-    pub(crate) field: String,
-    pub(crate) span: Span,
-    pub(crate) via: Option<String>,
-}
-
 /// What [`check_body`] needs from where the body lives: how to type, evaluate and
 /// resolve its values, and where its diagnostics go.
 pub(crate) trait SettingsCx<'a> {
@@ -631,14 +684,19 @@ pub(crate) trait SettingsCx<'a> {
     fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type;
     /// `expr`'s value, when known at load.
     fn value(&mut self, expr: &'a Expr) -> Option<Value>;
-    /// Every `run.<field>` `expr` reads, directly or through a constant.
-    fn run_reads(&mut self, expr: &'a Expr) -> Vec<RunRead>;
     /// Whether bare `name` names something here, so it is not an unknown word.
     fn resolves(&self, name: &str) -> bool;
     /// The hint for bare `name`, which names nothing, where a value of `ty` is wanted.
     fn near(&self, name: &str, ty: &ValueType) -> Option<String>;
-    /// Walks code slot `key`'s statements.
-    fn code(&mut self, key: &Key, timing: Timing, block: &'a Block);
+    /// Walks code slot `key`'s statements, with the parameters `written`, or with every
+    /// one `sig` passes when the slot was written without its parentheses.
+    fn code(
+        &mut self,
+        key: &Key,
+        sig: &SlotSig,
+        written: Option<&'a [ast::SlotParam]>,
+        block: &'a Block,
+    );
     /// Types a value whose key is unknown or misshapen, for its own consistency only.
     fn untyped(&mut self, value: &'a SettingValue);
     /// `(path:line)` for `span`.
@@ -697,8 +755,8 @@ pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
                 key.name, site.what
             ),
         );
-        if matches!(key.ty, ValueType::Slot(_)) {
-            diag = diag.hint(format!("add {} {{ … }}", key.name));
+        if let ValueType::Slot(sig) = &key.ty {
+            diag = diag.hint(format!("add {} {{ … }}", sig.head(&key.name)));
         }
         cx.push(diag);
     }
@@ -733,12 +791,31 @@ fn unknown_key<'a, C: SettingsCx<'a>>(
 fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Setting) {
     let name = key.name.as_str();
     match (&key.ty, &setting.value) {
-        (ValueType::Slot(timing), SettingValue::Block(block)) => cx.code(key, *timing, block),
-        (ValueType::Slot(_), value) => {
+        (ValueType::Slot(sig), SettingValue::Slot(slot)) => {
+            cx.code(key, sig, Some(&slot.params), &slot.body);
+        }
+        (ValueType::Slot(sig), SettingValue::Block(block)) => {
+            cx.push(
+                Diagnostic::error(
+                    setting.key.span,
+                    format!("slot \"{name}\" needs parentheses"),
+                )
+                .hint(format!("write {} {{ … }}", sig.head(name))),
+            );
+            cx.code(key, sig, None, block);
+        }
+        (ValueType::Slot(sig), value) => {
             cx.push(
                 Diagnostic::error(value.span(), format!("{name} is a code slot"))
-                    .hint(format!("write {name} {{ statements }}")),
+                    .hint(format!("write {} {{ statements }}", sig.head(name))),
             );
+            cx.untyped(value);
+        }
+        (_, value @ SettingValue::Slot(slot)) => {
+            cx.push(Diagnostic::error(
+                slot.params_span,
+                format!("\"{name}\" is not a code slot: only a slot takes parameters"),
+            ));
             cx.untyped(value);
         }
         (ValueType::Tree(leaf), SettingValue::Body(body)) => tree(cx, key, body, leaf),
@@ -770,15 +847,8 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
                 return;
             }
             jitter(cx, lo, hi, *span);
-            let mut reads = cx.run_reads(lo);
-            reads.extend(cx.run_reads(hi));
-            run_rule(cx, key, reads);
         }
-        (ty, SettingValue::Expr(expr)) => {
-            check_value(cx, key, expr, ty);
-            let reads = cx.run_reads(expr);
-            run_rule(cx, key, reads);
-        }
+        (ty, SettingValue::Expr(expr)) => check_value(cx, key, expr, ty),
     }
 }
 
@@ -986,26 +1056,21 @@ fn value_rules<'a, C: SettingsCx<'a>>(
             };
             cx.push(Diagnostic::error(span, message));
         }
-        (ValueType::Str(rule), value) => {
-            let Some(text) = path_text(value) else {
-                return;
-            };
-            match rule {
-                StrRule::Any => {}
-                StrRule::Absolute if !text.starts_with('/') => cx.push(
-                    Diagnostic::error(
-                        span,
-                        format!("{name} takes an absolute path, not \"{text}\""),
-                    )
-                    .hint("start it with /; a relative path, \".\" included, is an error here"),
-                ),
-                StrRule::Relative if text.starts_with('~') => cx.push(
-                    Diagnostic::error(span, format!("a path in {name} cannot start with ~"))
-                        .hint("write \"#{env.HOME}/…\""),
-                ),
-                StrRule::Absolute | StrRule::Relative => {}
-            }
-        }
+        (ValueType::Str(rule), Value::Str(text)) => match rule {
+            StrRule::Any => {}
+            StrRule::Absolute if !text.starts_with('/') => cx.push(
+                Diagnostic::error(
+                    span,
+                    format!("{name} takes an absolute path, not \"{text}\""),
+                )
+                .hint("start it with /; a relative path, \".\" included, is an error here"),
+            ),
+            StrRule::Relative if text.starts_with('~') => cx.push(
+                Diagnostic::error(span, format!("a path in {name} cannot start with ~"))
+                    .hint("write \"#{env.HOME}/…\""),
+            ),
+            StrRule::Absolute | StrRule::Relative => {}
+        },
         (ValueType::List(item), Value::List(items)) => {
             for value in items {
                 value_rules(cx, key, span, value, item, words);
@@ -1016,20 +1081,14 @@ fn value_rules<'a, C: SettingsCx<'a>>(
     }
 }
 
-/// The text a path rule judges: a string's, or a deferred string's leading text. A
-/// value led by `run.scratch_dir` or `run.id` is exempt (§10.1).
-fn path_text(value: &Value) -> Option<String> {
-    match value {
-        Value::Str(text) => Some(text.clone()),
-        Value::Deferred(deferred) => match &**deferred {
-            Deferred::Interp(pieces) => match pieces.first()? {
-                Piece::Text(text) => Some(text.clone()),
-                Piece::Value(_) => None,
-            },
-            _ => None,
-        },
-        _ => None,
-    }
+/// Whether `expr` is `run.scratch_dir`: a sandbox's listed scratch dir, which every
+/// sandbox binds already (§10.1), where no `run` is in scope.
+pub(crate) fn listed_scratch(expr: &Expr) -> bool {
+    let ExprKind::Field { base, member } = &expr.kind else {
+        return false;
+    };
+    matches!(&base.kind, ExprKind::Name(name) if name == "run")
+        && matches!(member, Member::Name(field) if field.name == "scratch_dir")
 }
 
 /// A value that must be one of `words`, written bare.
@@ -1099,21 +1158,6 @@ fn tree<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, body: &'a Body, leaf: &Val
                 );
             }
         }
-    }
-}
-
-/// The `run.*` fields `reads` names, against what `key` allows (§14.7).
-fn run_rule<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, reads: Vec<RunRead>) {
-    for read in reads.into_iter().filter(|r| !key.run.allows(&r.field)) {
-        let mut diag = Diagnostic::error(
-            read.span,
-            format!("run.{} is not available in {}", read.field, key.name),
-        )
-        .note(format!("{} takes {}", key.name, key.run.fields()));
-        if let Some(via) = read.via {
-            diag = diag.note(format!("it comes from constant {via}"));
-        }
-        cx.push(diag);
     }
 }
 
@@ -1279,11 +1323,6 @@ impl FileCx<'_> {
         }
     }
 
-    fn is_run(expr: &Expr) -> bool {
-        matches!(&expr.kind, ExprKind::Field { base, .. }
-            if matches!(&base.kind, ExprKind::Name(ns) if ns == "run"))
-    }
-
     /// `env.NAME`'s value, when set and not empty.
     fn read(&self, name: &str) -> Option<String> {
         (self.env)(name).filter(|v| !v.is_empty())
@@ -1377,13 +1416,6 @@ impl FileCx<'_> {
                     ));
                 }
                 Type::String
-            }
-            ExprKind::Field { .. } if Self::is_run(expr) => {
-                self.diags.push(
-                    Diagnostic::error(expr.span, "run.* is not available in a settings file")
-                        .note("a settings file is read once, at load"),
-                );
-                Type::Unknown
             }
             ExprKind::Field { .. } if Self::env_name(expr).is_some() => {
                 let name = Self::env_name(expr).unwrap_or_default();
@@ -1496,6 +1528,10 @@ impl FileCx<'_> {
                     SettingValue::Jitter { span, .. } => {
                         return Err(Diagnostic::error(*span, FILE_VALUE))
                     }
+                    // The parser rejects a slot in a settings file.
+                    SettingValue::Slot(slot) => {
+                        return Err(Diagnostic::error(slot.span, FILE_VALUE))
+                    }
                 };
                 Ok(ir::Setting {
                     key: setting.key.name.clone(),
@@ -1517,11 +1553,6 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
         self.evaluate(expr)
     }
 
-    fn run_reads(&mut self, _expr: &'a Expr) -> Vec<RunRead> {
-        // `run.*` is typed as an error of its own here.
-        Vec::new()
-    }
-
     fn resolves(&self, _name: &str) -> bool {
         false
     }
@@ -1530,7 +1561,13 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
         None
     }
 
-    fn code(&mut self, _key: &Key, _timing: Timing, _block: &'a Block) {
+    fn code(
+        &mut self,
+        _key: &Key,
+        _sig: &SlotSig,
+        _written: Option<&'a [ast::SlotParam]>,
+        _block: &'a Block,
+    ) {
         // The parser rejects code in a settings file, and no file schema has a slot.
     }
 
@@ -1545,7 +1582,7 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
                 self.typed(lo, None, false);
                 self.typed(hi, None, false);
             }
-            SettingValue::Block(_) => {}
+            SettingValue::Block(_) | SettingValue::Slot(_) => {}
             SettingValue::Body(body) => {
                 for setting in &body.settings {
                     self.untyped(&setting.value);
@@ -1679,11 +1716,53 @@ mod tests {
         );
         assert!(agent("codex").unwrap().key("tools").is_none());
         assert!(agent("kanban").is_none());
-        // afkd's common keys come first, and every agent key takes run.scratch_dir.
+        // afkd's common keys come first.
         let claude = agent("claude").unwrap();
         assert_eq!(&claude.names()[..3], ["timeout", "skills", "session"]);
-        assert!(claude.keys.iter().all(|k| k.run.allows("scratch_dir")));
-        assert!(claude.key("session").unwrap().run.allows("claim"));
+        assert_eq!(
+            claude.key("session").unwrap().ty,
+            ValueType::words(&["none", "per_claim", "shared"])
+        );
+    }
+
+    #[test]
+    fn each_trigger_kind_passes_its_on_run_what_it_has() {
+        let on_run = |kind: &str| {
+            let schema = service(&trigger(kind).unwrap());
+            match &schema.key("on_run").unwrap().ty {
+                ValueType::Slot(sig) => sig.shown(),
+                other => panic!("{other:?}"),
+            }
+        };
+        for kind in ["interval", "daily", "hourly", "monthly", "manual"] {
+            assert_eq!(on_run(kind), "(run: afkd.Run)", "{kind}");
+        }
+        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: list[string])");
+        assert_eq!(
+            on_run("webhook"),
+            "(run: afkd.Run, request: afkd.Webhook_Request)"
+        );
+        let start = service(&trigger("daily").unwrap());
+        let ValueType::Slot(sig) = &start.key("on_start").unwrap().ty else {
+            panic!("on_start is a slot");
+        };
+        assert_eq!((sig.timing, sig.shown()), (Timing::Base, "none".into()));
+        assert_eq!(sig.head("on_start"), "on_start()");
+    }
+
+    #[test]
+    fn hooks_get_the_run_the_item_and_after_the_run_the_outcome() {
+        let card = || {
+            Some(Type::Handle {
+                install: "@test/kanban".into(),
+                name: "Card".into(),
+            })
+        };
+        let pre = SlotSig::new(Timing::PreRun, hook_params(Timing::PreRun, card()));
+        let post = SlotSig::new(Timing::PostRun, hook_params(Timing::PostRun, card()));
+        assert_eq!(pre.shown(), "(run: afkd.Run, item: kanban.Card)");
+        assert_eq!(post.head("on_done"), "on_done(run, item, outcome)");
+        assert_eq!(run_params(None), [SlotParam::new("run", Type::Run)]);
     }
 
     #[test]

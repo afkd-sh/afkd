@@ -7,14 +7,17 @@
 
 use afkd_lang::ast::{
     Arg, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    IfStmt, Item, Member, ParallelBody, Param, QName, Setting, SettingValue, Stmt, StmtKind,
-    StrKind, StrLit, StrPart, Type, TypeKind,
+    IfStmt, Item, Member, ParallelBody, Param, QName, Setting, SettingValue, SlotParam, Stmt,
+    StmtKind, StrKind, StrLit, StrPart, Type, TypeKind,
 };
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
-use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, ValueType};
+use afkd_lang::schema::{
+    self, Key, KindSchema, PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
+};
+use afkd_lang::types;
 use afkd_lang::{
     lex, load, parse, resolve, CheckOptions, InstalledPlugin, LoadOptions, PluginShape, Program,
     ResolveOptions, Resolved, Segment, SourceFile, Token, TokenKind, TopName,
@@ -214,6 +217,11 @@ fn dump_setting(setting: &Setting, depth: usize, out: &mut String) {
             line(out, depth, &format!("{key} {{code}}"));
             dump_stmts(block, depth + 1, out);
         }
+        SettingValue::Slot(slot) => {
+            let params: Vec<String> = slot.params.iter().map(slot_param).collect();
+            line(out, depth, &format!("{key}({})", params.join(", ")));
+            dump_stmts(&slot.body, depth + 1, out);
+        }
         SettingValue::Body(body) => {
             line(out, depth, &format!("{key} {{body}}"));
             dump_settings(body, depth + 1, out);
@@ -312,6 +320,13 @@ fn param(param: &Param) -> String {
     out
 }
 
+fn slot_param(param: &SlotParam) -> String {
+    match &param.ty {
+        Some(t) => format!("{}: {}", param.name.name, ty(t)),
+        None => param.name.name.clone(),
+    }
+}
+
 fn ty(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Int => "int".into(),
@@ -330,6 +345,7 @@ fn ty(ty: &Type) -> String {
         TypeKind::Sandbox => "sandbox".into(),
         TypeKind::Queue => "queue".into(),
         TypeKind::Service => "service".into(),
+        TypeKind::Named(name) => qname(name),
     }
 }
 
@@ -489,10 +505,12 @@ pub(crate) fn assert_check(
 }
 
 /// The plugin manifests the tests install, standing in for the app's proto 2 ones
-/// (§16.3, §16.4):
-/// - `@test/kanban`, a tracker whose main trigger kind `card` claims, with a claiming
-///   `pr` kind, a worker kind `fast`, and the skill `@test/kanban/kanban`;
-/// - `@test/plain`, a provider that marks no main kind;
+/// (§12.6, §16.3, §16.4):
+/// - `@test/kanban`, a tracker whose main trigger kind `card` claims a `kanban.Card`,
+///   with a claiming `pr` kind whose item is a `kanban.Pull_Request`, a worker kind
+///   `fast`, and the skill `@test/kanban/kanban`. Each run slot takes the run and the
+///   item, and each post-run hook the outcome too, written out as a manifest would;
+/// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@examples/web_ui`, a companion with a config schema, and `@local/quiet`, one
 ///   without.
 pub(crate) struct TestSchemas {
@@ -502,6 +520,15 @@ pub(crate) struct TestSchemas {
 impl TestSchemas {
     pub(crate) fn new() -> Self {
         let string = ValueType::string;
+        let handle = |name: &str| types::Type::Handle {
+            install: "@test/kanban".into(),
+            name: name.into(),
+        };
+        let param = schema::SlotParam::new;
+        let run = || param("run", types::Type::Run);
+        let outcome = || param("outcome", types::Type::Outcome);
+        let slot = |timing, params| ValueType::Slot(SlotSig::new(timing, params));
+        let card = || param("card", handle("Card"));
         let card = KindSchema {
             settings: Schema::new(vec![
                 Key::new("board", string()).required(),
@@ -510,19 +537,34 @@ impl TestSchemas {
                 Key::new("pick_from", string()).required(),
                 Key::new("min_age", ValueType::Duration),
                 Key::new("discuss_with", ValueType::words(&["owner", "anyone"])),
-                Key::new("on_claim", ValueType::Slot(Timing::PreRun)),
-                Key::new("on_done", ValueType::Slot(Timing::PostRun)),
-                Key::new("on_park", ValueType::Slot(Timing::PostRun)),
-                Key::new("on_fail", ValueType::Slot(Timing::PostRun)),
+                Key::new("on_claim", slot(Timing::PreRun, vec![run(), card()])),
+                Key::new(
+                    "on_done",
+                    slot(Timing::PostRun, vec![run(), card(), outcome()]),
+                ),
+                Key::new(
+                    "on_park",
+                    slot(Timing::PostRun, vec![run(), card(), outcome()]),
+                ),
+                Key::new(
+                    "on_fail",
+                    slot(Timing::PostRun, vec![run(), card(), outcome()]),
+                ),
             ]),
+            on_run: vec![run(), card()],
             claims: true,
             ..KindSchema::default()
         };
+        let pr = || param("pr", handle("Pull_Request"));
         let pr = KindSchema {
             settings: Schema::new(vec![
                 Key::new("repo", string()).required(),
-                Key::new("on_merged", ValueType::Slot(Timing::PostRun)),
+                Key::new(
+                    "on_merged",
+                    slot(Timing::PostRun, vec![run(), pr(), outcome()]),
+                ),
             ]),
+            on_run: vec![run(), pr()],
             claims: true,
             ..KindSchema::default()
         };
@@ -546,6 +588,7 @@ impl TestSchemas {
                 "check".into(),
                 KindSchema {
                     settings: Schema::new(vec![Key::new("every", ValueType::Duration)]),
+                    on_run: vec![run()],
                     claims: false,
                     ..KindSchema::default()
                 },

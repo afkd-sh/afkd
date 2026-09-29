@@ -5,6 +5,7 @@
 
 mod support;
 
+use afkd_lang::ast::{DeclValue, SettingValue};
 use afkd_lang::{parse, Item};
 
 #[track_caller]
@@ -45,10 +46,10 @@ b :: agent(claude) { model "opus" effort high }
 #[test]
 fn a_missing_semicolon_between_two_statements_and_two_declarations() {
     assert_diagnostics(
-        "package main\nx :: service(manual) {\n  on_run { a() b() }\n}\n",
-        r##"kanban/main.afkd:3:16: error: missing `;` between two statements on one line
-  on_run { a() b() }
-               ^
+        "package main\nx :: service(manual) {\n  on_run() { a() b() }\n}\n",
+        r##"kanban/main.afkd:3:18: error: missing `;` between two statements on one line
+  on_run() { a() b() }
+                 ^
   hint: separate them with `;`, or put each on its own line
 "##,
     );
@@ -470,7 +471,7 @@ p :: proc(a, b: int) { }
         r##"kanban/main.afkd:2:14: error: unknown type `float`
 p :: proc(a: float) { }
              ^^^^^
-  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, `agent`, `agent(kind)`, `sandbox`, `queue` and `service`
+  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, `agent`, `agent(kind)`, `sandbox`, `queue`, `service`, and qualified types such as `afkd.Run` and `kanban.Card`
 "##,
     );
     assert_diagnostics(
@@ -639,4 +640,61 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
         ")".repeat(120)
     );
     assert_eq!(parse_on_a_default_thread(at_cap), "");
+}
+
+#[test]
+fn a_slot_parameter_list_follows_the_comma_rules_and_closes() {
+    // §2.6's comma rules, as for a proc's parameters.
+    assert_diagnostics(
+        "package main\nx :: service(kanban) {\n  on_claim(run card) { }\n}\n",
+        r##"kanban/main.afkd:3:16: error: missing `,` between parameters
+  on_claim(run card) { }
+               ^^^^
+  hint: separate parameters with `,`
+"##,
+    );
+    assert_diagnostics(
+        "package main\nx :: service(kanban) {\n  on_done(run, card, ) { }\n}\n",
+        r##"kanban/main.afkd:3:20: error: trailing `,` in a one-line parameter list
+  on_done(run, card, ) { }
+                   ^
+  hint: drop it; only a parameter list spanning lines ends in `,`
+"##,
+    );
+    assert_diagnostics(
+        "package main\nx :: service(fswatch) {\n  on_run(\n    run,\n    changes: list[string]\n  ) { }\n}\n",
+        r##"kanban/main.afkd:5:26: error: missing trailing `,` in a multi-line parameter list
+    changes: list[string]
+                         ^
+  hint: a parameter list spanning lines ends every item with `,`, the last one included
+"##,
+    );
+    // A list missing its `)` ends at the `{`, and the block is still read.
+    let unclosed = "package main\nx :: service(daily) {\n  at [ \"09:00\" ]\n  on_run(run {\n    task(run)\n  }\n}\n";
+    let Item::Decl(decl) = &parse(unclosed).file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Def(def) = &decl.value else {
+        panic!("a definition");
+    };
+    let SettingValue::Slot(slot) = &def.body.as_ref().unwrap().settings[1].value else {
+        panic!("a slot");
+    };
+    assert_eq!((slot.params.len(), slot.body.stmts.len()), (1, 1));
+    assert_diagnostics(
+        unclosed,
+        r##"kanban/main.afkd:4:9: error: unclosed `(`
+  on_run(run {
+        ^
+  hint: close it with `)`
+"##,
+    );
+    assert_diagnostics(
+        "package main\nx :: service(daily) {\n  on_run(run: float) { }\n}\n",
+        r##"kanban/main.afkd:3:15: error: unknown type `float`
+  on_run(run: float) { }
+              ^^^^^
+  hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, `agent`, `agent(kind)`, `sandbox`, `queue`, `service`, and qualified types such as `afkd.Run` and `kanban.Card`
+"##,
+    );
 }

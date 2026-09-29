@@ -2329,7 +2329,19 @@ durations = ["refresh"]
             schemas.keys().collect::<Vec<_>>(),
             ["@acme/kanban", "@other/kanban"]
         );
-        assert_eq!(schemas["@acme/kanban"], schemas["@other/kanban"]);
+        // The same kinds, keys and actions; each passes its slots its own item handle,
+        // spelled by the shared leaf.
+        let (acme, other) = (&schemas["@acme/kanban"], &schemas["@other/kanban"]);
+        assert_eq!(acme.actions, other.actions);
+        for (kind, trigger) in &acme.triggers {
+            assert_eq!(
+                trigger.settings.names(),
+                other.triggers[kind].settings.names()
+            );
+        }
+        let item = |schema: &afkd_lang::PluginSchema| schema.triggers["card"].on_run[1].ty.clone();
+        assert_eq!(item(acme).to_string(), item(other).to_string());
+        assert_ne!(item(acme), item(other));
     }
 
     #[test]

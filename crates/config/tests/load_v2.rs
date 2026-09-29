@@ -41,8 +41,8 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
     (dir, outcome)
 }
 
-const MAIN: &str = "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run {\n    $ echo 日本\n  }\n}\n";
-const TOOLS: &str = "package tools\n\nbeat :: service(interval) {\n  every 1h\n  on_run {\n    $ echo beat\n  }\n}\n";
+const MAIN: &str = "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run() {\n    $ echo 日本\n  }\n}\n";
+const TOOLS: &str = "package tools\n\nbeat :: service(interval) {\n  every 1h\n  on_run() {\n    $ echo beat\n  }\n}\n";
 
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
@@ -112,11 +112,11 @@ fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
             "main.afkd",
-            "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run {\n    n := 1 + \"x\"\n  }\n}\n",
+            "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run() {\n    n := 1 + \"x\"\n  }\n}\n",
         ),
         (
             "tools/tools.afkd",
-            "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run {\n    $ echo beat\n  }\n}\n",
+            "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    $ echo beat\n  }\n}\n",
         ),
     ]);
     assert!(outcome.config.is_none());
@@ -155,7 +155,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
         "main.afkd",
-        "package main\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run {\n    $ true\n  }\n}\n",
+        "package main\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run() {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {

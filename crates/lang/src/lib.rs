@@ -72,7 +72,7 @@ pub use ast::{
     Block, Body, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt, StmtKind,
 };
 pub use check::{check, CheckOptions, Checked};
-pub use consts::{Deferred, Piece, Value};
+pub use consts::Value;
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use ir::build;
 pub use lexer::{

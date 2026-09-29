@@ -3,6 +3,8 @@
 
 package main
 
+NIGHTLY_LABEL :: "nightly · 夜"
+
 heavy :: queue { slots 2 }
 light :: queue
 
@@ -54,7 +56,7 @@ nightly :: service(monthly) {
   at       [ "09:00", "21:30" ]
   timezone "Europe/Berlin"
 
-  work_dir     "/srv/runs/#{run.id}"
+  work_dir     "/srv/runs/nightly"
   queue        heavy
   priority     high
   sandbox      jail
@@ -64,12 +66,12 @@ nightly :: service(monthly) {
   icon         "🧩🧩"
   description  "Nightly rebuild · 夜間ビルド — ünïcödé"
   env {
-    OUT:   "#{run.scratch_dir}/out",
-    STAMP: "run-#{run.id}",
+    OUT:   "/srv/runs/nightly/出力",
+    STAMP: "run-#{NIGHTLY_LABEL}",
     LANG:  "ja_JP.UTF-8",
   }
 
-  on_run {
+  on_run() {
     $ make all
   }
 }
@@ -84,7 +86,7 @@ watch :: service(fswatch) {
   queue     light
   instances 3
 
-  on_run {
+  on_run() {
     $ cargo check
   }
 }
@@ -95,7 +97,7 @@ hook :: service(webhook) {
 
   instances auto
 
-  on_run {
+  on_run() {
     $ ./deploy.sh
   }
 }
@@ -104,13 +106,13 @@ poll :: service(interval) {
   every    2m to 3m
   catch_up true
 
-  on_run {
+  on_run() {
     $ ./poll.sh
   }
 }
 
 by_hand :: service(manual) {
-  on_run {
+  on_run() {
     $ ./release.sh
   }
 }

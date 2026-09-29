@@ -1,5 +1,5 @@
-//! The signatures of lang-v2 §14: the prelude, the std namespaces' functions, and the
-//! `run.*` fields, as the checker binds calls and reads fields against them.
+//! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
+//! checker binds calls against them.
 //!
 //! A std function is *fallible* (§7.9) when it returns a `result`, and a `reply` is
 //! only ever a send's; that is read off the return type rather than kept here.
@@ -274,32 +274,11 @@ pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
 
 /// The members of std namespace `ns`, for a did-you-mean.
 pub(crate) fn members(ns: &str) -> Vec<&'static str> {
-    if ns == "run" {
-        return RUN_FIELDS.iter().map(|(name, _)| *name).collect();
-    }
     FUNCTIONS
         .iter()
         .filter(|f| f.ns == Some(ns))
         .map(|f| f.name)
         .collect()
-}
-
-/// The `run.*` fields (§14.7). Where each is valid is the settings schema's.
-const RUN_FIELDS: [(&str, StdTy); 6] = [
-    ("scratch_dir", StdTy::Str),
-    ("id", StdTy::Str),
-    ("claim", StdTy::Str),
-    ("duration", StdTy::Duration),
-    ("cost", StdTy::Str),
-    ("turns", StdTy::Int),
-];
-
-/// The type of `run.<name>`, if it is a field.
-pub(crate) fn run_field(name: &str) -> Option<Type> {
-    RUN_FIELDS
-        .iter()
-        .find(|(field, _)| *field == name)
-        .map(|(_, ty)| ty.ty())
 }
 
 #[cfg(test)]
@@ -320,8 +299,6 @@ mod tests {
     fn namespaces_list_their_members() {
         assert_eq!(members("svc"), ["start", "stop", "restart", "run"]);
         assert_eq!(members("env"), ["vars"]);
-        assert_eq!(members("run")[0], "scratch_dir");
-        assert_eq!(run_field("turns"), Some(Type::Int));
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);

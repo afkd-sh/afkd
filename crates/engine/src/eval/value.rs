@@ -1,15 +1,12 @@
-//! Run-time values (lang-v2 §5): what a local holds, how a load-time
-//! [`Value`] becomes one against a run, and how one is written into text.
+//! Run-time values (lang-v2 §5): what a local holds, how a load-time [`Value`]
+//! becomes one, and how one is written into text.
 
 use std::collections::BTreeMap;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
 use afkd_lang::consts::{apply_binary, apply_unary, OpFault};
 use afkd_lang::ir::DefRef;
-use afkd_lang::{Deferred, Piece, Value};
-
-use super::ms;
-use crate::context::RunContext;
+use afkd_lang::Value;
 
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
 /// yields its own copy, so nothing is shared between names.
@@ -63,27 +60,21 @@ pub(crate) struct Reply {
 }
 
 impl Val {
-    /// `value` against the run `ctx`: a deferred `run.*` in it resolved (§19.2).
-    pub(crate) fn from_value(value: &Value, ctx: &RunContext) -> Result<Val, String> {
-        Ok(match value {
+    /// The run-time form of `value`, known at load (§19.2).
+    pub(crate) fn from_value(value: &Value) -> Val {
+        match value {
             Value::Int(v) => Val::Int(*v),
             Value::Bool(v) => Val::Bool(*v),
             Value::Str(v) => Val::Str(v.clone()),
             Value::Duration(v) => Val::Duration(*v),
-            Value::List(items) => Val::List(
-                items
-                    .iter()
-                    .map(|item| Val::from_value(item, ctx))
-                    .collect::<Result<_, _>>()?,
-            ),
+            Value::List(items) => Val::List(items.iter().map(Val::from_value).collect()),
             Value::Map(entries) => Val::Map(
                 entries
                     .iter()
-                    .map(|(k, v)| Ok((k.clone(), Val::from_value(v, ctx)?)))
-                    .collect::<Result<_, String>>()?,
+                    .map(|(k, v)| (k.clone(), Val::from_value(v)))
+                    .collect(),
             ),
-            Value::Deferred(deferred) => resolve(deferred, ctx)?,
-        })
+        }
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
@@ -135,10 +126,10 @@ impl Val {
 }
 
 /// `op operand` at run time, through the operator the constant evaluator applies.
-pub(crate) fn unary(op: UnaryOp, operand: &Val, ctx: &RunContext) -> Result<Val, String> {
+pub(crate) fn unary(op: UnaryOp, operand: &Val) -> Result<Val, String> {
     let data = operand.to_data();
     let applied = data.map(|value| apply_unary(op, value));
-    settle(applied, ctx, || {
+    settle(applied, || {
         format!(
             "operator {} does not apply to {}",
             op.as_str(),
@@ -150,7 +141,7 @@ pub(crate) fn unary(op: UnaryOp, operand: &Val, ctx: &RunContext) -> Result<Val,
 /// `lhs op rhs` at run time, `&&`, `||` and `??` aside: through the operator the
 /// constant evaluator applies when both sides are data, and by value for `==`, `!=`
 /// and `in` over anything else (a definition, a result).
-pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val, ctx: &RunContext) -> Result<Val, String> {
+pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
     let applied = match (lhs.to_data(), rhs.to_data()) {
         (Some(l), Some(r)) => Some(apply_binary(op, l, r)),
         _ => match (op, rhs) {
@@ -160,7 +151,7 @@ pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val, ctx: &RunContext) -> Re
             _ => None,
         },
     };
-    settle(applied, ctx, || {
+    settle(applied, || {
         format!(
             "operator {} does not apply to {} and {}",
             op.as_str(),
@@ -174,68 +165,12 @@ pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val, ctx: &RunContext) -> Re
 /// operands of the wrong types, which the checker rules out.
 fn settle(
     applied: Option<Result<Option<Value>, OpFault>>,
-    ctx: &RunContext,
     mismatch: impl FnOnce() -> String,
 ) -> Result<Val, String> {
     match applied {
-        Some(Ok(Some(value))) => Val::from_value(&value, ctx),
+        Some(Ok(Some(value))) => Ok(Val::from_value(&value)),
         Some(Err(fault)) => Err(fault.message().to_string()),
         Some(Ok(None)) | None => Err(mismatch()),
-    }
-}
-
-/// A deferred value against the run `ctx` (§14.7, §19.2).
-fn resolve(deferred: &Deferred, ctx: &RunContext) -> Result<Val, String> {
-    match deferred {
-        Deferred::Run(field) => run_field(field, ctx),
-        Deferred::Interp(pieces) => {
-            let mut text = String::new();
-            for piece in pieces {
-                match piece {
-                    Piece::Text(t) => text.push_str(t),
-                    Piece::Value(value) => {
-                        text.push_str(&Val::from_value(value, ctx)?.interp_text()?)
-                    }
-                }
-            }
-            Ok(Val::Str(text))
-        }
-        Deferred::Unary(op, operand) => unary(*op, &Val::from_value(operand, ctx)?, ctx),
-        // A `run.*` is never absent, so the left side is the value, and the right side
-        // is never needed: it is not resolved, as `??` does not evaluate it in code.
-        Deferred::Binary(BinaryOp::Coalesce, lhs, _) => Val::from_value(lhs, ctx),
-        Deferred::Binary(op, lhs, rhs) => binary(
-            *op,
-            &Val::from_value(lhs, ctx)?,
-            &Val::from_value(rhs, ctx)?,
-            ctx,
-        ),
-    }
-}
-
-/// `run.<field>` for this run. The post-run fields read the deciding attempt's facts a
-/// post-run hook's context carries (§14.7).
-fn run_field(field: &str, ctx: &RunContext) -> Result<Val, String> {
-    if let (Some(post_run), "duration" | "cost" | "turns") = (&ctx.post_run, field) {
-        return Ok(match field {
-            "duration" => Val::Duration(ms(post_run.duration)),
-            "cost" => Val::Str(dollars(post_run.cost)),
-            _ => Val::Int(i64::from(post_run.turns.unwrap_or(0))),
-        });
-    }
-    match field {
-        "scratch_dir" => Ok(Val::Str(ctx.scratch_dir.to_string_lossy().into_owned())),
-        "id" => ctx
-            .run_context_map()
-            .remove("name")
-            .map(Val::Str)
-            .ok_or_else(|| "run.id: this run has no id".to_string()),
-        "claim" => ctx
-            .claim
-            .clone()
-            .map(Val::Str)
-            .ok_or_else(|| "run.claim: this run claimed nothing".to_string()),
-        other => Err(format!("run.{other} is only available in post-run hooks")),
     }
 }
 
