@@ -222,7 +222,7 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
     row(
         out,
         "--log-format",
-        "Format for afkd's own log records (daemon.log + stdout): console (default) or json.",
+        "console (default) or json: afkd's own log records, or validate/doctor diagnostics.",
         ITEM_WIDTH,
     )?;
     // `stop`'s one modifier (ADR-0083 §1.4): an OPTIONS row rather than a
@@ -695,8 +695,8 @@ pub(crate) fn service_plan_line(svc: &ServiceDescription) -> String {
 /// composes the card in `afkd-app` and hands it to [`validate_card`], which is where the whole
 /// surface actually lives. Its three call sites (`validate`, `doctor`'s up-front gate, the run
 /// path's) are therefore unchanged by the remote arm, and so are their bytes.
-pub(crate) fn validate_report(path: &str, report: &ValidationReport) {
-    validate_card(&afkd_app::validate_card(path, report));
+pub(crate) fn validate_report(path: &str, report: &ValidationReport, json: bool) {
+    validate_card(&afkd_app::validate_card(path, report), json);
 }
 
 /// Render one composed findings card — the **one** renderer both transports end at (ADR-0079
@@ -713,13 +713,17 @@ pub(crate) fn validate_report(path: &str, report: &ValidationReport) {
 ///
 /// The glyphs and column alignment live **here** (the presentation layer); the *wording* is
 /// composed in `afkd-app` from the config core's own accessors, never re-phrased.
-pub(crate) fn validate_card(card: &ValidateCard) {
+///
+/// A config language v2 fault's row is its §18.1 block, written as it is. With `json`
+/// (`--log-format json`) each row is instead its §18.1 JSON object, one per line, on the same
+/// stderr; the verdict and the checked-files listing are unchanged.
+pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
     // Any error ⇒ the unified aligned card: the mixed error+warning findings to
     // **stderr** (the glyph coloured through a color-aware sink), the verdict to
     // **stdout** (the established "notices to stderr, verdict to stdout" split).
     if card.n_errors > 0 {
         let mut out = stderr_stream();
-        let _ = write_findings_card(&mut out, &card.rows);
+        let _ = write_findings(&mut out, &card.rows, json);
         // The verdict names the file(s) the errors actually live in, never the root when
         // the root is clean (an include-only break must not brand the main config).
         let verdict = afkd_app::invalid_verdict(
@@ -736,7 +740,7 @@ pub(crate) fn validate_card(card: &ValidateCard) {
     // No errors ⇒ the `✓ valid` path. Warnings (if any) render through the SAME card the
     // `✗` path renders — aligned and source-sorted, minus the `✗` rows — so a reader
     // learns one shape rather than two (ADR-0074).
-    let _ = write_findings_card(&mut stderr_stream(), &card.rows);
+    let _ = write_findings(&mut stderr_stream(), &card.rows, json);
     let verdict = afkd_app::valid_verdict(&card.config_path);
     let mut out = stdout_stream();
     let _ = write_severity_line(&mut out, &verdict);
@@ -753,10 +757,12 @@ pub(crate) fn validate_card(card: &ValidateCard) {
 /// The shared `location` / `body` column widths across the mixed set, in **terminal
 /// columns** — the unit [`pad_to`] then pads to. A service name quoted into a body (or a
 /// CJK path in a location) may be wide, and a `char` count would under-measure it and
-/// ragged the shared `→` column.
+/// ragged the shared `→` column. A v2 row is its own block and takes no column, so it
+/// widens none.
 fn card_widths(rows: &[CardRow]) -> (usize, usize) {
-    let w1 = rows.iter().map(|r| r.loc.width()).max().unwrap_or(0);
-    let w2 = rows.iter().map(|r| r.body.width()).max().unwrap_or(0);
+    let columned = || rows.iter().filter(|r| r.block.is_empty());
+    let w1 = columned().map(|r| r.loc.width()).max().unwrap_or(0);
+    let w2 = columned().map(|r| r.body.width()).max().unwrap_or(0);
     (w1, w2)
 }
 
@@ -840,11 +846,30 @@ fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
 /// The **one** card the `validate` surface renders (ADR-0074 §4): the `✓` path calls it
 /// with a rows list carrying no `✗` rather than through a second per-variant renderer, so a
 /// warnings-only config gets the same aligned, source-sorted block minus the `✗` rows.
+///
+/// A v2 row writes its §18.1 block in its place, uncoloured and unindented, exactly as the
+/// config language renders it.
 fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
     let (w1, w2) = card_widths(rows);
     for row in rows {
+        if !row.block.is_empty() {
+            write!(out, "{}", row.block)?;
+            continue;
+        }
         let line = format!("  {}{}", row.glyph, row_tail(row, w1, w2));
         write_severity_line(out, &line)?;
+    }
+    Ok(())
+}
+
+/// The card's rows in the chosen form: the aligned card ([`write_findings_card`]), or, for
+/// `--log-format json`, each row's §18.1 JSON object on a line of its own.
+fn write_findings(out: &mut dyn WriteColor, rows: &[CardRow], json: bool) -> io::Result<()> {
+    if !json {
+        return write_findings_card(out, rows);
+    }
+    for row in rows {
+        writeln!(out, "{}", row.json)?;
     }
     Ok(())
 }
@@ -876,8 +901,24 @@ pub(crate) fn worker_warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
 /// stays silent), so it prints the whole union — config-layer *and* worker warnings —
 /// as one block ahead of the host section, in the config core's own [`Display`] wording
 /// (no glyph, no aligned card), matching the run path's plain-`eprintln!` idiom.
-pub(crate) fn warning_lines(warnings: &[ConfigWarning]) -> Vec<String> {
-    warnings.iter().map(|w| w.to_string()).collect()
+///
+/// A config language v2 warning prints as its whole §18.1 block, as `validate` shows it; with
+/// `json` (`--log-format json`) every warning is its §18.1 JSON object instead, the form
+/// `validate` writes it in.
+pub(crate) fn warning_lines(warnings: &[ConfigWarning], json: bool) -> Vec<String> {
+    if json {
+        return afkd_app::card_rows(&[], warnings, "")
+            .into_iter()
+            .map(|row| row.json)
+            .collect();
+    }
+    warnings
+        .iter()
+        .map(|w| match w {
+            ConfigWarning::Lang { rendered, .. } => rendered.trim_end().to_string(),
+            w => w.to_string(),
+        })
+        .collect()
 }
 
 /// The `doctor` readiness report (ADR-0014 §8), for **both** the ready and the
@@ -1075,7 +1116,7 @@ fn config_message(err: &dyn std::fmt::Display) {
 /// paths on one card and off the `unexpected_error` path. The fault's `file` is the
 /// config the run tried to load (its own path), so the row carries no
 /// `(included by …)` trail.
-pub(crate) fn config_fault(path: &Path, err: ConfigError) {
+pub(crate) fn config_fault(path: &Path, err: ConfigError, json: bool) {
     let finding = Finding {
         file: path.to_path_buf(),
         error: err,
@@ -1091,7 +1132,7 @@ pub(crate) fn config_fault(path: &Path, err: ConfigError) {
         // walk: empty is the honest value.
         files: Vec::new(),
     };
-    validate_report(&path.display().to_string(), &report);
+    validate_report(&path.display().to_string(), &report, json);
 }
 
 /// The bold-red "An unexpected error occurred" banner, a generic suggested fix,
@@ -2095,7 +2136,7 @@ mod tests {
         // the worker kind so the two run/reload surfaces don't double-print). Both kinds
         // survive, in source order, so the block is faithful ahead of the host section.
         let warnings = vec![widen("afkd.conf", 5), unknown_model("bot", "gpt-5")];
-        let lines = warning_lines(&warnings);
+        let lines = warning_lines(&warnings, false);
         assert_eq!(
             lines,
             vec![warnings[0].to_string(), warnings[1].to_string()]
@@ -2487,6 +2528,129 @@ mod tests {
             text.trim_end(),
             findings_rows(&[], &warnings, "afkd.conf").join("\n")
         );
+    }
+
+    /// A v2 fault as the collecting load produces it: its §18.1 block rendered over a wide,
+    /// multi-line source (a CJK path, a unicode string, a hint), so a renderer that indents,
+    /// wraps or measures it shows up.
+    fn lang_finding() -> Finding {
+        err_finding(
+            "/home/ops/.config/afkd/tools/媒体.conf",
+            ConfigError::Lang {
+                line: 4,
+                message: "unknown name \"sya\"".into(),
+                rendered: "tools/媒体.conf:4:5: error: unknown name \"sya\"\n    sya(\"héllo wörld ✓ 日本\")\n    ^^^\n  hint: did you mean \"say\"? (tools/媒体.conf:2)\n".into(),
+                json: r#"{"file":"tools/媒体.conf","line":4,"col":5,"end_line":4,"end_col":8,"severity":"error","message":"unknown name \"sya\"","source":"    sya(\"héllo wörld ✓ 日本\")","hints":["did you mean \"say\"? (tools/媒体.conf:2)"],"notes":[]}"#.into(),
+            },
+        )
+    }
+
+    #[test]
+    fn a_v2_block_renders_verbatim_and_widens_no_column() {
+        // lang-v2 §18.1: a v2 fault's row is its rendered block, byte for byte, and the v1
+        // rows beside it (a wiring fault, a warning) keep exactly the aligned columns they
+        // have without it: its long location takes no part in the measurement.
+        let v1_error = || {
+            err_finding(
+                "afkd.conf",
+                ConfigError::ServiceWithoutTrigger {
+                    name: WIDE.into(),
+                    line: 2,
+                },
+            )
+        };
+        let v1_errors = vec![v1_error()];
+        let warnings = vec![ConfigWarning::UnauthenticatedBind {
+            line: 1,
+            file: std::path::PathBuf::from("afkd.conf"),
+        }];
+        let errors = vec![v1_error(), lang_finding()];
+        let mut buf = NoColor::new(Vec::new());
+        write_findings_card(&mut buf, &card_rows(&errors, &warnings, "afkd.conf")).expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+
+        let ConfigError::Lang { rendered, .. } = &lang_finding().error else {
+            unreachable!("the fixture is a v2 fault")
+        };
+        assert!(
+            text.contains(rendered.as_str()),
+            "the block is verbatim: {text}"
+        );
+        let columned: Vec<&str> = text.lines().filter(|l| l.starts_with("  ")).collect();
+        let without = findings_rows(&v1_errors, &warnings, "afkd.conf");
+        assert_eq!(
+            columned
+                .iter()
+                .filter(|l| l.starts_with("  ✗") || l.starts_with("  ⚠"))
+                .copied()
+                .collect::<Vec<_>>(),
+            without,
+            "the v1 rows are byte-identical with and without the v2 row: {text}"
+        );
+    }
+
+    #[test]
+    fn json_mode_writes_one_object_per_row() {
+        // `--log-format json`: every row, v2 and v1 alike, is one parseable §18.1 object on a
+        // line of its own, in the card's order, and nothing else is written.
+        let errors = vec![
+            lang_finding(),
+            err_finding(
+                "afkd.conf",
+                ConfigError::ServiceWithoutTrigger {
+                    name: WIDE.into(),
+                    line: 2,
+                },
+            ),
+        ];
+        let warnings = vec![ConfigWarning::UnauthenticatedBind {
+            line: 1,
+            file: std::path::PathBuf::from("afkd.conf"),
+        }];
+        let rows = card_rows(&errors, &warnings, "afkd.conf");
+        let mut buf = NoColor::new(Vec::new());
+        write_findings(&mut buf, &rows, true).expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), rows.len(), "{text}");
+        for (line, row) in lines.iter().zip(&rows) {
+            assert_eq!(*line, row.json);
+            let object: serde_json::Value = serde_json::from_str(line).expect("one JSON object");
+            for field in [
+                "file", "line", "col", "severity", "message", "source", "hints",
+            ] {
+                assert!(object.get(field).is_some(), "{field} missing: {line}");
+            }
+        }
+        // And the text form of the same rows is untouched by the flag's existence.
+        let mut plain = NoColor::new(Vec::new());
+        write_findings(&mut plain, &rows, false).expect("write");
+        let mut card = NoColor::new(Vec::new());
+        write_findings_card(&mut card, &rows).expect("write");
+        assert_eq!(plain.into_inner(), card.into_inner());
+    }
+
+    #[test]
+    fn doctor_prints_a_v2_warning_as_its_block_or_its_json() {
+        let rendered = "tools/媒体.conf:1:1: warning: package 媒体 is never imported\npackage 媒体\n^^^^^^^^^^^\n";
+        let json = r#"{"file":"tools/媒体.conf","line":1,"severity":"warning"}"#;
+        let warnings = vec![
+            ConfigWarning::Lang {
+                file: std::path::PathBuf::from("/cfg/tools/媒体.conf"),
+                line: 1,
+                message: "package 媒体 is never imported".into(),
+                rendered: rendered.into(),
+                json: json.into(),
+            },
+            unknown_model("bot", "gpt-5"),
+        ];
+        assert_eq!(
+            warning_lines(&warnings, false),
+            vec![rendered.trim_end().to_string(), warnings[1].to_string()]
+        );
+        let lines = warning_lines(&warnings, true);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.contains(&json.to_string()), "{lines:?}");
     }
 
     #[test]

@@ -94,8 +94,8 @@ fn run() -> Result<Outcome> {
             };
             run_mode(path, format, managed)
         }
-        Route::Validate { path, target } => validate_mode(path, target),
-        Route::Doctor { path, target } => doctor_mode(path, target),
+        Route::Validate { path, target, json } => validate_mode(path, target, json),
+        Route::Doctor { path, target, json } => doctor_mode(path, target, json),
         Route::Status { target } => status_mode(target),
         Route::Top { target } => top_mode(target),
         Route::UnpackSkills => unpack_skills_mode(),
@@ -433,9 +433,9 @@ fn status_mode(target: Option<String>) -> Result<Outcome> {
 /// `render::validate_card` prints under the same 0/1 gate. The remote arm resolves no config
 /// path and reads no local file — the local arm below is untouched, which is what keeps a bare
 /// `afkd validate`'s bytes exactly what they were.
-fn validate_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> {
+fn validate_mode(path: Option<String>, target: Option<String>, json: bool) -> Result<Outcome> {
     if let Some(host) = target {
-        return remote_validate_mode(host);
+        return remote_validate_mode(host, json);
     }
     // `validate PATH` validates the named file; omitted ⇒ the same default
     // `~/.config/afkd/afkd.conf` (ADR-0020 §2) `run`/`doctor` use. The validation logic
@@ -454,7 +454,7 @@ fn validate_mode(path: Option<String>, target: Option<String>) -> Result<Outcome
     // back is what the wiring pass resolves kinds through, so a config naming an installed
     // plugin's kind validates.
     let (report, _providers) = afkd_app::validate_report_installed(&path);
-    render::validate_report(&path.display().to_string(), &report);
+    render::validate_report(&path.display().to_string(), &report, json);
     if report.errors.is_empty() {
         Ok(Outcome::Success)
     } else {
@@ -474,10 +474,10 @@ fn validate_mode(path: Option<String>, target: Option<String>) -> Result<Outcome
 /// "invalid". Like `status_mode` there is no HOME-unset `?`: this arm resolves no config path
 /// and reads the client's config only best-effort, inside `afkd-app`, for a gated endpoint's
 /// stored password.
-fn remote_validate_mode(host: String) -> Result<Outcome> {
+fn remote_validate_mode(host: String, json: bool) -> Result<Outcome> {
     match afkd_app::query_validate(host) {
         afkd_app::ValidateAnswer::Card(card) => {
-            render::validate_card(&card);
+            render::validate_card(&card, json);
             if card.n_errors == 0 {
                 Ok(Outcome::Success)
             } else {
@@ -508,7 +508,7 @@ fn remote_validate_mode(host: String) -> Result<Outcome> {
 /// `render::report` prints under the same 0/3 gate. The remote arm resolves no config path,
 /// validates nothing and reads no local file — the local arm below is untouched, which is
 /// what keeps a bare `afkd doctor`'s bytes exactly what they were.
-fn doctor_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> {
+fn doctor_mode(path: Option<String>, target: Option<String>, json: bool) -> Result<Outcome> {
     if let Some(host) = target {
         return remote_doctor_mode(host);
     }
@@ -518,7 +518,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> 
     // ordered, exit 1), never the old single-error banner.
     let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
-        render::validate_report(&path.display().to_string(), &report);
+        render::validate_report(&path.display().to_string(), &report, json);
         return Ok(Outcome::Failure);
     }
     // Validation section, always FIRST and only when it has content: print ALL validation
@@ -527,7 +527,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> 
     // the whole union with no double-print — and every validation line precedes every host
     // row (stderr is unbuffered and written here, strictly before `render::report` issues
     // any stdout write, so a combined `2>&1` capture sees the warnings above the host rows).
-    for line in render::warning_lines(&report.warnings) {
+    for line in render::warning_lines(&report.warnings, json) {
         eprintln!("{line}");
     }
     // Clean report ⇒ run the readiness pass. A `doctor` load/construct fault here is the
@@ -537,7 +537,7 @@ fn doctor_mode(path: Option<String>, target: Option<String>) -> Result<Outcome> 
     let readiness = match afkd_app::doctor(&path, &providers) {
         Ok(readiness) => readiness,
         Err(err) => {
-            render::config_fault(&path, err);
+            render::config_fault(&path, err, json);
             return Ok(Outcome::Failure);
         }
     };
@@ -630,9 +630,10 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     // vendor/trigger setting here (surfaced up front) rather than after the run has
     // begun. A missing/unreadable main file is a *finding* on this same card, not the
     // pre-config banner (only the two pre-config faults above keep that banner).
-    let (report, _providers) = afkd_app::validate_report_installed(&path);
+    let json = matches!(format, afkd_app::LogFormat::Json);
+    let (report, providers) = afkd_app::validate_report_installed(&path);
     if !report.errors.is_empty() {
-        render::validate_report(&path.display().to_string(), &report);
+        render::validate_report(&path.display().to_string(), &report, json);
         return Ok(Outcome::Failure);
     }
     // The wiring-seam warnings — an unrecognized `model` and an unbundled `skills` name —
@@ -647,10 +648,10 @@ fn run_mode(path: Option<String>, format: afkd_app::LogFormat, managed: bool) ->
     // Render THAT fault through the same card too (a single finding) so a config fault is
     // never the generic unexpected-error banner. `load` also emits the config warnings
     // once on the clean path.
-    let config = match afkd_app::load(&path) {
+    let config = match afkd_app::load(&path, &providers) {
         Ok(config) => config,
         Err(err) => {
-            render::config_fault(&path, err);
+            render::config_fault(&path, err, json);
             return Ok(Outcome::Failure);
         }
     };

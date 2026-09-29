@@ -351,6 +351,23 @@ pub enum ConfigWarning {
         /// ([`Self::with_source_file`]).
         file: PathBuf,
     },
+
+    /// A warning the config language v2 pipeline (`afkd_lang`, ADR-0083) reports: an
+    /// unimported package, an unresolved skill, a weak secret (lang-v2 §18.3). Carried
+    /// already rendered, like [`ConfigError::Lang`](crate::ConfigError::Lang), and
+    /// displayed as its §18.1 headline.
+    Lang {
+        /// The file the warning is about, as read.
+        file: PathBuf,
+        /// The line it starts on.
+        line: usize,
+        /// The message alone, without location or severity.
+        message: String,
+        /// The §18.1 text form.
+        rendered: String,
+        /// The §18.1 JSON form, one compact object.
+        json: String,
+    },
 }
 
 /// Where a [`ConfigWarning::UnbundledSkill`]'s name was written — the distinction
@@ -472,7 +489,8 @@ impl ConfigWarning {
             | ConfigWarning::UnauthenticatedBind { file, line, .. }
             | ConfigWarning::SandboxOmitsScratch { file, line, .. }
             | ConfigWarning::PausedQueue { file, line, .. }
-            | ConfigWarning::UnbundledSkill { file, line, .. } => {
+            | ConfigWarning::UnbundledSkill { file, line, .. }
+            | ConfigWarning::Lang { file, line, .. } => {
                 format!("{}:{line}", file.display())
             }
         }
@@ -501,6 +519,8 @@ impl ConfigWarning {
             | ConfigWarning::SandboxOmitsScratch { file, .. }
             | ConfigWarning::PausedQueue { file, .. }
             | ConfigWarning::UnbundledSkill { file, .. } => *file = source,
+            // A v2 warning is located by the program that raised it, never stamped.
+            ConfigWarning::Lang { .. } => {}
         }
         self
     }
@@ -621,6 +641,8 @@ impl ConfigWarning {
                     None => format!("{prefix} — nothing is staged and the agent improvises"),
                 }
             }
+            // v2's own wording (§18.1), which a card shows as the rendered block.
+            ConfigWarning::Lang { message, .. } => message.clone(),
         }
     }
 
@@ -674,6 +696,8 @@ impl ConfigWarning {
             ConfigWarning::UnbundledSkill { skill, .. } => {
                 format!("Provide `<root>/{skill}/SKILL.md`, or use a bundled name")
             }
+            // The hints ride inside the rendered block.
+            ConfigWarning::Lang { .. } => String::new(),
         }
     }
 
@@ -825,7 +849,13 @@ impl std::fmt::Display for ConfigWarning {
     /// The `  → …` tail is elided when the fix is empty (an
     /// [`ConfigWarning::UnknownModel`] with no near match). The `⚠` glyph is the
     /// rendering layer's to prepend; the wording is here.
+    ///
+    /// A [`ConfigWarning::Lang`] is the exception: it displays as its §18.1 headline,
+    /// `file:line:col: warning: message`, v2's one wording.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let ConfigWarning::Lang { rendered, .. } = self {
+            return f.write_str(crate::error::headline(rendered));
+        }
         let fix = self.card_fix();
         if fix.is_empty() {
             write!(f, "{}  {}", self.location(), self.card_body())
@@ -1512,11 +1542,12 @@ mod tests {
             ConfigWarning::SandboxOmitsScratch { .. } => "SandboxOmitsScratch",
             ConfigWarning::PausedQueue { .. } => "PausedQueue",
             ConfigWarning::UnbundledSkill { .. } => "UnbundledSkill",
+            ConfigWarning::Lang { .. } => "Lang",
         }
     }
 
     /// The number of [`ConfigWarning`] variants [`specimens`] must witness.
-    const WARNING_VARIANT_COUNT: usize = 15;
+    const WARNING_VARIANT_COUNT: usize = 16;
 
     /// One specimen per [`ConfigWarning`] variant, plus a second (or third) wherever an
     /// arm **branches internally** and words each branch differently: the three
@@ -1683,6 +1714,15 @@ mod tests {
                 line: 19,
                 file: conf(),
             },
+            ConfigWarning::Lang {
+                file: conf(),
+                line: 1,
+                message: "package 媒体 is never imported".to_string(),
+                rendered: "conf.d/services/媒体-ingest.conf:1:1: warning: package 媒体 is never \
+                           imported\npackage 媒体\n^^^^^^^^^^^\n"
+                    .to_string(),
+                json: "{}".to_string(),
+            },
         ]
     }
 
@@ -1704,7 +1744,11 @@ mod tests {
             assert!(!body.is_empty(), "{tag}: empty card body");
             assert_eq!(body.trim(), body, "{tag}: card body is not trimmed");
             assert!(!body.contains('\n'), "{tag}: multi-line card body: {body}");
-            assert_card_prose(tag, "card_body", &body);
+            // v2's message keeps its own §18.1 wording (lowercase, like a compiler's): a
+            // card shows it as the rendered block, never in the aligned columns.
+            if tag != "Lang" {
+                assert_card_prose(tag, "card_body", &body);
+            }
 
             let fix = warning.card_fix();
             if !fix.is_empty() {

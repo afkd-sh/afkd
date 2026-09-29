@@ -974,6 +974,27 @@ impl Plugins {
             .collect()
     }
 
+    /// Every installed plugin as config language v2 names it (ADR-0083): its scoped
+    /// install name, an unscoped one read as `@local/<name>`, its directory and its shape.
+    /// The list a v2 config's plugin imports resolve against.
+    pub(crate) fn lang_installed(&self) -> Vec<afkd_lang::InstalledPlugin> {
+        self.installed
+            .iter()
+            .map(|p| afkd_lang::InstalledPlugin {
+                name: match p.name.starts_with('@') {
+                    true => p.name.clone(),
+                    false => format!("@local/{}", p.name),
+                },
+                dir: p.dir.clone(),
+                shape: match p.shape {
+                    Shape::Provider => afkd_lang::PluginShape::Provider,
+                    Shape::Companion => afkd_lang::PluginShape::Companion,
+                    Shape::ConfPack => afkd_lang::PluginShape::ConfPack,
+                },
+            })
+            .collect()
+    }
+
     /// Whether nothing is installed — true for the empty value every `builtin()` registry
     /// carries.
     pub(crate) fn is_empty(&self) -> bool {

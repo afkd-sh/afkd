@@ -1010,14 +1010,14 @@ under follow), hidden when everything fits.
 | Option | Where | What it does |
 |---|---|---|
 | `@host[:port]` | `afkd top`, `afkd status`, `afkd doctor`, `afkd validate` and the control verbs | Names the daemon to aim at, anywhere in the arguments — `afkd @orion top` and `afkd top @orion` are the same invocation. The port defaults to `8788`. Given to a command with no daemon to name — `unpack-skills`, `plugins`, `install`, `update`, `uninstall`, `trace`, or the bare run — it is unrecognised input. The five verbs that read and write this host's own plugins and skills trees say so: the refusal names the host-local rule and tells you to run the verb on that host instead. |
-| `--log-format console\|json` | the bare run only | Format for afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. |
+| `--log-format console\|json` | the bare run, `afkd validate` and `afkd doctor` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate` and `doctor`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the bare version string and exits `0`. |
 
-The two run-only options are exactly that: given alongside a command word they are
-unrecognised input, refused by name. Any unknown switch is refused the same way,
+`--managed` is run-only, and `--log-format` belongs to the run, `validate` and `doctor`:
+given alongside any other command word they are unrecognised input, refused by name. Any unknown switch is refused the same way,
 even when the rest of the invocation is valid:
 
 ```text

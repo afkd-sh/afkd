@@ -21,6 +21,12 @@
 //! crate that deliberately carries none, for a wire concern (`proto::NodeStatus`' reason,
 //! applied one crate down).
 //!
+//! A config language v2 fault (ADR-0083) is the one row the config core cannot word as
+//! columns: it is already rendered in the §18.1 shape — headline, source line, carets, hints —
+//! so its row carries that block whole, and the renderer writes it as it is. Every row also
+//! carries its §18.1 JSON object, the `--log-format json` form: v2's own for a v2 row, and the
+//! same field set filled from what a v1 row knows for the rest.
+//!
 //! The writing half — the column widths, the glyph colours, the two sinks — stays in the CLI's
 //! `render`, where every other terminal concern lives.
 
@@ -57,6 +63,16 @@ pub struct CardRow {
     /// file differs from the root config (empty otherwise) — trailing, so it never
     /// disturbs the aligned `loc`/`body`/`fix` columns.
     pub trail: String,
+    /// The §18.1 text block of a config language v2 fault, ending in a newline, which the
+    /// renderer writes verbatim in place of the aligned columns; empty for every other row.
+    /// Defaulted on the wire, like `proto`'s additive fields.
+    #[serde(default)]
+    pub block: String,
+    /// The row as one compact §18.1 JSON object — `file`, `line`, `col`, `end_line`,
+    /// `end_col`, `severity`, `message`, `source`, `hints`, `notes` — for `--log-format
+    /// json`. A field a v1 row has no value for is `null`.
+    #[serde(default)]
+    pub json: String,
 }
 
 /// A whole `validate` verdict, composed: the card's rows plus everything the verdict lines
@@ -139,9 +155,23 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
             true => (String::new(), 0),
             false => (file.clone(), e.error.line().unwrap_or(0)),
         };
-        let trail = match manifest {
-            true => String::new(),
-            false => trail_for(&file, root),
+        // A v2 fault names no include either: a v2 tree has none.
+        let (trail, block, json) = match &e.error {
+            ConfigError::Lang { rendered, json, .. } => {
+                (String::new(), rendered.clone(), json.clone())
+            }
+            _ => {
+                let trail = match manifest {
+                    true => String::new(),
+                    false => trail_for(&file, root),
+                };
+                let line = e.error.line();
+                (
+                    trail,
+                    String::new(),
+                    v1_json(&file, line, "error", &e.card_message(), &e.fix_note()),
+                )
+            }
         };
         rows.push((
             CardRow {
@@ -150,13 +180,30 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
                 body: e.card_message(),
                 fix: e.fix_note(),
                 trail,
+                block,
+                json,
             },
             sort_key,
         ));
     }
     for w in warnings {
         let sort_key = warning_sort_key(w);
-        let trail = trail_for(&sort_key.0, root);
+        let (trail, block, json) = match w {
+            ConfigWarning::Lang { rendered, json, .. } => {
+                (String::new(), rendered.clone(), json.clone())
+            }
+            _ => (
+                trail_for(&sort_key.0, root),
+                String::new(),
+                v1_json(
+                    &sort_key.0,
+                    Some(sort_key.1),
+                    "warning",
+                    &w.card_body(),
+                    &w.card_fix(),
+                ),
+            ),
+        };
         rows.push((
             CardRow {
                 glyph: '⚠',
@@ -164,12 +211,35 @@ pub fn card_rows(errors: &[Finding], warnings: &[ConfigWarning], root: &str) -> 
                 body: w.card_body(),
                 fix: w.card_fix(),
                 trail,
+                block,
+                json,
             },
             sort_key,
         ));
     }
     rows.sort_by(|a, b| a.1.cmp(&b.1));
     rows.into_iter().map(|(row, _)| row).collect()
+}
+
+/// A v1 row as the §18.1 JSON object a v2 diagnostic is (`afkd_lang::Diagnostic::to_json`),
+/// filled with what the row knows: its file, its line (`null` for a path-located fault), no
+/// column or source line, its body as the message and its fix, when it has one, as the one
+/// hint.
+fn v1_json(file: &str, line: Option<usize>, severity: &str, message: &str, fix: &str) -> String {
+    let hints: Vec<&str> = [fix].into_iter().filter(|fix| !fix.is_empty()).collect();
+    serde_json::json!({
+        "file": file,
+        "line": line,
+        "col": null,
+        "end_line": null,
+        "end_col": null,
+        "severity": severity,
+        "message": message,
+        "source": null,
+        "hints": hints,
+        "notes": [],
+    })
+    .to_string()
 }
 
 /// The ` (included by <root>)` trail for a row whose source `file` differs from the
@@ -383,6 +453,79 @@ mod tests {
         // …while a genuinely included file still trails, so the trail was suppressed for
         // the manifest alone rather than switched off.
         assert_eq!(rows[2].trail, format!(" (included by {root})"), "{rows:?}");
+    }
+
+    #[test]
+    fn a_v2_row_carries_its_rendered_block_and_json_and_no_trail() {
+        // A v2 fault is not in any include closure (a v2 tree has none), so it trails
+        // nothing even when its file is not the root; its block and JSON are v2's own.
+        let root = "/home/ops/.config/afkd/afkd.conf";
+        let rendered = "tools/媒体.conf:4:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n";
+        let json = r#"{"file":"tools/媒体.conf","line":4}"#;
+        let rows = card_rows(
+            &[err_finding(
+                "/home/ops/.config/afkd/tools/媒体.conf",
+                ConfigError::Lang {
+                    line: 4,
+                    message: "unknown name \"sya\"".into(),
+                    rendered: rendered.into(),
+                    json: json.into(),
+                },
+            )],
+            &[],
+            root,
+        );
+        assert_eq!(rows[0].block, rendered);
+        assert_eq!(rows[0].json, json);
+        assert!(rows[0].trail.is_empty(), "{rows:?}");
+        assert_eq!(rows[0].loc, "/home/ops/.config/afkd/tools/媒体.conf:4");
+    }
+
+    #[test]
+    fn a_v1_row_speaks_the_18_1_json_fields_it_has() {
+        // `--log-format json` is one shape for every row: a v1 fault fills the §18.1 field
+        // set with what it knows, a path-located one with a null line, and a row with no
+        // fix carries no hint.
+        let root = "/home/ops/.config/afkd/afkd.conf";
+        let rows = card_rows(
+            &[
+                err_finding(
+                    root,
+                    ConfigError::ServiceWithoutTrigger {
+                        name: "媒体-ingest".into(),
+                        line: 9,
+                    },
+                ),
+                err_finding(root, ConfigError::ReadMainConfig { path: root.into() }),
+            ],
+            &[],
+            root,
+        );
+        let parse = |row: &CardRow| -> serde_json::Value {
+            serde_json::from_str(&row.json).expect("a row's json is one object")
+        };
+        let located = rows
+            .iter()
+            .find(|r| r.loc.ends_with(":9"))
+            .expect("the line row");
+        let located = parse(located);
+        assert_eq!(located["file"], root);
+        assert_eq!(located["line"], 9);
+        assert_eq!(located["col"], serde_json::Value::Null);
+        assert_eq!(located["severity"], "error");
+        assert_eq!(
+            located["message"],
+            ConfigError::ServiceWithoutTrigger {
+                name: "媒体-ingest".into(),
+                line: 9
+            }
+            .card_message()
+        );
+        assert_eq!(located["hints"].as_array().map(Vec::len), Some(1));
+        let missing = rows.iter().find(|r| r.loc == root).expect("the path row");
+        let missing = parse(missing);
+        assert_eq!(missing["line"], serde_json::Value::Null);
+        assert!(rows.iter().all(|r| r.block.is_empty()), "{rows:?}");
     }
 
     #[test]

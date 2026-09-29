@@ -443,6 +443,12 @@ impl ProviderRegistry {
         self.plugins.skill_names()
     }
 
+    /// The installed plugins as a config language v2 load takes them (ADR-0083) — carried,
+    /// like every other plugin fact here, never rediscovered.
+    pub(crate) fn lang_plugins(&self) -> Vec<afkd_lang::InstalledPlugin> {
+        self.plugins.lang_installed()
+    }
+
     /// The [`SettingsSchema`] for **this** registry: the built-in tables, plus the
     /// duration keys every installed plugin kind declares.
     pub(crate) fn schema(&self) -> RegistrySchema<'_> {

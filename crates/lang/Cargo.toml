@@ -5,7 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "afkd config language v2 (docs/lang-v2.md): the lexer, parser, package loader, name resolver, constant evaluator, type checker and settings schema checks, the IR of a checked program, and diagnostics, not yet wired into the daemon."
+description = "afkd config language v2 (docs/lang-v2.md): the lexer, parser, package loader, name resolver, constant evaluator, type checker and settings schema checks, the IR of a checked program, and diagnostics."
 
 [lints]
 workspace = true

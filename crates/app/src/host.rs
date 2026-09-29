@@ -7869,6 +7869,8 @@ mod tests {
             body: format!("Unknown step `run_agnt` in service `münchen::deploy-{i:04}`"),
             fix: "Did you mean `run_agent`?".to_string(),
             trail: " (included by /home/u/.config/afkd/afkd.conf)".to_string(),
+            block: String::new(),
+            json: String::new(),
         };
         let card = |n: usize| crate::ValidateCard {
             config_path: "/home/u/.config/afkd/afkd.conf".to_string(),

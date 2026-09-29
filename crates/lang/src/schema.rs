@@ -13,7 +13,8 @@
 //! shape and type, enum words, list vs single value, jitter, int ranges, paths, env
 //! var names, and where `run.*` may appear. What needs the rest of the program (lanes,
 //! the sandbox a service names, identities, the call graph) is the checker's.
-//! [`check_top`] checks `top.conf` (§17.2) with it.
+//! [`check_top`] checks `top.conf` (§17.2) with it, and [`top_settings`] reads a
+//! checked `top.conf` back as the client's settings.
 //!
 //! Decisions the spec leaves to the schema check:
 //! - **Enum words are syntactic.** Where a key or list item takes enum words, the value
@@ -35,7 +36,8 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{Block, Body, Expr, ExprKind, Setting, SettingValue, StrPart};
 use crate::consts::{Deferred, Piece, Value};
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Severity, Span};
+use crate::ir;
 use crate::package::SettingsFile;
 use crate::suggest::nearest;
 use crate::types::Type;
@@ -1127,6 +1129,68 @@ pub fn check_top(file: &SettingsFile, env: &dyn Fn(&str) -> Option<String>) -> V
     check_file(file, &top(), &site, env)
 }
 
+/// A `top.conf` read by [`top_settings`]: its settings evaluated, and the fault that set
+/// its `color` aside, if one did.
+#[derive(Debug, Clone)]
+pub struct TopRead {
+    /// Every setting as written, in source order, `color` left out when it is faulty.
+    pub settings: ir::Settings,
+    /// The first error inside a `color` setting; the file is read without `color`.
+    pub color_fault: Option<Diagnostic>,
+}
+
+/// Reads `top.conf` (§17.2) as the client's settings, reading `env.NAME` from `env`.
+///
+/// A bad `color` falls back on its own: when every error lies inside a `color` setting,
+/// the rest of the file is still read and the first such error comes back as
+/// [`TopRead::color_fault`]. Any other error, and any parse error, is `Err` with every
+/// diagnostic of the file, the colour faults included, so the client falls back to its
+/// defaults for the whole file.
+pub fn top_settings(
+    file: &SettingsFile,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<TopRead, Vec<Diagnostic>> {
+    let is_error = |d: &Diagnostic| d.severity == Severity::Error;
+    if file.diagnostics.iter().any(is_error) {
+        return Err(file.diagnostics.clone());
+    }
+    let diags = check_top(file, env);
+    let colors: Vec<Span> = file
+        .body
+        .settings
+        .iter()
+        .filter(|s| s.key.name == "color")
+        .map(|s| s.span)
+        .collect();
+    let in_color = |d: &Diagnostic| {
+        colors
+            .iter()
+            .any(|s| s.start <= d.span.start && d.span.end <= s.end)
+    };
+    let mut errors = diags.iter().filter(|d| is_error(d));
+    if errors.clone().any(|d| !in_color(d)) {
+        return Err(diags);
+    }
+    let color_fault = errors.next().cloned();
+    let cx = FileCx {
+        file,
+        env,
+        diags: Vec::new(),
+    };
+    let body = file
+        .body
+        .settings
+        .iter()
+        .filter(|s| color_fault.is_none() || s.key.name != "color");
+    match cx.settings(body) {
+        Ok(settings) => Ok(TopRead {
+            settings,
+            color_fault,
+        }),
+        Err(diagnostic) => Err(vec![diagnostic]),
+    }
+}
+
 /// Checks settings-only `file` against `schema`: its values are literals and `env.NAME`
 /// only (§16.4, §17.2).
 pub(crate) fn check_file(
@@ -1353,6 +1417,48 @@ impl FileCx<'_> {
             ExprKind::Field { .. } => Value::Str(self.read(Self::env_name(expr)?)?),
             _ => return None,
         })
+    }
+}
+
+impl FileCx<'_> {
+    /// `settings`, which checked clean, evaluated: a bare word as a word, a nested body
+    /// as a tree, empty braces as an empty tree, every other value as its value.
+    fn settings<'s>(
+        &self,
+        settings: impl Iterator<Item = &'s Setting>,
+    ) -> Result<ir::Settings, Diagnostic> {
+        let entries = settings
+            .map(|setting| {
+                let value = match &setting.value {
+                    SettingValue::Expr(Expr {
+                        kind: ExprKind::Name(word),
+                        ..
+                    }) => ir::SettingValue::Word(word.clone()),
+                    SettingValue::Expr(expr) => match self.evaluate(expr) {
+                        Some(value) => ir::SettingValue::Value(value),
+                        None => {
+                            return Err(Diagnostic::error(
+                                expr.span,
+                                "cannot read this value at load",
+                            ))
+                        }
+                    },
+                    SettingValue::Body(body) => {
+                        ir::SettingValue::Tree(self.settings(body.settings.iter())?)
+                    }
+                    SettingValue::Block(_) => ir::SettingValue::Tree(ir::Settings::default()),
+                    SettingValue::Jitter { span, .. } => {
+                        return Err(Diagnostic::error(*span, FILE_VALUE))
+                    }
+                };
+                Ok(ir::Setting {
+                    key: setting.key.name.clone(),
+                    value,
+                    line: self.file.source.position(setting.key.span.start).line,
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(ir::Settings { entries })
     }
 }
 

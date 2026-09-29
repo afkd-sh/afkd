@@ -1161,7 +1161,9 @@ fn lexically_normal(path: &Path) -> PathBuf {
 /// unfalsifiable.
 fn config_of_record() -> (Option<afkd_config::Config>, Vec<String>) {
     match crate::default_config_path() {
-        Ok(path) => config_at(&path),
+        // The installed tier, faults and all: a v2 config's plugin imports resolve against
+        // it, and a broken neighbour is not this verb's business.
+        Ok(path) => config_at(&path, &ProviderRegistry::installed().0),
         // No anchor at all: the verb already failed on the plugins root if it needed one,
         // so there is nothing to warn about here.
         Err(_) => (None, Vec::new()),
@@ -1170,13 +1172,16 @@ fn config_of_record() -> (Option<afkd_config::Config>, Vec<String>) {
 
 /// [`config_of_record`] over an explicit path — split out so the warn-rather-than-refuse
 /// branch is drivable without moving a process-global environment variable.
-fn config_at(path: &Path) -> (Option<afkd_config::Config>, Vec<String>) {
+fn config_at(
+    path: &Path,
+    providers: &ProviderRegistry,
+) -> (Option<afkd_config::Config>, Vec<String>) {
     // An absent config is no holders and no warning: a fresh host installing its first
     // plugin must not be nagged about a file it has not written yet.
     if !path.is_file() {
         return (None, Vec::new());
     }
-    match crate::load_returning(path) {
+    match crate::load_returning(path, providers) {
         Ok((config, _)) => (Some(config), Vec::new()),
         Err(err) => (
             None,
@@ -1304,9 +1309,8 @@ fn config_includes(plugin_dir: &Path, config_path: &Path) -> Vec<String> {
     if !config_path.is_file() {
         return Vec::new();
     }
-    let outcome = afkd_config::ConfigLoader::builder()
-        .root(config_path.to_path_buf())
-        .load_collecting();
+    // Through the one load seam, so a v2 config — which has no includes — names none.
+    let (outcome, _) = crate::configload::collecting(config_path, &ProviderRegistry::builtin());
     let reach = afkd_config::normalize(plugin_dir);
     outcome
         .includes
@@ -1896,7 +1900,7 @@ service quiet {
 
         let conf = root.path().join("afkd.conf");
         fs::write(&conf, config_body).expect("write config");
-        let (config, warnings) = config_at(&conf);
+        let (config, warnings) = config_at(&conf, &ProviderRegistry::builtin());
         let holders = config_holders("linear", &plugins_root, config.as_ref());
         (holders, warnings)
     }
@@ -1937,7 +1941,8 @@ service quiet {
         // An ABSENT config is silent: a fresh host installing its first plugin has no file
         // to complain about.
         let root = tempfile::tempdir().expect("tempdir");
-        let (config, warnings) = config_at(&root.path().join("afkd.conf"));
+        let (config, warnings) =
+            config_at(&root.path().join("afkd.conf"), &ProviderRegistry::builtin());
         assert!(config.is_none());
         assert!(warnings.is_empty(), "{warnings:?}");
     }

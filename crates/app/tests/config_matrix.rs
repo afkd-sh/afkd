@@ -30,7 +30,7 @@ fn config_dir(main: &str, siblings: &[(&str, &str)]) -> (tempfile::TempDir, std:
 /// Load `main` (+ siblings) and collect its service plan.
 fn plan_of(main: &str, siblings: &[(&str, &str)]) -> Vec<afkd_app::ServiceDescription> {
     let (_dir, path) = config_dir(main, siblings);
-    let config = load(&path).expect("config loads");
+    let config = load(&path, &ProviderRegistry::builtin()).expect("config loads");
     service_plan(&config).collect()
 }
 
@@ -126,7 +126,7 @@ fn a_nested_include_chain_is_fully_spliced() {
 #[test]
 fn plan_run_refuses_a_workflow_only_config() {
     let (_dir, path) = config_dir(r#"workflow w { run_cmd "true" }"#, &[]);
-    let config = load(&path).expect("loads");
+    let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
     assert_eq!(
         plan_run(&config),
         RunPlan::NoService,
@@ -143,7 +143,7 @@ fn plan_run_describes_every_configured_service() {
         "#,
         &[],
     );
-    let config = load(&path).expect("loads");
+    let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
     match plan_run(&config) {
         RunPlan::Describe(lines) => assert_eq!(lines.len(), 2, "both services described"),
         other => panic!("expected Describe, got {other:?}"),

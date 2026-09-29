@@ -90,6 +90,9 @@ pub(crate) enum Route {
         /// `afkd_app::query_validate`): silently reporting on another machine's config when
         /// the operator named a local file would make the command a lie.
         target: Option<String>,
+        /// Whether `--log-format=json` was given: each diagnostic is written as one §18.1
+        /// JSON object per line in place of the card's rows (lang-v2 §18.1).
+        json: bool,
     },
     /// Host-readiness diagnosis (ADR-0014, ADR-0079 §2f): `validate` plus a readiness
     /// pass — load + construct a config, then ask whether a host can run it. Two
@@ -107,6 +110,8 @@ pub(crate) enum Route {
         /// `afkd_app::query_doctor`): silently aiming `afkd doctor ./my.conf` at another
         /// machine would make the command a lie.
         target: Option<String>,
+        /// Whether `--log-format=json` was given, as for [`Validate`](Route::Validate).
+        json: bool,
     },
     /// Query a daemon's status (ADR-0059, ADR-0079 §2b): the local per-home snapshot plus
     /// the run-lock, or — when the invocation names a daemon — the status document that
@@ -121,7 +126,7 @@ pub(crate) enum Route {
     /// client. Takes **no** positional — the daemon to attach to is named by the
     /// invocation's `@host[:port]` target (ADR-0079), whose port defaults to 8788;
     /// `None` ⇒ the local UDS (or the client `top { endpoint }` default). Takes no
-    /// `--log-format` (run-only) and refuses any positional, pointing at the selector.
+    /// `--log-format` and refuses any positional, pointing at the selector.
     Top {
         /// The `@host[:port]` target with its sigil stripped; `None` ⇒ local UDS /
         /// configured default.
@@ -153,7 +158,7 @@ pub(crate) enum Route {
     /// daemon, no socket; ADR-0068 decision 5). Takes **one optional** positional — a
     /// `trace.jsonl` path, a run directory, or a `<service>/<run>` under
     /// `~/.local/state/afkd/runs`; `None` prints a usage line and exits 2. Takes no
-    /// `--log-format` (run-only) and refuses a surplus second positional, like
+    /// `--log-format` and refuses a surplus second positional, like
     /// `validate`.
     Trace(Option<String>),
     /// Send one operator verb to a running daemon over its control wire and report what it
@@ -161,8 +166,7 @@ pub(crate) enum Route {
     /// with no TUI. Takes **one required** positional (the service, qualified as the daemon
     /// knows it): `None` is a usage line + exit 2, and a second value is a surplus refusal.
     /// Carries the invocation's `@host[:port]` target like `top` does; `None` ⇒ the local
-    /// control socket (or the client `top { endpoint }` default). Takes no `--log-format`
-    /// (run-only).
+    /// control socket (or the client `top { endpoint }` default). Takes no `--log-format`.
     Control {
         /// Which of the five verbs was typed — `stop --abandon` arrives as
         /// [`ControlVerb::Abandon`].
@@ -179,7 +183,7 @@ pub(crate) enum Route {
     /// verb, and the asymmetric one: the wire's `Command::Reload` names no service, so this
     /// takes **no** positional and refuses one like `status` does. Carries the invocation's
     /// `@host[:port]` target; `None` ⇒ the local control socket (or the client
-    /// `top { endpoint }` default). Takes no `--log-format` (run-only).
+    /// `top { endpoint }` default). Takes no `--log-format`.
     Reload {
         /// The `@host[:port]` target with its sigil stripped; `None` ⇒ local UDS /
         /// configured default.
@@ -188,7 +192,7 @@ pub(crate) enum Route {
     /// Takes **one optional** positional, a service to narrow to (`trace`'s grammar, not
     /// `status`'s); omitting it lists every service that has runs, and a second value is a
     /// surplus refusal. Carries the invocation's `@host[:port]` target; `None` ⇒ this host's
-    /// disk (or the client `top { endpoint }` default). Takes no `--log-format` (run-only).
+    /// disk (or the client `top { endpoint }` default). Takes no `--log-format`.
     Runs {
         /// The service to narrow to, spelled as the daemon knows it; `None` ⇒ every service.
         service: Option<String>,
@@ -201,7 +205,7 @@ pub(crate) enum Route {
     /// print that one lane's current width; `Some`/`Some` ⇒ set it, absolutely (the wire
     /// carries a target, never a delta). Carries the invocation's `@host[:port]` target;
     /// `None` ⇒ the local control socket (or the client `top { endpoint }` default). Takes no
-    /// `--log-format` (run-only).
+    /// `--log-format`.
     Queue {
         /// The lane to read or set, as the daemon spells it; `None` ⇒ list every lane.
         queue: Option<String>,
@@ -303,7 +307,8 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // the argv; only `top` may consume it.
     let mut target: Option<String> = None;
     let mut target_token: Option<String> = None;
-    // The `--log-format` flag (ADR-0059), run-only: `console` (default) or `json`.
+    // The `--log-format` flag (ADR-0059): `console` (default) or `json`, for the run and for
+    // the two diagnostics commands `validate` and `doctor` (lang-v2 §18.1).
     // `seen` records that the flag was given, by its canonical `--log-format` name —
     // which is what the command-word misuse refusal prints, whichever form was typed;
     // `json` is the resolved choice. A missing value refuses with that same canonical
@@ -458,32 +463,34 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push("--abandon".to_string());
         }
     }
-    // `--log-format` is valid for the implicit run (no command word, ADR-0059/0029);
-    // with **any** command word it is unrecognized input, refused with the flag name.
-    if matches!(
-        command,
-        Some(
-            Command::Validate
-                | Command::Doctor
-                | Command::Status
-                | Command::Top
-                | Command::UnpackSkills
-                | Command::Plugins
-                | Command::Install
-                | Command::Update
-                | Command::Uninstall
-                | Command::Trace
-                | Command::Control(_)
-                | Command::Reload
-                | Command::Runs
-                | Command::Queue
+    // `--log-format` is valid for the implicit run (no command word, ADR-0059/0029) and for
+    // `validate` and `doctor`, whose diagnostics it formats (lang-v2 §18.1); with any other
+    // command word it is unrecognized input, refused with the flag name.
+    let diagnostics = matches!(command, Some(Command::Validate | Command::Doctor));
+    if diagnostics
+        || matches!(
+            command,
+            Some(
+                Command::Status
+                    | Command::Top
+                    | Command::UnpackSkills
+                    | Command::Plugins
+                    | Command::Install
+                    | Command::Update
+                    | Command::Uninstall
+                    | Command::Trace
+                    | Command::Control(_)
+                    | Command::Reload
+                    | Command::Runs
+                    | Command::Queue
+            )
         )
-    ) {
+    {
         // The offender **this block** names is the canonical flag name, never the value
         // form the operator typed: `validate --log-format=json` refuses with
         // `--log-format`. (An unknown value adds its own `--log-format=<value>` token
         // in-loop; that is the second of the two faults, not this one.)
-        if let Some(flag) = log_format_seen {
+        if let Some(flag) = log_format_seen.filter(|_| !diagnostics) {
             unrecognized.push(flag);
         }
         // `--managed` is likewise run-only (it governs the daemon's exit-time cgroup
@@ -606,6 +613,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Validate) => Ok(Route::Validate {
             path: positional,
             target,
+            json,
         }),
         // `doctor` mirrors `validate`'s optional-PATH handling on the **local** arm, and
         // carries the invocation's target for the remote one (ADR-0079 §2f) — the two never
@@ -613,6 +621,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
         Some(Command::Doctor) => Ok(Route::Doctor {
             path: positional,
             target,
+            json,
         }),
         // `status` carries the invocation's `@host[:port]` target (ADR-0079 §2b) — `None`
         // for the local snapshot — and no positional (surplus already refused above).
@@ -846,16 +855,55 @@ mod tests {
     }
 
     #[test]
-    fn log_format_is_rejected_with_validate_and_doctor() {
-        // `--log-format` is run-only, like `-i`: with a read-only diagnostic it is
-        // unrecognized, refused with the flag name.
+    fn log_format_formats_the_diagnostics_of_validate_and_doctor() {
+        // lang-v2 §18.1: the two diagnostics commands take `--log-format`, in both spellings,
+        // beside a path or a target, and route with `json` set; `console` is the default.
         assert_eq!(
-            route(&["validate", "--log-format=json"]),
-            Route::unrecognized(vec!["--log-format".into()])
+            route(&["validate", "--log-format", "json"]),
+            Route::Validate {
+                path: None,
+                target: None,
+                json: true
+            }
+        );
+        assert_eq!(
+            route(&["doctor", "--log-format=json", "other.conf"]),
+            Route::Doctor {
+                path: Some("other.conf".into()),
+                target: None,
+                json: true
+            }
+        );
+        assert_eq!(
+            route(&["@orion", "validate", "--log-format", "json"]),
+            Route::Validate {
+                path: None,
+                target: Some("orion".into()),
+                json: true
+            }
         );
         assert_eq!(
             route(&["doctor", "--log-format=console"]),
+            Route::Doctor {
+                path: None,
+                target: None,
+                json: false
+            }
+        );
+        // An unknown value still refuses by the token typed, and the flag is still refused
+        // by every other command word.
+        assert_eq!(
+            route(&["validate", "--log-format=xml"]),
+            Route::unrecognized(vec!["--log-format=xml".into()])
+        );
+        assert_eq!(
+            route(&["status", "--log-format=json"]),
             Route::unrecognized(vec!["--log-format".into()])
+        );
+        // `--managed` stays run-only.
+        assert_eq!(
+            route(&["validate", "--managed"]),
+            Route::unrecognized(vec!["--managed".into()])
         );
     }
 
@@ -884,7 +932,7 @@ mod tests {
 
     #[test]
     fn managed_is_rejected_with_a_command_word() {
-        // `--managed` is run-only, like `--log-format`: with a subcommand it is
+        // `--managed` is run-only: with a subcommand it is
         // unrecognized input, refused with the flag name.
         assert_eq!(
             route(&["validate", "--managed"]),
@@ -902,7 +950,8 @@ mod tests {
             route(&["validate"]),
             Route::Validate {
                 path: None,
-                target: None
+                target: None,
+                json: false
             }
         );
     }
@@ -913,7 +962,8 @@ mod tests {
             route(&["validate", "other.conf"]),
             Route::Validate {
                 path: Some("other.conf".into()),
-                target: None
+                target: None,
+                json: false
             }
         );
     }
@@ -932,7 +982,8 @@ mod tests {
                 before,
                 Route::Validate {
                     path: None,
-                    target: Some(host.into())
+                    target: Some(host.into()),
+                    json: false
                 }
             );
         }
@@ -988,7 +1039,8 @@ mod tests {
                 route(&["validate", path]),
                 Route::Validate {
                     path: Some(path.into()),
-                    target: None
+                    target: None,
+                    json: false
                 },
                 "`afkd validate {path}`"
             );
@@ -1415,7 +1467,7 @@ mod tests {
 
     #[test]
     fn top_rejects_the_run_only_flags() {
-        // `-i` and `--log-format` are run-only; with the `top` client they are
+        // `-i` and `--log-format` are not `top`'s; with the `top` client they are
         // unrecognized — `-i` refused by the spelling typed, `--log-format` by its
         // canonical flag name (so the `=json` form refuses as bare `--log-format`).
         assert_eq!(
@@ -1455,7 +1507,7 @@ mod tests {
 
     #[test]
     fn plugins_rejects_the_run_only_flags_and_a_target() {
-        // `--log-format`/`--managed` are run-only, and a target names a *daemon* — while
+        // `--log-format`/`--managed` are not this command's, and a target names a *daemon* — while
         // `plugins` answers for the config directory of the machine it runs on, which no
         // daemon could serve. All three are unrecognized input, each by its own spelling.
         assert_eq!(
@@ -1500,7 +1552,7 @@ mod tests {
 
     #[test]
     fn unpack_skills_rejects_the_run_only_flags() {
-        // `--log-format` is run-only; with `unpack-skills` it is unrecognized.
+        // `--log-format` is not this command's; with `unpack-skills` it is unrecognized.
         assert_eq!(
             route(&["unpack-skills", "--log-format=json"]),
             Route::unrecognized(vec!["--log-format".into()])
@@ -1538,7 +1590,7 @@ mod tests {
 
     #[test]
     fn trace_rejects_the_run_only_log_format_flag() {
-        // `--log-format` is run-only; with `trace` it is unrecognized input.
+        // `--log-format` is not this command's; with `trace` it is unrecognized input.
         assert_eq!(
             route(&["trace", "--log-format=json"]),
             Route::unrecognized(vec!["--log-format".into()])
@@ -1639,7 +1691,7 @@ mod tests {
 
     #[test]
     fn a_control_verb_rejects_the_run_only_flags() {
-        // `--log-format` and `--managed` are run-only: behind a control verb they are
+        // `--log-format` and `--managed` are not this verb's: behind a control verb they are
         // unrecognized input, refused by the canonical flag name like every other command
         // word.
         assert_eq!(
@@ -1797,7 +1849,7 @@ mod tests {
 
     #[test]
     fn reload_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
-        // `--log-format` and `--managed` are run-only: behind `reload` they are unrecognized
+        // `--log-format` and `--managed` are not this verb's: behind `reload` they are unrecognized
         // input, refused by the canonical flag name like every other command word.
         assert_eq!(
             route(&["reload", "--log-format=json"]),
@@ -1877,7 +1929,7 @@ mod tests {
 
     #[test]
     fn runs_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
-        // `--log-format` and `--managed` are run-only: behind `runs` they are unrecognized
+        // `--log-format` and `--managed` are not this verb's: behind `runs` they are unrecognized
         // input, refused by the canonical flag name like every other command word.
         assert_eq!(
             route(&["runs", "--log-format=json"]),
@@ -2000,7 +2052,7 @@ mod tests {
 
     #[test]
     fn queue_rejects_the_run_only_flags_and_keeps_the_escape_hatch() {
-        // `--log-format` and `--managed` are run-only: behind `queue` they are unrecognized
+        // `--log-format` and `--managed` are not this verb's: behind `queue` they are unrecognized
         // input, refused by the canonical flag name like every other command word.
         assert_eq!(
             route(&["queue", "--log-format=json"]),
@@ -2028,7 +2080,8 @@ mod tests {
             route(&["doctor"]),
             Route::Doctor {
                 path: None,
-                target: None
+                target: None,
+                json: false
             }
         );
     }
@@ -2041,7 +2094,8 @@ mod tests {
             route(&["doctor", "other.conf"]),
             Route::Doctor {
                 path: Some("other.conf".into()),
-                target: None
+                target: None,
+                json: false
             }
         );
     }
@@ -2060,7 +2114,8 @@ mod tests {
                 before,
                 Route::Doctor {
                     path: None,
-                    target: Some(host.into())
+                    target: Some(host.into()),
+                    json: false
                 }
             );
         }
@@ -2124,7 +2179,8 @@ mod tests {
             route(&["validate", "doctor"]),
             Route::Validate {
                 path: Some("doctor".into()),
-                target: None
+                target: None,
+                json: false
             }
         );
         // And a known command word given as the second positional past the PATH

@@ -8,7 +8,8 @@
 //! duration is its largest whole unit (`30m`), a jitter range is `lo..hi`, and a
 //! `run.*` value is the `@{run:…}` reference the runtime late-binds. Code (proc bodies
 //! and the service slots) is carried whole as [`Step::Code`], which the engine's v2
-//! evaluator runs. Nothing here is wired to the daemon yet (step 15).
+//! evaluator runs. [`lower_top`] lowers the client's `top.conf` (§17.2) the same way, onto
+//! the `top`/`keys` settings a v1 config carries.
 //!
 //! Decisions the spec leaves to the lowering:
 //! - **Identities are names.** A definition is named by its v2 identity (`afkd.develop`,
@@ -36,11 +37,13 @@ use afkd_lang::ir::{self, Kind};
 use afkd_lang::{Deferred, Piece, Value};
 
 use crate::grammar::RawInstances;
+use crate::keymap::{lower_keymap, Keymap};
 use crate::model::{
-    Agent, BindSetting, Config, EnvBinding, Queue, QueuePriority, QueueRef, RunsDirSetting,
-    Sandbox, Service, Step, Trigger, Workflow,
+    Agent, BindSetting, Config, EnvBinding, KeysSetting, Queue, QueuePriority, QueueRef,
+    RunsDirSetting, Sandbox, Service, Step, TopSetting, Trigger, Workflow,
 };
 use crate::raw::Located;
+use crate::report::Finding;
 use crate::settings::{SettingsEntry, SettingsTree, SettingsValue};
 use crate::validate::{expand_instances, DEFAULT_ICON};
 
@@ -145,6 +148,68 @@ pub fn lower(program: &ir::Program) -> Result<Config, Vec<LowerError>> {
         Ok(config)
     } else {
         Err(lowering.errors)
+    }
+}
+
+/// What [`lower_top`] refused: a value the model cannot hold, or a `keys` binding the
+/// keymap refuses (an unknown scope, action or chord, a collision), in v1's own words.
+#[derive(Debug, Default)]
+pub(crate) struct TopFaults {
+    pub(crate) lower: Vec<LowerError>,
+    pub(crate) keys: Vec<Finding>,
+}
+
+/// Lowers `top.conf`'s settings (§17.2), read from `file`, onto what a v1 config's `top`
+/// and `keys` blocks lower to: `endpoint`, `password` and `color` as the client
+/// [`TopSetting`] (`None` when none is written), and `keys` merged onto the default
+/// [`Keymap`] by the one keymap lowering v1 uses.
+pub(crate) fn lower_top(
+    settings: &ir::Settings,
+    file: &Path,
+) -> Result<(Option<TopSetting>, Keymap), TopFaults> {
+    let mut lowering = Lowering::default();
+    let verbatim = |word: &str| word.to_string();
+    let (keys, client): (Vec<_>, Vec<_>) = settings
+        .entries
+        .iter()
+        .cloned()
+        .partition(|setting| setting.key == "keys");
+    let top = client.first().map(|first| TopSetting {
+        line: first.line,
+        settings: lowering.tree(
+            file,
+            &ir::Settings {
+                entries: client.clone(),
+            },
+            &verbatim,
+            &verbatim,
+        ),
+    });
+    let blocks: Vec<Located<KeysSetting>> = keys
+        .iter()
+        .filter_map(|setting| match &setting.value {
+            ir::SettingValue::Tree(tree) => Some(Located {
+                file: file.to_path_buf(),
+                item: KeysSetting {
+                    settings: lowering.tree(file, tree, &verbatim, &verbatim),
+                    line: setting.line,
+                },
+                order: 0,
+            }),
+            _ => None,
+        })
+        .collect();
+    let mut faults = TopFaults {
+        lower: lowering.errors,
+        keys: Vec::new(),
+    };
+    // A steal across blocks is a warning v1 raises between two `keys` blocks; `top.conf`
+    // has one, so there is nothing to carry.
+    let keymap = lower_keymap(&blocks, &mut faults.keys, &mut Vec::new());
+    if faults.lower.is_empty() && faults.keys.is_empty() {
+        Ok((top, keymap))
+    } else {
+        Err(faults)
     }
 }
 

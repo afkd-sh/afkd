@@ -12,6 +12,9 @@ workspace = true
 
 [dependencies]
 afkd-config.workspace = true
+# Config language v2 (ADR-0083): the app implements its plugin `Schemas` seam and hands
+# it the installed plugins; the pipeline itself is driven through `afkd-config`.
+afkd-lang.workspace = true
 afkd-engine.workspace = true
 afkd-sandbox.workspace = true
 afkd-system.workspace = true

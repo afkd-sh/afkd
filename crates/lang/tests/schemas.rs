@@ -17,8 +17,10 @@ mod support;
 use std::fs;
 use std::path::Path;
 
+use afkd_lang::ir::{Setting, SettingValue as IrValue, Settings};
 use afkd_lang::{
-    check_top, parse_settings, InstalledPlugin, PluginShape, SettingsFile, SourceFile,
+    check_top, parse_settings, top_settings, InstalledPlugin, PluginShape, SettingsFile,
+    SourceFile, Value,
 };
 use support::{assert_text, assert_typecheck, config_dir, provider};
 
@@ -1032,6 +1034,154 @@ keys { }
   note: the first is here (top.conf:5)
 "##,
     );
+}
+
+/// `top_settings`' read of `src`, under the environment `vars`, its errors rendered.
+fn top_read(src: &str, vars: &[(&str, &str)]) -> Result<afkd_lang::TopRead, String> {
+    let file = settings_file(src);
+    let env = support::env_of(vars);
+    top_settings(&file, &env)
+        .map_err(|diagnostics| diagnostics.iter().map(|d| d.render(&file.source)).collect())
+}
+
+fn text(t: &str) -> IrValue {
+    IrValue::Value(Value::Str(t.into()))
+}
+
+fn setting(key: &str, value: IrValue, line: usize) -> Setting {
+    Setting {
+        key: key.into(),
+        value,
+        line,
+    }
+}
+
+#[test]
+fn top_settings_reads_a_clean_file_back() {
+    // §17.2's shape with the values that break a reader: an env var holding spaces and
+    // wide glyphs, a `??` default, a word, nested `keys` bodies, an unbinding `[ ]` and
+    // empty braces.
+    let src = r#"// ~/.config/afkd/top.conf
+endpoint "münchen.example:8788"
+password env.AFKD_PASSWORD ?? "unused"
+color    truecolor
+
+keys {
+  global   { quit [ "ctrl-q", "ctrl-c" ] }
+  overview { show_info [ ] }
+  output   { tree { } }
+}
+"#;
+    let read = top_read(src, &[("AFKD_PASSWORD", "s3cret 日本 ✓")]).expect("reads clean");
+    assert!(read.color_fault.is_none());
+    let list = |items: &[&str]| {
+        IrValue::Value(Value::List(
+            items.iter().map(|t| Value::Str((*t).into())).collect(),
+        ))
+    };
+    assert_eq!(
+        read.settings,
+        Settings {
+            entries: vec![
+                setting("endpoint", text("münchen.example:8788"), 2),
+                setting("password", text("s3cret 日本 ✓"), 3),
+                setting("color", IrValue::Word("truecolor".into()), 4),
+                setting(
+                    "keys",
+                    IrValue::Tree(Settings {
+                        entries: vec![
+                            setting(
+                                "global",
+                                IrValue::Tree(Settings {
+                                    entries: vec![setting("quit", list(&["ctrl-q", "ctrl-c"]), 7)],
+                                }),
+                                7,
+                            ),
+                            setting(
+                                "overview",
+                                IrValue::Tree(Settings {
+                                    entries: vec![setting("show_info", list(&[]), 8)],
+                                }),
+                                8,
+                            ),
+                            setting(
+                                "output",
+                                IrValue::Tree(Settings {
+                                    entries: vec![setting(
+                                        "tree",
+                                        IrValue::Tree(Settings::default()),
+                                        9
+                                    )],
+                                }),
+                                9,
+                            ),
+                        ],
+                    }),
+                    6,
+                ),
+            ],
+        }
+    );
+}
+
+#[test]
+fn a_bad_color_is_set_aside_alone() {
+    // Every way `color` can be wrong — a word outside the enum, a quoted word, an unset
+    // variable, a second `color` — sets `color` aside and keeps the rest of the file, with
+    // the first colour fault as the one line to print.
+    for (color, headline) in [
+        (
+            "color neon",
+            "top.conf:3:7: error: color has no value \"neon\"",
+        ),
+        (
+            "color \"truecolor\"",
+            "top.conf:3:7: error: truecolor is a bare word here",
+        ),
+        (
+            "color env.AFKD_COLOR",
+            "top.conf:3:7: error: environment variable AFKD_COLOR is not set",
+        ),
+        (
+            "color ansi\ncolor truecolor",
+            "top.conf:4:1: error: setting \"color\" is set twice",
+        ),
+    ] {
+        let src = format!(
+            "endpoint \"h:1\"\npassword env.AFKD_PASSWORD\n{color}\nkeys {{ global {{ quit [ \"ctrl-q\" ] }} }}\n"
+        );
+        let read = top_read(&src, &[("AFKD_PASSWORD", "s3cret")])
+            .unwrap_or_else(|e| panic!("`{color}` drops only the colour:\n{e}"));
+        let keys: Vec<&str> = read
+            .settings
+            .entries
+            .iter()
+            .map(|s| s.key.as_str())
+            .collect();
+        assert_eq!(keys, ["endpoint", "password", "keys"], "`{color}`");
+        let fault = read.color_fault.expect("the colour fault");
+        let rendered = fault.render(&SourceFile::new("top.conf", src.as_str()));
+        assert_eq!(rendered.lines().next(), Some(headline), "`{color}`");
+    }
+}
+
+#[test]
+fn an_error_outside_color_drops_the_whole_file() {
+    // A fault anywhere else is the whole file's, and every diagnostic comes back — the
+    // colour fault beside it too, so nothing is hidden.
+    assert_text(
+        &top_read("endpoint 5\ncolor neon\n", &[]).expect_err("an endpoint fault"),
+        r#"top.conf:1:10: error: expected string, found int
+endpoint 5
+         ^
+top.conf:2:7: error: color has no value "neon"
+color neon
+      ^^^^
+  note: color takes ansi, truecolor or auto
+"#,
+    );
+    assert!(top_read("endpoint \"h:1\"\ncolor truecolor\nkeys {\n", &[]).is_err());
+    assert!(top_read("password env.AFKD_PASSWORD\ncolor ansi\n", &[]).is_err());
 }
 
 #[test]

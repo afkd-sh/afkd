@@ -1,8 +1,7 @@
 //! afkd's config language v2 (`docs/lang-v2.md`, ADR-0083).
 //!
-//! v2 is built here, beside the v1 pipeline in `afkd-config`, and the daemon does not
-//! use it until step 15 of ADR-0083's build order (lang-v2 §21.3), so master stays green
-//! while it grows. So far the crate holds the front of the pipeline:
+//! v2 is built here, beside the v1 pipeline in `afkd-config`; the app loads an entry file
+//! whose first line is `package …` through it (lang-v2 §21.3). The crate holds:
 //! - [`lexer`] turns one file's text into tokens with byte spans (lang-v2 §2, §7.11),
 //!   collecting every lexical error in the file rather than stopping at the first;
 //! - [`parser`] turns the tokens into the syntax tree of [`ast`] (lang-v2 §3-§8,
@@ -20,7 +19,7 @@
 //!   "Services", "Agents" and "Daemon and plugins" checks and the §18.3 warnings);
 //! - [`schema`] holds the settings schemas of lang-v2 §9-§17, compiled in or read
 //!   from a plugin's manifest, the checks every settings body shares, and the
-//!   `top.conf` check;
+//!   `top.conf` check and read;
 //! - [`ir`] gives a program that checked clean back as owned data, its settings
 //!   evaluated and its code resolved (lang-v2 §19.1), which `afkd-config` lowers onto
 //!   its runtime model;
@@ -86,4 +85,6 @@ pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
 pub use resolve::{
     resolve, Declared, FileScope, ImportedPlugin, PackageNames, ResolveOptions, Resolved, TopName,
 };
-pub use schema::{check_top, Key, KindSchema, PluginSchema, Schema, Schemas, ValueType};
+pub use schema::{
+    check_top, top_settings, Key, KindSchema, PluginSchema, Schema, Schemas, TopRead, ValueType,
+};

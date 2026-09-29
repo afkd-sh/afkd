@@ -569,12 +569,20 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // reconnect paths end-to-end (a headless daemon + a PTY-driven `afkd top`), and the
     // client↔server password wire path is proven by the `host` two-sided integration tests.
     //
-    // Read afkd.conf best-effort for the client `top { }` defaults (§7): a load failure just
-    // means no configured endpoint/password, not a fatal — `top` is not a config-run mode.
-    let config_path = default_config_path().ok();
-    let config = config_path
-        .as_deref()
-        .and_then(|p| crate::load_quiet(p).ok());
+    // Read the client defaults best-effort (§7): a v1 afkd.conf's `top { }`/`keys { }`, or
+    // the `top.conf` beside a v2 entry file (lang-v2 §17.2). A load failure just means no
+    // configured endpoint/password, not a fatal — `top` is not a config-run mode. What a v2
+    // `top.conf` could not give is said here, on plain stderr, before any alternate screen.
+    let client = default_config_path()
+        .ok()
+        .map(|path| crate::configload::client(&path));
+    for notice in client.iter().flat_map(|client| &client.notices) {
+        eprintln!("afkd top: {notice}");
+    }
+    let (config, client_path) = match client {
+        Some(client) => (client.config, Some(client.path)),
+        None => (None, None),
+    };
     let spec = resolve_target(endpoint, config.as_ref());
     let mut target = match spec.addr {
         // A TCP target dials **first**, with the stored `top { password }` if there is one
@@ -647,9 +655,10 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // The palette depth the same file asks for (`top { color … }`), read before the config
     // moves into the keymap below. A bad value is reported and falls back to today's
     // 16-colour render — the line lands on plain stderr *here*, ahead of the alternate
-    // screen, and the session runs on, because `top`'s config read is best-effort.
+    // screen, and the session runs on, because `top`'s config read is best-effort. The
+    // line names the file the setting came from, `top.conf` for a v2 config.
     let colorterm = std::env::var_os("COLORTERM");
-    let (palette, palette_fault) = config_path
+    let (palette, palette_fault) = client_path
         .as_deref()
         .map_or((Palette::Ansi, None), |path| {
             parse_palette(

@@ -1,0 +1,274 @@
+//! End-to-end config language v2 (ADR-0083 step 15, lang-v2 §21.3): the real `afkd` binary
+//! on a v2 package tree, `tests/fixtures/v2/`, seeded as a temp home's config directory.
+//!
+//! The tree is two packages: `main`'s entry file (a `#!` line and `//` comments above
+//! `package main`, so the switch has to read past them) imports `tools`, whose interval
+//! service `tools.beat` calls a proc with a unicode, spaced and quoted argument, branches on
+//! an `sh` result both ways across two runs, and runs a command under a `with env.vars`
+//! overlay. The daemon's own records, each run's `run.log` and `trace.jsonl`, and the
+//! `validate`/`doctor`/`reload` surfaces on a broken copy of the tree are what is asserted.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use common::*;
+
+/// A generous bound on every wait, as the other e2e suites use.
+const BUDGET: Duration = Duration::from_secs(10);
+
+/// The fixture tree, as checked in.
+fn fixture_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v2")
+}
+
+/// A fresh home whose config directory is a copy of the fixture tree.
+fn home_with_tree() -> tempfile::TempDir {
+    let home = tempfile::TempDir::new().expect("tempdir");
+    copy_tree(&fixture_root(), &config_dir(home.path()));
+    home
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("mk the config dir");
+    for entry in std::fs::read_dir(from).expect("read the fixture tree") {
+        let entry = entry.expect("a fixture entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("a file type").is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).expect("copy a fixture file");
+        }
+    }
+}
+
+/// Rewrite `<config dir>/<rel>` through `edit`, asserting the edit changed something.
+fn edit(home: &Path, rel: &str, edit: impl FnOnce(&str) -> String) {
+    let path = config_dir(home).join(rel);
+    let before = std::fs::read_to_string(&path).expect("read the fixture");
+    let after = edit(&before);
+    assert_ne!(before, after, "the edit to {rel} applied");
+    std::fs::write(&path, after).expect("write the fixture");
+}
+
+/// Break the tree three ways across its two packages: an unknown name in `tools` (with a
+/// did-you-mean), a type error in `main`, and a `daemon` block that listens without a
+/// password (§17.1).
+fn break_tree(home: &Path) {
+    edit(home, "tools/tools.conf", |s| {
+        s.replacen("    say(\"héllo", "    sya(\"héllo", 1)
+    });
+    edit(home, "afkd.conf", |s| {
+        let s = s.replacen(
+            "    $ echo hello from main\n",
+            "    count := 1 + \"日本\"\n    $ echo hello from main\n",
+            1,
+        );
+        format!("{s}\ndaemon {{\n  listen \"127.0.0.1:0\"\n}}\n")
+    });
+}
+
+/// Every run log `tools.beat` left, concatenated.
+fn beat_logs(home: &Path) -> String {
+    run_logs(home, "tools.beat")
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect()
+}
+
+#[test]
+fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
+    let home = home_with_tree();
+    let out = run_observing(home.path(), DONE);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+
+    // The identity is the run directory (§3.6): `tools.beat`, and `hello` from `main`
+    // bare. The manual `hello` never ran, so it has no runs.
+    assert!(runs_root(home.path()).join("tools.beat").is_dir());
+    let logs = beat_logs(home.path());
+    for line in [
+        // The proc's `$` line got its argument as one shell word, quotes and all.
+        "say: héllo wörld ✓ 'q' 日本",
+        // Both arms of the `sh` result: the first run found no flag, the second did.
+        "branch: unset",
+        "branch: seen",
+        // The overlay reached the child as `$GREETING`.
+        "hej 日本 ✓",
+    ] {
+        assert!(logs.contains(line), "no `{line}` in the run logs:\n{logs}");
+    }
+
+    // The trace: the proc call is a `workflow` node named by its identity, its `$` line a
+    // `cmd` under it, and the `sh` probe a `cmd` of its own.
+    let traces: String = run_traces(home.path(), "tools.beat")
+        .iter()
+        .map(|t| std::fs::read_to_string(t).expect("read a trace"))
+        .collect();
+    let events: Vec<serde_json::Value> = traces
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a trace line is JSON"))
+        .collect();
+    let opened = |kind: &str, label: &str| {
+        events.iter().find(|e| {
+            e["ev"] == "opened" && e["kind"] == kind && e["label"].as_str() == Some(label)
+        })
+    };
+    let proc_node = opened("workflow", "tools.say").expect("the proc call is traced");
+    let echo = events
+        .iter()
+        .find(|e| {
+            e["ev"] == "opened"
+                && e["kind"] == "cmd"
+                && e["label"]
+                    .as_str()
+                    .is_some_and(|l| l.starts_with("echo say: "))
+        })
+        .expect("the proc's `$` line is traced");
+    assert_eq!(
+        echo["parent"], proc_node["id"],
+        "the `$` line runs inside the proc"
+    );
+    assert!(
+        opened("cmd", "test -f v2.flag").is_some(),
+        "the `sh` probe is traced:\n{traces}"
+    );
+    assert!(
+        opened("cmd", "touch done.marker").is_some(),
+        "the seen branch is traced:\n{traces}"
+    );
+}
+
+#[test]
+fn validate_prints_every_v2_error_in_the_18_1_shape() {
+    let home = home_with_tree();
+    break_tree(home.path());
+    let out = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    // Every error, whole — headline, source line, carets, hint — in file and position
+    // order, from both packages.
+    assert_eq!(
+        stderr,
+        concat!(
+            "afkd.conf:11:14: error: cannot apply + to int and string\n",
+            "    count := 1 + \"日本\"\n",
+            "             ^^^^^^^^^^\n",
+            "  hint: build strings with interpolation: \"#{a}#{b}\"\n",
+            "afkd.conf:17:3: error: listen needs a password\n",
+            "  listen \"127.0.0.1:0\"\n",
+            "  ^^^^^^\n",
+            "  hint: set password, or password none to bind unauthenticated\n",
+            "tools/tools.conf:14:5: error: unknown name \"sya\"\n",
+            "    sya(\"héllo wörld ✓ 'q' 日本\")\n",
+            "    ^^^\n",
+            "  hint: did you mean \"say\" (tools/tools.conf:6)?\n",
+        )
+    );
+    assert_eq!(
+        stdout.trim_end(),
+        format!(
+            "✗ {}: invalid — 3 errors across 2 files, 0 warnings",
+            main_conf(home.path()).display()
+        )
+    );
+}
+
+#[test]
+fn validate_json_emits_one_object_per_diagnostic() {
+    let home = home_with_tree();
+    break_tree(home.path());
+    let text = run_subcommand(home.path(), "validate");
+    let out = run_subcommand_args(home.path(), &["validate", "--log-format", "json"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert_eq!(out.stdout, text.stdout, "the verdict is the text form's");
+
+    let objects: Vec<serde_json::Value> = stderr
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))
+        .collect();
+    assert_eq!(objects.len(), 3, "one object per diagnostic:\n{stderr}");
+    // Each object says what its text block says.
+    let text_err = String::from_utf8_lossy(&text.stderr);
+    for object in &objects {
+        let headline = format!(
+            "{}:{}:{}: {}: {}",
+            object["file"].as_str().expect("file"),
+            object["line"],
+            object["col"],
+            object["severity"].as_str().expect("severity"),
+            object["message"].as_str().expect("message"),
+        );
+        let block = text_err
+            .split_inclusive('\n')
+            .skip_while(|l| l.trim_end() != headline)
+            .take(4)
+            .collect::<String>();
+        assert!(!block.is_empty(), "no text block for `{headline}`");
+        assert!(
+            block.contains(object["source"].as_str().expect("source")),
+            "{block}"
+        );
+        let hint = object["hints"][0].as_str().expect("a hint");
+        assert!(block.contains(&format!("  hint: {hint}")), "{block}");
+    }
+}
+
+#[test]
+fn doctor_reports_v2_errors_like_validate() {
+    let home = home_with_tree();
+    break_tree(home.path());
+    for json in [false, true] {
+        let flag: &[&str] = if json { &["--log-format", "json"] } else { &[] };
+        let validate = run_subcommand_args(home.path(), &[&["validate"], flag].concat());
+        let doctor = run_subcommand_args(home.path(), &[&["doctor"], flag].concat());
+        assert_eq!(doctor.status.code(), Some(1), "json={json}");
+        assert_eq!(doctor.stderr, validate.stderr, "json={json}");
+        assert_eq!(doctor.stdout, validate.stdout, "json={json}");
+    }
+}
+
+#[test]
+fn a_broken_reload_keeps_the_running_v2_config() {
+    let home = home_with_tree();
+    let daemon = spawn_headless(home.path(), &[]);
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the v2 service never finished a run"
+    );
+    edit(home.path(), "tools/tools.conf", |s| {
+        s.replacen("    say(\"héllo", "    sya(\"héllo", 1)
+    });
+    let out = run_subcommand(home.path(), "reload");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stdout=\n{stdout}\nstderr=\n{stderr}"
+    );
+    let said = format!("{stdout}{stderr}");
+    assert!(
+        said.contains("tools/tools.conf:14:5: error: unknown name \"sya\"")
+            && said.contains("previous config still active"),
+        "the reload names the §18.1 headline and keeps the old config:\n{said}"
+    );
+
+    // The running `beat` is the old one: it runs on and does its work again.
+    std::fs::remove_file(home.path().join(DONE)).expect("clear the marker");
+    assert!(
+        wait_for(&home.path().join(DONE), BUDGET),
+        "the running config stopped working after a failed reload"
+    );
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, BUDGET);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

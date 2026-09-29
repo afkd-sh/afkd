@@ -42,9 +42,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{
-    instance_base, name_segment, Agent, AgentOverride, Config, ConfigError, ConfigLoader,
-    ConfigWarning, Finding, LoadOutcome, PoolSpec, Sandbox, Service, SettingsTree, SettingsValue,
-    SkillOrigin, Step,
+    instance_base, name_segment, Agent, AgentOverride, Config, ConfigError, ConfigWarning, Finding,
+    LoadOutcome, PoolSpec, Sandbox, Service, SettingsTree, SettingsValue, SkillOrigin, Step,
 };
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::context::{RunContext, RunToken};
@@ -63,6 +62,8 @@ use afkd_system::{
 
 mod bootstrap;
 pub use bootstrap::{bootstrap_home, BootstrapError};
+
+mod configload;
 
 mod unpack;
 pub use unpack::{unpack_skills, UnpackReport, UnpackSkillsError};
@@ -364,16 +365,21 @@ const NONE_DISPLAY_NAME: &str = "Manual";
 /// the reload frame, and the client verbs read through [`load_quiet`], which drops them.
 /// The warning is non-fatal by construction: it rides only the `Ok` path, then the
 /// `Config` is returned unchanged.
-pub fn load(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
-    let (config, warnings) = load_returning(path)?;
+///
+/// `providers` carries the installed plugins a config language v2 file's imports resolve
+/// against (ADR-0083); like every build function, the load never discovers them itself.
+pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Config, ConfigError> {
+    let (config, warnings) = load_returning(path, providers)?;
     emit_config_warnings(&warnings);
     Ok(config)
 }
 
-/// The client verbs' best-effort read for the `top { }` defaults. Warnings are dropped:
-/// they belong to the config commands and the run, not to every verb.
-pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Result<Config, ConfigError> {
-    load_returning(path).map(|(config, _)| config)
+/// The client verbs' best-effort read for the client defaults — a v1 config's `top { }`
+/// and `keys { }`, or the `top.conf` beside a v2 entry file (lang-v2 §17.2). `None` when
+/// that does not load, so the defaults apply. Warnings are dropped: they belong to the
+/// config commands and the run, not to every verb.
+pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
+    configload::client(path.as_ref()).config
 }
 
 /// Load and validate the configuration at `path`, **returning** any non-fatal
@@ -385,10 +391,14 @@ pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Result<Config, ConfigError> 
 /// CLI presents them once without a double print — `validate` cards them, `doctor`
 /// prints them ahead of the host section. Splitting emission from loading is what keeps
 /// a single load path while letting each surface choose how to surface a warning.
-fn load_returning(path: impl AsRef<Path>) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
-    ConfigLoader::builder()
-        .root(path.as_ref().to_path_buf())
-        .load_with_warnings()
+///
+/// The language switch (lang-v2 §21.3) sits one layer down, in `configload`, so every
+/// caller of this body reads a v2 config the same way it reads a v1 one.
+fn load_returning(
+    path: impl AsRef<Path>,
+    providers: &ProviderRegistry,
+) -> Result<(Config, Vec<ConfigWarning>), ConfigError> {
+    configload::strict(path.as_ref(), providers)
 }
 
 /// Emit each non-fatal [`ConfigWarning`] to stderr, one line apiece, using the same
@@ -485,9 +495,7 @@ pub struct ValidationReport {
 /// reporting them here too would double-card them.
 pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> ValidationReport {
     let path = path.as_ref();
-    let outcome: LoadOutcome = ConfigLoader::builder()
-        .root(path.to_path_buf())
-        .load_collecting();
+    let (outcome, language): (LoadOutcome, _) = configload::collecting(path, providers);
 
     // Config-layer faults (parse + semantic), or a fatal bail: return them; the wiring
     // pass is not attempted over an incomplete config.
@@ -503,7 +511,12 @@ pub fn validate_report(path: impl AsRef<Path>, providers: &ProviderRegistry) -> 
     // The config lowered cleanly ⇒ run the wiring pass, accumulating its own faults and
     // the worker warnings (an unrecognized `model`), each already stamped with `path`.
     let config = outcome.config.unwrap_or_default();
-    let (errors, worker_warnings) = collect_wiring_errors(providers, &config, path);
+    let (errors, mut worker_warnings) = collect_wiring_errors(providers, &config, path);
+    // v2's checker already notes an unresolved skill, in the §18.1 shape and at the file
+    // that names it; the wiring pass's own note would say it twice, at the root file.
+    if language == configload::Language::V2 {
+        worker_warnings.retain(|w| !matches!(w, ConfigWarning::UnbundledSkill { .. }));
+    }
     let mut warnings = outcome.warnings;
     warnings.extend(worker_warnings);
     ValidationReport {
@@ -838,7 +851,7 @@ fn load_and_build(
     // Load **without** emitting warnings: `validate` returns them for the CLI to card
     // and `doctor` emits them itself, so this shared front-half must not print (a
     // `load` here would double-print on both surfaces).
-    let (config, warnings) = load_returning(path)?;
+    let (config, warnings) = load_returning(path, providers)?;
     // A plain, unconfined chokepoint: construction never spawns, so no backend is
     // needed or probed (confiner selection is a RUN-time concern, ADR-0010/0011).
     let process_groups = ChildProcessGroups::new();
@@ -1182,7 +1195,7 @@ pub(crate) fn build_reload(
     reporter: Option<Arc<dyn afkd_engine::report::Reporter>>,
     format: LogFormat,
 ) -> Result<ReloadBuild, ConfigError> {
-    let (config, warnings) = load_returning(path)?;
+    let (config, warnings) = load_returning(path, providers)?;
     emit_config_warnings(&warnings);
     match select_confiner(&config) {
         // An unhonorable sandbox on this host: refuse, keep last-good.
@@ -3236,8 +3249,11 @@ mod tests {
         // manifest above pins the count and the trigger kinds, this pins the names: the
         // fixed count expands to `.0`-suffixed copies at load, copy 0 included, each
         // carrying both instance variables and no `pool`.
-        let config = load(format!("{EXAMPLES_ROOT}/gallery/25-service-instances.conf"))
-            .expect("the gallery example parses");
+        let config = load(
+            format!("{EXAMPLES_ROOT}/gallery/25-service-instances.conf"),
+            &ProviderRegistry::builtin(),
+        )
+        .expect("the gallery example parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -3289,8 +3305,8 @@ mod tests {
                     // path (minus the supervisor). `validate` Ok IS the no-dangling-
                     // reference guarantee — undefined run_workflow/run_agent/in_sandbox
                     // names are rejected at load time.
-                    let config =
-                        load(&path).unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
+                    let config = load(&path, &ProviderRegistry::builtin())
+                        .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
                     validate(&path, &ProviderRegistry::builtin())
                         .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
 
@@ -3322,8 +3338,8 @@ mod tests {
                 }
                 Disposition::Fragment { included_by } => {
                     // Loads / parses.
-                    let frag =
-                        load(&path).unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
+                    let frag = load(&path, &ProviderRegistry::builtin())
+                        .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
                     // Is genuinely a fragment — confirms the classification rather
                     // than trusting the manifest label, and documents why the
                     // standalone per-service assertions are skipped.
@@ -3337,7 +3353,7 @@ mod tests {
                     // covered by its own standalone arm). Read the agent names from
                     // the fragment itself, so nothing is hardcoded.
                     let includer_path = format!("{EXAMPLES_ROOT}/{included_by}");
-                    let includer = load(&includer_path)
+                    let includer = load(&includer_path, &ProviderRegistry::builtin())
                         .unwrap_or_else(|e| panic!("{included_by} parses: {e:?}"));
                     for agent in &frag.agents {
                         assert!(
@@ -3353,8 +3369,8 @@ mod tests {
                     // service (it exists to be read/copied, not run). `keys.conf` is
                     // the first — its keymap-equals-default guarantee is a dedicated
                     // test (`shipped_keys_conf_lowers_to_the_default_keymap`).
-                    let config =
-                        load(&path).unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
+                    let config = load(&path, &ProviderRegistry::builtin())
+                        .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
                     validate(&path, &ProviderRegistry::builtin())
                         .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
                     assert!(
@@ -3763,7 +3779,7 @@ service ingest {
         // (keybindings slice 1). A drifted binding (or a dropped/added action line)
         // reds here.
         let path = format!("{EXAMPLES_ROOT}/keys.conf");
-        let config = load(&path).expect("keys.conf parses");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("keys.conf parses");
         assert_eq!(config.keymap, afkd_config::Keymap::default());
     }
 
@@ -3782,7 +3798,8 @@ service ingest {
             ("gallery/24-constants.conf", "/home/user/Projects/acme"),
         ] {
             let path = format!("{EXAMPLES_ROOT}/{file}");
-            let config = load(&path).unwrap_or_else(|e| panic!("{file} parses: {e:?}"));
+            let config = load(&path, &ProviderRegistry::builtin())
+                .unwrap_or_else(|e| panic!("{file} parses: {e:?}"));
             let sandbox = config
                 .sandboxes
                 .iter()
@@ -3807,7 +3824,8 @@ service ingest {
         // Hermetic: no network, no spawn. If the DSL ever changes, this keeps the
         // template honest.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
-        let config = load(path).expect("the embedded config template parses");
+        let config =
+            load(path, &ProviderRegistry::builtin()).expect("the embedded config template parses");
         let process_groups = ChildProcessGroups::new();
         build_services(
             &ProviderRegistry::builtin(),
@@ -3833,7 +3851,8 @@ service ingest {
         // ACTIVE services via the same load + build_services path `run` uses and
         // assert it is exactly one service named `welcome`.
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
-        let config = load(path).expect("the embedded config template parses");
+        let config =
+            load(path, &ProviderRegistry::builtin()).expect("the embedded config template parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(
             names,
@@ -3863,7 +3882,7 @@ service ingest {
     fn default_config_template_has_no_replace_me_in_active_config() {
         // Locks in "the active config needs zero edits": every REPLACE_ME / placeholder
         // spelling must live ONLY on a commented line, never in active config. Read the
-        // embedded asset and assert no non-comment (trimmed start not `#`) line contains
+        // embedded asset and assert no non-comment (trimmed start not `//`) line contains
         // `REPLACE_ME`.
         const TEMPLATE: &str = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -3871,7 +3890,7 @@ service ingest {
         ));
         for (i, line) in TEMPLATE.lines().enumerate() {
             let trimmed = line.trim_start();
-            if trimmed.starts_with('#') {
+            if trimmed.starts_with("//") {
                 continue;
             }
             assert!(
@@ -3880,6 +3899,18 @@ service ingest {
                 i + 1
             );
         }
+    }
+
+    #[test]
+    fn default_config_template_is_config_language_v2() {
+        // lang-v2 §3.2: the first run seeds a starter in v2 syntax, so a fresh install
+        // loads through the v2 pipeline, not the v1 one.
+        assert!(afkd_config::is_v2_source(CONFIG_TEMPLATE));
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
+        let report = validate_report(path, &ProviderRegistry::builtin());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert!(report.warnings.is_empty(), "{:?}", report.warnings);
+        assert_eq!(report.files, [std::path::PathBuf::from(path)]);
     }
 
     #[test]
@@ -4337,7 +4368,7 @@ service ingest {
 
     fn load_src(src: &str) -> Config {
         let loader = MemoryLoader::new().with("afkd.conf", src);
-        ConfigLoader::builder()
+        afkd_config::ConfigLoader::builder()
             .loader(loader)
             .root("afkd.conf")
             .load()
@@ -7814,7 +7845,7 @@ from . import helper
         // and then looks the *written* name up literally at run time); the queue must
         // not repeat it.
         let path = temp_config("shared-lane", SHARED_LANE_CONFIG);
-        let config = load(&path).expect("loads");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let services = build_services(
             &ProviderRegistry::builtin(),
             &config,
@@ -7854,7 +7885,7 @@ from . import helper
         // alone, so `high`, `low` and a bag-less `normal` are three places in one line —
         // which is the only arrangement in which a priority means anything at all.
         let path = temp_config("levelled-lane", SHARED_LANE_CONFIG);
-        let config = load(&path).expect("loads");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let services = build_services(
             &ProviderRegistry::builtin(),
             &config,
@@ -7924,7 +7955,7 @@ from . import helper
         // alone" half of the contract, proved structurally: the only two appliers are
         // `build_first` and the reload's applied arm.
         let path = temp_config("wide-lane", WIDE_LANE_CONFIG);
-        let config = load(&path).expect("loads");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
 
         let retained = QueueRegistry::new();
         build_services(
@@ -7970,7 +8001,7 @@ from . import helper
         // the reloaded service would run alongside the very service it declared it must
         // never overlap — so the property asserted is pointer identity, not a race.
         let path = temp_config("reload-lane", SHARED_LANE_CONFIG);
-        let config = load(&path).expect("loads");
+        let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
         let (queues, first) = match build_first(
             &ProviderRegistry::builtin(),
             &config,

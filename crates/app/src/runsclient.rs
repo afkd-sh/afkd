@@ -72,9 +72,7 @@ pub fn query_runs(service: Option<String>, target: Option<String>) -> RunsAnswer
     // Read afkd.conf best-effort for the client `top { }` defaults, exactly as `run_top` and
     // `query_status` do: a load failure just means no configured endpoint/password, not a
     // fatal.
-    let config = default_config_path()
-        .ok()
-        .and_then(|p| crate::load_quiet(p).ok());
+    let config = default_config_path().ok().and_then(crate::load_quiet);
     let spec = resolve_target(target, config.as_ref());
     let mut target = match spec.addr {
         Some(addr) => Target::Tcp {

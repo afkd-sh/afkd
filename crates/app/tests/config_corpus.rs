@@ -423,6 +423,7 @@ fn error_category(err: &ConfigError) -> &'static str {
         ConfigError::KeySequenceUnsupported { .. } => "KeySequenceUnsupported",
         ConfigError::KeyCtrlUppercase { .. } => "KeyCtrlUppercase",
         ConfigError::KeyCollision { .. } => "KeyCollision",
+        ConfigError::Lang { .. } => "Lang",
     }
 }
 
@@ -449,7 +450,8 @@ fn sandbox_paths<'a>(sandbox: &'a Sandbox, key: &str) -> BTreeSet<&'a str> {
 /// service has a non-empty reachable step set, and each present optional directive
 /// holds.
 fn run_valid_fixture(path: &Path, header: &Header, name: &str) {
-    let config = load(path).unwrap_or_else(|e| panic!("{name}: expected to load, got {e:?}"));
+    let config = load(path, &ProviderRegistry::builtin())
+        .unwrap_or_else(|e| panic!("{name}: expected to load, got {e:?}"));
     validate(path, &ProviderRegistry::builtin())
         .unwrap_or_else(|e| panic!("{name}: expected to validate, got {e:?}"));
 
@@ -570,7 +572,7 @@ fn run_invalid_fixture(path: &Path, header: &Header, name: &str) -> &'static str
         Expect::Err(variant) => variant.as_str(),
         Expect::Ok => panic!("{name}: a negative fixture must declare `expect: err <Variant>`"),
     };
-    let err = match load(path) {
+    let err = match load(path, &ProviderRegistry::builtin()) {
         Err(e) => e,
         Ok(_) => validate(path, &ProviderRegistry::builtin()).expect_err(&format!(
             "{name}: expected load or validate to fail, both succeeded"

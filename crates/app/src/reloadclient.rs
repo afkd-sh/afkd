@@ -68,9 +68,7 @@ pub fn run_reload(target: Option<String>) -> Result<Outcome, DefaultConfigPathEr
     // Read afkd.conf best-effort for the client `top { }` defaults, exactly as `run_top` and
     // `run_control` do: a load failure just means no configured endpoint/password, not a
     // fatal.
-    let config = default_config_path()
-        .ok()
-        .and_then(|p| crate::load_quiet(p).ok());
+    let config = default_config_path().ok().and_then(crate::load_quiet);
     let spec = resolve_target(target, config.as_ref());
     let mut target = match spec.addr {
         Some(addr) => Target::Tcp {

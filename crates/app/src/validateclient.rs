@@ -79,9 +79,7 @@ pub fn query_validate(host: String) -> ValidateAnswer {
     // `query_doctor` do: a load failure just means no stored credential, not a fatal. The
     // configured `endpoint` cannot win here — `resolve_target` prefers the explicit target, and
     // this command always has one.
-    let config = default_config_path()
-        .ok()
-        .and_then(|p| crate::load_quiet(p).ok());
+    let config = default_config_path().ok().and_then(crate::load_quiet);
     let spec = resolve_target(Some(host), config.as_ref());
     let Some(addr) = spec.addr else {
         // Unreachable in practice: `resolve_target` yields `None` only with no target and no

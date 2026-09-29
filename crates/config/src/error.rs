@@ -1400,6 +1400,31 @@ pub enum ConfigError {
         /// Line of the second binding.
         line: usize,
     },
+
+    /// A fault the config language v2 pipeline (`afkd_lang`, ADR-0083) reports: a
+    /// load, name, type or schema error, or a construct the runtime model cannot hold
+    /// (lang-v2 §18). Carried **already rendered** — the §18.1 block and its JSON object —
+    /// because the source text a v2 diagnostic is rendered against lives in the loaded
+    /// program, which is gone once the load returns. `Display` is the §18.1 headline,
+    /// `file:line:col: error: message`, the one line a run-path or reload narration has
+    /// room for.
+    #[error("{}", headline(rendered))]
+    Lang {
+        /// The line the diagnostic starts on.
+        line: usize,
+        /// The message alone, without location or severity.
+        message: String,
+        /// The §18.1 text form: headline, source line, carets, hints and notes.
+        rendered: String,
+        /// The §18.1 JSON form, one compact object.
+        json: String,
+    },
+}
+
+/// The first line of a rendered §18.1 diagnostic: its `file:line:col: severity: message`
+/// headline.
+pub(crate) fn headline(rendered: &str) -> &str {
+    rendered.lines().next().unwrap_or_default()
 }
 
 impl ConfigError {
@@ -1563,7 +1588,8 @@ impl ConfigError {
             | ConfigError::KeyUnknownToken { line, .. }
             | ConfigError::KeySequenceUnsupported { line, .. }
             | ConfigError::KeyCtrlUppercase { line, .. }
-            | ConfigError::KeyCollision { line, .. } => Some(*line),
+            | ConfigError::KeyCollision { line, .. }
+            | ConfigError::Lang { line, .. } => Some(*line),
         }
     }
 
@@ -1905,6 +1931,8 @@ impl ConfigError {
                 scope,
                 ..
             } => format!("Key `{key}` is bound to both `{first}` and `{second}` in `{scope}`"),
+            // v2's own wording (§18.1), which a card shows as the rendered block.
+            ConfigError::Lang { message, .. } => message.clone(),
         }
     }
 
@@ -2235,6 +2263,8 @@ impl ConfigError {
                 chord.to_ascii_lowercase()
             ),
             ConfigError::KeyCollision { .. } => "Rebind one of the two actions".to_string(),
+            // The hints ride inside the rendered block.
+            ConfigError::Lang { .. } => String::new(),
         }
     }
 }
@@ -3513,11 +3543,12 @@ mod tests {
             ConfigError::KeySequenceUnsupported { .. } => "KeySequenceUnsupported",
             ConfigError::KeyCtrlUppercase { .. } => "KeyCtrlUppercase",
             ConfigError::KeyCollision { .. } => "KeyCollision",
+            ConfigError::Lang { .. } => "Lang",
         }
     }
 
     /// The number of [`ConfigError`] variants [`specimens`] must witness.
-    const VARIANT_COUNT: usize = 87;
+    const VARIANT_COUNT: usize = 88;
 
     /// The five **path-located** variants: [`ConfigError::line`] answers `None` and a
     /// [`Finding`](crate::Finding) renders their location as the bare path.
@@ -4142,6 +4173,12 @@ mod tests {
                 scope: "global".into(),
                 line: 64,
             },
+            ConfigError::Lang {
+                line: 3,
+                message: "unknown name \"sya\"".into(),
+                rendered: "媒体/ingest.conf:3:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n".into(),
+                json: "{}".into(),
+            },
         ]
     }
 
@@ -4231,10 +4268,17 @@ mod tests {
     /// exhaustive matches on `self`, so an unworded variant fails to **compile** long
     /// before it can fail this walk (the count assert in the catalogue test above only
     /// catches a *removed* specimen, never a missing one).
+    ///
+    /// A `Lang` fault is the one exemption: its message is v2's own §18.1 wording
+    /// (lowercase, like a compiler's), and a card shows it as the rendered block, never
+    /// in the aligned columns this convention governs.
     #[test]
     fn every_error_variant_words_its_card_to_the_prose_convention() {
         for error in specimens() {
             let tag = tag(&error);
+            if tag == "Lang" {
+                continue;
+            }
             crate::report::assert_card_prose(tag, "card_message", &error.card_message());
             crate::report::assert_card_prose(tag, "fix_note", &error.fix_note());
         }

@@ -415,7 +415,8 @@ fn the_scratch_lint_and_the_composer_read_the_same_lines() {
         });
 
         // Surface 2 — the composer, over the same loaded definition.
-        let config = afkd_app::load(&path).unwrap_or_else(|e| panic!("{label} parses: {e:?}"));
+        let config = afkd_app::load(&path, &afkd_app::ProviderRegistry::builtin())
+            .unwrap_or_else(|e| panic!("{label} parses: {e:?}"));
         let sandbox = config
             .sandboxes
             .iter()
