@@ -1,4 +1,4 @@
-// afkd.conf
+// main.afkd
 package main
 
 import "afkd"

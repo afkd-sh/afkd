@@ -39,7 +39,7 @@ git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
 # provides the `afkd` command
 cargo install --path crates/cli
-# seeds ~/.config/afkd/afkd.conf, then supervises
+# seeds ~/.config/afkd/main.afkd, then supervises
 afkd
 ```
 
@@ -51,7 +51,7 @@ any work still in flight.
 
 ## What the first run did
 
-**It seeded a config.** `~/.config/afkd/afkd.conf` did not exist, so afkd wrote it
+**It seeded a config.** `~/.config/afkd/main.afkd` did not exist, so afkd wrote it
 from its built-in template and loaded that. Open it — the file is a walkthrough of
 the whole language, with one live service at the top and a densely commented tour
 of every construct beneath it, all commented out so a fresh install does nothing
@@ -66,7 +66,8 @@ you have seen it, replace it with your own.
 
 **It created two directories.** afkd splits its files across two XDG base
 directories: your **config** (`~/.config/afkd`, or `$XDG_CONFIG_HOME/afkd`) holds
-`afkd.conf`, anything it `include`s, and your own `skills/`; its **state**
+`main.afkd` and its packages (or a v1 `afkd.conf` and anything it `include`s), and your
+own `skills/`; its **state**
 (`~/.local/state/afkd`, or `$XDG_STATE_HOME/afkd`) holds the run lock, the control
 socket, the daemon log, and one directory per run under `runs/`. The
 [CLI reference](cli.md#where-afkd-keeps-its-files) has the full table.
@@ -83,7 +84,7 @@ service in `[brackets]`, then the event. Here is a first run, start to `Ctrl-C`
 welcome - interval trigger, in /tmp
 260822 16:55:27.740 socket bound: path=/home/you/.local/state/afkd/sock
 afkd: supervising 1 service(s) - Ctrl-C to stop
-260822 16:55:27.740 started: version=0.2.0 pid=1019740 config=/home/you/.config/afkd/afkd.conf
+260822 16:55:27.740 started: version=0.2.0 pid=1019740 config=/home/you/.config/afkd/main.afkd
 260822 16:55:27.740 loaded: armed=welcome parked=(none)
 260822 16:55:27.740 [welcome] [RUN] run_cmd: echo 'afkd is installed and running. …'
 260822 16:55:27.741 [welcome] [OK] run_cmd: echo 'afkd is installed and running. …' (exit 0, 0ms)

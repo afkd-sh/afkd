@@ -8,10 +8,10 @@
 //! The text form is the spec's, line for line:
 //!
 //! ```text
-//! afkd/selfdev.conf:112:5: error: unknown name "buidler"
+//! afkd/selfdev.afkd:112:5: error: unknown name "buidler"
 //!     buidler <- fs.read("#{PROMPTS}/#{build}")
 //!     ^^^^^^^
-//!   hint: did you mean "builder" (afkd/selfdev.conf:41)?
+//!   hint: did you mean "builder" (afkd/selfdev.afkd:41)?
 //! ```
 //!
 //! The JSON form (`--log-format json`) is one object per diagnostic with the same
@@ -225,7 +225,9 @@ impl Label {
         }
     }
 
-    /// The message with its location, if any, as `(path:line)`.
+    /// The message with its location, if any, as `(path:line)`. The location goes
+    /// before closing sentence punctuation, so a question reads
+    /// `did you mean "builder" (afkd/selfdev.afkd:41)?` as §18.1 shows.
     fn text(&self, file: &SourceFile) -> String {
         let Some(at) = self.at else {
             return self.message.clone();

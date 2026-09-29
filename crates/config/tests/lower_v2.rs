@@ -14,9 +14,9 @@ use afkd_lang::schema::{Key, KindSchema, PluginSchema, Schema, Schemas, Timing, 
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
 
 /// §20.5's v2 half, the fixture the lang crate type-checks: one copy of it.
-const BEFORE_AFTER_V2: &str = include_str!("../../lang/tests/fixtures/before_after.conf");
+const BEFORE_AFTER_V2: &str = include_str!("../../lang/tests/fixtures/before_after.afkd");
 const BEFORE_AFTER_V1: &str = include_str!("fixtures/before_after_v1.conf");
-const WIDE_V2: &str = include_str!("fixtures/wide_v2.conf");
+const WIDE_V2: &str = include_str!("fixtures/wide_v2.afkd");
 const WIDE_V1: &str = include_str!("fixtures/wide_v1.conf");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
@@ -77,14 +77,14 @@ fn installed(dir: &Path) -> Vec<InstalledPlugin> {
     }]
 }
 
-/// `src` as an `afkd.conf`, lowered by [`lower_dir`].
+/// `src` as a `main.afkd`, lowered by [`lower_dir`].
 fn try_v2(src: &str, vars: &[(&str, &str)]) -> Result<Config, String> {
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("afkd.conf"), src).expect("write afkd.conf");
+    fs::write(dir.path().join("main.afkd"), src).expect("write main.afkd");
     lower_dir(dir.path(), vars)
 }
 
-/// `dir`'s `afkd.conf`, loaded, resolved, checked and built by `afkd_lang` under the
+/// `dir`'s `main.afkd`, loaded, resolved, checked and built by `afkd_lang` under the
 /// environment `vars`, then lowered: the lowering's errors, or the build's rendered.
 fn lower_dir(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, String> {
     let installed = installed(dir);
@@ -92,7 +92,7 @@ fn lower_dir(dir: &Path, vars: &[(&str, &str)]) -> Result<Config, String> {
         installed: &installed,
         runs_dir: None,
     };
-    let program = afkd_lang::load(&dir.join("afkd.conf"), &load);
+    let program = afkd_lang::load(&dir.join("main.afkd"), &load);
     let vars: BTreeMap<String, String> = vars
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -291,13 +291,13 @@ fn package_identities_name_the_model() {
         fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
         fs::write(path, text).expect("write");
     };
-    write("afkd.conf", "package main\n\nimport \"afkd\"\n");
+    write("main.afkd", "package main\n\nimport \"afkd\"\n");
     write(
-        "shared/queues.conf",
+        "shared/queues.afkd",
         "package shared\n\ndevelop :: queue { slots 3 }\n",
     );
     write(
-        "afkd/develop.conf",
+        "afkd/develop.afkd",
         "package afkd\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =

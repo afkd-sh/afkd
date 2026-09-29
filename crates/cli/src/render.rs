@@ -2535,12 +2535,12 @@ mod tests {
     /// wraps or measures it shows up.
     fn lang_finding() -> Finding {
         err_finding(
-            "/home/ops/.config/afkd/tools/媒体.conf",
+            "/home/ops/.config/afkd/tools/媒体.afkd",
             ConfigError::Lang {
                 line: 4,
                 message: "unknown name \"sya\"".into(),
-                rendered: "tools/媒体.conf:4:5: error: unknown name \"sya\"\n    sya(\"héllo wörld ✓ 日本\")\n    ^^^\n  hint: did you mean \"say\"? (tools/媒体.conf:2)\n".into(),
-                json: r#"{"file":"tools/媒体.conf","line":4,"col":5,"end_line":4,"end_col":8,"severity":"error","message":"unknown name \"sya\"","source":"    sya(\"héllo wörld ✓ 日本\")","hints":["did you mean \"say\"? (tools/媒体.conf:2)"],"notes":[]}"#.into(),
+                rendered: "tools/媒体.afkd:4:5: error: unknown name \"sya\"\n    sya(\"héllo wörld ✓ 日本\")\n    ^^^\n  hint: did you mean \"say\"? (tools/媒体.afkd:2)\n".into(),
+                json: r#"{"file":"tools/媒体.afkd","line":4,"col":5,"end_line":4,"end_col":8,"severity":"error","message":"unknown name \"sya\"","source":"    sya(\"héllo wörld ✓ 日本\")","hints":["did you mean \"say\"? (tools/媒体.afkd:2)"],"notes":[]}"#.into(),
             },
         )
     }
@@ -2632,11 +2632,11 @@ mod tests {
 
     #[test]
     fn doctor_prints_a_v2_warning_as_its_block_or_its_json() {
-        let rendered = "tools/媒体.conf:1:1: warning: package 媒体 is never imported\npackage 媒体\n^^^^^^^^^^^\n";
-        let json = r#"{"file":"tools/媒体.conf","line":1,"severity":"warning"}"#;
+        let rendered = "tools/媒体.afkd:1:1: warning: package 媒体 is never imported\npackage 媒体\n^^^^^^^^^^^\n";
+        let json = r#"{"file":"tools/媒体.afkd","line":1,"severity":"warning"}"#;
         let warnings = vec![
             ConfigWarning::Lang {
-                file: std::path::PathBuf::from("/cfg/tools/媒体.conf"),
+                file: std::path::PathBuf::from("/cfg/tools/媒体.afkd"),
                 line: 1,
                 message: "package 媒体 is never imported".into(),
                 rendered: rendered.into(),

@@ -2416,7 +2416,7 @@ mod tests {
 
     /// The pre-run hook's failure, as `PluginUnits` spells one: wide text, a dash.
     const ON_CLAIM_FAULT: &str =
-        "on_claim failed for acme/widgets#7: afkd.conf:9: @acme/kanban.move_to: no such list — 看板";
+        "on_claim failed for acme/widgets#7: main.afkd:9: @acme/kanban.move_to: no such list — 看板";
 
     #[test]
     fn a_failing_pre_run_hook_runs_no_attempt_and_gives_the_claim_back() {

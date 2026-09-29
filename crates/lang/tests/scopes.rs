@@ -6,14 +6,14 @@ mod support;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `afkd` holds the files under test.
-const MAIN: (&str, &str) = ("afkd.conf", "package main\nimport \"afkd\"\n");
+const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"afkd\"\n");
 
 #[test]
 fn with_takes_a_scope_and_only_with_does() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/with.conf",
+            "afkd/with.afkd",
             r##"package afkd
 
 jail :: sandbox { network none }
@@ -40,17 +40,17 @@ scoped :: proc() {
         dir.path(),
         &[],
         &[],
-        r#"afkd/with.conf:6:8: error: with takes a scope, found int
+        r#"afkd/with.afkd:6:8: error: with takes a scope, found int
   with 3 {
        ^
-afkd/with.conf:9:8: error: with takes a scope, found result
+afkd/with.afkd:9:8: error: with takes a scope, found result
   with sh("make") {
        ^^^^^^^^^^
-afkd/with.conf:12:3: error: a scope is valid only directly after with
+afkd/with.afkd:12:3: error: a scope is valid only directly after with
   git.worktree("origin/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("origin/master") { … }
-afkd/with.conf:13:9: error: a scope is valid only directly after with
+afkd/with.afkd:13:9: error: a scope is valid only directly after with
   wt := git.worktree("origin/master")
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("origin/master") { … }
@@ -63,7 +63,7 @@ fn a_parallel_branch_assigns_only_its_own_locals() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/parallel.conf",
+            "afkd/parallel.afkd",
             r##"package afkd
 
 fanout :: proc(xs: list[string], total: int) {
@@ -92,25 +92,25 @@ fanout :: proc(xs: list[string], total: int) {
         dir.path(),
         &[],
         &[],
-        r#"afkd/parallel.conf:7:5: error: a parallel branch cannot assign count, declared outside it
+        r#"afkd/parallel.afkd:7:5: error: a parallel branch cannot assign count, declared outside it
     count = 1
     ^^^^^
-  note: count is declared here (afkd/parallel.conf:4)
+  note: count is declared here (afkd/parallel.afkd:4)
   hint: declare a local in the branch with :=, or assign after the parallel
-afkd/parallel.conf:8:5: error: a parallel branch cannot assign m, declared outside it
+afkd/parallel.afkd:8:5: error: a parallel branch cannot assign m, declared outside it
     m.done = 2
     ^^^^^^
-  note: m is declared here (afkd/parallel.conf:5)
+  note: m is declared here (afkd/parallel.afkd:5)
   hint: declare a local in the branch with :=, or assign after the parallel
-afkd/parallel.conf:13:5: error: a parallel branch cannot assign total, declared outside it
+afkd/parallel.afkd:13:5: error: a parallel branch cannot assign total, declared outside it
     total += 1
     ^^^^^
-  note: total is declared here (afkd/parallel.conf:3)
+  note: total is declared here (afkd/parallel.afkd:3)
   hint: declare a local in the branch with :=, or assign after the parallel
-afkd/parallel.conf:16:5: error: a parallel branch cannot assign count, declared outside it
+afkd/parallel.afkd:16:5: error: a parallel branch cannot assign count, declared outside it
     count += 1
     ^^^^^
-  note: count is declared here (afkd/parallel.conf:4)
+  note: count is declared here (afkd/parallel.afkd:4)
   hint: declare a local in the branch with :=, or assign after the parallel
 "#,
     );
@@ -121,7 +121,7 @@ fn return_and_break_stay_inside_a_branch() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/leave.conf",
+            "afkd/leave.afkd",
             r##"package afkd
 
 early :: proc(xs: list[string]) {
@@ -146,16 +146,16 @@ early :: proc(xs: list[string]) {
         dir.path(),
         &[],
         &[],
-        r#"afkd/leave.conf:6:7: error: break cannot leave a parallel branch
+        r#"afkd/leave.afkd:6:7: error: break cannot leave a parallel branch
       break
       ^^^^^
-afkd/leave.conf:7:7: error: return cannot leave a parallel branch
+afkd/leave.afkd:7:7: error: return cannot leave a parallel branch
       return
       ^^^^^^
-afkd/leave.conf:14:5: error: break cannot leave a parallel branch
+afkd/leave.afkd:14:5: error: break cannot leave a parallel branch
     break
     ^^^^^
-afkd/leave.conf:16:3: error: break outside a for
+afkd/leave.afkd:16:3: error: break outside a for
   break
   ^^^^^
 "#,
@@ -167,7 +167,7 @@ fn every_slot_wrapped_in_one_scope_belongs_in_the_service() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/slots.conf",
+            "afkd/slots.afkd",
             r##"package afkd
 import "@test/kanban"
 
@@ -237,11 +237,11 @@ different :: service(manual) {
         dir.path(),
         &installed,
         &[],
-        r#"afkd/slots.conf:7:1: error: every slot of service "wrapped" runs inside the same sandbox(jail)
+        r#"afkd/slots.afkd:7:1: error: every slot of service "wrapped" runs inside the same sandbox(jail)
 wrapped :: service(manual) {
 ^^^^^^^
   hint: use the service's sandbox setting, which applies the sandbox to every slot
-afkd/slots.conf:20:1: error: every slot of service "overlaid" runs inside the same env.vars({ LOG: "debug", MODE: "日本" })
+afkd/slots.afkd:20:1: error: every slot of service "overlaid" runs inside the same env.vars({ LOG: "debug", MODE: "日本" })
 overlaid :: service(kanban) {
 ^^^^^^^^
   hint: use the service's env setting, which applies the env overlay to every slot

@@ -35,7 +35,7 @@ fn the_specs_example_renders_byte_for_byte() {
             _ => "// filler\n",
         });
     }
-    let file = SourceFile::new("afkd/selfdev.conf", text);
+    let file = SourceFile::new("afkd/selfdev.afkd", text);
     let at = |word: &str| {
         let start = file.text().find(word).expect("in the fixture");
         Span::new(start, start + word.len())
@@ -58,10 +58,10 @@ fn a_warning_and_labels_with_and_without_a_location() {
         .hint("raise it");
     assert_eq!(
         diag.render(&file),
-        "kanban/main.conf:2:10: warning: every is shorter than poll
+        "kanban/main.afkd:2:10: warning: every is shorter than poll
 every :: 2m
          ^^
-  note: poll is set here (kanban/main.conf:1).
+  note: poll is set here (kanban/main.afkd:1).
   hint: raise it
 "
     );
@@ -77,11 +77,11 @@ fn carets_sit_under_the_span_past_tabs_and_wide_glyphs() {
     let crab = src.find('🦀').unwrap();
     assert_eq!(
         Diagnostic::error(Span::new(x, x + 1), "m").render(&file),
-        "kanban/main.conf:1:12: error: m\n\t名前 := 🦀 + x\n\t             ^\n"
+        "kanban/main.afkd:1:12: error: m\n\t名前 := 🦀 + x\n\t             ^\n"
     );
     assert_eq!(
         Diagnostic::error(Span::new(crab, crab + '🦀'.len_utf8()), "m").render(&file),
-        "kanban/main.conf:1:8: error: m\n\t名前 := 🦀 + x\n\t        ^^\n"
+        "kanban/main.afkd:1:8: error: m\n\t名前 := 🦀 + x\n\t        ^^\n"
     );
 }
 
@@ -92,20 +92,20 @@ fn a_span_past_its_line_is_clipped_and_an_empty_one_gets_one_caret() {
     // Across the newline: underlined to the end of the first line only.
     assert_eq!(
         Diagnostic::error(Span::new(5, 14), "m").render(&file),
-        "kanban/main.conf:1:6: error: m\na :: \"open\n     ^^^^^\n"
+        "kanban/main.afkd:1:6: error: m\na :: \"open\n     ^^^^^\n"
     );
     // A point mid-line, at a line end, and at the end of the file.
     assert_eq!(
         Diagnostic::error(Span::new(2, 2), "m").render(&file),
-        "kanban/main.conf:1:3: error: m\na :: \"open\n  ^\n"
+        "kanban/main.afkd:1:3: error: m\na :: \"open\n  ^\n"
     );
     assert_eq!(
         Diagnostic::error(Span::new(10, 10), "m").render(&file),
-        "kanban/main.conf:1:11: error: m\na :: \"open\n          ^\n"
+        "kanban/main.afkd:1:11: error: m\na :: \"open\n          ^\n"
     );
     assert_eq!(
         Diagnostic::error(Span::new(src.len(), src.len()), "m").render(&file),
-        "kanban/main.conf:3:1: error: m\n\n^\n"
+        "kanban/main.afkd:3:1: error: m\n\n^\n"
     );
 }
 

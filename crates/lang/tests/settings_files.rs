@@ -1,4 +1,4 @@
-//! Settings-only files (lang-v2 §16.4, §17.2): `top.conf` and plugin config files parse
+//! Settings-only files (lang-v2 §16.4, §17.2): `top.afkd` and plugin config files parse
 //! as top-level `key value` settings, and a `package` line, an import, a declaration or
 //! code in one is an error, each as the full §18.1 text a user reads.
 
@@ -6,7 +6,7 @@ use afkd_lang::ast::{ExprKind, SettingValue};
 use afkd_lang::{load_settings, parse_settings, SourceFile};
 
 /// §17.2's example, verbatim.
-const TOP_CONF: &str = r#"// ~/.config/afkd/top.conf
+const TOP_CONF: &str = r#"// ~/.config/afkd/top.afkd
 endpoint "orion:8788"
 password env.AFKD_PASSWORD
 color    truecolor
@@ -26,9 +26,9 @@ keys {
 }
 "#;
 
-/// Every diagnostic `parse_settings` raises for `src`, rendered against `top.conf`.
+/// Every diagnostic `parse_settings` raises for `src`, rendered against `top.afkd`.
 fn diagnostics(src: &str) -> String {
-    let file = SourceFile::new("top.conf", src);
+    let file = SourceFile::new("top.afkd", src);
     parse_settings(src)
         .diagnostics
         .iter()
@@ -67,7 +67,7 @@ fn the_top_conf_example_parses_clean() {
 #[test]
 fn the_plugin_config_example_parses_clean() {
     // §16.4's example.
-    let src = "// ~/.config/afkd/plugins/@examples/web_ui.conf\nport  8080\ntheme dark\ntoken env.WEB_UI_TOKEN\n";
+    let src = "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.WEB_UI_TOKEN\n";
     assert_diagnostics(src, "");
     let keys: Vec<String> = parse_settings(src)
         .body
@@ -82,18 +82,18 @@ fn the_plugin_config_example_parses_clean() {
 fn a_settings_file_has_no_package_line_or_imports() {
     assert_diagnostics(
         "package main\nendpoint \"orion:8788\"\n",
-        r#"top.conf:1:1: error: a settings file has no `package` line
+        r#"top.afkd:1:1: error: a settings file has no `package` line
 package main
 ^^^^^^^
-  hint: `top.conf` and plugin config files hold settings only
+  hint: `top.afkd` and plugin config files hold settings only
 "#,
     );
     assert_diagnostics(
         "endpoint \"orion:8788\"\nimport \"shared\"\n",
-        r#"top.conf:2:1: error: a settings file has no imports
+        r#"top.afkd:2:1: error: a settings file has no imports
 import "shared"
 ^^^^^^
-  hint: `top.conf` and plugin config files hold settings only
+  hint: `top.afkd` and plugin config files hold settings only
 "#,
     );
 }
@@ -102,7 +102,7 @@ import "shared"
 fn a_settings_file_declares_nothing() {
     assert_diagnostics(
         "PORT :: 8080\nport PORT\n",
-        r#"top.conf:1:1: error: a settings file declares nothing
+        r#"top.afkd:1:1: error: a settings file declares nothing
 PORT :: 8080
 ^^^^
   hint: write `key value`
@@ -110,7 +110,7 @@ PORT :: 8080
     );
     assert_diagnostics(
         "hooks[repo] :: 1\n",
-        r#"top.conf:1:1: error: a settings file declares nothing
+        r#"top.afkd:1:1: error: a settings file declares nothing
 hooks[repo] :: 1
 ^^^^^
   hint: write `key value`
@@ -122,7 +122,7 @@ hooks[repo] :: 1
 fn a_settings_file_holds_no_code() {
     assert_diagnostics(
         "port 8080\non_run { sh(\"make deploy\") }\n",
-        r#"top.conf:2:8: error: a settings file holds no code
+        r#"top.afkd:2:8: error: a settings file holds no code
 on_run { sh("make deploy") }
        ^^^^^^^^^^^^^^^^^^^^^
   hint: code lives in the config tree's services; this file takes `key value` settings
@@ -131,7 +131,7 @@ on_run { sh("make deploy") }
     // At any depth, and a block spanning lines is underlined to the end of its first.
     assert_diagnostics(
         "keys {\n  global {\n    quit {\n      notify(\"通知 👋\")\n    }\n  }\n}\n",
-        r#"top.conf:3:10: error: a settings file holds no code
+        r#"top.afkd:3:10: error: a settings file holds no code
     quit {
          ^
   hint: code lives in the config tree's services; this file takes `key value` settings
@@ -145,24 +145,24 @@ on_run { sh("make deploy") }
 fn a_stray_closing_brace() {
     assert_diagnostics(
         "color truecolor\n}\n",
-        "top.conf:2:1: error: unmatched `}`\n}\n^\n",
+        "top.afkd:2:1: error: unmatched `}`\n}\n^\n",
     );
 }
 
 #[test]
 fn load_settings_reads_a_file_or_finds_none() {
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("top.conf");
-    assert!(load_settings(&path, "top.conf").is_none());
+    let path = dir.path().join("top.afkd");
+    assert!(load_settings(&path, "top.afkd").is_none());
 
     std::fs::write(&path, TOP_CONF).unwrap();
-    let file = load_settings(&path, "top.conf").expect("the file is there");
-    assert_eq!(file.source.path(), "top.conf");
+    let file = load_settings(&path, "top.afkd").expect("the file is there");
+    assert_eq!(file.source.path(), "top.afkd");
     assert!(file.diagnostics.is_empty());
     assert_eq!(file.body.settings.len(), 4);
 
     std::fs::write(&path, b"color truecolor\n// caf\xe9\n").unwrap();
-    let file = load_settings(&path, "top.conf").expect("the file is there");
+    let file = load_settings(&path, "top.afkd").expect("the file is there");
     let rendered: Vec<String> = file
         .diagnostics
         .iter()
@@ -170,6 +170,6 @@ fn load_settings_reads_a_file_or_finds_none() {
         .collect();
     assert_eq!(
         rendered,
-        ["top.conf:1:1: error: the file is not UTF-8 text\n\n^\n"]
+        ["top.afkd:1:1: error: the file is not UTF-8 text\n\n^\n"]
     );
 }

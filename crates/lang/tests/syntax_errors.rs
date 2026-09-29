@@ -30,7 +30,7 @@ fn a_missing_semicolon_between_two_settings_on_one_line() {
     // §2.3's own example.
     assert_diagnostics(
         "package main\nb :: agent(claude) { model \"opus\" effort high }\n",
-        r##"kanban/main.conf:2:35: error: missing `;` between two settings on one line
+        r##"kanban/main.afkd:2:35: error: missing `;` between two settings on one line
 b :: agent(claude) { model "opus" effort high }
                                   ^^^^^^
   hint: separate them with `;`, or put each on its own line
@@ -46,7 +46,7 @@ b :: agent(claude) { model "opus" effort high }
 fn a_missing_semicolon_between_two_statements_and_two_declarations() {
     assert_diagnostics(
         "package main\nx :: service(manual) {\n  on_run { a() b() }\n}\n",
-        r##"kanban/main.conf:3:16: error: missing `;` between two statements on one line
+        r##"kanban/main.afkd:3:16: error: missing `;` between two statements on one line
   on_run { a() b() }
                ^
   hint: separate them with `;`, or put each on its own line
@@ -54,7 +54,7 @@ fn a_missing_semicolon_between_two_statements_and_two_declarations() {
     );
     assert_diagnostics(
         "package main\nA :: 1 B :: 2\n",
-        r##"kanban/main.conf:2:8: error: missing `;` between two declarations on one line
+        r##"kanban/main.afkd:2:8: error: missing `;` between two declarations on one line
 A :: 1 B :: 2
        ^
   hint: separate them with `;`, or put each on its own line
@@ -66,7 +66,7 @@ A :: 1 B :: 2
 fn a_missing_comma_in_a_list_a_map_arguments_and_parameters() {
     assert_diagnostics(
         "package main\nX :: [ \"Bash\" \"Edit\" ]\n",
-        r##"kanban/main.conf:2:15: error: missing `,` between list items
+        r##"kanban/main.afkd:2:15: error: missing `,` between list items
 X :: [ "Bash" "Edit" ]
               ^^^^^^
   hint: separate list items with `,`
@@ -74,7 +74,7 @@ X :: [ "Bash" "Edit" ]
     );
     assert_diagnostics(
         "package main\nX :: { a: 1 b: 2 }\n",
-        r##"kanban/main.conf:2:13: error: missing `,` between map entries
+        r##"kanban/main.afkd:2:13: error: missing `,` between map entries
 X :: { a: 1 b: 2 }
             ^
   hint: separate map entries with `,`
@@ -82,7 +82,7 @@ X :: { a: 1 b: 2 }
     );
     assert_diagnostics(
         "package main\np :: proc() {\n  sh(\"x\" timeout=5m)\n}\n",
-        r##"kanban/main.conf:3:10: error: missing `,` between arguments
+        r##"kanban/main.afkd:3:10: error: missing `,` between arguments
   sh("x" timeout=5m)
          ^^^^^^^
   hint: separate arguments with `,`
@@ -90,7 +90,7 @@ X :: { a: 1 b: 2 }
     );
     assert_diagnostics(
         "package main\np :: proc(a: int ~b: int) { }\n",
-        r##"kanban/main.conf:2:18: error: missing `,` between parameters
+        r##"kanban/main.afkd:2:18: error: missing `,` between parameters
 p :: proc(a: int ~b: int) { }
                  ^
   hint: separate parameters with `,`
@@ -107,15 +107,15 @@ p :: proc(a: int ~b: int) { }
 fn a_trailing_comma_on_one_line() {
     assert_diagnostics(
         "package main\nX :: [ 1, 2, ]\nY :: { a: 1, }\np :: proc() { f(1, 2,) }\n",
-        r##"kanban/main.conf:2:12: error: trailing `,` in a one-line list
+        r##"kanban/main.afkd:2:12: error: trailing `,` in a one-line list
 X :: [ 1, 2, ]
            ^
   hint: drop it; only a list spanning lines ends in `,`
-kanban/main.conf:3:12: error: trailing `,` in a one-line map
+kanban/main.afkd:3:12: error: trailing `,` in a one-line map
 Y :: { a: 1, }
            ^
   hint: drop it; only a map spanning lines ends in `,`
-kanban/main.conf:4:21: error: trailing `,` in a one-line argument list
+kanban/main.afkd:4:21: error: trailing `,` in a one-line argument list
 p :: proc() { f(1, 2,) }
                     ^
   hint: drop it; only an argument list spanning lines ends in `,`
@@ -143,19 +143,19 @@ p :: proc(
 ";
     assert_diagnostics(
         src,
-        r##"kanban/main.conf:4:4: error: missing trailing `,` in a multi-line list
+        r##"kanban/main.afkd:4:4: error: missing trailing `,` in a multi-line list
   2
    ^
   hint: a list spanning lines ends every item with `,`, the last one included
-kanban/main.conf:7:7: error: missing trailing `,` in a multi-line map
+kanban/main.afkd:7:7: error: missing trailing `,` in a multi-line map
   a: 1
       ^
   hint: a map spanning lines ends every item with `,`, the last one included
-kanban/main.conf:10:9: error: missing trailing `,` in a multi-line parameter list
+kanban/main.afkd:10:9: error: missing trailing `,` in a multi-line parameter list
   a: int
         ^
   hint: a parameter list spanning lines ends every item with `,`, the last one included
-kanban/main.conf:13:6: error: missing trailing `,` in a multi-line argument list
+kanban/main.afkd:13:6: error: missing trailing `,` in a multi-line argument list
     1
      ^
   hint: an argument list spanning lines ends every item with `,`, the last one included
@@ -196,11 +196,11 @@ X :: [ [
     // comma; and only the inner list is multi-line when the outer one is not.
     assert_diagnostics(
         "package main\nX :: [\n  a,\n  b ]\nY :: [ [\n  1,\n  2 ], 3 ]\n",
-        r##"kanban/main.conf:4:4: error: missing trailing `,` in a multi-line list
+        r##"kanban/main.afkd:4:4: error: missing trailing `,` in a multi-line list
   b ]
    ^
   hint: a list spanning lines ends every item with `,`, the last one included
-kanban/main.conf:7:4: error: missing trailing `,` in a multi-line list
+kanban/main.afkd:7:4: error: missing trailing `,` in a multi-line list
   2 ], 3 ]
    ^
   hint: a list spanning lines ends every item with `,`, the last one included
@@ -212,11 +212,11 @@ kanban/main.conf:7:4: error: missing trailing `,` in a multi-line list
 fn a_chained_comparison() {
     assert_diagnostics(
         "package main\nX :: a < b < c\np :: proc() {\n  if a == b != c { }\n}\n",
-        r##"kanban/main.conf:2:6: error: comparisons do not chain
+        r##"kanban/main.afkd:2:6: error: comparisons do not chain
 X :: a < b < c
      ^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
-kanban/main.conf:4:6: error: comparisons do not chain
+kanban/main.afkd:4:6: error: comparisons do not chain
   if a == b != c { }
      ^^^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
@@ -245,15 +245,15 @@ fn three_errors_in_three_declarations_are_all_reported() {
     let src = "package main\nX :: [ 1 2 ]\nY :: 1 2\nZ :: a < b < c\nOK :: 3\n";
     assert_diagnostics(
         src,
-        r##"kanban/main.conf:2:10: error: missing `,` between list items
+        r##"kanban/main.afkd:2:10: error: missing `,` between list items
 X :: [ 1 2 ]
          ^
   hint: separate list items with `,`
-kanban/main.conf:3:8: error: missing `;` between two declarations on one line
+kanban/main.afkd:3:8: error: missing `;` between two declarations on one line
 Y :: 1 2
        ^
   hint: separate them with `;`, or put each on its own line
-kanban/main.conf:4:6: error: comparisons do not chain
+kanban/main.afkd:4:6: error: comparisons do not chain
 Z :: a < b < c
      ^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
@@ -276,15 +276,15 @@ q :: proc() { }
 ";
     assert_diagnostics(
         src,
-        r##"kanban/main.conf:3:12: error: missing `,` between list items
+        r##"kanban/main.afkd:3:12: error: missing `,` between list items
   x := [ 1 2 ]
            ^
   hint: separate list items with `,`
-kanban/main.conf:4:7: error: missing `;` between two statements on one line
+kanban/main.afkd:4:7: error: missing `;` between two statements on one line
   a() b()
       ^
   hint: separate them with `;`, or put each on its own line
-kanban/main.conf:5:8: error: comparisons do not chain
+kanban/main.afkd:5:8: error: comparisons do not chain
   y := a < b < c
        ^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
@@ -307,15 +307,15 @@ q :: proc()
 fn a_lexical_error_is_not_reported_again_by_the_parser() {
     assert_diagnostics(
         "package main\nx :: 1_ + 2\ny :: 1h30m 2\n",
-        r##"kanban/main.conf:2:6: error: invalid number `1_`
+        r##"kanban/main.afkd:2:6: error: invalid number `1_`
 x :: 1_ + 2
      ^^
   hint: `_` goes between two digits, as in `1_000`
-kanban/main.conf:3:6: error: invalid duration `1h30m`
+kanban/main.afkd:3:6: error: invalid duration `1h30m`
 y :: 1h30m 2
      ^^^^^
   hint: a duration has one unit: write `90m`
-kanban/main.conf:3:12: error: missing `;` between two declarations on one line
+kanban/main.afkd:3:12: error: missing `;` between two declarations on one line
 y :: 1h30m 2
            ^
   hint: separate them with `;`, or put each on its own line
@@ -324,7 +324,7 @@ y :: 1h30m 2
     // An unterminated `#{` is the lexer's error alone.
     assert_diagnostics(
         "package main\nY :: \"#{a b\"\n",
-        r##"kanban/main.conf:2:7: error: unterminated interpolation
+        r##"kanban/main.afkd:2:7: error: unterminated interpolation
 Y :: "#{a b"
       ^^
   hint: close it with `}` on the same line; `##{` writes a literal `#{`
@@ -338,7 +338,7 @@ fn a_broken_header_skips_its_whole_body() {
     let src = "package main\nx :: service(y) z {\n  a b c\n  d e\n}\nok :: 1\n";
     assert_diagnostics(
         src,
-        r##"kanban/main.conf:2:17: error: missing `;` between two declarations on one line
+        r##"kanban/main.afkd:2:17: error: missing `;` between two declarations on one line
 x :: service(y) z {
                 ^
   hint: separate them with `;`, or put each on its own line
@@ -351,7 +351,7 @@ x :: service(y) z {
 fn an_unclosed_bracket_points_at_its_opener() {
     assert_diagnostics(
         "package main\np :: proc() {\n  if ready { }\n",
-        r##"kanban/main.conf:2:13: error: unclosed `{`
+        r##"kanban/main.afkd:2:13: error: unclosed `{`
 p :: proc() {
             ^
   hint: close it with `}`
@@ -359,7 +359,7 @@ p :: proc() {
     );
     assert_diagnostics(
         "package main\np :: proc() {\n  sh(\"make\"\n}\nq :: 1\n",
-        r##"kanban/main.conf:3:5: error: unclosed `(`
+        r##"kanban/main.afkd:3:5: error: unclosed `(`
   sh("make"
     ^
   hint: close it with `)`
@@ -367,10 +367,10 @@ p :: proc() {
     );
     assert_diagnostics(
         "package main\n}\nx :: f())\n",
-        r##"kanban/main.conf:2:1: error: unmatched `}`
+        r##"kanban/main.afkd:2:1: error: unmatched `}`
 }
 ^
-kanban/main.conf:3:9: error: unmatched `)`
+kanban/main.afkd:3:9: error: unmatched `)`
 x :: f())
         ^
 "##,
@@ -391,7 +391,7 @@ p :: proc() {
 ";
     assert_diagnostics(
         src,
-        r##"kanban/main.conf:6:3: error: `else` must follow `}` on the same line
+        r##"kanban/main.afkd:6:3: error: `else` must follow `}` on the same line
   else {
   ^^^^
   hint: write `} else {`
@@ -403,7 +403,7 @@ p :: proc() {
     );
     assert_diagnostics(
         "package main\np :: proc() { else { } }\n",
-        r##"kanban/main.conf:2:15: error: `else` without `if`
+        r##"kanban/main.afkd:2:15: error: `else` without `if`
 p :: proc() { else { } }
               ^^^^
   hint: `else` follows an `if` block's `}` on the same line
@@ -415,7 +415,7 @@ p :: proc() { else { } }
 fn the_package_and_import_lines() {
     assert_diagnostics(
         "x :: 1\n",
-        r##"kanban/main.conf:1:1: error: missing `package` line
+        r##"kanban/main.afkd:1:1: error: missing `package` line
 x :: 1
 ^
   hint: every config file begins with `package <name>`
@@ -423,7 +423,7 @@ x :: 1
     );
     assert_diagnostics(
         "package afkd\nimport \"shared\" as s\nimport \"@test/kanban\" as board\n",
-        r##"kanban/main.conf:2:17: error: a package import cannot be renamed
+        r##"kanban/main.afkd:2:17: error: a package import cannot be renamed
 import "shared" as s
                 ^^^^
   hint: a package keeps the name its `package` line gives it; `as` renames a plugin import, `import "@scope/name" as x`
@@ -431,7 +431,7 @@ import "shared" as s
     );
     assert_diagnostics(
         "package main\nx :: 1\nimport \"shared\"\n",
-        r##"kanban/main.conf:3:1: error: imports come before any declaration
+        r##"kanban/main.afkd:3:1: error: imports come before any declaration
 import "shared"
 ^^^^^^
   hint: move it up, under the `package` line
@@ -439,7 +439,7 @@ import "shared"
     );
     assert_diagnostics(
         "package main\nimport \"#{name}\"\n",
-        r##"kanban/main.conf:2:8: error: an import path is a plain string
+        r##"kanban/main.afkd:2:8: error: an import path is a plain string
 import "#{name}"
        ^^^^^^^^^
   hint: an import names a package or plugin; it cannot interpolate
@@ -459,7 +459,7 @@ import "#{name}"
 fn signatures_and_types() {
     assert_diagnostics(
         "package main\np :: proc(a, b: int) { }\n",
-        r##"kanban/main.conf:2:11: error: parameter `a` needs a type or a default
+        r##"kanban/main.afkd:2:11: error: parameter `a` needs a type or a default
 p :: proc(a, b: int) { }
           ^
   hint: write `a: T`, `a := default` or `a: T = default`
@@ -467,7 +467,7 @@ p :: proc(a, b: int) { }
     );
     assert_diagnostics(
         "package main\np :: proc(a: float) { }\n",
-        r##"kanban/main.conf:2:14: error: unknown type `float`
+        r##"kanban/main.afkd:2:14: error: unknown type `float`
 p :: proc(a: float) { }
              ^^^^^
   hint: the types are `int`, `bool`, `string`, `duration`, `list[T]`, `map[T]`, a choice such as `"a" | "b"`, `agent`, `agent(kind)`, `sandbox`, `queue` and `service`
@@ -475,7 +475,7 @@ p :: proc(a: float) { }
     );
     assert_diagnostics(
         "package main\np :: proc() -> \"a\" | \"#{b}\" { }\n",
-        r##"kanban/main.conf:2:22: error: a choice is a plain string
+        r##"kanban/main.afkd:2:22: error: a choice is a plain string
 p :: proc() -> "a" | "#{b}" { }
                      ^^^^^^
   hint: list the strings the type allows; they cannot interpolate
@@ -483,7 +483,7 @@ p :: proc() -> "a" | "#{b}" { }
     );
     assert_diagnostics(
         "package main\nx :: agent { model \"opus\" }\n",
-        r##"kanban/main.conf:2:12: error: expected `(` and the agent kind, as in `agent(claude)`, found `{`
+        r##"kanban/main.afkd:2:12: error: expected `(` and the agent kind, as in `agent(claude)`, found `{`
 x :: agent { model "opus" }
            ^
 "##,
@@ -494,7 +494,7 @@ x :: agent { model "opus" }
 fn statement_and_expression_forms() {
     assert_diagnostics(
         "package main\nX :: { \"#{a}\": 1 }\n",
-        r##"kanban/main.conf:2:8: error: a map key cannot interpolate
+        r##"kanban/main.afkd:2:8: error: a map key cannot interpolate
 X :: { "#{a}": 1 }
        ^^^^^^
   hint: keys are literal; set a computed key with `m[key] = value`
@@ -502,7 +502,7 @@ X :: { "#{a}": 1 }
     );
     assert_diagnostics(
         "package main\np :: proc() {\n  parallel(foo=1) { }\n}\n",
-        r##"kanban/main.conf:3:11: error: `parallel` takes only `max=N`
+        r##"kanban/main.afkd:3:11: error: `parallel` takes only `max=N`
   parallel(foo=1) { }
           ^^^^^^^
   hint: `parallel(max=2) { ... }` runs at most two branches at once
@@ -510,11 +510,11 @@ X :: { "#{a}": 1 }
     );
     assert_diagnostics(
         "package main\nX :: \"#{}\"\nY :: \"#{a b}\"\n",
-        r##"kanban/main.conf:2:7: error: empty interpolation
+        r##"kanban/main.afkd:2:7: error: empty interpolation
 X :: "#{}"
       ^^^
   hint: put the value to insert between the braces: `#{name}`
-kanban/main.conf:3:11: error: unexpected `b` in interpolation
+kanban/main.afkd:3:11: error: unexpected `b` in interpolation
 Y :: "#{a b}"
           ^
   hint: an interpolation holds one expression
@@ -522,11 +522,11 @@ Y :: "#{a b}"
     );
     assert_diagnostics(
         "package main\np :: proc() {\n  f() = 1\n  a.b := 1\n}\n",
-        r##"kanban/main.conf:3:3: error: cannot assign to this expression
+        r##"kanban/main.afkd:3:3: error: cannot assign to this expression
   f() = 1
   ^^^
   hint: assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`
-kanban/main.conf:4:3: error: `:=` declares a plain name
+kanban/main.afkd:4:3: error: `:=` declares a plain name
   a.b := 1
   ^^^
   hint: assign into a field or index with `=`
@@ -534,7 +534,7 @@ kanban/main.conf:4:3: error: `:=` declares a plain name
     );
     assert_diagnostics(
         "package main\np :: proc() { fail reason }\n",
-        r##"kanban/main.conf:2:20: error: `fail` takes a string
+        r##"kanban/main.afkd:2:20: error: `fail` takes a string
 p :: proc() { fail reason }
                    ^^^^^^
   hint: interpolate a value into the reason: `fail "#{reason}"`
@@ -542,7 +542,7 @@ p :: proc() { fail reason }
     );
     assert_diagnostics(
         "package main\nx :: sandbox { network }\n",
-        r##"kanban/main.conf:2:16: error: setting `network` has no value
+        r##"kanban/main.afkd:2:16: error: setting `network` has no value
 x :: sandbox { network }
                ^^^^^^^
   hint: write `network value` or `network { ... }`
@@ -550,7 +550,7 @@ x :: sandbox { network }
     );
     assert_diagnostics(
         "package main\nfor a, b, c in xs { }\n",
-        r##"kanban/main.conf:2:11: error: a `for` binds one or two names
+        r##"kanban/main.afkd:2:11: error: a `for` binds one or two names
 for a, b, c in xs { }
           ^
   hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
@@ -562,11 +562,11 @@ for a, b, c in xs { }
 fn a_range_or_jitter_operator_out_of_place() {
     assert_diagnostics(
         "package main\nx :: 0..<3\ny :: 1m to 2m\n",
-        r##"kanban/main.conf:2:7: error: unexpected `..<`
+        r##"kanban/main.afkd:2:7: error: unexpected `..<`
 x :: 0..<3
       ^^^
   hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
-kanban/main.conf:3:9: error: unexpected `to`
+kanban/main.afkd:3:9: error: unexpected `to`
 y :: 1m to 2m
         ^^
   hint: `to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`

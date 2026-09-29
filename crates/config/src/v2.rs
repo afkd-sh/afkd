@@ -2,12 +2,12 @@
 //! produces: the one [`LoadOutcome`] every surface already renders, so the app needs a
 //! language switch at its one load seam and nothing downstream of it.
 //!
-//! [`is_v2_source`] is the switch: an entry file whose first line that is not blank or a
-//! comment opens `package` is v2. [`load_v2`] runs `afkd_lang`'s pipeline over it (load,
+//! The switch is the entry file's extension, which the app's load seam reads: a `.afkd`
+//! entry file is v2. [`load_v2`] runs `afkd_lang`'s pipeline over it (load,
 //! resolve, check, then build) and [`lower`](crate::lower()) over the result, turning each
 //! diagnostic into a [`Finding`] or [`ConfigWarning`] that carries its §18.1 rendering,
 //! since the source text it is rendered against is gone once the load returns.
-//! [`load_top`] reads the client's `top.conf` (§17.2).
+//! [`load_top`] reads the client's `top.afkd` (§17.2).
 //!
 //! Decisions the spec leaves to this seam:
 //! - **Every error, one pass.** Load, resolve and check each report what they find, and
@@ -30,52 +30,6 @@ use crate::lower::{lower, lower_top, LowerError};
 use crate::model::TopSetting;
 use crate::report::{Finding, LoadOutcome};
 use crate::warning::ConfigWarning;
-
-/// Whether `text`, an entry file's contents, is config language v2 (lang-v2 §21.3): its
-/// first line that is not blank, a `//` or `#` comment (a `#!` line included) or inside
-/// a `/* … */` block comment starts with the word `package`.
-pub fn is_v2_source(text: &str) -> bool {
-    let mut depth = 0usize;
-    for line in text.lines() {
-        let mut rest = line.trim();
-        loop {
-            if depth > 0 {
-                let open = rest.find("/*");
-                let close = rest.find("*/");
-                match (open, close) {
-                    (Some(o), Some(c)) if o < c => {
-                        depth += 1;
-                        rest = &rest[o + 2..];
-                    }
-                    (_, Some(c)) => {
-                        depth -= 1;
-                        rest = rest[c + 2..].trim_start();
-                    }
-                    (Some(o), None) => {
-                        depth += 1;
-                        rest = &rest[o + 2..];
-                    }
-                    (None, None) => rest = "",
-                }
-                if rest.is_empty() {
-                    break;
-                }
-            } else if let Some(after) = rest.strip_prefix("/*") {
-                depth = 1;
-                rest = after;
-            } else {
-                break;
-            }
-        }
-        if rest.is_empty() || rest.starts_with("//") || rest.starts_with('#') {
-            continue;
-        }
-        return rest
-            .strip_prefix("package")
-            .is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace));
-    }
-    false
-}
 
 /// What [`load_v2`] needs besides the entry file.
 pub struct V2Options<'a> {
@@ -149,7 +103,7 @@ pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     outcome
 }
 
-/// The client settings `top.conf` holds (§17.2), lowered as a v1 config's `top`/`keys`.
+/// The client settings `top.afkd` holds (§17.2), lowered as a v1 config's `top`/`keys`.
 #[derive(Debug, Default)]
 pub struct TopConf {
     /// `endpoint`, `password` and `color`, as a v1 `top { … }` block; `None` when the file
@@ -162,7 +116,7 @@ pub struct TopConf {
     pub color_fault: Option<String>,
 }
 
-/// Reads `top.conf` at `path` (§17.2), reading `env.NAME` from `env`. No file is the
+/// Reads `top.afkd` at `path` (§17.2), reading `env.NAME` from `env`. No file is the
 /// defaults. A bad `color` alone is set aside ([`TopConf::color_fault`]); any other fault
 /// is `Err` with every finding, so the caller falls back to the defaults for the whole
 /// file, as a v1 config that does not load does.
@@ -303,54 +257,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_switch_reads_the_first_line_that_is_not_a_comment() {
-        let v2 = [
-            "package main\n",
-            "package main",
-            "package\tmain\n",
-            "\n\n   package main\n",
-            "#!/usr/bin/env afkd\npackage main\n",
-            "// the daemon's config\n//\npackage main\n",
-            // A `#` line counts as a comment, so a v1 header above `package` still
-            // routes to v2.
-            "# comment\npackage main\n",
-            "/* one\n   two */\npackage main\n",
-            "/* outer /* inner */ still outer\n */ package main\n",
-            "/* a */ /* b */\npackage main\n",
-            "/* 日本 ✓ */package main\n",
-        ];
-        for src in v2 {
-            assert!(is_v2_source(src), "v2: {src:?}");
-        }
-        let v1 = [
-            "",
-            "\n  \n",
-            "packaged main\n",
-            "packages\n",
-            "# afkd.conf\nservice x { trigger interval { every 1h } }\n",
-            "/* package main */\nservice x { }\n",
-            "/* never closed\npackage main\n",
-            "service x { }\npackage main\n",
-        ];
-        for src in v1 {
-            assert!(!is_v2_source(src), "v1: {src:?}");
-        }
-    }
-
-    #[test]
     fn a_lowering_error_points_at_its_lines_first_character() {
         let source = SourceFile::new(
-            "tools/tools.conf",
+            "tools/tools.afkd",
             "package tools\n\n  beat :: service(interval) {\r\n",
         );
         let error = LowerError {
-            file: PathBuf::from("/cfg/tools/tools.conf"),
+            file: PathBuf::from("/cfg/tools/tools.afkd"),
             line: 3,
             message: "trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)".into(),
         };
         assert_eq!(
             line_diagnostic(&error, &source).render(&source),
-            "tools/tools.conf:3:3: error: trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+            "tools/tools.afkd:3:3: error: trigger hook `on_merged` has no moment afkd runs; afkd runs on_claim, on_done, on_park and on_fail (lang-v2 §13.8)\n  beat :: service(interval) {\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
         );
     }
 }

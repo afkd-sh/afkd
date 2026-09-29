@@ -30,7 +30,7 @@
 //! - **Nesting** deeper than [`MAX_DEPTH`] levels of brackets, blocks, bodies,
 //!   template `for`s, `else if`s and operator chains is one error, so neither the
 //!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
-//! - **Settings files** (`top.conf`, `plugins/@scope/name.conf`; §16.4, §17.2) go
+//! - **Settings files** (`top.afkd`, `plugins/@scope/name.afkd`; §16.4, §17.2) go
 //!   through [`parse_settings`], which reads top-level `key value` lines as a body
 //!   does and reports a `package` line, an import, a declaration or a code block with
 //!   statements in it, at any depth.
@@ -79,7 +79,7 @@ pub struct ParsedSettings {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Parses a settings-only file's text: `top.conf` (§17.2) or a plugin config file
+/// Parses a settings-only file's text: `top.afkd` (§17.2) or a plugin config file
 /// (§16.4), which hold `key value` settings and no `package` line, import, declaration
 /// or code.
 pub fn parse_settings(src: &str) -> ParsedSettings {
@@ -572,7 +572,7 @@ impl<'s> Parser<'s> {
     /// A settings-only file: `key value` lines to the end, each other top-level form
     /// reported and skipped.
     fn settings_file(&mut self) -> Body {
-        const SETTINGS_ONLY: &str = "`top.conf` and plugin config files hold settings only";
+        const SETTINGS_ONLY: &str = "`top.afkd` and plugin config files hold settings only";
         let mut settings = Vec::new();
         loop {
             let span = self.peek().span;

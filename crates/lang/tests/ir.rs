@@ -21,20 +21,20 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
     ("GH_TOKEN", "ghp_x"),
 ];
 
-/// The IR of a tree whose `afkd.conf` is `src`, under the environment `vars`.
+/// The IR of a tree whose `main.afkd` is `src`, under the environment `vars`.
 #[track_caller]
 fn ir_of(src: &str, vars: &[(&str, &str)]) -> Program {
-    let dir = config_dir(&[("afkd.conf", src)]);
+    let dir = config_dir(&[("main.afkd", src)]);
     match build_ir(dir.path(), &[], vars) {
         Ok(program) => program,
         Err(errors) => panic!("expected a clean build, got:\n{errors}"),
     }
 }
 
-/// The errors of a tree whose `afkd.conf` is `src`.
+/// The errors of a tree whose `main.afkd` is `src`.
 #[track_caller]
 fn errors_of(src: &str) -> String {
-    let dir = config_dir(&[("afkd.conf", src)]);
+    let dir = config_dir(&[("main.afkd", src)]);
     match build_ir(dir.path(), &[], &[]) {
         Ok(program) => panic!("expected errors, built {program:#?}"),
         Err(errors) => errors,
@@ -70,7 +70,7 @@ fn slot<'s>(settings: &'s Settings, key: &str) -> &'s [afkd_lang::ir::Stmt] {
 
 #[test]
 fn the_before_after_task_is_a_resolved_statement_tree() {
-    let program = ir_of(include_str!("fixtures/before_after.conf"), &[]);
+    let program = ir_of(include_str!("fixtures/before_after.afkd"), &[]);
     let [task] = program.procs.as_slice() else {
         panic!("one proc: {:?}", program.procs);
     };
@@ -310,7 +310,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
-        "afkd.conf",
+        "main.afkd",
         r#"package main
 
 import "@test/kanban"
@@ -534,7 +534,7 @@ t :: proc() {
     );
     assert_eq!(
         errors.lines().next(),
-        Some("afkd.conf:4:8: error: cannot apply + to int and string"),
+        Some("main.afkd:4:8: error: cannot apply + to int and string"),
         "{errors}"
     );
 }
@@ -557,8 +557,8 @@ b :: agent(claude) {
             .filter(|l| l.contains(": error: "))
             .collect::<Vec<_>>(),
         [
-            "afkd.conf:3:22: error: integer overflow",
-            "afkd.conf:6:11: error: duration overflow",
+            "main.afkd:3:22: error: integer overflow",
+            "main.afkd:6:11: error: duration overflow",
         ],
         "{errors}"
     );

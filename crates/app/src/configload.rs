@@ -1,16 +1,16 @@
 //! The one place the app loads a config, and so the one place it picks a language
-//! (ADR-0083, lang-v2 §21.3): an entry file whose first line that is not blank or a comment
-//! opens `package` loads through config language v2 ([`afkd_config::load_v2`]), any other
-//! through the v1 loader. Both produce the same [`LoadOutcome`] / [`Config`] /
+//! (ADR-0083, lang-v2 §21.3): an entry file whose name ends in `.afkd` loads through config
+//! language v2 ([`afkd_config::load_v2`]), any other through the v1 loader. Both produce the same [`LoadOutcome`] / [`Config`] /
 //! [`ConfigError`], so daemon start, reload, `validate`, `doctor` and the client verbs
 //! reach a v2 config through the bodies they already had.
 //!
 //! The client half ([`client`]) reads only what a client needs: a v1 config's `top`/`keys`
-//! blocks as today, or, for a v2 entry file, the settings-only `top.conf` beside it
+//! blocks as today, or, for a v2 entry file, the settings-only `top.afkd` beside it
 //! (§17.2). A v2 client never loads the daemon's package tree — the daemon's config is not
 //! the client's business.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use afkd_config::{Config, ConfigError, ConfigLoader, ConfigWarning, Finding, LoadOutcome};
@@ -25,14 +25,19 @@ pub(crate) enum Language {
     V2,
 }
 
-/// The language of the entry file at `path`. A file that cannot be read is v1, whose
-/// loader reports it as [`ConfigError::ReadMainConfig`].
+/// The language of the entry file at `path`, by its extension: `.afkd` is v2. A missing
+/// file is v1 whatever its name, so its fault stays the v1 loader's
+/// [`ConfigError::ReadMainConfig`]; that goes with v1.
 pub(crate) fn language(path: &Path) -> Language {
-    match std::fs::read_to_string(path) {
-        Ok(text) if afkd_config::is_v2_source(&text) => Language::V2,
-        _ => Language::V1,
+    if path.extension() == Some(OsStr::new(V2_EXT)) && path.is_file() {
+        Language::V2
+    } else {
+        Language::V1
     }
 }
+
+/// The extension of a v2 config file (lang-v2 §2.1).
+const V2_EXT: &str = "afkd";
 
 /// The collecting load of the config at `path` — every fault, not the first — and the
 /// language it was read as.
@@ -75,7 +80,7 @@ pub(crate) fn strict(
 pub(crate) struct ClientRead {
     /// The client settings, or `None` when the file does not load (the defaults apply).
     pub(crate) config: Option<Config>,
-    /// The file the settings came from: `top.conf` beside a v2 entry file, else the entry
+    /// The file the settings came from: `top.afkd` beside a v2 entry file, else the entry
     /// file itself. Every client-side message about those settings names it.
     pub(crate) path: PathBuf,
     /// The lines `afkd top` prints before the dashboard about a file it could not fully
@@ -87,7 +92,7 @@ pub(crate) struct ClientRead {
 
 /// The client settings for the daemon config at `path`: a v1 config's own `top`/`keys`
 /// blocks (a config that does not load is the defaults), or, for a v2 entry file,
-/// `<its dir>/top.conf` — absent is the defaults, a bad `color` alone falls back on its
+/// `<its dir>/top.afkd` — absent is the defaults, a bad `color` alone falls back on its
 /// own, and any other fault drops the whole file.
 pub(crate) fn client(path: &Path) -> ClientRead {
     client_in(path, &process_env)
@@ -104,27 +109,27 @@ fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
             notices: Vec::new(),
         };
     }
-    let top_conf = path.with_file_name(TOP_CONF);
-    match afkd_config::load_top(&top_conf, env) {
+    let top_file = path.with_file_name(TOP_FILE);
+    match afkd_config::load_top(&top_file, env) {
         Ok(read) => ClientRead {
             config: Some(Config {
                 top: read.top,
                 keymap: read.keymap,
                 ..Config::default()
             }),
-            path: top_conf,
+            path: top_file,
             notices: read.color_fault.into_iter().collect(),
         },
         Err(findings) => ClientRead {
             config: None,
-            path: top_conf,
+            path: top_file,
             notices: findings.iter().map(headline).collect(),
         },
     }
 }
 
 /// The client file beside a v2 entry file (§17.2).
-const TOP_CONF: &str = "top.conf";
+const TOP_FILE: &str = "top.afkd";
 
 /// One line naming `finding`: a v2 fault's §18.1 headline, or `file:line: message` for a
 /// `keys` binding the keymap refused in v1's words.
@@ -195,10 +200,10 @@ mod tests {
 
     /// The e2e's v2 tree: `main` importing `tools`.
     fn fixture_entry() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/afkd.conf")
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/main.afkd")
     }
 
-    /// `files` under a fresh directory; the path of its `afkd.conf`.
+    /// `files` under a fresh directory; the path of its `main.afkd`.
     fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("a temp dir");
         for (rel, text) in files {
@@ -206,7 +211,7 @@ mod tests {
             std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk a dir");
             std::fs::write(path, text).expect("write a file");
         }
-        let entry = dir.path().join("afkd.conf");
+        let entry = dir.path().join("main.afkd");
         (dir, entry)
     }
 
@@ -221,23 +226,37 @@ mod tests {
     const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\npackage main\n\nhello :: service(manual) {\n  on_run {\n    $ true\n  }\n}\n";
 
     #[test]
-    fn the_switch_routes_by_the_entry_files_first_line() {
-        let (_dir, v2) = tree(&[("afkd.conf", V2_MAIN)]);
+    fn the_switch_routes_by_the_entry_files_extension() {
+        // A `#!` line and a comment above `package` are still v2.
+        let (_dir, v2) = tree(&[("main.afkd", V2_MAIN)]);
         assert_eq!(language(&v2), Language::V2);
-        let (_dir, v1) = tree(&[(
-            "afkd.conf",
-            "# package main is only a comment here\nservice hello {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
-        )]);
+        let (config, _) = strict(&v2, &ProviderRegistry::builtin()).expect("v2 loads");
+        assert_eq!(config.services[0].name, "hello");
+        // A `.conf` whose first line is `package main` is v1 all the same.
+        let (dir, _) = tree(&[
+            ("afkd.conf", "package main\n"),
+            (
+                "v1.conf",
+                "# package main is only a comment here\nservice hello {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
+            ),
+        ]);
+        assert_eq!(language(&dir.path().join("afkd.conf")), Language::V1);
+        let v1 = dir.path().join("v1.conf");
         assert_eq!(language(&v1), Language::V1);
         let (config, _) = strict(&v1, &ProviderRegistry::builtin()).expect("v1 still loads");
         assert_eq!(config.services[0].name, "hello");
-        // An unreadable entry is v1's to report.
-        let missing = v1.with_file_name("absent.conf");
-        assert_eq!(language(&missing), Language::V1);
-        assert!(matches!(
-            strict(&missing, &ProviderRegistry::builtin()),
-            Err(ConfigError::ReadMainConfig { .. })
-        ));
+        // A missing entry is v1's to report, whatever its name.
+        for name in ["absent.afkd", "absent.conf"] {
+            let missing = v1.with_file_name(name);
+            assert_eq!(language(&missing), Language::V1, "{name}");
+            assert!(
+                matches!(
+                    strict(&missing, &ProviderRegistry::builtin()),
+                    Err(ConfigError::ReadMainConfig { .. })
+                ),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -250,9 +269,9 @@ mod tests {
         assert_eq!(warnings, outcome.warnings);
 
         let (_dir, broken) = tree(&[
-            ("afkd.conf", "package main\n\nimport \"tools\"\n"),
+            ("main.afkd", "package main\n\nimport \"tools\"\n"),
             (
-                "tools/tools.conf",
+                "tools/tools.afkd",
                 "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run {\n    sya()\n  }\n}\n",
             ),
         ]);
@@ -262,7 +281,7 @@ mod tests {
         assert_eq!(first.to_string(), outcome.errors[0].error.to_string());
         assert_eq!(
             first.to_string(),
-            "tools/tools.conf:4:3: error: unknown setting \"evrey\" for service(interval)"
+            "tools/tools.afkd:4:3: error: unknown setting \"evrey\" for service(interval)"
         );
     }
 
@@ -281,7 +300,7 @@ mod tests {
     fn a_v2_daemon_block_feeds_runs_dir_and_bind() {
         let daemon = |block: &str| {
             let (dir, entry) =
-                tree(&[("afkd.conf", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
+                tree(&[("main.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
             let config = crate::load(&entry, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
             (dir, entry, config)
@@ -317,18 +336,18 @@ mod tests {
     }
 
     #[test]
-    fn a_v2_client_reads_top_conf() {
+    fn a_v2_client_reads_top_afkd() {
         let (_dir, entry) = tree(&[
-            ("afkd.conf", V2_MAIN),
+            ("main.afkd", V2_MAIN),
             (
-                "top.conf",
+                "top.afkd",
                 "endpoint \"münchen.example:9000\"\npassword env.AFKD_PASSWORD\ncolor    truecolor\n\nkeys {\n  global   { quit [ \"ctrl-q\" ] }\n  overview { show_info [ ] }\n}\n",
             ),
         ]);
         let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret 日本")]));
         assert!(client.notices.is_empty(), "{:?}", client.notices);
-        assert_eq!(client.path, entry.with_file_name("top.conf"));
-        let config = client.config.expect("top.conf reads");
+        assert_eq!(client.path, entry.with_file_name("top.afkd"));
+        let config = client.config.expect("top.afkd reads");
         let spec = resolve_target(None, Some(&config));
         assert_eq!(spec.addr.as_deref(), Some("münchen.example:9000"));
         assert_eq!(spec.stored_password.as_deref(), Some("s3cret 日本"));
@@ -349,13 +368,29 @@ mod tests {
             "`[ ]` unbinds"
         );
 
-        // No `top.conf`: the defaults, and nothing to say.
-        let (_dir, bare) = tree(&[("afkd.conf", V2_MAIN)]);
+        // No `top.afkd`: the defaults, and nothing to say.
+        let (_dir, bare) = tree(&[("main.afkd", V2_MAIN)]);
         let client = client_in(&bare, &env_of(&[]));
         assert!(client.notices.is_empty());
         let config = client.config.expect("the defaults");
         assert_eq!(resolve_target(None, Some(&config)).addr, None);
         assert_eq!(config.keymap, Keymap::default());
+    }
+
+    #[test]
+    fn a_leftover_top_conf_is_not_the_client_file() {
+        let (_dir, entry) = tree(&[
+            ("main.afkd", V2_MAIN),
+            (
+                "top.conf",
+                "// before v2 took .afkd\nendpoint \"münchen.example:9000\"\ncolor    truecolor\n",
+            ),
+        ]);
+        let client = client_in(&entry, &env_of(&[]));
+        assert_eq!(client.path, entry.with_file_name("top.afkd"));
+        assert!(client.notices.is_empty(), "{:?}", client.notices);
+        let config = client.config.expect("the defaults");
+        assert_eq!(resolve_target(None, Some(&config)).addr, None);
     }
 
     #[test]
@@ -365,9 +400,10 @@ mod tests {
                 "afkd.conf",
                 "top {\n  endpoint \"orion:9000\"\n  password \"s3cret\"\n}\nkeys {\n  global { quit \"ctrl-q\" }\n}\n",
             ),
-            // A v1 config's client ignores a `top.conf` beside it.
-            ("top.conf", "endpoint \"elsewhere:1\"\n"),
+            // A v1 config's client ignores a `top.afkd` beside it.
+            ("top.afkd", "endpoint \"elsewhere:1\"\n"),
         ]);
+        let entry = entry.with_file_name("afkd.conf");
         let client = client_in(&entry, &env_of(&[]));
         assert_eq!(client.path, entry);
         let config = client.config.expect("the v1 config loads");
@@ -379,24 +415,24 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_color_in_top_conf_falls_back_alone() {
+    fn a_bad_color_in_top_afkd_falls_back_alone() {
         let (_dir, entry) = tree(&[
-            ("afkd.conf", V2_MAIN),
+            ("main.afkd", V2_MAIN),
             (
-                "top.conf",
+                "top.afkd",
                 "endpoint \"h:1\"\npassword env.AFKD_PASSWORD\ncolor    neon\nkeys {\n  global { quit [ \"ctrl-q\" ] }\n}\n",
             ),
         ]);
         let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret")]));
-        let top_conf = entry.with_file_name("top.conf");
-        assert_eq!(client.path, top_conf);
+        let top_file = entry.with_file_name("top.afkd");
+        assert_eq!(client.path, top_file);
         assert_eq!(
             client.notices,
             [format!(
                 "{}:3:10: error: color has no value \"neon\"",
-                top_conf.display()
+                top_file.display()
             )],
-            "one line, naming top.conf's `color`"
+            "one line, naming top.afkd's `color`"
         );
         let config = client.config.expect("the rest of the file reads");
         let spec = resolve_target(None, Some(&config));
@@ -464,9 +500,9 @@ mod tests {
         // rules: a file that does not import the plugin, a plugin that is not installed,
         // and a proto 1 provider, reported once at its import.
         let (_dir, entry, providers) = installed_tree(&[
-            ("afkd.conf", "package main\n\nimport \"board\"\n"),
+            ("main.afkd", "package main\n\nimport \"board\"\n"),
             (
-                "board/cards.conf",
+                "board/cards.afkd",
                 r##"package board
 
 import "@acme/kanban"
@@ -485,7 +521,7 @@ develop :: service(kanban) {
 "##,
             ),
             (
-                "board/elsewhere.conf",
+                "board/elsewhere.afkd",
                 r##"package board
 
 import "@acme/absent"
@@ -506,51 +542,51 @@ old :: service(legacy) {
 "##,
             ),
             (
-                "plugins/@examples/web_ui.conf",
+                "plugins/@examples/web_ui.afkd",
                 "port \"8080\"\ntokn \"s3cret\"\n",
             ),
         ]);
         assert_eq!(
             rendered(&entry, &providers),
-            r##"board/cards.conf:5:1: error: missing required setting "board" for service(kanban)
+            r##"board/cards.afkd:5:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
-board/cards.conf:6:3: error: unknown setting "review_lst" for service(kanban)
+board/cards.afkd:6:3: error: unknown setting "review_lst" for service(kanban)
   review_lst   "Ready — 準備"
   ^^^^^^^^^^
   hint: did you mean "review_list"?
-board/cards.conf:7:16: error: discuss_with has no value "nobody"
+board/cards.afkd:7:16: error: discuss_with has no value "nobody"
   discuss_with nobody
                ^^^^^^
   note: discuss_with takes owner or anyone
-board/cards.conf:8:16: error: settle takes no jitter range
+board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s to 20s
                ^^^^^^^^^^
   hint: write one duration
-board/cards.conf:10:29: error: run.duration is valid only in a post-run hook
+board/cards.afkd:10:29: error: run.duration is valid only in a post-run hook
     $ echo "claimed after #{run.duration}"
                             ^^^^^^^^^^^^
   note: on_claim is not a post-run hook
-board/elsewhere.conf:3:1: error: plugin "@acme/absent" is not installed
+board/elsewhere.afkd:3:1: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
 ^^^^^^^^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
-board/elsewhere.conf:4:1: error: plugin "@local/legacy" has no proto 2 manifest
+board/elsewhere.afkd:4:1: error: plugin "@local/legacy" has no proto 2 manifest
 import "@local/legacy"
 ^^^^^^^^^^^^^^^^^^^^^^
   note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
   hint: `afkd update @local/legacy` once its author ships one
-board/elsewhere.conf:6:18: error: unknown service kind "kanban.pr"
+board/elsewhere.afkd:6:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
                  ^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-plugins/@examples/web_ui.conf:1:1: error: missing required setting "token" for plugin @examples/web_ui
+plugins/@examples/web_ui.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui
 port "8080"
 ^
-plugins/@examples/web_ui.conf:1:6: error: expected int, found string
+plugins/@examples/web_ui.afkd:1:6: error: expected int, found string
 port "8080"
      ^^^^^^
-plugins/@examples/web_ui.conf:2:1: error: unknown setting "tokn" for plugin @examples/web_ui
+plugins/@examples/web_ui.afkd:2:1: error: unknown setting "tokn" for plugin @examples/web_ui
 tokn "s3cret"
 ^^^^
   hint: did you mean "token"?
@@ -564,7 +600,7 @@ tokn "s3cret"
         // is every other — the hook slots lower too.
         let (_dir, entry, providers) = installed_tree(&[
             (
-                "afkd.conf",
+                "main.afkd",
                 r##"package main
 
 import "@acme/kanban"
@@ -592,7 +628,7 @@ reviews :: service(kanban.pr) {
 }
 "##,
             ),
-            ("plugins/@examples/web_ui.conf", "token \"s3cret — 日本\"\n"),
+            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
         ]);
         let rendered = rendered(&entry, &providers);
         for absent in [
@@ -617,8 +653,48 @@ reviews :: service(kanban.pr) {
     }
 
     #[test]
-    fn a_top_conf_error_outside_color_drops_the_file() {
-        for (case, top_conf, notices) in [
+    fn leftover_conf_settings_files_are_load_warnings() {
+        // What `afkd validate` renders: one warning per file, naming its `.afkd` spelling.
+        let (dir, entry, providers) = installed_tree(&[
+            ("main.afkd", V2_MAIN),
+            ("top.conf", "endpoint \"orion:8788\"\n"),
+            ("plugins/@examples/web_ui.afkd", "token \"s3cret — 日本\"\n"),
+            (
+                "plugins/@examples/web_ui.conf",
+                "token \"stale\"\nport  9090\n",
+            ),
+        ]);
+        let (outcome, lang) = collecting(&entry, &providers);
+        assert_eq!(lang, Language::V2);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let warnings: Vec<(PathBuf, String)> = outcome
+            .warnings
+            .iter()
+            .map(|w| match w {
+                ConfigWarning::Lang { file, message, .. } => (file.clone(), message.clone()),
+                other => panic!("not a lang warning: {other}"),
+            })
+            .collect();
+        assert_eq!(
+            warnings,
+            [
+                (
+                    dir.path().join("top.conf"),
+                    "the client file is top.afkd, so this file is ignored".to_string()
+                ),
+                (
+                    dir.path().join("plugins/@examples/web_ui.conf"),
+                    "a plugin's settings file is plugins/@examples/web_ui.afkd, so this file \
+                     is ignored"
+                        .to_string()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_top_afkd_error_outside_color_drops_the_file() {
+        for (case, top_file, notices) in [
             ("a bad endpoint", "endpoint 5\ncolor truecolor\n", 1),
             (
                 "a keys collision",
@@ -628,14 +704,14 @@ reviews :: service(kanban.pr) {
             ("a parse error", "endpoint \"h:1\"\nkeys {\n", 1),
             ("two faults", "endpoint 5\npassword env.NOPE\ncolor truecolor\n", 2),
         ] {
-            let (_dir, entry) = tree(&[("afkd.conf", V2_MAIN), ("top.conf", top_conf)]);
+            let (_dir, entry) = tree(&[("main.afkd", V2_MAIN), ("top.afkd", top_file)]);
             let client = client_in(&entry, &env_of(&[]));
             assert!(client.config.is_none(), "{case}: the defaults apply");
             assert_eq!(client.notices.len(), notices, "{case}: {:?}", client.notices);
-            let shown = entry.with_file_name("top.conf").display().to_string();
+            let shown = entry.with_file_name("top.afkd").display().to_string();
             assert!(
                 client.notices.iter().all(|n| n.starts_with(&shown)),
-                "{case}: each names top.conf: {:?}",
+                "{case}: each names top.afkd: {:?}",
                 client.notices
             );
         }

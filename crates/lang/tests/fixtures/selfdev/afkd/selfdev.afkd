@@ -1,4 +1,5 @@
-// Markers live under $AFKD_SCRATCH_DIR.
+// afkd/selfdev.afkd - Kanban-driven pipeline: afkd develops itself. Markers live under
+// $AFKD_SCRATCH_DIR.
 
 package afkd
 

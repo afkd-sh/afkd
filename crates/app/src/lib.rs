@@ -384,7 +384,7 @@ pub fn load(path: impl AsRef<Path>, providers: &ProviderRegistry) -> Result<Conf
 }
 
 /// The client verbs' best-effort read for the client defaults — a v1 config's `top { }`
-/// and `keys { }`, or the `top.conf` beside a v2 entry file (lang-v2 §17.2). `None` when
+/// and `keys { }`, or the `top.afkd` beside a v2 entry file (lang-v2 §17.2). `None` when
 /// that does not load, so the defaults apply. Warnings are dropped: they belong to the
 /// config commands and the run, not to every verb.
 pub(crate) fn load_quiet(path: impl AsRef<Path>) -> Option<Config> {
@@ -3842,15 +3842,15 @@ service ingest {
 
     #[test]
     fn default_config_template_parses_and_validates() {
-        // The embedded `assets/default-config.conf` is the commented template
-        // afkd seeds into ~/.config/afkd/afkd.conf on first run (ADR-0020 §5). Its
+        // The embedded `assets/default-config.afkd` is the commented template
+        // afkd seeds into ~/.config/afkd/main.afkd on first run (ADR-0020 §5). Its
         // one ACTIVE service is the harmless `welcome` echo; the rest is a
         // commented walkthrough. This guard proves the active config parses AND
         // validates structurally through the SAME load + build_services path the
         // binary wires at `run` (mirroring the shipped-example guards above).
         // Hermetic: no network, no spawn. If the DSL ever changes, this keeps the
         // template honest.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
         let config =
             load(path, &ProviderRegistry::builtin()).expect("the embedded config template parses");
         let process_groups = ChildProcessGroups::new();
@@ -3877,7 +3877,7 @@ service ingest {
         // produce the old placeholder failures (mkdir/watch-arm/rm). Enumerate the
         // ACTIVE services via the same load + build_services path `run` uses and
         // assert it is exactly one service named `welcome`.
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
         let config =
             load(path, &ProviderRegistry::builtin()).expect("the embedded config template parses");
         let names: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
@@ -3913,7 +3913,7 @@ service ingest {
         // `REPLACE_ME`.
         const TEMPLATE: &str = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/assets/default-config.conf"
+            "/assets/default-config.afkd"
         ));
         for (i, line) in TEMPLATE.lines().enumerate() {
             let trimmed = line.trim_start();
@@ -3931,9 +3931,8 @@ service ingest {
     #[test]
     fn default_config_template_is_config_language_v2() {
         // lang-v2 §3.2: the first run seeds a starter in v2 syntax, so a fresh install
-        // loads through the v2 pipeline, not the v1 one.
-        assert!(afkd_config::is_v2_source(CONFIG_TEMPLATE));
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.conf");
+        // loads through the v2 pipeline, not the v1 one: a v1 load of it would fail.
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/default-config.afkd");
         let report = validate_report(path, &ProviderRegistry::builtin());
         assert!(report.errors.is_empty(), "{:?}", report.errors);
         assert!(report.warnings.is_empty(), "{:?}", report.warnings);
@@ -7223,37 +7222,57 @@ from . import helper
     }
 
     #[test]
-    fn default_config_path_is_the_config_dir_afkd_conf() {
+    fn default_config_path_is_the_config_dir_main_afkd() {
         // ADR-0075: with `$HOME` set (and nothing else), the default resolves to the
-        // absolute `$HOME/.config/afkd/afkd.conf` — the config family, `afkd.conf`
-        // keeping its stem. `swap_home` clears the other three so the developer's env
+        // absolute `$HOME/.config/afkd/main.afkd` — the config family, the entry file
+        // named for its `package main`. `swap_home` clears the other three so the developer's env
         // cannot perturb it.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_home(Some("/home/tester"));
         let got = default_config_path().expect("HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/home/tester/.config/afkd/afkd.conf"));
+        assert_eq!(got, PathBuf::from("/home/tester/.config/afkd/main.afkd"));
     }
 
     #[test]
-    fn default_config_path_uses_xdg_config_home_when_set() {
+    fn default_config_path_uses_xdg_config_home_main_afkd() {
         // ADR-0075 step 2: `$XDG_CONFIG_HOME` relocates the main config, leaf included.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_anchors(&[("XDG_CONFIG_HOME", "/xdg/c"), ("HOME", "/home/tester")]);
         let got = default_config_path().expect("XDG_CONFIG_HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/xdg/c/afkd/afkd.conf"));
+        assert_eq!(got, PathBuf::from("/xdg/c/afkd/main.afkd"));
     }
 
     #[test]
-    fn default_config_path_uses_afkd_home_when_set() {
+    fn default_config_path_uses_afkd_home_main_afkd() {
         // ADR-0075 step 1: `$AFKD_HOME` anchors the default config **verbatim** —
-        // `$AFKD_HOME/afkd.conf`, no `.afkd` and no `afkd` leaf — overriding `$HOME`.
+        // `$AFKD_HOME/main.afkd`, no `.afkd` directory and no `afkd` leaf — overriding
+        // `$HOME`.
         let _guard = ENV_LOCK.lock().expect("env lock");
         let prior = swap_afkd_home(Some("/var/lib/afkd"), Some("/home/tester"));
         let got = default_config_path().expect("AFKD_HOME set ⇒ a default path");
         restore_home(prior);
-        assert_eq!(got, PathBuf::from("/var/lib/afkd/afkd.conf"));
+        assert_eq!(got, PathBuf::from("/var/lib/afkd/main.afkd"));
+    }
+
+    #[test]
+    fn entry_in_prefers_main_afkd() {
+        // lang-v2 §3.2, §21.3: `main.afkd` is the entry, and a v1 `afkd.conf` is the
+        // fallback only while it is the one entry file there.
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let (main, v1) = (dir.path().join("main.afkd"), dir.path().join("afkd.conf"));
+        assert_eq!(
+            paths::entry_in(dir.path()),
+            main,
+            "neither: the seed's path"
+        );
+        std::fs::write(&v1, "service s {\n  trigger none\n}\n").expect("write v1");
+        assert_eq!(paths::entry_in(dir.path()), v1, "only afkd.conf: v1");
+        std::fs::write(&main, "package main\n").expect("write v2");
+        assert_eq!(paths::entry_in(dir.path()), main, "both: main.afkd");
+        std::fs::remove_file(&v1).expect("remove v1");
+        assert_eq!(paths::entry_in(dir.path()), main, "only main.afkd");
     }
 
     #[test]
@@ -7473,7 +7492,7 @@ from . import helper
     fn afkd_paths(home: &Path) -> AfkdPaths {
         let config_dir = config_dir_in(home);
         let skills = config_dir.join(SKILLS_SUBDIR_LEAF);
-        let config = config_dir.join("afkd.conf");
+        let config = config_dir.join("main.afkd");
         AfkdPaths {
             config_dir,
             skills,
@@ -7586,6 +7605,25 @@ from . import helper
     }
 
     #[test]
+    fn bootstrap_into_leaves_a_v1_afkd_conf_alone() {
+        // lang-v2 §21.3: a home still on a v1 `afkd.conf` is its default entry, so the
+        // bootstrap seeds nothing beside it — no `main.afkd` to shadow it on the next start.
+        let home = tempfile::TempDir::new().expect("tempdir");
+        let p = afkd_paths(home.path());
+        std::fs::create_dir_all(&p.config_dir).expect("mk the config dir");
+        let v1 = p.config_dir.join("afkd.conf");
+        let text = "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n";
+        std::fs::write(&v1, text).expect("write the v1 config");
+
+        bootstrap_into(&p.config_dir).expect("bootstrap over a v1 config");
+        assert_eq!(std::fs::read_to_string(&v1).expect("read v1"), text);
+        assert!(
+            !p.config.exists(),
+            "no main.afkd was seeded beside afkd.conf"
+        );
+    }
+
+    #[test]
     fn bootstrap_never_writes_the_user_skills_tier() {
         // ADR-0062 §3: bootstrap never seeds or overwrites the override tier
         // (`~/.config/afkd/skills`) — a hand-made tier is now the only way it comes to exist
@@ -7673,7 +7711,7 @@ from . import helper
     #[test]
     fn bootstrap_home_wrapper_seeds_the_real_home() {
         // ADR-0020 §3, ADR-0075: the thin wrapper resolves `$HOME` and delegates to
-        // `bootstrap_into` — pointed at a temp `$HOME` it seeds `~/.config/afkd/afkd.conf`
+        // `bootstrap_into` — pointed at a temp `$HOME` it seeds `~/.config/afkd/main.afkd`
         // there, proving the real-`$HOME` shim is wired (never the developer's home).
         let _guard = ENV_LOCK.lock().expect("env lock");
         let home = tempfile::TempDir::new().expect("tempdir");
@@ -7682,7 +7720,7 @@ from . import helper
         restore_home(prior);
         result.expect("bootstrap_home seeds the (temp) real home");
         assert!(
-            config_dir_in(home.path()).join("afkd.conf").is_file(),
+            config_dir_in(home.path()).join("main.afkd").is_file(),
             "the wrapper seeded the temp $HOME's config dir"
         );
         assert!(
@@ -7705,7 +7743,7 @@ from . import helper
         restore_home(prior);
         result.expect("bootstrap_home seeds the AFKD_HOME-resolved directory");
         assert!(
-            override_home.path().join("afkd.conf").is_file(),
+            override_home.path().join("main.afkd").is_file(),
             "the override directory ($AFKD_HOME) was seeded, flat"
         );
         assert!(

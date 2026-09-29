@@ -181,7 +181,7 @@ pub enum SettingValue {
     Ref(DefRef),
     /// A code slot (§12.3).
     Code(Code),
-    /// Nested settings bodies (`top.conf`'s `keys`).
+    /// Nested settings bodies (`top.afkd`'s `keys`).
     Tree(Settings),
 }
 

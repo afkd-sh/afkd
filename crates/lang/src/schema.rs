@@ -8,13 +8,13 @@
 //! the app fills from the installed manifests and the tests fill with a double.
 //!
 //! `check_body` holds every rule that does not depend on where a body lives, so a
-//! rule has one wording in a definition, the `daemon` block, `top.conf` and a plugin
+//! rule has one wording in a definition, the `daemon` block, `top.afkd` and a plugin
 //! config file alike: unknown and duplicate keys, missing required keys, a value's
 //! shape and type, enum words, list vs single value, jitter, int ranges, paths, env
 //! var names, and where `run.*` may appear. What needs the rest of the program (lanes,
 //! the sandbox a service names, identities, the call graph) is the checker's.
-//! [`check_top`] checks `top.conf` (§17.2) with it, and [`top_settings`] reads a
-//! checked `top.conf` back as the client's settings.
+//! [`check_top`] checks `top.afkd` (§17.2) with it, and [`top_settings`] reads a
+//! checked `top.afkd` back as the client's settings.
 //!
 //! Decisions the spec leaves to the schema check:
 //! - **Enum words are syntactic.** Where a key or list item takes enum words, the value
@@ -172,7 +172,7 @@ pub enum ValueType {
     Sandbox,
     /// A queue's name.
     Queue,
-    /// Nested settings bodies whose leaves are of the type: `top.conf`'s `keys`.
+    /// Nested settings bodies whose leaves are of the type: `top.afkd`'s `keys`.
     Tree(Box<ValueType>),
     /// A code slot: `{ statements }`, run at the time given.
     Slot(Timing),
@@ -597,7 +597,7 @@ pub fn daemon() -> Schema {
     ])
 }
 
-/// The client file `top.conf` (§17.2). `keys` is checked for shape only: its scopes,
+/// The client file `top.afkd` (§17.2). `keys` is checked for shape only: its scopes,
 /// actions and chords are the keymap's.
 pub fn top() -> Schema {
     Schema::new(vec![
@@ -651,7 +651,7 @@ pub(crate) trait SettingsCx<'a> {
 /// Where a body is, for the messages [`check_body`] writes.
 pub(crate) struct BodySite<'s> {
     /// How a message names the body: `service(daily)`, `agent(codex)`, `sandbox`,
-    /// `daemon`, `top.conf`.
+    /// `daemon`, `top.afkd`.
     pub(crate) what: String,
     /// Where a missing required key is reported.
     pub(crate) span: Span,
@@ -1077,7 +1077,7 @@ fn unknown_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span, ty: &
     cx.push(diag);
 }
 
-/// A `top.conf` `keys` body: nested bodies whose leaves take `leaf`, each checked
+/// A `top.afkd` `keys` body: nested bodies whose leaves take `leaf`, each checked
 /// under its own name.
 fn tree<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, body: &'a Body, leaf: &ValueType) {
     for setting in &body.settings {
@@ -1151,17 +1151,17 @@ fn is_env_name(name: &str) -> bool {
 
 // --- Settings files -------------------------------------------------------------------
 
-/// Checks `top.conf` (§17.2) against its schema, reading `env.NAME` from `env`.
+/// Checks `top.afkd` (§17.2) against its schema, reading `env.NAME` from `env`.
 pub fn check_top(file: &SettingsFile, env: &dyn Fn(&str) -> Option<String>) -> Vec<Diagnostic> {
     let site = BodySite {
-        what: "top.conf".into(),
+        what: "top.afkd".into(),
         span: Span::default(),
         other: None,
     };
     check_file(file, &top(), &site, env)
 }
 
-/// A `top.conf` read by [`top_settings`]: its settings evaluated, and the fault that set
+/// A `top.afkd` read by [`top_settings`]: its settings evaluated, and the fault that set
 /// its `color` aside, if one did.
 #[derive(Debug, Clone)]
 pub struct TopRead {
@@ -1171,7 +1171,7 @@ pub struct TopRead {
     pub color_fault: Option<Diagnostic>,
 }
 
-/// Reads `top.conf` (§17.2) as the client's settings, reading `env.NAME` from `env`.
+/// Reads `top.afkd` (§17.2) as the client's settings, reading `env.NAME` from `env`.
 ///
 /// A bad `color` falls back on its own: when every error lies inside a `color` setting,
 /// the rest of the file is still read and the first such error comes back as

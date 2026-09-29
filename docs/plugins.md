@@ -322,7 +322,7 @@ the run, and every action's signature.
 | a proto 1 provider | its `[[trigger]]`, `[[worker]]` and `[[command]]` tables | refused at the file's `import` line: it has no proto 2 manifest |
 | a proto 2 provider | nothing — its kinds are not v1 kinds | its `[[kind]]`, `[[action]]`, `[[value]]` and `[[withable]]` tables |
 | a proto 1 companion | its `[config]` lists, from a `plugin NAME { … }` block | nothing — it has no config schema |
-| a proto 2 companion | its typed `[config]`, as the block's four lists | its typed `[config]`, from `plugins/@scope/name.conf` |
+| a proto 2 companion | its typed `[config]`, as the block's four lists | its typed `[config]`, from `plugins/@scope/name.afkd` |
 
 A proto 2 manifest carrying a proto 1 table — a `[[trigger]]`, a `[[worker]]`, a
 `[[command]]` or a `[config]` name list — is refused, naming it. This afkd type-checks a v2

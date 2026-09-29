@@ -20,7 +20,7 @@ impl Schemas for NoPlugins {
     }
 }
 
-/// `files` written under a fresh directory, loaded from its `afkd.conf`.
+/// `files` written under a fresh directory, loaded from its `main.afkd`.
 fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
     let dir = tempfile::tempdir().expect("a temp dir");
     for (rel, text) in files {
@@ -30,7 +30,7 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
     }
     let env = |_: &str| None;
     let outcome = load_v2(
-        &dir.path().join("afkd.conf"),
+        &dir.path().join("main.afkd"),
         &V2Options {
             installed: &[],
             schemas: &NoPlugins,
@@ -47,10 +47,10 @@ const TOOLS: &str = "package tools\n\nbeat :: service(interval) {\n  every 1h\n 
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
     let (dir, outcome) = load(&[
-        ("afkd.conf", MAIN),
-        ("tools/tools.conf", TOOLS),
-        ("aaa.conf", "package main\n"),
-        ("aa/stray.conf", "package stray\n"),
+        ("main.afkd", MAIN),
+        ("tools/tools.afkd", TOOLS),
+        ("aaa.afkd", "package main\n"),
+        ("aa/stray.afkd", "package stray\n"),
     ]);
     let root = dir.path();
     // `main`'s files lead, the entry file first even where a sibling sorts ahead of it;
@@ -59,9 +59,9 @@ fn a_clean_tree_lowers_and_lists_main_first() {
     assert_eq!(
         outcome.files,
         [
-            root.join("afkd.conf"),
-            root.join("aaa.conf"),
-            root.join("tools/tools.conf")
+            root.join("main.afkd"),
+            root.join("aaa.afkd"),
+            root.join("tools/tools.afkd")
         ]
     );
     assert!(!outcome.stopped_early);
@@ -77,9 +77,9 @@ fn a_clean_tree_lowers_and_lists_main_first() {
 #[test]
 fn a_warning_is_carried_rendered_at_its_file() {
     let (dir, outcome) = load(&[
-        ("afkd.conf", MAIN),
-        ("tools/tools.conf", TOOLS),
-        ("媒体/stray.conf", "package stray\n"),
+        ("main.afkd", MAIN),
+        ("tools/tools.afkd", TOOLS),
+        ("媒体/stray.afkd", "package stray\n"),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert!(outcome.config.is_some());
@@ -93,10 +93,10 @@ fn a_warning_is_carried_rendered_at_its_file() {
     else {
         panic!("one v2 warning: {:?}", outcome.warnings)
     };
-    assert_eq!(*file, dir.path().join("媒体/stray.conf"));
+    assert_eq!(*file, dir.path().join("媒体/stray.afkd"));
     assert_eq!(*line, 1);
     assert!(
-        rendered.starts_with("媒体/stray.conf:1:1: warning: "),
+        rendered.starts_with("媒体/stray.afkd:1:1: warning: "),
         "{rendered}"
     );
     assert!(json.contains("\"severity\":\"warning\""), "{json}");
@@ -111,11 +111,11 @@ fn a_warning_is_carried_rendered_at_its_file() {
 fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
-            "afkd.conf",
+            "main.afkd",
             "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run {\n    n := 1 + \"x\"\n  }\n}\n",
         ),
         (
-            "tools/tools.conf",
+            "tools/tools.afkd",
             "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run {\n    $ echo beat\n  }\n}\n",
         ),
     ]);
@@ -129,9 +129,9 @@ fn every_error_comes_back_in_file_order() {
     assert_eq!(
         located,
         [
-            (format!("{}:7", root.join("afkd.conf").display()), Some(7)),
+            (format!("{}:7", root.join("main.afkd").display()), Some(7)),
             (
-                format!("{}:4", root.join("tools/tools.conf").display()),
+                format!("{}:4", root.join("tools/tools.afkd").display()),
                 Some(4)
             ),
         ]
@@ -140,7 +140,7 @@ fn every_error_comes_back_in_file_order() {
         panic!("a v2 fault: {:?}", outcome.errors[1])
     };
     assert!(
-        rendered.starts_with("tools/tools.conf:4:3: error: unknown setting \"evrey\""),
+        rendered.starts_with("tools/tools.afkd:4:3: error: unknown setting \"evrey\""),
         "{rendered}"
     );
     assert!(
@@ -154,20 +154,20 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // Text the runtime would read as a run reference checks clean but cannot be lowered;
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
-        "afkd.conf",
+        "main.afkd",
         "package main\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {
         panic!("one lowering error: {:?}", outcome.errors)
     };
-    assert_eq!(finding.file, dir.path().join("afkd.conf"));
+    assert_eq!(finding.file, dir.path().join("main.afkd"));
     let ConfigError::Lang { rendered, line, .. } = &finding.error else {
         panic!("a v2 fault: {finding:?}")
     };
     assert_eq!(*line, 4);
     assert_eq!(
         rendered,
-        "afkd.conf:4:3: error: description: the text \"keep @{run:name} ✓ literal\" holds @{run:, which the runtime would read as a run reference\n  description \"keep @{run:name} ✓ literal\"\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
+        "main.afkd:4:3: error: description: the text \"keep @{run:name} ✓ literal\" holds @{run:, which the runtime would read as a run reference\n  description \"keep @{run:name} ✓ literal\"\n  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n"
     );
 }

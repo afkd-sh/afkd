@@ -2738,17 +2738,17 @@ mod tests {
         }
     }
 
-    /// A runner over service `site` of the v2 `afkd.conf` `src`: loaded, checked,
+    /// A runner over service `site` of the v2 `main.afkd` `src`: loaded, checked,
     /// built and lowered for real, run in `work`.
     fn v2_runner(work: &TempDir, src: &str) -> ServiceRunner {
         let conf = TempDir::new().unwrap();
-        std::fs::write(conf.path().join("afkd.conf"), src).unwrap();
+        std::fs::write(conf.path().join("main.afkd"), src).unwrap();
         let env = |_: &str| None;
         let load = afkd_lang::LoadOptions {
             installed: &[],
             runs_dir: None,
         };
-        let program = afkd_lang::load(&conf.path().join("afkd.conf"), &load);
+        let program = afkd_lang::load(&conf.path().join("main.afkd"), &load);
         let resolve = afkd_lang::ResolveOptions {
             installed: &[],
             env: &env,
@@ -2783,7 +2783,7 @@ mod tests {
         )
     }
 
-    /// `afkd.conf` whose service `site` runs `body` on each run.
+    /// `main.afkd` whose service `site` runs `body` on each run.
     fn v2_site(body: &str) -> String {
         let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
         format!("package main\n\nsite :: service(manual) {{\n  on_run {{\n{body}  }}\n}}\n")

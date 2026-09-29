@@ -1171,7 +1171,8 @@ fn lexically_normal(path: &Path) -> PathBuf {
 }
 
 /// The config `update` and `uninstall` check a kind against: the **config-of-record**, the
-/// default `<config dir>/afkd.conf` every other client verb resolves.
+/// default `<config dir>/main.afkd` (or the v1 `afkd.conf` it falls back to) every other
+/// client verb resolves.
 ///
 /// No daemon is contacted, and that is sound rather than a race (ADR-0082 §9): a running
 /// daemon never rescans, and an armed service keeps its handshaken child until it is

@@ -29,7 +29,8 @@ use crate::args::Route;
 use crate::progress::Progress;
 
 /// Resolve the config path a command operates on: an explicit positional `[PATH]`
-/// (ADR-0018) wins unchanged; otherwise the default `afkd.conf` under the home anchor
+/// (ADR-0018) wins unchanged; otherwise the default `main.afkd` (or a v1 `afkd.conf` that
+/// is the only entry there) under the home anchor
 /// (`$AFKD_HOME` when set, else `$HOME` — `crates/app/src/paths.rs`, ADR-0020 §2). All
 /// afkd-directory knowledge lives in `afkd-app::default_config_path`; the CLI only
 /// chooses override-or-default and propagates its structured "HOME unset"

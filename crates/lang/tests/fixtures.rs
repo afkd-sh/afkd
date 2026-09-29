@@ -10,10 +10,10 @@ use afkd_lang::ast::{
 };
 use afkd_lang::{parse, Parsed};
 
-const AFKD: &str = include_str!("fixtures/selfdev/afkd.conf");
-const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.conf");
-const SELFDEV: &str = include_str!("fixtures/selfdev/afkd/selfdev.conf");
-const BEFORE_AFTER: &str = include_str!("fixtures/before_after.conf");
+const AFKD: &str = include_str!("fixtures/selfdev/main.afkd");
+const QUEUES: &str = include_str!("fixtures/selfdev/shared/queues.afkd");
+const SELFDEV: &str = include_str!("fixtures/selfdev/afkd/selfdev.afkd");
+const BEFORE_AFTER: &str = include_str!("fixtures/before_after.afkd");
 
 #[track_caller]
 fn parse_clean(src: &str) -> Parsed {

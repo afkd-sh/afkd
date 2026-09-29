@@ -24,7 +24,7 @@
 //! tier; it just seeds the config and provides the embed.
 //!
 //! This module owns that bootstrap concern; the directory vocabulary it seeds against
-//! (`config_dir`, `CONFIG_FILENAME`) is the separate config-path concern that lives in
+//! (`config_dir`, `entry_in`) is the separate config-path concern that lives in
 //! the sibling `crate::paths` module.
 
 use std::path::{Path, PathBuf};
@@ -32,7 +32,7 @@ use std::sync::Arc;
 
 use afkd_engine::skills::BundledSkills;
 
-use crate::paths::{anchor_unset, config_dir, Family, CONFIG_FILENAME};
+use crate::paths::{anchor_unset, config_dir, entry_in, Family};
 
 /// The repo's bundled `skills/` tree, **compiled into the binary** (ADR-0020 §4).
 /// `afkd-app` is `crates/app`, so the repo `skills/` is two levels up; this captures
@@ -46,10 +46,11 @@ static BUNDLED_SKILLS: include_dir::Dir<'static> =
 
 /// The self-contained, commented config template (ADR-0020 §5), **compiled into the
 /// binary** (ADR-0020 §4) from the asset co-located with this bootstrap. The
-/// bootstrap writes it verbatim to `~/.config/afkd/afkd.conf` when that file is absent.
+/// bootstrap writes it verbatim to `~/.config/afkd/main.afkd` when neither that file nor
+/// a v1 `afkd.conf` is there.
 pub(crate) const CONFIG_TEMPLATE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/assets/default-config.conf"
+    "/assets/default-config.afkd"
 ));
 
 /// A first-run bootstrap failure (ADR-0020 §3). Bootstrap runs at the very top of
@@ -110,9 +111,9 @@ pub fn bootstrap_home() -> Result<(), BootstrapError> {
 /// In order (ADR-0020 §3, ADR-0062 amendment, ADR-0062 §13):
 /// 1. `create_dir_all` for `<config dir>/` **only** — never the state or data
 ///    directories, which their own writers create (ADR-0075).
-/// 2. Seed `<config dir>/afkd.conf` with the embedded [`CONFIG_TEMPLATE`] iff
-///    it does **not** already exist (an existing file — edited/empty/malformed — is
-///    left untouched).
+/// 2. Seed `<config dir>/main.afkd` with the embedded [`CONFIG_TEMPLATE`] iff
+///    neither it nor a v1 `afkd.conf` exists ([`entry_in`]; an existing file —
+///    edited/empty/malformed — is left untouched).
 ///
 /// The user tier `<config dir>/skills/` is **not** created (ADR-0062 §13): it is made
 /// by whatever puts content in it — `afkd unpack-skills`, or the user dropping an
@@ -127,7 +128,7 @@ pub(crate) fn bootstrap_into(config_dir: &Path) -> Result<(), BootstrapError> {
     create_dir_all(config_dir)?;
 
     // 2. Seed the config only when absent — never clobber the user's file.
-    let config_path = config_dir.join(CONFIG_FILENAME);
+    let config_path = entry_in(config_dir);
     if !config_path.exists() {
         write_file(&config_path, CONFIG_TEMPLATE.as_bytes())?;
     }

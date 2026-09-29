@@ -1,6 +1,6 @@
-// afkd.conf - your afkd configuration, in afkd's config language (v2).
+// main.afkd - your afkd configuration, in afkd's config language (v2).
 //
-// afkd seeded this file into ~/.config/afkd/afkd.conf on first run. Out of the box
+// afkd seeded this file into ~/.config/afkd/main.afkd on first run. Out of the box
 // it runs ONE harmless `welcome` service that just echoes that afkd is installed
 // and running - it touches no files, needs no credentials, and cannot fail. Its
 // only purpose is to confirm afkd works on a fresh install. Once you have seen it,
@@ -20,7 +20,7 @@
 // afkd never pretends a placeholder is live.
 //
 // Every config file starts with its `package` line. This one is the entry file, so it
-// is `package main`. Other `.conf` files in this directory are part of `main` too; a
+// is `package main`. Other `.afkd` files in this directory are part of `main` too; a
 // subdirectory holds a package of its own, which this file loads with `import "name"`.
 
 package main
@@ -50,7 +50,7 @@ welcome :: service(interval) {
   // `on_start` runs ONCE at startup, before the trigger arms. A line starting with
   // `$` runs the rest of the line as a shell command.
   on_start {
-    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/afkd.conf) to define your own agents and services - see the commented examples in that file.'
+    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/main.afkd) to define your own agents and services - see the commented examples in that file.'
   }
 
   // `on_run` runs once per run: here, the hourly heartbeat.
@@ -271,4 +271,4 @@ welcome :: service(interval) {
 // }
 //
 // The dashboard client, `afkd top`, reads its own file beside this one:
-// ~/.config/afkd/top.conf holds `endpoint`, `password`, `color` and `keys`.
+// ~/.config/afkd/top.afkd holds `endpoint`, `password`, `color` and `keys`.

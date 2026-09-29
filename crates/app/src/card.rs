@@ -459,12 +459,12 @@ mod tests {
     fn a_v2_row_carries_its_rendered_block_and_json_and_no_trail() {
         // A v2 fault is not in any include closure (a v2 tree has none), so it trails
         // nothing even when its file is not the root; its block and JSON are v2's own.
-        let root = "/home/ops/.config/afkd/afkd.conf";
-        let rendered = "tools/媒体.conf:4:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n";
-        let json = r#"{"file":"tools/媒体.conf","line":4}"#;
+        let root = "/home/ops/.config/afkd/main.afkd";
+        let rendered = "tools/媒体.afkd:4:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n";
+        let json = r#"{"file":"tools/媒体.afkd","line":4}"#;
         let rows = card_rows(
             &[err_finding(
-                "/home/ops/.config/afkd/tools/媒体.conf",
+                "/home/ops/.config/afkd/tools/媒体.afkd",
                 ConfigError::Lang {
                     line: 4,
                     message: "unknown name \"sya\"".into(),
@@ -478,7 +478,7 @@ mod tests {
         assert_eq!(rows[0].block, rendered);
         assert_eq!(rows[0].json, json);
         assert!(rows[0].trail.is_empty(), "{rows:?}");
-        assert_eq!(rows[0].loc, "/home/ops/.config/afkd/tools/媒体.conf:4");
+        assert_eq!(rows[0].loc, "/home/ops/.config/afkd/tools/媒体.afkd:4");
     }
 
     #[test]

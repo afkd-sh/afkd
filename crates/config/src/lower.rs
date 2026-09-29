@@ -5,7 +5,7 @@
 //! duration is its largest whole unit (`30m`), a jitter range is `lo..hi`, and a
 //! `run.*` value is the `@{run:…}` reference the runtime late-binds. Code (proc bodies
 //! and the service slots) is carried whole as [`Step::Code`], which the engine's v2
-//! evaluator runs. [`lower_top`] lowers the client's `top.conf` (§17.2) the same way, onto
+//! evaluator runs. [`lower_top`] lowers the client's `top.afkd` (§17.2) the same way, onto
 //! the `top`/`keys` settings a v1 config carries.
 //!
 //! Decisions the spec leaves to the lowering:
@@ -160,7 +160,7 @@ pub(crate) struct TopFaults {
     pub(crate) keys: Vec<Finding>,
 }
 
-/// Lowers `top.conf`'s settings (§17.2), read from `file`, onto what a v1 config's `top`
+/// Lowers `top.afkd`'s settings (§17.2), read from `file`, onto what a v1 config's `top`
 /// and `keys` blocks lower to: `endpoint`, `password` and `color` as the client
 /// [`TopSetting`] (`None` when none is written), and `keys` merged onto the default
 /// [`Keymap`] by the one keymap lowering v1 uses.
@@ -204,7 +204,7 @@ pub(crate) fn lower_top(
         lower: lowering.errors,
         keys: Vec::new(),
     };
-    // A steal across blocks is a warning v1 raises between two `keys` blocks; `top.conf`
+    // A steal across blocks is a warning v1 raises between two `keys` blocks; `top.afkd`
     // has one, so there is nothing to carry.
     let keymap = lower_keymap(&blocks, &mut faults.keys, &mut Vec::new());
     if faults.lower.is_empty() && faults.keys.is_empty() {
@@ -831,7 +831,7 @@ mod tests {
 
     fn at() -> At<'static> {
         At {
-            file: Path::new("afkd.conf"),
+            file: Path::new("main.afkd"),
             line: 7,
         }
     }
@@ -915,7 +915,7 @@ mod tests {
         assert_eq!(entry_of, None);
         assert_eq!(
             errors[0].to_string(),
-            "afkd.conf:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
+            "main.afkd:7: key: the text \"keep @{run:name} literal\" holds @{run:, which the runtime would read as a run reference"
         );
         let sum = Value::Deferred(Box::new(Deferred::Binary(
             afkd_lang::ast::BinaryOp::Add,

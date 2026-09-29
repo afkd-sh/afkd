@@ -1,15 +1,15 @@
 //! The package loader (lang-v2 §3, §16.6, §17): from an entry file to the packages it
 //! reaches.
 //!
-//! [`load`] scans the entry file's directory for `.conf` files (§3.3), binds each
+//! [`load`] scans the entry file's directory for `.afkd` files (§3.3), binds each
 //! directory to the one package its files declare (§3.1, §3.2), then follows every
 //! file's imports from `package main` (§3.4): tree packages by name, installed plugins
 //! by `@scope/name`, and conf packs, whose files are read from their install directory
 //! only when some file imports them (§16.6). The result is a [`Program`]: the syntax
 //! trees of the packages it reached, keyed by package, each installed companion's
 //! config file (§16.4), and every diagnostic, the parser's for the loaded files
-//! included, and a warning for each other `plugins/@scope/name.conf`, which nothing
-//! reads. [`load_settings`] reads one settings-only file, such as `top.conf` (§17.2).
+//! included, and a warning for each other `plugins/@scope/name.afkd`, which nothing
+//! reads. [`load_settings`] reads one settings-only file, such as `top.afkd` (§17.2).
 //!
 //! Decisions the spec leaves to the loader:
 //! - **Which copy is blamed.** The scan walks depth first, each directory's entries in
@@ -65,11 +65,12 @@ impl InstalledPlugin {
         self.name.rsplit('/').next().unwrap_or(&self.name)
     }
 
-    /// The plugin config file beside the install directory, `plugins/@scope/name.conf`
+    /// The plugin config file beside the install directory, `plugins/@scope/name.afkd`
     /// (§16.4).
     pub fn config_path(&self) -> Option<PathBuf> {
         let mut name = self.dir.file_name()?.to_os_string();
-        name.push(".conf");
+        name.push(".");
+        name.push(EXT);
         Some(self.dir.with_file_name(name))
     }
 }
@@ -286,6 +287,19 @@ pub fn load(entry: &Path, opts: &LoadOptions) -> Program {
 }
 
 const MAIN: &str = "main";
+
+/// The extension of every file in the language (§2.1).
+const EXT: &str = "afkd";
+
+/// The client's settings file at the root, which the scan leaves to `afkd top` (§17.2).
+const TOP_FILE: &str = "top.afkd";
+
+/// The names settings files had before v2 took `.afkd`: a root `top.conf` and a
+/// `plugins/@scope/name.conf` are not read, and warn so neither is silently ignored.
+/// The warnings go with v1.
+const STALE_TOP_FILE: &str = "top.conf";
+/// The extension of a stale `plugins/@scope/name.conf`; see [`STALE_TOP_FILE`].
+const STALE_EXT: &str = "conf";
 
 /// A node of the import graph.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -528,10 +542,15 @@ impl<'a> Loader<'a> {
             match kind {
                 EntryKind::Dir if at_root && name == "plugins" => {}
                 EntryKind::Dir => subdirs.push(path),
-                EntryKind::File if at_root && (name == "top.conf" || Some(&*name) == entry) => {}
-                EntryKind::File if path.extension() == Some(OsStr::new("conf")) => {
-                    self.candidate(dir, path);
+                EntryKind::File if at_root && (name == TOP_FILE || Some(&*name) == entry) => {}
+                EntryKind::File if at_root && name == STALE_TOP_FILE => {
+                    self.warn_ignored(
+                        &path,
+                        format!("the client file is {TOP_FILE}"),
+                        format!("rename it to {TOP_FILE}"),
+                    );
                 }
+                EntryKind::File if has_ext(&path, EXT) => self.candidate(dir, path),
                 EntryKind::File | EntryKind::Skipped => {}
             }
         }
@@ -782,7 +801,7 @@ impl<'a> Loader<'a> {
                     format!("companion plugin \"{name}\" cannot be imported"),
                 )
                 .hint(format!(
-                    "a companion runs whenever it is installed; its settings live in plugins/{name}.conf"
+                    "a companion runs whenever it is installed; its settings live in plugins/{name}.{EXT}"
                 )),
             ),
             PluginShape::ConfPack => match self.pack_names.get(&index) {
@@ -852,9 +871,8 @@ impl<'a> Loader<'a> {
         let dir = plugin.dir.clone();
         let mut files = Vec::new();
         for Entry { name, path, kind } in self.list(&dir).unwrap_or_default() {
-            let conf = path.extension() == Some(OsStr::new("conf"));
             if name.as_encoded_bytes().starts_with(b".")
-                || !conf
+                || !has_ext(&path, EXT)
                 || !matches!(kind, EntryKind::File)
             {
                 continue;
@@ -1003,8 +1021,9 @@ impl<'a> Loader<'a> {
     }
 
     /// Reads each installed companion's config file (§16.4), and warns about every
-    /// other `plugins/@scope/name.conf`: nothing reads one for a plugin that is not
-    /// installed, a provider or a conf pack (§16.4, §16.6).
+    /// other `plugins/@scope/name.afkd`: nothing reads one for a plugin that is not
+    /// installed, a provider or a conf pack (§16.4, §16.6). A `plugins/@scope/name.conf`
+    /// warns too, whatever the plugin: it is not read under that name.
     fn plugin_configs(&mut self) -> BTreeMap<String, SettingsFile> {
         let mut configs = BTreeMap::new();
         let installed = self.opts.installed;
@@ -1025,36 +1044,49 @@ impl<'a> Loader<'a> {
             settings.file = Some(id);
             configs.insert(plugin.name.clone(), settings);
         }
-        for (name, path) in self.config_files() {
+        for (name, path) in self.plugin_files(EXT) {
             let (why, hint) = match installed.iter().find(|p| p.name == name).map(|p| p.shape) {
                 Some(PluginShape::Companion) => continue,
                 Some(PluginShape::Provider) => (
                     format!("{name} is a provider plugin, which reads no config file"),
-                    "its settings go in the services and agents of its kinds",
+                    "its settings go in the services and agents of its kinds".into(),
                 ),
                 Some(PluginShape::ConfPack) => (
                     format!("{name} is a conf pack, which reads no config file"),
-                    "its settings are its own config files",
+                    "its settings are its own config files".into(),
                 ),
                 None => (
                     format!("no plugin {name} is installed"),
-                    "install the plugin, or delete the file",
+                    "install the plugin, or delete the file".into(),
                 ),
             };
-            // Not read: the warning is about the file, not its text.
-            let id = self.add_source(SourceFile::new(self.display(&path), ""));
-            self.push(
-                id,
-                Diagnostic::warning(Span::default(), format!("{why}, so this file is ignored"))
-                    .hint(hint),
+            self.warn_ignored(&path, why, hint);
+        }
+        for (name, path) in self.plugin_files(STALE_EXT) {
+            let settings = format!("plugins/{name}.{EXT}");
+            self.warn_ignored(
+                &path,
+                format!("a plugin's settings file is {settings}"),
+                format!("rename it to {settings}"),
             );
         }
         configs
     }
 
-    /// Every `plugins/@scope/name.conf` under the root, as `(@scope/name, path)`, in
+    /// Warns that nothing reads the file at `path`, because of `why`.
+    fn warn_ignored(&mut self, path: &Path, why: String, hint: String) {
+        // Not read: the warning is about the file, not its text.
+        let id = self.add_source(SourceFile::new(self.display(path), ""));
+        self.push(
+            id,
+            Diagnostic::warning(Span::default(), format!("{why}, so this file is ignored"))
+                .hint(hint),
+        );
+    }
+
+    /// Every `plugins/@scope/name.<ext>` under the root, as `(@scope/name, path)`, in
     /// name order.
-    fn config_files(&self) -> Vec<(String, PathBuf)> {
+    fn plugin_files(&self, ext: &str) -> Vec<(String, PathBuf)> {
         let sorted = |dir: &Path| -> Vec<fs::DirEntry> {
             let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
                 .map(|entries| entries.flatten().collect())
@@ -1071,8 +1103,7 @@ impl<'a> Loader<'a> {
             for file in sorted(&scope.path()) {
                 let path = file.path();
                 let stem = path.file_stem().and_then(OsStr::to_str);
-                let is_conf = path.extension() == Some(OsStr::new("conf")) && path.is_file();
-                if let (Some(stem), true) = (stem, is_conf) {
+                if let (Some(stem), true) = (stem, has_ext(&path, ext) && path.is_file()) {
                     out.push((format!("{scope_name}/{stem}"), path.clone()));
                 }
             }
@@ -1081,9 +1112,14 @@ impl<'a> Loader<'a> {
     }
 }
 
+/// Whether `path`'s extension is `ext`.
+fn has_ext(path: &Path, ext: &str) -> bool {
+    path.extension() == Some(OsStr::new(ext))
+}
+
 /// What `path`, listed with `file_type`, is: a symlink counts as what it points to,
 /// except that a directory symlink is skipped (§3.3). A dangling one counts as a file,
-/// so a `.conf` one is reported as unreadable.
+/// so a `.afkd` one is reported as unreadable.
 fn entry_kind(path: &Path, file_type: fs::FileType) -> EntryKind {
     let (is_dir, is_file) = if file_type.is_symlink() {
         match fs::metadata(path) {

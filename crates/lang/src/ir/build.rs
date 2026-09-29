@@ -389,7 +389,7 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// A `top.conf` `keys` body: nested bodies whose leaves take `leaf`.
+    /// A `top.afkd` `keys` body: nested bodies whose leaves take `leaf`.
     fn tree(&mut self, cx: &mut Cx<'_>, body: &ast::Body, leaf: &ValueType) -> Settings {
         let mut entries = Vec::new();
         for setting in &body.settings {

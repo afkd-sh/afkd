@@ -4176,7 +4176,7 @@ mod tests {
             ConfigError::Lang {
                 line: 3,
                 message: "unknown name \"sya\"".into(),
-                rendered: "媒体/ingest.conf:3:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n".into(),
+                rendered: "媒体/ingest.afkd:3:5: error: unknown name \"sya\"\n    sya(\"héllo 日本\")\n    ^^^\n  hint: did you mean \"say\"?\n".into(),
                 json: "{}".into(),
             },
         ]

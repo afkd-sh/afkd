@@ -5,10 +5,10 @@
 //! **config** dir the operator hand-edits ([`config_dir`]) and the **state** dir afkd
 //! rewrites live ([`state_dir`]), which the run corpus grows under too. This module
 //! owns their resolution — the single place any of the four environment variables is
-//! read ([`family_dir`]) — plus the config filename
-//! ([`CONFIG_FILENAME`]), the user-skills leaf ([`SKILLS_SUBDIR_LEAF`]), the
-//! installed-plugin leaf ([`PLUGINS_SUBDIR_LEAF`]), the runs
-//! leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/afkd.conf` default
+//! read ([`family_dir`]) — plus the entry filename
+//! ([`ENTRY_FILENAME`]) and which one a config dir uses ([`entry_in`]), the user-skills
+//! leaf ([`SKILLS_SUBDIR_LEAF`]), the installed-plugin leaf ([`PLUGINS_SUBDIR_LEAF`]), the
+//! runs leaf ([`RUNS_LEAF`]), the state filenames, the `<config dir>/main.afkd` default
 //! resolver ([`default_config_path`]), and the structured
 //! [`DefaultConfigPathError::HomeUnset`] fault — the config-path concern the
 //! `bootstrap` split leaned on but did not own (it imports these from here).
@@ -18,7 +18,7 @@
 //! and stays in `lib.rs` — it names a project tree, not one of afkd's own
 //! directories, and the two are not shared.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The `afkd` leaf appended to an `$XDG_*_HOME` base (ADR-0075): with
 /// `$XDG_STATE_HOME=/x` afkd's state dir is `/x/afkd`. Not appended to `$AFKD_HOME`,
@@ -34,7 +34,8 @@ const AFKD_LEAF: &str = "afkd";
 /// crosses the `anyhow` boundary must say *which* directory could not be resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
-    /// `~/.config/afkd` — `afkd.conf`, any `include`d fragments, `skills/`, `plugins/`. The
+    /// `~/.config/afkd` — `main.afkd` and its packages (or a v1 `afkd.conf` and its
+    /// `include`d fragments), `top.afkd`, `skills/`, `plugins/`. The
     /// operator's own files: hand-edited, worth backing up, never rewritten by afkd
     /// (beyond the fill-missing config seed).
     Config,
@@ -78,11 +79,30 @@ impl std::fmt::Display for Family {
     }
 }
 
-/// The bare filename of the main configuration file (ADR-0020 §2, ADR-0075): the
-/// `afkd.conf` in `~/.config/afkd/afkd.conf`. It **keeps** its `afkd.` stem where the
-/// state files dropped theirs — it is typed on the command line as an explicit
-/// `[PATH]`, the one case where the leaf really does travel without its directory.
-pub(crate) const CONFIG_FILENAME: &str = "afkd.conf";
+/// The bare filename of the config's entry file (ADR-0020 §2, ADR-0075, lang-v2 §3.2):
+/// the `main.afkd` in `~/.config/afkd/main.afkd`, named for its `package main`. It
+/// **keeps** a name that says afkd, in its extension, where the state files dropped
+/// theirs — it is typed on the command line as an explicit `[PATH]`, the one case where
+/// the leaf really does travel without its directory.
+pub(crate) const ENTRY_FILENAME: &str = "main.afkd";
+
+/// The v1 entry file a config dir falls back to while v1 lives (lang-v2 §21.3): a home
+/// still on a v1 `afkd.conf` keeps loading it until it moves to v2. Removed with v1.
+pub(crate) const V1_ENTRY_FILENAME: &str = "afkd.conf";
+
+/// The entry file of the config in `config_dir`: [`ENTRY_FILENAME`], unless that is
+/// absent and a v1 [`V1_ENTRY_FILENAME`] is present, which then loads as v1. The one
+/// rule [`default_config_path`] and the first-run seed share, so the seed lands only
+/// where neither file exists.
+pub(crate) fn entry_in(config_dir: &Path) -> PathBuf {
+    let entry = config_dir.join(ENTRY_FILENAME);
+    let v1 = config_dir.join(V1_ENTRY_FILENAME);
+    if !entry.exists() && v1.exists() {
+        v1
+    } else {
+        entry
+    }
+}
 
 /// The failure to resolve one of afkd's two directories because no anchor is set
 /// (ADR-0075).
@@ -132,7 +152,8 @@ pub(crate) fn anchor_unset(family: Family) -> String {
     )
 }
 
-/// The default main-config path, the absolute `<config dir>/afkd.conf` (ADR-0075),
+/// The default main-config path, the absolute `<config dir>/main.afkd` (ADR-0075), or a
+/// v1 `afkd.conf` that is the only entry there ([`entry_in`]),
 /// shared by `run`/`validate`/`doctor` when no explicit `[PATH]` positional
 /// (ADR-0018) is given. The config dir is resolved at run time by [`config_dir`];
 /// when no anchor is set the default cannot be formed and this returns a structured
@@ -141,11 +162,10 @@ pub(crate) fn anchor_unset(family: Family) -> String {
 /// fall-back to a relative path. The CLI carries no `$HOME`/XDG knowledge — that all
 /// lives here (ADR-0020 §7).
 pub fn default_config_path() -> Result<PathBuf, DefaultConfigPathError> {
-    Ok(config_dir()
-        .ok_or(DefaultConfigPathError::HomeUnset {
-            family: Family::Config,
-        })?
-        .join(CONFIG_FILENAME))
+    let config_dir = config_dir().ok_or(DefaultConfigPathError::HomeUnset {
+        family: Family::Config,
+    })?;
+    Ok(entry_in(&config_dir))
 }
 
 /// afkd's **config** directory, the absolute `~/.config/afkd` by default (ADR-0075):
@@ -182,8 +202,8 @@ pub(crate) const RUNS_LEAF: &str = "runs";
 /// `flock` a headless run holds for its lifetime, carrying the holder's pid, so a
 /// second `afkd` on the same state dir refuses and `afkd status` can read liveness +
 /// pid. No ADR-0059 *state* file carries an `afkd.` prefix — the directory is already
-/// named `afkd`. Only the config keeps its stem ([`CONFIG_FILENAME`]), because it is
-/// typed on the command line.
+/// named `afkd`. Only the config's entry keeps a name that says afkd
+/// ([`ENTRY_FILENAME`]), because it is typed on the command line.
 pub(crate) const RUN_LOCK_FILENAME: &str = "lock";
 
 /// The status-snapshot filename, `~/.local/state/afkd/status.json` (ADR-0059): the
@@ -221,7 +241,7 @@ pub(crate) const CODEX_SESSIONS_FILENAME: &str = "codex-sessions.json";
 /// split killed that premise: the containing directory is now literally named `afkd`
 /// (or is afkd's own flat `$AFKD_HOME`), and all four of those readers show the full
 /// path anyway. So it de-stutters like the state files beside it, and the stem rule has
-/// exactly one member left: [`CONFIG_FILENAME`].
+/// exactly one member left: [`ENTRY_FILENAME`].
 pub(crate) const SOCKET_FILENAME: &str = "sock";
 
 /// The daemon-log filename, `~/.local/state/afkd/daemon.log` (ADR-0065): afkd's own

@@ -104,7 +104,7 @@ git clone https://github.com/afkd-sh/afkd afkd
 cd afkd
 # provides the `afkd` command
 cargo install --path crates/cli
-# seeds ~/.config/afkd/afkd.conf, then supervises
+# seeds ~/.config/afkd/main.afkd, then supervises
 afkd
 ```
 

@@ -1715,10 +1715,10 @@ mod tests {
                 file: conf(),
             },
             ConfigWarning::Lang {
-                file: conf(),
+                file: PathBuf::from("services/媒体-ingest.afkd"),
                 line: 1,
                 message: "package 媒体 is never imported".to_string(),
-                rendered: "conf.d/services/媒体-ingest.conf:1:1: warning: package 媒体 is never \
+                rendered: "services/媒体-ingest.afkd:1:1: warning: package 媒体 is never \
                            imported\npackage 媒体\n^^^^^^^^^^^\n"
                     .to_string(),
                 json: "{}".to_string(),

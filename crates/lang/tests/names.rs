@@ -10,7 +10,7 @@ use afkd_lang::{resolve, ImportedPlugin, PluginShape, TopName};
 use support::{assert_check, config_dir, env_of, load_dir, provider, with_env};
 
 /// The main file of a tree whose package `afkd` holds the files under test.
-const MAIN: (&str, &str) = ("afkd.conf", "package main\nimport \"afkd\"\n");
+const MAIN: (&str, &str) = ("main.afkd", "package main\nimport \"afkd\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -54,7 +54,7 @@ fn the_selfdev_fixture_resolves_clean() {
         &root,
         &installed,
         &SELFDEV_ENV[..3],
-        r#"afkd/selfdev.conf:20:13: error: environment variable GH_TOKEN is not set
+        r#"afkd/selfdev.afkd:20:13: error: environment variable GH_TOKEN is not set
 GH_TOKEN :: env.GH_TOKEN
             ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
@@ -67,11 +67,11 @@ fn undefined_names_suggest_the_nearest() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/agents.conf",
+            "afkd/agents.afkd",
             "package afkd\n\nbuilder :: agent(claude) { model \"opus\" }\nREPO    :: \"/srv/afkd\"\n",
         ),
         (
-            "afkd/procs.conf",
+            "afkd/procs.afkd",
             r#"package afkd
 
 gate :: proc(phase: string) {
@@ -91,26 +91,26 @@ gate :: proc(phase: string) {
         dir.path(),
         &[],
         &[],
-        r#"afkd/procs.conf:5:3: error: unknown name "buidler"
+        r#"afkd/procs.afkd:5:3: error: unknown name "buidler"
   buidler <- "go"
   ^^^^^^^
-  hint: did you mean "builder" (afkd/agents.conf:3)?
-afkd/procs.conf:6:12: error: unknown name "phse"
+  hint: did you mean "builder" (afkd/agents.afkd:3)?
+afkd/procs.afkd:6:12: error: unknown name "phse"
   $ echo #{phse} #{verdcit}
            ^^^^
-  hint: did you mean "phase" (afkd/procs.conf:3)?
-afkd/procs.conf:6:20: error: unknown name "verdcit"
+  hint: did you mean "phase" (afkd/procs.afkd:3)?
+afkd/procs.afkd:6:20: error: unknown name "verdcit"
   $ echo #{phse} #{verdcit}
                    ^^^^^^^
-  hint: did you mean "verdict" (afkd/procs.conf:4)?
-afkd/procs.conf:7:11: error: unknown name "repo"
+  hint: did you mean "verdict" (afkd/procs.afkd:4)?
+afkd/procs.afkd:7:11: error: unknown name "repo"
   path := repo
           ^^^^
-  hint: did you mean "REPO" (afkd/agents.conf:4)?
-afkd/procs.conf:8:12: error: unknown name "xyzzy"
+  hint: did you mean "REPO" (afkd/agents.afkd:4)?
+afkd/procs.afkd:8:12: error: unknown name "xyzzy"
   other := xyzzy
            ^^^^^
-afkd/procs.conf:10:14: error: unknown name "nope"
+afkd/procs.afkd:10:14: error: unknown name "nope"
     日本語の説明 #{nope}
                    ^^^^
 "#,
@@ -121,9 +121,9 @@ afkd/procs.conf:10:14: error: unknown name "nope"
 fn unknown_members_of_packages_and_expansions() {
     let dir = config_dir(&[
         MAIN,
-        ("shared/queues.conf", "package shared\ndevelop :: queue\n"),
+        ("shared/queues.afkd", "package shared\ndevelop :: queue\n"),
         (
-            "afkd/hooks.conf",
+            "afkd/hooks.afkd",
             r#"package afkd
 import "shared"
 
@@ -151,22 +151,22 @@ develop :: service(manual) {
         dir.path(),
         &[],
         &[],
-        r#"afkd/hooks.conf:13:16: error: package shared has no name "develp"
+        r#"afkd/hooks.afkd:13:16: error: package shared has no name "develp"
   queue shared.develp
                ^^^^^^
-  hint: did you mean "develop" (shared/queues.conf:2)?
-afkd/hooks.conf:15:19: error: hooks has no expansion "blgo"
+  hint: did you mean "develop" (shared/queues.afkd:2)?
+afkd/hooks.afkd:15:19: error: hooks has no expansion "blgo"
     svc.run(hooks.blgo)
                   ^^^^
   hint: did you mean "blog"?
-afkd/hooks.conf:16:19: error: hooks has no expansion "shop"
+afkd/hooks.afkd:16:19: error: hooks has no expansion "shop"
     svc.run(hooks.shop)
                   ^^^^
   note: its expansions are api, blog
-afkd/hooks.conf:17:19: error: unknown name "repo_name"
+afkd/hooks.afkd:17:19: error: unknown name "repo_name"
     svc.run(hooks[repo_name()])
                   ^^^^^^^^^
-afkd/hooks.conf:18:17: error: copies has no expansion "3"
+afkd/hooks.afkd:18:17: error: copies has no expansion "3"
     x := copies.3
                 ^
   note: its expansions are 0, 1, 2
@@ -179,9 +179,9 @@ fn a_plugin_or_package_not_imported_in_this_file() {
     // Two files of one package: only the first imports the plugin and `shared`.
     let dir = config_dir(&[
         MAIN,
-        ("shared/queues.conf", "package shared\ndevelop :: queue\n"),
+        ("shared/queues.afkd", "package shared\ndevelop :: queue\n"),
         (
-            "afkd/a.conf",
+            "afkd/a.afkd",
             r#"package afkd
 import "shared"
 import "@test/kanban"
@@ -193,7 +193,7 @@ develop :: service(kanban) {
 "#,
         ),
         (
-            "afkd/b.conf",
+            "afkd/b.afkd",
             r#"package afkd
 
 discuss :: service(kanban) {
@@ -204,7 +204,7 @@ reviewer :: agent(kanban.fast) { }
 "#,
         ),
         (
-            "afkd/c.conf",
+            "afkd/c.afkd",
             "package afkd\n\ntriage :: service(acme) { }\n",
         ),
     ]);
@@ -217,23 +217,23 @@ reviewer :: agent(kanban.fast) { }
         dir.path(),
         &installed,
         &[],
-        r#"afkd/b.conf:3:20: error: unknown service kind "kanban"
+        r#"afkd/b.afkd:3:20: error: unknown service kind "kanban"
 discuss :: service(kanban) {
                    ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
-afkd/b.conf:4:9: error: unknown name "shared"
+afkd/b.afkd:4:9: error: unknown name "shared"
   queue shared.develop
         ^^^^^^
   hint: package shared is not imported in this file: add import "shared"
-afkd/b.conf:5:12: error: unknown name "kanban"
+afkd/b.afkd:5:12: error: unknown name "kanban"
   on_run { kanban.comment("hi") }
            ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
-afkd/b.conf:7:19: error: unknown agent kind "kanban.fast"
+afkd/b.afkd:7:19: error: unknown agent kind "kanban.fast"
 reviewer :: agent(kanban.fast) { }
                   ^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
-afkd/c.conf:3:19: error: unknown service kind "acme"
+afkd/c.afkd:3:19: error: unknown service kind "acme"
 triage :: service(acme) { }
                   ^^^^
   hint: no plugin named acme is imported in this file: add import "@test/acme"
@@ -246,11 +246,11 @@ fn duplicates_across_files_and_case_only_duplicates() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/a.conf",
+            "afkd/a.afkd",
             "package afkd\nREPO :: \"/a\"\ndevelop :: queue\nfor r in [ \"x\" ] {\n  hooks[r] :: queue\n}\n",
         ),
         (
-            "afkd/b.conf",
+            "afkd/b.afkd",
             r#"package afkd
 develop :: queue { slots 2 }
 repo    :: "/b"
@@ -273,42 +273,42 @@ gate :: proc(phase: string, phase: string, Phase: string) {
         dir.path(),
         &[],
         &[],
-        r#"afkd/b.conf:2:1: error: "develop" is declared twice in package afkd
+        r#"afkd/b.afkd:2:1: error: "develop" is declared twice in package afkd
 develop :: queue { slots 2 }
 ^^^^^^^
-  note: first declared here (afkd/a.conf:3)
-afkd/b.conf:3:1: error: "repo" and "REPO" differ only in case
+  note: first declared here (afkd/a.afkd:3)
+afkd/b.afkd:3:1: error: "repo" and "REPO" differ only in case
 repo    :: "/b"
 ^^^^
-  note: "REPO" is declared here (afkd/a.conf:2)
+  note: "REPO" is declared here (afkd/a.afkd:2)
   hint: names are case-sensitive but must not differ only in case; rename one
-afkd/b.conf:4:1: error: "hooks" is declared twice in package afkd
+afkd/b.afkd:4:1: error: "hooks" is declared twice in package afkd
 hooks   :: 3
 ^^^^^
-  note: first declared here (afkd/a.conf:5)
-afkd/b.conf:5:1: error: "Hooks" and "hooks" differ only in case
+  note: first declared here (afkd/a.afkd:5)
+afkd/b.afkd:5:1: error: "Hooks" and "hooks" differ only in case
 Hooks   :: 4
 ^^^^^
-  note: "hooks" is declared here (afkd/a.conf:5)
+  note: "hooks" is declared here (afkd/a.afkd:5)
   hint: names are case-sensitive but must not differ only in case; rename one
-afkd/b.conf:9:29: error: parameter "phase" is declared twice
+afkd/b.afkd:9:29: error: parameter "phase" is declared twice
 gate :: proc(phase: string, phase: string, Phase: string) {
                             ^^^^^
-  note: the first is here (afkd/b.conf:9)
-afkd/b.conf:9:44: error: "Phase" and "phase" differ only in case
+  note: the first is here (afkd/b.afkd:9)
+afkd/b.afkd:9:44: error: "Phase" and "phase" differ only in case
 gate :: proc(phase: string, phase: string, Phase: string) {
                                            ^^^^^
-  note: "phase" is declared here (afkd/b.conf:9)
+  note: "phase" is declared here (afkd/b.afkd:9)
   hint: names are case-sensitive but must not differ only in case; rename one
-afkd/b.conf:11:3: error: "x" is already declared in this block
+afkd/b.afkd:11:3: error: "x" is already declared in this block
   x := 2
   ^
-  note: the first is here (afkd/b.conf:10)
+  note: the first is here (afkd/b.afkd:10)
   hint: use `=` to reassign
-afkd/b.conf:12:3: error: "X" and "x" differ only in case
+afkd/b.afkd:12:3: error: "X" and "x" differ only in case
   X := 3
   ^
-  note: "x" is declared here (afkd/b.conf:10)
+  note: "x" is declared here (afkd/b.afkd:10)
   hint: names are case-sensitive but must not differ only in case; rename one
 "#,
     );
@@ -318,7 +318,7 @@ afkd/b.conf:12:3: error: "X" and "x" differ only in case
 fn reserved_words_are_not_names() {
     let dir = config_dir(&[
         (
-            "afkd.conf",
+            "main.afkd",
             r#"package main
 import "fs"
 import "@test/kanban" as sh
@@ -338,59 +338,59 @@ gate :: proc(len: int) {
 }
 "#,
         ),
-        ("fs/files.conf", "package fs\n"),
+        ("fs/files.afkd", "package fs\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
         dir.path(),
         &installed,
         &[],
-        r#"afkd.conf:6:1: error: expected a declaration, found `if`
+        r#"main.afkd:6:1: error: expected a declaration, found `if`
 if :: 3
 ^^
-afkd.conf:3:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
+main.afkd:3:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
 import "@test/kanban" as sh
                          ^^
   hint: drop "as sh" and use it as kanban
-afkd.conf:3:26: error: "sh" is a reserved word and cannot be a name
+main.afkd:3:26: error: "sh" is a reserved word and cannot be a name
 import "@test/kanban" as sh
                          ^^
   hint: pick another name
-afkd.conf:5:1: error: "queue" is a reserved word and cannot be a name
+main.afkd:5:1: error: "queue" is a reserved word and cannot be a name
 queue :: 3
 ^^^^^
   hint: pick another name
-afkd.conf:7:1: error: "_" discards a value and binds only in a for
+main.afkd:7:1: error: "_" discards a value and binds only in a for
 _ :: 4
 ^
-afkd.conf:8:5: error: "sandbox" is a reserved word and cannot be a name
+main.afkd:8:5: error: "sandbox" is a reserved word and cannot be a name
 for sandbox, _ in { a: 1 } {
     ^^^^^^^
   hint: pick another name
-afkd.conf:9:3: error: "env" is a reserved word and cannot be a name
+main.afkd:9:3: error: "env" is a reserved word and cannot be a name
   env[sandbox] :: 1
   ^^^
   hint: pick another name
-afkd.conf:11:14: error: "len" is a reserved word and cannot be a name
+main.afkd:11:14: error: "len" is a reserved word and cannot be a name
 gate :: proc(len: int) {
              ^^^
   hint: pick another name
-afkd.conf:12:3: error: "git" is a reserved word and cannot be a name
+main.afkd:12:3: error: "git" is a reserved word and cannot be a name
   git := 1
   ^^^
   hint: pick another name
-afkd.conf:13:7: error: "run" is a reserved word and cannot be a name
+main.afkd:13:7: error: "run" is a reserved word and cannot be a name
   for run in [ 1 ] { }
       ^^^
   hint: pick another name
-afkd.conf:14:3: error: "_" discards a value and binds only in a for
+main.afkd:14:3: error: "_" discards a value and binds only in a for
   _ := 3
   ^
-afkd.conf:15:8: error: "_" cannot be read
+main.afkd:15:8: error: "_" cannot be read
   x := _
        ^
   hint: bind a name in the for to use the value
-fs/files.conf:1:9: error: "fs" is a reserved word and cannot be a name
+fs/files.afkd:1:9: error: "fs" is a reserved word and cannot be a name
 package fs
         ^^
   hint: pick another name
@@ -402,7 +402,7 @@ package fs
 fn no_shadowing() {
     let dir = config_dir(&[
         (
-            "afkd.conf",
+            "main.afkd",
             r#"package main
 import "shared"
 import "@test/kanban"
@@ -424,44 +424,44 @@ for repo in [ "blog" ] {
 }
 "#,
         ),
-        ("shared/queues.conf", "package shared\n"),
+        ("shared/queues.afkd", "package shared\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
         dir.path(),
         &installed,
         &[],
-        r#"afkd.conf:8:5: error: "target" is already declared
+        r#"main.afkd:8:5: error: "target" is already declared
     target := "x"
     ^^^^^^
-  note: the parameter target is here (afkd.conf:7)
+  note: the parameter target is here (main.afkd:7)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-afkd.conf:11:7: error: "step" is already declared
+main.afkd:11:7: error: "step" is already declared
       step := 2
       ^^^^
-  note: the local step is here (afkd.conf:9)
+  note: the local step is here (main.afkd:9)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-afkd.conf:13:5: error: "REPO" is already declared
+main.afkd:13:5: error: "REPO" is already declared
     REPO := 2
     ^^^^
-  note: the top-level REPO is here (afkd.conf:5)
+  note: the top-level REPO is here (main.afkd:5)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-afkd.conf:14:5: error: "repo" is already declared
+main.afkd:14:5: error: "repo" is already declared
     repo := 3
     ^^^^
-  note: the loop variable repo is here (afkd.conf:6)
+  note: the loop variable repo is here (main.afkd:6)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-afkd.conf:15:5: error: "shared" is already declared
+main.afkd:15:5: error: "shared" is already declared
     shared := 4
     ^^^^^^
-  note: the imported package shared is here (afkd.conf:2)
+  note: the imported package shared is here (main.afkd:2)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-afkd.conf:16:5: error: "kanban" is already declared
+main.afkd:16:5: error: "kanban" is already declared
     kanban := 5
     ^^^^^^
-  note: the imported plugin kanban is here (afkd.conf:3)
+  note: the imported plugin kanban is here (main.afkd:3)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
-afkd.conf:17:14: error: unknown name "fresh"
+main.afkd:17:14: error: unknown name "fresh"
     fresh := fresh
              ^^^^^
 "#,
@@ -472,7 +472,7 @@ afkd.conf:17:14: error: unknown name "fresh"
 fn assignments_to_what_cannot_change() {
     let dir = config_dir(&[
         (
-            "afkd.conf",
+            "main.afkd",
             r#"package main
 import "shared"
 import "@test/kanban"
@@ -506,58 +506,58 @@ for repo in [ "blog" ] {
 }
 "#,
         ),
-        ("shared/consts.conf", "package shared\nX :: 1\n"),
+        ("shared/consts.afkd", "package shared\nX :: 1\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
         dir.path(),
         &installed,
         &[],
-        r#"afkd.conf:12:5: error: cannot assign to constant "REPO"
+        r#"main.afkd:12:5: error: cannot assign to constant "REPO"
     REPO = "/x"
     ^^^^
   hint: constants are immutable; copy it into a local with :=
-afkd.conf:13:5: error: cannot assign to constant "sites"
+main.afkd:13:5: error: cannot assign to constant "sites"
     sites.blog = "/x"
     ^^^^^^^^^^
   hint: constants are immutable; copy it into a local with :=
-afkd.conf:14:5: error: cannot assign to constant "GIT_WRITES"
+main.afkd:14:5: error: cannot assign to constant "GIT_WRITES"
     GIT_WRITES += [ "Bash(git reset *)" ]
     ^^^^^^^^^^
   hint: constants are immutable; copy it into a local with :=
-afkd.conf:15:5: error: cannot assign to agent "builder"
+main.afkd:15:5: error: cannot assign to agent "builder"
     builder = 1
     ^^^^^^^
   hint: definitions are fixed at load
-afkd.conf:16:5: error: cannot assign to proc "gate"
+main.afkd:16:5: error: cannot assign to proc "gate"
     gate = 1
     ^^^^
   hint: definitions are fixed at load
-afkd.conf:17:5: error: cannot assign to loop variable "repo"
+main.afkd:17:5: error: cannot assign to loop variable "repo"
     repo = "x"
     ^^^^
   hint: copy it into a local with :=
-afkd.conf:18:22: error: cannot assign to loop variable "i"
+main.afkd:18:22: error: cannot assign to loop variable "i"
     for i in [ 1 ] { i += 1 }
                      ^
   hint: copy it into a local with :=
-afkd.conf:19:5: error: cannot assign to template "deploy"
+main.afkd:19:5: error: cannot assign to template "deploy"
     deploy = 1
     ^^^^^^
   hint: definitions are fixed at load
-afkd.conf:20:5: error: cannot assign to a name of package "shared"
+main.afkd:20:5: error: cannot assign to a name of package "shared"
     shared.X = 1
     ^^^^^^^^
-afkd.conf:21:5: error: cannot assign to a name of plugin "kanban"
+main.afkd:21:5: error: cannot assign to a name of plugin "kanban"
     kanban.me = 1
     ^^^^^^^^^
-afkd.conf:22:5: error: cannot assign to a name of std namespace "fs"
+main.afkd:22:5: error: cannot assign to a name of std namespace "fs"
     fs.root = 1
     ^^^^^^^
-afkd.conf:23:5: error: cannot assign to prelude function "sh"
+main.afkd:23:5: error: cannot assign to prelude function "sh"
     sh = 1
     ^^
-afkd.conf:28:8: error: unknown name "nope"
+main.afkd:28:8: error: unknown name "nope"
     xs[nope] = 3
        ^^^^
 "#,
@@ -568,7 +568,7 @@ afkd.conf:28:8: error: unknown name "nope"
 fn plugin_names_per_file() {
     let dir = config_dir(&[
         (
-            "afkd.conf",
+            "main.afkd",
             r#"package main
 import "afkd"
 import "shared"
@@ -579,9 +579,9 @@ import "@test/kanban"
 import "shared"
 "#,
         ),
-        ("shared/queues.conf", "package shared\n"),
+        ("shared/queues.afkd", "package shared\n"),
         (
-            "afkd/clash.conf",
+            "afkd/clash.afkd",
             r#"package afkd
 import "@test/kanban"
 import "@acme/kanban"
@@ -590,7 +590,7 @@ develop :: service(kanban) { on_run { kanban.move_to("Review", at=top) } }
 "#,
         ),
         (
-            "afkd/renamed.conf",
+            "afkd/renamed.afkd",
             r#"package afkd
 import "@test/kanban"
 import "@acme/kanban" as acme_kanban
@@ -604,7 +604,7 @@ review :: service(acme_kanban.pr) {
 "#,
         ),
         (
-            "afkd/other.conf",
+            "afkd/other.afkd",
             "package afkd\nimport \"@test/other\"\n\nother :: \"a top-level name\"\n",
         ),
     ]);
@@ -619,35 +619,35 @@ review :: service(acme_kanban.pr) {
         dir.path(),
         &installed,
         &[],
-        r#"afkd.conf:4:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
+        r#"main.afkd:4:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
 import "@test/kanban" as k2
                          ^^
   hint: drop "as k2" and use it as kanban
-afkd.conf:5:1: error: plugin name "shared" is also a package imported in this file
+main.afkd:5:1: error: plugin name "shared" is also a package imported in this file
 import "@test/shared"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: the package import is here (afkd.conf:3)
-afkd.conf:6:1: error: plugin name "git" is a std namespace
+  note: the package import is here (main.afkd:3)
+main.afkd:6:1: error: plugin name "git" is a std namespace
 import "@test/git"
 ^^^^^^^^^^^^^^^^^^
   hint: import it under another name: import "@test/git" as test_git
-afkd.conf:7:1: error: "@test/kanban" is imported twice in this file
+main.afkd:7:1: error: "@test/kanban" is imported twice in this file
 import "@test/kanban"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: the first is here (afkd.conf:4)
-afkd.conf:8:1: error: package "shared" is imported twice in this file
+  note: the first is here (main.afkd:4)
+main.afkd:8:1: error: package "shared" is imported twice in this file
 import "shared"
 ^^^^^^^^^^^^^^^
-  note: the first is here (afkd.conf:3)
-afkd/clash.conf:3:1: error: two plugins imported in this file are both named kanban
+  note: the first is here (main.afkd:3)
+afkd/clash.afkd:3:1: error: two plugins imported in this file are both named kanban
 import "@acme/kanban"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: the first is here (afkd/clash.conf:2)
+  note: the first is here (afkd/clash.afkd:2)
   hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
-afkd/other.conf:2:1: error: "other" is both a top-level name of package afkd and a name imported in this file
+afkd/other.afkd:2:1: error: "other" is both a top-level name of package afkd and a name imported in this file
 import "@test/other"
 ^^^^^^^^^^^^^^^^^^^^
-  note: the declaration is here (afkd/other.conf:4)
+  note: the declaration is here (afkd/other.afkd:4)
 "#,
     );
 
@@ -658,7 +658,7 @@ import "@test/other"
     let renamed = program.packages["afkd"]
         .files
         .iter()
-        .find(|f| program.source(f.id).path() == "afkd/renamed.conf")
+        .find(|f| program.source(f.id).path() == "afkd/renamed.afkd")
         .unwrap()
         .id;
     let plugins: Vec<(&str, &str)> = resolved.files[&renamed]
@@ -677,7 +677,7 @@ fn kinds_resolve_to_compiled_in_kinds_or_imported_plugins() {
     let dir = config_dir(&[
         MAIN,
         (
-            "afkd/kinds.conf",
+            "afkd/kinds.afkd",
             r#"package afkd
 import "@test/kanban"
 
@@ -696,23 +696,23 @@ g :: service(zzzzzz) { }
         dir.path(),
         &installed,
         &[],
-        r#"afkd/kinds.conf:4:14: error: unknown service kind "intervall"
+        r#"afkd/kinds.afkd:4:14: error: unknown service kind "intervall"
 a :: service(intervall) { }
              ^^^^^^^^^
   hint: did you mean "interval"?
-afkd/kinds.conf:5:12: error: unknown agent kind "clade"
+afkd/kinds.afkd:5:12: error: unknown agent kind "clade"
 b :: agent(clade) { }
            ^^^^^
   hint: did you mean "claude"?
-afkd/kinds.conf:6:14: error: unknown service kind "interval.x"
+afkd/kinds.afkd:6:14: error: unknown service kind "interval.x"
 c :: service(interval.x) { }
              ^^^^^^^^^^
   hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported
-afkd/kinds.conf:9:25: error: unknown agent kind "gpt"
+afkd/kinds.afkd:9:25: error: unknown agent kind "gpt"
 f :: proc(worker: agent(gpt)) { }
                         ^^^
   hint: compiled-in agent kinds are claude and codex; a plugin adds its kinds where it is imported
-afkd/kinds.conf:10:14: error: unknown service kind "zzzzzz"
+afkd/kinds.afkd:10:14: error: unknown service kind "zzzzzz"
 g :: service(zzzzzz) { }
              ^^^^^^
   hint: compiled-in service kinds are interval, daily, hourly, monthly, fswatch, webhook and manual; a plugin adds its kinds where it is imported
@@ -726,7 +726,7 @@ fn enum_words_only_where_a_schema_can_take_them() {
     // a list that is one, or a whole argument of a std or plugin call; elsewhere it is
     // an unknown name.
     let dir = config_dir(&[(
-        "afkd.conf",
+        "main.afkd",
         r#"package main
 import "@test/kanban"
 
@@ -749,16 +749,16 @@ builder :: agent(claude) {
         dir.path(),
         &installed,
         &[],
-        r#"afkd.conf:10:10: error: unknown name "hihg"
+        r#"main.afkd:10:10: error: unknown name "hihg"
     gate(hihg)
          ^^^^
-afkd.conf:11:14: error: unknown name "hihg"
+main.afkd:11:14: error: unknown name "hihg"
     level := hihg
              ^^^^
-afkd.conf:12:16: error: unknown name "hihg"
+main.afkd:12:16: error: unknown name "hihg"
     items := [ hihg ]
                ^^^^
-afkd.conf:14:15: error: unknown name "hihg"
+main.afkd:14:15: error: unknown name "hihg"
   env { MODE: hihg }
               ^^^^
 "#,
@@ -769,7 +769,7 @@ afkd.conf:14:15: error: unknown name "hihg"
 fn namespaces_are_not_values() {
     let dir = config_dir(&[
         (
-            "afkd.conf",
+            "main.afkd",
             r#"package main
 import "shared"
 import "@test/kanban"
@@ -783,26 +783,26 @@ gate :: proc() {
 }
 "#,
         ),
-        ("shared/queues.conf", "package shared\n"),
+        ("shared/queues.afkd", "package shared\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
         dir.path(),
         &installed,
         &[],
-        r#"afkd.conf:6:8: error: package shared is not a value
+        r#"main.afkd:6:8: error: package shared is not a value
   a := shared
        ^^^^^^
   hint: name one of its members, as in shared.<name>
-afkd.conf:7:8: error: plugin kanban is not a value
+main.afkd:7:8: error: plugin kanban is not a value
   b := kanban
        ^^^^^^
   hint: name one of its members, as in kanban.<name>
-afkd.conf:8:8: error: std namespace fs is not a value
+main.afkd:8:8: error: std namespace fs is not a value
   c := fs
        ^^
   hint: name one of its members, as in fs.<name>
-afkd.conf:9:8: error: package shared is not a value
+main.afkd:9:8: error: package shared is not a value
   d := shared[1]
        ^^^^^^
   hint: name one of its members, as in shared.<name>

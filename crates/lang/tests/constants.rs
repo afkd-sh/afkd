@@ -24,7 +24,7 @@ fn evaluated(
 fn constants_evaluate() {
     let dir = config_dir(&[
         (
-            "afkd.conf",
+            "main.afkd",
             r##"package main
 import "shared"
 import "@test/notes"
@@ -57,11 +57,11 @@ KEY    :: sites.shop ?? { dir: "/srv/shop", port: 1 }
 "##,
         ),
         (
-            "shared/consts.conf",
+            "shared/consts.afkd",
             "package shared\nGREETING :: \"#{WHO}, \\\"hi\\\"\\n\"\nWHO :: \"world\"\n",
         ),
         (
-            "plugins/@test/notes/notes.conf",
+            "plugins/@test/notes/notes.afkd",
             "package notes\nTRIAGE :: 42\n",
         ),
     ]);
@@ -106,7 +106,7 @@ WHO [shared.WHO] = "world"
 #[test]
 fn run_values_stay_deferred() {
     let dir = config_dir(&[(
-        "afkd.conf",
+        "main.afkd",
         r##"package main
 
 REPO    :: "/srv/afkd"
@@ -135,7 +135,7 @@ TURNS [TURNS] = (run.turns + 1) * 2
 #[test]
 fn env_unset_or_empty_without_a_default() {
     let dir = config_dir(&[(
-        "afkd.conf",
+        "main.afkd",
         r##"package main
 
 TOKEN  :: env.GH_TOKEN
@@ -158,23 +158,23 @@ builder :: agent(claude) {
         dir.path(),
         &[],
         &[("EMPTY_VAR", ""), ("HOME", "/home/user")],
-        r##"afkd.conf:3:11: error: environment variable GH_TOKEN is not set
+        r##"main.afkd:3:11: error: environment variable GH_TOKEN is not set
 TOKEN  :: env.GH_TOKEN
           ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-afkd.conf:4:11: error: environment variable EMPTY_VAR is empty
+main.afkd:4:11: error: environment variable EMPTY_VAR is empty
 EMPTY  :: env.EMPTY_VAR
           ^^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.EMPTY_VAR ?? "…"
-afkd.conf:5:14: error: environment variable GH_TOKEN is not set
+main.afkd:5:14: error: environment variable GH_TOKEN is not set
 INSIDE :: "#{env.GH_TOKEN}" ?? "x"
              ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-afkd.conf:8:9: error: environment variable MODEL is not set
+main.afkd:8:9: error: environment variable MODEL is not set
   model env.MODEL
         ^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.MODEL ?? "…"
-afkd.conf:10:14: error: environment variable GH_TOKEN is not set
+main.afkd:10:14: error: environment variable GH_TOKEN is not set
     token := env.GH_TOKEN
              ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
@@ -186,7 +186,7 @@ afkd.conf:10:14: error: environment variable GH_TOKEN is not set
 fn cycles_name_the_chain() {
     let dir = config_dir(&[
         (
-            "afkd.conf",
+            "main.afkd",
             r##"package main
 import "afkd"
 
@@ -203,11 +203,11 @@ for r in [ "a" ] {
 "##,
         ),
         (
-            "afkd/a.conf",
+            "afkd/a.afkd",
             "package afkd\nimport \"shared\"\nA :: shared.B\n",
         ),
         (
-            "shared/b.conf",
+            "shared/b.afkd",
             "package shared\nimport \"afkd\"\nB :: afkd.A\n",
         ),
     ]);
@@ -215,27 +215,27 @@ for r in [ "a" ] {
         dir.path(),
         &[],
         &[],
-        r#"shared/b.conf:2:1: error: import cycle: afkd -> shared -> afkd
+        r#"shared/b.afkd:2:1: error: import cycle: afkd -> shared -> afkd
 import "afkd"
 ^^^^^^^^^^^^^
   hint: move what the packages share into one that each of them imports
-afkd.conf:4:1: error: constant cycle: SELF -> SELF
+main.afkd:4:1: error: constant cycle: SELF -> SELF
 SELF  :: SELF
 ^^^^
   hint: a constant cannot depend on itself
-afkd.conf:5:1: error: constant cycle: A -> B -> A
+main.afkd:5:1: error: constant cycle: A -> B -> A
 A     :: B + 1
 ^
   hint: a constant cannot depend on itself
-afkd.conf:8:1: error: constant cycle: for r (afkd.conf:8) -> for r (afkd.conf:8)
+main.afkd:8:1: error: constant cycle: for r (main.afkd:8) -> for r (main.afkd:8)
 for r in [ urls.a ] {
 ^^^^^^^^^^^^^^^^^^^
   hint: a constant cannot depend on itself
-afkd.conf:12:3: error: constant cycle: loop.a -> loop.a
+main.afkd:12:3: error: constant cycle: loop.a -> loop.a
   loop[r] :: loop.a
   ^^^^^^^
   hint: a constant cannot depend on itself
-afkd/a.conf:3:1: error: constant cycle: afkd.A -> shared.B -> afkd.A
+afkd/a.afkd:3:1: error: constant cycle: afkd.A -> shared.B -> afkd.A
 A :: shared.B
 ^
   hint: a constant cannot depend on itself
@@ -246,7 +246,7 @@ A :: shared.B
 #[test]
 fn non_load_time_expressions() {
     let dir = config_dir(&[(
-        "afkd.conf",
+        "main.afkd",
         r##"package main
 import "@test/kanban"
 
@@ -273,47 +273,47 @@ LIST  :: [ "a", builder ]
         dir.path(),
         &installed,
         &[],
-        r#"afkd.conf:9:10: error: a constant must be known at load: a call is not
+        r#"main.afkd:9:10: error: a constant must be known at load: a call is not
 CALL  :: len([ 1 ])
          ^^^^^^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:10:10: error: a constant must be known at load: an agent send is not
+main.afkd:10:10: error: a constant must be known at load: an agent send is not
 SEND  :: builder <- "x"
          ^^^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:11:10: error: a constant must be known at load: self is not
+main.afkd:11:10: error: a constant must be known at load: self is not
 SELF  :: self
          ^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:12:10: error: a constant must be known at load: agent "builder" is not
+main.afkd:12:10: error: a constant must be known at load: agent "builder" is not
 DEF   :: builder
          ^^^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:13:10: error: a constant must be known at load: proc "gate" is not
+main.afkd:13:10: error: a constant must be known at load: proc "gate" is not
 PROC  :: gate
          ^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:14:10: error: a constant must be known at load: prelude function "sh" is not
+main.afkd:14:10: error: a constant must be known at load: prelude function "sh" is not
 FN    :: sh
          ^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:15:10: error: a constant must be known at load: fs.read is not
+main.afkd:15:10: error: a constant must be known at load: fs.read is not
 FS    :: fs.read
          ^^^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:16:10: error: a constant must be known at load: plugin value kanban.me is not
+main.afkd:16:10: error: a constant must be known at load: plugin value kanban.me is not
 VALUE :: kanban.me
          ^^^^^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:17:10: error: a constant must be known at load: template hooks is not
+main.afkd:17:10: error: a constant must be known at load: template hooks is not
 GROUP :: hooks
          ^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:18:10: error: a constant must be known at load: queue "hooks.blog" is not
+main.afkd:18:10: error: a constant must be known at load: queue "hooks.blog" is not
 HOOK  :: hooks.blog
          ^^^^^^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
-afkd.conf:19:17: error: a constant must be known at load: agent "builder" is not
+main.afkd:19:17: error: a constant must be known at load: agent "builder" is not
 LIST  :: [ "a", builder ]
                 ^^^^^^^
   hint: a constant holds literals, other constants, env.* and run.*, operators, interpolation, lists and maps
@@ -324,7 +324,7 @@ LIST  :: [ "a", builder ]
 #[test]
 fn value_errors() {
     let dir = config_dir(&[(
-        "afkd.conf",
+        "main.afkd",
         r##"package main
 
 sites :: { blog: "/srv/blog" }
@@ -345,34 +345,34 @@ TYPE  :: "a" + 1
         dir.path(),
         &[],
         &[],
-        r#"afkd.conf:4:10: error: division by zero
+        r#"main.afkd:4:10: error: division by zero
 DIV   :: 1 / 0
          ^^^^^
-afkd.conf:5:10: error: integer overflow
+main.afkd:5:10: error: integer overflow
 ADD   :: 9223372036854775807 + 1
          ^^^^^^^^^^^^^^^^^^^^^^^
-afkd.conf:6:10: error: integer overflow
+main.afkd:6:10: error: integer overflow
 SUB   :: -9223372036854775807 - 2
          ^^^^^^^^^^^^^^^^^^^^^^^^
-afkd.conf:7:10: error: duration overflow
+main.afkd:7:10: error: duration overflow
 LIT   :: 3000000000000h
          ^^^^^^^^^^^^^^
-afkd.conf:8:10: error: duration overflow
+main.afkd:8:10: error: duration overflow
 SUM   :: 2000000000000h + 2000000000000h
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-afkd.conf:9:16: error: constant map sites has no key "blgo"
+main.afkd:9:16: error: constant map sites has no key "blgo"
 KEY   :: sites.blgo
                ^^^^
   hint: did you mean "blog"?
   hint: give a default with ?? where the key may be missing
-afkd.conf:10:16: error: constant map sites has no key "nope"
+main.afkd:10:16: error: constant map sites has no key "nope"
 QUOTE :: sites["nope"]
                ^^^^^^
   hint: give a default with ?? where the key may be missing
-afkd.conf:11:10: error: index 5 is out of range for a list of 3 items
+main.afkd:11:10: error: index 5 is out of range for a list of 3 items
 AT    :: [ 1, 2, 3 ][5]
          ^^^^^^^^^^^^^^
-afkd.conf:12:10: error: index -1 is out of range for a list of 1 item
+main.afkd:12:10: error: index -1 is out of range for a list of 1 item
 NEG   :: [ 1 ][-1]
          ^^^^^^^^^
 "#,

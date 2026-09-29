@@ -12,8 +12,7 @@
 //!
 //! Beside the v1 pipeline, [`lower`] maps a checked config language v2 program
 //! (`afkd_lang::ir`) onto the same model, its code carried as [`Step::Code`], and
-//! [`load_v2`] drives the whole v2 pipeline into the collecting load's [`LoadOutcome`];
-//! [`is_v2_source`] is the switch between the two languages (lang-v2 §21.3).
+//! [`load_v2`] drives the whole v2 pipeline into the collecting load's [`LoadOutcome`].
 //!
 //! The crate is pure and I/O-light: it performs no model calls and no process
 //! concerns. File reads go through the [`SourceLoader`] seam so includes resolve
@@ -101,7 +100,7 @@ pub use triggers::{
     OrdinalDayToken, OrdinalToken, WatchConfig, WebhookConfig, FSWATCH_DURATION_KEYS,
     INTERVAL_DURATION_KEYS,
 };
-pub use v2::{is_v2_source, load_top, load_v2, TopConf, V2Options};
+pub use v2::{load_top, load_v2, TopConf, V2Options};
 pub use validate::{MAX_INSTANCES, MAX_QUEUE_PARALLELISM};
 pub use vocab::dsl_keywords;
 pub use warning::{

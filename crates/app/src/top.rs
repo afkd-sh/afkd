@@ -570,9 +570,9 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // client↔server password wire path is proven by the `host` two-sided integration tests.
     //
     // Read the client defaults best-effort (§7): a v1 afkd.conf's `top { }`/`keys { }`, or
-    // the `top.conf` beside a v2 entry file (lang-v2 §17.2). A load failure just means no
+    // the `top.afkd` beside a v2 entry file (lang-v2 §17.2). A load failure just means no
     // configured endpoint/password, not a fatal — `top` is not a config-run mode. What a v2
-    // `top.conf` could not give is said here, on plain stderr, before any alternate screen.
+    // `top.afkd` could not give is said here, on plain stderr, before any alternate screen.
     let client = default_config_path()
         .ok()
         .map(|path| crate::configload::client(&path));
@@ -656,7 +656,7 @@ pub fn run_top(endpoint: Option<String>) -> Result<Outcome, DefaultConfigPathErr
     // moves into the keymap below. A bad value is reported and falls back to today's
     // 16-colour render — the line lands on plain stderr *here*, ahead of the alternate
     // screen, and the session runs on, because `top`'s config read is best-effort. The
-    // line names the file the setting came from, `top.conf` for a v2 config.
+    // line names the file the setting came from, `top.afkd` for a v2 config.
     let colorterm = std::env::var_os("COLORTERM");
     let (palette, palette_fault) = client_path
         .as_deref()

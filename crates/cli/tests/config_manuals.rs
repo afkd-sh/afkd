@@ -140,6 +140,7 @@ const ALLOWED_HOME_PATHS: &[&str] = &[
     // it, the user skills tier, and the directory itself (the layout table names it).
     "~/.config/afkd",
     "~/.config/afkd/afkd.conf",
+    "~/.config/afkd/main.afkd",
     "~/.config/afkd/selfdev.conf",
     "~/.config/afkd/skills",
     // State family: the directory — the run corpus's parent too, since the data family is
@@ -3391,14 +3392,17 @@ fn sweepable_files(root: &std::path::Path, dir: &std::path::Path, into: &mut Vec
     }
 }
 
-/// Every home-anchored `.afkd` path token on `line`. Each `.afkd` occurrence is widened to
-/// the whole path token around it (delimiters are the characters a path cannot contain in
-/// prose or code) and kept only if that token hangs off one of [`HOME_ANCHORS`] — which is
-/// what separates the moved files from ADR-0019's project-relative namespace.
+/// Every home-anchored `.afkd` path token on `line`. Each `/.afkd` directory segment is
+/// widened to the whole path token around it (delimiters are the characters a path cannot
+/// contain in prose or code) and kept only if that token hangs off one of [`HOME_ANCHORS`]
+/// — which is what separates the moved files from ADR-0019's project-relative namespace.
+/// A `.afkd` that ends a file name (`~/.config/afkd/main.afkd`) is the v2 extension, not
+/// the retired directory, so it is not a hit.
 fn home_anchored_afkd_paths(line: &str) -> Vec<String> {
     const OPENERS: &str = " \t`\"'(,=[{|";
     const CLOSERS: &str = " \t`\"')],}|;:";
     line.match_indices(".afkd")
+        .filter(|(at, _)| line[..*at].ends_with('/'))
         .filter_map(|(at, _)| {
             let start = line[..at]
                 .rfind(|c| OPENERS.contains(c))
@@ -3473,6 +3477,46 @@ fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
          namespace and is deliberately not matched):\n{}",
         hits.join("\n")
     );
+}
+
+#[test]
+fn no_v2_file_is_spelled_conf() {
+    // lang-v2 §2.1: every file in the v2 language ends in `.afkd`, and the loader reads no
+    // other. A v2 fixture, example or asset left spelled `.conf` would be scanned by
+    // nothing, so each `.conf` in the tree is v1: no line opens a `package` declaration.
+    let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
+    let mut hits = Vec::new();
+    for path in sweepable_tree(&root) {
+        if path.extension() != Some(std::ffi::OsStr::new("conf")) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let rel = path.strip_prefix(&root).unwrap_or(&path).display();
+        for (n, line) in text.lines().enumerate() {
+            if is_package_line(line) {
+                hits.push(format!("{rel}:{}: {line}", n + 1));
+            }
+        }
+    }
+    assert!(
+        hits.is_empty(),
+        "a v2 file is spelled `.conf`; rename it to `.afkd`:\n{}",
+        hits.join("\n")
+    );
+    assert!(is_package_line("  package main"));
+    assert!(is_package_line("package 媒体"));
+    assert!(!is_package_line("# package main is a comment"));
+    assert!(!is_package_line("packages 3"));
+}
+
+/// Whether `line` is a v2 `package` declaration: the word `package`, then a name.
+fn is_package_line(line: &str) -> bool {
+    line.trim_start()
+        .strip_prefix("package ")
+        .and_then(|rest| rest.trim_start().chars().next())
+        .is_some_and(|c| c.is_alphabetic() || c == '_')
 }
 
 #[test]
@@ -3560,6 +3604,13 @@ fn the_sweep_guards_are_not_vacuous() {
     );
     assert!(home_anchored_afkd_paths("looked in <service root>/.afkd/skills").is_empty());
     assert!(home_anchored_afkd_paths("`work_dir/.afkd/runs` and `.afkd/worktrees/`").is_empty());
+    // The v2 extension is not the retired directory.
+    assert!(home_anchored_afkd_paths("seeds `~/.config/afkd/main.afkd`").is_empty());
+    assert!(home_anchored_afkd_paths("/home/u/.config/afkd/plugins/@a/b.afkd").is_empty());
+    assert_eq!(
+        home_anchored_afkd_paths("~/.config/afkd/main.afkd, not ~/.afkd/main.afkd"),
+        vec!["~/.afkd/main.afkd"]
+    );
     // …and the walk itself reaches the live tree, not just `crates/`.
     let rel: BTreeSet<String> = sweepable_tree(&root)
         .iter()
@@ -3570,7 +3621,7 @@ fn the_sweep_guards_are_not_vacuous() {
         "llms.txt",
         "docs/configuration.md",
         "packaging/afkd.service",
-        "crates/app/assets/default-config.conf",
+        "crates/app/assets/default-config.afkd",
         "examples/afkd.conf",
         "tools/vscode-afkd/README.md",
     ] {

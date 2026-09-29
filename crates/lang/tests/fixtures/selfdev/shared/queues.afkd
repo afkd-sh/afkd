@@ -1,4 +1,4 @@
-// shared/queues.conf
+// shared/queues.afkd
 package shared
 
 develop :: queue { slots 1 }

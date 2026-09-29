@@ -1889,10 +1889,11 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Config family: the seeded main config, and nothing of the state family.
+    // Config family: the v1 main config, still the entry with nothing seeded beside it
+    // (lang-v2 §21.3), and nothing of the state family.
     assert!(
-        main_conf(dir.path()).is_file(),
-        "the bootstrap seeded ~/.config/afkd/afkd.conf"
+        main_conf(dir.path()).is_file() && !main_afkd(dir.path()).exists(),
+        "~/.config/afkd/afkd.conf stays the entry; no main.afkd is seeded beside it"
     );
     for stray in ["lock", "status.json", "runs"] {
         assert!(

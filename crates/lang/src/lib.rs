@@ -8,7 +8,7 @@
 //!   §21.1), recovering after each syntax error so one pass reports them all;
 //! - [`package`] loads a package tree from its entry file (lang-v2 §3, §16.6, §17):
 //!   the scan, the one-package-per-directory rules, every file's imports followed from
-//!   `package main`, and the settings-only `top.conf` and plugin config files;
+//!   `package main`, and the settings-only `top.afkd` and plugin config files;
 //! - [`resolve`](mod@resolve) resolves every name of the loaded packages (lang-v2 §3.5,
 //!   §7.2, §7.3, §16.1, §16.2), and drives [`consts`], which evaluates the constants
 //!   and expands the top-level template `for`s at load (lang-v2 §4.1, §4.4, §19.2);
@@ -19,7 +19,7 @@
 //!   "Services", "Agents" and "Daemon and plugins" checks and the §18.3 warnings);
 //! - [`schema`] holds the settings schemas of lang-v2 §9-§17, compiled in or read
 //!   from a plugin's manifest, the checks every settings body shares, and the
-//!   `top.conf` check and read;
+//!   `top.afkd` check and read;
 //! - [`ir`] gives a program that checked clean back as owned data, its settings
 //!   evaluated and its code resolved (lang-v2 §19.1), which `afkd-config` lowers onto
 //!   its runtime model;
@@ -34,11 +34,11 @@
 //! assert!(lexed.diagnostics.is_empty());
 //! assert!(matches!(lexed.tokens[4].kind, TokenKind::ColonColon));
 //!
-//! let file = SourceFile::new("kanban/main.conf", "limit :: 1_\n");
+//! let file = SourceFile::new("kanban/main.afkd", "limit :: 1_\n");
 //! let lexed = lex(file.text());
 //! assert_eq!(
 //!     lexed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/main.conf:1:10: error: invalid number `1_`"),
+//!     Some("kanban/main.afkd:1:10: error: invalid number `1_`"),
 //! );
 //!
 //! let parsed = parse("package main\nheavy :: queue { slots 2 }\n");
@@ -46,11 +46,11 @@
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.ident.name == "heavy"));
 //!
 //! let src = "package main\nb :: agent(claude) { model \"opus\" effort high }\n";
-//! let file = SourceFile::new("kanban/main.conf", src);
+//! let file = SourceFile::new("kanban/main.afkd", src);
 //! let parsed = parse(file.text());
 //! assert_eq!(
 //!     parsed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/main.conf:2:35: error: missing `;` between two settings on one line"),
+//!     Some("kanban/main.afkd:2:35: error: missing `;` between two settings on one line"),
 //! );
 //! ```
 
