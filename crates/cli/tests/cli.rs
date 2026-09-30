@@ -3,22 +3,22 @@
 //! process exit code (0 success / 1 failure / 2 usage), per ADR-0003.
 //!
 //! The boundary is mocked at the filesystem. Since ADR-0020 §2 the **default**
-//! config is absolute (no longer a CWD-relative `afkd.conf`), and since ADR-0075 it
-//! lives in afkd's config directory — `$HOME/.config/afkd/daemon.afkd`, or a v1 `afkd.conf`
-//! when that is the only entry there (lang-v2 §21.3) — so a no-`[PATH]` invocation must
-//! NOT depend on the developer's real `$HOME`: every such test runs the binary with `HOME`
-//! pointed at a fresh temp home and every other anchor cleared, seeded (or not) under
-//! `<home>/.config/afkd/`. The tests that seed a v1 config write `afkd.conf` and so rely
-//! on that fallback; a fresh home's bootstrap seeds `daemon.afkd`. Tests that operate
-//! on a *specific* file instead pass the explicit positional `[PATH]` (ADR-0018),
-//! which overrides the default and needs no `$HOME` control. No real worker is ever
+//! config is absolute (no longer CWD-relative), and since ADR-0075 it lives in afkd's
+//! config directory — `$HOME/.config/afkd/daemon.afkd` (lang-v2 §3.2) — so a no-`[PATH]`
+//! invocation must NOT depend on the developer's real `$HOME`: every such test runs the
+//! binary with `HOME` pointed at a fresh temp home and every other anchor cleared, seeded
+//! (or not) under `<home>/.config/afkd/`. Only `validate_with_only_a_v1_afkd_conf_reads_it_as_v1`
+//! still seeds a v1 `afkd.conf`, through `common::v1`, to pin the v1 fallback while it
+//! lasts. Tests that operate on a *specific* file instead pass the explicit positional
+//! `[PATH]` (ADR-0018), which overrides the default and needs no `$HOME` control; it must
+//! end in `.afkd` to load as v2. No real worker is ever
 //! contacted — the run mode only describes services and the fault paths never reach
 //! the worker seam.
 
 mod common;
 
 use assert_cmd::Command;
-use common::{bin_dir_with_stubs, Daemon};
+use common::{bin_dir_with_stubs, write_sibling, Daemon};
 use predicates::prelude::*;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
@@ -83,59 +83,53 @@ fn dir_with(files: &[(&str, &str)]) -> TempDir {
     dir
 }
 
-/// A directory whose CWD-level `afkd.conf` holds `content`. Used only by tests
-/// where the config is **never loaded** — the info paths (help/version/no-args,
-/// which ignore any config) and the surplus-`[PATH]` usage refusals (which exit 2
-/// at parse time, before any default is resolved). It proves a present-but-ignored
-/// config does not perturb those paths; it is NOT the ADR-0020 §2 default (that is
-/// `$HOME`-derived — see [`home_with_config`]).
-fn dir_with_config(content: &str) -> TempDir {
-    dir_with(&[("afkd.conf", content)])
+/// A directory whose CWD-level `daemon.afkd` holds `content`. Used only by tests
+/// where the config is **never loaded** — the info paths (help/version, which ignore
+/// any config) and the surplus-`[PATH]` usage refusals (which exit 2 at parse time,
+/// before any default is resolved). It proves a present-but-ignored config does not
+/// perturb those paths; it is NOT the ADR-0020 §2 default (that is `$HOME`-derived —
+/// see [`home_with_config`]).
+fn cwd_with_config(content: &str) -> TempDir {
+    dir_with(&[("daemon.afkd", content)])
 }
 
 /// A controlled **home** directory for the default-config tests: a fresh temp dir
-/// whose `.config/afkd/afkd.conf` holds the v1 `content`, the fallback default entry while
-/// no `daemon.afkd` sits beside it (lang-v2 §21.3). Pointing the binary's `HOME` at
-/// this dir (via [`cmd_with_home`]) makes a no-`[PATH]` command resolve the
-/// ADR-0020 §2 default to this seeded file — deterministic and independent of the
-/// developer's real `$HOME`.
+/// whose `.config/afkd/daemon.afkd` holds `content` (`common::dir_with_config`). Pointing
+/// the binary's `HOME` at this dir (via [`cmd_with_home`]) makes a no-`[PATH]` command
+/// resolve the ADR-0020 §2 default to this seeded file — deterministic and independent
+/// of the developer's real `$HOME`.
 fn home_with_config(content: &str) -> TempDir {
-    let home = TempDir::new().expect("tempdir");
-    let conf = config_dir_in(home.path()).join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-    std::fs::write(&conf, content).expect("write default config");
-    home
+    common::dir_with_config(content)
 }
 
 /// The `$AFKD_HOME` counterpart of [`home_with_config`]: a fresh temp dir whose **flat**
-/// `afkd.conf` holds `content` (ADR-0075 — the override names afkd's directory itself, so
-/// both families collapse into it with no leaf and no dot-directory). Paired with
+/// `daemon.afkd` holds `content` (ADR-0075 — the override names afkd's directory itself,
+/// so both families collapse into it with no leaf and no dot-directory). Paired with
 /// [`cmd_with_afkd_home`].
 fn afkd_home_with_config(content: &str) -> TempDir {
     let home = TempDir::new().expect("tempdir");
-    std::fs::write(home.path().join("afkd.conf"), content).expect("write default config");
+    std::fs::write(home.path().join("daemon.afkd"), content).expect("write default config");
     home
 }
 
-/// An empty controlled **home**: `$HOME/.config/afkd/` either absent or without an
-/// `afkd.conf`, so a no-`[PATH]` command resolves the ADR-0020 §2 default and
+/// An empty controlled **home**: `$HOME/.config/afkd/` either absent or without a
+/// `daemon.afkd`, so a no-`[PATH]` command resolves the ADR-0020 §2 default and
 /// then read-fails on it (exit 1) — the moved-default analogue of the old empty
 /// working directory.
 fn empty_home() -> TempDir {
     TempDir::new().expect("tempdir")
 }
 
-/// The default config path under an `$AFKD_HOME` directory — `<home>/afkd.conf`, flat
+/// The default entry path under an `$AFKD_HOME` directory — `<home>/daemon.afkd`, flat
 /// (ADR-0075: the override is used verbatim). The `cmd_with_afkd_home` counterpart of
-/// [`default_conf_in`].
-fn flat_conf_in(home: &TempDir) -> String {
-    home.path().join("afkd.conf").display().to_string()
+/// [`default_entry_in`].
+fn flat_entry_in(home: &TempDir) -> String {
+    home.path().join("daemon.afkd").display().to_string()
 }
 
 /// A binary command whose `HOME` is `home` (and whose CWD is also `home`, kept
 /// neutral). A no-`[PATH]` invocation resolves its default config to
-/// `<home>/.config/afkd/daemon.afkd`, or the v1 `afkd.conf` when that is the only one there
-/// (ADR-0020 §2, ADR-0075, lang-v2 §21.3).
+/// `<home>/.config/afkd/daemon.afkd` (ADR-0020 §2, ADR-0075, lang-v2 §3.2).
 fn cmd_with_home(home: &TempDir) -> Command {
     let mut c = Command::cargo_bin("afkd").expect("binary builds");
     c.current_dir(home.path());
@@ -160,15 +154,71 @@ fn cmd_with_afkd_home(home: &TempDir) -> Command {
     c
 }
 
-/// The default config path under a controlled home — `<home>/.config/afkd/afkd.conf`,
-/// the v1 fallback entry, which [`home_with_config`] seeds — as a display string, for
-/// asserting it appears in a renderer's output.
-fn default_conf_in(home: &TempDir) -> String {
-    config_dir_in(home.path())
-        .join("afkd.conf")
-        .display()
-        .to_string()
+/// The default entry path under a controlled home — `<home>/.config/afkd/daemon.afkd`,
+/// which [`home_with_config`] seeds — as a display string, for asserting it appears in a
+/// renderer's output.
+fn default_entry_in(home: &TempDir) -> String {
+    common::daemon_afkd(home.path()).display().to_string()
 }
+
+/// An interval service touching `ran.marker` on every run: the headless run-mode tests
+/// wait for the marker, then signal.
+const TOUCH_RAN: &str = r#"package main
+
+s :: service(interval) {
+  every 100ms
+
+  on_run() {
+    $ touch ran.marker
+  }
+}
+"#;
+
+/// A config wiring a `claude` agent, which declares an executable readiness probe for
+/// `claude`, and a service that sends to it.
+const CODER: &str = r#"package main
+
+coder :: agent(claude) {
+  timeout 1h
+}
+
+s :: service(interval) {
+  on_run() {
+    coder <- "hi"
+  }
+}
+"#;
+
+/// A clean config: one interval service that does nothing observable.
+const VALID: &str = r#"package main
+
+s :: service(interval) {
+  every 1s
+
+  on_run() {
+    $ true
+  }
+}
+"#;
+
+/// A config with exactly one error: a service with no `on_run` (lang-v2 §12.2).
+const INVALID: &str = r#"package main
+
+s :: service(interval) {
+  every 1s
+}
+"#;
+
+/// A config with exactly one structural error: a proc whose `{` never closes.
+const UNCLOSED: &str = "package main\n\nw :: proc() {\n  $ true\n";
+
+/// A valid config with no service at all — only a proc.
+const NO_SERVICE: &str = r#"package main
+
+w :: proc() {
+  $ true
+}
+"#;
 
 // --- routing modes ---------------------------------------------------------
 
@@ -315,9 +365,7 @@ fn bare_run_supervises_headlessly_and_drains_on_sigint() {
     // Running is the default action again: a bare `afkd` (no `-i`) supervises the
     // services HEADLESSLY — the server/daemon path. The interval service runs and
     // touches its marker; a SIGINT then drains the supervisor gracefully (exit 0).
-    let home = home_with_config(
-        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
-    );
+    let home = home_with_config(TOUCH_RAN);
     let child = spawn_bare(&home, &[]);
     let ran = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
     kill_with(&child, libc::SIGINT);
@@ -338,9 +386,7 @@ fn bare_run_supervises_headlessly_and_drains_on_sigint() {
 fn bare_run_drains_gracefully_on_sigterm() {
     // Headless daemon hardening: SIGTERM (what `systemctl stop` sends) drains the
     // supervisor gracefully, exactly like SIGINT — a stop is clean, not a hard kill.
-    let home = home_with_config(
-        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
-    );
+    let home = home_with_config(TOUCH_RAN);
     let child = spawn_bare(&home, &[]);
     let ran = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
     kill_with(&child, libc::SIGTERM);
@@ -363,9 +409,7 @@ fn a_second_headless_run_in_the_same_home_refuses() {
     // supervisors in one home would double-run every trigger, race the same claim
     // label, and clobber the shared status/journal, so the second refuses (exit 1) with
     // the single-instance message + the running pid while the first keeps running.
-    let home = home_with_config(
-        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
-    );
+    let home = home_with_config(TOUCH_RAN);
     let first = spawn_bare(&home, &[]);
     // Wait until the first has acquired the lock and started supervising (a run lands).
     let ran = wait_path(&home.path().join("ran.marker"), Duration::from_secs(10));
@@ -476,11 +520,8 @@ fn bare_run_bootstraps_home_then_supervises() {
 fn path_run_supervises_the_named_config_headlessly() {
     // `afkd <path>` (no `-i`) supervises the NAMED config headlessly (ADR-0018): the
     // service runs, then a SIGINT drains it (exit 0).
-    let dir = dir_with(&[(
-        "other.conf",
-        r#"service s { trigger interval { every 100ms } run { run_cmd "touch ran.marker" } }"#,
-    )]);
-    let child = spawn_bare(&dir, &["other.conf"]);
+    let dir = dir_with(&[("other.afkd", TOUCH_RAN)]);
+    let child = spawn_bare(&dir, &["other.afkd"]);
     let ran = wait_path(&dir.path().join("ran.marker"), Duration::from_secs(10));
     kill_with(&child, libc::SIGINT);
     let out = reap(child, Duration::from_secs(10));
@@ -509,7 +550,9 @@ fn run_word_needs_a_service() {
 fn dot_run_loads_a_config_named_run() {
     // …and the escape hatch that goes with a reserved word: `./run` names a config file
     // called `run`, exactly as `./validate` does. The file is malformed on purpose, so the
-    // parse diagnostic proves its contents were what afkd loaded.
+    // parse diagnostic proves its contents were what afkd loaded. A name that does not end
+    // in `.afkd` still routes to the v1 loader, so the diagnostic is v1's; what such a path
+    // does once v1 is gone is for "refactor(config): delete the v1 config language".
     let home = empty_home();
     std::fs::write(home.path().join("run"), "gibberish } {").unwrap();
     cmd_with_home(&home)
@@ -540,18 +583,20 @@ fn the_retired_fire_and_force_words_are_unknown() {
 #[test]
 fn no_args_loads_and_faults_on_a_broken_default() {
     // `afkd` LOADS the default config, so a malformed default faults through the
-    // aligned findings card (exit 1) — proving the run path reaches load. The fault
-    // runs before the run backend, so no `-i`/PTY is needed. (`gibberish } {` is a
-    // top-level desync the up-front collecting pass records, so it renders through
-    // `main`'s report branch, on the same card `render::config_fault` would have used.)
+    // §18.1 findings (exit 1) — proving the run path reaches load. The fault runs before
+    // the run backend, so no `-i`/PTY is needed. `gibberish } {` is a top-level desync
+    // the parser recovers from, so every error on the line is reported, not just the
+    // first.
     cmd_with_home(&home_with_config("gibberish } {"))
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("✗"))
         .stderr(predicate::str::contains(
-            "Only a definition or a top-level directive may appear here",
+            "daemon.afkd:1:1: error: missing `package` line",
         ))
-        .stdout(predicate::str::contains(": invalid — 1 error"));
+        .stderr(predicate::str::contains(
+            "daemon.afkd:1:11: error: unmatched `}`",
+        ))
+        .stdout(predicate::str::contains(": invalid — 4 errors"));
 }
 
 #[test]
@@ -606,13 +651,13 @@ fn dash_i_is_refused_as_an_unrecognized_switch() {
     // — the live dashboard is the separate `afkd top` client. The flag is now an
     // ordinary unknown switch, refused at exit 2 even with the implicit run (so it can
     // never be silently accepted). A bare `--interactive` refuses the same way.
-    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+    cmd_with_home(&home_with_config(VALID))
         .arg("-i")
         .assert()
         .code(2)
         .stderr(predicate::str::contains("refusing unrecognized input"))
         .stderr(predicate::str::contains("-i"));
-    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+    cmd_with_home(&home_with_config(VALID))
         .arg("--interactive")
         .assert()
         .code(2)
@@ -624,7 +669,7 @@ fn dash_i_is_refused_as_an_unrecognized_switch() {
 
 #[test]
 fn version_succeeds_even_with_a_broken_config_present() {
-    cmd_in(&dir_with_config("this is { not ) valid config"))
+    cmd_in(&cwd_with_config("this is { not ) valid config"))
         .arg("--version")
         .assert()
         .code(0)
@@ -633,7 +678,7 @@ fn version_succeeds_even_with_a_broken_config_present() {
 
 #[test]
 fn help_succeeds_even_with_a_broken_config_present() {
-    cmd_in(&dir_with_config("workflow w {"))
+    cmd_in(&cwd_with_config("package main\n\nw :: proc() {\n"))
         .arg("--help")
         .assert()
         .code(0)
@@ -649,70 +694,36 @@ fn help_succeeds_even_with_a_broken_config_present() {
 // mode — it returns immediately (the no-hang property below).
 
 #[test]
-fn validate_on_a_valid_config_succeeds_with_confirmation() {
-    // No `[PATH]` ⇒ the ADR-0020 §2 default: the binary resolves
-    // `<HOME>/.config/afkd/afkd.conf`, which `home_with_config` seeded. The service uses the
-    // PREFERRED `run` spelling so the config is genuinely clean.
-    cmd_with_home(&home_with_config(
-        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
-    ))
-    .arg("validate")
-    .assert()
-    .code(0)
-    .stdout(predicate::str::contains("afkd.conf"))
-    .stdout(predicate::str::contains("valid"))
-    // A clean config prints the verdict with no warning card.
-    .stderr(predicate::str::contains("⚠").not());
-}
-
-#[test]
 fn validate_with_an_explicit_path_validates_that_file() {
     // `validate PATH` validates the named file; the confirmation echoes it.
-    cmd_in(&dir_with(&[(
-        "other.conf",
-        r#"service s { trigger interval { } run { } }"#,
-    )]))
-    .arg("validate")
-    .arg("other.conf")
-    .assert()
-    .code(0)
-    .stdout(predicate::str::contains("other.conf: valid"))
-    // No warning card for a clean config.
-    .stderr(predicate::str::contains("⚠").not());
-}
-
-#[test]
-fn validate_drives_wire_time_construction_not_just_load() {
-    // An unknown trigger kind is well-formed at the grammar level but fails in the
-    // wiring pass — proving `validate` goes all the way through wire-time construction,
-    // exactly what `run` would catch at start-up. It now renders as the aligned card:
-    // the located `✗` finding to stderr, the `invalid` verdict to stdout, exit 1.
-    cmd_with_home(&home_with_config("service s { trigger bogus { } run { } }"))
+    cmd_in(&dir_with(&[("other.afkd", VALID)]))
         .arg("validate")
+        .arg("other.afkd")
         .assert()
-        .code(1)
-        .stderr(predicate::str::contains("✗"))
-        .stderr(predicate::str::contains("Unknown trigger kind `bogus`"))
-        .stdout(predicate::str::contains(": invalid — 1 error"));
+        .code(0)
+        .stdout(predicate::str::contains("other.afkd: valid"))
+        // Nothing on stderr for a clean config.
+        .stderr("");
 }
 
 #[test]
 fn validate_on_a_malformed_config_renders_the_card_and_fails() {
-    // A missing `}` is a fatal/structural fault: the aligned card shows exactly one
-    // finding and the verdict flags `stopped early` (the count is not exhaustive), exit 1.
-    cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
+    // A missing `}` is a structural fault: one §18.1 error at the `{` that never closes,
+    // with the hint to close it, and the `invalid` verdict on stdout, exit 1.
+    cmd_with_home(&home_with_config(UNCLOSED))
         .arg("validate")
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Unclosed block"))
-        .stdout(predicate::str::contains(
-            ": invalid — 1 error (stopped early; fix and re-run)",
-        ));
+        .stderr(predicate::str::contains(
+            "daemon.afkd:3:13: error: unclosed `{`",
+        ))
+        .stderr(predicate::str::contains("hint: close it with `}`"))
+        .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
 fn validate_with_missing_config_reports_read_error_and_fails() {
-    // No `[PATH]`, controlled home with no `.config/afkd/afkd.conf` ⇒ the default
+    // No `[PATH]`, controlled home with no `.config/afkd/daemon.afkd` ⇒ the default
     // resolves but read-fails (ADR-0020 §2/§3: validate is read-only, no bootstrap).
     cmd_with_home(&empty_home())
         .arg("validate")
@@ -725,7 +736,7 @@ fn validate_with_missing_config_reports_read_error_and_fails() {
 #[test]
 fn validate_with_surplus_argument_is_a_usage_refusal() {
     // A second positional past the one PATH is unrecognized input ⇒ exit 2.
-    cmd_in(&dir_with_config(r#"service s { trigger interval { } }"#))
+    cmd_in(&cwd_with_config(INVALID))
         .arg("validate")
         .arg("a.conf")
         .arg("b.conf")
@@ -741,9 +752,7 @@ fn validate_returns_immediately_without_polling() {
     // must NOT block in the polling loop. We run it on a config with an interval
     // service and require it to terminate well within a short budget — a `run`
     // would block here until interrupted.
-    let home = home_with_config(
-        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
-    );
+    let home = home_with_config(VALID);
     let mut child = Daemon::new(
         StdCommand::new(bin_path())
             .current_dir(home.path())
@@ -773,28 +782,6 @@ fn validate_returns_immediately_without_polling() {
     assert_eq!(status.code(), Some(0), "a valid config validates clean");
 }
 
-#[test]
-fn validate_rejects_the_retired_service_key_aliases() {
-    // The `root`/`on_trigger` aliases were removed (no back-compat before 1.0): a config
-    // using `root` now **fails** to load (exit 1), rendering an `unknown property` finding
-    // to stderr with **no** did-you-mean (`root` is edit-distance 7 from `work_dir`, past
-    // the suggestion bound of 2), so the fix column is absent. `root` sits as the last key
-    // so its value's terminator does not manufacture a spurious separator fault, leaving
-    // the unknown-property banner the sole finding.
-    cmd_with_home(&home_with_config(
-        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } root "/tmp" }"#,
-    ))
-    .arg("validate")
-    .assert()
-    .code(1)
-    .stdout(predicate::str::contains("invalid"))
-    .stderr(predicate::str::contains(
-        "Unknown property `root` in service block",
-    ))
-    // No rename-bridging hint: the unknown-key finding carries no `→` fix column.
-    .stderr(predicate::str::contains("→").not());
-}
-
 // --- doctor mode (ADR-0014 Slice A): validate + an (empty) readiness pass --
 //
 // `doctor` drives the SAME load + `build_services` front-half as `validate`
@@ -805,43 +792,57 @@ fn validate_rejects_the_retired_service_key_aliases() {
 
 #[test]
 fn doctor_on_a_valid_config_succeeds_with_readiness_summary() {
-    cmd_with_home(&home_with_config(
-        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
-    ))
-    .arg("doctor")
-    .assert()
-    .code(0)
-    // `doctor` reports host readiness only — no `✓ valid` config verdict (that block
-    // belongs to `validate`); a clean, warning-free run shows just the readiness line.
-    .stdout(predicate::str::contains(": valid").not())
-    .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
+    cmd_with_home(&home_with_config(VALID))
+        .arg("doctor")
+        .assert()
+        .code(0)
+        // `doctor` reports host readiness only — no `✓ valid` config verdict (that block
+        // belongs to `validate`); a clean, warning-free run shows just the readiness line.
+        .stdout(predicate::str::contains(": valid").not())
+        .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
 #[test]
 fn doctor_with_an_explicit_path_diagnoses_that_file() {
     // `doctor PATH` runs that file; unlike `validate` it emits no config verdict — only
     // the host readiness line (no `✓ valid`, no checked-files listing).
-    cmd_in(&dir_with(&[(
-        "other.conf",
-        r#"service s { trigger interval { } run { run_cmd "true" } }"#,
-    )]))
-    .arg("doctor")
-    .arg("other.conf")
-    .assert()
-    .code(0)
-    .stdout(predicate::str::contains(": valid").not())
-    .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
+    cmd_in(&dir_with(&[("other.afkd", VALID)]))
+        .arg("doctor")
+        .arg("other.afkd")
+        .assert()
+        .code(0)
+        .stdout(predicate::str::contains(": valid").not())
+        .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
 }
 
 #[test]
 fn doctor_short_circuits_an_invalid_config_through_the_card() {
-    // An unknown trigger kind constructs-fails in the wiring pass: `doctor`'s front-half
-    // is `validate`'s, so it now surfaces the SAME aligned findings card `validate`
-    // produces (not the old banner) and exits 1 — it never reaches the readiness pass
-    // (ADR-0014 §3).
-    let home = home_with_config(r#"service s { trigger bogus { } run { run_cmd "true" } }"#);
-    let doctor = cmd_with_home(&home).arg("doctor").assert().code(1);
-    let validate = cmd_with_home(&home).arg("validate").assert().code(1);
+    // An unknown service kind is a load error: `doctor`'s front-half is `validate`'s, so it
+    // surfaces the SAME §18.1 findings `validate` produces and exits 1 — it never reaches
+    // the readiness pass (ADR-0014 §3). Both run with an empty `PATH`, which would fail a
+    // probe: the exit is 1 (config), not 3 (host), and the output is byte-for-byte
+    // `validate`'s on the same file.
+    let home = home_with_config(
+        r#"package main
+
+s :: service(bogus) {
+  on_run() {
+    $ true
+  }
+}
+"#,
+    );
+    let empty = TempDir::new().expect("tempdir for an empty PATH");
+    let doctor = cmd_with_home(&home)
+        .env("PATH", empty.path())
+        .arg("doctor")
+        .assert()
+        .code(1);
+    let validate = cmd_with_home(&home)
+        .env("PATH", empty.path())
+        .arg("validate")
+        .assert()
+        .code(1);
     let d = doctor.get_output();
     let v = validate.get_output();
     assert_eq!(
@@ -855,18 +856,14 @@ fn doctor_short_circuits_an_invalid_config_through_the_card() {
     let stderr = String::from_utf8_lossy(&d.stderr);
     let stdout = String::from_utf8_lossy(&d.stdout);
     assert!(
-        stderr.contains("✗"),
-        "the card finding is on stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("Unknown trigger kind"),
+        stderr.contains("daemon.afkd:3:14: error: unknown service kind \"bogus\""),
         "the finding names the fault: {stderr}"
     );
     assert!(
         stdout.contains(": invalid — 1 error"),
         "the invalid verdict is on stdout: {stdout}"
     );
-    // No readiness block reaches stdout — no check glyph, no `ready` verdict.
+    // No readiness block reaches stdout — no `ready` verdict and no `✓` check row.
     assert!(!stdout.contains("ready"), "no readiness block: {stdout}");
     assert!(!stdout.contains('✓'), "no ready glyph: {stdout}");
 }
@@ -887,7 +884,7 @@ fn doctor_with_missing_config_reports_read_error_and_fails() {
 #[test]
 fn doctor_with_surplus_argument_is_a_usage_refusal() {
     // A second positional past the one PATH is unrecognized input ⇒ exit 2.
-    cmd_in(&dir_with_config(r#"service s { trigger interval { } }"#))
+    cmd_in(&cwd_with_config(INVALID))
         .arg("doctor")
         .arg("a.conf")
         .arg("b.conf")
@@ -905,29 +902,24 @@ fn doctor_exits_3_when_a_needed_tool_is_absent() {
     // (ADR-0014 §6/§8). The config itself is valid (it constructs), so this is the
     // host-not-ready exit, deliberately distinct from a config fault (exit 1).
     let empty = TempDir::new().expect("tempdir for an empty PATH");
-    cmd_with_home(&home_with_config(
-        r#"
-        agent coder { worker claude { } }
-        service s { trigger interval { } run { run_agent coder { prompt "hi" } } }
-        "#,
-    ))
-    .env("PATH", empty.path())
-    .arg("doctor")
-    .assert()
-    .code(3)
-    // `doctor` shows no `✓ valid` config verdict — host readiness only.
-    .stdout(predicate::str::contains(": valid").not())
-    // The absent `claude` probe fails: its row flips to `✗` and the readiness line
-    // says not ready (exit 3), naming the failing check.
-    .stdout(predicate::str::contains("✗ claude"))
-    .stdout(predicate::str::contains("✗ not ready"));
+    cmd_with_home(&home_with_config(CODER))
+        .env("PATH", empty.path())
+        .arg("doctor")
+        .assert()
+        .code(3)
+        // `doctor` shows no `✓ valid` config verdict — host readiness only.
+        .stdout(predicate::str::contains(": valid").not())
+        // The absent `claude` probe fails: its row flips to `✗` and the readiness line
+        // says not ready (exit 3), naming the failing check.
+        .stdout(predicate::str::contains("✗ claude"))
+        .stdout(predicate::str::contains("✗ not ready"));
 }
 
 #[test]
 fn doctor_prints_config_warnings_before_the_host_section() {
     // A config that is VALID but raises validation warnings prints ALL of them
-    // (here an `UnknownModel` worker warning) as one block BEFORE the host readiness
-    // section — and still no `✓ valid` verdict. The `claude` worker declares a `claude`
+    // (here an unknown-model agent warning) as one block BEFORE the host readiness
+    // section — and still no `✓ valid` verdict. The `claude` agent declares a `claude`
     // executable probe, so running under an empty PATH fails it (exit 3) and the host
     // section is non-trivial.
     //
@@ -936,10 +928,18 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
     // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
-        r#"
-        agent bot { worker claude { model gpt-5 } }
-        service s { trigger interval { } run { run_agent bot { prompt "x" } } }
-        "#,
+        r#"package main
+
+bot :: agent(claude) {
+  model "gpt-5"
+}
+
+s :: service(interval) {
+  on_run() {
+    bot <- "x"
+  }
+}
+"#,
     );
     let empty = TempDir::new().expect("tempdir for an empty PATH");
     let bin = assert_cmd::cargo::cargo_bin("afkd");
@@ -961,8 +961,8 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     );
     let combined = String::from_utf8_lossy(&output.stdout);
     // The unknown-model warning (naming `gpt-5`) lands ABOVE the first host row (`claude`).
-    // `gpt-5` earns no `→ Did you mean …` hint, so the warning line itself carries no
-    // `claude` and the `find` below can only land on the host section.
+    // `gpt-5` earns no did-you-mean hint, so the warning line itself carries no `claude`
+    // and the `find` below can only land on the host section.
     let warn_at = combined
         .find("gpt-5")
         .unwrap_or_else(|| panic!("the unknown-model warning prints: {combined}"));
@@ -988,12 +988,7 @@ fn doctor_exits_3_when_a_needed_tool_is_present_but_unrunnable() {
     // ProbeOutcome::Indeterminate → !is_ready() → exit 3. The config is valid (it
     // constructs), so this is the host-not-ready exit, distinct from a config fault.
     use std::os::unix::fs::PermissionsExt;
-    let home = home_with_config(
-        r#"
-        agent coder { worker claude { } }
-        service s { trigger interval { } run { run_agent coder { prompt "hi" } } }
-        "#,
-    );
+    let home = home_with_config(CODER);
     // A broken `claude` on PATH: resolvable (+x) but unrunnable (no valid format),
     // so the probe RESOLVES it then fails to RUN it ⇒ indeterminate, not absent.
     let bin_dir = TempDir::new().expect("tempdir for a broken claude on PATH");
@@ -1018,184 +1013,73 @@ fn doctor_exits_3_when_a_needed_tool_is_present_but_unrunnable() {
 }
 
 #[test]
-fn doctor_on_a_ready_host_exits_0() {
-    // An interval-only config declares no host need (triggers contribute none —
-    // their only dependency is the network, out of scope). With nothing to probe
-    // the host is vacuously ready ⇒ exit 0 with the ready summary. (The service
-    // carries a `run` block so it is genuinely valid: `doctor` now shares `validate`'s
-    // collecting front-half, which requires an action block.)
-    cmd_with_home(&home_with_config(
-        r#"service s { trigger interval { } run { run_cmd "true" } }"#,
-    ))
-    .arg("doctor")
-    .assert()
-    .code(0)
-    // `doctor` shows no `✓ valid` config verdict — host readiness only.
-    .stdout(predicate::str::contains(": valid").not())
-    .stdout(predicate::str::contains("✓ ready — 0 of 0 checks passed"));
-}
-
-#[test]
-fn doctor_confines_a_sandbox_that_names_the_run_scratch_dir() {
-    // The regression this guards: `doctor`'s confinement dry-run used to compose with an
-    // EMPTY run context, so every sandbox naming `@{run:scratch_dir}` — the exact line
-    // the `SandboxOmitsScratch` lint asks the operator to add — failed to compose and
-    // exited 3. It now composes against a stand-in context (ADR-0014 §7), so the backend
-    // is asked the real question.
-    //
-    // The fixture uses the one-line list form on the sole `read_write` line, plus a
-    // composite `@{run:scratch_dir}/plugins` carve-out. A second, literal-only sandbox
-    // rides along so the row wording is proven for BOTH shapes through the real
-    // renderer, on namespaced names like a real config's. (The two-line spelling of
-    // the same grant is covered by `doctor_confines_the_shipped_example_sandboxes`.)
-    let home = TempDir::new().expect("tempdir");
-    let conf = config_dir_in(home.path()).join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-    std::fs::write(
-        &conf,
-        format!(
-            r#"
-            sandbox ops::scratch {{
-              network none
-              read_write "@{{run:scratch_dir}}" "{root}/out"
-              read_only "/usr" "/etc" "@{{run:scratch_dir}}/plugins"
-            }}
-            sandbox ops::repo_only {{
-              network none
-              read_only "/usr" "/etc"
-              read_write "{root}/out"
-            }}
-            service ops::writer {{
-              work_dir "{root}"
-              trigger interval {{ every 1h }}
-              run {{ in_sandbox ops::scratch {{ run_cmd "true" }} }}
-            }}
-            service ops::reader {{
-              work_dir "{root}"
-              trigger interval {{ every 1h }}
-              run {{ in_sandbox ops::repo_only {{ run_cmd "true" }} }}
-            }}
-            "#,
-            root = home.path().display(),
-        ),
-    )
-    .expect("write the config");
-
-    // A pinned, empty `TMPDIR`: the stand-in scratch dir is derived from it, so an empty
-    // dir afterwards is the proof that `doctor` created nothing (ADR-0014 §4).
-    let tmp = TempDir::new().expect("tempdir for TMPDIR");
-    let output = cmd_with_home(&home)
-        .env("TMPDIR", tmp.path())
-        .arg("doctor")
-        .output()
-        .expect("run doctor");
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    // Backend-independent (this is the regression itself): the policy composed, so no
-    // probe was left undetermined by an unresolved run-context key.
-    assert!(
-        !combined.contains("could not be composed"),
-        "the deferred path must compose against the stand-in: {combined}"
-    );
-    assert!(
-        !combined.contains("could not be determined"),
-        "no probe is indeterminate: {combined}"
-    );
-    // Nothing was written: the stand-in is a path, never a directory the probe creates.
-    let left_behind: Vec<PathBuf> = std::fs::read_dir(tmp.path())
-        .expect("read TMPDIR")
-        .map(|e| e.expect("dir entry").path())
-        .collect();
-    assert!(
-        left_behind.is_empty(),
-        "doctor wrote into TMPDIR: {left_behind:?}"
-    );
-
-    let row = |target: &str| -> String {
-        combined
-            .lines()
-            .find(|l| l.contains("sandbox") && l.contains(target))
-            .unwrap_or_else(|| panic!("a row for {target}: {combined}"))
-            .to_string()
-    };
-    if common::bwrap_available() {
-        assert_eq!(
-            output.status.code(),
-            Some(0),
-            "host ready ⇒ exit 0: {combined}"
-        );
-        // The disclosure lands ONLY on the policy that named a run path; the literal-only
-        // policy's row reads exactly as it did before this change.
-        assert!(
-            row("ops::scratch")
-                .ends_with("→ confinable on this host (run paths checked against a stand-in)"),
-            "the run-path row discloses the stand-in: {}",
-            row("ops::scratch")
-        );
-        assert!(
-            row("ops::repo_only").ends_with("→ confinable on this host"),
-            "the literal-only row is unchanged: {}",
-            row("ops::repo_only")
-        );
-        assert!(
-            combined.contains("✓ ready — 2 of 2 checks passed"),
-            "both sandboxes pass: {combined}"
-        );
-    } else {
-        // No confinement backend here: still fail-closed (ADR-0011 §5), unchanged by the
-        // stand-in — the probe reached the backend question and answered it.
-        assert_eq!(
-            output.status.code(),
-            Some(3),
-            "no backend ⇒ exit 3: {combined}"
-        );
-        assert!(
-            row("ops::scratch").contains("no confinement backend"),
-            "{combined}"
-        );
-    }
-}
-
-#[test]
-fn doctor_reads_a_bare_local_in_sandbox_exactly_as_the_qualified_spelling() {
-    // The regression: `doctor`'s readiness probe walks `in_sandbox NAME` steps and
-    // resolves each against a registry keyed on the **qualified** definition name, so a
-    // bare local reference used to find nothing — and `doctor` reported the config
-    // needed no confinement backend at all (`0 of 0`), green-lighting a service whose
-    // confined step could not start. Now the name is resolved and stamped at load, so
-    // both spellings name the same policy.
+fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
+    // The regression: `doctor`'s readiness probe resolves each service's sandbox against a
+    // registry keyed on the **qualified** identity, so a bare package-local reference used
+    // to find nothing — and `doctor` reported the config needed no confinement backend at
+    // all (`0 of 0`), green-lighting a service whose confined run could not start. Now the
+    // name is resolved at load, so both spellings name the same policy.
     //
     // Asserted as a PARITY test over one fixture rather than two hand-written expected
-    // strings: the two configs differ only in how the reference is spelled, so every
-    // check line `doctor` prints — and its exit code — must be byte-identical, whatever
-    // this host's confinement backend answers.
-    let doctor_output = |reference: &str| -> (Option<i32>, String) {
+    // strings: the two configs differ only in where the service sits and so how its
+    // `sandbox` setting spells the policy — bare `scratch` inside package `ops`, qualified
+    // `ops.scratch` from `main` — so every check line `doctor` prints, and its exit code,
+    // must be byte-identical, whatever this host's confinement backend answers. The
+    // `work_dir` sits under the bound path, so no lang-v2 §10.1 warning leaks a temp path
+    // into the compared lines.
+    let doctor_output = |package_local: bool| -> (Option<i32>, String) {
         let home = TempDir::new().expect("tempdir");
-        let conf = config_dir_in(home.path()).join("afkd.conf");
-        std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-        std::fs::write(
-            &conf,
+        let root = home.path().display();
+        let scratch = format!(
+            r#"scratch :: sandbox {{
+  network    none
+  read_write [ "{root}/out" ]
+  read_only  [ "/usr", "/etc" ]
+}}
+"#
+        );
+        let writer = |reference: &str| {
             format!(
-                r#"
-                sandbox ops::scratch {{
-                  network none
-                  read_write "@{{run:scratch_dir}}" "{root}/out"
-                  read_only "/usr" "/etc"
-                }}
-                service ops::writer {{
-                  work_dir "{root}"
-                  trigger interval {{ every 1h }}
-                  run {{ in_sandbox {reference} {{ run_cmd "true" }} }}
-                }}
-                "#,
-                root = home.path().display(),
-            ),
-        )
-        .expect("write the config");
+                r#"writer :: service(interval) {{
+  every 1h
+
+  work_dir "{root}/out"
+  sandbox  {reference}
+
+  on_run() {{
+    $ true
+  }}
+}}
+"#
+            )
+        };
+        if package_local {
+            write_sibling(
+                home.path(),
+                "daemon.afkd",
+                "package main\n\nimport \"ops\"\n",
+            );
+            write_sibling(
+                home.path(),
+                "ops/ops.afkd",
+                &format!("package ops\n\n{scratch}\n{}", writer("scratch")),
+            );
+        } else {
+            write_sibling(
+                home.path(),
+                "daemon.afkd",
+                &format!(
+                    "package main\n\nimport \"ops\"\n\n{}",
+                    writer("ops.scratch")
+                ),
+            );
+            write_sibling(
+                home.path(),
+                "ops/ops.afkd",
+                &format!("package ops\n\n{scratch}"),
+            );
+        }
+        std::fs::create_dir_all(home.path().join("out")).expect("mk the work dir");
         let output = cmd_with_home(&home).arg("doctor").output().expect("doctor");
         let combined = format!(
             "{}{}",
@@ -1212,8 +1096,8 @@ fn doctor_reads_a_bare_local_in_sandbox_exactly_as_the_qualified_spelling() {
         (output.status.code(), checks)
     };
 
-    let (bare_code, bare_checks) = doctor_output("scratch");
-    let (qualified_code, qualified_checks) = doctor_output("ops::scratch");
+    let (bare_code, bare_checks) = doctor_output(true);
+    let (qualified_code, qualified_checks) = doctor_output(false);
     assert_eq!(
         bare_checks, qualified_checks,
         "bare vs qualified must read alike"
@@ -1222,13 +1106,13 @@ fn doctor_reads_a_bare_local_in_sandbox_exactly_as_the_qualified_spelling() {
     // …and the shared reading is a real check, not a shared `0 of 0` blind spot. The
     // *verdict* is left to the host's backend (`1 of 1` here, `0 of 1` where nothing
     // can confine); what this pins is that the bare reference is probed at all, under
-    // the policy's resolved name.
+    // the policy's resolved identity.
     assert!(
         !bare_checks.contains("0 of 0"),
         "the bare reference must be probed: {bare_checks}"
     );
     assert!(
-        bare_checks.contains("sandbox") && bare_checks.contains("ops::scratch"),
+        bare_checks.contains("sandbox") && bare_checks.contains("ops.scratch"),
         "the row names the resolved policy: {bare_checks}"
     );
 }
@@ -1265,6 +1149,16 @@ fn doctor_confines_the_shipped_example_sandboxes() {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+        // Nothing was written: the stand-in is a path, never a directory the probe
+        // creates (ADR-0014 §4).
+        let left_behind: Vec<PathBuf> = std::fs::read_dir(tmp.path())
+            .expect("read TMPDIR")
+            .map(|e| e.expect("dir entry").path())
+            .collect();
+        assert!(
+            left_behind.is_empty(),
+            "{file}: doctor wrote into TMPDIR: {left_behind:?}"
+        );
         let row = combined
             .lines()
             .find(|l| l.contains("sandbox") && l.contains("repo_only"))
@@ -1276,8 +1170,8 @@ fn doctor_confines_the_shipped_example_sandboxes() {
                 "{file}: the scratch grant composes and confines: {row}"
             );
         } else {
-            // No confinement backend here: fail-closed, exactly as the sibling
-            // `doctor_confines_a_sandbox_that_names_the_run_scratch_dir` asserts.
+            // No confinement backend here: still fail-closed (ADR-0011 §5) — the probe
+            // reached the backend question and answered it.
             assert!(row.contains("no confinement backend"), "{file}: {combined}");
         }
         assert!(
@@ -1287,37 +1181,56 @@ fn doctor_confines_the_shipped_example_sandboxes() {
     }
 }
 
-/// A controlled home wiring a `claude` agent whose skill `tg` declares
-/// `requires-executables: [python3]` (ADR-0044), rooted at the home itself so the
-/// skill resolves from `<home>/.config/afkd/skills/tg/`. Only the manifest frontmatter is
-/// planted — `doctor` reads the declaration, no `.py` is needed. Returns the home;
-/// point the binary's `PATH` at a stub bin dir to drive the present/absent verdict.
-fn home_with_skill_declared_python3() -> TempDir {
+/// A `daemon.afkd` declaring a `claude` agent `bot` that names `skills`, and a service
+/// `discuss` sending to it, rooted at `root` so a skill planted under `<root>/.afkd/skills/`
+/// resolves from the project tier.
+fn skills_config(root: &Path, skills: &[&str]) -> String {
+    let skills = skills
+        .iter()
+        .map(|skill| format!("\"{skill}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        r#"package main
+
+bot :: agent(claude) {{
+  skills [ {skills} ]
+}}
+
+discuss :: service(interval) {{
+  work_dir "{root}"
+
+  on_run() {{
+    bot <- "x"
+  }}
+}}
+"#,
+        root = root.display(),
+    )
+}
+
+/// A controlled home whose `daemon.afkd` is [`skills_config`] over `skills`, rooted at the
+/// home itself, so a skill planted with [`plant_skill`] resolves from
+/// `<home>/.config/afkd/skills/<name>/`. Parameterized on the names so the same fixture
+/// drives a typo and its correct spelling.
+fn home_declaring_skills(skills: &[&str]) -> TempDir {
     let home = TempDir::new().expect("tempdir");
-    let conf = config_dir_in(home.path()).join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-    std::fs::write(
-        &conf,
-        format!(
-            r#"
-            agent a {{ worker claude {{ skills tg }} }}
-            service s {{
-              work_dir "{root}"
-              trigger interval {{ }}
-              run {{ run_agent a {{ prompt "x" }} }}
-            }}
-            "#,
-            root = home.path().display(),
-        ),
-    )
-    .expect("write default config");
-    let skill = config_dir_in(home.path()).join("skills").join("tg");
-    std::fs::create_dir_all(&skill).expect("mk skill dir");
-    std::fs::write(
-        skill.join("SKILL.md"),
-        "---\nname: tg\nrequires-executables: [python3]\n---\n",
-    )
-    .expect("write SKILL.md");
+    write_sibling(
+        home.path(),
+        "daemon.afkd",
+        &skills_config(home.path(), skills),
+    );
+    home
+}
+
+/// A controlled home wiring a `claude` agent whose skill `tg` declares
+/// `requires-executables: [python3]` (ADR-0044), so the skill resolves from
+/// `<home>/.config/afkd/skills/tg/`. Only the manifest frontmatter is planted — `doctor`
+/// reads the declaration, no `.py` is needed. Point the binary's `PATH` at a stub bin dir
+/// to drive the present/absent verdict.
+fn home_with_skill_declared_python3() -> TempDir {
+    let home = home_declaring_skills(&["tg"]);
+    plant_skill(&home, "tg", "python3");
     home
 }
 
@@ -1363,33 +1276,6 @@ fn doctor_skill_declared_python3_absent_reports_the_gap() {
         .stdout(predicate::str::contains("✗ not ready"));
 }
 
-/// A controlled home whose config declares a `claude` agent naming the bundled
-/// `telegram` skill, with **no** override planted — so `telegram` resolves from the
-/// compiled-in embed (the lowest-precedence virtual root, ADR-0062 amendment) unless
-/// the caller plants an override with [`plant_skill`]. Rooted at the home so a planted
-/// override resolves from `<home>/.config/afkd/skills/telegram/`.
-fn home_declaring_telegram_skill() -> TempDir {
-    let home = TempDir::new().expect("tempdir");
-    let conf = config_dir_in(home.path()).join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-    std::fs::write(
-        &conf,
-        format!(
-            r#"
-            agent a {{ worker claude {{ skills telegram }} }}
-            service s {{
-              work_dir "{root}"
-              trigger interval {{ }}
-              run {{ run_agent a {{ prompt "x" }} }}
-            }}
-            "#,
-            root = home.path().display(),
-        ),
-    )
-    .expect("write default config");
-    home
-}
-
 /// Plant an override skill `<name>` under `<home>/.config/afkd/skills/<name>/` declaring
 /// `requires-executables: [<exe>]` (ADR-0044). Only the manifest frontmatter is
 /// written — `doctor` reads the declaration, no `.py` is needed.
@@ -1411,7 +1297,7 @@ fn doctor_resolves_a_bundled_skill_from_the_embed() {
     // host-requirement pass end-to-end. With both `claude` and `python3` stubbed the
     // host is ready (exit 0) — the third check being `telegram`'s own resolution row,
     // ready off the embed (ADR-0017 §5).
-    let home = home_declaring_telegram_skill();
+    let home = home_declaring_skills(&["telegram"]);
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1432,7 +1318,7 @@ fn doctor_override_shadows_the_bundled_skill() {
     // `python3`) is therefore ready (exit 0); were the embed resolved instead, the
     // missing `python3` would fail it. The third check is `telegram`'s own resolution
     // row, which names the overriding path it resolved to (ADR-0017 §5).
-    let home = home_declaring_telegram_skill();
+    let home = home_declaring_skills(&["telegram"]);
     plant_skill(&home, "telegram", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
     cmd_with_home(&home)
@@ -1447,79 +1333,51 @@ fn doctor_override_shadows_the_bundled_skill() {
         .stdout(predicate::str::contains("✓ ready — 3 of 3 checks passed"));
 }
 
-/// A controlled home whose config declares `skills <name>` on a claude agent, rooted
-/// at the home so a skill planted with [`plant_skill`] resolves from
-/// `<home>/.config/afkd/skills/<name>/`. The unresolvable-skill sibling of
-/// [`home_declaring_telegram_skill`], parameterized on the name so the same fixture
-/// drives the typo and its correct spelling.
-fn home_declaring_skill(name: &str) -> TempDir {
-    let home = TempDir::new().expect("tempdir");
-    let conf = config_dir_in(home.path()).join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-    std::fs::write(
-        &conf,
-        format!(
-            r#"
-            agent bot {{ worker claude {{ skills {name} }} }}
-            service discuss {{
-              work_dir "{root}"
-              trigger interval {{ }}
-              run {{ run_agent bot {{ prompt "x" }} }}
-            }}
-            "#,
-            root = home.path().display(),
-        ),
-    )
-    .expect("write default config");
-    home
-}
-
 #[test]
 fn validate_warns_on_an_unbundled_skill_name() {
-    // ADR-0017 §5 through the WHOLE binary, over the live typo: `skills
-    // telegram/commenting` is a namespaced near-miss of the bundled `telegram` that
-    // resolves nowhere and is silently dropped at run time. `validate` still exits 0
-    // and says `valid` — a hard error would reject a config that is correct on a host
-    // whose skills root holds the name — but the `⚠` card names BOTH the skill and the
-    // agent it was declared on, and its `→` tail says what a namespaced name means.
-    cmd_with_home(&home_declaring_skill("telegram/commenting"))
+    // ADR-0017 §5 through the WHOLE binary, over the live typo: `telegram/commenting` is
+    // a namespaced near-miss of the bundled `telegram` that resolves nowhere and is
+    // silently dropped at run time. `validate` still exits 0 and says `valid` — a hard
+    // error would reject a config that is correct on a host whose skills root holds the
+    // name — but the §18.1 warning names the skill at its place in the list, and its note
+    // says where `doctor` would look besides.
+    cmd_with_home(&home_declaring_skills(&["telegram/commenting"]))
         .arg("validate")
         .assert()
         .code(0)
         .stdout(predicate::str::contains(": valid"))
-        .stderr(predicate::str::contains("⚠ "))
         .stderr(predicate::str::contains(
-            "Skill `telegram/commenting` in agent `bot` is not bundled",
+            "daemon.afkd:4:12: warning: skill \"telegram/commenting\" is not bundled or \
+             provided by an installed plugin",
         ))
-        .stderr(predicate::str::contains(
-            "a namespaced name is a path under a skills root",
-        ));
+        .stderr(predicate::str::contains("note: afkd doctor also looks in"));
 }
 
 #[test]
 fn validate_is_silent_for_a_bundled_skill_name() {
-    // The clean half of the same fixture: the correctly-spelled `skills telegram` is
-    // carried by the embed, so the static pass says nothing at all — a config that
-    // raises no warning is byte-for-byte unchanged by this check.
-    cmd_with_home(&home_declaring_skill("telegram"))
+    // The clean half of the same fixture: the correctly-spelled `telegram` is carried by
+    // the embed, so the static pass says nothing at all — a config that raises no warning
+    // is byte-for-byte unchanged by this check.
+    cmd_with_home(&home_declaring_skills(&["telegram"]))
         .arg("validate")
         .assert()
         .code(0)
         .stdout(predicate::str::contains(": valid"))
-        .stderr(predicate::str::contains("⚠").not());
+        .stderr("");
 }
 
-/// Install a plugin named `plugin` under `home`'s plugins root, carrying `skills`, and
-/// declaring `requires-executables: [<exe>]` on each (ADR-0044/ADR-0082 amendment). A
-/// `conf-pack` shape, because a skill is data: the shape rules that gate `exec` do not
-/// apply, and the shape with no executable is the one that proves it.
+/// Install a plugin under `home`'s plugins root at its install name `plugin` (such as
+/// `@local/inbox`), carrying `skills`, and declaring `requires-executables: [<exe>]` on each
+/// (ADR-0044/ADR-0082 amendment). A proto 2 `conf-pack` shape, because a skill is data:
+/// the shape rules that gate `exec` do not apply, and the shape with no executable is the
+/// one that proves it. Its skills are named `<plugin>/<skill>` (lang-v2 §9.5).
 fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe: &str) {
     let dir = config_dir_in(home.path()).join("plugins").join(plugin);
     std::fs::create_dir_all(&dir).expect("mk the plugin dir");
     std::fs::write(
         dir.join("afkd-plugin.toml"),
         format!(
-            "name = \"{plugin}\"\nversion = \"0.3.1\"\nproto = 1\nshape = \"conf-pack\"\n\
+            "name = \"{plugin}\"\nversion = \"0.3.1\"\nproto = 2\nshape = \"conf-pack\"\n\
              source = \"https://github.com/example/afkd-{leaf}\"\n",
             leaf = plugin.rsplit('/').next().unwrap_or(plugin),
         ),
@@ -1538,18 +1396,20 @@ fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe
 
 #[test]
 fn validate_is_silent_for_a_skill_an_installed_plugin_supplies() {
-    // ADR-0082 amendment through the WHOLE binary: `skills inbox/triage` names what the
-    // installed `inbox` plugin actually carries, so the unbundled-skill note does not
-    // run. Without this the note would fire on every CORRECT plugin-skill name, which
-    // is what trains an operator to ignore a warning.
-    let home = home_declaring_skill("inbox/triage");
-    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
+    // ADR-0082 amendment through the WHOLE binary: `@local/inbox/triage` names what the
+    // installed `@local/inbox` plugin actually carries, so the unbundled-skill warning
+    // does not run. Without this the warning would fire on every CORRECT plugin-skill
+    // name, which is what trains an operator to ignore a warning. The bundled `telegram`
+    // rides along in the same list: a bundled name and a plugin-supplied one together
+    // stay silent.
+    let home = home_declaring_skills(&["telegram", "@local/inbox/triage"]);
+    install_plugin_with_skills(&home, "@local/inbox", &["triage"], "git");
     cmd_with_home(&home)
         .arg("validate")
         .assert()
         .code(0)
         .stdout(predicate::str::contains(": valid"))
-        .stderr(predicate::str::contains("⚠").not());
+        .stderr("");
 }
 
 #[test]
@@ -1558,43 +1418,27 @@ fn validate_still_warns_when_no_installed_plugin_supplies_the_name() {
     // inventory rather than a prefix rule: a typo in the LEAF (`triag`) warns even
     // though the plugin is installed, and a name whose plugin is not installed at all
     // warns too. Both spellings are otherwise perfectly well-formed.
-    let home = home_declaring_skill("inbox/triag");
-    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
-    cmd_with_home(&home)
-        .arg("validate")
-        .assert()
-        .code(0)
-        .stderr(predicate::str::contains(
-            "Skill `inbox/triag` in agent `bot` is not bundled",
-        ));
-
-    let home = home_declaring_skill("outbox/triage");
-    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
-    cmd_with_home(&home)
-        .arg("validate")
-        .assert()
-        .code(0)
-        .stderr(predicate::str::contains(
-            "Skill `outbox/triage` in agent `bot` is not bundled",
-        ));
+    for name in ["@local/inbox/triag", "@local/outbox/triage"] {
+        let home = home_declaring_skills(&[name]);
+        install_plugin_with_skills(&home, "@local/inbox", &["triage"], "git");
+        cmd_with_home(&home)
+            .arg("validate")
+            .assert()
+            .code(0)
+            .stderr(predicate::str::contains(format!(
+                "warning: skill \"{name}\" is not bundled or provided by an installed plugin"
+            )));
+    }
 }
 
 #[test]
 fn doctor_resolves_a_plugin_supplied_skill_and_probes_what_it_declares() {
     // `doctor` may stat, so it decides: the plugin's own `skills` directory is the third
     // tier, and a skill found there is `✓` — with the `requires-executables` it declares
-    // probed like any other on-disk skill's (ADR-0044). The scoped spelling rides along,
-    // since a scoped plugin's name is the one afkd itself composes with an `@`.
-    let home = home_with_config(
-        r#"
-        agent bot { worker claude { skills inbox/triage @testplugs/webui/triage } }
-        service s {
-          trigger interval { }
-          run { run_agent bot { prompt "x" } }
-        }
-        "#,
-    );
-    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
+    // probed like any other on-disk skill's (ADR-0044). A plugin installed under a real
+    // scope rides along beside the `@local` one `afkd install` gives an unscoped plugin.
+    let home = home_declaring_skills(&["@local/inbox/triage", "@testplugs/webui/triage"]);
+    install_plugin_with_skills(&home, "@local/inbox", &["triage"], "git");
     install_plugin_with_skills(&home, "@testplugs/webui", &["triage"], "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
     cmd_with_home(&home)
@@ -1602,7 +1446,7 @@ fn doctor_resolves_a_plugin_supplied_skill_and_probes_what_it_declares() {
         .arg("doctor")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("✓ skill   inbox/triage"))
+        .stdout(predicate::str::contains("✓ skill   @local/inbox/triage"))
         .stdout(predicate::str::contains(
             "✓ skill   @testplugs/webui/triage",
         ))
@@ -1617,11 +1461,11 @@ fn doctor_names_the_plugins_skills_dir_among_the_places_it_looked() {
     // `doctor`'s "looked in" list and the run's search are the same `candidate_dirs`.
     // The plugin is installed and simply does not carry `triage`, which is the case an
     // operator actually hits.
-    let home = home_declaring_skill("inbox/triage");
-    install_plugin_with_skills(&home, "inbox", &["board-tour"], "git");
+    let home = home_declaring_skills(&["@local/inbox/triage"]);
+    install_plugin_with_skills(&home, "@local/inbox", &["board-tour"], "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
     let looked = config_dir_in(home.path())
-        .join("plugins/inbox/skills/triage/SKILL.md")
+        .join("plugins/@local/inbox/skills/triage/SKILL.md")
         .display()
         .to_string();
     cmd_with_home(&home)
@@ -1638,8 +1482,8 @@ fn doctor_fails_a_plugin_skills_absent_executable() {
     // ADR-0044 reaches a plugin skill for free, and the proof is a failing probe: the
     // skill resolves, declares a tool that is not on `PATH`, and `doctor` exits 3
     // naming it.
-    let home = home_declaring_skill("inbox/triage");
-    install_plugin_with_skills(&home, "inbox", &["triage"], "afkd-no-such-tool");
+    let home = home_declaring_skills(&["@local/inbox/triage"]);
+    install_plugin_with_skills(&home, "@local/inbox", &["triage"], "afkd-no-such-tool");
     let bin = bin_dir_with_stubs(&["claude"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1651,65 +1495,40 @@ fn doctor_fails_a_plugin_skills_absent_executable() {
 }
 
 #[test]
-fn validate_accepts_a_worker_that_repeats_skills() {
-    // The operator-visible half of the `take_list` drain: `skills` written on two
-    // lines used to promote only the first, leaving the second entry in the vendor
-    // tree — where claude's `reject_unknown` faulted it as an *unknown* setting, at
-    // the second line, for a legal repeat. Both names now promote — the bundled one and
-    // the one an installed plugin carries — so the config is valid and silent.
-    let home = home_with_config(
-        r#"agent bot {
-             worker claude {
-               model opus
-               skills "telegram"
-               skills "inbox/triage"
-             }
-           }
-           service s {
-             work_dir "/tmp"
-             trigger interval { every 1h }
-             run { run_agent bot { prompt "x" } }
-           }"#,
-    );
-    install_plugin_with_skills(&home, "inbox", &["triage"], "git");
-    cmd_with_home(&home)
-        .arg("validate")
-        .assert()
-        .code(0)
-        .stdout(predicate::str::contains(": valid"))
-        .stderr(predicate::str::contains("unknown setting `skills`").not())
-        .stderr(predicate::str::contains("⚠").not());
-}
-
-#[test]
 fn validate_rejects_a_setting_set_twice() {
     // The operator-visible half of the cardinality rule, through the WHOLE binary:
-    // `model opus` then `model sonnet` used to load clean and silently run opus.
-    // It is now a hard fault reported in the same `path:line` shape as an unknown
-    // setting — the line to delete (4), naming the line that already set it (3).
-    // The `skills` repeat above stays valid: that key IS declared repeatable.
+    // `model "opus"` then `model "sonnet"` used to load clean and silently run opus.
+    // It is a hard fault at the line to delete (5), with a note naming the line that
+    // already set it (4). A list setting such as `skills` is one value, so repeating it is
+    // this same error.
     cmd_with_home(&home_with_config(
-        "agent bot {\n\
-         \x20 worker claude {\n\
-         \x20   model opus\n\
-         \x20   model sonnet\n\
-         \x20   allowed_tools \"Bash(git *)\"\n\
-         \x20 }\n\
-         }\n\
-         service s {\n\
-         \x20 work_dir \"/tmp\"\n\
-         \x20 trigger interval { every 1h }\n\
-         \x20 run { run_agent bot { prompt \"x\" } }\n\
-         }\n",
+        r#"package main
+
+bot :: agent(claude) {
+  model "opus"
+  model "sonnet"
+  allow [ "Bash(git *)" ]
+}
+
+s :: service(interval) {
+  work_dir "/tmp"
+
+  on_run() {
+    bot <- "x"
+  }
+}
+"#,
     ))
     .arg("validate")
     .assert()
-    .failure()
-    .stderr(predicate::str::contains("model"))
+    .code(1)
     .stderr(predicate::str::contains(
-        "is set more than once (line 3 already set it); keep one",
+        "daemon.afkd:5:3: error: setting \"model\" is set twice",
     ))
-    .stderr(predicate::str::contains("afkd.conf:4"));
+    .stderr(predicate::str::contains(
+        "note: the first is here (daemon.afkd:4)",
+    ))
+    .stdout(predicate::str::contains(": invalid — 1 error"));
 }
 
 #[test]
@@ -1718,7 +1537,7 @@ fn doctor_fails_an_unresolvable_skill() {
     // — statting the machine is precisely doctor's job — rendered as its own named
     // `✗ skill  telegram/commenting` row whose reason names every tier it looked in, and
     // gating exit 3. `claude` is stubbed so the skill row is the sole failure.
-    let home = home_declaring_skill("telegram/commenting");
+    let home = home_declaring_skills(&["telegram/commenting"]);
     let bin = bin_dir_with_stubs(&["claude"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1741,7 +1560,7 @@ fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
     // `validate` warns (it may not stat, so it cannot know better) while `doctor`,
     // which may, passes it — so an operator whose skills live in
     // `~/.config/afkd/skills` is nudged, never blocked.
-    let home = home_declaring_skill("team/helper");
+    let home = home_declaring_skills(&["team/helper"]);
     plant_skill(&home, "team/helper", "git");
     let bin = bin_dir_with_stubs(&["claude", "git"]);
     cmd_with_home(&home)
@@ -1750,7 +1569,7 @@ fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
         .code(0)
         .stdout(predicate::str::contains(": valid"))
         .stderr(predicate::str::contains(
-            "Skill `team/helper` in agent `bot` is not bundled",
+            "warning: skill \"team/helper\" is not bundled",
         ));
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1761,51 +1580,6 @@ fn doctor_passes_a_skill_supplied_only_by_a_skills_root() {
         .stdout(predicate::str::contains("team/helper"))
         .stdout(predicate::str::contains("found at"))
         .stdout(predicate::str::contains("✓ ready — 3 of 3 checks passed"));
-}
-
-#[test]
-fn validate_and_doctor_catch_a_call_site_skills_override() {
-    // A typo in a call-site `worker { skills … }` override is a separate list from the
-    // definition's and carries its own typo — caught on both surfaces. The `validate`
-    // wording says the name came from an override (its line is the enclosing `service`
-    // header, since no step carries one), and `doctor` fails the typo's row while the
-    // definition's bundled `telegram` stays ready.
-    let home = TempDir::new().expect("tempdir");
-    let conf = config_dir_in(home.path()).join("afkd.conf");
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-    std::fs::write(
-        &conf,
-        format!(
-            r#"
-            agent bot {{ worker claude {{ skills telegram }} }}
-            service discuss {{
-              work_dir "{root}"
-              trigger interval {{ }}
-              run {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}
-            }}
-            "#,
-            root = home.path().display(),
-        ),
-    )
-    .expect("write default config");
-    cmd_with_home(&home)
-        .arg("validate")
-        .assert()
-        .code(0)
-        .stdout(predicate::str::contains(": valid"))
-        .stderr(predicate::str::contains(
-            "Skill `telegram/commenting` in a `run_agent bot` override is not bundled",
-        ));
-    let bin = bin_dir_with_stubs(&["claude", "python3"]);
-    cmd_with_home(&home)
-        .env("PATH", bin.path())
-        .arg("doctor")
-        .assert()
-        .code(3)
-        .stdout(predicate::str::contains("✗ skill"))
-        .stdout(predicate::str::contains(
-            "(1 failed: skill/telegram/commenting)",
-        ));
 }
 
 #[test]
@@ -1851,21 +1625,11 @@ fn unpack_skills_lands_the_bundled_set_then_refuses_a_second_run() {
     // `doctor`: it must report the skill `found at` the unpacked manifest — the override
     // tier shadowing the embed — rather than "provided by the bundled skills", which is
     // what it would say if the write and the read disagreed about the config directory.
-    std::fs::write(
-        config_dir_in(home.path()).join("afkd.conf"),
-        format!(
-            r#"
-            agent bot {{ worker claude {{ skills telegram }} }}
-            service discuss {{
-              work_dir "{root}"
-              trigger interval {{ }}
-              run {{ run_agent bot {{ prompt "x" }} }}
-            }}
-            "#,
-            root = home.path().display(),
-        ),
-    )
-    .expect("write default config");
+    write_sibling(
+        home.path(),
+        "daemon.afkd",
+        &skills_config(home.path(), &["telegram"]),
+    );
     let bin = bin_dir_with_stubs(&["claude", "python3"]);
     cmd_with_home(&home)
         .env("PATH", bin.path())
@@ -1986,32 +1750,10 @@ fn trace_resolves_a_service_run_under_the_state_dir() {
 }
 
 #[test]
-fn doctor_invalid_config_exits_1_without_probing() {
-    // An invalid config short-circuits to the aligned findings card (exit 1) and is
-    // NEVER probed — even with a PATH that would fail a probe, the readiness block
-    // never appears (ADR-0014 §3). This proves exit 1 (config) ≠ exit 3 (host).
-    let empty = TempDir::new().expect("tempdir for an empty PATH");
-    cmd_with_home(&home_with_config(
-        r#"service s { trigger bogus { } run { run_cmd "true" } }"#,
-    ))
-    .env("PATH", empty.path())
-    .arg("doctor")
-    .assert()
-    .code(1)
-    .stderr(predicate::str::contains("Unknown trigger kind"))
-    // Exit 1 (config) ≠ exit 3 (host) — no readiness block reaches stdout
-    // (no check glyph, no `ready` verdict); exit 1 prints nothing to stdout.
-    .stdout(predicate::str::contains("ready").not())
-    .stdout(predicate::str::contains('✓').not());
-}
-
-#[test]
 fn doctor_returns_immediately_without_polling() {
     // Like `validate`, `doctor` is `run` MINUS the supervisor: it must NOT block
     // in the polling loop even on a config with an interval service.
-    let home = home_with_config(
-        r#"service watcher { trigger interval { every 1s } run { run_cmd "true" } }"#,
-    );
+    let home = home_with_config(VALID);
     let mut child = Daemon::new(
         StdCommand::new(bin_path())
             .current_dir(home.path())
@@ -2098,25 +1840,25 @@ fn piped_doctor_output_is_byte_identical_with_and_without_term() {
     // escapes. An interval-only config declares no host need ⇒ zero probes, exit 0,
     // fully deterministic output. assert_cmd gives the child a pipe, so this *is* the
     // redirect. Covers the stdout half (doctor's report is stdout-only).
-    let home = home_with_config(r#"service s { trigger interval { } run { run_cmd "true" } }"#);
+    let home = home_with_config(VALID);
     assert_piped_output_ignores_term(&home, &["doctor"], 0);
 }
 
 #[test]
 fn piped_validate_card_is_byte_identical_with_and_without_term() {
-    // The stderr half: an invalid config (no action block) renders the findings card to
-    // stderr and the `✗ invalid` verdict to stdout, colouring the glyph on both. Piped,
+    // The stderr half: an invalid config (no `on_run`) renders its §18.1 finding to stderr
+    // and the `✗ invalid` verdict to stdout, which colours its glyph on a terminal. Piped,
     // both must stay plain — and identical whatever `TERM` says.
-    let home = home_with_config(r#"service s { trigger interval { } }"#);
+    let home = home_with_config(INVALID);
     assert_piped_output_ignores_term(&home, &["validate"], 1);
 }
 
-/// Spawn `afkd validate` with `HOME`/CWD at `home`, **stderr on a pty slave** and
-/// **stdout on an ordinary pipe** — the mixed shape that proves the two streams are
+/// Spawn `afkd validate` with `HOME`/CWD at `home`, **stdout on a pty slave** and
+/// **stderr on an ordinary pipe** — the mixed shape that proves the two streams are
 /// decided from their own handles. `NO_COLOR` is removed, then `env` is applied on top.
 /// The parent's copy of the slave fd is dropped with the `Command`, so a post-exit drain
 /// of the master reaches end-of-stream instead of blocking forever.
-fn spawn_validate_with_stderr_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (Daemon, PtyMaster) {
+fn spawn_validate_with_stdout_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (Daemon, PtyMaster) {
     let mut master_fd: libc::c_int = -1;
     let mut slave_fd: libc::c_int = -1;
     let rc = unsafe {
@@ -2142,8 +1884,8 @@ fn spawn_validate_with_stderr_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
         .envs(env.iter().copied())
         .arg("validate")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::from(slave));
+        .stdout(Stdio::from(slave))
+        .stderr(Stdio::piped());
     let child = Daemon::new(cmd.spawn().expect("spawn afkd validate"));
     // `cmd` still holds the slave fd it dup'd into the child; while any copy stays open
     // the master never sees end-of-stream. Drop it before anyone reads the master.
@@ -2151,60 +1893,67 @@ fn spawn_validate_with_stderr_on_pty(home: &TempDir, env: &[(&str, &str)]) -> (D
     (child, PtyMaster { fd: master })
 }
 
-/// A `validate`-invalid home whose findings card is a handful of bytes — far under the
-/// pty's buffer, so the child never blocks on an undrained master.
+/// A `validate`-invalid home whose verdict and finding are a handful of bytes — far under
+/// the pty's buffer, so the child never blocks on an undrained master.
 fn home_with_invalid_config() -> TempDir {
-    home_with_config(r#"service s { trigger interval { } }"#)
+    home_with_config(INVALID)
 }
 
 #[test]
-fn a_tty_stderr_is_coloured_while_a_piped_stdout_stays_plain() {
+fn a_tty_stdout_is_coloured_while_a_piped_stderr_stays_plain() {
     // Colour survives on a real terminal, and the two handles are decided independently:
-    // one run, stderr on a pty and stdout on a pipe. A single shared `is_terminal()`
-    // answer would fail this whichever way it resolved.
+    // one run, stdout on a pty and stderr on a pipe. A single shared `is_terminal()`
+    // answer would fail this whichever way it resolved. The coloured glyph is the
+    // verdict's `✗` on stdout; the §18.1 finding on stderr is plain text either way, so
+    // the escape-free stderr is the piped half.
     let home = home_with_invalid_config();
-    let (child, master) = spawn_validate_with_stderr_on_pty(&home, &[("TERM", "xterm")]);
+    let (child, master) = spawn_validate_with_stdout_on_pty(&home, &[("TERM", "xterm")]);
     let out = child
         .into_child()
         .wait_with_output()
         .expect("await validate");
     assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");
 
-    let tty_stderr = master.read_all();
+    let tty_stdout = master.read_all();
     assert!(
-        tty_stderr.windows(5).any(|w| w == b"\x1b[31m"),
-        "the findings card's `✗` is red on a tty stderr: {:?}",
-        String::from_utf8_lossy(&tty_stderr)
+        tty_stdout.windows(5).any(|w| w == b"\x1b[31m"),
+        "the verdict's `✗` is red on a tty stdout: {:?}",
+        String::from_utf8_lossy(&tty_stdout)
     );
     assert!(
-        !out.stdout.contains(&ESC),
-        "the piped stdout verdict stays plain: {:?}",
-        String::from_utf8_lossy(&out.stdout)
+        !out.stderr.contains(&ESC),
+        "the piped stderr finding stays plain: {:?}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains(": error: "),
+        "the finding still reached the piped stderr"
     );
 }
 
 #[test]
-fn no_color_suppresses_colour_on_a_tty_stderr() {
+fn no_color_suppresses_colour_on_a_tty_stdout() {
     // The tty branch stays `ColorChoice::Auto`, not `Always`: on a real terminal
     // `NO_COLOR` still suppresses the escape.
     let home = home_with_invalid_config();
     let (child, master) =
-        spawn_validate_with_stderr_on_pty(&home, &[("TERM", "xterm"), ("NO_COLOR", "1")]);
+        spawn_validate_with_stdout_on_pty(&home, &[("TERM", "xterm"), ("NO_COLOR", "1")]);
     let out = child
         .into_child()
         .wait_with_output()
         .expect("await validate");
     assert_eq!(out.status.code(), Some(1), "an invalid config exits 1");
 
-    let tty_stderr = master.read_all();
+    let tty_stdout = master.read_all();
     assert!(
-        !tty_stderr.contains(&ESC),
+        !tty_stdout.contains(&ESC),
         "NO_COLOR suppresses colour even on a tty: {:?}",
-        String::from_utf8_lossy(&tty_stderr)
+        String::from_utf8_lossy(&tty_stdout)
     );
+    // The verdict still rendered — the assertion above is about escapes, not silence.
     assert!(
-        String::from_utf8_lossy(&tty_stderr).contains('✗'),
-        "the plain findings card is still written"
+        String::from_utf8_lossy(&tty_stdout).contains('✗'),
+        "the plain verdict is still written"
     );
 }
 
@@ -2277,64 +2026,30 @@ fn pid_alive(pid: i32) -> bool {
 }
 
 #[test]
-fn second_interrupt_forces_exit_130() {
-    // A long in-flight command so the graceful drain cannot finish before the forced
-    // quit lands — forcing the kill-all + exit-130 path. The run touches a marker just
-    // before it blocks on the sleep, so the first SIGINT is only sent once a run is
-    // genuinely in flight (and the supervisor's signal handlers are installed).
+fn first_sigint_while_busy_drains_to_exit_zero_at_a_statement_boundary() {
+    // The graceful-quit-WHILE-BUSY contract: the FIRST SIGINT lets the in-flight command
+    // finish, then ends the run at the next statement boundary with the fault `stopped`,
+    // and the daemon exits 0. A guarded `on_run` marks "started" and sleeps in one `$`
+    // line (so the run is genuinely inside the sleep when the stop lands), then marks
+    // "finished". We wait for "started", send ONE SIGINT, and assert exit 0 with
+    // `finished.marker` ABSENT: the drain waited on the running sleep but started nothing
+    // after it. (That a stop
+    // also runs each service's `on_stop` is `e2e_lifecycle`'s
+    // `one_interrupt_runs_every_services_on_stop_once`.)
     let home = home_with_config(
-        r#"service slow { trigger interval { every 1s } run { run_cmd "touch inflight.marker; sleep 30" } }"#,
-    );
-    let child = common::spawn_headless_streaming(home.path(), &[]);
+        r#"package main
 
-    // Wait until the first run is in flight (blocked in the sleep), then drive the forced
-    // quit: the first SIGINT begins the drain (blocks on the sleep), and the second forces →
-    // kill_all + exit 130. The two are ordered on the daemon's own graceful-stop notice, not
-    // a fixed gap, so the first interrupt is consumed before the second — otherwise the two
-    // can coalesce into one at the signal seam and the drain would never be forced.
-    assert!(
-        wait_path(
-            &home.path().join("inflight.marker"),
-            Duration::from_secs(10)
-        ),
-        "the first run never started"
-    );
-    child.signal(libc::SIGINT);
-    assert!(
-        child.wait_for_stderr_line(common::DRAIN_NOTICE, Duration::from_secs(10)),
-        "the first interrupt began the graceful drain"
-    );
-    child.signal(libc::SIGINT);
+worker :: service(interval) {
+  every 200ms
 
-    let out = child.reap(Duration::from_secs(10));
-    assert_eq!(
-        out.status.code(),
-        Some(130),
-        "forced quit exits 130; stderr={}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+  on_run() {
+    if sh("test ! -f started.marker").ok {
+      $ touch started.marker; sleep 1
+      $ touch finished.marker
+    }
+  }
 }
-
-#[test]
-fn first_sigint_drains_in_flight_run_and_runs_cleanup_then_exits_zero() {
-    // A guarded `on_trigger` marks "started", then sleeps (so the run is genuinely in
-    // flight when the stop lands), then marks "finished"; `cleanup` marks "torn". We
-    // wait for "started", send ONE SIGINT, and assert exit 0 with BOTH the finished
-    // and torn markers present — the drain finished the run AND ran cleanup.
-    let home = home_with_config(
-        r#"
-        service worker {
-          trigger interval { every 200ms }
-          run {
-            if run_cmd "test ! -f started.marker" {
-              run_cmd "touch started.marker"
-              run_cmd "sleep 1"
-              run_cmd "touch finished.marker"
-            }
-          }
-          cleanup { run_cmd "touch torn.marker" }
-        }
-        "#,
+"#,
     );
     let child = spawn_bare(&home, &[]);
 
@@ -2353,34 +2068,32 @@ fn first_sigint_drains_in_flight_run_and_runs_cleanup_then_exits_zero() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        home.path().join("finished.marker").exists(),
-        "the in-flight run must complete on a graceful drain"
-    );
-    assert!(
-        home.path().join("torn.marker").exists(),
-        "cleanup must run on a graceful drain"
+        !home.path().join("finished.marker").exists(),
+        "a graceful stop ends the run at the next statement boundary"
     );
 }
 
 #[test]
 fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
     // Reaping children on a forced quit: the mechanism is a process-group SIGKILL via
-    // `kill_all` on the FORCED (second-SIGINT) path — each `run_cmd` runs in its own
+    // `kill_all` on the FORCED (second-SIGINT) path — each `$` line runs in its own
     // group (ShellCommandRunner), so the forced quit reaps the in-flight child and no
     // orphan survives. A guarded run records the shell's own pid (the group leader) then
     // `exec`s a long `sleep`; after the forced quit we poll that pid until it is gone.
     let home = home_with_config(
-        r#"
-        service worker {
-          trigger interval { every 200ms }
-          run {
-            if run_cmd "test ! -f started.marker" {
-              run_cmd "touch started.marker"
-              run_cmd "echo $$ > child.pid; exec sleep 30"
-            }
-          }
-        }
-        "#,
+        r#"package main
+
+worker :: service(interval) {
+  every 200ms
+
+  on_run() {
+    if sh("test ! -f started.marker").ok {
+      $ touch started.marker
+      $ echo $$ > child.pid; exec sleep 30
+    }
+  }
+}
+"#,
     );
     let child = common::spawn_headless_streaming(home.path(), &[]);
 
@@ -2433,7 +2146,7 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
 fn run_with_no_service_refuses_and_fails() {
     // `afkd` on a service-less config short-circuits to the no-service refusal
     // (exit 1) before any run backend — no PTY needed.
-    cmd_with_home(&home_with_config(r#"workflow w { run_cmd "true" }"#))
+    cmd_with_home(&home_with_config(NO_SERVICE))
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
@@ -2443,11 +2156,11 @@ fn run_with_no_service_refuses_and_fails() {
 
 #[test]
 fn run_with_an_explicit_path_loads_that_file() {
-    // `afkd PATH` loads the named file (not the default afkd.conf).
+    // `afkd PATH` loads the named file (not the default daemon.afkd).
     // A service-less config there short-circuits to the no-service refusal (exit
     // 1) BEFORE the supervisor would ever block — proving the positional reached
     // `load` and ran THAT file (an empty dir would instead read-error).
-    let dir = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
+    let dir = dir_with(&[("other.afkd", NO_SERVICE)]);
     // The run bootstraps `~/.config/afkd/` first (ADR-0020 §3), even with an explicit
     // `[PATH]`; pin HOME at the temp dir so the seeding is deterministic and never
     // touches the developer's real `$HOME`.
@@ -2456,7 +2169,7 @@ fn run_with_an_explicit_path_loads_that_file() {
         .env_remove("AFKD_HOME")
         .env_remove("XDG_CONFIG_HOME")
         .env_remove("XDG_STATE_HOME")
-        .arg("other.conf")
+        .arg("other.afkd")
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
@@ -2607,7 +2320,7 @@ fn run_bootstraps_the_afkd_home_with_home_removed() {
 fn surplus_positionals_are_a_usage_refusal() {
     // ADR-0029: the implicit run takes at most one positional PATH, identical to
     // `validate`/`doctor`; a second positional is unrecognized input ⇒ exit 2.
-    cmd_in(&dir_with_config(r#"service s { trigger interval { } }"#))
+    cmd_in(&cwd_with_config(INVALID))
         .arg("a.conf")
         .arg("b.conf")
         .arg("c.conf")
@@ -2619,28 +2332,25 @@ fn surplus_positionals_are_a_usage_refusal() {
 
 // --- run mode: configuration faults (ADR-0002 categories, all exit 1) ------
 
-/// Every fault renders the aligned findings card — the located `✗` finding (carrying
-/// the category-specific `reason`) to stderr and the `: invalid — N error(s)` verdict
-/// to stdout — and exits with the failure code. This is now byte-for-byte the same card
-/// `afkd validate` produces on the same file: the run path validates up front and never
-/// reaches the TUI on a fault.
+/// Every fault renders its §18.1 findings — each `file:line:col: error: …` headline
+/// (carrying the fault-specific `reason`) to stderr and the `: invalid — N error(s)`
+/// verdict to stdout — and exits with the failure code. This is byte-for-byte what
+/// `afkd validate` produces on the same tree: the run path validates up front and never
+/// supervises on a fault.
 ///
 /// The fault config is the **default** one (no `[PATH]`), so it is seeded under a
-/// controlled home at `<home>/.config/afkd/`: the main `afkd.conf` is the (v1 fallback) default the
-/// command resolves (ADR-0020 §2), and any sibling files (e.g. an `include` target)
-/// sit beside it so include resolution — relative to the main file's directory —
-/// still finds them.
+/// controlled home at `<home>/.config/afkd/`: `daemon.afkd` is the entry the command
+/// resolves (ADR-0020 §2), and any package files (e.g. `a/a.afkd`) sit beside it, where
+/// an `import` finds them (lang-v2 §3.4).
 fn assert_run_fault(config_files: &[(&str, &str)], reason: &str) {
     let home = TempDir::new().expect("tempdir");
-    let conf_dir = config_dir_in(home.path());
-    std::fs::create_dir_all(&conf_dir).expect("mk the config dir");
     for (name, content) in config_files {
-        std::fs::write(conf_dir.join(name), content).expect("write seed file");
+        write_sibling(home.path(), name, content);
     }
     cmd_with_home(&home)
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("✗"))
+        .stderr(predicate::str::contains(": error: "))
         .stderr(predicate::str::contains(reason))
         .stdout(predicate::str::contains(": invalid"));
 }
@@ -2687,92 +2397,57 @@ fn run_on_a_fresh_home_bootstraps_instead_of_read_erroring() {
 
 #[test]
 fn run_with_a_typoed_property_suggests_a_correction() {
-    // Strictness for the core blocks (here, `service`) lives in the grammar; vendor
-    // agent/trigger keys are checked by their provider at wiring instead.
+    // The finding names the problem and carries ONE specific did-you-mean hint. Unknown
+    // keys are checked over both the service keys and the kind's keys (lang-v2 §12.2);
+    // the typo is a near-miss of the service key `work_dir`, so the hint steers at it.
     cmd_with_home(&home_with_config(
-        r#"service s { trigger interval { } work_dr "/x" }"#,
+        r#"package main
+
+s :: service(interval) {
+  work_dr "/x"
+
+  on_run() {
+    $ true
+  }
+}
+"#,
     ))
     .assert()
     .code(1)
     .stderr(predicate::str::contains(
-        "Unknown property `work_dr` in service block",
+        "daemon.afkd:4:3: error: unknown setting \"work_dr\" for service(interval)",
     ))
-    .stderr(predicate::str::contains("Did you mean `work_dir`?"))
+    .stderr(predicate::str::contains("hint: did you mean \"work_dir\"?"))
     .stdout(predicate::str::contains(": invalid"));
 }
 
 #[test]
 fn a_run_config_fault_has_no_blanket_fix_boilerplate() {
-    cmd_with_home(&home_with_config("workflow w {\n  run_cmd \"true\"\n"))
+    // The old two-line "check the file exists / is valid" boilerplate is gone:
+    // the finding alone pinpoints the fault.
+    cmd_with_home(&home_with_config(UNCLOSED))
         .assert()
         .code(1)
-        .stderr(predicate::str::contains("Unclosed block"))
+        .stderr(predicate::str::contains("error: unclosed `{`"))
         .stderr(predicate::str::contains("Check that the configuration file exists.").not())
         .stderr(predicate::str::contains("Verify the file is valid configuration.").not());
 }
 
 #[test]
-fn run_with_unclosed_block_is_reported() {
-    assert_run_fault(
-        &[("afkd.conf", "workflow w {\n  run_cmd \"true\"\n")],
-        "Unclosed block",
-    );
-}
-
-#[test]
-fn run_with_unexpected_brace_is_reported() {
-    assert_run_fault(&[("afkd.conf", "workflow w { }\n}\n")], "Unexpected }");
-}
-
-#[test]
-fn run_with_unknown_definition_kind_is_reported() {
-    assert_run_fault(
-        &[("afkd.conf", "gadget thing { }\n")],
-        "Unknown definition kind",
-    );
-}
-
-#[test]
-fn run_with_service_without_trigger_is_reported() {
-    assert_run_fault(
-        &[("afkd.conf", r#"service s { run { run_cmd "true" } }"#)],
-        "has no trigger",
-    );
-}
-
-#[test]
-fn run_with_unknown_trigger_kind_is_reported() {
-    // Unknown trigger kind is a WIRE-time fault (`build_services`), caught inside
-    // `build_first` on the headless run path. `run_mode` validates + constructs the whole
-    // config UP FRONT, so this fault is caught BEFORE the supervisor starts — a straight
-    // spawn-and-capture — and renders the SAME aligned card `validate` produces (defect 2
-    // fixed): the `✗` finding on stderr, the verdict on stdout, exit 1.
-    let home = home_with_config(r#"service s { trigger bogus { } run { run_cmd "true" } }"#);
-    let assert = cmd_with_home(&home).assert().code(1);
-    let out = assert.get_output();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        stderr.contains("✗"),
-        "the card finding is on stderr: {stderr}"
-    );
-    assert!(
-        stderr.contains("Unknown trigger kind"),
-        "the finding names the fault: {stderr}"
-    );
-    assert!(
-        stdout.contains(": invalid — 1 error"),
-        "the invalid verdict is on stdout: {stdout}"
-    );
-}
-
-#[test]
 fn run_and_validate_render_the_identical_card_for_a_trigger_fault() {
-    // A bad trigger (webhook) setting is a WIRE-time fault that used to escape
-    // `load` and only surface in `build_first`, AFTER raw mode. Now `run_mode` validates
-    // + constructs up front, so a headless `afkd` run and `afkd validate` render
-    // byte-for-byte the SAME aligned card — stdout, stderr, and exit code all equal.
-    let home = home_with_config(r#"service s { trigger webhook { } run { run_cmd "true" } }"#);
+    // A trigger (webhook) missing its required `secret` is a load fault, and
+    // `run_mode` validates up front, so a headless `afkd` run and `afkd validate` render
+    // byte-for-byte the SAME findings — stdout, stderr, and exit code all equal.
+    let home = home_with_config(
+        r#"package main
+
+s :: service(webhook) {
+  on_run() {
+    $ true
+  }
+}
+"#,
+    );
     let run = cmd_with_home(&home).assert().code(1);
     let validate = cmd_with_home(&home).arg("validate").assert().code(1);
     let r = run.get_output();
@@ -2781,21 +2456,35 @@ fn run_and_validate_render_the_identical_card_for_a_trigger_fault() {
     assert_eq!(r.stderr, v.stderr, "run and `validate` stderr must match");
     let stderr = String::from_utf8_lossy(&r.stderr);
     assert!(
-        stderr.contains("Invalid webhook setting `id`"),
-        "the trigger fault is on the card: {stderr}"
+        stderr.contains(
+            "daemon.afkd:3:1: error: missing required setting \"secret\" for service(webhook)"
+        ),
+        "the trigger fault is reported: {stderr}"
     );
 }
 
 #[test]
 fn run_and_doctor_report_all_findings_source_ordered() {
-    // A config with TWO faults renders BOTH, in source order (line 1 before line 2),
+    // A config with TWO faults renders BOTH, in source order (line 3 before line 9),
     // through both a headless run and `doctor` — not just the first error the old
     // single-`Err` banner showed. The `— 2 errors` verdict confirms the accumulating pass
     // is used. The run arm passes no subcommand, so it is the plain implicit-run headless
     // path (ADR-0029).
     let home = home_with_config(
-        "service a { trigger bogus { } run { run_cmd \"true\" } }\n\
-         service b { trigger alsobad { } run { run_cmd \"true\" } }\n",
+        r#"package main
+
+a :: service(bogus) {
+  on_run() {
+    $ true
+  }
+}
+
+b :: service(alsobad) {
+  on_run() {
+    $ true
+  }
+}
+"#,
     );
     for mode in ["", "doctor"] {
         let mut cmd = cmd_with_home(&home);
@@ -2824,50 +2513,30 @@ fn run_and_doctor_report_all_findings_source_ordered() {
 }
 
 #[test]
-fn run_with_unknown_step_is_reported() {
-    assert_run_fault(
-        &[("afkd.conf", "workflow w { flibbertigibbet }")],
-        "Unknown step",
-    );
-}
-
-#[test]
-fn run_with_duplicate_top_level_name_is_reported() {
-    assert_run_fault(
-        &[("afkd.conf", "workflow dup { }\nworkflow dup { }\n")],
-        "defined twice",
-    );
-}
-
-#[test]
-fn run_with_missing_include_is_reported() {
-    assert_run_fault(
-        &[("afkd.conf", "include \"does-not-exist.conf\"")],
-        "Included file not found",
-    );
-}
-
-#[test]
-fn run_with_include_cycle_is_reported() {
+fn run_with_an_import_cycle_is_reported() {
+    // The one multi-file load through the run path: `main` imports `a`, which imports `b`,
+    // which imports `a` back (lang-v2 §3.4).
     assert_run_fault(
         &[
-            ("afkd.conf", "include \"b.conf\""),
-            ("b.conf", "include \"afkd.conf\""),
+            ("daemon.afkd", "package main\n\nimport \"a\"\n"),
+            ("a/a.afkd", "package a\n\nimport \"b\"\n"),
+            ("b/b.afkd", "package b\n\nimport \"a\"\n"),
         ],
-        "Include cycle",
+        "b/b.afkd:3:1: error: import cycle: a -> b -> a",
     );
 }
 
-// --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/daemon.afkd, else a v1 afkd.conf ---
+// --- ADR-0020 §2 / ADR-0075: the default config is ~/.config/afkd/daemon.afkd -----------
 
 #[test]
 fn no_path_validate_resolves_the_home_default_config() {
     // The load-bearing ADR-0020 §2 behaviour: with no `[PATH]`, `validate` resolves
-    // `$HOME/.config/afkd/afkd.conf` — NOT a CWD-relative file. We seed the config under
+    // `$HOME/.config/afkd/daemon.afkd` — NOT a CWD-relative file. We seed the config under
     // a controlled home and run from an UNRELATED CWD, so a pass proves the default
     // came from `$HOME`, not the working directory. The confirmation echoes the full
-    // resolved home path (and a stray CWD `afkd.conf` would be ignored).
-    let home = home_with_config(r#"service s { trigger interval { } run { } }"#);
+    // resolved home path (and a stray CWD `daemon.afkd` would be ignored), and a clean
+    // config prints the verdict with nothing on stderr.
+    let home = home_with_config(VALID);
     let elsewhere = empty_dir(); // a different CWD with no config of its own
     Command::cargo_bin("afkd")
         .expect("binary builds")
@@ -2879,8 +2548,9 @@ fn no_path_validate_resolves_the_home_default_config() {
         .arg("validate")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains(default_conf_in(&home)))
-        .stdout(predicate::str::contains("valid"));
+        .stdout(predicate::str::contains(default_entry_in(&home)))
+        .stdout(predicate::str::contains("valid"))
+        .stderr("");
 }
 
 #[test]
@@ -2888,7 +2558,7 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
     // lang-v2 §21.3: a home still on a v1 `afkd.conf` keeps loading it as v1 while no
     // `daemon.afkd` sits beside it, and a read-only verb seeds nothing. Once `daemon.afkd`
     // exists it is the entry, and each leftover `top.conf` / `plugins/@s/n.conf` warns.
-    let home = home_with_config(
+    let home = common::v1::dir_with_config(
         "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
     );
     cmd_with_home(&home)
@@ -2897,7 +2567,7 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
         .code(0)
         .stdout(predicate::str::contains(format!(
             "✓ {}: valid",
-            default_conf_in(&home)
+            common::v1::main_conf(home.path()).display()
         )));
     let conf_dir = config_dir_in(home.path());
     assert!(
@@ -2939,7 +2609,7 @@ fn no_path_command_with_home_unset_fails_exit_1_naming_home() {
     // The structured `HomeUnset` fault flows through the same config banner the other
     // faults use ⇒ exit 1, with a message naming the vars so the operator knows what to
     // set — and naming the directory it failed to resolve. (We also clear the
-    // CWD so there is no relative `afkd.conf` to mask the point — the default no
+    // CWD so there is no relative `daemon.afkd` to mask the point — the default no
     // longer falls back to a relative path.)
     // Kept alongside `no_args_with_no_home_anchor_fails_home_unset`, which reaches the
     // same banner: this drives `validate`, which does NOT bootstrap, with `$HOME`
@@ -2967,11 +2637,8 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
     // read + validated verbatim (exit 0). This is `validate`'s read path — distinct
     // from `run`, which ALWAYS bootstraps and so requires a home even with an explicit
     // path (see `run_with_explicit_path_and_no_home_anchor_fails_exit_1`).
-    let dir = dir_with(&[(
-        "other.conf",
-        r#"service s { trigger interval { } run { } }"#,
-    )]);
-    let explicit = dir.path().join("other.conf");
+    let dir = dir_with(&[("other.afkd", VALID)]);
+    let explicit = dir.path().join("other.afkd");
     let explicit_str = explicit.display().to_string();
     assert_eq!(explicit, PathBuf::from(&explicit_str)); // path round-trips as given
     Command::cargo_bin("afkd")
@@ -2985,7 +2652,7 @@ fn validate_with_explicit_path_still_works_with_home_unset() {
         .arg(&explicit_str)
         .assert()
         .code(0)
-        .stdout(predicate::str::contains("other.conf: valid"));
+        .stdout(predicate::str::contains("other.afkd: valid"));
 }
 
 #[test]
@@ -2995,8 +2662,8 @@ fn run_with_explicit_path_and_no_home_anchor_fails_exit_1() {
     // whether a config directory is seeded). So with NO anchor set at all, the
     // bootstrap's `HomeUnset` aborts the run at exit 1 — naming the vars — BEFORE the
     // explicit file is ever loaded.
-    let dir = dir_with(&[("other.conf", r#"service s { trigger interval { } }"#)]);
-    let explicit = dir.path().join("other.conf").display().to_string();
+    let dir = dir_with(&[("other.afkd", INVALID)]);
+    let explicit = dir.path().join("other.afkd").display().to_string();
     Command::cargo_bin("afkd")
         .expect("binary builds")
         .current_dir(dir.path())
@@ -3025,8 +2692,8 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
     // The named file is service-less, so the run short-circuits to the no-service refusal
     // (exit 1) AFTER a successful bootstrap — proving both the seed and the load ran.
     let afkd_home = TempDir::new().expect("tempdir");
-    let cfg = dir_with(&[("other.conf", r#"workflow w { run_cmd "true" }"#)]);
-    let explicit = cfg.path().join("other.conf").display().to_string();
+    let cfg = dir_with(&[("other.afkd", NO_SERVICE)]);
+    let explicit = cfg.path().join("other.afkd").display().to_string();
     Command::cargo_bin("afkd")
         .expect("binary builds")
         .current_dir(cfg.path())
@@ -3048,18 +2715,18 @@ fn run_with_explicit_path_and_afkd_home_bootstraps_then_loads() {
 #[test]
 fn no_path_validate_resolves_the_afkd_home_default_config() {
     // ADR-0075: with `$HOME` removed and `$AFKD_HOME` set, the no-`[PATH]` default
-    // resolves `$AFKD_HOME/afkd.conf` — used verbatim, so the override anchors the
+    // resolves `$AFKD_HOME/daemon.afkd` — used verbatim, so the override anchors the
     // default with no leaf at all. Seed the config flat under the override directory and
     // run from an UNRELATED CWD, proving the default came from `$AFKD_HOME`, not the
     // working directory.
-    let home = afkd_home_with_config(r#"service s { trigger interval { } run { } }"#);
+    let home = afkd_home_with_config(VALID);
     let elsewhere = empty_dir();
     cmd_with_afkd_home(&home)
         .current_dir(elsewhere.path())
         .arg("validate")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains(flat_conf_in(&home)))
+        .stdout(predicate::str::contains(flat_entry_in(&home)))
         .stdout(predicate::str::contains("valid"));
 }
 
@@ -3067,10 +2734,10 @@ fn no_path_validate_resolves_the_afkd_home_default_config() {
 fn afkd_home_overrides_home_when_both_set() {
     // ADR-0075: when BOTH vars are set, `$AFKD_HOME` wins outright. Seed a VALID default
     // **flat** under the override directory and an INVALID one under `$HOME`'s config dir;
-    // a clean validate of the override's path (exit 0, echoing the override's `afkd.conf`)
+    // a clean validate of the override's path (exit 0, echoing the override's `daemon.afkd`)
     // proves `$HOME` was ignored — had `$HOME` won, the invalid config would have exit-1'd.
-    let override_home = afkd_home_with_config(r#"service s { trigger interval { } run { } }"#);
-    let home = home_with_config(r#"service s { trigger bogus { } }"#);
+    let override_home = afkd_home_with_config(VALID);
+    let home = home_with_config(INVALID);
     Command::cargo_bin("afkd")
         .expect("binary builds")
         .current_dir(home.path())
@@ -3081,7 +2748,7 @@ fn afkd_home_overrides_home_when_both_set() {
         .arg("validate")
         .assert()
         .code(0)
-        .stdout(predicate::str::contains(flat_conf_in(&override_home)))
+        .stdout(predicate::str::contains(flat_entry_in(&override_home)))
         .stdout(predicate::str::contains("valid"));
 }
 
