@@ -1,0 +1,24 @@
+// An isolated worktree wrapping a parallel fan-out: cut a throwaway copy, then run
+// independent build commands concurrently inside it.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+
+package main
+
+parallel_builds :: service(interval) {
+  every 3h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    with git.worktree("origin/main") {
+      parallel {
+        sh("cargo build --release --target x86_64-unknown-linux-gnu")
+        sh("cargo build --release --target aarch64-unknown-linux-gnu")
+        sh("cargo doc --no-deps")
+      }
+    }
+  }
+}

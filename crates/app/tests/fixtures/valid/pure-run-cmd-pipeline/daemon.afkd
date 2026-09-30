@@ -1,0 +1,20 @@
+// afkd as a plain scheduler: an interval service made only of `$` command lines, no
+// agent anywhere.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+
+package main
+
+nightly_pipeline :: service(interval) {
+  every 1h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ ./scripts/fetch.sh
+    $ ./scripts/transform.sh
+    $ ./scripts/load.sh
+  }
+}

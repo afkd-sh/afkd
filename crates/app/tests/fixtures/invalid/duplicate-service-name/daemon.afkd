@@ -1,0 +1,22 @@
+// Two top-level definitions share a name — a hard duplicate-definition fault.
+//@ expect: err
+//@ message: "acme" is declared twice in package main
+//@ span: 16:1-16:5
+
+package main
+
+acme :: service(interval) {
+  every 1h
+  work_dir "/home/user/Projects/acme"
+  on_run() {
+    $ echo first
+  }
+}
+
+acme :: service(interval) {
+  every 2h
+  work_dir "/home/user/Projects/acme"
+  on_run() {
+    $ echo second
+  }
+}

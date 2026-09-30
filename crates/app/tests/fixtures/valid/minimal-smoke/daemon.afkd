@@ -1,0 +1,17 @@
+// The floor case: one service, an interval trigger, a single command.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+
+package main
+
+smoke :: service(interval) {
+  every 15m
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ echo ok
+  }
+}

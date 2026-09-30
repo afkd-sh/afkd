@@ -1,0 +1,43 @@
+// A lane two runs wide: the build host takes two jobs at once, not one. Three services
+// name `heavy`, so two of them build while the third waits at its run boundary — the
+// bodyless lane beside it (`docs`) stays one run wide, which is what a declaration with
+// no `slots` means.
+//@ family: structural
+//@ expect: ok
+//@ services: 3
+//@ triggers: fswatch interval none
+
+package main
+
+heavy :: queue { slots 2 }
+docs :: queue
+
+builder :: service(fswatch) {
+  paths    [ "src" ]
+  match    [ "**/*.rs" ]
+  debounce 1s
+  work_dir "/home/user/Projects/acme"
+  queue    heavy
+  on_run() {
+    $ ./scripts/build.sh
+  }
+}
+
+reindexer :: service(interval) {
+  every 30m
+  work_dir "/home/user/Projects/acme"
+  queue    heavy
+  priority low
+  on_run() {
+    $ ./scripts/reindex.sh
+  }
+}
+
+hotfix :: service(manual) {
+  work_dir "/home/user/Projects/acme"
+  queue    heavy
+  priority high
+  on_run() {
+    $ ./scripts/ship-hotfix.sh
+  }
+}

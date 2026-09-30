@@ -1,0 +1,25 @@
+// A daily security scan run at two fixed times of day.
+//@ family: clock
+//@ expect: ok
+//@ services: 1
+//@ triggers: daily
+//@ agents: scanner
+
+package main
+
+scanner :: agent(claude) {
+  timeout 30m
+  model "sonnet"; effort high
+}
+
+scheduled_scan :: service(daily) {
+  at       [ "02:00", "14:00" ]
+  timezone "UTC"
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ ./scripts/refresh-rules.sh
+    scanner <- "Run the scan, then review the findings and write up the high-severity ones."
+  }
+}

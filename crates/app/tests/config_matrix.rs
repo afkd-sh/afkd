@@ -1,9 +1,8 @@
 //! Cross-module **real-world config → plan** integration coverage on the public
 //! `afkd_app::{load, validate, service_plan, plan_run}` surface. Unlike the
-//! `config_corpus.rs` table walker (which asserts a header verdict per fixture)
-//! and the in-src unit tests (which use the private `MemoryLoader`), these load a
-//! real `.conf` **from disk** through the whole loader — including cross-file
-//! `include` splicing — and assert the resulting multi-service plan, so a mix of
+//! `config_corpus.rs` table walker (which asserts a header verdict per fixture), these
+//! load a real v2 package tree **from disk** through the whole loader — including an
+//! imported package — and assert the resulting multi-service plan, so a mix of
 //! inbound + clock + watch services is proven to compose end to end.
 //!
 //! This dovetails with the `config_corpus` / `tests/fixtures/` infrastructure
@@ -12,19 +11,33 @@
 
 use std::path::Path;
 
+use afkd_app::afkd_config::ConfigError;
 use afkd_app::{load, plan_run, service_plan, validate, ProviderRegistry, RunPlan};
 
-/// Write `main` (plus any `(name, body)` siblings) into a fresh tempdir and return
-/// the dir handle and the path to the main config. Siblings land beside the main
-/// file so `include "name"` resolves them.
+/// Write `main` as `daemon.afkd` (plus any `(relative path, body)` package files) into a
+/// fresh tempdir and return the dir handle and the path to the entry file. A package file
+/// lands in its own directory under the entry's, so `import "name"` finds it.
 fn config_dir(main: &str, siblings: &[(&str, &str)]) -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
-    let main_path = dir.path().join("afkd.conf");
+    let main_path = dir.path().join("daemon.afkd");
     std::fs::write(&main_path, main).expect("write main config");
     for (name, body) in siblings {
-        std::fs::write(dir.path().join(name), body).expect("write sibling");
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk a package dir");
+        std::fs::write(path, body).expect("write sibling");
     }
     (dir, main_path)
+}
+
+/// The §18.1 message and rendered text of a v2 load fault: the message alone, and the
+/// whole diagnostic, whose source line shows the setting it points into.
+fn diagnostic(err: &ConfigError) -> (&str, &str) {
+    match err {
+        ConfigError::Lang {
+            message, rendered, ..
+        } => (message, rendered),
+        other => panic!("expected a v2 diagnostic, got {other:?}"),
+    }
 }
 
 /// Load `main` (+ siblings) and collect its service plan.
@@ -37,23 +50,32 @@ fn plan_of(main: &str, siblings: &[(&str, &str)]) -> Vec<afkd_app::ServiceDescri
 #[test]
 fn a_multi_service_config_plans_each_service_in_order() {
     let plan = plan_of(
-        r#"
-        service ticker {
-          work_dir "/a"
-          trigger interval { every 5s }
-          run { run_cmd "true" }
-        }
-        service doorbell {
-          work_dir "/b"
-          trigger webhook { id "a-long-enough-webhook-id-000000000" }
-          run { run_cmd "true" }
-        }
-        service watcher {
-          work_dir "/c"
-          trigger fswatch { paths "src" events modify }
-          run { run_cmd "true" }
-        }
-        "#,
+        r#"package main
+
+ticker :: service(interval) {
+  every 5s
+  work_dir "/a"
+  on_run() {
+    $ true
+  }
+}
+
+doorbell :: service(webhook) {
+  secret "a-long-enough-webhook-id-000000000"
+  work_dir "/b"
+  on_run() {
+    $ true
+  }
+}
+
+watcher :: service(fswatch) {
+  paths [ "src" ]; events [ modify ]
+  work_dir "/c"
+  on_run() {
+    $ true
+  }
+}
+"#,
         &[],
     );
 
@@ -67,65 +89,44 @@ fn a_multi_service_config_plans_each_service_in_order() {
 }
 
 #[test]
-fn an_included_file_is_spliced_into_the_plan() {
+fn an_imported_package_is_spliced_into_the_plan() {
     let plan = plan_of(
-        r#"
-        service main_svc {
-          trigger interval { every 1s }
-          run { run_cmd "true" }
-        }
-        include "extra.conf"
-        "#,
+        r#"package main
+
+import "extra"
+
+main_svc :: service(interval) {
+  every 1s
+  on_run() {
+    $ true
+  }
+}
+"#,
         &[(
-            "extra.conf",
-            r#"
-            service included_svc {
-              work_dir "/inc"
-              trigger interval { every 2s }
-              run { run_cmd "true" }
-            }
-            "#,
+            "extra/extra.afkd",
+            r#"package extra
+
+included_svc :: service(interval) {
+  every 2s
+  work_dir "/inc"
+  on_run() {
+    $ true
+  }
+}
+"#,
         )],
     );
 
     let names: Vec<&str> = plan.iter().map(|s| s.name.as_str()).collect();
     assert!(
-        names.contains(&"main_svc") && names.contains(&"included_svc"),
-        "both the main and included services are planned: {names:?}"
+        names.contains(&"main_svc") && names.contains(&"extra.included_svc"),
+        "both the main and the imported services are planned: {names:?}"
     );
 }
 
 #[test]
-fn a_nested_include_chain_is_fully_spliced() {
-    let plan = plan_of(
-        r#"
-        include "a.conf"
-        "#,
-        &[
-            (
-                "a.conf",
-                r#"
-                service a { trigger interval { every 1s } run { run_cmd "true" } }
-                include "b.conf"
-                "#,
-            ),
-            (
-                "b.conf",
-                r#"service b { trigger interval { every 1s } run { run_cmd "true" } }"#,
-            ),
-        ],
-    );
-
-    let names: Vec<&str> = plan.iter().map(|s| s.name.as_str()).collect();
-    assert!(
-        names.contains(&"a") && names.contains(&"b"),
-        "a two-hop include chain splices both files: {names:?}"
-    );
-}
-
-#[test]
-fn plan_run_refuses_a_workflow_only_config() {
-    let (_dir, path) = config_dir(r#"workflow w { run_cmd "true" }"#, &[]);
+fn plan_run_refuses_a_proc_only_config() {
+    let (_dir, path) = config_dir("package main\n\nw :: proc() {\n  $ true\n}\n", &[]);
     let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
     assert_eq!(
         plan_run(&config),
@@ -137,10 +138,22 @@ fn plan_run_refuses_a_workflow_only_config() {
 #[test]
 fn plan_run_describes_every_configured_service() {
     let (_dir, path) = config_dir(
-        r#"
-        service one { trigger interval { every 1s } run { run_cmd "true" } }
-        service two { trigger interval { every 1s } run { run_cmd "true" } }
-        "#,
+        r#"package main
+
+one :: service(interval) {
+  every 1s
+  on_run() {
+    $ true
+  }
+}
+
+two :: service(interval) {
+  every 1s
+  on_run() {
+    $ true
+  }
+}
+"#,
         &[],
     );
     let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
@@ -153,29 +166,37 @@ fn plan_run_describes_every_configured_service() {
 #[test]
 fn validate_accepts_a_realistic_webhook_plus_clock_plus_watch_mix() {
     let (_dir, path) = config_dir(
-        r#"
-        sandbox locked {
-          network   none
-          read_only "/etc/ssl"
-        }
+        r#"package main
 
-        service doorbell {
-          work_dir "/repo"
-          trigger webhook { id "a-long-enough-webhook-id-000000000"; listen "127.0.0.1:8789" }
-          run {
-            in_sandbox locked { run_cmd "true" }
-          }
-        }
-        service nightly {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service watcher {
-          work_dir "/repo"
-          trigger fswatch { paths "src" events create modify }
-          run { run_cmd "true" }
-        }
-        "#,
+locked :: sandbox {
+  network   none
+  read_only [ "/etc/ssl", "/repo" ]
+}
+
+doorbell :: service(webhook) {
+  secret "a-long-enough-webhook-id-000000000"; listen "127.0.0.1:8789"
+  work_dir "/repo"
+  sandbox  locked
+  on_run() {
+    $ true
+  }
+}
+
+nightly :: service(interval) {
+  every 1h
+  on_run() {
+    $ true
+  }
+}
+
+watcher :: service(fswatch) {
+  paths [ "src" ]; events [ create, modify ]
+  work_dir "/repo"
+  on_run() {
+    $ true
+  }
+}
+"#,
         &[],
     );
 
@@ -189,22 +210,25 @@ fn validate_accepts_a_realistic_webhook_plus_clock_plus_watch_mix() {
 #[test]
 fn validate_rejects_an_unknown_trigger_setting_tagged_with_the_kind() {
     let (_dir, path) = config_dir(
-        r#"
-        service s {
-          work_dir "/r"
-          trigger webhook { id "a-long-enough-webhook-id-000000000"; bogus "x" }
-          run { run_cmd "true" }
-        }
-        "#,
+        r#"package main
+
+s :: service(webhook) {
+  secret "a-long-enough-webhook-id-000000000"; bogus "x"
+  work_dir "/r"
+  on_run() {
+    $ true
+  }
+}
+"#,
         &[],
     );
 
     let err = validate(&path, &ProviderRegistry::builtin())
         .expect_err("an unknown webhook setting fails validation");
-    let msg = format!("{err:?}");
-    assert!(
-        msg.contains("webhook") && msg.contains("bogus"),
-        "the diagnostic is tagged with the trigger kind: {msg}"
+    let (message, _) = diagnostic(&err);
+    assert_eq!(
+        message, "unknown setting \"bogus\" for service(webhook)",
+        "the diagnostic is tagged with the trigger kind"
     );
 }
 
@@ -213,7 +237,7 @@ fn service_plan_defaults_the_working_location_when_no_root_is_given() {
     // A service with no `root` still plans; its working location is the default
     // (the process CWD), never a hard error.
     let plan = plan_of(
-        r#"service rootless { trigger interval { every 1s } run { run_cmd "true" } }"#,
+        "package main\n\nrootless :: service(interval) {\n  every 1s\n  on_run() {\n    $ true\n  }\n}\n",
         &[],
     );
     assert_eq!(plan.len(), 1);
@@ -228,11 +252,29 @@ fn service_plan_defaults_the_working_location_when_no_root_is_given() {
 #[test]
 fn a_config_mixing_every_clock_trigger_kind_plans_them_all() {
     let plan = plan_of(
-        r#"
-        service by_interval { trigger interval { every 30s } run { run_cmd "true" } }
-        service by_daily    { trigger daily { at "09:00" } run { run_cmd "true" } }
-        service by_hourly   { trigger hourly { at 15 } run { run_cmd "true" } }
-        "#,
+        r#"package main
+
+by_interval :: service(interval) {
+  every 30s
+  on_run() {
+    $ true
+  }
+}
+
+by_daily :: service(daily) {
+  at [ "09:00" ]
+  on_run() {
+    $ true
+  }
+}
+
+by_hourly :: service(hourly) {
+  at [ ":15" ]
+  on_run() {
+    $ true
+  }
+}
+"#,
         &[],
     );
 
@@ -246,35 +288,35 @@ fn a_config_mixing_every_clock_trigger_kind_plans_them_all() {
 
 // --- `catch_up`: the four time kinds' opt-in boolean -------------------------
 
-/// One service whose `trigger <kind> { … }` block carries `settings`, with each kind's
-/// own required schedule keys already in place — so the only thing under test is the
-/// `catch_up` value beside them.
+/// One `service(<kind>)` carrying `settings`, with each kind's own required schedule
+/// keys already in place — so the only thing under test is the `catch_up` value beside
+/// them.
 fn timed_config(kind: &str, settings: &str) -> String {
     let schedule = match kind {
-        "interval" => "every 24h".to_string(),
-        "daily" => "at \"02:00\"".to_string(),
-        "hourly" => "at \":15\"".to_string(),
-        "monthly" => "day 1; at \"06:00\"".to_string(),
+        "interval" => "every 24h",
+        "daily" => "at [ \"02:00\" ]",
+        "hourly" => "at [ \":15\" ]",
+        "monthly" => "day [ 1 ]; at [ \"06:00\" ]",
         other => panic!("{other} is not a time kind"),
     };
+    service_config(kind, &format!("{schedule}\n  {settings}"))
+}
+
+/// One `service(<kind>)` named `reports` whose settings are `settings`.
+fn service_config(kind: &str, settings: &str) -> String {
     format!(
-        r#"
-        service reports {{
-          work_dir "/r"
-          trigger {kind} {{ {schedule}; {settings} }}
-          run {{ run_cmd "true" }}
-        }}
-        "#
+        "package main\n\nreports :: service({kind}) {{\n  {settings}\n  work_dir \"/r\"\n  \
+         on_run() {{\n    $ true\n  }}\n}}\n"
     )
 }
 
 #[test]
-fn catch_up_takes_the_whole_boolean_vocabulary_on_every_time_kind() {
-    // An ordinary DSL boolean, read through `SettingsTree::bool`, so it takes exactly the
-    // words every other on/off setting takes — on all four kinds, since a `catch_up` that
-    // parsed only under `daily` would be the sort of gap a per-kind whitelist invites.
+fn catch_up_takes_a_boolean_on_every_time_kind() {
+    // An ordinary v2 `bool`, so it takes exactly `true` and `false` — on all four kinds,
+    // since a `catch_up` that typed only under `daily` would be the sort of gap a per-kind
+    // whitelist invites.
     for kind in ["interval", "daily", "hourly", "monthly"] {
-        for value in ["yes", "true", "on", "1", "no", "false", "off", "0"] {
+        for value in ["true", "false"] {
             let (_dir, path) = config_dir(&timed_config(kind, &format!("catch_up {value}")), &[]);
             assert!(
                 validate(&path, &ProviderRegistry::builtin()).is_ok(),
@@ -292,19 +334,24 @@ fn catch_up_takes_the_whole_boolean_vocabulary_on_every_time_kind() {
 }
 
 #[test]
-fn a_non_boolean_catch_up_is_a_load_error_naming_the_key() {
-    // "A number is not a value": `catch_up 3` is a load error, like any other malformed
+fn a_non_boolean_catch_up_is_a_load_error_at_the_key() {
+    // "A number is not a value": `catch_up 3` is a load error, like any other mistyped
     // boolean — deliberately, since a count would read as "make up three runs", which
-    // this feature does not do. `1`/`0` are the exception, being real boolean spellings.
+    // this feature does not do. v1's `yes` is no v2 word at all.
     for kind in ["interval", "daily", "hourly", "monthly"] {
-        for value in ["3", "-1", "sometimes", "yes no"] {
+        for (value, want) in [
+            ("3", "expected bool, found int"),
+            ("\"sometimes\"", "expected bool, found string"),
+            ("yes", "unknown name \"yes\""),
+        ] {
             let (_dir, path) = config_dir(&timed_config(kind, &format!("catch_up {value}")), &[]);
             let err = validate(&path, &ProviderRegistry::builtin())
                 .expect_err(&format!("`catch_up {value}` must fail to load on {kind}"));
-            let msg = format!("{err:?}");
+            let (message, rendered) = diagnostic(&err);
+            assert_eq!(message, want, "{kind}: `catch_up {value}`");
             assert!(
-                msg.contains("catch_up"),
-                "the diagnostic names the key: {msg}",
+                rendered.contains(&format!("catch_up {value}")),
+                "the diagnostic shows the key's line: {rendered}",
             );
         }
     }
@@ -312,37 +359,30 @@ fn a_non_boolean_catch_up_is_a_load_error_naming_the_key() {
 
 #[test]
 fn catch_up_is_rejected_on_every_kind_that_cannot_catch_up() {
-    // Per-trigger rather than a service-level property beside `autostart`: the four time
-    // kinds declare it in their own whitelist, and every other kind rejects it for free.
+    // Per-trigger rather than a service-level setting beside `autostart`: the four time
+    // kinds declare it in their own schema, and every other kind rejects it for free.
     // No "did you mean …?" tail here on purpose — the shared suggester only offers a
     // candidate that is *near* the typed word, and `catch_up` is near nothing in a
-    // `fswatch`/`webhook` vocabulary (`none`'s is empty). The hint machinery on
+    // `fswatch`/`webhook` vocabulary (`manual`'s is empty). The hint machinery on
     // these kinds is asserted below over a genuine near miss.
-    for (kind, block) in [
-        ("fswatch", "trigger fswatch { paths \"src\"; catch_up yes }"),
-        (
-            "webhook",
-            "trigger webhook { id \"s3cret-abc\"; catch_up yes }",
-        ),
-        ("none", "trigger none { catch_up yes }"),
+    for (kind, schedule) in [
+        ("fswatch", "paths [ \"src\" ]"),
+        ("webhook", "secret \"s3cret-abc\""),
+        ("manual", ""),
     ] {
         let (_dir, path) = config_dir(
-            &format!(
-                r#"
-                service reports {{
-                  work_dir "/r"
-                  {block}
-                  run {{ run_cmd "true" }}
-                }}
-                "#
-            ),
+            &service_config(kind, &format!("{schedule}\n  catch_up true")),
             &[],
         );
         let err = validate(&path, &ProviderRegistry::builtin())
             .expect_err(&format!("{kind} must reject catch_up"));
-        let msg = format!("{err:?}");
-        assert!(msg.contains("catch_up"), "{kind} names the key: {msg}");
-        assert!(msg.contains(kind), "{kind} tags the diagnostic: {msg}");
+        let (message, rendered) = diagnostic(&err);
+        assert_eq!(
+            message,
+            format!("unknown setting \"catch_up\" for service({kind})"),
+            "{kind} names the key and tags the diagnostic"
+        );
+        assert!(!rendered.contains("did you mean"), "{kind}: {rendered}");
     }
 }
 
@@ -352,13 +392,13 @@ fn a_near_miss_of_catch_up_on_a_time_kind_is_hinted() {
     // misspelling is caught and pointed at the real key rather than silently ignored —
     // the failure mode the whole whitelist change exists to close.
     for kind in ["interval", "daily", "hourly", "monthly"] {
-        let (_dir, path) = config_dir(&timed_config(kind, "catch_upp yes"), &[]);
+        let (_dir, path) = config_dir(&timed_config(kind, "catch_upp true"), &[]);
         let err = validate(&path, &ProviderRegistry::builtin())
             .expect_err("a misspelled catch_up fails to load");
-        let msg = format!("{err:?}");
+        let (_, rendered) = diagnostic(&err);
         assert!(
-            msg.contains("did you mean `catch_up`"),
-            "{kind} hints the real key: {msg}",
+            rendered.contains("hint: did you mean \"catch_up\"?"),
+            "{kind} hints the real key: {rendered}",
         );
     }
 }
@@ -366,28 +406,25 @@ fn a_near_miss_of_catch_up_on_a_time_kind_is_hinted() {
 #[test]
 fn a_misspelled_key_inside_an_interval_block_is_now_a_load_error() {
     // ADR-0069's removal: `interval` used to be the one kind that silently ignored an
-    // unrecognized key, which would have left a `catch_upp yes` service quietly on the old
-    // behaviour it asked to leave. The end-to-end proof that the factory calls the seam.
-    for (junk, hinted) in [("catch_upp yes", "catch_up"), ("evry 24h", "every")] {
-        let (_dir, path) = config_dir(
-            &format!(
-                r#"
-                service reports {{
-                  work_dir "/r"
-                  trigger interval {{ every 24h; {junk} }}
-                  run {{ run_cmd "true" }}
-                }}
-                "#
-            ),
-            &[],
-        );
+    // unrecognized key, which would have left a `catch_upp true` service quietly on the
+    // old behaviour it asked to leave. The end-to-end proof that the checker reads the
+    // kind's schema.
+    for (junk, key, hinted) in [
+        ("every 24h\n  catch_upp true", "catch_upp", "catch_up"),
+        ("evry 24h", "evry", "every"),
+    ] {
+        let (_dir, path) = config_dir(&service_config("interval", junk), &[]);
         let err = validate(&path, &ProviderRegistry::builtin())
             .expect_err(&format!("`{junk}` must fail to load"));
-        let msg = format!("{err:?}");
-        assert!(msg.contains("interval"), "tagged with the kind: {msg}");
+        let (message, rendered) = diagnostic(&err);
+        assert_eq!(
+            message,
+            format!("unknown setting \"{key}\" for service(interval)"),
+            "tagged with the kind"
+        );
         assert!(
-            msg.contains(&format!("did you mean `{hinted}`")),
-            "the hint names the real key: {msg}",
+            rendered.contains(&format!("hint: did you mean \"{hinted}\"?")),
+            "the hint names the real key: {rendered}",
         );
     }
 }

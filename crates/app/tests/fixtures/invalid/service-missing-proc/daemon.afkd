@@ -1,0 +1,21 @@
+// A slot calls a proc that no `proc` defines — a typo of the one that is
+// (`nightly_deploy`), so the fault carries a did-you-mean candidate.
+//@ expect: err
+//@ message: unknown name "nightly_depoly"
+//@ span: 19:5-19:19
+
+package main
+
+nightly_deploy :: proc() {
+  $ ./deploy.sh --nightly
+}
+
+acme :: service(daily) {
+  at [ "03:00" ]
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    nightly_depoly()
+  }
+}

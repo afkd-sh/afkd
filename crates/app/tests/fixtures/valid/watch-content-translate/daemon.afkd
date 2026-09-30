@@ -1,0 +1,26 @@
+// Watch a content tree and have an agent translate any newly added article.
+//@ family: watch
+//@ expect: ok
+//@ services: 1
+//@ triggers: fswatch
+//@ agents: translator
+
+package main
+
+translator :: agent(claude) {
+  timeout 20m
+  model "sonnet"; effort medium
+}
+
+translate_content :: service(fswatch) {
+  paths    [ "content/en" ]
+  match    [ "**/*.md" ]
+  events   [ create ]
+  debounce 2s
+
+  work_dir "/home/user/Projects/site"
+
+  on_run() {
+    translator <- "Translate the newly added article into the configured locales."
+  }
+}

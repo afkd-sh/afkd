@@ -1,0 +1,22 @@
+// Pull shared agent definitions in from another package via `import`; the `agents:`
+// directive proves the package resolved, under its package-qualified identities.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+//@ agents: shared.planner shared.builder
+
+package main
+
+import "shared"
+
+build_pipeline :: service(interval) {
+  every 2h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    shared.planner <- "Read TODO.md and write a short plan for the next change."
+    shared.builder <- "Implement the plan. Keep changes minimal and tested."
+  }
+}

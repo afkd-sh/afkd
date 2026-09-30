@@ -1,0 +1,36 @@
+// A read-only critic agent (blocked from mutating tools) paired with a read-write
+// builder agent — the split-role shape.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+//@ agents: builder critic
+//@ agent-tools: builder Read Edit Bash Grep Glob
+
+package main
+
+builder :: agent(claude) {
+  timeout         30m
+  model           "sonnet"
+  permission_mode accept_edits
+  tools           [ "Read", "Edit", "Bash", "Grep", "Glob" ]
+  allow           [ "Bash(git *)", "Bash(cargo *)" ]
+}
+
+critic :: agent(claude) {
+  timeout 20m
+  model   "opus"
+  effort  high
+  deny    [ "Write", "Edit", "Bash(git commit *)" ]
+}
+
+build_and_critique :: service(interval) {
+  every 4h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    builder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
+    critic <- "Review the diff for correctness and clarity. Do not modify anything."
+  }
+}

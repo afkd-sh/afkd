@@ -1,0 +1,62 @@
+// A real-world config *matrix*: one file running an inbound webhook doorbell, an
+// hourly scheduled scan confined to an offline sandbox, and a watch-driven check —
+// the inbound + clock + watch kinds composed in a single deployment.
+//@ family: structural
+//@ expect: ok
+//@ services: 3
+//@ triggers: webhook hourly fswatch
+//@ sandboxes: scan_box
+//@ sandbox-net: scan_box none
+//@ sandbox-rw: scan_box /home/user/Projects/acme
+//@ sandbox-ro: scan_box /usr
+//@ procs: verify
+
+package main
+
+scan_box :: sandbox {
+  network    none
+  read_write [ "/home/user/Projects/acme" ]
+  read_only  [ "/usr" ]
+}
+
+verify :: proc() {
+  $ cargo fmt --check
+  $ cargo test
+}
+
+doorbell :: service(webhook) {
+  // The secret is the capability a caller must present; long enough to clear the
+  // weak-secret floor, and a placeholder a deployment replaces with one of its own.
+  secret "REPLACE_ME-a-long-enough-capability-id"
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run(run, request) {
+    $ ./scripts/handle-delivery.sh
+  }
+}
+
+nightly_scan :: service(hourly) {
+  at      [ ":00" ]
+  between [ "22:00", "23:59" ]
+
+  work_dir "/home/user/Projects/acme"
+  sandbox  scan_box
+
+  on_run() {
+    $ ./scripts/scan.sh
+  }
+}
+
+on_change :: service(fswatch) {
+  paths    [ "src" ]
+  match    [ "**/*.rs" ]
+  events   [ modify ]
+  debounce 2s
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    verify()
+  }
+}

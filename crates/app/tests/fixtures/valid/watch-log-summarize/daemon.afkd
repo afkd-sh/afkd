@@ -1,0 +1,27 @@
+// Watch a log directory and have an agent summarize newly written log files.
+//@ family: watch
+//@ expect: ok
+//@ services: 1
+//@ triggers: fswatch
+//@ agents: summarizer
+
+package main
+
+summarizer :: agent(claude) {
+  timeout 10m
+  model   "sonnet"
+}
+
+summarize_logs :: service(fswatch) {
+  paths    [ "var/log" ]
+  match    [ "**/*.log" ]
+  events   [ create, modify ]
+  ignore   [ "**/*.gz" ]
+  debounce 3s
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    summarizer <- "Summarize the new log entries and flag any errors or warnings."
+  }
+}

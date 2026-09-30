@@ -1,0 +1,19 @@
+// `with sandbox(…)` names a confinement policy that no `sandbox` defines.
+//@ expect: err
+//@ message: unknown name "missing"
+//@ span: 14:18-14:25
+
+package main
+
+acme :: service(interval) {
+  every 1h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    with sandbox(missing) {
+      $ cargo build
+    }
+    $ echo built
+  }
+}

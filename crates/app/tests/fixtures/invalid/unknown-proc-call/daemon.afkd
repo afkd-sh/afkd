@@ -1,0 +1,16 @@
+// A slot calls a function the language does not define.
+//@ expect: err
+//@ message: unknown name "frobnicate"
+//@ span: 14:5-14:15
+
+package main
+
+acme :: service(interval) {
+  every 1h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    frobnicate("the widget")
+  }
+}

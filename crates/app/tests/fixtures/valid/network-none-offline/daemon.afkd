@@ -1,0 +1,31 @@
+// An offline sandbox (network none) with explicit read-write and read-only roots,
+// applied to a build region via `with sandbox`.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+//@ sandboxes: offline
+//@ sandbox-net: offline none
+//@ sandbox-rw: offline /home/user/Projects/acme
+//@ sandbox-ro: offline /usr /etc/ssl
+
+package main
+
+offline :: sandbox {
+  network    none
+  read_write [ "/home/user/Projects/acme" ]
+  read_only  [ "/usr", "/etc/ssl" ]
+}
+
+offline_build :: service(interval) {
+  every 6h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    with sandbox(offline) {
+      $ cargo build --release --offline
+    }
+    $ echo built offline
+  }
+}

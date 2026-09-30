@@ -1,0 +1,39 @@
+// A real-world config *matrix* of body regions: an `env` baseline, a `with env.vars`
+// override, an isolated `with git.worktree`, and a `with sandbox` confinement all
+// compose in one service's `on_run`.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+//@ sandboxes: build_box
+//@ sandbox-net: build_box none
+//@ sandbox-rw: build_box /home/user/Projects/acme
+//@ env: CARGO_TERM_COLOR RUSTFLAGS
+
+package main
+
+build_box :: sandbox {
+  network    none
+  read_write [ "/home/user/Projects/acme" ]
+}
+
+matrix_build :: service(interval) {
+  every 2h
+
+  work_dir "/home/user/Projects/acme"
+  env {
+    CARGO_TERM_COLOR: "always",
+    RUSTFLAGS:        "-D warnings",
+  }
+
+  on_run() {
+    with env.vars({ PROFILE: "release" }) {
+      with git.worktree("origin/main") {
+        with sandbox(build_box) {
+          $ cargo build --release --offline
+        }
+      }
+    }
+    $ echo built
+  }
+}

@@ -1,0 +1,26 @@
+// A service-level `env` baseline, with a `with env.vars` scope overriding one binding
+// for a region of the body. Only the baseline is config data; the scope is code.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+//@ env: DEPLOY_ENV API_BASE
+
+package main
+
+deploy :: service(interval) {
+  every 4h
+
+  work_dir "/home/user/Projects/acme"
+  env {
+    DEPLOY_ENV: "staging",
+    API_BASE:   "https://staging.example.com",
+  }
+
+  on_run() {
+    $ ./scripts/deploy.sh
+    with env.vars({ DEPLOY_ENV: "prod", LOG_LEVEL: "warn" }) {
+      $ ./scripts/smoke-test.sh
+    }
+  }
+}

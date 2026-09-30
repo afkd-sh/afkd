@@ -1,0 +1,19 @@
+// An `env.NAME` read names a variable that is not exported. A hard load fault: an
+// absent credential must never interpolate to "" and reach an upstream as an anonymous
+// request (or, here, arm a doorbell anyone can ring). The name is deliberately one no
+// host exports.
+//@ expect: err
+//@ message: environment variable AFKD_FIXTURE_UNSET_TOKEN is not set
+//@ span: 12:10-12:38
+
+package main
+
+acme :: service(webhook) {
+  secret env.AFKD_FIXTURE_UNSET_TOKEN
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ echo hi
+  }
+}

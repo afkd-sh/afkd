@@ -1,0 +1,38 @@
+// Two resource-hungry services on one named lane: whichever takes `heavy` first runs,
+// the other waits at its run boundary. The declaration is bodyless, which is a lane of
+// one, and the lane covers the runs only: `warm-index.sh` and `drop-index-lock.sh` may
+// run while the builder holds it.
+//@ family: structural
+//@ expect: ok
+//@ services: 2
+//@ triggers: interval fswatch
+
+package main
+
+heavy :: queue
+
+reindexer :: service(interval) {
+  every 30m
+  work_dir "/home/user/Projects/acme"
+  queue    heavy
+  on_start() {
+    $ ./scripts/warm-index.sh
+  }
+  on_run() {
+    $ ./scripts/reindex.sh
+  }
+  on_stop() {
+    $ ./scripts/drop-index-lock.sh
+  }
+}
+
+builder :: service(fswatch) {
+  paths    [ "src" ]
+  match    [ "**/*.rs" ]
+  debounce 1s
+  work_dir "/home/user/Projects/acme"
+  queue    heavy
+  on_run() {
+    $ ./scripts/build.sh
+  }
+}

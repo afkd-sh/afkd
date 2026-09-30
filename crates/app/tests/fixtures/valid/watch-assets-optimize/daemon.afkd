@@ -1,0 +1,21 @@
+// Optimize image assets the moment they land in the assets tree.
+//@ family: watch
+//@ expect: ok
+//@ services: 1
+//@ triggers: fswatch
+
+package main
+
+optimize_assets :: service(fswatch) {
+  paths    [ "assets/images" ]
+  match    [ "**/*.{png,jpg}" ]
+  events   [ create, modify ]
+  ignore   [ "**/*.opt.*" ]
+  debounce 750ms
+
+  work_dir "/home/user/Projects/site"
+
+  on_run() {
+    $ ./scripts/optimize-images.sh
+  }
+}

@@ -1,0 +1,15 @@
+package ops
+
+reviewer :: agent(claude) {
+  model "sonnet"
+}
+
+acme :: service(interval) {
+  every 30m
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    coder <- "Review the diff on this branch and fix what you find."
+  }
+}

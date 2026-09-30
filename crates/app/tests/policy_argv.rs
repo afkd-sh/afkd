@@ -17,6 +17,8 @@
 //! static `SandboxOmitsScratch` lint and the composed policy) only meet at a
 //! loaded config.
 
+use std::path::{Path, PathBuf};
+
 use afkd_bwrap::BwrapConfiner;
 use afkd_config::{ConfigWarning, SettingsEntry, SettingsTree, SettingsValue};
 use afkd_engine::sandbox::{SandboxPolicy, SandboxStack, SpawnDirs};
@@ -368,6 +370,13 @@ const SCRATCH_LINT_FIXTURES: [(&str, &str); 3] = [
     ),
 ];
 
+/// Write `text` as the v1 config `afkd.conf` under `dir` and return its path.
+fn v1_config_file(dir: &Path, text: &str) -> PathBuf {
+    let path = dir.join("afkd.conf");
+    std::fs::write(&path, text).expect("write config");
+    path
+}
+
 /// Render one fixture's `read_write` lines into a complete, valid config: the
 /// `sandbox` definition plus a service that actually confines a step under it.
 fn scratch_lint_config(read_write: &str) -> String {
@@ -399,8 +408,7 @@ fn the_scratch_lint_and_the_composer_read_the_same_lines() {
         .map(|((label, rw), granted)| (*label, *rw, granted))
     {
         let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(&path, scratch_lint_config(read_write)).expect("write config");
+        let path = v1_config_file(dir.path(), &scratch_lint_config(read_write));
 
         // Surface 1 — the static lint, through the report the CLI's `validate`
         // renders (the nudge rides the collecting surface, not the run path).
@@ -428,10 +436,7 @@ fn the_scratch_lint_and_the_composer_read_the_same_lines() {
         )
         .unwrap_or_else(|e| panic!("{label} composes: {}", e.message()))
         .unwrap_or_else(|| panic!("{label}: a non-empty stack composes to a policy"));
-        let composer_saw_scratch = resolved
-            .fs
-            .iter()
-            .any(|(p, _)| p == std::path::Path::new(SCRATCH));
+        let composer_saw_scratch = resolved.fs.iter().any(|(p, _)| p == Path::new(SCRATCH));
 
         assert_eq!(
             lint_clean, composer_saw_scratch,
@@ -447,7 +452,7 @@ fn the_scratch_lint_and_the_composer_read_the_same_lines() {
             resolved
                 .fs
                 .iter()
-                .any(|(p, _)| p == std::path::Path::new("/srv/déploiement/acme repo")),
+                .any(|(p, _)| p == Path::new("/srv/déploiement/acme repo")),
             "{label}: the literal grant is missing; fs={:?}",
             resolved.fs
         );

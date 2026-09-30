@@ -1,0 +1,20 @@
+// Re-run the test suite the moment a source file changes.
+//@ family: watch
+//@ expect: ok
+//@ services: 1
+//@ triggers: fswatch
+
+package main
+
+test_on_change :: service(fswatch) {
+  paths    [ "src" ]
+  match    [ "**/*.rs" ]
+  events   [ create, modify ]
+  debounce 1s
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ cargo test
+  }
+}

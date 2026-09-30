@@ -1,0 +1,19 @@
+// A daily wall-clock job: verify last night's backup every weekday morning.
+//@ family: clock
+//@ expect: ok
+//@ services: 1
+//@ triggers: daily
+
+package main
+
+backup_verify :: service(daily) {
+  at       [ "06:30" ]
+  days     [ mon, tue, wed, thu, fri ]
+  timezone "America/Vancouver"
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ ./scripts/verify-backup.sh
+  }
+}

@@ -1,0 +1,18 @@
+// A plain interval scheduler: poll a feed and rebuild a digest, no agent.
+//@ family: clock
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+
+package main
+
+poll_digest :: service(interval) {
+  every 30m
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ ./scripts/poll-feed.sh
+    $ ./scripts/build-digest.sh
+  }
+}

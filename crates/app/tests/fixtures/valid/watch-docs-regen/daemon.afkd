@@ -1,0 +1,20 @@
+// Regenerate the docs whenever a markdown source changes.
+//@ family: watch
+//@ expect: ok
+//@ services: 1
+//@ triggers: fswatch
+
+package main
+
+regen_docs :: service(fswatch) {
+  paths    [ "docs", "README.md" ]
+  match    [ "**/*.md" ]
+  ignore   [ "**/node_modules/**", "*.tmp" ]
+  debounce 500ms
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ make docs
+  }
+}

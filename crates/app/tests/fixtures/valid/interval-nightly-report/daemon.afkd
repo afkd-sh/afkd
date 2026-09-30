@@ -1,0 +1,23 @@
+// A fixed-interval job: an agent builds a status report once every few hours.
+//@ family: clock
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+//@ agents: reporter
+
+package main
+
+reporter :: agent(claude) {
+  timeout 20m
+  model "sonnet"; effort medium
+}
+
+nightly_report :: service(interval) {
+  every 6h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    reporter <- "Summarize what changed since the last run and write a status report."
+  }
+}

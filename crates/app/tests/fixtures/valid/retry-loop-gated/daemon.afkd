@@ -1,0 +1,23 @@
+// The classic retry loop: repeat up to N times, gate on a file-existence check, and
+// `break` out as soon as it holds.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+
+package main
+
+retry_until_green :: service(interval) {
+  every 2h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    for _ in 0..<5 {
+      $ ./scripts/attempt.sh
+      if fs.is_file("build/marker.done") {
+        break
+      }
+    }
+  }
+}

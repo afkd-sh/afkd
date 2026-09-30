@@ -1,0 +1,23 @@
+// Realized on `daily` because the language has no push trigger: each evening, regen the
+// changelog and tag the release if there are unreleased entries.
+//@ family: clock
+//@ expect: ok
+//@ services: 1
+//@ triggers: daily
+
+package main
+
+changelog_tag :: service(daily) {
+  at       [ "18:00" ]
+  days     [ mon, tue, wed, thu, fri ]
+  timezone "Africa/Nairobi"
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ ./scripts/regen-changelog.sh
+    if fs.is_file("CHANGELOG.unreleased") {
+      $ ./scripts/tag-release.sh
+    }
+  }
+}

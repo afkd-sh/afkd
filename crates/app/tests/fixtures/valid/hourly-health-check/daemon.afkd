@@ -1,0 +1,21 @@
+// An hourly health check that notifies on failure via a recovery command.
+//@ family: clock
+//@ expect: ok
+//@ services: 1
+//@ triggers: hourly
+
+package main
+
+health_check :: service(hourly) {
+  at       [ ":00" ]
+  timezone "UTC"
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    if sh("./scripts/health.sh").ok {
+      $ ./scripts/record-ok.sh
+    }
+    $ ./scripts/notify.sh
+  }
+}

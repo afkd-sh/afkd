@@ -1,0 +1,19 @@
+// Re-run a dependency audit whenever the lockfile or manifests change.
+//@ family: watch
+//@ expect: ok
+//@ services: 1
+//@ triggers: fswatch
+
+package main
+
+audit_deps :: service(fswatch) {
+  paths    [ "Cargo.lock", "Cargo.toml" ]
+  events   [ modify ]
+  debounce 1s
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ cargo audit
+  }
+}

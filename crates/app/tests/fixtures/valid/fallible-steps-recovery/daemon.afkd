@@ -1,0 +1,30 @@
+// Fallible filesystem steps with a guarded recovery: a forced delete that no-ops on
+// absence, plus an `if sh(…).ok` recovery branch.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+
+package main
+
+nightly_job :: service(interval) {
+  every 12h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_start() {
+    fs.make_dir("cache", parents=true)
+  }
+
+  on_run() {
+    $ ./scripts/build-report.sh cache
+    if sh("test -f cache/report.json").ok {
+      $ ./scripts/publish.sh cache/report.json
+    }
+  }
+
+  on_stop() {
+    fs.remove_file("cache/.lock", force=true)
+    fs.remove_dir("cache/tmp", recursive=true, force=true)
+  }
+}

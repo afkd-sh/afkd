@@ -1,0 +1,22 @@
+// An `if`/`else` recovery split: on a passing check, publish; otherwise `fail` with a
+// written reason.
+//@ family: structural
+//@ expect: ok
+//@ services: 1
+//@ triggers: interval
+
+package main
+
+publish_or_fail :: service(interval) {
+  every 3h
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    if sh("test -f build/report.json").ok {
+      $ ./scripts/publish.sh build/report.json
+    } else {
+      fail "no report to publish"
+    }
+  }
+}

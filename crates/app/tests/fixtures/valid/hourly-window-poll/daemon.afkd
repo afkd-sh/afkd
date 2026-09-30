@@ -1,0 +1,20 @@
+// An hourly poll restricted to business hours via a `between` window.
+//@ family: clock
+//@ expect: ok
+//@ services: 1
+//@ triggers: hourly
+
+package main
+
+window_poll :: service(hourly) {
+  at       [ ":15", ":45" ]
+  between  [ "08:00", "20:00" ]
+  days     [ mon, tue, wed, thu, fri ]
+  timezone "Asia/Singapore"
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run() {
+    $ ./scripts/check-inbox.sh
+  }
+}
