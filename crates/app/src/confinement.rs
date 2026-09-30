@@ -232,20 +232,13 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::{ConfigLoader, MemoryLoader};
-
-    fn load_src(src: &str) -> Config {
-        let loader = MemoryLoader::new().with("afkd.conf", src);
-        ConfigLoader::builder()
-            .loader(loader)
-            .root("afkd.conf")
-            .load()
-            .unwrap()
-    }
+    use crate::testconfig::load_src;
 
     #[test]
     fn no_sandbox_anywhere_selects_unconfined() {
-        let cfg = load_src(r#"service s { trigger interval { } }"#);
+        let cfg = load_src(
+            "package main\n\ns :: service(interval) {\n  every 1h\n  on_run() {\n    $ true\n  }\n}\n",
+        );
         assert!(matches!(
             select_confiner(&cfg),
             ConfinerSelection::Unconfined
@@ -256,14 +249,19 @@ mod tests {
     fn sandboxed_service_selects_a_backend_or_fails_closed() {
         // Gated on the probe so the test is correct on a host without bwrap too.
         let cfg = load_src(
-            r#"
-            sandbox repo-only { network none; read_write "/repo" }
-            service s {
-              work_dir "/repo"
-              trigger interval { }
-              run { in_sandbox repo-only { run_cmd "true" } }
-            }
-            "#,
+            r#"package main
+
+repo_only :: sandbox { network none; read_write [ "/repo" ] }
+
+s :: service(interval) {
+  every 1h
+  work_dir "/repo"
+  sandbox  repo_only
+  on_run() {
+    $ true
+  }
+}
+"#,
         );
         // The wrapper threads the host probe into the pure core: on this host
         // `bwrap_available()` decides which arm is correct. (The pure core covers

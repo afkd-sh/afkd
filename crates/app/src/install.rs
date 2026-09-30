@@ -1917,7 +1917,8 @@ service quiet {
     }
 
     /// Plant `holder_config` and the `linear` plugin under one temp root and read the
-    /// holders back.
+    /// holders back. On v1: a proto-1 provider cannot be imported from v2, and the worker
+    /// kind is reached through v1's `run_workflow` inside `in_sandbox`.
     fn holders_over(config_body: &str) -> (Vec<String>, Vec<String>) {
         let root = tempfile::tempdir().expect("tempdir");
         let plugins_root = root.path().join("plugins");
@@ -1928,8 +1929,7 @@ service quiet {
         )
         .expect("write manifest");
 
-        let conf = root.path().join("afkd.conf");
-        fs::write(&conf, config_body).expect("write config");
+        let conf = crate::testconfig::v1::write(root.path(), "afkd.conf", config_body);
         let (config, warnings) = config_at(&conf, &ProviderRegistry::builtin());
         let holders = config_holders("linear", &plugins_root, config.as_ref());
         (holders, warnings)
@@ -1995,27 +1995,30 @@ source = "https://github.com/example/afkd-notes"
     ///
     /// The root doubles as the config directory, exactly as it does on a real host: the
     /// plugins root and `afkd.conf` both hang off it, which is what makes the documented
-    /// **relative** include resolve.
+    /// **relative** include resolve. On v1: a conf pack's fragments are spliced by v1's
+    /// `include`, which v2 has no counterpart of.
     fn includes_over(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<String>) {
+        use crate::testconfig::v1;
+
         let root = tempfile::tempdir().expect("tempdir");
         let pack = root.path().join(PLUGINS_SUBDIR_LEAF).join("notes");
         fs::create_dir_all(&pack).expect("mk the pack");
         fs::write(pack.join(MANIFEST_FILENAME), conf_pack_manifest()).expect("manifest");
-        fs::write(
-            pack.join("10-agents.conf"),
+        v1::write(
+            &pack,
+            "10-agents.conf",
             "agent 記録 { timeout 5m; worker claude { model \"haiku\" } }\n",
-        )
-        .expect("fragment");
-        fs::write(
-            pack.join("20-services.conf"),
+        );
+        v1::write(
+            &pack,
+            "20-services.conf",
             "service 会議ノート {\n  trigger none {}\n  \
              run { run_agent 記録 { prompt \"note it\" } }\n}\n",
-        )
-        .expect("fragment");
+        );
         for (rel, body) in files {
             let path = root.path().join(rel);
             fs::create_dir_all(path.parent().expect("has parent")).expect("mk dir");
-            fs::write(&path, body).expect("write");
+            v1::write(root.path(), rel, body);
         }
         let sentences = config_includes(&pack, &root.path().join("afkd.conf"));
         (root, sentences)

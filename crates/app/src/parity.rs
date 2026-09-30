@@ -1301,23 +1301,17 @@ fn namespaced_service_writes_and_reads_one_segment() {
     // to one dir and attaches to an empty pane from another. Assert it over one shared
     // fixture: compose the writer's dir, write the run *there*, then let the real reader find
     // it from the qualified `ns::name` alone — no hand-written path on the reader side.
-    use afkd_config::{ConfigLoader, MemoryLoader};
+    // On v1: the n-level unicode identity exists only there, since v2 packages are flat and
+    // its identifiers ASCII (lang-v2 §2.4, §20.3).
 
     // An n-segment name with the classes a `foo::bar` fixture hides: a dash, a digit, and a
     // unicode segment — all of which must survive the encoding byte-for-byte.
     const SERVICE: &str = "lunchbox::eu-1::部署2";
 
-    let config = ConfigLoader::builder()
-        .loader(MemoryLoader::new().with(
-            "afkd.conf",
-            format!(
-                "service {SERVICE} {{\n  trigger interval {{ every 1s }}\n  \
-                 run {{ run_cmd \"true\" }}\n}}\n"
-            ),
-        ))
-        .root("afkd.conf")
-        .load()
-        .expect("config");
+    let config = crate::testconfig::v1::load_src(&format!(
+        "service {SERVICE} {{\n  trigger interval {{ every 1s }}\n  \
+         run {{ run_cmd \"true\" }}\n}}\n"
+    ));
     let svc = &config.services[0];
     assert_eq!(svc.name, SERVICE, "identity keeps its `::` spelling");
 
@@ -2867,6 +2861,10 @@ fn the_report_the_daemon_frames_is_the_report_the_client_renders() {
 ///
 /// Shared with [`crate::card`]'s and [`crate::validateclient`]'s tests, so the document's own
 /// field-level assertions and this cross-surface one cannot drift onto two different cards.
+///
+/// On v1: the `(included by …)` trail and the one-line `fix` are v1 row fields, which a v2
+/// row (a §18.1 `block` and `json`) never fills, so only a v1 config carries every class
+/// asserted below. `host.rs`'s `faulty_config` sends a v2 card across the same wire.
 pub(crate) fn validation_fixture() -> crate::ValidateCard {
     // A long, wide directory name for the include: the row it produces is the one whose `loc`
     // measures differently in cells than in chars.
@@ -2877,8 +2875,9 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
     // Two faults in the include, so the trail rides more than one row: an agent nothing
     // declares (a fault with **no** one-line fix) and a wide/unicode-named service with no
     // trigger (whose body quotes that name, so the `body` column is measured in cells too).
-    std::fs::write(
-        fragment_dir.join("inner.conf"),
+    crate::testconfig::v1::write(
+        &fragment_dir,
+        "inner.conf",
         "service München::部署 {\n  \
            trigger interval { every 1h }\n  \
            run { run_agent nonexistent-agent-name }\n\
@@ -2886,12 +2885,11 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
          service 東京::デプロイ {\n  \
            run { run_cmd \"true\" }\n\
          }\n",
-    )
-    .expect("write the included fragment");
-    let root = dir.path().join("afkd.conf");
-    std::fs::write(
-        &root,
-        format!(
+    );
+    let root = crate::testconfig::v1::write(
+        dir.path(),
+        "afkd.conf",
+        &format!(
             "bind {{\n  \
                listen \"127.0.0.1:8799\"\n  \
                password none\n\
@@ -2907,8 +2905,7 @@ pub(crate) fn validation_fixture() -> crate::ValidateCard {
              workflow empty-one {{\n\
              }}\n"
         ),
-    )
-    .expect("write the root config");
+    );
     let report = crate::validate_report(&root, &crate::ProviderRegistry::builtin());
     crate::validate_card(&root.display().to_string(), &report)
 }

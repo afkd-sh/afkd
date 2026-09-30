@@ -196,23 +196,12 @@ mod tests {
 
     use super::*;
     use crate::host::{parse_tcp_endpoint, TcpAuth};
+    use crate::testconfig::{v1, write_tree};
     use crate::top::{parse_palette, resolve_target};
 
     /// The e2e's v2 tree: `main` importing `tools`.
     fn fixture_entry() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../cli/tests/fixtures/v2/daemon.afkd")
-    }
-
-    /// `files` under a fresh directory; the path of its `daemon.afkd`.
-    fn tree(files: &[(&str, &str)]) -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().expect("a temp dir");
-        for (rel, text) in files {
-            let path = dir.path().join(rel);
-            std::fs::create_dir_all(path.parent().expect("a parent")).expect("mk a dir");
-            std::fs::write(path, text).expect("write a file");
-        }
-        let entry = dir.path().join("daemon.afkd");
-        (dir, entry)
     }
 
     fn env_of(vars: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
@@ -228,20 +217,19 @@ mod tests {
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
         // A `#!` line and a comment above `package` are still v2.
-        let (_dir, v2) = tree(&[("daemon.afkd", V2_MAIN)]);
+        let (_dir, v2) = write_tree(&[("daemon.afkd", V2_MAIN)]);
         assert_eq!(language(&v2), Language::V2);
         let (config, _) = strict(&v2, &ProviderRegistry::builtin()).expect("v2 loads");
         assert_eq!(config.services[0].name, "hello");
         // A `.conf` whose first line is `package main` is v1 all the same.
-        let (dir, _) = tree(&[
-            ("afkd.conf", "package main\n"),
-            (
-                "v1.conf",
-                "# package main is only a comment here\nservice hello {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
-            ),
-        ]);
-        assert_eq!(language(&dir.path().join("afkd.conf")), Language::V1);
-        let v1 = dir.path().join("v1.conf");
+        let dir = tempfile::tempdir().expect("a temp dir");
+        let conf = v1::write(dir.path(), "afkd.conf", "package main\n");
+        assert_eq!(language(&conf), Language::V1);
+        let v1 = v1::write(
+            dir.path(),
+            "v1.conf",
+            "# package main is only a comment here\nservice hello {\n  trigger none\n  run { run_cmd \"true\" }\n}\n",
+        );
         assert_eq!(language(&v1), Language::V1);
         let (config, _) = strict(&v1, &ProviderRegistry::builtin()).expect("v1 still loads");
         assert_eq!(config.services[0].name, "hello");
@@ -268,7 +256,7 @@ mod tests {
         assert_eq!(Some(&config), outcome.config.as_ref());
         assert_eq!(warnings, outcome.warnings);
 
-        let (_dir, broken) = tree(&[
+        let (_dir, broken) = write_tree(&[
             ("daemon.afkd", "package main\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
@@ -300,7 +288,7 @@ mod tests {
     fn a_v2_daemon_block_feeds_runs_dir_and_bind() {
         let daemon = |block: &str| {
             let (dir, entry) =
-                tree(&[("daemon.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
+                write_tree(&[("daemon.afkd", &format!("{V2_MAIN}\ndaemon {{\n{block}}}\n"))]);
             let config = crate::load(&entry, &ProviderRegistry::builtin())
                 .unwrap_or_else(|e| panic!("`{block}` loads: {e}"));
             (dir, entry, config)
@@ -337,7 +325,7 @@ mod tests {
 
     #[test]
     fn a_v2_client_reads_top_afkd() {
-        let (_dir, entry) = tree(&[
+        let (_dir, entry) = write_tree(&[
             ("daemon.afkd", V2_MAIN),
             (
                 "top.afkd",
@@ -369,7 +357,7 @@ mod tests {
         );
 
         // No `top.afkd`: the defaults, and nothing to say.
-        let (_dir, bare) = tree(&[("daemon.afkd", V2_MAIN)]);
+        let (_dir, bare) = write_tree(&[("daemon.afkd", V2_MAIN)]);
         let client = client_in(&bare, &env_of(&[]));
         assert!(client.notices.is_empty());
         let config = client.config.expect("the defaults");
@@ -379,7 +367,7 @@ mod tests {
 
     #[test]
     fn a_leftover_top_conf_is_not_the_client_file() {
-        let (_dir, entry) = tree(&[
+        let (_dir, entry) = write_tree(&[
             ("daemon.afkd", V2_MAIN),
             (
                 "top.conf",
@@ -395,15 +383,13 @@ mod tests {
 
     #[test]
     fn a_v1_client_still_reads_its_own_top_and_keys_blocks() {
-        let (_dir, entry) = tree(&[
-            (
-                "afkd.conf",
-                "top {\n  endpoint \"orion:9000\"\n  password \"s3cret\"\n}\nkeys {\n  global { quit \"ctrl-q\" }\n}\n",
-            ),
-            // A v1 config's client ignores a `top.afkd` beside it.
-            ("top.afkd", "endpoint \"elsewhere:1\"\n"),
-        ]);
-        let entry = entry.with_file_name("afkd.conf");
+        // A v1 config's client ignores a `top.afkd` beside it.
+        let (dir, _) = write_tree(&[("top.afkd", "endpoint \"elsewhere:1\"\n")]);
+        let entry = v1::write(
+            dir.path(),
+            "afkd.conf",
+            "top {\n  endpoint \"orion:9000\"\n  password \"s3cret\"\n}\nkeys {\n  global { quit \"ctrl-q\" }\n}\n",
+        );
         let client = client_in(&entry, &env_of(&[]));
         assert_eq!(client.path, entry);
         let config = client.config.expect("the v1 config loads");
@@ -416,7 +402,7 @@ mod tests {
 
     #[test]
     fn a_bad_color_in_top_afkd_falls_back_alone() {
-        let (_dir, entry) = tree(&[
+        let (_dir, entry) = write_tree(&[
             ("daemon.afkd", V2_MAIN),
             (
                 "top.afkd",
@@ -469,7 +455,7 @@ mod tests {
             ("plugins/@local/legacy/afkd-plugin.toml", legacy),
         ];
         all.extend_from_slice(files);
-        let (dir, entry) = tree(&all);
+        let (dir, entry) = write_tree(&all);
         let (plugins, faults) = ProviderRegistry::load_plugins_from(&dir.path().join("plugins"));
         assert!(faults.is_empty(), "{faults:?}");
         (dir, entry, ProviderRegistry::with_plugins(plugins))
@@ -789,7 +775,7 @@ develop :: service(kanban) {
             ("a parse error", "endpoint \"h:1\"\nkeys {\n", 1),
             ("two faults", "endpoint 5\npassword env.NOPE\ncolor truecolor\n", 2),
         ] {
-            let (_dir, entry) = tree(&[("daemon.afkd", V2_MAIN), ("top.afkd", top_file)]);
+            let (_dir, entry) = write_tree(&[("daemon.afkd", V2_MAIN), ("top.afkd", top_file)]);
             let client = client_in(&entry, &env_of(&[]));
             assert!(client.config.is_none(), "{case}: the defaults apply");
             assert_eq!(client.notices.len(), notices, "{case}: {:?}", client.notices);

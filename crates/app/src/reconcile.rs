@@ -606,19 +606,31 @@ mod reconcile_matrix;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use afkd_config::{ConfigLoader, MemoryLoader};
 
     // The confinement walk the parity test below reads from the other side, plus the
     // sandbox-registry vocabulary it needs to call it: all three stay at the crate root.
+    use crate::testconfig::{load_src, v1};
     use crate::{confinable_stacks, sandbox_registry, uses_in_sandbox};
 
-    fn load_src(src: &str) -> Config {
-        let loader = MemoryLoader::new().with("afkd.conf", src);
-        ConfigLoader::builder()
-            .loader(loader)
-            .root("afkd.conf")
-            .load()
-            .unwrap()
+    /// A `service(interval)` named `name` whose `on_run` runs `cmd`, with `settings` (each
+    /// line ending in a newline). It sets no `every`, so no declared duration differs
+    /// between the raw and the canonical config a stash compares.
+    fn service(name: &str, settings: &str, cmd: &str) -> String {
+        format!("{name} :: service(interval) {{\n{settings}  on_run() {{\n    $ {cmd}\n  }}\n}}\n")
+    }
+
+    /// The one-file program holding `services`.
+    fn program(services: &[String]) -> String {
+        format!("package main\n\n{}", services.join("\n"))
+    }
+
+    /// The one-file program of plain services, each a `(name, command)`.
+    fn services(defs: &[(&str, &str)]) -> String {
+        let defs: Vec<String> = defs
+            .iter()
+            .map(|(name, cmd)| service(name, "", cmd))
+            .collect();
+        program(&defs)
     }
 
     // --- ADR-0028 cold reload: pure reconcile + effective-def drift ------------
@@ -647,13 +659,8 @@ mod tests {
     #[test]
     fn reconcile_new_id_is_added() {
         // A brand-new id (not in old, not running) is `added` (inserted as Stopped).
-        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
-        let new = load_src(
-            r#"
-            service a { trigger interval { } run { run_cmd "x" } }
-            service b { trigger interval { } run { run_cmd "y" } }
-            "#,
-        );
+        let old = cor(&services(&[("a", "x")]));
+        let new = load_src(&services(&[("a", "x"), ("b", "y")]));
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.added, vec!["b"]);
         assert_eq!(r.replaced, vec!["a"]);
@@ -672,15 +679,11 @@ mod tests {
         // — as `adopted` + `changed` + `stale`, restaged and marked 🕸️, never as `added`.
         // A subtraction would convert that honest verdict into a bogus `added`, which then
         // narrates "added service `bosse.1` (parked; start to arm)" about a running one.
-        let auto = r#"service bosse { instances auto; trigger interval { every 1h } run { run_cmd "x" } }"#;
-        let old = cor(auto);
+        let auto = service("bosse", "  instances auto\n", "x");
+        let old = cor(&program(std::slice::from_ref(&auto)));
         let live = running(&["bosse.0", "bosse.1"]);
 
-        let unrelated = load_src(&format!(
-            "{auto}
-service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
-"
-        ));
+        let unrelated = load_src(&program(&[auto.clone(), service("other", "", "y")]));
         let r = reconcile(&old, &unrelated, &live);
         for (bucket, names) in [
             ("added", &r.added),
@@ -698,10 +701,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         }
 
         // The companion: the same running name, now configured.
-        let fixed = cor(auto);
-        let two = load_src(
-            r#"service bosse { instances 2; trigger interval { every 1h } run { run_cmd "x" } }"#,
-        );
+        let fixed = cor(&program(&[auto]));
+        let two = load_src(&program(&[service("bosse", "  instances 2\n", "x")]));
         let r = reconcile(&fixed, &two, &live);
         assert!(
             r.adopted.contains(&"bosse.1".to_string()),
@@ -726,11 +727,7 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         // ADR-0047: a changed `instances` count maps onto reconcile as plain
         // add/remove of the suffixed copies — no reconcile code knows `instances`.
         // `4→6` adds `bosse.4`, `bosse.5`; `6→3` drops `bosse.3`, `bosse.4`, `bosse.5`.
-        let svc = |n: usize| {
-            format!(
-                r#"service bosse {{ instances {n}; trigger interval {{ every 1h }} run {{ run_cmd "x" }} }}"#
-            )
-        };
+        let svc = |n: usize| program(&[service("bosse", &format!("  instances {n}\n"), "x")]);
         let four = cor(&svc(4));
         let six = load_src(&svc(6));
         let mut r = reconcile(&four, &six, &running(&[]));
@@ -755,8 +752,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
 
     #[test]
     fn reconcile_present_in_both_replaces_recipe() {
-        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
-        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x2" } }"#);
+        let old = cor(&services(&[("a", "x")]));
+        let new = load_src(&services(&[("a", "x2")]));
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.replaced, vec!["a"]);
         assert!(r.added.is_empty() && r.orphaned.is_empty());
@@ -765,17 +762,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     #[test]
     fn reconcile_removed_running_id_is_orphaned() {
         // An id removed from the config but still running is `orphaned` (kept running).
-        let old = load_src(
-            r#"
-            service a { trigger interval { } run { run_cmd "x" } }
-            service b { trigger interval { } run { run_cmd "y" } }
-            "#,
-        );
-        let old = ConfigOfRecord {
-            config: old,
-            ..Default::default()
-        };
-        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let old = cor(&services(&[("a", "x"), ("b", "y")]));
+        let new = load_src(&services(&[("a", "x")]));
         let r = reconcile(&old, &new, &running(&["a", "b"]));
         assert_eq!(r.orphaned, vec!["b"]);
         assert_eq!(r.replaced, vec!["a"]);
@@ -789,17 +777,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
 
     #[test]
     fn reconcile_removed_stopped_id_is_dropped() {
-        let old = load_src(
-            r#"
-            service a { trigger interval { } run { run_cmd "x" } }
-            service b { trigger interval { } run { run_cmd "y" } }
-            "#,
-        );
-        let old = ConfigOfRecord {
-            config: old,
-            ..Default::default()
-        };
-        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let old = cor(&services(&[("a", "x"), ("b", "y")]));
+        let new = load_src(&services(&[("a", "x")]));
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.dropped, vec!["b"]);
         assert!(
@@ -813,8 +792,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     fn reconcile_transitional_removed_id_is_orphaned_not_dropped() {
         // A removed service caught mid-transition (Starting/Stopping) is `is_running_badge`,
         // so it lands in the running set → `orphaned`, never a second `dropped` variant.
-        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
-        let new = load_src(r#"service z { trigger interval { } run { run_cmd "y" } }"#);
+        let old = cor(&services(&[("a", "x")]));
+        let new = load_src(&services(&[("z", "y")]));
         // `a` is running (a Starting/Stopping badge is in the running set by membership).
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.orphaned, vec!["a"]);
@@ -828,14 +807,9 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     fn reconcile_returning_id_adopts_the_orphan_without_duplicate() {
         // A returning id (back in the config) that is still running as an orphan is
         // `adopted` (re-bound), never `added` — so no duplicate is inserted.
-        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let old = cor(&services(&[("a", "x")]));
         // `b` is running (a prior orphan) but absent from old.cor.config; the reload re-adds it.
-        let new = load_src(
-            r#"
-            service a { trigger interval { } run { run_cmd "x" } }
-            service b { trigger interval { } run { run_cmd "y" } }
-            "#,
-        );
+        let new = load_src(&services(&[("a", "x"), ("b", "y")]));
         let r = reconcile(&old, &new, &running(&["a", "b"]));
         assert_eq!(r.adopted, vec!["b"]);
         assert!(
@@ -856,17 +830,19 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
 
     /// `a` alone, and `a` beside `b` — the two configs the stash tests reload between,
     /// orphaning `b` and (maybe) re-adopting it.
-    const ONLY_A: &str = r#"service a { trigger interval { } run { run_cmd "x" } }"#;
-    const A_AND_B: &str = r#"
-        service a { trigger interval { } run { run_cmd "x" } }
-        service b { trigger interval { } run { run_cmd "y" } }
-        "#;
+    fn only_a() -> String {
+        services(&[("a", "x")])
+    }
+
+    fn a_and_b() -> String {
+        services(&[("a", "x"), ("b", "y")])
+    }
 
     /// The reload that orphans a still-running `b`, and the cor it installs: the stash now
     /// holds `b`'s effective def, snapshotted against the config that still defined it.
     fn orphan_b() -> ConfigOfRecord {
-        let old = cor(A_AND_B);
-        let r = reconcile(&old, &load_src(ONLY_A), &running(&["a", "b"]));
+        let old = cor(&a_and_b());
+        let r = reconcile(&old, &load_src(&only_a()), &running(&["a", "b"]));
         assert_eq!(r.orphaned, vec!["b"]);
         let b = old
             .config
@@ -879,7 +855,7 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
             Some(&effective_def(&old.config, b)),
             "orphaning stashes the def from the OLD config, before the swap"
         );
-        swap(load_src(ONLY_A), r)
+        swap(load_src(&only_a()), r)
     }
 
     #[test]
@@ -887,7 +863,7 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         // The stash answers one question, once: the adopt that reads it consumes it, so a
         // later orphan/adopt cycle starts from a fresh baseline rather than a stale one.
         let mid = orphan_b();
-        let r = reconcile(&mid, &load_src(A_AND_B), &running(&["a", "b"]));
+        let r = reconcile(&mid, &load_src(&a_and_b()), &running(&["a", "b"]));
         assert_eq!(r.adopted, vec!["b"]);
         assert!(
             r.orphan_defs.is_empty(),
@@ -903,12 +879,12 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         // further reloads brings it back. The "no unbounded growth" half of the invariant.
         let mut current = orphan_b();
         for _ in 0..3 {
-            let r = reconcile(&current, &load_src(ONLY_A), &running(&["a"]));
+            let r = reconcile(&current, &load_src(&only_a()), &running(&["a"]));
             assert!(
                 r.orphan_defs.is_empty(),
                 "a dead orphan's stashed def must not survive a reload"
             );
-            current = swap(load_src(ONLY_A), r);
+            current = swap(load_src(&only_a()), r);
         }
 
         // A *persistent* orphan — absent from both configs, still running — is not a leak:
@@ -916,13 +892,13 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         // against. Reloading the same config repeatedly never accretes a second.
         let mut current = orphan_b();
         for _ in 0..3 {
-            let r = reconcile(&current, &load_src(ONLY_A), &running(&["a", "b"]));
+            let r = reconcile(&current, &load_src(&only_a()), &running(&["a", "b"]));
             assert_eq!(
                 r.orphan_defs.keys().collect::<Vec<_>>(),
                 vec!["b"],
                 "a still-running orphan keeps exactly its stashed def"
             );
-            current = swap(load_src(ONLY_A), r);
+            current = swap(load_src(&only_a()), r);
         }
     }
 
@@ -942,7 +918,7 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
             "a second stop edge for the same name releases nothing"
         );
 
-        let r = reconcile(&mid, &load_src(ONLY_A), &running(&["a"]));
+        let r = reconcile(&mid, &load_src(&only_a()), &running(&["a"]));
         for (bucket, names) in [
             ("added", &r.added),
             ("replaced", &r.replaced),
@@ -963,8 +939,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
             r.orphan_defs.keys().collect::<Vec<_>>()
         );
 
-        let after = swap(load_src(ONLY_A), r);
-        let back = reconcile(&after, &load_src(A_AND_B), &running(&["a"]));
+        let after = swap(load_src(&only_a()), r);
+        let back = reconcile(&after, &load_src(&a_and_b()), &running(&["a"]));
         assert_eq!(
             back.added,
             vec!["b"],
@@ -979,8 +955,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     #[test]
     fn reconcile_effective_def_drift_via_the_service_block_marks_stale() {
         // An edit to a running service's own body drifts its effective def → stale.
-        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
-        let new = load_src(r#"service a { trigger interval { } run { run_cmd "EDITED" } }"#);
+        let old = cor(&services(&[("a", "x")]));
+        let new = load_src(&services(&[("a", "EDITED")]));
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.stale, vec!["a"]);
         assert_eq!(
@@ -1003,12 +979,18 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     fn reconcile_effective_def_drift_via_a_shared_agent_marks_every_referencing_service_stale() {
         // Editing a SHARED agent drifts the effective def of every running service that
         // references it — even though the service blocks themselves are byte-identical.
-        let old = cor(r#"
+        // On v1: the drift closure walks v1 steps, and reads no agent a v2 slot sends to.
+        let old = ConfigOfRecord {
+            config: v1::load_src(
+                r#"
             agent shared { worker claude { model opus } }
             service a { trigger interval { } run { run_agent shared } }
             service b { trigger interval { } run { run_agent shared } }
-            "#);
-        let new = load_src(
+            "#,
+            ),
+            ..Default::default()
+        };
+        let new = v1::load_src(
             r#"
             agent shared { worker claude { model sonnet } }
             service a { trigger interval { } run { run_agent shared } }
@@ -1033,20 +1015,17 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         // a running service). Its one observable reload effect is the summary's changed
         // count, not the `*` badge: the running instance never reads `autostart`, so it
         // is not stale and a restart would accomplish nothing (ADR-0028 amendment).
-        let old =
-            cor(r#"service svc { autostart true; trigger interval { } run { run_cmd "x" } }"#);
-        let new = load_src(
-            r#"service svc { autostart false; trigger interval { } run { run_cmd "x" } }"#,
-        );
-        let r = reconcile(&old, &new, &running(&["svc"]));
-        assert_eq!(r.replaced, vec!["svc"]);
+        let old = cor(&program(&[service("web", "  autostart true\n", "x")]));
+        let new = load_src(&program(&[service("web", "  autostart false\n", "x")]));
+        let r = reconcile(&old, &new, &running(&["web"]));
+        assert_eq!(r.replaced, vec!["web"]);
         assert!(
             r.added.is_empty() && r.orphaned.is_empty(),
             "an autostart edit is neither an add nor an orphan"
         );
         assert_eq!(
             r.changed,
-            vec!["svc"],
+            vec!["web"],
             "the definition differs → changed (the summary counts it)"
         );
         assert!(
@@ -1058,8 +1037,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     #[test]
     fn reconcile_unchanged_running_service_is_not_stale() {
         // An identical reload of a running service is replaced but NOT stale (no drift).
-        let old = cor(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
-        let new = load_src(r#"service a { trigger interval { } run { run_cmd "x" } }"#);
+        let old = cor(&services(&[("a", "x")]));
+        let new = load_src(&services(&[("a", "x")]));
         let r = reconcile(&old, &new, &running(&["a"]));
         assert_eq!(r.replaced, vec!["a"]);
         assert!(
@@ -1077,8 +1056,9 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
         // A service that reaches shared resources through every body-bearing step —
         // `in_sandbox`, both arms of an `if`/`else`, a `times` loop, `in_worktree`,
         // `in_env`, `in_parallel`, and a `run_workflow` whose target self-references
-        // (a cycle the walk must break) — collects each distinct name exactly once.
-        let config = load_src(
+        // (a cycle the walk must break) — collects each distinct name exactly once. On v1:
+        // this is the v1 step walk, which a v2 slot's code never reaches.
+        let config = v1::load_src(
             r#"
             agent coder { }
             sandbox restricted { network none }
@@ -1140,7 +1120,8 @@ service other {{ trigger interval {{ every 1h }} run {{ run_cmd \"y\" }} }}
     /// walks reading the same fixture, not a hand-written expectation of either.
     #[test]
     fn a_sandbox_reached_only_through_a_foreach_body_is_seen_by_both_walks() {
-        let mut config = load_src(
+        // On v1: the two walks read v1 steps, spliced below by hand.
+        let mut config = v1::load_src(
             r#"
             map repos { blog x
                         api y }

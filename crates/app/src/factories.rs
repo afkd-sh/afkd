@@ -1676,14 +1676,10 @@ mod tests {
         ProviderRegistry::with_plugins(plugins)
     }
 
-    /// Load one in-memory config — the shape the two validation seams are handed.
-    fn load_src(src: &str) -> Config {
-        afkd_config::ConfigLoader::builder()
-            .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .expect("the fixture parses")
-    }
+    // Load one in-memory config — the shape the two validation seams are handed. On v1:
+    // every config these tests load is a v1 `plugin` block, a `run_plugin` step or a
+    // proto-1 kind, none of which a v2 config can spell.
+    use crate::testconfig::v1::load_src;
 
     /// The four ways a `plugin` block goes wrong, each carrying the structured fields the
     /// surfaces render — and all four **accumulating**, so four bad blocks card as four.

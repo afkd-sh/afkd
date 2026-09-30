@@ -1154,13 +1154,13 @@ mod tests {
     use std::sync::atomic::AtomicU64;
     use std::sync::mpsc::Receiver;
 
-    use afkd_config::{ConfigLoader, MemoryLoader};
     use afkd_engine::control::{control_channel, ControlRequest, ControlScope};
     use afkd_engine::report::NoopReporter;
     use afkd_system::SignalListener;
 
     use super::*;
     use crate::status::StatusHandle;
+    use crate::testconfig::{load_src, load_tree, v1};
 
     /// A clock the test advances by hand: `now` moves only when [`Self::advance`] is
     /// called, so a ten-minute cool-down is exercised in microseconds and nothing here
@@ -1197,14 +1197,6 @@ mod tests {
         fn wait(&self, _dur: Duration, _stop: &StopToken) -> WaitOutcome {
             WaitOutcome::Interrupted
         }
-    }
-
-    fn load_src(src: &str) -> Config {
-        ConfigLoader::builder()
-            .loader(MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .unwrap()
     }
 
     /// A cool-down short enough to spell in a test and long enough that a stray
@@ -1327,23 +1319,30 @@ mod tests {
     }
 
     /// A single-service `instances auto` config whose trigger claims work.
-    const POOLED: &str = r#"
-        service bosse {
+    const POOLED: &str = r#"package main
+
+        bosse :: service(interval) {
+          every     50ms
           instances auto
-          trigger interval { every "50ms" }
-          run { run_cmd "true" }
+          on_run() {
+            $ true
+          }
         }
         "#;
 
     /// The config at fault: the same `instances auto` pool, on a **paused** lane. The
     /// lane admits nothing, so every run parks at its door.
-    const HELD: &str = r#"
-        queue hold { parallelism 0 }
-        service bosse {
+    const HELD: &str = r#"package main
+
+        hold :: queue { slots 0 }
+
+        bosse :: service(interval) {
+          every     1h
           instances auto
-          queue hold
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
+          queue     hold
+          on_run() {
+            $ true
+          }
         }
         "#;
 
@@ -2018,11 +2017,14 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"
-            service bosse {
+            r#"package main
+
+            bosse :: service(interval) {
+              every     5m
               instances auto
-              trigger interval { every "5m" }
-              run { run_cmd "true" }
+              on_run() {
+                $ true
+              }
             }
             "#,
         );
@@ -2511,10 +2513,28 @@ mod tests {
         // last — one unrelated reload would then sweep the whole pool to the bottom of
         // the dashboard.
         let config = load_src(
-            r#"
-            service alpha { trigger interval { every "1h" } run { run_cmd "x" } }
-            service bosse { instances auto; trigger interval { every "1h" } run { run_cmd "x" } }
-            service zulu  { trigger interval { every "1h" } run { run_cmd "x" } }
+            r#"package main
+
+            alpha :: service(interval) {
+              every 1h
+              on_run() {
+                $ x
+              }
+            }
+
+            bosse :: service(interval) {
+              every 1h; instances auto
+              on_run() {
+                $ x
+              }
+            }
+
+            zulu :: service(interval) {
+              every 1h
+              on_run() {
+                $ x
+              }
+            }
             "#,
         );
         let mut live = BTreeMap::new();
@@ -2579,32 +2599,56 @@ mod tests {
     }
 
     /// The shape at fault: a pooled groomer beside a plain
-    /// builder and a longer-named third service — mixed trigger kinds, `::`-qualified
+    /// builder and a longer-named third service — mixed trigger kinds, package-qualified
     /// names, and a pooled base whose name is **shorter** than the daemon's longest,
     /// which is the column a copy has to pad up to. Every trigger builds hermetically
-    /// (ADR-0010).
-    const BOARD: &str = r#"
-        service Afkd::Discuss {
-          instances auto
-          trigger none { }
-          run { run_cmd "true" }
-        }
-        service Afkd::Develop {
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        service Afkd::Deploy::Nightly {
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        "#;
+    /// (ADR-0010). The packages sort, import and declare in one order, so config order is
+    /// `selfdev.discuss.0`, `selfdev.implement`, `ship.nightly_release` however the loader
+    /// walks them.
+    const BOARD: [(&str, &str); 3] = [
+        (
+            "daemon.afkd",
+            "package main\n\nimport \"selfdev\"\nimport \"ship\"\n",
+        ),
+        (
+            "selfdev/board.afkd",
+            r#"package selfdev
+
+            discuss :: service(manual) {
+              instances auto
+              on_run() {
+                $ true
+              }
+            }
+
+            implement :: service(interval) {
+              every 1h
+              on_run() {
+                $ true
+              }
+            }
+            "#,
+        ),
+        (
+            "ship/board.afkd",
+            r#"package ship
+
+            nightly_release :: service(interval) {
+              every 1h
+              on_run() {
+                $ true
+              }
+            }
+            "#,
+        ),
+    ];
 
     /// The copy the pool would mint next off [`BOARD`]'s pooled base.
     fn board_copy(config: &Config, index: usize) -> Service {
         let base = config
             .services
             .iter()
-            .find(|s| s.name == "Afkd::Discuss.0")
+            .find(|s| s.name == "selfdev.discuss.0")
             .expect("the pooled base");
         instance_copy(base, index)
     }
@@ -2617,12 +2661,16 @@ mod tests {
         // or deleted — so the card is narrated as abandoned and taken, badge and all.
         // Built against a config holding only itself, a copy's roster is one name and
         // every sibling's parked card reads as free.
-        let config = load_src(BOARD);
+        let config = load_tree(&BOARD);
         let copy = board_copy(&config, 1);
         let roster = crate::service_roster(&mint_config(&config, &copy));
         assert_eq!(
             roster,
-            ["Afkd::Discuss", "Afkd::Develop", "Afkd::Deploy::Nightly"],
+            [
+                "selfdev.discuss",
+                "selfdev.implement",
+                "ship.nightly_release"
+            ],
             "the copy's build sees the whole daemon, in config order, and its own pool \
              only as its base — never the `.1` spelling, which no marker carries",
         );
@@ -2630,7 +2678,7 @@ mod tests {
         // genuinely no longer runs is still off the roster, so the widening cannot have
         // passed by making the roster match everything.
         assert!(
-            !roster.iter().any(|n| n == "Afkd::Retired"),
+            !roster.iter().any(|n| n == "selfdev.retired"),
             "a service the config does not run stays off the roster: {roster:?}",
         );
     }
@@ -2641,7 +2689,7 @@ mod tests {
         // name the pool is about to mint. Splicing must **replace** that entry in place,
         // not append a second one — a duplicate name would build twice and show up on
         // the roster twice.
-        let config = load_src(BOARD);
+        let config = load_tree(&BOARD);
         let copy = board_copy(&config, 1);
         let occupied = {
             let mut cfg = config.clone();
@@ -2660,10 +2708,10 @@ mod tests {
         assert_eq!(
             names,
             [
-                "Afkd::Discuss.0",
-                "Afkd::Discuss.1",
-                "Afkd::Develop",
-                "Afkd::Deploy::Nightly"
+                "selfdev.discuss.0",
+                "selfdev.discuss.1",
+                "selfdev.implement",
+                "ship.nightly_release"
             ],
             "the occupied slot keeps its position",
         );
@@ -2685,7 +2733,7 @@ mod tests {
         // against the process-global bind registry, an `fswatch` re-opening its
         // watches). The wrapper cannot drift from it — the same config through
         // `build_services` still builds every service, in config order.
-        let config = load_src(BOARD);
+        let config = load_tree(&BOARD);
         let providers = ProviderRegistry::builtin();
         let build = |only: Option<&str>, config: &Config| {
             crate::build_selected(
@@ -2704,21 +2752,28 @@ mod tests {
             .map(|s| s.name.clone())
             .collect::<Vec<_>>()
         };
-        assert_eq!(build(Some("Afkd::Develop"), &config), ["Afkd::Develop"]);
+        assert_eq!(
+            build(Some("selfdev.implement"), &config),
+            ["selfdev.implement"]
+        );
         assert_eq!(
             build(None, &config),
-            ["Afkd::Discuss.0", "Afkd::Develop", "Afkd::Deploy::Nightly"],
+            [
+                "selfdev.discuss.0",
+                "selfdev.implement",
+                "ship.nightly_release"
+            ],
             "no selector still builds the whole config",
         );
         let copy = board_copy(&config, 1);
         let cfg = mint_config(&config, &copy);
         assert_eq!(
             build(Some(&copy.name), &cfg),
-            ["Afkd::Discuss.1"],
+            ["selfdev.discuss.1"],
             "the mint's own call: the whole config in, one copy out",
         );
         assert!(
-            build(Some("Afkd::Retired"), &cfg).is_empty(),
+            build(Some("selfdev.retired"), &cfg).is_empty(),
             "a selector matching nothing builds nothing — the input to the mint's \
              `the build yielded no service` refusal",
         );
@@ -2728,16 +2783,16 @@ mod tests {
     fn a_minted_copy_pads_its_name_column_to_its_longest_sibling() {
         // The second fact a narrowed config got wrong: the `[name]` console column is
         // the longest name across the **whole** config, so a copy built against a
-        // one-service config padded to its own name (`"Afkd::Discuss.1".len()`, six
+        // one-service config padded to its own name (`"selfdev.discuss.1".len()`, three
         // short of this fixture's column) and its message text started left of every
         // sibling's.
-        let config = load_src(BOARD);
+        let config = load_tree(&BOARD);
         let copy = board_copy(&config, 1);
         let width = crate::name_width(&mint_config(&config, &copy));
         assert_eq!(
             width,
             crate::name_width(&config),
-            "the copy is shorter than `Afkd::Deploy::Nightly`, so it changes no column",
+            "the copy is shorter than `ship.nightly_release`, so it changes no column",
         );
         let label = |name: &str, width: usize| {
             String::from_utf8(
@@ -2749,7 +2804,7 @@ mod tests {
         };
         assert_eq!(
             label(&copy.name, width).len(),
-            label("Afkd::Deploy::Nightly", crate::name_width(&config)).len(),
+            label("ship.nightly_release", crate::name_width(&config)).len(),
             "the copy's closing bracket lands in its longest sibling's column: {:?}",
             label(&copy.name, width),
         );
@@ -2826,11 +2881,14 @@ mod tests {
         // since it drains the pool whatever the copies are doing.
         reload_onto(
             &h,
-            r#"
-            service bosse {
+            r#"package main
+
+            bosse :: service(interval) {
+              every     5m
               instances auto
-              trigger interval { every "5m" }
-              run { run_cmd "true" }
+              on_run() {
+                $ true
+              }
             }
             "#,
         );
@@ -2877,11 +2935,14 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"
-            service bosse {
+            r#"package main
+
+            bosse :: service(interval) {
+              every     5m
               instances auto
-              trigger interval { every "5m" }
-              run { run_cmd "true" }
+              on_run() {
+                $ true
+              }
             }
             "#,
         );
@@ -2896,13 +2957,22 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"
-            service bosse {
+            r#"package main
+
+            bosse :: service(interval) {
+              every     50ms
               instances auto
-              trigger interval { every "50ms" }
-              run { run_cmd "true" }
+              on_run() {
+                $ true
+              }
             }
-            service other { trigger interval { every "9m" } run { run_cmd "true" } }
+
+            other :: service(interval) {
+              every 9m
+              on_run() {
+                $ true
+              }
+            }
             "#,
         );
         h.clock.advance(TEST_COOL_DOWN / 2);
@@ -2920,11 +2990,14 @@ mod tests {
         let h = grown();
         let new = reload_onto(
             &h,
-            r#"
-            service bosse {
+            r#"package main
+
+            bosse :: service(interval) {
+              every     50ms
               instances 2
-              trigger interval { every "50ms" }
-              run { run_cmd "true" }
+              on_run() {
+                $ true
+              }
             }
             "#,
         );
@@ -2947,11 +3020,14 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"
-            service bosse {
+            r#"package main
+
+            bosse :: service(interval) {
+              every     5m
               instances auto
-              trigger interval { every "5m" }
-              run { run_cmd "true" }
+              on_run() {
+                $ true
+              }
             }
             "#,
         );
@@ -2993,7 +3069,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"service other { trigger interval { every "9m" } run { run_cmd "true" } }"#,
+            "package main\n\nother :: service(interval) {\n  every 9m\n  on_run() {\n    $ true\n  }\n}\n",
         );
         h.autoscale.tick();
         assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
@@ -3014,8 +3090,8 @@ mod tests {
         // no-op on an existing name — so a mint onto one would silently wedge the pool.
         // The fresh pool's `taken` is pre-loaded from the running set and the new config.
         let h = Harness::new(
-            r#"service bosse { instances 2
-              trigger interval { every "50ms" } run { run_cmd "true" } }"#,
+            "package main\n\nbosse :: service(interval) {\n  every 50ms\n  instances 2\n  \
+             on_run() {\n    $ true\n  }\n}\n",
         );
         assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
         let new = load_src(POOLED);
@@ -3077,6 +3153,11 @@ mod tests {
     /// in exactly as `run_headless` wires it: the controller decorates the observer, is
     /// the reporter every built service reports through, and holds the run's retained
     /// build handles. What the test drives is production wiring, not a stand-in.
+    ///
+    /// The runs that assert on, or park in, a stopped copy's `cleanup` load v1: a v2
+    /// `on_stop` runs under the stop token that ended its service, and the evaluator checks
+    /// that token before every statement, so a stopped copy's `on_stop` faults `stopped` at
+    /// its first line and never runs.
     struct PoolRun {
         autoscale: Arc<Autoscale>,
         control: ControlSender,
@@ -3088,8 +3169,7 @@ mod tests {
     }
 
     impl PoolRun {
-        fn start(src: &str, home: tempfile::TempDir) -> Self {
-            let config = load_src(src);
+        fn start(config: Config, home: tempfile::TempDir) -> Self {
             let clock = ManualClock::new();
             let daemon = Arc::new(DaemonLog::start(
                 home.path(),
@@ -3262,7 +3342,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&hold);
         let run = PoolRun::start(
-            &format!(
+            v1::load_src(&format!(
                 r#"
                 runs_dir "{work}/runs"
                 service bosse {{
@@ -3279,7 +3359,7 @@ mod tests {
                 }}
                 "#,
                 work = work.display(),
-            ),
+            )),
             home,
         );
         run.wait_for("armed:bosse.0");
@@ -3420,7 +3500,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&hold);
         let run = PoolRun::start(
-            &format!(
+            v1::load_src(&format!(
                 r#"
                 runs_dir "{work}/runs"
                 service bosse {{
@@ -3441,7 +3521,7 @@ mod tests {
                 }}
                 "#,
                 work = work.display(),
-            ),
+            )),
             home,
         );
         run.wait_for("armed:bosse.0");
@@ -3577,7 +3657,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&hold);
         let run = PoolRun::start(
-            &format!(
+            v1::load_src(&format!(
                 r#"
                 runs_dir "{work}/runs"
                 service bosse {{
@@ -3598,7 +3678,7 @@ mod tests {
                 }}
                 "#,
                 work = work.display(),
-            ),
+            )),
             home,
         );
         run.wait_for("armed:bosse.0");
@@ -3764,7 +3844,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&hold);
         let run = PoolRun::start(
-            &format!(
+            v1::load_src(&format!(
                 r#"
                 runs_dir "{work}/runs"
                 service bosse {{
@@ -3781,7 +3861,7 @@ mod tests {
                 }}
                 "#,
                 work = work.display(),
-            ),
+            )),
             home,
         );
         run.wait_for("armed:bosse.0");
@@ -3925,20 +4005,27 @@ mod tests {
         let home = tempfile::TempDir::new().unwrap();
         let work = home.path().to_path_buf();
         let run = PoolRun::start(
-            &format!(
-                r#"
-                runs_dir "{work}/runs"
-                queue hold {{ parallelism 0 }}
-                service bosse {{
+            load_src(&format!(
+                r#"package main
+
+                daemon {{
+                  runs_dir "{work}/runs"
+                }}
+
+                hold :: queue {{ slots 0 }}
+
+                bosse :: service(interval) {{
+                  every     1h
                   instances auto
-                  queue hold
-                  work_dir "{work}"
-                  trigger interval {{ every "1h" }}
-                  run {{ run_cmd "true" }}
+                  queue     hold
+                  work_dir  "{work}"
+                  on_run() {{
+                    $ true
+                  }}
                 }}
                 "#,
                 work = work.display(),
-            ),
+            )),
             home,
         );
         run.wait_for("armed:bosse.0");

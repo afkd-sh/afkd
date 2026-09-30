@@ -1872,16 +1872,38 @@ impl Reporter for HeadlessReporter {
 mod tests {
     use super::*;
     use crate::factories::BuiltinSchema;
-    use afkd_config::{ConfigLoader, MemoryLoader};
     use afkd_engine::sync::StopToken;
     use afkd_engine::testutil::RecordingReporter;
 
-    fn load_src(src: &str) -> Config {
-        ConfigLoader::builder()
-            .loader(MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .unwrap()
+    use crate::testconfig::{load_src, load_tree, load_tree_with, v1, write_tree};
+
+    /// A config as the files of its package tree, each a `(path under the config dir,
+    /// text)`; its entry is `daemon.afkd`.
+    type Tree = Vec<(&'static str, String)>;
+
+    /// The one-file tree whose `daemon.afkd` is `src`.
+    fn main_file(src: &str) -> Tree {
+        vec![("daemon.afkd", src.to_string())]
+    }
+
+    /// The config-of-record a daemon holds for `files`: loaded under the installed
+    /// providers, as boot loads it and as every `headless_reload` below loads the next
+    /// generation — a v2 load reads the installed plugins' settings files, so a config
+    /// loaded under the built-in registry alone would differ from the reload's on a host
+    /// with a companion installed.
+    fn load_installed(files: &Tree) -> Config {
+        let providers = ProviderRegistry::installed_strict().expect("the installed plugins load");
+        load_tree_with(files, &providers)
+    }
+
+    /// `tree` with its `daemon.afkd` rewritten by `edit`.
+    fn edit_main(tree: &Tree, edit: impl Fn(&str) -> String) -> Tree {
+        tree.iter()
+            .map(|(rel, text)| match *rel {
+                "daemon.afkd" => (*rel, edit(text)),
+                _ => (*rel, text.clone()),
+            })
+            .collect()
     }
 
     /// The poison reason the supervisor's `Force` arm actually passes to
@@ -1924,7 +1946,8 @@ mod tests {
         // sink here — the hermetic build-and-drop shape). Headless is `build_first`'s
         // sole caller after ADR-0060 [D3].
         let config = load_src(
-            r#"service s { work_dir "/repo"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
+            "package main\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
+             on_run() {\n    $ true\n  }\n}\n",
         );
         match crate::build_first(
             &ProviderRegistry::builtin(),
@@ -2029,7 +2052,7 @@ mod tests {
         // seam (the reporter hop) over a **real** `QueueRegistry`, so what is measured is
         // the live lane rather than a stub's bookkeeping.
         let queues = QueueRegistry::new();
-        queues.apply_parallelism(&load_src(&lane_src("queue heavy")).queues);
+        queues.apply_parallelism(&load_src(&lane_src("heavy :: queue")).queues);
         let reporter = lane_reporter(&queues, Arc::new(DaemonLog::disabled()));
         let slot = queues.slot("heavy");
         assert_eq!(slot.parallelism(), 1, "a bare declaration is one run wide");
@@ -2073,7 +2096,7 @@ mod tests {
         // thread that is itself holding a guard on that lane**, which is the self-deadlock
         // the step would hit if it took the lane's own lock rather than its state lock.
         let queues = QueueRegistry::new();
-        queues.apply_parallelism(&load_src(&lane_src("queue heavy { parallelism 2 }")).queues);
+        queues.apply_parallelism(&load_src(&lane_src("heavy :: queue { slots 2 }")).queues);
         let reporter = Arc::new(lane_reporter(&queues, Arc::new(DaemonLog::disabled())));
         let slot = queues.slot("heavy");
 
@@ -2155,24 +2178,26 @@ mod tests {
         assert_eq!(outcome, Shutdown::Graceful);
     }
 
-    /// Build a one-service config with the given `trigger <body>` and return that
-    /// service's info-view trigger detail (ADR-0034), the `afkd top` attach seed value.
-    fn detail_of(trigger_body: &str) -> String {
-        let src = format!(
-            r#"service s {{ work_dir "/repo"; trigger {trigger_body} run {{ run_cmd "true" }} }}"#
-        );
-        let config = load_src(&src);
+    /// A one-service config, `s :: service(<kind>)` with `settings`.
+    fn trigger_src(kind: &str, settings: &str) -> String {
+        format!(
+            "package main\n\ns :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
+             on_run() {{\n    $ true\n  }}\n}}\n"
+        )
+    }
+
+    /// Build a one-service config of `kind` with `settings` and return that service's
+    /// info-view trigger detail (ADR-0034), the `afkd top` attach seed value.
+    fn detail_of(kind: &str, settings: &str) -> String {
+        let config = load_src(&trigger_src(kind, settings));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
         trigger_detail(svc, &ProviderRegistry::builtin())
     }
 
-    /// Build a one-service config with the given `trigger <body>` and return that
-    /// service's compact dashboard-row trigger label.
-    fn label_of(trigger_body: &str) -> String {
-        let src = format!(
-            r#"service s {{ work_dir "/repo"; trigger {trigger_body} run {{ run_cmd "true" }} }}"#
-        );
-        let config = load_src(&src);
+    /// Build a one-service config of `kind` with `settings` and return that service's
+    /// compact dashboard-row trigger label.
+    fn label_of(kind: &str, settings: &str) -> String {
+        let config = load_src(&trigger_src(kind, settings));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
         trigger_label(svc, &ProviderRegistry::builtin())
     }
@@ -2180,25 +2205,29 @@ mod tests {
     #[test]
     fn trigger_detail_expands_each_kind() {
         // One worked string per kind in the expansion set (ADR-0034 §5).
+        assert_eq!(detail_of("interval", "every 30s"), "interval · every 30s");
         assert_eq!(
-            detail_of(r#"interval { every "30s" }"#),
-            "interval · every 30s"
-        );
-        assert_eq!(
-            detail_of(r#"daily { at "09:00"; days "mon" "tue"; timezone "Asia/Tokyo" }"#),
+            detail_of(
+                "daily",
+                r#"at [ "09:00" ]; days [ mon, tue ]; timezone "Asia/Tokyo""#
+            ),
             "daily · at 09:00 · days mon tue · timezone Asia/Tokyo"
         );
         assert_eq!(
-            detail_of(r#"hourly { at ":15"; between "08:00" "20:00" }"#),
+            detail_of("hourly", r#"at [ ":15" ]; between [ "08:00", "20:00" ]"#),
             "hourly · at :15 · between 08:00 20:00"
         );
         assert_eq!(
-            detail_of(r#"monthly { day "1" "15" "last"; at "09:00"; timezone "Asia/Kolkata" }"#),
+            detail_of(
+                "monthly",
+                r#"day [ 1, 15, last ]; at [ "09:00" ]; timezone "Asia/Kolkata""#
+            ),
             "monthly · day 1 15 last · at 09:00 · timezone Asia/Kolkata"
         );
         assert_eq!(
             detail_of(
-                r#"fswatch { paths "docs/"; events "modify"; glob "**/*.md"; debounce "500ms" }"#
+                "fswatch",
+                r#"paths [ "docs/" ]; events [ modify ]; match [ "**/*.md" ]; debounce 500ms"#
             ),
             "fswatch · paths docs/ · events modify · glob **/*.md · debounce 500ms"
         );
@@ -2213,12 +2242,11 @@ mod tests {
         // name a different key set. Proven over a rich fswatch trigger whose list values
         // include a wide-glyph path with a space in it (`設計 ノート/`), so a list item and
         // the list's own separator read alike, and a glob full of the separator's neighbours.
-        let config = load_src(
-            r#"service s { work_dir "/repo"; trigger fswatch {
-                paths "src/" "docs/設計 ノート/"; events "create" "modify";
-                glob "**/*.{md,rs}"; debounce "2s"
-            } run { run_cmd "true" } }"#,
-        );
+        let config = load_src(&trigger_src(
+            "fswatch",
+            r#"paths [ "src/", "docs/設計 ノート/" ]; events [ create, modify ]
+               match [ "**/*.{md,rs}" ]; debounce 2s"#,
+        ));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
         let fields = trigger_fields(svc, &ProviderRegistry::builtin());
         // Each config key is its own structured `(key, value)` — no ` · ` inside a value.
@@ -2247,30 +2275,34 @@ mod tests {
         // `Trigger` list cell is deliberately untouched: it names the cadence, not the
         // restart policy.
         assert_eq!(
-            detail_of(r#"interval { every "24h"; catch_up "yes" }"#),
-            "interval · every 24h · catch_up yes"
+            detail_of("interval", "every 24h; catch_up true"),
+            "interval · every 24h · catch_up true"
         );
         assert_eq!(
-            detail_of(r#"daily { at "02:00"; timezone "America/Vancouver"; catch_up "yes" }"#),
-            "daily · at 02:00 · timezone America/Vancouver · catch_up yes"
+            detail_of(
+                "daily",
+                r#"at [ "02:00" ]; timezone "America/Vancouver"; catch_up true"#
+            ),
+            "daily · at 02:00 · timezone America/Vancouver · catch_up true"
         );
         assert_eq!(
-            detail_of(r#"hourly { at ":15"; catch_up "true" }"#),
+            detail_of("hourly", r#"at [ ":15" ]; catch_up true"#),
             "hourly · at :15 · catch_up true"
         );
         assert_eq!(
-            detail_of(r#"monthly { day "1"; at "06:00"; catch_up "on" }"#),
-            "monthly · day 1 · at 06:00 · catch_up on"
+            detail_of("monthly", r#"day [ 1 ]; at [ "06:00" ]; catch_up true"#),
+            "monthly · day 1 · at 06:00 · catch_up true"
         );
-        // The value is echoed as written (the ADR-0034 verbatim rule), including `no`.
+        // The value is echoed as the config holds it (the ADR-0034 verbatim rule),
+        // including `false`.
         assert_eq!(
-            detail_of(r#"daily { at "02:00"; catch_up "no" }"#),
-            "daily · at 02:00 · catch_up no"
+            detail_of("daily", r#"at [ "02:00" ]; catch_up false"#),
+            "daily · at 02:00 · catch_up false"
         );
         // Unset yields neither the flat key nor a structured field — today's line exactly.
-        assert_eq!(detail_of(r#"daily { at "02:00" }"#), "daily · at 02:00");
+        assert_eq!(detail_of("daily", r#"at [ "02:00" ]"#), "daily · at 02:00");
         assert_eq!(
-            label_of(r#"daily { at "02:00"; catch_up "yes" }"#),
+            label_of("daily", r#"at [ "02:00" ]; catch_up true"#),
             "Daily at 02:00"
         );
     }
@@ -2280,17 +2312,16 @@ mod tests {
         // The same duplicated-surface parity rule the fswatch case pins, over the *new*
         // key: the structured `trigger_fields` and the flat `trigger_detail` must be two
         // projections of one table, so a `catch_up` wired into only one of them is caught.
-        let config = load_src(
-            r#"service s { work_dir "/repo"; trigger daily {
-                at "02:00" "17:30"; days "mon" "tue" "wed" "thu" "fri";
-                timezone "Africa/Nairobi"; catch_up "yes"
-            } run { run_cmd "true" } }"#,
-        );
+        let config = load_src(&trigger_src(
+            "daily",
+            r#"at [ "02:00", "17:30" ]; days [ mon, tue, wed, thu, fri ]
+               timezone "Africa/Nairobi"; catch_up true"#,
+        ));
         let svc = config.services.iter().find(|s| s.name == "s").unwrap();
         let fields = trigger_fields(svc, &ProviderRegistry::builtin());
         assert_eq!(
             fields.last(),
-            Some(&("catch_up".to_string(), "yes".to_string())),
+            Some(&("catch_up".to_string(), "true".to_string())),
             "the structured view carries the pair, last: {fields:?}",
         );
         let mut expected = "daily".to_string();
@@ -2303,30 +2334,32 @@ mod tests {
     #[test]
     fn trigger_detail_shows_only_set_keys() {
         // A daily with just `at` omits the unset days/timezone keys entirely (ADR-0034 §5).
-        assert_eq!(detail_of(r#"daily { at "09:00" }"#), "daily · at 09:00");
+        assert_eq!(detail_of("daily", r#"at [ "09:00" ]"#), "daily · at 09:00");
     }
 
     #[test]
     fn trigger_detail_degrades_to_bare_kind_outside_the_set() {
         // A kind no provider here expands → bare kind; an unknown kind degrades gracefully.
-        assert_eq!(detail_of(r#"kanban { }"#), "kanban");
-        assert_eq!(detail_of(r#"made_up_kind { foo "bar" }"#), "made_up_kind");
+        // On v1: v2's checker resolves every kind at load, so a config naming one no
+        // provider serves never loads there.
+        let detail = |trigger_body: &str| {
+            let config = v1::load_src(&format!(
+                r#"service s {{ work_dir "/repo"; trigger {trigger_body} run {{ run_cmd "true" }} }}"#
+            ));
+            trigger_detail(&config.services[0], &ProviderRegistry::builtin())
+        };
+        assert_eq!(detail(r#"kanban { }"#), "kanban");
+        assert_eq!(detail(r#"made_up_kind { foo "bar" }"#), "made_up_kind");
     }
 
     #[test]
     fn none_trigger_reads_manual_in_the_list_and_bare_in_the_detail() {
-        // A `none` trigger has no settings, so the expanded info-view detail renders as the
-        // bare config word `"none"` (no settings row) while the list's described cadence
-        // names what the operator actually does with it — `Manual`, the `t` key. The braced
-        // and braceless config forms are identical here (regression lock; `none` is outside
-        // the expansion set).
-        assert_eq!(detail_of(r#"none { }"#), "none");
-        assert_eq!(label_of(r#"none { }"#), "Manual");
-        // Braceless form loads and renders the same.
-        let config = load_src(r#"service s { trigger none run { run_cmd "true" } }"#);
-        let svc = config.services.iter().find(|s| s.name == "s").unwrap();
-        assert_eq!(trigger_detail(svc, &ProviderRegistry::builtin()), "none");
-        assert_eq!(trigger_label(svc, &ProviderRegistry::builtin()), "Manual");
+        // A `manual` service lowers to the `none` trigger, which has no settings, so the
+        // expanded info-view detail renders as the bare word `"none"` (no settings row)
+        // while the list's described cadence names what the operator actually does with it —
+        // `Manual`, the `t` key (`none` is outside the expansion set).
+        assert_eq!(detail_of("manual", ""), "none");
+        assert_eq!(label_of("manual", ""), "Manual");
     }
 
     #[test]
@@ -2337,7 +2370,8 @@ mod tests {
         // without the tui ever learning a kind exists.
         let tmp = tempfile::tempdir().expect("tempdir");
         let providers = presenting_registry(tmp.path());
-        let config = load_src(
+        // On v1: `helpdesk` is a proto-1 plugin kind, which a v2 config cannot import.
+        let config = v1::load_src(
             r#"
             service poll { trigger helpdesk { queue "b" } run { run_cmd "true" } }
             service tick { trigger interval { every "1s" } run { run_cmd "true" } }
@@ -2401,7 +2435,8 @@ mod tests {
         // falls back to the capitalized kind and no rows.
         let tmp = tempfile::tempdir().expect("tempdir");
         let providers = presenting_registry(tmp.path());
-        let config = load_src(
+        // On v1: `helpdesk` is a proto-1 plugin kind, which a v2 config cannot import.
+        let config = v1::load_src(
             r#"
             service desk {
               trigger helpdesk {
@@ -2698,42 +2733,69 @@ mod tests {
         );
     }
 
-    /// The cosmetic-edit fixture, parameterised on the three things a card renders that a
+    /// The cosmetic-edit fixture, parameterised on the two things a card renders that a
     /// **stripped** definition cannot see: a service's `icon` and its `description` (both
-    /// zeroed by `StripSpans`) and its *written* cadence (canonicalized by the schema).
-    /// Three namespaced services, so the one that drifted is picked out of a set — and the
-    /// two that must not drift are the awkward ones: `lun::bänke` names a wide emoji and
-    /// sits in a queue lane, and `keeper` names **no** icon and **no** description at all,
-    /// so it renders the 🔹 default (and no `About` band) a real config is mostly made of.
-    fn cosmetic_fixture(icon: Option<&str>, description: Option<&str>, every: &str) -> String {
+    /// zeroed by `StripSpans`). Three services across packages, so the one that drifted is
+    /// picked out of a set — and the two that must not drift are the awkward ones:
+    /// `lun.sweep` names a wide emoji and sits in another package's queue lane, and `keeper`
+    /// names **no** icon and **no** description at all, so it renders the 🔹 default (and no
+    /// `About` band) a real config is mostly made of.
+    fn cosmetic_fixture(icon: Option<&str>, description: Option<&str>) -> Tree {
         let icon_line = icon.map(|i| format!(r#"icon "{i}""#)).unwrap_or_default();
         let description_line = description
             .map(|d| format!(r#"description "{d}""#))
             .unwrap_or_default();
-        format!(
-            r#"
-            queue ops::heavy
-            service lun::vendor::refine {{
-              work_dir "/repo"
-              {icon_line}
-              {description_line}
-              trigger interval {{ every "{every}" }}
-              run {{ run_cmd "mongosh --quiet --eval 'db.serverStatus().uptime'" }}
-            }}
-            service lun::bänke {{
-              work_dir "/repo"
-              icon "🧹"
-              queue ops::heavy
-              trigger daily {{ at "02:00" }}
-              run {{ run_cmd "true" }}
-            }}
-            service keeper {{
-              work_dir "/repo"
-              trigger interval {{ every "1m..3m" }}
-              run {{ run_cmd "true" }}
-            }}
-            "#
-        )
+        vec![
+            (
+                "daemon.afkd",
+                r#"package main
+
+                import "lun"
+
+                keeper :: service(interval) {
+                  every    1m to 3m
+                  work_dir "/repo"
+                  on_run() {
+                    $ true
+                  }
+                }
+                "#
+                .to_string(),
+            ),
+            (
+                "ops/ops.afkd",
+                "package ops\n\nheavy :: queue\n".to_string(),
+            ),
+            (
+                "lun/lun.afkd",
+                format!(
+                    r#"package lun
+
+                    import "ops"
+
+                    refine :: service(interval) {{
+                      every    1m
+                      work_dir "/repo"
+                      {icon_line}
+                      {description_line}
+                      on_run() {{
+                        $ mongosh --quiet --eval 'db.serverStatus().uptime'
+                      }}
+                    }}
+
+                    sweep :: service(daily) {{
+                      at       [ "02:00" ]
+                      work_dir "/repo"
+                      icon     "🧹"
+                      queue    ops.heavy
+                      on_run() {{
+                        $ true
+                      }}
+                    }}
+                    "#
+                ),
+            ),
+        ]
     }
 
     /// The names [`wire_drift`] picked out, for an assertion that reads as a set.
@@ -2745,8 +2807,8 @@ mod tests {
     fn an_icon_only_edit_behaves_the_same_but_drifts_the_wire() {
         // The second question is the whole fix: the card really did change, and
         // `wire_drift` is what sees it.
-        let old = load_src(&cosmetic_fixture(None, None, "1m"));
-        let new = load_src(&cosmetic_fixture(Some("🚀"), None, "1m"));
+        let old = load_tree(&cosmetic_fixture(None, None));
+        let new = load_tree(&cosmetic_fixture(Some("🚀"), None));
         assert!(
             behaves_the_same(&new, &old, &BuiltinSchema),
             "an icon is cosmetic, so the behavioural half of the fast path must still say \
@@ -2755,7 +2817,7 @@ mod tests {
         let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
         assert_eq!(
             drifted_names(&drift),
-            ["lun::vendor::refine"],
+            ["lun.refine"],
             "only the recoloured service drifts: the emoji-iconed sibling and the \
              default-iconed one are untouched",
         );
@@ -2776,11 +2838,14 @@ mod tests {
     /// fixture rather than two hand-written ones.
     fn lane_src(declaration: &str) -> String {
         format!(
-            "{declaration}\n\
-             service 媒体::builder {{\n\
-             \x20 queue heavy {{ priority high }}\n\
-             \x20 trigger interval {{ every 1m }}\n\
-             \x20 run {{ run_cmd \"./build.sh\" }}\n\
+            "package main\n\n{declaration}\n\n\
+             builder :: service(interval) {{\n\
+             \x20 every    1m\n\
+             \x20 queue    heavy\n\
+             \x20 priority high\n\
+             \x20 on_run() {{\n\
+             \x20   $ ./build.sh\n\
+             \x20 }}\n\
              }}\n"
         )
     }
@@ -2792,9 +2857,9 @@ mod tests {
         // must NOT be `behaves_the_same`, or the no-op fast path above would swallow the
         // edit and the live lane would never move. A stripped value would make them
         // equal, so this reds the moment the attribute changes.
-        let narrow = load_src(&lane_src("queue heavy"));
-        let empty_block = load_src(&lane_src("queue heavy { }"));
-        let wide = load_src(&lane_src("queue heavy { parallelism 3 }"));
+        let narrow = load_src(&lane_src("heavy :: queue"));
+        let empty_block = load_src(&lane_src("heavy :: queue { }"));
+        let wide = load_src(&lane_src("heavy :: queue { slots 3 }"));
         assert!(
             !behaves_the_same(&wide, &narrow, &BuiltinSchema),
             "a widened lane must reach the applied arm, not the no-op fast path"
@@ -2807,7 +2872,7 @@ mod tests {
         // the *same* lane, so re-writing one as the other really is a no-op.
         assert!(
             behaves_the_same(&empty_block, &narrow, &BuiltinSchema),
-            "`queue heavy` and `queue heavy {{ }}` are one lane"
+            "`heavy :: queue` and `heavy :: queue {{ }}` are one lane"
         );
     }
 
@@ -2823,12 +2888,8 @@ mod tests {
         // behavioural question answers "no-op". The card really did change, though, and
         // `wire_drift` is the only thing that can see it — which is what keeps a re-worded
         // service off the 🕸️ stale path.
-        let old = load_src(&cosmetic_fixture(Some("🚀"), None, "1m"));
-        let new = load_src(&cosmetic_fixture(
-            Some("🚀"),
-            Some(ADVERSARIAL_DESCRIPTION),
-            "1m",
-        ));
+        let old = load_tree(&cosmetic_fixture(Some("🚀"), None));
+        let new = load_tree(&cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION)));
         assert!(
             behaves_the_same(&new, &old, &BuiltinSchema),
             "a description is cosmetic, so the behavioural half of the fast path must still \
@@ -2837,7 +2898,7 @@ mod tests {
         let drift = wire_drift(&old, &new, &[], &ProviderRegistry::builtin());
         assert_eq!(
             drifted_names(&drift),
-            ["lun::vendor::refine"],
+            ["lun.refine"],
             "only the described service drifts: its two siblings name no description",
         );
         assert_eq!(
@@ -2860,8 +2921,27 @@ mod tests {
         // durations (ADR-0028), so `every 60s` for `every 1m` is deliberately not a change —
         // while `trigger_label` echoes the value **exactly as written**, so the list cell
         // says something else. The fast path used to keep the old cell until a restart.
-        let old = load_src(&cosmetic_fixture(Some("🚀"), None, "1m"));
-        let new = load_src(&cosmetic_fixture(Some("🚀"), None, "60s"));
+        // On v1: a v2 duration lowers to its largest whole unit, so `60s` loads as `1m`
+        // and there is no respelling to echo.
+        let fixture = |every: &str| {
+            v1::load_src(&format!(
+                r#"
+                service lun::vendor::refine {{
+                  work_dir "/repo"
+                  icon "🚀"
+                  trigger interval {{ every "{every}" }}
+                  run {{ run_cmd "true" }}
+                }}
+                service keeper {{
+                  work_dir "/repo"
+                  trigger interval {{ every "1m..3m" }}
+                  run {{ run_cmd "true" }}
+                }}
+                "#
+            ))
+        };
+        let old = fixture("1m");
+        let new = fixture("60s");
         assert!(
             behaves_the_same(&new, &old, &BuiltinSchema),
             "a respelled duration means the same cadence",
@@ -2879,14 +2959,16 @@ mod tests {
         // No phantom: a genuine no-op reload must still take the fast path, so the second
         // question has to answer "no" for a config compared against itself — including one
         // carrying a lane, a wide emoji and a service with no icon at all.
-        let src = cosmetic_fixture(Some("🚀"), None, "1m");
-        let cfg = load_src(&src);
+        let src = cosmetic_fixture(Some("🚀"), None);
+        let cfg = load_tree(&src);
         assert!(
-            wire_drift(&cfg, &load_src(&src), &[], &ProviderRegistry::builtin()).is_empty(),
+            wire_drift(&cfg, &load_tree(&src), &[], &ProviderRegistry::builtin()).is_empty(),
             "a config against itself drifts no card",
         );
         // A comment and a reflow are the same answer, through the load path a reload takes.
-        let restyled = load_src(&format!("# the operator's note\n{src}\n"));
+        let restyled = load_tree(&edit_main(&src, |main| {
+            format!("// the operator's note\n{main}\n")
+        }));
         assert!(
             wire_drift(&cfg, &restyled, &[], &ProviderRegistry::builtin()).is_empty(),
             "a comment-only rewrite drifts no card",
@@ -2894,21 +2976,21 @@ mod tests {
         // An *added* service is an add, not a drift: the reload seeds it through
         // `added_service_states` instead, and `wire_drift`'s `find` yields nothing for a
         // name the old config never had.
-        let grown = load_src(&format!(
-            "{src}\nservice fresh {{ trigger interval {{ every \"5m\" }} run {{ run_cmd \"true\" }} }}"
-        ));
+        let grown = load_tree(&edit_main(&src, |main| {
+            format!("{main}\nfresh :: service(interval) {{\n  every 5m\n  on_run() {{\n    $ true\n  }}\n}}\n")
+        }));
         assert!(
             wire_drift(&cfg, &grown, &[], &ProviderRegistry::builtin()).is_empty(),
             "a name the old config lacks is an add, not a card drift",
         );
         // …and `exclude` is what the applied arm uses to say so explicitly, even when the
         // name *is* on both sides.
-        let recoloured = load_src(&cosmetic_fixture(Some("🛠️"), None, "1m"));
+        let recoloured = load_tree(&cosmetic_fixture(Some("🛠️"), None));
         assert!(
             wire_drift(
                 &cfg,
                 &recoloured,
-                &["lun::vendor::refine".to_string()],
+                &["lun.refine".to_string()],
                 &ProviderRegistry::builtin()
             )
             .is_empty(),
@@ -2918,39 +3000,63 @@ mod tests {
 
     #[test]
     fn the_queue_seed_carries_the_resolved_lane_name() {
-        // The wire seam of the lane's identity guarantee: `validate` stores the queue
-        // **resolved**, so a bare in-namespace reference (`ops::a` writing `queue heavy`) and
-        // an outside qualified one (`b` writing `queue ops::heavy`) seed the *same* string —
-        // which is what lets two info-view cards reading `ops::heavy` prove one lane. A
+        // The wire seam of the lane's identity guarantee: the lowering stores the queue
+        // **resolved**, so a bare in-package reference (`ops.a` writing `queue heavy`) and
+        // an outside qualified one (`b` writing `queue ops.heavy`) seed the *same* string —
+        // which is what lets two info-view cards reading `ops.heavy` prove one lane. A
         // service naming none seeds `""`, the render's "no `Queue` row" key.
-        let config = load_src(
-            r#"
-            queue ops::heavy
-            service ops::a {
-              work_dir "/repo"
-              queue heavy
-              trigger interval { every "1s" }
-              run { run_cmd "true" }
-            }
-            service b {
-              work_dir "/repo"
-              queue ops::heavy
-              trigger interval { every "1s" }
-              run { run_cmd "true" }
-            }
-            service ops::urgent {
-              work_dir "/repo"
-              queue heavy { priority high }
-              trigger interval { every "1s" }
-              run { run_cmd "true" }
-            }
-            service unqueued {
-              work_dir "/repo"
-              trigger interval { every "1s" }
-              run { run_cmd "true" }
-            }
-        "#,
-        );
+        let config = load_tree(&[
+            (
+                "daemon.afkd",
+                r#"package main
+
+                import "ops"
+
+                b :: service(interval) {
+                  every    1s
+                  work_dir "/repo"
+                  queue    ops.heavy
+                  on_run() {
+                    $ true
+                  }
+                }
+
+                unqueued :: service(interval) {
+                  every    1s
+                  work_dir "/repo"
+                  on_run() {
+                    $ true
+                  }
+                }
+                "#,
+            ),
+            (
+                "ops/ops.afkd",
+                r#"package ops
+
+                heavy :: queue
+
+                a :: service(interval) {
+                  every    1s
+                  work_dir "/repo"
+                  queue    heavy
+                  on_run() {
+                    $ true
+                  }
+                }
+
+                urgent :: service(interval) {
+                  every    1s
+                  work_dir "/repo"
+                  queue    heavy
+                  priority high
+                  on_run() {
+                    $ true
+                  }
+                }
+                "#,
+            ),
+        ]);
         let registry = sandbox_registry(&config.sandboxes);
         let state_of = |name: &str| {
             let svc = config
@@ -2961,18 +3067,14 @@ mod tests {
             service_state(&config, svc, &registry, &ProviderRegistry::builtin())
         };
         let seed_of = |name: &str| state_of(name).queue;
-        assert_eq!(
-            seed_of("ops::a"),
-            "ops::heavy",
-            "the bare reference resolves"
-        );
+        assert_eq!(seed_of("ops.a"), "ops.heavy", "the bare reference resolves");
         assert_eq!(
             seed_of("b"),
-            "ops::heavy",
+            "ops.heavy",
             "the qualified spelling is verbatim"
         );
         assert_eq!(
-            seed_of("ops::a"),
+            seed_of("ops.a"),
             seed_of("b"),
             "both spellings seed one lane identity"
         );
@@ -2984,11 +3086,11 @@ mod tests {
         // can never leave the operator guessing whether the daemon knows the level.
         let level_of = |name: &str| state_of(name).queue_priority;
         assert_eq!(
-            level_of("ops::a"),
+            level_of("ops.a"),
             "normal",
             "a bare `queue NAME` seeds its default level, not an empty one"
         );
-        assert_eq!(level_of("ops::urgent"), "high", "a declared level seeds it");
+        assert_eq!(level_of("ops.urgent"), "high", "a declared level seeds it");
         assert_eq!(
             level_of("unqueued"),
             "",
@@ -3002,33 +3104,50 @@ mod tests {
         // card changed, and an edit that touches only the level must answer yes — otherwise
         // an attached client's `Queue` row freezes on its boot seed while the daemon has
         // already re-ranked the lane. Two configs from one fixture, differing in exactly the
-        // `{ priority … }` block of one service.
+        // `priority` setting of one service.
         let fixture = |level: &str| {
-            format!(
-                r#"
-                queue ops::heavy
-                service ops::batch {{
-                  work_dir "/repo"
-                  queue heavy{level}
-                  trigger interval {{ every "1h" }}
-                  run {{ run_cmd "true" }}
-                }}
-                service ops::mate {{
-                  work_dir "/repo"
-                  queue heavy
-                  trigger interval {{ every "1h" }}
-                  run {{ run_cmd "true" }}
-                }}
-                "#
-            )
+            load_tree(&[
+                (
+                    "daemon.afkd",
+                    "package main\n\nimport \"ops\"\n".to_string(),
+                ),
+                (
+                    "ops/ops.afkd",
+                    format!(
+                        r#"package ops
+
+                        heavy :: queue
+
+                        batch :: service(interval) {{
+                          every    1h
+                          work_dir "/repo"
+                          queue    heavy
+                          {level}
+                          on_run() {{
+                            $ true
+                          }}
+                        }}
+
+                        mate :: service(interval) {{
+                          every    1h
+                          work_dir "/repo"
+                          queue    heavy
+                          on_run() {{
+                            $ true
+                          }}
+                        }}
+                        "#
+                    ),
+                ),
+            ])
         };
-        let bare = load_src(&fixture(""));
-        let raised = load_src(&fixture(" { priority high }"));
+        let bare = fixture("");
+        let raised = fixture("priority high");
 
         let drift = wire_drift(&bare, &raised, &[], &ProviderRegistry::builtin());
         assert_eq!(
             drifted_names(&drift),
-            ["ops::batch"],
+            ["ops.batch"],
             "only the re-levelled service drifts; its untouched lane-mate does not",
         );
         assert_eq!(
@@ -3036,17 +3155,17 @@ mod tests {
             "the fresh card carries the new level"
         );
         assert_eq!(
-            drift[0].queue, "ops::heavy",
+            drift[0].queue, "ops.heavy",
             "…on the same, unmoved lane — the level is the only thing that changed"
         );
-        // The other direction pins what the *absent* block renders: `normal`, the level a
+        // The other direction pins what the *absent* setting renders: `normal`, the level a
         // bare `queue NAME` carries, which is why lowering a priority is a visible change
         // rather than a fall back to nothing.
         let back = wire_drift(&raised, &bare, &[], &ProviderRegistry::builtin());
-        assert_eq!(drifted_names(&back), ["ops::batch"]);
+        assert_eq!(drifted_names(&back), ["ops.batch"]);
         assert_eq!(
             back[0].queue_priority, "normal",
-            "dropping the block returns the service to the default level"
+            "dropping the setting returns the service to the default level"
         );
     }
 
@@ -3054,13 +3173,13 @@ mod tests {
     fn trigger_label_echoes_written_interval_unit() {
         // The cadence is the raw `every` scalar, not a seconds-normalised reformat: an
         // `every 1h` reads `Every 1h`, never `Every 3600s`.
-        assert_eq!(label_of(r#"interval { every "1h" }"#), "Every 1h");
-        assert_eq!(label_of(r#"interval { every "2m" }"#), "Every 2m");
-        assert_eq!(label_of(r#"interval { every "30s" }"#), "Every 30s");
-        // A jittered range echoes whole, `..` included.
-        assert_eq!(label_of(r#"interval { every "1m..3m" }"#), "Every 1m..3m");
+        assert_eq!(label_of("interval", "every 1h"), "Every 1h");
+        assert_eq!(label_of("interval", "every 2m"), "Every 2m");
+        assert_eq!(label_of("interval", "every 30s"), "Every 30s");
+        // A jittered range echoes whole, as the `lo..hi` the config holds.
+        assert_eq!(label_of("interval", "every 1m to 3m"), "Every 1m..3m");
         // No `every` set ⇒ the bare display noun (the config carries no scalar to echo).
-        assert_eq!(label_of(r#"interval { }"#), "Interval");
+        assert_eq!(label_of("interval", ""), "Interval");
     }
 
     #[test]
@@ -3069,18 +3188,17 @@ mod tests {
         // compact row label and the expanded info-view detail name the same cadence even
         // though their vocabularies diverge — `Every 1h` beside the config-verbatim
         // `every 1h`.
-        assert_eq!(label_of(r#"interval { every "1h" }"#), "Every 1h");
-        assert!(detail_of(r#"interval { every "1h" }"#).contains("every 1h"));
+        assert_eq!(label_of("interval", "every 1h"), "Every 1h");
+        assert!(detail_of("interval", "every 1h").contains("every 1h"));
     }
 
-    /// The bare display noun for `kind`: a facet-free `none` template with its kind
+    /// The bare display noun for `kind`: a facet-free `manual` template with its kind
     /// overwritten, so every registered kind lands on its no-facet arm without having to
-    /// satisfy each vendor's settings validator. The template body carries no `every` and
-    /// no `at` deliberately — an `interval { every "1h" }` template would feed `Every 1h`
-    /// back for the `interval` row and quietly stop testing the noun.
+    /// satisfy each vendor's settings validator. The template carries no `every` and no
+    /// `at` deliberately — an `every 1h` template would feed `Every 1h` back for the
+    /// `interval` row and quietly stop testing the noun.
     fn noun_of_kind(kind: &str) -> String {
-        let mut config =
-            load_src(r#"service s { work_dir "/repo"; trigger none { } run { run_cmd "true" } }"#);
+        let mut config = load_src(&trigger_src("manual", ""));
         let svc = config.services.iter_mut().find(|s| s.name == "s").unwrap();
         svc.trigger.kind = kind.to_string();
         trigger_label(svc, &ProviderRegistry::builtin())
@@ -3135,14 +3253,14 @@ mod tests {
         // saturates the reserve exactly — a future label one cell wider fails here rather
         // than eliding in the dashboard.
         let faceted = [
-            label_of(r#"interval { every "10m" }"#),
-            label_of(r#"interval { every "1m..3m" }"#),
-            label_of(r#"daily { at "02:00" }"#),
-            label_of(r#"daily { at "09:00" "17:00" }"#),
-            label_of(r#"hourly { at ":15" }"#),
-            label_of(r#"hourly { at ":00" ":30" }"#),
-            label_of(r#"monthly { day "first-mon"; at "09:15" }"#),
-            label_of(r#"monthly { day "first-mon"; at "09:15" "17:15" }"#),
+            label_of("interval", "every 10m"),
+            label_of("interval", "every 1m to 3m"),
+            label_of("daily", r#"at [ "02:00" ]"#),
+            label_of("daily", r#"at [ "09:00", "17:00" ]"#),
+            label_of("hourly", r#"at [ ":15" ]"#),
+            label_of("hourly", r#"at [ ":00", ":30" ]"#),
+            label_of("monthly", r#"day [ first_mon ]; at [ "09:15" ]"#),
+            label_of("monthly", r#"day [ first_mon ]; at [ "09:15", "17:15" ]"#),
         ];
         for label in &faceted {
             widest = widest.max(UnicodeWidthStr::width(label.as_str()));
@@ -3159,51 +3277,43 @@ mod tests {
         // The whole point of the column: two schedulers of the same kind that differ only in
         // their run time must read differently, so an operator does not have to open the
         // info view to learn when anything runs.
-        assert_eq!(label_of(r#"daily { at "02:00" }"#), "Daily at 02:00");
-        assert_eq!(label_of(r#"daily { at "01:00" }"#), "Daily at 01:00");
+        assert_eq!(label_of("daily", r#"at [ "02:00" ]"#), "Daily at 02:00");
+        assert_eq!(label_of("daily", r#"at [ "01:00" ]"#), "Daily at 01:00");
         assert_eq!(
-            label_of(r#"monthly { day "first-mon"; at "09:15" }"#),
+            label_of("monthly", r#"day [ first_mon ]; at [ "09:15" ]"#),
             "Monthly at 09:15"
         );
         assert_eq!(
-            label_of(r#"monthly { day "first-mon"; at "17:15" }"#),
+            label_of("monthly", r#"day [ first_mon ]; at [ "17:15" ]"#),
             "Monthly at 17:15"
         );
-        assert_eq!(label_of(r#"hourly { at ":15" }"#), "Hourly at :15");
+        assert_eq!(label_of("hourly", r#"at [ ":15" ]"#), "Hourly at :15");
         // Times echo exactly as written (ADR-0034) — `:15`, not `00:15`, and no timezone or
         // `days` facet folded in; those stay one row down in the info view.
         assert_eq!(
-            label_of(r#"daily { at "02:00"; days "mon" "tue"; timezone "Asia/Tokyo" }"#),
+            label_of(
+                "daily",
+                r#"at [ "02:00" ]; days [ mon, tue ]; timezone "Asia/Tokyo""#
+            ),
             "Daily at 02:00"
         );
 
         // Two or more `at` entries compress to the count — the same datum `trigger_fields`
         // reads, so the cell and the info view's `at` row can never count a different
         // schedule.
-        assert_eq!(label_of(r#"daily { at "09:00" "17:00" }"#), "Daily ×2");
-        assert_eq!(label_of(r#"hourly { at ":00" ":30" }"#), "Hourly ×2");
-        // …and `at` written on two LINES is the same schedule as the one-line form,
-        // since a list key folds in source order — so the count is 2, not the 1 the
-        // dropped second line used to leave behind.
+        assert_eq!(label_of("daily", r#"at [ "09:00", "17:00" ]"#), "Daily ×2");
+        assert_eq!(label_of("hourly", r#"at [ ":00", ":30" ]"#), "Hourly ×2");
         assert_eq!(
             label_of(
-                r#"daily { at "09:00"
-                          at "17:00" }"#
+                "monthly",
+                r#"day [ first_mon ]; at [ "09:15", "13:15", "17:15" ]"#
             ),
-            "Daily ×2"
-        );
-        assert_eq!(
-            label_of(r#"monthly { day "first-mon"; at "09:15" "13:15" "17:15" }"#),
             "Monthly ×3"
         );
 
-        // No `at` ⇒ the bare Title-Cased noun. `monthly`'s `day` is a dropped facet, so a
-        // `day`-only schedule still reads bare rather than folding the wrong field in.
-        assert_eq!(label_of(r#"daily { }"#), "Daily");
-        assert_eq!(label_of(r#"hourly { }"#), "Hourly");
-        assert_eq!(label_of(r#"monthly { day "first-mon" }"#), "Monthly");
-        // An empty `at` is absent, not a facet: never `Daily at `.
-        assert_eq!(label_of(r#"daily { at "" }"#), "Daily");
+        // An empty `at` is absent, not a facet: never `Daily at `. (A schedule with no
+        // `at` at all does not load; its bare noun is `noun_of_kind`'s row.)
+        assert_eq!(label_of("daily", r#"at [ "" ]"#), "Daily");
     }
 
     #[test]
@@ -3225,12 +3335,8 @@ mod tests {
         // Tie a real reconcile drift to the message: two one-service configs differing only
         // in `work_dir` (a non-identity field), reconciled, feed the five verdict lengths
         // into `reload_summary`.
-        let old = load_src(
-            r#"service s { work_dir "/a"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
-        );
-        let new = load_src(
-            r#"service s { work_dir "/b"; trigger interval { every "1s" } run { run_cmd "true" } }"#,
-        );
+        let old = load_src(&trigger_src("interval", "every 1s").replace("/repo", "/a"));
+        let new = load_src(&trigger_src("interval", "every 1s").replace("/repo", "/b"));
         let cor = ConfigOfRecord {
             config: old,
             ..Default::default()
@@ -3431,14 +3537,18 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&wedge);
         let sup = spawn_supervisor(&format!(
-            r#"
-                runs_dir "{work}/runs"
-                service worker {{
+            r#"package main
+
+                daemon {{
+                  runs_dir "{work}/runs"
+                }}
+
+                worker :: service(interval) {{
+                  every    50ms
                   work_dir "{work}"
-                  trigger interval {{ every "50ms" }}
-                  run {{
-                    if run_cmd "test ! -f started.marker" {{
-                      run_cmd "touch started.marker && exec 3>{ready} && read _ < {wedge} && touch finished.marker"
+                  on_run() {{
+                    if sh("test ! -f started.marker").ok {{
+                      $ touch started.marker && exec 3>{ready} && read _ < {wedge} && touch finished.marker
                     }}
                   }}
                 }}
@@ -3513,14 +3623,18 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&release);
         let sup = spawn_supervisor(&format!(
-            r#"
-                runs_dir "{work}/runs"
-                service worker {{
+            r#"package main
+
+                daemon {{
+                  runs_dir "{work}/runs"
+                }}
+
+                worker :: service(interval) {{
+                  every    50ms
                   work_dir "{work}"
-                  trigger interval {{ every "50ms" }}
-                  run {{
-                    if run_cmd "test ! -f ran.marker" {{
-                      run_cmd "touch ran.marker && exec 3>{ready} && read _ < {release}"
+                  on_run() {{
+                    if sh("test ! -f ran.marker").ok {{
+                      $ touch ran.marker && exec 3>{ready} && read _ < {release}
                     }}
                   }}
                 }}
@@ -3575,22 +3689,40 @@ mod tests {
     // catches a future split between them.
 
     /// The one fixture both halves build from, shaped like a real config rather than a
-    /// placeholder: **namespaced** services (one of them nested) on **jittered range**
-    /// intervals (`lun::refine`,
-    /// `poll_interval 1m..3m`), plus a fixed-cadence sibling so the countdown is asserted
-    /// over more than one trigger shape.
-    const NAMESPACED_FIXTURE: &str = r#"
-        service lun::refine {
-          work_dir "/repo"
-          trigger interval { every "1m..3m" }
-          run { run_cmd "true" }
-        }
-        service lun::vendor::sweep {
-          work_dir "/repo"
-          trigger interval { every "45s" }
-          run { run_cmd "true" }
-        }
-        "#;
+    /// placeholder: services in a **package** on **jittered range** intervals, which is
+    /// exactly the service that was observed silent (`lun::refine`, `poll_interval
+    /// 1m..3m`), plus a fixed-cadence sibling so the countdown is asserted over more than
+    /// one trigger shape.
+    fn namespaced_fixture() -> Tree {
+        vec![
+            (
+                "daemon.afkd",
+                "package main\n\nimport \"lun\"\n".to_string(),
+            ),
+            (
+                "lun/lun.afkd",
+                r#"package lun
+
+                refine :: service(interval) {
+                  every    1m to 3m
+                  work_dir "/repo"
+                  on_run() {
+                    $ true
+                  }
+                }
+
+                sweep :: service(interval) {
+                  every    45s
+                  work_dir "/repo"
+                  on_run() {
+                    $ true
+                  }
+                }
+                "#
+                .to_string(),
+            ),
+        ]
+    }
 
     /// Drive exactly one trigger beat of `recipe`. An already-stopped token makes the beat
     /// deterministic and instant: `IntervalTrigger::drive` reports its countdown *before*
@@ -3627,10 +3759,8 @@ mod tests {
     /// The recipes a **reload** hands the supervisor for `src`, built with `observer` as the
     /// build path's reporter. The config-of-record starts empty, so every service in `src`
     /// reconciles as *added* — the reload-added case the fan-out bug was about.
-    fn reload_recipes(src: &str, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(&path, src).expect("write config");
+    fn reload_recipes(files: &Tree, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
+        let (_dir, path) = write_tree(files);
         let daemon = Arc::new(DaemonLog::disabled());
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
@@ -3667,8 +3797,8 @@ mod tests {
     }
 
     /// The recipes **boot** builds for `src` with the same observer — the reference path.
-    fn boot_recipes(src: &str, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
-        let config = load_src(src);
+    fn boot_recipes(files: &Tree, observer: &Arc<dyn Reporter>) -> Vec<SupervisedService> {
+        let config = load_tree(files);
         match build_first(
             &ProviderRegistry::builtin(),
             &config,
@@ -3696,10 +3826,10 @@ mod tests {
         let reload_observer = Arc::clone(&reload_probe) as Arc<dyn Reporter>;
         let boot_observer = Arc::clone(&boot_probe) as Arc<dyn Reporter>;
 
-        for recipe in reload_recipes(NAMESPACED_FIXTURE, &reload_observer) {
+        for recipe in reload_recipes(&namespaced_fixture(), &reload_observer) {
             drive_one_beat(&recipe);
         }
-        for recipe in boot_recipes(NAMESPACED_FIXTURE, &boot_observer) {
+        for recipe in boot_recipes(&namespaced_fixture(), &boot_observer) {
             drive_one_beat(&recipe);
         }
 
@@ -3712,8 +3842,8 @@ mod tests {
         assert_eq!(
             boot,
             vec![
-                "next_run:lun::refine:some".to_string(),
-                "next_run:lun::vendor::sweep:some".to_string(),
+                "next_run:lun.refine:some".to_string(),
+                "next_run:lun.sweep:some".to_string(),
             ],
             "the shared value must be the namespaced services' countdowns, not nothing",
         );
@@ -3723,13 +3853,13 @@ mod tests {
     fn a_reload_added_services_countdown_reaches_the_observer() {
         let probe = Arc::new(RecordingReporter::new().recording_next_run());
         let observer = Arc::clone(&probe) as Arc<dyn Reporter>;
-        for recipe in reload_recipes(NAMESPACED_FIXTURE, &observer) {
+        for recipe in reload_recipes(&namespaced_fixture(), &observer) {
             drive_one_beat(&recipe);
         }
         assert!(
             probe
                 .snapshot()
-                .contains(&"next_run:lun::refine:some".to_string()),
+                .contains(&"next_run:lun.refine:some".to_string()),
             "a reload-added service's countdown never reached the observer: {:?}",
             probe.snapshot(),
         );
@@ -3737,23 +3867,40 @@ mod tests {
 
     /// A sibling service is always present so "the changed one" is picked out of a set
     /// rather than being the whole config.
-    fn drift_fixture(autostart: bool, init: &str) -> String {
-        format!(
-            r#"
-            service infra::keeper {{
-              work_dir "/repo"
-              trigger interval {{ every "1m..3m" }}
-              run {{ run_cmd "true" }}
-            }}
-            service infra::mongo {{
-              work_dir "/repo"
-              autostart {autostart}
-              trigger interval {{ every "45s" }}
-              init {{ run_cmd "{init}" }}
-              run {{ run_cmd "mongosh --quiet --eval 'db.serverStatus().uptime'" }}
-            }}
-            "#
-        )
+    fn drift_fixture(autostart: bool, init: &str) -> Tree {
+        vec![
+            (
+                "daemon.afkd",
+                "package main\n\nimport \"infra\"\n".to_string(),
+            ),
+            (
+                "infra/infra.afkd",
+                format!(
+                    r#"package infra
+
+                    keeper :: service(interval) {{
+                      every    1m to 3m
+                      work_dir "/repo"
+                      on_run() {{
+                        $ true
+                      }}
+                    }}
+
+                    mongo :: service(interval) {{
+                      every     45s
+                      work_dir  "/repo"
+                      autostart {autostart}
+                      on_start() {{
+                        $ {init}
+                      }}
+                      on_run() {{
+                        $ mongosh --quiet --eval 'db.serverStatus().uptime'
+                      }}
+                    }}
+                    "#
+                ),
+            ),
+        ]
     }
 
     const OLD_INIT: &str = "docker start lunchbox-mongodb";
@@ -3765,8 +3912,8 @@ mod tests {
     /// every supervisor command the apply path emitted (`Variant:name` — the recipe itself
     /// is opaque trait objects). The whole bug this guards is a *missing* wire message, so
     /// the assertion has to be over the drained channel, not over `Reconcile`'s verdicts.
-    fn reload_commands(old_src: &str, new_src: &str, running: &[&str]) -> Vec<String> {
-        reload_run(old_src, new_src, running, |_| {}).0
+    fn reload_commands(old: &Tree, new: &Tree, running: &[&str]) -> Vec<String> {
+        reload_run(old, new, running, |_| {}).0
     }
 
     /// [`reload_commands`] over a **real** `DaemonLog`, also handing back the lines the
@@ -3775,14 +3922,12 @@ mod tests {
     /// that same reporter (a force-abandon, a reclaim) before the reload runs, so the poison
     /// set the apply path consults is built exactly as the daemon builds it.
     fn reload_run(
-        old_src: &str,
-        new_src: &str,
+        old: &Tree,
+        new: &Tree,
         running: &[&str],
         prep: impl FnOnce(&HeadlessReporter),
     ) -> (Vec<String>, Vec<String>) {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(&path, new_src).expect("write config");
+        let (dir, path) = write_tree(new);
         let daemon = Arc::new(DaemonLog::start(
             dir.path(),
             LogFormat::Console,
@@ -3802,7 +3947,7 @@ mod tests {
         prep(&reporter);
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord {
-            config: load_src(old_src),
+            config: load_installed(old),
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
@@ -3842,9 +3987,7 @@ mod tests {
     /// observable on a registry that outlives the call, which is why the pre-existing
     /// reload harnesses (each handing in a throwaway) cannot see it.
     fn reload_over(queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord, src: &str) {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(&path, src).expect("write config");
+        let (_dir, path) = write_tree(&main_file(src));
         let daemon = Arc::new(DaemonLog::disabled());
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
@@ -3877,12 +4020,17 @@ mod tests {
     /// **refuses**, keeping last-good.
     fn confined_lane_src(declaration: &str) -> String {
         format!(
-            "sandbox 媒体::box {{ network none; read_write \"/repo\" }}\n\
-             {declaration}\n\
-             service 媒体::builder {{\n\
-             \x20 queue heavy {{ priority high }}\n\
-             \x20 trigger interval {{ every 1m }}\n\
-             \x20 run {{ in_sandbox 媒体::box {{ run_cmd \"./build.sh\" }} }}\n\
+            "package main\n\n\
+             jail :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
+             {declaration}\n\n\
+             builder :: service(interval) {{\n\
+             \x20 every    1m\n\
+             \x20 queue    heavy\n\
+             \x20 priority high\n\
+             \x20 sandbox  jail\n\
+             \x20 on_run() {{\n\
+             \x20   $ ./build.sh\n\
+             \x20 }}\n\
              }}\n"
         )
     }
@@ -3894,18 +4042,14 @@ mod tests {
         // this one pins that the applied arm is what moves the slot.
         let queues = QueueRegistry::new();
         let mut cor = ConfigOfRecord {
-            config: load_src(&lane_src("queue heavy")),
+            config: load_installed(&main_file(&lane_src("heavy :: queue"))),
             ..ConfigOfRecord::default()
         };
         let width = || queues.slot("heavy").parallelism();
         assert_eq!(width(), 1, "a lane starts one run wide");
 
         // Applied: the only edit is the declaration's body, and the live lane moves.
-        reload_over(
-            &queues,
-            &mut cor,
-            &lane_src("queue heavy { parallelism 3 }"),
-        );
+        reload_over(&queues, &mut cor, &lane_src("heavy :: queue { slots 3 }"));
         assert_eq!(width(), 3, "an applied reload never reached the live lane");
 
         // Fails to load: last-good is kept, so is the lane — even though the file it
@@ -3914,8 +4058,8 @@ mod tests {
             &queues,
             &mut cor,
             &format!(
-                "{}\nservice 媒体::broken {{",
-                lane_src("queue heavy { parallelism 5 }")
+                "{}\nbroken :: service(interval) {{",
+                lane_src("heavy :: queue { slots 5 }")
             ),
         );
         assert_eq!(width(), 3, "a reload that failed to load moved the lane");
@@ -3924,13 +4068,13 @@ mod tests {
         reload_over(
             &queues,
             &mut cor,
-            &confined_lane_src("queue heavy { parallelism 9 }"),
+            &confined_lane_src("heavy :: queue { slots 9 }"),
         );
         assert_eq!(width(), 3, "a refused reload moved the lane");
 
         // The key dropped: `apply_parallelism` writes every declared lane, so the lane
         // goes back to the default rather than keeping the width it was last given.
-        reload_over(&queues, &mut cor, &lane_src("queue heavy"));
+        reload_over(&queues, &mut cor, &lane_src("heavy :: queue"));
         assert_eq!(width(), 1, "dropping the key left the lane widened");
 
         // …and the generation the *runtime* lever introduces, which is the **no-op fast
@@ -3940,7 +4084,7 @@ mod tests {
         // the source below — so this reload takes the arm that returns above the apply, and
         // the re-assert only lands because it was hoisted over the `if`.
         queues.slot("heavy").set_parallelism(3);
-        reload_over(&queues, &mut cor, &lane_src("queue heavy"));
+        reload_over(&queues, &mut cor, &lane_src("heavy :: queue"));
         assert_eq!(
             width(),
             1,
@@ -3965,10 +4109,8 @@ mod tests {
             LogFormat::Console,
             Arc::new(SystemLogClock::new()),
         ));
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("afkd.conf");
-        let src = lane_src("queue heavy { parallelism 2 }");
-        std::fs::write(&path, &src).expect("write config");
+        let src = lane_src("heavy :: queue { slots 2 }");
+        let (dir, path) = write_tree(&main_file(&src));
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
             Arc::new(SignalListener::install().expect("install")),
@@ -4024,7 +4166,7 @@ mod tests {
         let _snapshot = next();
 
         let mut cor = ConfigOfRecord {
-            config: load_src(&src),
+            config: load_installed(&main_file(&src)),
             ..ConfigOfRecord::default()
         };
         let reload = |queues: &Arc<QueueRegistry>, cor: &mut ConfigOfRecord| {
@@ -4153,10 +4295,8 @@ mod tests {
             LogFormat::Console,
             Arc::new(SystemLogClock::new()),
         ));
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("afkd.conf");
-        let src = lane_src("queue heavy { parallelism 2 }");
-        std::fs::write(&path, &src).expect("write config");
+        let src = lane_src("heavy :: queue { slots 2 }");
+        let (dir, path) = write_tree(&main_file(&src));
         let queues = QueueRegistry::new();
         queues.apply_parallelism(&load_src(&src).queues);
         let reporter = Arc::new(lane_reporter(&queues, Arc::clone(&daemon)));
@@ -4237,7 +4377,7 @@ mod tests {
         // it does over an operator-set one, and the client is told.
         let observer_for_reload = Arc::new(RecordingReporter::new()) as Arc<dyn Reporter>;
         let mut cor = ConfigOfRecord {
-            config: load_src(&src),
+            config: load_installed(&main_file(&src)),
             ..ConfigOfRecord::default()
         };
         headless_reload(
@@ -4278,9 +4418,7 @@ mod tests {
     /// host's seed registry — the very list a late attach snapshots, and the same one the
     /// `Meta::Reloaded` frame carries to every attached client.
     fn reload_order_with_a_live_ephemeral(old_src: &str, new_src: &str) -> Vec<String> {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(&path, new_src).expect("write config");
+        let (dir, path) = write_tree(&main_file(new_src));
         let daemon = Arc::new(DaemonLog::disabled());
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
@@ -4288,7 +4426,7 @@ mod tests {
             Arc::clone(&daemon),
         ));
         let (control, _control_rx) = control_channel();
-        let old = load_src(old_src);
+        let old = load_installed(&main_file(old_src));
         // The daemon's own boot seed, in config order — what the registry starts as.
         let registry = sandbox_registry(&old.sandboxes);
         let seed: Vec<ServiceState> = old
@@ -4369,15 +4507,21 @@ mod tests {
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
         format!(
-            r#"
-            service bosse {{
+            r#"package main
+
+            bosse :: service(interval) {{
+              every     {every}
               instances auto
-              trigger interval {{ every "{every}" }}
-              run {{ run_cmd "true" }}
+              on_run() {{
+                $ true
+              }}
             }}
-            service zulu {{
-              trigger interval {{ every "9m" }}
-              run {{ run_cmd "true" }}
+
+            zulu :: service(interval) {{
+              every 9m
+              on_run() {{
+                $ true
+              }}
             }}
             "#
         )
@@ -4402,10 +4546,8 @@ mod tests {
     /// snapshots, where [`reload_order_with_a_live_ephemeral`] hands back only their names.
     /// No pool and no live copy: the question here is what a surviving service's card reads
     /// after the reload, not where it sorts.
-    fn reload_cards_with_a_live_host(old_src: &str, new_src: &str) -> Vec<ServiceState> {
-        let dir = tempfile::TempDir::new().unwrap();
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(&path, new_src).expect("write config");
+    fn reload_cards_with_a_live_host(old: &Tree, new: &Tree) -> Vec<ServiceState> {
+        let (dir, path) = write_tree(new);
         let daemon = Arc::new(DaemonLog::disabled());
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
@@ -4413,7 +4555,7 @@ mod tests {
             Arc::clone(&daemon),
         ));
         let (control, _control_rx) = control_channel();
-        let old = load_src(old_src);
+        let old = load_installed(old);
         // The daemon's own boot seed, in config order — what the registry starts as.
         let registry = sandbox_registry(&old.sandboxes);
         let seed: Vec<ServiceState> = old
@@ -4469,16 +4611,16 @@ mod tests {
                 .clone()
         };
         let recoloured = reload_cards_with_a_live_host(
-            &cosmetic_fixture(None, None, "1m"),
-            &cosmetic_fixture(Some("🚀"), None, "1m"),
+            &cosmetic_fixture(None, None),
+            &cosmetic_fixture(Some("🚀"), None),
         );
         assert_eq!(
-            card(&recoloured, "lun::vendor::refine").icon,
+            card(&recoloured, "lun.refine").icon,
             "🚀",
             "a late attach reads the icon the reload added, with no daemon restart",
         );
         assert_eq!(
-            card(&recoloured, "lun::bänke").icon,
+            card(&recoloured, "lun.sweep").icon,
             "🧹",
             "an untouched sibling keeps its own glyph",
         );
@@ -4486,22 +4628,6 @@ mod tests {
             card(&recoloured, "keeper").icon,
             "🔹",
             "…and one that names no icon keeps the default",
-        );
-        // The same seam for the other cosmetic road, the respelled cadence: the list cell a
-        // late attach draws reads the value as written in the file it just reloaded.
-        let respelled = reload_cards_with_a_live_host(
-            &cosmetic_fixture(Some("🚀"), None, "1m"),
-            &cosmetic_fixture(Some("🚀"), None, "60s"),
-        );
-        assert_eq!(
-            card(&respelled, "lun::vendor::refine").trigger_label,
-            "Every 60s",
-            "a late attach reads the respelled cadence, not the boot seed's `Every 1m`",
-        );
-        assert_eq!(
-            card(&respelled, "lun::bänke").trigger_label,
-            "Daily at 02:00",
-            "an untouched sibling's cell is unmoved",
         );
     }
 
@@ -4518,12 +4644,12 @@ mod tests {
         //    attached client folds.
         //  - late-attach is `reload_cards_with_a_live_host`'s registry card, which is what
         //    `SocketHost` hands a client that connects after the reload.
-        let old_src = cosmetic_fixture(Some("🚀"), None, "1m");
-        let new_src = cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION), "1m");
+        let old_src = cosmetic_fixture(Some("🚀"), None);
+        let new_src = cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION));
 
         let broadcast = wire_drift(
-            &load_src(&old_src),
-            &load_src(&new_src),
+            &load_tree(&old_src),
+            &load_tree(&new_src),
             &[],
             &ProviderRegistry::builtin(),
         );
@@ -4536,8 +4662,8 @@ mod tests {
                 .clone()
         };
 
-        let across = card(&broadcast, "lun::vendor::refine").description;
-        let after = card(&registry, "lun::vendor::refine").description;
+        let across = card(&broadcast, "lun.refine").description;
+        let after = card(&registry, "lun.refine").description;
         assert_eq!(
             across, after,
             "the two attach roads must read one sentence, or the page says different \
@@ -4550,7 +4676,7 @@ mod tests {
         // The controls: neither sibling was described, so both read `""` on the road that
         // carries them — the untouched siblings never drift at all, so only the registry
         // (which holds every service) can speak for them.
-        for name in ["lun::bänke", "keeper"] {
+        for name in ["lun.sweep", "keeper"] {
             assert_eq!(
                 card(&registry, name).description,
                 "",
@@ -4559,7 +4685,7 @@ mod tests {
         }
         assert_eq!(
             drifted_names(&broadcast),
-            ["lun::vendor::refine"],
+            ["lun.refine"],
             "…and neither sibling is even pushed",
         );
     }
@@ -4570,29 +4696,23 @@ mod tests {
         // *stop* taking the fast path — it is applied, counted and named — while restaging
         // nothing, because the engine's recipe has no icon and no rendered cadence in it.
         // The running service keeps running on the recipe it was armed with.
-        let running = ["lun::vendor::refine"];
+        let running = ["lun.refine"];
         for (what, old, new) in [
             (
                 "an added icon",
-                cosmetic_fixture(None, None, "1m"),
-                cosmetic_fixture(Some("🚀"), None, "1m"),
-            ),
-            (
-                "a respelled cadence",
-                cosmetic_fixture(Some("🚀"), None, "1m"),
-                cosmetic_fixture(Some("🚀"), None, "60s"),
+                cosmetic_fixture(None, None),
+                cosmetic_fixture(Some("🚀"), None),
             ),
             (
                 "an added description",
-                cosmetic_fixture(Some("🚀"), None, "1m"),
-                cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION), "1m"),
+                cosmetic_fixture(Some("🚀"), None),
+                cosmetic_fixture(Some("🚀"), Some(ADVERSARIAL_DESCRIPTION)),
             ),
         ] {
             let (commands, log) = reload_run(&old, &new, &running, |_| {});
             assert!(
-                log.iter().any(|l| l.contains(
-                    "Service `lun::vendor::refine` display changed; applied (no restart needed)"
-                )),
+                log.iter().any(|l| l
+                    .contains("Service `lun.refine` display changed; applied (no restart needed)")),
                 "{what} must name the service it repainted; log={log:?}",
             );
             assert!(
@@ -4611,10 +4731,12 @@ mod tests {
             );
         }
         // The control: a genuine no-op still short-circuits, and says so.
-        let src = cosmetic_fixture(Some("🚀"), None, "1m");
+        let src = cosmetic_fixture(Some("🚀"), None);
         let (commands, log) = reload_run(
             &src,
-            &format!("# the operator reflowed a comment\n{src}\n"),
+            &edit_main(&src, |main| {
+                format!("// the operator reflowed a comment\n{main}\n")
+            }),
             &running,
             |_| {},
         );
@@ -4628,11 +4750,14 @@ mod tests {
             "…and names nothing as repainted; log={log:?}",
         );
         assert!(commands.is_empty(), "commands={commands:?}");
-        // The other family: a top-level edit no service's effective definition reaches
-        // *is* applied — the config-of-record swaps — so it must not claim "no changes".
+        // The other family: a top-level edit no service's effective definition reaches (an
+        // agent nothing sends to) *is* applied — the config-of-record swaps — so it must not
+        // claim "no changes".
         let (commands, log) = reload_run(
             &src,
-            &format!("top {{ endpoint \"127.0.0.1:39999\" }}\n{src}"),
+            &edit_main(&src, |main| {
+                format!("{main}\nspare :: agent(claude) {{\n  model \"opus\"\n}}\n")
+            }),
             &running,
             |_| {},
         );
@@ -4755,11 +4880,11 @@ mod tests {
         let commands = reload_commands(
             &drift_fixture(false, OLD_INIT),
             &drift_fixture(false, NEW_INIT),
-            &["infra::keeper"],
+            &["infra.keeper"],
         );
         assert_eq!(
             commands,
-            vec!["Restage:infra::mongo".to_string()],
+            vec!["Restage:infra.mongo".to_string()],
             "a changed non-running service must be staged onto its new recipe, and nothing else",
         );
     }
@@ -4772,11 +4897,11 @@ mod tests {
         let commands = reload_commands(
             &drift_fixture(true, OLD_INIT),
             &drift_fixture(true, NEW_INIT),
-            &["infra::keeper"],
+            &["infra.keeper"],
         );
         assert_eq!(
             commands,
-            vec!["Restage:infra::mongo".to_string()],
+            vec!["Restage:infra.mongo".to_string()],
             "a parked `autostart true` service must be staged but never started by a reload",
         );
     }
@@ -4784,16 +4909,20 @@ mod tests {
     #[test]
     fn a_reload_never_starts_an_added_autostart_service() {
         // The add is an `Insert` and nothing else, whatever the service's resolved
-        // `autostart` — `infra::mongo` is `autostart true` here and `infra::keeper` takes
+        // `autostart` — `infra.mongo` is `autostart true` here and `infra.keeper` takes
         // the default (also true), so both would have been armed before this fix.
         // `autostart` means "armed when afkd starts", and boot's `arm_all` is its only
         // reader; a later `Start` from the operator is what arms a reload-added service.
-        let commands = reload_commands("", &drift_fixture(true, OLD_INIT), &[]);
+        let commands = reload_commands(
+            &main_file("package main\n"),
+            &drift_fixture(true, OLD_INIT),
+            &[],
+        );
         assert_eq!(
             commands,
             vec![
-                "Insert:infra::keeper".to_string(),
-                "Insert:infra::mongo".to_string()
+                "Insert:infra.keeper".to_string(),
+                "Insert:infra.mongo".to_string()
             ],
             "a reload-added service must be inserted parked, never started",
         );
@@ -4807,15 +4936,18 @@ mod tests {
         // one under a name no config mentions. Now: one `Insert` for the new name (parked,
         // so not a second instance) and nothing at all for the orphan (its run is its own,
         // possibly mid-run — the card's non-goal).
-        let renamed = drift_fixture(true, OLD_INIT).replace("infra::mongo", "infra::discuss");
+        let renamed: Tree = drift_fixture(true, OLD_INIT)
+            .into_iter()
+            .map(|(rel, text)| (rel, text.replace("mongo ::", "discuss ::")))
+            .collect();
         let commands = reload_commands(
             &drift_fixture(true, OLD_INIT),
             &renamed,
-            &["infra::keeper", "infra::mongo"],
+            &["infra.keeper", "infra.mongo"],
         );
         assert_eq!(
             commands,
-            vec!["Insert:infra::discuss".to_string()],
+            vec!["Insert:infra.discuss".to_string()],
             "a rename must leave exactly one live instance: the new name parked, the orphan untouched",
         );
     }
@@ -4826,13 +4958,13 @@ mod tests {
         // every re-arm the daemon refuses. Three legs over ONE drift fixture, so the wording
         // is read off the same input and only the service's lifecycle differs.
         let (old, new) = (drift_fixture(true, OLD_INIT), drift_fixture(true, NEW_INIT));
-        let running = ["infra::keeper", "infra::mongo"];
+        let running = ["infra.keeper", "infra.mongo"];
         const POISON_LINE: &str = "staged, but the service is force-abandoned — it adopts the \
                                    new config once its thread finishes";
 
         // 1. Plainly running: today's wording, the control.
         let (commands, log) = reload_run(&old, &new, &running, |_| {});
-        assert_eq!(commands, vec!["Restage:infra::mongo".to_string()]);
+        assert_eq!(commands, vec!["Restage:infra.mongo".to_string()]);
         assert!(
             log.iter().any(|l| l.contains("staged (restart to adopt)")),
             "a re-armable running service still hears the ordinary advice; log={log:?}"
@@ -4842,11 +4974,11 @@ mod tests {
         // proves the name stayed in `running_snapshot`), but the advice names what it can
         // actually do — wait for the thread.
         let (commands, log) = reload_run(&old, &new, &running, |r| {
-            r.service_abandoned("infra::mongo", FORCE_ABANDON_REASON);
+            r.service_abandoned("infra.mongo", FORCE_ABANDON_REASON);
         });
         assert_eq!(
             commands,
-            vec!["Restage:infra::mongo".to_string()],
+            vec!["Restage:infra.mongo".to_string()],
             "the poison changes the wording, never the staging",
         );
         assert!(
@@ -4862,10 +4994,10 @@ mod tests {
         // it leaves the running set and its verdict moves to the non-running `changed` arm —
         // whose ordinary wording is the honest one for a parked service.
         let (commands, log) = reload_run(&old, &new, &running, |r| {
-            r.service_abandoned("infra::mongo", FORCE_ABANDON_REASON);
-            r.service_paused("infra::mongo", true);
+            r.service_abandoned("infra.mongo", FORCE_ABANDON_REASON);
+            r.service_paused("infra.mongo", true);
         });
-        assert_eq!(commands, vec!["Restage:infra::mongo".to_string()]);
+        assert_eq!(commands, vec!["Restage:infra.mongo".to_string()]);
         assert!(
             log.iter()
                 .any(|l| l.contains("applied (takes effect on next start)")),
@@ -4880,23 +5012,35 @@ mod tests {
 
     /// Anything that reads `autostart` at reload time diverges on this input; nothing that
     /// parks unconditionally does.
-    const PARKED_ADD_FIXTURE: &str = r#"
-        service lun::vendor::refine {
-          work_dir "/repo"
-          icon "🛠️"
-          trigger interval { every "1m..3m" }
-          init { run_cmd "docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0" }
-          run { run_cmd "mongosh --quiet --eval 'db.serverStatus().uptime'" }
-        }
-        "#;
+    fn parked_add_fixture() -> Tree {
+        vec![
+            ("daemon.afkd", "package main\n\nimport \"lun\"\n".to_string()),
+            (
+                "lun/lun.afkd",
+                r#"package lun
+
+                refine :: service(interval) {
+                  every    1m to 3m
+                  work_dir "/repo"
+                  icon     "🛠️"
+                  on_start() {
+                    $ docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0
+                  }
+                  on_run() {
+                    $ mongosh --quiet --eval 'db.serverStatus().uptime'
+                  }
+                }
+                "#
+                .to_string(),
+            ),
+        ]
+    }
 
     /// Reload an empty config-of-record onto `src` with a real status snapshot attached,
     /// and return the coarse `state` `afkd status` reads back for `name` — through the
     /// on-disk file, the way the reader gets it.
-    fn reloaded_status_state(src: &str, name: &str) -> String {
-        let dir = tempfile::TempDir::new().unwrap();
-        let config_path = dir.path().join("afkd.conf");
-        std::fs::write(&config_path, src).expect("write config");
+    fn reloaded_status_state(files: &Tree, name: &str) -> String {
+        let (dir, config_path) = write_tree(files);
         let status_path = dir.path().join("status.json");
         let daemon = Arc::new(DaemonLog::disabled());
         let reporter = Arc::new(HeadlessReporter::new(
@@ -4911,7 +5055,7 @@ mod tests {
         )));
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord {
-            config: load_src(""),
+            config: load_installed(&main_file("package main\n")),
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;
@@ -4953,8 +5097,8 @@ mod tests {
         // They used to diverge the moment `autostart` defaulted on: the wire said `starting`
         // and, with no `Start` to follow, sat there forever. Assert they read the same value
         // over one shared fixture, not two hand-written strings.
-        let config = load_src(PARKED_ADD_FIXTURE);
-        let name = "lun::vendor::refine";
+        let config = load_tree(&parked_add_fixture());
+        let name = "lun.refine";
         let wire = added_service_states(
             &config,
             &[name.to_string()],
@@ -4964,7 +5108,7 @@ mod tests {
         let wire_state = &wire.first().expect("added seed built").state;
         assert_eq!(
             wire_state,
-            &reloaded_status_state(PARKED_ADD_FIXTURE, name),
+            &reloaded_status_state(&parked_add_fixture(), name),
             "the `afkd top` wire seed and the `afkd status` seed must agree on an added \
              service's coarse state",
         );
@@ -4975,18 +5119,20 @@ mod tests {
         let seed = wire.first().expect("added seed built");
         assert_eq!(seed.name, name);
         assert_eq!(seed.icon, "🛠️");
-        assert_eq!(seed.group, "lun::vendor");
+        assert_eq!(seed.group, "lun");
         assert_eq!(seed.trigger_label, "Every 1m..3m");
     }
 
-    /// A `bind { … }` block with `settings` spliced in, beside the drift fixture's two
+    /// A `daemon { … }` block with `settings` spliced in, beside the drift fixture's two
     /// services — so every reload below reaches the applied arm through a *real* config,
-    /// with the block sitting where an operator writes it: at the top of the file.
-    fn bind_fixture(block: &str, init: &str) -> String {
-        format!("{block}\n{}", drift_fixture(false, init))
+    /// with the block sitting where an operator writes it: in the entry file.
+    fn bind_fixture(block: &str, init: &str) -> Tree {
+        edit_main(&drift_fixture(false, init), |main| {
+            format!("{main}\n{block}\n")
+        })
     }
 
-    const BIND_A: &str = "bind {\n  listen \"127.0.0.1:8788\"\n  password \"a\"\n}";
+    const BIND_A: &str = "daemon {\n  listen   \"127.0.0.1:8788\"\n  password \"a\"\n}";
 
     /// An edit inside the `bind` block is noticed and reported. Every shape
     /// the block can drift by — the password rotated, the listen address moved, the
@@ -5003,17 +5149,17 @@ mod tests {
             (
                 "the password changed",
                 BIND_A,
-                "bind {\n  listen \"127.0.0.1:8788\"\n  password \"b\"\n}",
+                "daemon {\n  listen   \"127.0.0.1:8788\"\n  password \"b\"\n}",
             ),
             (
                 "the listen address changed",
                 BIND_A,
-                "bind {\n  listen \"0.0.0.0:9999\"\n  password \"a\"\n}",
+                "daemon {\n  listen   \"0.0.0.0:9999\"\n  password \"a\"\n}",
             ),
             (
                 "the password opted out",
                 BIND_A,
-                "bind {\n  listen \"127.0.0.1:8788\"\n  password none\n}",
+                "daemon {\n  listen   \"127.0.0.1:8788\"\n  password none\n}",
             ),
             ("the block appeared", "", BIND_A),
             ("the block disappeared", BIND_A, ""),
@@ -5022,7 +5168,7 @@ mod tests {
             let (_, log) = reload_run(
                 &bind_fixture(old, OLD_INIT),
                 &bind_fixture(new, OLD_INIT),
-                &["infra::keeper"],
+                &["infra.keeper"],
                 |_| {},
             );
             assert!(
@@ -5038,7 +5184,7 @@ mod tests {
     /// rather than passing vacuously on the `behaves_the_same` fast path.
     #[test]
     fn a_reload_that_leaves_bind_alone_logs_no_bind_line() {
-        let moved = format!("# the dashboard endpoint\n{BIND_A} ;");
+        let moved = format!("// the dashboard endpoint\n{BIND_A}");
         let rows: [(&str, &str, &str); 3] = [
             ("present and identical", BIND_A, BIND_A),
             ("absent from both", "", ""),
@@ -5048,12 +5194,12 @@ mod tests {
             let (commands, log) = reload_run(
                 &bind_fixture(old, OLD_INIT),
                 &bind_fixture(new, NEW_INIT),
-                &["infra::keeper"],
+                &["infra.keeper"],
                 |_| {},
             );
             assert_eq!(
                 commands,
-                vec!["Restage:infra::mongo".to_string()],
+                vec!["Restage:infra.mongo".to_string()],
                 "{what}: the service edit must still land, or the row proves nothing",
             );
             assert!(
@@ -5071,11 +5217,11 @@ mod tests {
         let commands = reload_commands(
             &drift_fixture(false, OLD_INIT),
             &drift_fixture(false, NEW_INIT),
-            &["infra::keeper", "infra::mongo"],
+            &["infra.keeper", "infra.mongo"],
         );
         assert_eq!(
             commands,
-            vec!["Restage:infra::mongo".to_string()],
+            vec!["Restage:infra.mongo".to_string()],
             "a changed running service must be staged exactly once and never bounced",
         );
     }
@@ -5088,7 +5234,7 @@ mod tests {
         let commands = reload_commands(
             &drift_fixture(false, OLD_INIT),
             &drift_fixture(true, OLD_INIT),
-            &["infra::keeper", "infra::mongo"],
+            &["infra.keeper", "infra.mongo"],
         );
         assert!(
             commands.is_empty(),

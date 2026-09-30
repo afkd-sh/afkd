@@ -38,12 +38,11 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use afkd_config::{
-    semantically_eq, variant_name, AgentOverride, Config, ConfigLoader, MemoryLoader, Step,
-};
+use afkd_config::{semantically_eq, variant_name, AgentOverride, Config, Step};
 
 use super::{effective_def, ConfigOfRecord, OrphanStash, Reconcile};
 use crate::factories::BuiltinSchema;
+use crate::testconfig::v1::{load_files, load_src};
 
 // --- Fixtures and the one assertion helper ----------------------------------
 
@@ -61,24 +60,6 @@ fn reconcile(old: &ConfigOfRecord, new: &Config, running: &HashSet<String>) -> R
 /// style axis rewrites an opaque trigger scalar that is span-equal only after canonicalization.
 fn behaves_the_same(a: &Config, b: &Config) -> bool {
     super::behaves_the_same(a, b, &BuiltinSchema)
-}
-
-fn load_src(src: &str) -> Config {
-    load_files(&[("afkd.conf", src)])
-}
-
-/// Load a multi-file config; `files[0]` is the root.
-fn load_files(files: &[(&str, &str)]) -> Config {
-    let mut loader = MemoryLoader::new();
-    for (name, src) in files {
-        loader = loader.with(name, *src);
-    }
-    let root = files[0].0;
-    ConfigLoader::builder()
-        .loader(loader)
-        .root(root)
-        .load()
-        .expect("fixture must be a valid config")
 }
 
 /// The realistic running set: the *old* config's service names — only a service that was

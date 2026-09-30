@@ -4666,21 +4666,17 @@ mod tests {
     /// Build a [`StopEdge`]. The stashed defs are the **real**
     /// [`crate::reconcile::EffectiveDef`]s the reload path stores, computed from a loaded
     /// config by the same `effective_def` — not a stand-in — so the stash under test holds
-    /// what the daemon's really holds.
+    /// what the daemon's really holds. On v1: the stashed names are the shared orphan-group
+    /// snapshot's n-level `::` identities (`gamla::djup::清理`), which v2's flat packages
+    /// cannot spell.
     fn stop_edge(stashed: &[&str]) -> StopEdge {
-        use afkd_config::{ConfigLoader, MemoryLoader};
-
         let src: String = stashed
             .iter()
             .map(|name| {
                 format!("service {name} {{ trigger interval {{ every 1h }} run {{ run_cmd \"true\" }} }}\n")
             })
             .collect();
-        let config = ConfigLoader::builder()
-            .loader(MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .expect("the fixture config loads");
+        let config = crate::testconfig::v1::load_src(&src);
         let defs = stashed
             .iter()
             .map(|name| {
@@ -7411,14 +7407,10 @@ mod tests {
     /// the framing, never the probes; `crates/cli/tests/e2e_doctor.rs` drives a config that
     /// really probes.
     fn probeless_config() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(
-            &path,
-            "service noop {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-        )
-        .unwrap();
-        (dir, path)
+        crate::testconfig::write_tree(&[(
+            "daemon.afkd",
+            "package main\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
+        )])
     }
 
     #[test]
@@ -7610,7 +7602,7 @@ mod tests {
             })
         );
 
-        let gone = _config_dir.path().join("gone.conf");
+        let gone = _config_dir.path().join("gone.afkd");
         let sentence = crate::doctor(&gone, &crate::ProviderRegistry::builtin())
             .unwrap_err()
             .to_string();
@@ -7715,27 +7707,26 @@ mod tests {
 
     // --- ADR-0079 §2g: the served config validation ---------------------------------------
 
-    /// A root config that `include`s a **broken** fragment, in a fresh tempdir — the shape that
-    /// makes the served card carry everything a trivial one would not: an `(included by …)`
-    /// trail, a warning beside an error, and a verdict naming a file other than the root.
-    /// Returns the tempdir (which must outlive the daemon reading it) and the root's path.
+    /// An entry file that imports a **broken** package, in a fresh tempdir — the shape that
+    /// makes the served card carry everything a trivial one would not: a warning beside an
+    /// error, wide text on the faulting line, and a verdict naming a file other than the
+    /// root. Returns the tempdir (which must outlive the daemon reading it) and the entry's
+    /// path.
     fn faulty_config() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            dir.path().join("inner.conf"),
-            "service München::部署 {\n  trigger interval { every 1h }\n  \
-             run { run_agent nonexistent-agent-name }\n}\n",
-        )
-        .unwrap();
-        let path = dir.path().join("afkd.conf");
-        std::fs::write(
-            &path,
-            "bind {\n  listen \"127.0.0.1:8799\"\n  password none\n}\n\n\
-             include \"inner.conf\"\n\n\
-             service noop {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-        )
-        .unwrap();
-        (dir, path)
+        crate::testconfig::write_tree(&[
+            (
+                "daemon.afkd",
+                "package main\n\nimport \"inner\"\n\n\
+                 daemon {\n  listen   \"127.0.0.1:8799\"\n  password none\n}\n\n\
+                 noop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
+            ),
+            (
+                "inner/inner.afkd",
+                "package inner\n\n\
+                 deploy :: service(interval) {\n  every 1h\n  description \"München 部署\"\n  \
+                 on_run() {\n    nonexistent_agent_name <- \"東京 デプロイ\"\n  }\n}\n",
+            ),
+        ])
     }
 
     #[test]
