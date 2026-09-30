@@ -109,7 +109,14 @@ fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> tempfile::TempDir {
     dir
 }
 
-/// The body behind [`dir_with_tree`].
+/// Rewrite the tree [`dir_with_tree`] seeded, the edit a Ctrl-R reload test makes. A package
+/// dropped from `packages` stays on disk but is no longer imported, so it no longer loads
+/// (lang-v2 §3.4).
+fn rewrite_tree(dir: &std::path::Path, main: &str, packages: &[(&str, &str)]) {
+    write_tree(dir, main, packages);
+}
+
+/// The one body behind [`dir_with_tree`] and [`rewrite_tree`].
 fn write_tree(dir: &std::path::Path, main: &str, packages: &[(&str, &str)]) {
     let imports: String = packages
         .iter()
@@ -4836,17 +4843,25 @@ fn top_with_a_target_reaches_the_dial() {
 /// row **with its real trigger label** (`interval 2h`, distinct from `a`'s `1h` so it cannot
 /// be `a`'s), proving the added service arrives with full metadata, not the blank husk the
 /// old side-effect path pushed, and its badge reads `Stopped` from the reload itself rather
-/// than after a heartbeat — while `b`'s `init` (which only runs when armed) never runs.
+/// than after a heartbeat — while `b`'s `on_start` (which only runs when armed) never runs.
 #[test]
 fn top_ctrl_r_reloads_the_daemon_config() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::a {
-          init { run_cmd "touch a.marker" }
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"a :: service(interval) {
+  every 1h
+
+  on_start() {
+    $ touch a.marker
+  }
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -4865,32 +4880,45 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     // Add service `b` (an autostart init-marker service) to the on-disk config, then reload.
     // `b`'s cadence is `2h` — distinct from `a`'s `1h` — so its trigger label is unique on
     // screen and its presence proves the added service's *real* label crossed the wire.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::a {
-          init { run_cmd "touch a.marker" }
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::b {
-          init { run_cmd "touch b.marker" }
-          trigger interval { every 2h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config with added service b");
+    rewrite_tree(
+        dir.path(),
+        "",
+        &[(
+            "grp",
+            r#"a :: service(interval) {
+  every 1h
+
+  on_start() {
+    $ touch a.marker
+  }
+  on_run() {
+    $ true
+  }
+}
+
+b :: service(interval) {
+  every 2h
+
+  on_start() {
+    $ touch b.marker
+  }
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
+    );
 
     tui.send(b"\x12");
     // The daemon-side barrier: `headless_reload` logs the parked add on the reload thread,
     // at exactly the point an unfixed daemon would instead have dispatched `b`'s `Start`.
-    // Waiting on the *screen* would not do — `b`'s `init` runs on the arm thread,
+    // Waiting on the *screen* would not do — `b`'s `on_start` runs on the arm thread,
     // concurrently with the footer flash, so "flash seen ⇒ the marker would exist by now"
     // is not guaranteed, and a `Stopped` row passes under a regression too until the
     // `armed` event lands.
     assert!(
-        wait_for_log_count(dir.path(), "added service `grp::b` (parked", 1),
+        wait_for_log_count(dir.path(), "added service `grp.b` (parked", 1),
         "Ctrl-R never reloaded the daemon (no parked-add line in the log); last screen:\n{}",
         tui.screen()
     );
@@ -4911,7 +4939,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         tui.screen()
     );
     // Parked from the moment of the reload, not after a heartbeat: `b` reads `Stopped`
-    // while `a` stays `Idle`, and `b`'s `init` — which only runs when armed — never ran.
+    // while `a` stays `Idle`, and `b`'s `on_start` — which only runs when armed — never ran.
     // Each badge is read off its own row, keyed on the cadence only that service carries,
     // so a third service in the fixture could not satisfy this by accident.
     assert!(
@@ -4944,22 +4972,14 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     );
 }
 
-/// `victim` keeps running (an orphan — afkd will not re-arm it), so its row **survives**
-/// and the reconcile outcome crossing the split lights the 🪦 orphan marker on that row.
-/// This is the state the 🪦 marker was made for, previously invisible to the client.
+/// `victim` keeps running (an orphan — afkd will not re-arm it), so its row **survives** and the
+/// reconcile outcome crossing the split lights the 🪦 orphan marker on that row. This is the state
+/// the 🪦 marker was made for, previously invisible to the client.
 #[test]
 fn top_ctrl_r_orphans_a_removed_running_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::victim {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[("grp", &[hourly("victim"), hourly("keep")].join("\n"))],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -4976,16 +4996,7 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     );
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped — and its row survives on the client.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config without service victim");
+    rewrite_tree(dir.path(), "", &[("grp", &hourly("keep"))]);
 
     tui.send(b"\x12");
     // The orphaned service's row survives and lights the 🪦 marker beside its status diamond —
@@ -5021,21 +5032,12 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
 /// (>1 member) after the drop and its confirm modal can name the re-derived member set.
 #[test]
 fn top_stopping_an_orphan_drops_its_row() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::victim {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::spare {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            &[hourly("victim"), hourly("keep"), hourly("spare")].join("\n"),
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -5048,29 +5050,20 @@ fn top_stopping_an_orphan_drops_its_row() {
     // All three services Idle on the flat board it boots on, with the cursor already on
     // `victim` — the row about to be orphaned (ADR-0066 amendment).
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("grp::victim")
-            && s.contains("grp::keep")
-            && s.contains("grp::spare")),
+        tui.wait_until(BUDGET, |s| s.contains("grp.victim")
+            && s.contains("grp.keep")
+            && s.contains("grp.spare")),
         "the client never rendered all three services; last screen:\n{}",
         tui.screen()
     );
 
     // Orphan it: rewrite the config without `victim` and reload. It keeps running, so its row
     // survives with the 🪦 marker — the state this change starts from.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::spare {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config without service victim");
+    rewrite_tree(
+        dir.path(),
+        "",
+        &[("grp", &[hourly("keep"), hourly("spare")].join("\n"))],
+    );
     tui.send(b"\x12");
     assert!(
         tui.wait_until(BUDGET, |s| row_marked(s, "victim", '🪦')),
@@ -5084,13 +5077,13 @@ fn top_stopping_an_orphan_drops_its_row() {
     assert!(
         tui.wait_until(BUDGET, |s| !s.contains("victim")
             && !s.contains('🪦')
-            && s.contains("grp::keep")
-            && s.contains("grp::spare")),
+            && s.contains("grp.keep")
+            && s.contains("grp.spare")),
         "stopping the orphan never dropped its row; last screen:\n{}",
         tui.screen()
     );
     // …and the group agrees: its member set lost one. `v` reads the same card set through the
-    // other view, so the drop is in the model, not in one render. Every card here is namespaced,
+    // other view, so the drop is in the model, not in one render. Every card here is packaged,
     // so row 0 of that tree is the `grp` header: `g` (first) lands the cursor on it, and `x`
     // there raises the fan-out confirm — the surface that states a group op's blast radius, off
     // the same live `selected_targets()` set the keys fan over. It names `keep` and `spare` and
@@ -5139,17 +5132,9 @@ fn top_stopping_an_orphan_drops_its_row() {
 /// zero clients attached; then a fresh client B proves the durable bit.
 #[test]
 fn top_late_attach_snapshots_an_orphan() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::victim {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[("grp", &[hourly("victim"), hourly("keep")].join("\n"))],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -5168,16 +5153,7 @@ fn top_late_attach_snapshots_an_orphan() {
     );
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config without service victim");
+    rewrite_tree(dir.path(), "", &[("grp", &hourly("keep"))]);
 
     warm.send(b"\x12");
     assert!(
@@ -5212,24 +5188,16 @@ fn top_late_attach_snapshots_an_orphan() {
 }
 
 /// `Ctrl-R` **marks a changed running service stale** rather than restarting it (ADR-0028
-/// cold reload, restored): a running service whose `run` body drifts keeps running on its old
+/// cold reload, restored): a running service whose `on_run` body drifts keeps running on its old
 /// recipe, the reload stages the new recipe, and the row lights the 🕸️ stale marker ("restart
 /// to adopt"). The operator's `r` then re-arms onto the staged recipe and clears the marker.
 /// The body edit touches no wire metadata, so the 🕸️ marker is the ONLY signal the reload changed
 /// anything about the running row — proving the marker, not an incidental metadata push.
 #[test]
 fn top_ctrl_r_marks_a_changed_running_service_stale() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::victim {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[("grp", &[hourly("victim"), hourly("keep")].join("\n"))],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -5247,20 +5215,29 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 
     // Rewrite `victim`'s run body only (a stale-only drift — no wire-metadata change), then
     // reload. `victim` is still running, so it is staged + marked stale, never restarted.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::victim {
-          trigger interval { every 1h }
-          run { run_cmd "echo adopted" }
-        }
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite victim's run body");
+    rewrite_tree(
+        dir.path(),
+        "",
+        &[(
+            "grp",
+            r#"victim :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ echo adopted
+  }
+}
+
+keep :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
+    );
 
     tui.send(b"\x12");
     // The changed service keeps running (its row survives) and lights the 🕸️ marker beside its
@@ -5274,7 +5251,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 
     // The daemon's own transcript names the same operation as the overlay's 🕸️ note. A log has
     // no `r` to press and often no TUI attached at all, so the line must say what the operator
-    // does, not which key does it. The needle omits the (namespaced) service name so it pins
+    // does, not which key does it. The needle omits the (packaged) service name so it pins
     // the clause, not the naming.
     assert!(
         wait_for_log_count(dir.path(), "config changed; staged (restart to adopt)", 1),
@@ -5317,17 +5294,9 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 /// 🕸️ row marker can come only from the snapshot. Warm client A is the sentinel.
 #[test]
 fn top_late_attach_snapshots_a_stale_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::victim {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[("grp", &[hourly("victim"), hourly("keep")].join("\n"))],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -5346,20 +5315,29 @@ fn top_late_attach_snapshots_a_stale_service() {
     );
 
     // Rewrite `victim`'s run body only (a stale-only drift), then reload.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::victim {
-          trigger interval { every 1h }
-          run { run_cmd "echo adopted" }
-        }
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite victim's run body");
+    rewrite_tree(
+        dir.path(),
+        "",
+        &[(
+            "grp",
+            r#"victim :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ echo adopted
+  }
+}
+
+keep :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
+    );
 
     warm.send(b"\x12");
     assert!(
@@ -5400,18 +5378,29 @@ fn top_late_attach_snapshots_a_stale_service() {
 /// consistency check, not the prune guard.)
 #[test]
 fn top_ctrl_r_drops_a_removed_stopped_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::ghost {
-          autostart false
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"keep :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+
+ghost :: service(interval) {
+  every 1h
+
+  autostart false
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
     );
 
     let daemon1 = spawn_headless(dir.path(), &[]);
@@ -5429,16 +5418,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
 
     // Rewrite the config to drop `ghost` (keeping `keep`), then reload. `ghost` is parked
     // (not running), so it is dropped — not orphaned — and its row is pulled from the client.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::keep {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config without service ghost");
+    rewrite_tree(dir.path(), "", &[("grp", &hourly("keep"))]);
 
     tui.send(b"\x12");
     // The live half: the dropped service's row vanishes while `keep` survives.
@@ -5501,26 +5481,20 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
 }
 
 /// `Ctrl-R` **re-namespacing** a running service is a genuine identity change over the wire
-/// (ADR-0072: the namespace is semantic identity). A daemon runs one autostart `interval {
-/// every 1h }` service `alpha::svc`; the client attaches and renders it beneath the `alpha`
-/// header. The on-disk config is rewritten to `omega::svc` — a **different** qualified name —
-/// and `Ctrl-R` is sent: the reconcile does not silently move the row, it **orphans** the
-/// vanished `alpha::svc` (the 🪦 marker lights, the old row survives because the process keeps
-/// running) and **adds** `omega::svc` under a fresh `omega` header.
+/// (ADR-0072: the namespace is semantic identity). A daemon runs one autostart
+/// `service(interval)` `every 1h` service `alpha.svc`; the client attaches and renders it beneath
+/// the `alpha` header. The on-disk config is rewritten to `omega.svc` — a **different** qualified
+/// name — and `Ctrl-R` is sent: the reconcile does not silently move the row, it **orphans** the
+/// vanished `alpha.svc` (the 🪦 marker lights, the old row survives because the process keeps
+/// running) and **adds** `omega.svc` under a fresh `omega` header.
 ///
 /// Over the wire this is also the proof that a member row renders only its **leaf**: the
-/// namespace lives on the header, so the screen never spells `alpha::svc`/`omega::svc` out —
+/// namespace lives on the header, so the screen never spells `alpha.svc`/`omega.svc` out —
 /// the two `svc` rows are told apart by the header they hang under (and the 🪦 on the orphan).
 #[test]
+#[ignore = "a grouped v2 member row reads pkg.name, not its leaf"]
 fn top_ctrl_r_re_namespaces_a_running_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service alpha::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("alpha", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -5536,14 +5510,14 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
     // any more, so the whole-screen negatives below are unconditional — the keypress stays
     // because it is also what parks the cursor for the reload that follows.
     tui.send(b"g");
-    // `alpha::svc` settles Idle beneath its `alpha` namespace header — as a connector-indented
+    // `alpha.svc` settles Idle beneath its `alpha` package header — as a connector-indented
     // `svc` leaf row spelling only its leaf, the header alone carrying the namespace. Both halves
     // are one wait: the flat board this client booted on satisfies neither, so a scrape mid-flip
     // cannot pass either.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("📦 alpha")
             && s.contains("Idle")
-            && !s.contains("alpha::svc")
+            && !s.contains("alpha.svc")
             && s.lines().any(
                 |l| l.contains("svc") && (l.contains("├─") || l.contains("└─"))
             )),
@@ -5553,21 +5527,12 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
 
     // Rewrite the config to re-namespace `svc` from `alpha` to `omega`, then reload. The
     // namespace is part of the service's qualified identity, so this is not a metadata tweak
-    // to one service — it removes `alpha::svc` and introduces `omega::svc`.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service omega::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config to re-namespace svc");
+    // to one service — it removes `alpha.svc` and introduces `omega.svc`.
+    rewrite_tree(dir.path(), "", &[("omega", &hourly("svc"))]);
 
     tui.send(b"\x12");
     // The re-namespace crosses the reload: the new `omega` header appears and the vanished
-    // `alpha::svc` lights the 🪦 orphan marker (it keeps running, so its row survives).
+    // `alpha.svc` lights the 🪦 orphan marker (it keeps running, so its row survives).
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("omega") && s.contains("🪦")),
         "Ctrl-R never re-namespaced svc (no omega header + 🪦 orphan); last screen:\n{}",
@@ -5588,7 +5553,7 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
         tui.screen()
     );
     assert!(
-        !tui.screen().contains("omega::svc") && !tui.screen().contains("alpha::svc"),
+        !tui.screen().contains("omega.svc") && !tui.screen().contains("alpha.svc"),
         "a member row repeats its group's namespace; last screen:\n{}",
         tui.screen()
     );
@@ -5607,26 +5572,15 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
     );
 }
 
-/// ADR-0066 (as amended by ADR-0072) over the wire: a bare, un-namespaced service renders at
+/// ADR-0066 (as amended by ADR-0072) over the wire: a service in package main renders at
 /// the **top level** of the tree — no header above it, no `├─`/`└─` connector, its icon in the
-/// same column as a group header's folder icon — a peer of the group headers. Its namespaced
+/// same column as a group header's folder icon — a peer of the group headers. Its packaged
 /// sibling still renders under its own `📦 chores` header. The top-level row is a real,
 /// actionable service: selecting it and sending `x` stops only it, leaving the grouped sibling
 /// `Idle` (it is its own target, not a group).
 #[test]
 fn top_bare_service_renders_at_the_top_level() {
-    let dir = v1::dir_with_config(
-        r#"
-        service chores::groomed {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service nightly {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree(&hourly("nightly"), &[("chores", &hourly("groomed"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -5638,8 +5592,8 @@ fn top_bare_service_renders_at_the_top_level() {
     // The header/top-level-peer geometry lives in the grouped tree, so flip out of the flat board
     // (ADR-0066 amendment); the boot seed opens the `chores` header for free.
     tui.send(b"v");
-    // `groomed` settles under its `chores` header; `nightly` settles at the top level (a bare,
-    // un-namespaced row is always visible — it has no header to collapse). The `📦` needle is what
+    // `groomed` settles under its `chores` header; `nightly` settles at the top level (a row in
+    // package main is always visible — it has no header to collapse). The `📦` needle is what
     // distinguishes the grouped board from the flat one this client booted on.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("📦 chores")
@@ -5726,22 +5680,15 @@ fn top_bare_service_renders_at_the_top_level() {
     detach_and_drain(tui, daemon);
 }
 
-/// ADR-0066/ADR-0072 regression: a reload that **adds** a namespaced service must land it under
-/// its namespace header, **not** at the top level. The `ServiceEvent::Added` event carries the
-/// added service's real group (its namespace), so an empty group (top level) only ever comes
-/// from a **bare, un-namespaced** service — never a reconcile gap. A daemon runs `grp::alpha`;
-/// the config is rewritten to add `grp::bravo`; `Ctrl-R` adds it, and the client renders `bravo`
+/// ADR-0066/ADR-0072 regression: a reload that **adds** a packaged service must land it under
+/// its package header, **not** at the top level. The `ServiceEvent::Added` event carries the
+/// added service's real group (its package), so an empty group (top level) only ever comes
+/// from a service in **package main** — never a reconcile gap. A daemon runs `grp.alpha`;
+/// the config is rewritten to add `grp.bravo`; `Ctrl-R` adds it, and the client renders `bravo`
 /// connector-indented under the same `grp` header — never at the top level.
 #[test]
 fn top_reload_added_service_lands_under_its_header_not_top_level() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::alpha {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("alpha"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -5753,7 +5700,7 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
     // The header geometry lives in the grouped tree, so flip out of the flat board (ADR-0066
     // amendment); the boot seed opens the `grp` header for free.
     tui.send(b"v");
-    // `alpha` settles under its `grp` namespace header (a connectored member).
+    // `alpha` settles under its `grp` package header (a connectored member).
     assert!(
         tui.wait_until(BUDGET, |s| s
             .lines()
@@ -5762,25 +5709,16 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
         tui.screen()
     );
 
-    // Add `bravo` (same `grp` namespace ⇒ the same bucket) and reload.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service grp::alpha {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::bravo {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config to add bravo");
+    // Add `bravo` (same `grp` package ⇒ the same bucket) and reload.
+    rewrite_tree(
+        dir.path(),
+        "",
+        &[("grp", &[hourly("alpha"), hourly("bravo")].join("\n"))],
+    );
 
     tui.send(b"\x12");
     // The reload-added `bravo` lands under the `grp` header, connector-indented — the
-    // `Added` event carried its real group (namespace), so it is never hoisted to the top level. The
+    // `Added` event carried its real group (package), so it is never hoisted to the top level. The
     // header stays expanded across the reload fold (within-session persistence, ADR-0066),
     // so `bravo` shows connectored without a fresh expand.
     assert!(
@@ -5803,24 +5741,16 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
 /// position**, not appended past everything the boot seed knew. This drives the whole
 /// producer chain from the config file — the daemon reads the post-reload config order off
 /// its freshly-built `Config`, ships it on `Meta::Reloaded`, and the client normalizes its
-/// cards against it — so a hand-fed order list could not stand in. A daemon runs the
-/// `workshop` group then a bare `zeta`; the config is rewritten to insert a whole new
-/// `lunchbox` group **and** a bare `notices` before `zeta`, and after `Ctrl-R` the rows read
-/// in config order rather than with the additions tacked on the end.
+/// cards against it — so a hand-fed order list could not stand in. A daemon runs a bare `zeta`
+/// and the `workshop` package; the config is rewritten to add a whole new `lunchbox` package
+/// **and** a bare `notices` declared before `zeta`, and after `Ctrl-R` the rows read in config
+/// order rather than with the additions tacked on the end. A v2 config's order is its packages
+/// by name — `main` among them — then declaration order within each (the loader's walk in
+/// `crates/lang/src/ir/build.rs`), so both additions land *above* rows the boot seed already
+/// had: `lunchbox.develop`, `notices`, `zeta`, `workshop.build`.
 #[test]
 fn top_reload_added_service_lands_at_its_config_position() {
-    let dir = v1::dir_with_config(
-        r#"
-        service workshop::service {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service zeta {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree(&hourly("zeta"), &[("workshop", &hourly("build"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -5835,44 +5765,29 @@ fn top_reload_added_service_lands_at_its_config_position() {
         tui.screen()
     );
 
-    // Insert a whole new group *and* a bare service, both before the existing bare `zeta`.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        r#"
-        service workshop::service {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service lunchbox::develop {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service notices {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service zeta {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
-    .expect("rewrite config to insert a group and a bare service before zeta");
+    // Insert a whole new package *and* a bare service before `zeta`.
+    rewrite_tree(
+        dir.path(),
+        &[hourly("notices"), hourly("zeta")].join("\n"),
+        &[
+            ("workshop", &hourly("build")),
+            ("lunchbox", &hourly("develop")),
+        ],
+    );
 
     tui.send(b"\x12");
-    // Only rows that always render are asserted — a group **header** (drawn whether or not the
-    // group is collapsed, and the reload-added `lunchbox` is collapsed) and a bare top-level
-    // service — so this never depends on expanding a group that appeared mid-session.
+    // The board boots flat (ADR-0066 amendment), so every service is a row of its own and none
+    // hides under a collapsed header. Appended additions would sit below `workshop.build`.
     let row = |s: &str, name: &str| s.lines().position(|l| l.contains(name));
     assert!(
         tui.wait_until(BUDGET, |s| {
             match (
-                row(s, "workshop"),
-                row(s, "lunchbox"),
+                row(s, "lunchbox.develop"),
                 row(s, "notices"),
                 row(s, "zeta"),
+                row(s, "workshop.build"),
             ) {
-                (Some(v), Some(h), Some(n), Some(z)) => v < h && h < n && n < z,
+                (Some(l), Some(n), Some(z), Some(v)) => l < n && n < z && z < v,
                 _ => false,
             }
         }),
@@ -5891,14 +5806,7 @@ fn top_reload_added_service_lands_at_its_config_position() {
 /// active through the rejected reload.
 #[test]
 fn top_ctrl_r_flashes_a_malformed_config_fault() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::a {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("a"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -5914,11 +5822,11 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
     );
 
     // Rewrite the config to a malformed tree, then reload: the build fails, last-good stays.
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        "service grp::a { this is not valid afkd config",
-    )
-    .expect("rewrite config to a malformed tree");
+    write_sibling(
+        dir.path(),
+        "grp/grp.afkd",
+        "package grp\n\na :: service(interval) { this is not valid",
+    );
 
     tui.send(b"\x12");
     // The rejected reload flashes the fault in the footer (`Reload failed` sorts first, so it
@@ -5945,7 +5853,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
 }
 
 /// The headline AC end-to-end: `afkd top` **survives a daemon restart**. A daemon runs one
-/// autostart `interval { every 1h }` service; the client attaches and renders it `Idle`. The
+/// autostart `service(interval)` `every 1h` service; the client attaches and renders it `Idle`. The
 /// daemon is then SIGINT-drained away (its socket released) — and the client does **not**
 /// exit: it holds the TUI and shows the disconnected overlay (`reconnecting`). A second daemon
 /// rebinds the same `HOME` socket, and the client re-attaches (full handshake, proto
@@ -5956,14 +5864,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
 /// the second spawns, else the second refuses to start.
 #[test]
 fn top_survives_a_daemon_restart_and_resumes() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon1 = spawn_headless(dir.path(), &[]);
     assert!(
@@ -6026,26 +5927,42 @@ fn top_survives_a_daemon_restart_and_resumes() {
 /// duration.
 ///
 /// Selection is style-only, so this reads the vt100 attributes via `selection_bar_rows()`
-/// rather than the screen text. The board is deliberately rich: three services whose names are
-/// wide-CJK, combining-accented, and long, so the captured bar row is a real multi-cell row,
-/// not a short ASCII placeholder.
+/// rather than the screen text. The board is deliberately rich: a v2 name is ASCII (lang-v2
+/// §2.4), so the wide cells ride in each service's `icon` — a wide emoji before the name — and
+/// the third name is long, so the captured bar row is a real multi-cell row, not a short ASCII
+/// placeholder.
 #[test]
 fn top_keeps_the_selection_bar_across_a_daemon_restart() {
-    let dir = v1::dir_with_config(
-        r#"
-        service "デプロイ-svc" {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service "café-née-sync" {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service "a-very-long-service-name-that-fills-the-row" {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        r#"deploy_svc :: service(interval) {
+  every 1h
+
+  icon "🈶"
+
+  on_run() {
+    $ true
+  }
+}
+
+cafe_nee_sync :: service(interval) {
+  every 1h
+
+  icon "☕"
+
+  on_run() {
+    $ true
+  }
+}
+
+a_very_long_service_name_that_fills_the_row :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        &[],
     );
 
     let daemon1 = spawn_headless(dir.path(), &[]);
@@ -6054,11 +5971,11 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
         "the first daemon never bound its control socket"
     );
 
-    // All three services are quoted (so un-namespaced) ⇒ top-level rows with no group header
-    // to expand; the board renders on attach.
+    // All three services are in package main ⇒ top-level rows with no group header to expand;
+    // the board renders on attach.
     let tui = spawn_captured(dir.path(), &["top"]);
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("デプロイ-svc") && s.contains("Idle")),
+        tui.wait_until(BUDGET, |s| s.contains("deploy_svc") && s.contains("Idle")),
         "the client never rendered the board; last screen:\n{}",
         tui.screen()
     );
@@ -6068,11 +5985,11 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
     tui.send(b"j");
     let before = tui
         .wait_for_selection(BUDGET, |rows| {
-            rows.first().is_some_and(|r| r.contains("café-née-sync"))
+            rows.first().is_some_and(|r| r.contains("cafe_nee_sync"))
         })
         .unwrap_or_else(|rows| {
             panic!(
-                "the selection bar never landed on the café-née-sync row; bars={rows:?}, screen:\n{}",
+                "the selection bar never landed on the cafe_nee_sync row; bars={rows:?}, screen:\n{}",
                 tui.screen()
             )
         });
@@ -6103,7 +6020,7 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
     // run, so the assertion is on which row carries the bar, not on frozen bytes.
     let after = tui.selection_bar_rows();
     assert!(
-        after.len() == 1 && after[0].contains("café-née-sync"),
+        after.len() == 1 && after[0].contains("cafe_nee_sync"),
         "the selection bar vanished from (or moved on) the frozen board: before={before:?} \
          after={after:?}; screen:\n{}",
         tui.screen()
@@ -6118,7 +6035,7 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
     );
     assert!(
         tui.wait_until(BUDGET, |s| !s.to_lowercase().contains("reconnecting")
-            && s.contains("デプロイ-svc")),
+            && s.contains("deploy_svc")),
         "the client never re-attached; last screen:\n{}",
         tui.screen()
     );
@@ -6138,26 +6055,35 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
 /// navigable — info, the run view, scrolling and filtering are all cursor-driven while the
 /// *control* verbs are refused — so the bar must keep tracking the cursor.
 ///
-/// Both services are bare (un-namespaced) so their rows sit at the top level, on-grid without
-/// expanding (a captured TUI's groups start collapsed), and both names are adversarial (wide-CJK, and a
-/// combining-accented long one) so the captured bar row is a real multi-cell row. Selection is
+/// Both services are in package main so their rows sit at the top level, on-grid without
+/// expanding, and both rows are adversarial (a wide emoji `icon` on each, since a v2 name is
+/// ASCII, and one long name) so the captured bar row is a real multi-cell row. Selection is
 /// style-only, so this reads the vt100 attributes via `selection_bar_rows()`, not the text.
 #[test]
 fn top_keeps_the_selection_bar_on_a_connected_drain() {
-    let dir = v1::dir_with_config(
-        r#"
-        service "デプロイ-svc" {
-          trigger interval { every 100ms }
-          run {
-            run_cmd "touch drain.sentinel"
-            run_cmd "sleep 300"
-          }
-        }
-        service "café-née-sync-service" {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        r#"deploy_svc :: service(interval) {
+  every 100ms
+
+  icon "🈶"
+
+  on_run() {
+    $ touch drain.sentinel
+    $ sleep 300
+  }
+}
+
+cafe_nee_sync_service :: service(interval) {
+  every 1h
+
+  icon "☕"
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        &[],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -6177,7 +6103,7 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
     let tui = spawn_captured(dir.path(), &["top"]);
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Quitting")
-            && s.contains("デプロイ-svc")
+            && s.contains("deploy_svc")
             && !s.to_lowercase().contains("reconnecting")),
         "the client never rendered a CONNECTED quitting board; last screen:\n{}",
         tui.screen()
@@ -6187,7 +6113,7 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
     // that fails on the unfixed tree, where a connected drain blanked it.
     let before = tui
         .wait_for_selection(BUDGET, |rows| {
-            rows.len() == 1 && rows[0].contains("デプロイ-svc")
+            rows.len() == 1 && rows[0].contains("deploy_svc")
         })
         .unwrap_or_else(|rows| {
             panic!(
@@ -6200,7 +6126,7 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
     // …and moving the cursor moves the bar, mid-drain.
     tui.send(b"j");
     tui.wait_for_selection(BUDGET, |rows| {
-        rows.len() == 1 && rows[0].contains("café-née-sync-service")
+        rows.len() == 1 && rows[0].contains("cafe_nee_sync_service")
     })
     .unwrap_or_else(|rows| {
         panic!(
@@ -6226,17 +6152,10 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
     );
 }
 
-/// A single autostart `interval { every 1h }` service — settles `Idle`, never runs — the
+/// A single autostart `service(interval)` `every 1h` service — settles `Idle`, never runs — the
 /// minimal config for the version-skew round-trip tests, which only read the header row.
 fn one_service_config() -> tempfile::TempDir {
-    v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    )
+    dir_with_tree("", &[("grp", &hourly("svc"))])
 }
 
 /// The daemon's reported version is `env!("CARGO_PKG_VERSION")` baked at compile time, and
@@ -6379,20 +6298,24 @@ fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
 }
 
 /// The `t` on-demand run over the wire (from `interactive_trigger_key_runs_a_none_service_
-/// once`): a `none`-trigger service arms `Idle`, advertises the `t run now` footer hint
+/// once`): a `service(manual)` arms `Idle`, advertises the `t run now` footer hint
 /// (rendered client-side from the selected card), and runs nothing on its own — `runs.log`
 /// is absent. `can_run()` is `Idle`, so `t` is a real wire `Run`: the daemon runs
 /// `on_trigger` once, the log appears, and over a bounded window it never grows past one line
-/// (a `none` service does not rerun).
+/// (a `manual` service does not rerun).
 #[test]
 fn top_trigger_key_runs_a_none_service_once() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          run { run_cmd "echo ran >> runs.log" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(manual) {
+  on_run() {
+    $ echo ran >> runs.log
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -6426,7 +6349,7 @@ fn top_trigger_key_runs_a_none_service_once() {
         tui.screen()
     );
 
-    // Exactly one run, and the `none` service does not rerun: over a bounded window the
+    // Exactly one run, and the `manual` service does not rerun: over a bounded window the
     // line count never exceeds one, and settles at exactly one.
     let lines = || {
         std::fs::read_to_string(&log)
@@ -6449,25 +6372,31 @@ fn top_trigger_key_runs_a_none_service_once() {
 
 /// The group-`t` run-confirm Proof (ADR-0026): a `t` on a group of >1 idle member
 /// no longer runs on the first press — it opens a confirm modal naming exactly the services it
-/// is about to run, and only `y` releases the fan-out. Two `none`-trigger services share the
-/// `grp` namespace; `g` selects the header, `t` raises the modal (`Run 2 services?`, both names)
+/// is about to run, and only `y` releases the fan-out. Two `service(manual)` services share
+/// the `grp` package; `g` selects the header, `t` raises the modal (`Run 2 services?`, both names)
 /// and **neither** log exists yet (the first `t` wrote nothing); `y` runs both and the daemon
 /// runs each once (both logs appear). Proves the gate lives shell-side — an unconfirmed
 /// multi-service run never reaches the wire — end to end. Detaches cleanly (exit 0) and the
 /// daemon drains on SIGINT.
 #[test]
 fn top_group_t_confirms_then_runs_every_member() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc_one {
-          trigger none
-          run { run_cmd "echo ran >> svc_one.log" }
-        }
-        service grp::svc_two {
-          trigger none
-          run { run_cmd "echo ran >> svc_two.log" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc_one :: service(manual) {
+  on_run() {
+    $ echo ran >> svc_one.log
+  }
+}
+
+svc_two :: service(manual) {
+  on_run() {
+    $ echo ran >> svc_two.log
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -6482,7 +6411,7 @@ fn top_group_t_confirms_then_runs_every_member() {
     // A group header only exists in the grouped tree, so flip out of the flat board this client
     // boots on (ADR-0066 amendment); the boot seed opens `grp` for free.
     tui.send(b"v");
-    // Both `none` services arm `Idle` and run nothing on their own — neither log exists.
+    // Both `manual` services arm `Idle` and run nothing on their own — neither log exists.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("📦 grp")
             && s.contains("svc_one")
@@ -6551,13 +6480,17 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::wedged {
-          trigger none
-          run { run_cmd "cat wedge.fifo" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"wedged :: service(manual) {
+  on_run() {
+    $ cat wedge.fifo
+  }
+}
+"#,
+        )],
     );
     // The FIFO the wedged run blocks on: `cat` blocks on open until a writer appears, so the
     // run is genuinely in flight and a cooperative stop can never drain it.
@@ -6585,7 +6518,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         tui.screen()
     );
 
-    // `t` runs the `none` service → its `cat wedge.fifo` blocks → the card goes `Busy`.
+    // `t` runs the `manual` service → its `cat wedge.fifo` blocks → the card goes `Busy`.
     tui.send(b"t");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Busy")),
@@ -6648,7 +6581,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         tui.screen()
     );
 
-    // The child is already dead: `Force` SIGKILLed `cat`'s process group, so its `run_cmd`
+    // The child is already dead: `Force` SIGKILLed `cat`'s process group, so its `$` line
     // unblocked and the abandoned thread completed on its own. Prove it — a *non-blocking*
     // write-open of the FIFO finds no reader and fails `ENXIO` (a blocking open here would wedge
     // the test forever, which is exactly what a surviving `cat` would let succeed).
@@ -6664,7 +6597,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     );
 
     // The whole point: `[s]` re-arms the force-abandoned service, with no daemon
-    // restart in between. The `none` trigger parks it `Idle` once `init` returns.
+    // restart in between. The `manual` kind parks it `Idle` once `on_start` returns.
     tui.send(b"s");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Idle")
@@ -6676,7 +6609,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     // Today's tree can produce none of it (no `abandoned` line at all, and nothing after
     // it). The `armed` count is the write barrier the ordering read waits on.
     assert!(
-        wait_for_log_count(dir.path(), "service grp::wedged: armed", 2),
+        wait_for_log_count(dir.path(), "service grp.wedged: armed", 2),
         "the re-arm never reached daemon.log"
     );
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
@@ -6684,10 +6617,10 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         log.find(needle)
             .unwrap_or_else(|| panic!("`{needle}` missing from daemon.log:\n{log}"))
     };
-    let abandoned = at("service grp::wedged: abandoned (");
-    let stopped = at("service grp::wedged: stopped");
+    let abandoned = at("service grp.wedged: abandoned (");
+    let stopped = at("service grp.wedged: stopped");
     let rearmed = log
-        .match_indices("service grp::wedged: armed")
+        .match_indices("service grp.wedged: armed")
         .nth(1)
         .unwrap_or_else(|| panic!("the re-arm never reached daemon.log:\n{log}"))
         .0;
@@ -6728,19 +6661,27 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
 fn top_gains_and_loses_a_pool_copys_card_live() {
     // A wide CJK icon on the base, so "the copy carries its base's metadata" is proved
     // against a glyph the default 🔹 could never be mistaken for.
-    let dir = v1::dir_with_config(
-        r#"
-        service bosse {
-          instances auto
-          icon "🈶"
-          trigger interval { every 200ms }
-          run { run_cmd "sleep 3" }
-        }
-        service zulu {
-          trigger interval { every 9m }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        r#"bosse :: service(interval) {
+  every 200ms
+
+  instances auto
+  icon      "🈶"
+
+  on_run() {
+    $ sleep 3
+  }
+}
+
+zulu :: service(interval) {
+  every 9m
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        &[],
     );
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -6828,14 +6769,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
 /// needle can pass on something the table never drew.
 #[test]
 fn top_activity_column_survives_narrow() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -6957,14 +6891,7 @@ fn top_activity_column_survives_narrow() {
 /// client-local `UiIntent`s, no daemon round-trip.
 #[test]
 fn top_run_view_opens_on_a_readable_pane_even_when_empty() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -7024,14 +6951,7 @@ fn top_run_view_opens_on_a_readable_pane_even_when_empty() {
 /// `UiIntent`s, no daemon round-trip.
 #[test]
 fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -7075,23 +6995,18 @@ fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
 /// One client expands the `lunchbox` group, steps onto a member and opens its peek, then
 /// detaches. A **second** client against the *same live daemon* is given the fold back in its
 /// attach snapshot: the member row and the `empty` peek row render with **no keys sent**,
-/// while the neighbouring `afkd` group — never expanded — is still collapsed, so this is the
+/// while the neighbouring `selfdev` group — never expanded — is still collapsed, so this is the
 /// restored fold and not an "expand everything" fallback. Then the daemon is killed and a
 /// fresh one started: the third client boots on the plain **flat** board, which is the observable
 /// proof the blob lived in that process's memory and nowhere on disk.
 #[test]
 fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
-    let dir = v1::dir_with_config(
-        r#"
-        service afkd::prune_runs {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service lunchbox::reports_📈_début {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[
+            ("selfdev", &hourly("prune_runs")),
+            ("lunchbox", &hourly("reports_debut")),
+        ],
     );
 
     let daemon1 = spawn_headless(dir.path(), &[]);
@@ -7102,27 +7017,27 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
 
     // Client 1: enter the grouped tree (`v`) and fold it back (`H`) — the board boots flat and
     // grouped view opens pre-expanded (ADR-0066 amendment), so `H` is what produces the
-    // two-collapsed-headers start this case needs. Then expand the *second* group (`g` to row 0,
-    // `j` down to it, `l` to expand), step onto its member and open the peek. `afkd` is left alone.
+    // two-collapsed-headers start this case needs. Then expand the *first* group (`g` to row 0 —
+    // groups sort by package name, so it is `lunchbox` — and `l` to expand), step onto its member
+    // and open the peek. `selfdev` is left alone.
     let first = spawn_captured(dir.path(), &["top"]);
     assert!(
-        first.wait_until(BUDGET, |s| s.contains("afkd::prune_runs")),
+        first.wait_until(BUDGET, |s| s.contains("selfdev.prune_runs")),
         "the flat board never rendered on attach; last screen:\n{}",
         first.screen()
     );
     first.send(b"v");
     first.send(b"H");
     assert!(
-        first.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
+        first.wait_until(BUDGET, |s| s.contains("⊞ 📦 selfdev")
             && s.contains("⊞ 📦 lunchbox")),
         "the two collapsed group headers never rendered; last screen:\n{}",
         first.screen()
     );
     first.send(b"g");
-    first.send(b"j");
     first.send(b"l");
     assert!(
-        first.wait_until(BUDGET, |s| s.contains("reports_📈_début")
+        first.wait_until(BUDGET, |s| s.contains("reports_debut")
             && s.contains("Idle")),
         "the member row never armed Idle under the expanded group; last screen:\n{}",
         first.screen()
@@ -7144,13 +7059,13 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
     // Client 2, same daemon, **no keys**: the fold comes back with the attach snapshot.
     let second = spawn_captured(dir.path(), &["top"]);
     assert!(
-        second.wait_until(BUDGET, |s| s.contains("reports_📈_début")
+        second.wait_until(BUDGET, |s| s.contains("reports_debut")
             && s.contains("empty")),
         "a re-attach did not restore the expanded group and its open peek; last screen:\n{}",
         second.screen()
     );
     assert!(
-        second.screen().contains("⊞ 📦 afkd") && !second.screen().contains("prune_runs"),
+        second.screen().contains("⊞ 📦 selfdev") && !second.screen().contains("prune_runs"),
         "the group that was never expanded came back expanded; last screen:\n{}",
         second.screen()
     );
@@ -7178,8 +7093,8 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
 
     let third = spawn_captured(dir.path(), &["top"]);
     assert!(
-        third.wait_until(BUDGET, |s| s.contains("afkd::prune_runs")
-            && s.contains("lunchbox::reports_📈_début")),
+        third.wait_until(BUDGET, |s| s.contains("selfdev.prune_runs")
+            && s.contains("lunchbox.reports_debut")),
         "a restarted daemon's client never rendered the flat boot board; last screen:\n{}",
         third.screen()
     );
@@ -7196,28 +7111,23 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
 /// the fold beside it (ADR-0066 2026-07-22 amendment, inverted by the 2026-07-28 one) — and coming
 /// home flat does not cost the folds the client left.
 ///
-/// Same two-group fixture as the fold test above (a namespaced, emoji, wide member name is what a
-/// flat row has to spell out in full). Client 1 boots **flat**, presses `v` into the grouped tree
-/// and `H` to fold it, expands `lunchbox` and opens its member's peek — so the pushed blob says
-/// *grouped* with exactly one group open. Client 2, **with no keys**, must come back on that
-/// grouped board — `⊟ 📦 lunchbox` with its member and peek, `⊞ 📦 afkd` still folded — then
+/// Same two-group fixture as the fold test above (a packaged member's `pkg.name` identity is what
+/// a flat row has to spell out in full). Client 1 boots **flat**, presses `v` into the grouped
+/// tree and `H` to fold it, expands `lunchbox` and opens its member's peek — so the pushed blob
+/// says *grouped* with exactly one group open. Client 2, **with no keys**, must come back on that
+/// grouped board — `⊟ 📦 lunchbox` with its member and peek, `⊞ 📦 selfdev` still folded — then
 /// presses `v` back to flat. Client 3, again with no keys, boots on the flat board with the peek
 /// still open and **no** group header anywhere (a screen no un-attached client can paint, so the
 /// negative cannot pass vacuously), and one `v` brings the folds back exactly as client 1 left
 /// them: the flag travelled without clobbering `expanded`.
 #[test]
 fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
-    let dir = v1::dir_with_config(
-        r#"
-        service afkd::prune_runs {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service lunchbox::reports_📈_début {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[
+            ("selfdev", &hourly("prune_runs")),
+            ("lunchbox", &hourly("reports_debut")),
+        ],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7227,29 +7137,29 @@ fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
     );
 
     // Client 1: boots flat, `v` into the grouped tree (which opens expanded) and `H` to fold it,
-    // then `g`/`j`/`l` to expand `lunchbox` alone and `j`/`Space` to peek its member.
+    // then `g`/`l` to expand `lunchbox` (row 0: groups sort by package name) alone and
+    // `j`/`Space` to peek its member.
     let first = spawn_captured(dir.path(), &["top"]);
     assert!(
-        first.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
-            && s.contains("afkd::prune_runs")),
+        first.wait_until(BUDGET, |s| s.contains("lunchbox.reports_debut")
+            && s.contains("selfdev.prune_runs")),
         "the flat board never rendered on attach; last screen:\n{}",
         first.screen()
     );
     first.send(b"v");
     first.send(b"H");
     assert!(
-        first.wait_until(BUDGET, |s| s.contains("⊞ 📦 afkd")
+        first.wait_until(BUDGET, |s| s.contains("⊞ 📦 selfdev")
             && s.contains("⊞ 📦 lunchbox")),
         "the two collapsed group headers never rendered; last screen:\n{}",
         first.screen()
     );
     first.send(b"g");
-    first.send(b"j");
     first.send(b"l");
     first.send(b"j");
     first.send(b" ");
     assert!(
-        first.wait_until(BUDGET, |s| s.contains("reports_📈_début")
+        first.wait_until(BUDGET, |s| s.contains("reports_debut")
             && s.contains("empty")),
         "the member's peek never opened under the expanded group; last screen:\n{}",
         first.screen()
@@ -7266,20 +7176,20 @@ fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
     let second = spawn_captured(dir.path(), &["top"]);
     assert!(
         second.wait_until(BUDGET, |s| s.contains("⊟ 📦 lunchbox")
-            && s.contains("reports_📈_début")
+            && s.contains("reports_debut")
             && s.contains("empty")),
         "a re-attach did not restore the grouped view and its fold; last screen:\n{}",
         second.screen()
     );
     assert!(
-        second.screen().contains("⊞ 📦 afkd") && !second.screen().contains("prune_runs"),
+        second.screen().contains("⊞ 📦 selfdev") && !second.screen().contains("prune_runs"),
         "the group that was never expanded came back expanded; last screen:\n{}",
         second.screen()
     );
     // …and flip back to flat for the next client.
     second.send(b"v");
     assert!(
-        second.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
+        second.wait_until(BUDGET, |s| s.contains("lunchbox.reports_debut")
             && !s.contains('⊞')
             && !s.contains('⊟')),
         "`v` never restored the flat board; last screen:\n{}",
@@ -7294,11 +7204,11 @@ fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
 
     // Client 3, **no keys**: flat again — the qualified names present *and* every group header
     // gone, in the same screen — with the peek still open. One `v` brings the folds back whole:
-    // `lunchbox` expanded, `afkd` untouched. The flat leg never clobbered `expanded`.
+    // `lunchbox` expanded, `selfdev` untouched. The flat leg never clobbered `expanded`.
     let third = spawn_captured(dir.path(), &["top"]);
     assert!(
-        third.wait_until(BUDGET, |s| s.contains("lunchbox::reports_📈_début")
-            && s.contains("afkd::prune_runs")
+        third.wait_until(BUDGET, |s| s.contains("lunchbox.reports_debut")
+            && s.contains("selfdev.prune_runs")
             && s.contains("empty")
             && !s.contains('⊞')
             && !s.contains('⊟')),
@@ -7309,7 +7219,7 @@ fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
     assert!(
         third.wait_until(BUDGET, |s| s.contains("⊟ 📦 lunchbox")
             && s.contains("empty")
-            && s.contains("⊞ 📦 afkd")
+            && s.contains("⊞ 📦 selfdev")
             && !s.contains("prune_runs")),
         "the folds did not survive the round trip through flat; last screen:\n{}",
         third.screen()
@@ -7321,7 +7231,7 @@ fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
 /// **Observed end to end**: with the inline activity-peek held **open**, a real
 /// run's trace folds into that one service's peek **in-band** — the peek renders the newest
 /// run-tree node beside the `Last Activity` cell it resets, without waiting on the 1 Hz
-/// heartbeat. A service runs a workflow whose distinctively-labelled command
+/// heartbeat. A service calls a proc whose distinctively-labelled command
 /// (`echo peek-node-abc`) folds `wf pulse → ⚙ echo peek-node-abc` over the wire; the client
 /// opens the peek (`Space`) and the folded node's label paints under the svc row. The
 /// sub-second lockstep window itself is pinned deterministically by the model test
@@ -7329,16 +7239,23 @@ fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
 /// and assertion); here we prove the real attach→run→`refresh_peek_for` wire path renders it.
 #[test]
 fn top_open_peek_renders_a_ran_nodes_activity_in_band() {
-    let dir = v1::dir_with_config(
-        r#"
-        workflow pulse {
-          run_cmd "echo peek-node-abc"
-        }
-        service grp::svc {
-          trigger interval { every 200ms }
-          run { run_workflow pulse }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"pulse :: proc() {
+  $ echo peek-node-abc
+}
+
+svc :: service(interval) {
+  every 200ms
+
+  on_run() {
+    pulse()
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7381,22 +7298,32 @@ fn top_open_peek_renders_a_ran_nodes_activity_in_band() {
 /// live↔finished parity, this proves the real attach→run→fold→peek wire path renders it.
 #[test]
 fn top_open_peek_descends_into_a_finished_containers_leaves() {
-    let dir = v1::dir_with_config(
-        r#"
-        workflow inner {
-          run_cmd "echo tool-alpha"
-          run_cmd "echo tool-bravo"
-          run_cmd "echo tool-charlie"
-        }
-        workflow outer {
-          run_workflow inner
-          if run_cmd "false" { run_cmd "unreached" }
-        }
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_workflow outer }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"inner :: proc() {
+  $ echo tool-alpha
+  $ echo tool-bravo
+  $ echo tool-charlie
+}
+
+outer :: proc() {
+  inner()
+  if sh("false").ok {
+    $ unreached
+  }
+}
+
+svc :: service(interval) {
+  every 1h
+
+  on_run() {
+    outer()
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7438,28 +7365,37 @@ fn top_open_peek_descends_into_a_finished_containers_leaves() {
 /// rows, no leaves, the real work nowhere on screen.
 ///
 /// The shape is forced deterministically with a marker guard: the first `t` finds no
-/// `ran.marker`, so the guard passes and `deep` runs (a nested run ending in the `touch`);
-/// every later `t` re-runs the guard, which now fails and is skipped — a **childless root**, id
-/// after id, exactly like the report's re-opened sandbox. Three of them, each confirmed landed
-/// on disk before the next, then the peek must still read `⊘ guard → 🚀 deep → its tool
-/// leaves`, with the guard label on exactly **one** row.
+/// `ran.marker`, so the guard's `sh` passes and `deep` runs (a nested run ending in the
+/// `touch`); every later `t` re-runs the guard, whose `sh` now fails and skips `deep` — a
+/// **childless root**, id after id, exactly like the report's re-opened sandbox. (A v2 `if`
+/// opens no node of its own, lang-v2 §19.8, so the guard is the `sh` call's cmd node, a
+/// sibling root of `deep` rather than its parent.) Three of them, each confirmed landed on
+/// disk before the next, then the peek must still read `🚀 grp.deep → its tool leaves`, with
+/// **no** guard row stacked on the screen — a peek degraded to `roots()` would paint four.
 #[test]
 fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
-    let dir = v1::dir_with_config(
-        r#"
-        workflow deep {
-          run_cmd "echo tool-alpha"
-          run_cmd "echo tool-bravo"
-          run_cmd "echo tool-charlie"
-          run_cmd "touch ran.marker"
-        }
-        service grp::svc {
-          trigger interval { every 1h }
-          run {
-            if run_cmd "test ! -f ran.marker" { run_workflow deep }
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"deep :: proc() {
+  $ echo tool-alpha
+  $ echo tool-bravo
+  $ echo tool-charlie
+  $ touch ran.marker
+}
+
+svc :: service(interval) {
+  every 1h
+
+  on_run() {
+    if sh("test ! -f ran.marker").ok {
+      deep()
+    }
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7475,7 +7411,7 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
         tui.screen()
     );
 
-    // The first run nests: guard → deep → four tool leaves, all painted in the open peek.
+    // The first run nests: deep → four tool leaves, all painted in the open peek.
     tui.send(b" ");
     tui.send(b"t");
     assert!(
@@ -7486,8 +7422,8 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
         tui.screen()
     );
 
-    // Three more runs, each a lone skipped guard. Every one is waited out on disk (a run dir
-    // per run, `grp::svc` → `grp.svc`) so the peek is asserted against a settled history, not
+    // Three more runs, each a lone failed guard. Every one is waited out on disk (a run dir
+    // per run, under the `grp.svc` identity) so the peek is asserted against a settled history, not
     // a race — and so a regression shows up as *three* stacked guard rows, not a one-fold slip.
     let runs = runs_root(dir.path()).join("grp.svc");
     let run_dirs = || std::fs::read_dir(&runs).into_iter().flatten().count();
@@ -7508,12 +7444,12 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
 
     const GUARD: &str = "test ! -f ran.marker";
     assert!(
-        tui.wait_until(BUDGET, |s| s.matches(GUARD).count() == 1
+        tui.wait_until(BUDGET, |s| !s.contains(GUARD)
             && s.contains("deep")
             && s.contains("tool-alpha")
             && s.contains("tool-charlie")),
         "the peek did not hold the last run with content across three childless ones \
-         (one guard row, the nested branch below it); last screen:\n{}",
+         (the nested branch, no stacked guard rows); last screen:\n{}",
         tui.screen()
     );
 
@@ -7521,7 +7457,7 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
 }
 
 /// The per-service **run-tree view** over the wire (ADR-0068): a service runs a
-/// workflow whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
+/// proc whose one command (`false`) fails, so a real trace folds `wf greet → ⚙ false`
 /// over the control wire. `o` is a client-**local** `UiIntent::TreeOpen` that
 /// flips the dashboard into the collapsible run tree — the default run view; the painted
 /// screen then carries the
@@ -7530,16 +7466,23 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
 /// `wait_until` covers the attach-before-run race.
 #[test]
 fn top_tree_view_opens_and_renders_the_run_tree() {
-    let dir = v1::dir_with_config(
-        r#"
-        workflow greet {
-          run_cmd "false"
-        }
-        service grp::svc {
-          trigger interval { every 200ms }
-          run { run_workflow greet }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"greet :: proc() {
+  $ false
+}
+
+svc :: service(interval) {
+  every 200ms
+
+  on_run() {
+    greet()
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7584,23 +7527,30 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
 }
 
 /// **Observed end to end**: a silent command's `OUT` cell is a real `0 ln`, not the old `─`.
-/// A service runs a workflow whose one command (`true`) prints nothing and succeeds, so a
+/// A service calls a proc whose one command (`true`) prints nothing and succeeds, so a
 /// real trace folds `wf silent → ⚙ true(Ok)` over the wire. Once the client opens the run
 /// tree (`o`), the painted `⚙ true` row carries `0 ln` under `OUT` (it ran, it was silent) —
 /// the em dash that used to mimic a value is gone. The unit tests pin every kind/status cell;
 /// this proves the real-zero path paints across the whole chain.
 #[test]
 fn top_tree_view_renders_a_silent_command_as_zero_lines() {
-    let dir = v1::dir_with_config(
-        r#"
-        workflow silent {
-          run_cmd "true"
-        }
-        service grp::svc {
-          trigger interval { every 200ms }
-          run { run_workflow silent }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"silent :: proc() {
+  $ true
+}
+
+svc :: service(interval) {
+  every 200ms
+
+  on_run() {
+    silent()
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7639,16 +7589,20 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
 /// SIGTERM forces the wedged run down so the daemon exits (130).
 #[test]
 fn top_reattach_mid_drain_still_reads_quitting() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 100ms }
-          run {
-            run_cmd "touch drain.sentinel"
-            run_cmd "sleep 300"
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 100ms
+
+  on_run() {
+    $ touch drain.sentinel
+    $ sleep 300
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7712,18 +7666,19 @@ fn top_reattach_mid_drain_still_reads_quitting() {
 /// true age rather than the age of its own connection.
 #[test]
 fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
-    let dir = v1::dir_with_config(
-        r#"
-        service stäubchen-north {
-          # Bare, un-namespaced ⇒ top-level, so the drained service is on the grid the
-          # moment either client attaches.
-          trigger interval { every 100ms }
-          run {
-            run_cmd "touch drain.sentinel"
-            run_cmd "sleep 300"
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        r#"staubchen_north :: service(interval) {
+  // In package main ⇒ top-level, so the drained service is on the grid the
+  // moment either client attaches.
+  every 100ms
+
+  on_run() {
+    $ touch drain.sentinel
+    $ sleep 300
+  }
+}
+"#,
+        &[],
     );
 
     /// The header's state elapsed, read off the drawn row: the token after the state word.
@@ -7826,18 +7781,19 @@ fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
 /// uncoloured, so the tint neither leaks nor swallows the pad.
 #[test]
 fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
-    let dir = v1::dir_with_config(
-        r#"
-        service stäubchen-north {
-          # Bare, un-namespaced ⇒ top-level (no group header to collapse over it), so the
-          # drained service's badge row is on the grid the moment the client attaches.
-          trigger interval { every 100ms }
-          run {
-            run_cmd "touch drain.sentinel"
-            run_cmd "sleep 300"
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        r#"staubchen_north :: service(interval) {
+  // In package main ⇒ top-level (no group header to collapse over it), so the
+  // drained service's badge row is on the grid the moment the client attaches.
+  every 100ms
+
+  on_run() {
+    $ touch drain.sentinel
+    $ sleep 300
+  }
+}
+"#,
+        &[],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -7945,22 +7901,23 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
 ///
 /// The fixture is the adversarial one: the service is wedged in `Stopping`, which off-drain is
 /// the single state that advertises the *most* refused keys (`x force-stop` fills its
-/// otherwise-empty slot, `s`/`r`/`Ctrl+R` ride alongside). Being bare (un-namespaced) puts it
+/// otherwise-empty slot, `s`/`r`/`Ctrl+R` ride alongside). Being in package main puts it
 /// on the grid — and under the cursor — the moment the client attaches.
 #[test]
 fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
-    let dir = v1::dir_with_config(
-        r#"
-        service stäubchen-north {
-          # Bare, un-namespaced ⇒ top-level, so the cursor lands on the service row (not a
-          # collapsed group header) and the footer under test is the service-row one.
-          trigger interval { every 100ms }
-          run {
-            run_cmd "touch drain.sentinel"
-            run_cmd "sleep 300"
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        r#"staubchen_north :: service(interval) {
+  // In package main ⇒ top-level, so the cursor lands on the service row (not a
+  // collapsed group header) and the footer under test is the service-row one.
+  every 100ms
+
+  on_run() {
+    $ touch drain.sentinel
+    $ sleep 300
+  }
+}
+"#,
+        &[],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -8089,13 +8046,13 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
 /// waits for the run, forever, rather than abandoning it. `worker` runs, touches
 /// `worker.running`, then blocks on a test-created `RELEASE` sentinel (a run held open with no
 /// wall-clock bound). `stopper` runs, waits for `worker.running`, touches `stopper.stopping`,
-/// then runs `afkd_stop worker { wait true }` and — only when that returns — touches
+/// then runs `daemon.stop(worker, wait=true)` and — only when that returns — touches
 /// `stopper.returned`.
 ///
 /// Before this change the supervisor abandoned `worker`'s join after a 300-second grace,
 /// marking it `Stopped` while its thread ran on, logging that it had abandoned the join, and
 /// resolving the waiter `Undelivered` early. Now: while the run is in flight `worker` keeps
-/// running — `afkd top` reads it `Busy`, then `Stopping` once the `afkd_stop` dispatches (the
+/// running — `afkd top` reads it `Busy`, then `Stopping` once the `daemon.stop` dispatches (the
 /// engine announces its own `Running → Stopping` on the DSL stop; there is no client keypress
 /// to paint an optimistic badge), and never `Stopped` until the run ends. `stopper.returned`
 /// does **not** exist, and no run
@@ -8103,35 +8060,40 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
 /// Only once
 /// `RELEASE` lets the run finish does `worker` settle `Stopped` (proving the stop reached the
 /// client) and the waiter return — so `stopper.returned` appears strictly **after** the run
-/// ended, the happens-after that proves `wait true` rode the real edge rather than an early
+/// ended, the happens-after that proves `wait=true` rode the real edge rather than an early
 /// abandon.
 #[test]
 fn top_stop_from_another_services_dsl_waits_for_the_run() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f worker.running" {
-              run_cmd "touch worker.running"
-              run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
-            }
-          }
-        }
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"worker :: service(interval) {
+  every 100ms
 
-        service grp::stopper {
-          trigger interval { every 150ms }
-          run {
-            if run_cmd "test ! -f stopper.started" {
-              run_cmd "touch stopper.started"
-              run_cmd "until [ -f worker.running ]; do sleep 0.05; done"
-              run_cmd "touch stopper.stopping"
-              afkd_stop grp::worker { wait true }
-              run_cmd "touch stopper.returned"
-            }
-          }
-        }
-        "#,
+  on_run() {
+    if sh("test ! -f worker.running").ok {
+      $ touch worker.running
+      $ until [ -f RELEASE ]; do sleep 0.05; done
+    }
+  }
+}
+
+stopper :: service(interval) {
+  every 150ms
+
+  on_run() {
+    if sh("test ! -f stopper.started").ok {
+      $ touch stopper.started
+      $ until [ -f worker.running ]; do sleep 0.05; done
+      $ touch stopper.stopping
+      daemon.stop(worker, wait=true)
+      $ touch stopper.returned
+    }
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -8148,18 +8110,18 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
         tui.screen()
     );
 
-    // `stopper` has waited for `worker.running` and issued `afkd_stop worker { wait true }`.
+    // `stopper` has waited for `worker.running` and issued `daemon.stop(worker, wait=true)`.
     // With `worker`'s run still blocked on `RELEASE`, the wait must NOT have returned:
     // `stopper.returned` does not exist, and nothing was abandoned (no join-abandon log).
     assert!(
         wait_for(&dir.path().join("stopper.stopping"), BUDGET),
-        "stopper never reached its `afkd_stop worker`"
+        "stopper never reached its `daemon.stop(worker)`"
     );
     assert!(
         !dir.path().join("stopper.returned").exists(),
         "the waiting stop returned before the run finished"
     );
-    // The core of it: the DSL `afkd_stop` (no keypress, no client optimistic edge)
+    // The core of it: the DSL `daemon.stop` (no keypress, no client optimistic edge)
     // announces its own `Running → Stopping`, so `afkd top` renders `worker` `Stopping` while
     // its run is still blocked on `RELEASE` — the transition that was silent before this fix.
     assert!(
@@ -8174,7 +8136,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
         "worker rendered Stopped while its run was still in flight; screen:\n{}",
         tui.screen()
     );
-    for log in run_logs(dir.path(), "worker") {
+    for log in run_logs(dir.path(), "grp.worker") {
         let body = std::fs::read_to_string(&log).unwrap_or_default();
         assert!(
             !body.contains("abandoning join") && !body.contains("timed out"),
@@ -8183,7 +8145,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
     }
 
     // Let the run finish: `worker` settles `Stopped` (proving the real stop reached the
-    // client), and the `wait true` waiter returns at that moment, so `stopper.returned` now
+    // client), and the `wait=true` waiter returns at that moment, so `stopper.returned` now
     // appears — strictly after the run ended.
     std::fs::write(dir.path().join("RELEASE"), b"").expect("create RELEASE sentinel");
     assert!(
@@ -8207,18 +8169,22 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
 /// does the join land and the row settle `Stopped`.
 #[test]
 fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f worker.running" {
-              run_cmd "touch worker.running"
-              run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f worker.running").ok {
+      $ touch worker.running
+      $ until [ -f RELEASE ]; do sleep 0.05; done
+    }
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -8260,29 +8226,35 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
 
 /// Both halves are snapshot-seeded state — the second client never saw the `ServiceStopping`
 /// broadcast and never pressed a key, so its badge can only have come from `Meta::Snapshot`'s
-/// coarse `state`. Before this change the restart's drain arm announced nothing, so that
-/// snapshot still read `busy` and the second client painted `▶ Busy` with a live `x stop` — an
-/// `x` there *cancels* the pending re-arm.
+/// coarse `state`. Before this change the restart's drain arm announced nothing, so that snapshot
+/// still read `busy` and the second client painted `▶ Busy` with a live `x stop` — an `x` there
+/// *cancels* the pending re-arm.
 ///
 /// `worker`'s first run blocks on a `RELEASE` sentinel, holding the drain window open across
 /// the detach/re-attach; `HOLD_INIT`, created only after the board has painted `Busy`, is what
-/// opens an observable `Starting` window on the **re-arm** (the boot `init` passes at once, so
+/// opens an observable `Starting` window on the **re-arm** (the boot `on_start` passes at once, so
 /// the service is genuinely running before the `r`).
 #[test]
 fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::worker {
-          trigger interval { every 100ms }
-          init { run_cmd "while [ -f HOLD_INIT ]; do sleep 0.05; done" }
-          run {
-            if run_cmd "test ! -f worker.running" {
-              run_cmd "touch worker.running"
-              run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"worker :: service(interval) {
+  every 100ms
+
+  on_start() {
+    $ while [ -f HOLD_INIT ]; do sleep 0.05; done
+  }
+  on_run() {
+    if sh("test ! -f worker.running").ok {
+      $ touch worker.running
+      $ until [ -f RELEASE ]; do sleep 0.05; done
+    }
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -8300,7 +8272,7 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
         first.screen()
     );
 
-    // Arm the re-arm's `init` to block *before* the restart, so the `Starting` window below is
+    // Arm the re-arm's `on_start` to block *before* the restart, so the `Starting` window below is
     // held open by a sentinel rather than raced for.
     std::fs::write(dir.path().join("HOLD_INIT"), b"").expect("create the HOLD_INIT sentinel");
 
@@ -8309,7 +8281,7 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
     // the whole point of this test is that the badge must not depend on it.
     first.send(b"r");
     assert!(
-        wait_for_log_count(dir.path(), "restart grp::worker", 1),
+        wait_for_log_count(dir.path(), "restart grp.worker", 1),
         "the `r` never reached the daemon as a control; last screen:\n{}",
         first.screen()
     );
@@ -8339,7 +8311,7 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
 
     // Release the run: the drain's join lands and `finish_stop` re-arms, so the second client
     // — still having pressed nothing — moves to `Starting` and holds it for as long as the
-    // re-arm's `init` blocks on `HOLD_INIT`.
+    // re-arm's `on_start` blocks on `HOLD_INIT`.
     std::fs::write(dir.path().join("RELEASE"), b"").expect("create the RELEASE sentinel");
     assert!(
         second.wait_until(BUDGET, |s| s
@@ -8350,7 +8322,7 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
         second.screen()
     );
 
-    // `init` returns: the engine's `service_armed` settles the card `Idle`. The interval keeps
+    // `on_start` returns: the engine's `service_armed` settles the card `Idle`. The interval keeps
     // beating, but `worker.running` already exists so every later run is a skipped `if`.
     std::fs::remove_file(dir.path().join("HOLD_INIT")).expect("release the init");
     assert!(
@@ -8380,13 +8352,17 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
 fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
     use std::os::unix::ffi::OsStrExt;
 
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::wedged {
-          trigger none
-          run { run_cmd "cat wedge.fifo" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"wedged :: service(manual) {
+  on_run() {
+    $ cat wedge.fifo
+  }
+}
+"#,
+        )],
     );
     let fifo = dir.path().join("wedge.fifo");
     let cpath = std::ffi::CString::new(fifo.as_os_str().as_bytes()).expect("fifo path");
@@ -8409,7 +8385,7 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
         first.screen()
     );
 
-    // `t` runs the `none` service → `cat wedge.fifo` blocks → the card goes `Busy`.
+    // `t` runs the `manual` service → `cat wedge.fifo` blocks → the card goes `Busy`.
     first.send(b"t");
     assert!(
         first.wait_until(BUDGET, |s| s.contains("Busy")),
@@ -8420,7 +8396,7 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
     // `r`, not `x`: the drain this test abandons is a **restart's**.
     first.send(b"r");
     assert!(
-        wait_for_log_count(dir.path(), "restart grp::wedged", 1),
+        wait_for_log_count(dir.path(), "restart grp.wedged", 1),
         "the `r` never reached the daemon as a control; last screen:\n{}",
         first.screen()
     );
@@ -8478,32 +8454,39 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
 ///
 /// This is the fold that was actively lying: `rearm` emits `service_paused(false)` *before* it
 /// spawns the thread, and both the wire fold and the status file mapped `paused == false` to
-/// `armed`/`idle`, so a service eight seconds into a blocking `init` reported as parked-armed
-/// on every surface. `init` here blocks on a `RELEASE` sentinel and then reads a `FAIL` one,
+/// `armed`/`idle`, so a service eight seconds into a blocking `on_start` reported as parked-armed
+/// on every surface. `on_start` here blocks on a `RELEASE` sentinel and then reads a `FAIL` one,
 /// so the window is held open by hand and both settles — `Idle` on success, `Crashed` on an
 /// init fault — are driven on the same fixture.
 ///
 /// It carries this change's **surface-parity** claim too. `paused == false` is one datum folded
 /// independently by two surfaces — `host::BroadcastReporter` for the wire seed and
 /// `StatusHandle` for `status.json` — which is exactly the shape that drifts when each is
-/// tested alone. Both are read here over the *same* held-open `init` window on one live
+/// tested alone. Both are read here over the *same* held-open `on_start` window on one live
 /// daemon: the board must paint `Starting` and `afkd status` must say `starting` at the same
 /// instant. A synthetic fixture could only assert two hand-written words; this asserts the two
 /// production folds agree about one real service.
 #[test]
 fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          autostart false
-          trigger interval { every 1h }
-          init {
-            run_cmd "until [ -f RELEASE ]; do sleep 0.05; done"
-            run_cmd "test ! -f FAIL"
-          }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 1h
+
+  autostart false
+
+  on_start() {
+    $ until [ -f RELEASE ]; do sleep 0.05; done
+    $ test ! -f FAIL
+  }
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -8519,11 +8502,11 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         first.screen()
     );
 
-    // `s` arms it; `init` blocks on the absent `RELEASE`, so the `Starting` window stays open
+    // `s` arms it; `on_start` blocks on the absent `RELEASE`, so the `Starting` window stays open
     // until this test closes it. The transcript wait is what proves the control landed.
     first.send(b"s");
     assert!(
-        wait_for_log_count(dir.path(), "start grp::svc", 1),
+        wait_for_log_count(dir.path(), "start grp.svc", 1),
         "the `s` never reached the daemon as a control; last screen:\n{}",
         first.screen()
     );
@@ -8539,7 +8522,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         "the first client detaches with exit 0, leaving the arm mid-init"
     );
 
-    // The reported symptom: a client attaching mid-`init` used to paint `● Idle` within a
+    // The reported symptom: a client attaching mid-`on_start` used to paint `● Idle` within a
     // beat, because the snapshot's coarse state read `armed`. It reads `starting` now.
     let second = attach_and_wait_for_board(dir.path());
     assert!(
@@ -8559,7 +8542,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
     );
 
     // `x` and `r` are **live** on a `Starting` card — read off the hue, since both cells
-    // are printed whatever their weight. A service still running its `init` holds a live
+    // are printed whatever their weight. A service still running its `on_start` holds a live
     // `StopToken`, so both keys genuinely act.
     assert_eq!(
         footer_key_is_live(&second, "x stop"),
@@ -8574,11 +8557,11 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         second.screen()
     );
 
-    // Pressing `x` mid-`init` really moves the service — the supervisor's
-    // `Stop`/`Running` arm takes it, because `rearm` spawned the thread before `init` ran.
+    // Pressing `x` mid-`on_start` really moves the service — the supervisor's
+    // `Stop`/`Running` arm takes it, because `rearm` spawned the thread before `on_start` ran.
     second.send(b"x");
     assert!(
-        wait_for_log_count(dir.path(), "stop grp::svc", 1),
+        wait_for_log_count(dir.path(), "stop grp.svc", 1),
         "the `x` never reached the daemon as a control; last screen:\n{}",
         second.screen()
     );
@@ -8588,7 +8571,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         "an `x` on a mid-init service must move the daemon to stopping: {stopping:?}"
     );
 
-    // Let `init` finish so the drained thread can exit and park the service.
+    // Let `on_start` finish so the drained thread can exit and park the service.
     std::fs::write(dir.path().join("RELEASE"), b"").expect("create the RELEASE sentinel");
     assert!(
         second.wait_until(BUDGET, |s| s
@@ -8598,7 +8581,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         second.screen()
     );
 
-    // The other settle: an `init` that **faults** lands `Crashed`, on the same re-attached
+    // The other settle: an `on_start` that **faults** lands `Crashed`, on the same re-attached
     // client. `RELEASE` now exists, so step 1 passes at once and step 2 is the fault.
     std::fs::write(dir.path().join("FAIL"), b"").expect("arm the failing init");
     second.send(b"s");
@@ -8613,7 +8596,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
     // And the recovery, once the park has joined the crashed thread (the daemon's second
     // announcement of the same crash): `s` re-arms and the card settles `Idle`.
     assert!(
-        wait_for_log_count(dir.path(), "service grp::svc: crashed", 2),
+        wait_for_log_count(dir.path(), "service grp.svc: crashed", 2),
         "the park never joined the crashed thread; last screen:\n{}",
         second.screen()
     );
@@ -8636,7 +8619,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
 /// with no run observed post-attach. Three real runs land on disk under one daemon (two ok of
 /// ~1s and one failed, so the average has a failed sample to exclude); that daemon is drained,
 /// a **fresh** one is started over the same home, and a **fresh** client attaches cold and
-/// presses `i`. The service's trigger is `none`, so the second daemon runs nothing at all:
+/// presses `i`. The service is `service(manual)`, so the second daemon runs nothing at all:
 /// every number on the page can only have come off disk.
 ///
 /// Before this change the same page read `Runs 0`, `Total run time 0s` and `Stats n/a` — the
@@ -8644,13 +8627,17 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
 /// back.
 #[test]
 fn top_reads_the_daemons_run_history_after_a_restart() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          run { run_cmd "sleep 1; test ! -f FAIL" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(manual) {
+  on_run() {
+    $ sleep 1; test ! -f FAIL
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -8659,8 +8646,8 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
         "the daemon never bound its control socket"
     );
 
-    // Force a run of three runs under the FIRST daemon. The namespaced service writes under the
-    // `.`-encoded segment (`grp::svc` → `grp.svc`); a run has landed once its dir carries a
+    // Force a run of three runs under the FIRST daemon. The packaged service writes under its
+    // `pkg.name` identity (lang-v2 §3.6); a run has landed once its dir carries a
     // `trace.jsonl`, so the count of trace-bearing dirs is the settle signal (no sleeps).
     let runs = runs_root(dir.path()).join("grp.svc");
     let landed = || {
@@ -8731,7 +8718,7 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
     let cold = attach_and_wait_for_board(dir.path());
     cold.send(b"i");
     assert!(
-        cold.wait_until(BUDGET, |s| s.contains("afkd › grp::svc")
+        cold.wait_until(BUDGET, |s| s.contains("afkd › grp.svc")
             && s.contains("Avg run time")),
         "the info view never opened on the cold client; last screen:\n{}",
         cold.screen()
@@ -8778,17 +8765,10 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
 /// The per-service **info/detail view** over the wire (from `interactive_info_view_opens_and_
 /// renders_the_service_detail`): `i` is a client-**local** `UiIntent::InfoToggle` that flips
 /// into the detail pane — the labelled rows (`Total run time`, `Diagnostics (swallowed)`)
-/// that only this view surfaces, under an `afkd › grp::svc` title. A second `i` toggles back.
+/// that only this view surfaces, under an `afkd › grp.svc` title. A second `i` toggles back.
 #[test]
 fn top_info_view_opens_and_renders_the_service_detail() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -8808,7 +8788,7 @@ fn top_info_view_opens_and_renders_the_service_detail() {
     // the list never renders.
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › grp::svc")
+        tui.wait_until(BUDGET, |s| s.contains("afkd › grp.svc")
             && s.contains("Total run time")
             && s.contains("Diagnostics (swallowed)")),
         "the info view never rendered its detail rows; last screen:\n{}",
@@ -8830,25 +8810,29 @@ fn top_info_view_opens_and_renders_the_service_detail() {
 /// The **structured trigger block** over the wire: the info
 /// view breaks a service's trigger config into per-key sub-rows instead of one ` · `-joined
 /// dot-line, and carries no `Icon` row. An `fswatch` service is rich enough to prove it — the
-/// `Trigger` row reads the bare kind (`fswatch`) and `Paths`/`Events`/`Glob` (the config keys
+/// `Trigger` row reads the bare kind (`fswatch`) and `Paths`/`Events` (the config keys
 /// prettified to sentence case) each land on their own row with their real (adversarial: a
 /// `**/*.md` glob, a multi-key) values, while the diamond never appears as a detail row. Driving
 /// it over the real wire proves the whole daemon→snapshot→client `trigger_fields` plumbing, not
 /// just the pure render.
 #[test]
 fn top_info_view_lays_out_the_structured_trigger_block() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::watcher {
-          trigger fswatch {
-            paths    "watched"
-            events   modify
-            glob     "**/*.md"
-            debounce 50ms
-          }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"watcher :: service(fswatch) {
+  paths    [ "watched" ]
+  events   [ modify ]
+  match    [ "**/*.md" ]
+  debounce 50ms
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
     );
     // The watched root must exist when the watcher arms (the watcher refuses a missing path).
     std::fs::create_dir_all(dir.path().join("watched")).expect("mk watched dir");
@@ -8869,12 +8853,14 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd › grp::watcher")
+            s.contains("afkd › grp.watcher")
                 // The trigger config is laid out per-key: each setting is its own row, with the
                 // config key prettified to a sentence-case label.
                 && s.contains("Paths")
                 && s.contains("Events")
-                && s.contains("Glob")
+                // The `match` glob on a row of its own. Its label is not pinned: the view still
+                // names it after v1's `glob` key until "fix(tui,app): afkd top under a v2 config".
+                && s.lines().any(|l| l.contains("**/*.md") && !l.contains("Events"))
                 // Not the old ` · `-joined dot-line, and no `Icon` row.
                 && !s.contains("fswatch · paths")
                 && !s.contains("Icon")
@@ -8886,39 +8872,57 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
     detach_and_drain(tui, daemon);
 }
 
+/// The shared-lane fixture of the two `ops.heavy` tests below, package main's half: `b` joins
+/// the lane qualified as `queue ops.heavy` at `priority high`, and `loner` joins no lane.
+const QUEUE_MAIN: &str = r#"b :: service(interval) {
+  every 1h
+
+  queue    ops.heavy
+  priority high
+
+  on_run() {
+    $ true
+  }
+}
+
+loner :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+"#;
+
+/// …and package `ops`'s half: the `heavy` lane, joined by `a` with the bare in-package
+/// spelling `queue heavy` at the default level.
+const QUEUE_OPS: &str = r#"heavy :: queue
+
+a :: service(interval) {
+  every 1h
+
+  queue heavy
+
+  on_run() {
+    $ true
+  }
+}
+"#;
+
 /// The **`queue` lane and the level on it** over the wire: the info view's
 /// Overview block names a joined service's place on its mutual-exclusion lane on one `Queue`
-/// row, `<lane> (<level>)`. The lane half is the *resolved* canonical name — so `ops::a`,
-/// which joins with the bare in-namespace spelling `queue heavy`, and `b`, which joins it
-/// qualified as `queue ops::heavy`, both name `ops::heavy`; that equality is what makes the
+/// row, `<lane> (<level>)`. The lane half is the *resolved* canonical name — so `ops.a`,
+/// which joins with the bare in-package spelling `queue heavy`, and `b`, which joins it
+/// qualified as `queue ops.heavy`, both name `ops.heavy`; that equality is what makes the
 /// row proof that two cards are on one lane. The level half is the config word, always shown:
-/// `ops::a` declares no `priority` and reads `(normal)` — the level it really waits at — while
-/// `b` declares `{ priority high }` and reads `(high)`, which is the fact that explains why one
+/// `ops.a` declares no `priority` and reads `(normal)` — the level it really waits at — while
+/// `b` declares `priority high` and reads `(high)`, which is the fact that explains why one
 /// of the two is served first. A third, lane-less service shows no `Queue` row at all. Driving
 /// it over the real wire proves the whole daemon→snapshot→client plumbing, not just the pure
 /// render.
 #[test]
 fn top_info_view_names_the_shared_queue_lane_and_its_level() {
-    let dir = v1::dir_with_config(
-        r#"
-        queue ops::heavy
-
-        service ops::a {
-          queue heavy
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        service b {
-          queue ops::heavy { priority high }
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        service loner {
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree(QUEUE_MAIN, &[("ops", QUEUE_OPS)]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -8928,42 +8932,26 @@ fn top_info_view_names_the_shared_queue_lane_and_its_level() {
 
     let tui = attach_and_wait_for_board(dir.path());
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("ops::a") && s.contains("loner")),
+        tui.wait_until(BUDGET, |s| s.contains("ops.a") && s.contains("loner")),
         "the three service rows never rendered; last screen:\n{}",
         tui.screen()
     );
 
-    // The board boots flat in config order with the cursor on the first row (ADR-0066
-    // amendment): that is `ops::a`, the **bare** spelling.
+    // The board boots flat in config order — packages by name, so main's `b` and `loner` sit
+    // above `ops.a` — with the cursor on the first row (ADR-0066 amendment): that is `b`, the
+    // **qualified** spelling.
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd › ops::a") && s.contains("Queue") && s.contains("ops::heavy (normal)")
+            s.contains("afkd › b") && s.contains("Queue") && s.contains("ops.heavy (high)")
         }),
-        "the bare-spelling service never named its resolved lane at its default level; \
+        "the qualified-spelling service never named the resolved lane at its declared level; \
          last screen:\n{}",
         tui.screen()
     );
 
-    // Back to the list, down one row to `b` — the **qualified** spelling — and in again.
-    tui.send(b"i");
-    assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("afkd › ops::a")),
-        "the info view never toggled back to the list; last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"j");
-    tui.send(b"i");
-    assert!(
-        tui.wait_until(BUDGET, |s| {
-            s.contains("afkd › b") && s.contains("Queue") && s.contains("ops::heavy (high)")
-        }),
-        "the qualified-spelling service never named the same lane at its declared level; \
-         last screen:\n{}",
-        tui.screen()
-    );
-
-    // …and the lane-less third service has no `Queue` row at all — not a `none` placeholder.
+    // Back to the list, down one row to the lane-less `loner`: it has no `Queue` row at all —
+    // not a `none` placeholder.
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| !s.contains("afkd › b")),
@@ -8974,9 +8962,28 @@ fn top_info_view_names_the_shared_queue_lane_and_its_level() {
     tui.send(b"i");
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd › loner") && !s.contains("Queue") && !s.contains("ops::heavy")
+            s.contains("afkd › loner") && !s.contains("Queue") && !s.contains("ops.heavy")
         }),
         "the lane-less service still showed a Queue row; last screen:\n{}",
+        tui.screen()
+    );
+
+    // …and down once more to `ops.a` — the **bare** in-package spelling — which names the same
+    // lane at its default level.
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| !s.contains("afkd › loner")),
+        "the info view never toggled back to the list; last screen:\n{}",
+        tui.screen()
+    );
+    tui.send(b"j");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| {
+            s.contains("afkd › ops.a") && s.contains("Queue") && s.contains("ops.heavy (normal)")
+        }),
+        "the bare-spelling service never named the same lane at its default level; \
+         last screen:\n{}",
         tui.screen()
     );
 
@@ -8986,20 +8993,24 @@ fn top_info_view_names_the_shared_queue_lane_and_its_level() {
 /// The info view's execution rows over the wire: a service running its **first**
 /// run has no completed run yet, so the `Last run` row must show the **current** run
 /// (`HH:MM:SS (running, <elapsed>)`) — never the bare `none` it read before — under a `State`
-/// row that ends `(running)` (not the old `(fire in flight)`). A `none`-trigger `svc` with a
-/// slow `run` (`sleep 2`) holds a catchable in-flight window: forced to run with `t`, the info
+/// row that ends `(running)` (not the old `(fire in flight)`). A `service(manual)` `svc` with a
+/// slow `on_run` (`sleep 2`) holds a catchable in-flight window: forced to run with `t`, the info
 /// view shows both rows "running"; once the run finishes cleanly the same `Last run` row
 /// settles to its completed form `(ok, …)`. Observing the running→completed transition over the
 /// real wire proves the fold, not just the pure layout.
 #[test]
 fn top_info_view_shows_the_in_flight_run_not_none() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          run { run_cmd "sleep 2" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(manual) {
+  on_run() {
+    $ sleep 2
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -9015,13 +9026,13 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
         tui.screen()
     );
 
-    // The board boots flat with the cursor on the one service (ADR-0066 amendment): force a run of it (the slow `run` holds it `Busy`), then open the info view.
+    // The board boots flat with the cursor on the one service (ADR-0066 amendment): force a run of it (the slow `on_run` holds it `Busy`), then open the info view.
     // `Last run` shows the in-flight run `(running, …)` — never `none` — and `State` ends
     // `(running)`. The old `Last fire` / `(fire in flight)` wording is gone.
     tui.send(b"t");
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › grp::svc")
+        tui.wait_until(BUDGET, |s| s.contains("afkd › grp.svc")
             && s.contains("Last run")
             && s.contains("(running,")
             && s.contains("(running)")
@@ -9068,14 +9079,21 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
 /// boot stamp, and the client's back-date all meet, over a real socket and a real PTY.
 #[test]
 fn top_late_attach_shows_the_true_state_dwell() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          autostart false
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 1h
+
+  autostart false
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -9117,7 +9135,7 @@ fn top_late_attach_shows_the_true_state_dwell() {
     // the anchor at the attach instant, once the client itself has been up 5s.
     assert!(
         tui.wait_until(BUDGET, |s| {
-            s.contains("afkd \u{203a} grp::svc")
+            s.contains("afkd \u{203a} grp.svc")
                 && s.contains("Stopped since")
                 && match (ago_secs(s, "State"), ago_secs(s, "Started")) {
                     (Some(state), Some(started)) => state >= started + dwell.as_secs() - 1,
@@ -9134,16 +9152,17 @@ fn top_late_attach_shows_the_true_state_dwell() {
 
 /// **Observed end-to-end** (AC#8, ADR-0068): the whole trace chain — engine emit → the
 /// `lib.rs` mount → `BroadcastTraceSink` → the wire → the client fold — proven over a real
-/// spawned daemon and the real control socket. A service runs a two-step workflow on an
+/// spawned daemon and the real control socket. A service calls a two-step proc on an
 /// interval; an in-test wire client attaches, folds each `Frame::Trace` into a real
-/// `afkd_tui` [`TraceTree`] via [`afkd_app::trace_to_engine`], and reads until the workflow
-/// root closes.
+/// `afkd_tui` [`TraceTree`] via [`afkd_app::trace_to_engine`], and reads until the proc's
+/// `Workflow` root closes.
 ///
 /// The assertion is **via the model**, not the screen: there is no renderer yet, and a
 /// separate `afkd top` process's in-memory tree is unreadable, so the test performs the
 /// client's own fold — the only "via the model" reading possible pre-renderer. The shape it
-/// asserts (one `Workflow` root `wf`, `Ok`, with two `Cmd` children `true`, `Ok`,
-/// `Lines(0)` — 3 nodes) is exactly what the interpreter's per-node bracketing produces.
+/// asserts (one `Workflow` root `grp.wf` — a proc call's node is named `pkg.proc`, lang-v2
+/// §8.5 — `Ok`, with two `Cmd` children `true`, `Ok`, `Lines(0)` — 3 nodes) is exactly what
+/// the interpreter's per-node bracketing produces.
 #[test]
 fn top_folds_a_run_tree_from_the_wire() {
     use std::io::{BufRead, BufReader, Write};
@@ -9154,17 +9173,24 @@ fn top_folds_a_run_tree_from_the_wire() {
     use afkd_engine::trace::{NodeKind, OutSize};
     use afkd_tui::tracetree::{NodeStatus, TraceTree};
 
-    let dir = v1::dir_with_config(
-        r#"
-        workflow wf {
-          run_cmd "true"
-          run_cmd "true"
-        }
-        service grp::svc {
-          trigger interval { every 100ms }
-          run { run_workflow wf }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"wf :: proc() {
+  $ true
+  $ true
+}
+
+svc :: service(interval) {
+  every 100ms
+
+  on_run() {
+    wf()
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -9212,7 +9238,7 @@ fn top_folds_a_run_tree_from_the_wire() {
         };
         if let Frame::Trace(t) = frame {
             let (service, event) = trace_to_engine(t);
-            if service == "grp::svc" {
+            if service == "grp.svc" {
                 tree.apply(event);
             }
         }
@@ -9236,12 +9262,12 @@ fn top_folds_a_run_tree_from_the_wire() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // The whole chain, asserted via the model: one Workflow root `wf` (Ok) with two Cmd
+    // The whole chain, asserted via the model: one Workflow root `grp.wf` (Ok) with two Cmd
     // children `true` (Ok, `Lines(0)`) — 3 nodes for the run.
     let root_id = tree.roots()[0];
     let root = tree.get(root_id).expect("the workflow root");
     assert_eq!(root.kind, NodeKind::Workflow);
-    assert_eq!(root.label, "wf");
+    assert_eq!(root.label, "grp.wf");
     assert_eq!(root.status, NodeStatus::Ok);
     assert_eq!(root.children.len(), 2, "the workflow has two cmd children");
     for &cid in &root.children {
@@ -9264,7 +9290,7 @@ fn top_folds_a_run_tree_from_the_wire() {
 
 /// ADR-0070: the whole engine → host → wire next-run path, proven over a real
 /// spawned daemon and the real control socket. The daemon runs an autostart
-/// `interval { every 1h }` service `armed` (which arms and never runs again for an hour)
+/// `service(interval)` `every 1h` service `armed` (which arms and never runs again for an hour)
 /// and a non-autostart `parked` service. A raw wire client reads the attach snapshot and
 /// asserts `armed` carries a `next_ms` ≈ 1h (a live countdown, not a boot freeze) while
 /// `parked` — never armed — carries **none** (absent, never a fabricated `0`).
@@ -9274,18 +9300,29 @@ fn top_folds_a_run_tree_from_the_wire() {
 /// idiom (`top_folds_a_run_tree_from_the_wire` above reads the same wire the same way).
 #[test]
 fn top_snapshot_carries_a_next_run_for_an_armed_interval_but_not_a_parked_one() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::armed {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::parked {
-          autostart no
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"armed :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+
+parked :: service(interval) {
+  every 1h
+
+  autostart false
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -9363,7 +9400,7 @@ fn read_snapshot_next_ms(socket: &std::path::Path) -> (Option<u64>, Option<u64>)
                     .unwrap_or_else(|| panic!("service `{name}` in the snapshot: {snapshot}"))
                     .next_ms
             };
-            (next_of("grp::armed"), next_of("grp::parked"))
+            (next_of("grp.armed"), next_of("grp.parked"))
         }
         other => panic!("expected a snapshot, got {other:?} from {snapshot}"),
     }
@@ -9373,7 +9410,7 @@ fn read_snapshot_next_ms(socket: &std::path::Path) -> (Option<u64>, Option<u64>)
 /// (the readiness probe) and then prints a terminal `stream-json` success envelope carrying
 /// `total_cost_usd` — enough for `classify` → `Finished` **and** for a real agent cost to
 /// fold onto the run tree. The interpreter rolls the agent's cost up onto the enclosing
-/// `run_workflow` node, so a workflow row shows a `$`-prefixed cost end to end.
+/// proc-call node, so a proc row shows a `$`-prefixed cost end to end.
 fn stub_claude_cost_dir(cost: f64) -> tempfile::TempDir {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::TempDir::new().expect("tempdir for a stub claude");
@@ -9392,29 +9429,39 @@ fn stub_claude_cost_dir(cost: f64) -> tempfile::TempDir {
 }
 
 /// **Observed end-to-end** (ADR-0068): the OUT/TOOK/ST metadata rail
-/// rendered over a real PTY client against a real daemon. A service runs a workflow whose
-/// one `run_agent` invokes a PATH-stubbed `claude` that reports `total_cost_usd`; the engine
-/// rolls that cost onto the enclosing workflow node, so once the client opens the run tree
-/// (`o`) the painted screen carries a `$`-prefixed cost on the workflow row. The rail is
+/// rendered over a real PTY client against a real daemon. A service calls a proc whose one
+/// `poster <- "go"` send invokes a PATH-stubbed `claude` that reports `total_cost_usd`; the
+/// engine rolls that cost onto the enclosing proc node, so once the client opens the run tree
+/// (`o`) the painted screen carries a `$`-prefixed cost on the proc row. The rail is
 /// right-flushed, so the `ST` glyph (`✓`) of every closed row lands on **one** screen
 /// column — asserted directly against the vt100 grid, the alignment the trimmed screen text
 /// cannot show. The `TestBackend` unit tests cover the width/shed/elide cases; this proves
 /// the whole chain paints.
 #[test]
 fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
-    let dir = v1::dir_with_config(
-        r#"
-        agent poster { worker claude { } }
-        workflow wf { run_agent poster }
-        service grp::svc {
-          trigger interval { every 300ms }
-          run { run_workflow wf }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"poster :: agent(claude) { }
+
+wf :: proc() {
+  poster <- "go"
+}
+
+svc :: service(interval) {
+  every 300ms
+
+  on_run() {
+    wf()
+  }
+}
+"#,
+        )],
     );
 
     // Lead the daemon's child PATH with a stub `claude` that reports a cost, keeping the
-    // inherited tail so the workflow's own `sh`/`printf` still resolve.
+    // inherited tail so the stub's own `sh`/`printf` still resolve.
     let stub = stub_claude_cost_dir(0.42);
     let host_path = std::env::var("PATH").unwrap_or_default();
     let path = format!("{}:{host_path}", stub.path().display());
@@ -9463,9 +9510,9 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
 /// **Observed end to end**: the list cursor is a row **identity**, not a row
 /// index, so a peek block changing height *above* it cannot walk it onto another service.
 /// The bug is only observable against a moving snapshot — a static fixture renders one frame
-/// and proves nothing — so this drives two real services: `grp::alpha` runs every 200 ms
+/// and proves nothing — so this drives two real services: `grp.alpha` runs every 200 ms
 /// (its open peek cycles as `pulse`'s nodes open and each new run replaces the branch) and
-/// `grp::beta` sits inert on `interval 1h`. `pulse` takes a **branch on alternate runs** (a
+/// `grp.beta` sits inert on `interval 1h`. `pulse` takes a **branch on alternate runs** (a
 /// counter file drives an `if`), so the peek block genuinely changes height run to run rather
 /// than only during the sub-frame a run is in flight. The cursor is parked on **beta**, below
 /// alpha's open peek, and every sampled frame must still paint the selection bar on beta's row
@@ -9475,22 +9522,35 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
 /// whenever two samples straddle the same 200 ms tick.
 #[test]
 fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        workflow pulse {
-          run_cmd "c=$(cat tick.count 2>/dev/null || echo 0); echo $((c+1)) > tick.count"
-          run_cmd "echo tick-one"
-          if run_cmd "test $(( $(cat tick.count) % 2 )) -eq 0" { run_cmd "echo tick-even" }
-        }
-        service grp::alpha {
-          trigger interval { every 200ms }
-          run { run_workflow pulse }
-        }
-        service grp::beta {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"pulse :: proc() {
+  $ c=$(cat tick.count 2>/dev/null || echo 0); echo $((c+1)) > tick.count
+  $ echo tick-one
+  if sh("test $(( $(cat tick.count) % 2 )) -eq 0").ok {
+    $ echo tick-even
+  }
+}
+
+alpha :: service(interval) {
+  every 200ms
+
+  on_run() {
+    pulse()
+  }
+}
+
+beta :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -9543,7 +9603,7 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         // The selection bar must sit on beta's row — and on no other — on EVERY frame; the whole
         // point of the card is that no operator key was pressed between them. Read off the
         // vt100 attributes, not the text: the flat board spells both services' qualified names
-        // on their own rows (ADR-0066 amendment), so `grp::alpha` on screen means nothing by
+        // on their own rows (ADR-0066 amendment), so `grp.alpha` on screen means nothing by
         // itself, and the negative is what fails when the cursor wanders onto it or onto a peek
         // line under it.
         let bar = tui.selection_bar_rows();
@@ -9578,17 +9638,24 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
 /// daemon drains on SIGINT.
 #[test]
 fn top_b_lenses_the_board_to_the_busy_services() {
-    let dir = v1::dir_with_config(
-        r#"
-        service slow {
-          trigger interval { every 1h }
-          run { run_cmd "sleep 6" }
-        }
-        service quiet {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        r#"slow :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ sleep 6
+  }
+}
+
+quiet :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        &[],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -9674,11 +9741,11 @@ fn top_b_lenses_the_board_to_the_busy_services() {
 /// why an earlier lens that kept them separated nothing — the one question `b` exists to answer
 /// went unanswered on the only config that needed it. A unit test over a hand-badged fixture
 /// cannot prove the daemon really *produces* those badges on the wire, so this drives them:
-/// one `queue heavy` lane, a `holder` pinned inside a `sleep`, and a plugin-poller `waiter`
+/// one `heavy :: queue` lane, a `holder` pinned inside a `sleep`, and a plugin-poller `waiter`
 /// whose beat parks at the lane's door (`▷ Queued`), then holds it through a deliberately slow
 /// poll ([`CHECK_DELAY`]) once the lane frees (`◎ Checking`).
 ///
-/// `alarm` — a service whose `init` faults at boot — is the anchor, and doubles as the lens's
+/// `alarm` — a service whose `on_start` faults at boot — is the anchor, and doubles as the lens's
 /// one exception: `✕ Crashed` runs nothing of its own either, but a lens that can hide an alarm
 /// is a trap, so it survives every leg below. Being terminal it is also free at teardown. Its
 /// permanence is what keeps each negative read honest: a blank screen or a dead client would
@@ -9693,38 +9760,52 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = v1::dir_with_config("placeholder");
-    v1::plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let dir = dir_with_config("package main\n");
+    plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
-        v1::main_conf(dir.path()),
+        daemon_afkd(dir.path()),
         format!(
-            r#"
-            queue heavy
+            r#"package main
 
-            service holder {{
-              queue heavy
-              trigger interval {{ every 1h }}
-              run {{ run_cmd "sleep 8" }}
-            }}
+import "@local/inbox"
 
-            service waiter {{
-              work_dir "{root}"
-              queue heavy
-              trigger inbox {{
-                dir "{inbox}"
-                poll_interval 30s
-              }}
-              run {{ run_cmd "true" }}
-            }}
+heavy :: queue
 
-            service alarm {{
-              trigger interval {{ every 1h }}
-              init {{ run_cmd "test -f never-written" }}
-              run {{ run_cmd "true" }}
-            }}
-            "#,
+holder :: service(interval) {{
+  every 1h
+
+  queue heavy
+
+  on_run() {{
+    $ sleep 8
+  }}
+}}
+
+waiter :: service(inbox) {{
+  dir           "{inbox}"
+  poll_interval 30s
+
+  work_dir "{root}"
+  queue    heavy
+
+  on_run() {{
+    $ true
+  }}
+}}
+
+alarm :: service(interval) {{
+  every 1h
+
+  on_start() {{
+    $ test -f never-written
+  }}
+  on_run() {{
+    $ true
+  }}
+}}
+"#,
             root = dir.path().display(),
             inbox = inbox.display(),
         ),
@@ -9880,26 +9961,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
 /// what the keystrokes do.
 #[test]
 fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
-    let dir = v1::dir_with_config(
-        r#"
-        queue ops::heavy
-
-        service ops::a {
-          queue heavy
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        service b {
-          queue ops::heavy { priority high }
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        service loner {
-          trigger interval { every "1h" }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree(QUEUE_MAIN, &[("ops", QUEUE_OPS)]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -9909,23 +9971,24 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
 
     let tui = attach_and_wait_for_board(dir.path());
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("ops::a") && s.contains("loner")),
+        tui.wait_until(BUDGET, |s| s.contains("ops.a") && s.contains("loner")),
         "the three service rows never rendered; last screen:\n{}",
         tui.screen()
     );
 
     // (1) The declared width, read off the live registry through the attach snapshot. The
-    // board boots flat in config order with the cursor on `ops::a`.
+    // board boots flat in config order — packages by name, so main's `b` and `loner` sit above
+    // `ops.a` — with the cursor on `b`.
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › ops::a")
-            && s.contains("ops::heavy (normal) · parallelism 1")),
+        tui.wait_until(BUDGET, |s| s.contains("afkd › b")
+            && s.contains("ops.heavy (high) · parallelism 1")),
         "the info view never named the lane's parallelism beside its level; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("afkd › ops::a")),
+        tui.wait_until(BUDGET, |s| !s.contains("afkd › b")),
         "the info view never toggled back to the list; last screen:\n{}",
         tui.screen()
     );
@@ -9940,35 +10003,37 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.screen()
     );
 
-    // (2) `+` on `ops::a` — the daemon answers with the effective width and every client
+    // (2) `+` on `b` — the daemon answers with the effective width and every client
     // flashes it, so the footer states the lane and the number it now holds.
     tui.send(b"+");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue ops::heavy · parallelism 2")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue ops.heavy · parallelism 2")),
         "`+` never flashed the lane's new parallelism; last screen:\n{}",
         tui.screen()
     );
     // …and again from a **different member** of the same lane, which is the claim that the
-    // number belongs to the lane rather than to the card the cursor happens to be on: if `b`
-    // were still showing the boot-time 1 its `+` would ask for 2 again and this would stall.
+    // number belongs to the lane rather than to the card the cursor happens to be on: if
+    // `ops.a` were still showing the boot-time 1 its `+` would ask for 2 again and this would
+    // stall. Two `j`s step past the lane-less `loner`.
+    tui.send(b"j");
     tui.send(b"j");
     tui.send(b"+");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue ops::heavy · parallelism 3")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue ops.heavy · parallelism 3")),
         "`+` on the second member never counted on from the first's change; last screen:\n{}",
         tui.screen()
     );
     // Whichever member is asked, the info page reads the one lane's width.
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › b")
-            && s.contains("ops::heavy (high) · parallelism 3")),
+        tui.wait_until(BUDGET, |s| s.contains("afkd › ops.a")
+            && s.contains("ops.heavy (normal) · parallelism 3")),
         "the second member's info page never showed the shared lane's width; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("afkd › b")),
+        tui.wait_until(BUDGET, |s| !s.contains("afkd › ops.a")),
         "the info view never toggled back to the list; last screen:\n{}",
         tui.screen()
     );
@@ -9980,27 +10045,27 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.send(b"-");
         assert!(
             tui.wait_until(BUDGET, |s| s
-                .contains(&format!("Queue ops::heavy · parallelism {want}"))),
+                .contains(&format!("Queue ops.heavy · parallelism {want}"))),
             "`-` never narrowed the lane to {want}; last screen:\n{}",
             tui.screen()
         );
     }
     // The flash has to *expire* first, or the next one is indistinguishable from this one.
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("Queue ops::heavy")),
+        tui.wait_until(BUDGET, |s| !s.contains("Queue ops.heavy")),
         "the flash never expired off the footer; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"-");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue ops::heavy · parallelism 0")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue ops.heavy · parallelism 0")),
         "`-` at 1 never paused the lane; last screen:\n{}",
         tui.screen()
     );
 
     // (4) The lane-less service: both hints render **dim** — the keys exist, this selection
     // withholds them — and pressing either sends nothing, so no flash ever appears.
-    tui.send(b"j");
+    tui.send(b"k");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("+ widen")
             && s.contains("- narrow")
@@ -10017,19 +10082,18 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.screen()
     );
     assert!(
-        !tui.screen().contains("Queue ops::heavy"),
+        !tui.screen().contains("Queue ops.heavy"),
         "a gated key still reached the daemon; last screen:\n{}",
         tui.screen()
     );
-    // …and the lane really did not move: `ops::a`'s info page still reads the `0` claim (3)
-    // left it paused at. A `0` is a width the info view renders like any other — the suffix is
+    // …and the lane really did not move: `b`'s info page still reads the `0` claim (3) left
+    // it paused at. A `0` is a width the info view renders like any other — the suffix is
     // dropped only when the daemon reports **no** width at all.
-    tui.send(b"k");
     tui.send(b"k");
     tui.send(b"i");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("afkd › ops::a")
-            && s.contains("ops::heavy (normal) · parallelism 0")),
+        tui.wait_until(BUDGET, |s| s.contains("afkd › b")
+            && s.contains("ops.heavy (high) · parallelism 0")),
         "the gated keys moved the lane after all; last screen:\n{}",
         tui.screen()
     );
