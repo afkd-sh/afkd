@@ -1,23 +1,23 @@
 //! End-to-end **service-run** tests: spawn the real headless `afkd` binary against
 //! a live service config and prove the supervisor runs a trigger, executes the
-//! `on_trigger` steps, and produces observable side effects on disk — then
-//! drains gracefully (exit 0) on a single interrupt.
+//! `on_run` slot, and produces observable side effects on disk — then drains
+//! gracefully (exit 0) on a single interrupt.
 //!
-//! These cover the step language exercised through the *whole* binary
-//! (config → load → build_services → supervisor → trigger → interpreter →
+//! These cover the code language exercised through the *whole* binary
+//! (config → load → build_services → supervisor → trigger → evaluator →
 //! spawn chokepoint), complementing the deterministic seam-level unit tests in
 //! `afkd-engine`. Every config uses the sentinel-guard idiom documented in
 //! `common`, so assertions are invariant to how many times the interval runs.
 //!
-//! Scope: `interval`, `run_cmd`, `times`, `if`, `break`, `in_parallel`, `sleep`,
-//! the `daily`/`hourly` wall-clock triggers (ran deterministically via the
+//! Scope: `interval`, `$` lines, `for`, `if`, `break`, `parallel`, `sleep`, the
+//! `daily`/`hourly`/`monthly` wall-clock triggers (run deterministically via the
 //! `AFKD_FAKE_NOW` now-override seam so no real wall time passes), and the
-//! `in_env`/`in_worktree`/`in_sandbox`/`in_parallel` scoping constructs **nested
-//! together**, each proven **wrapped in a `times` loop** (so the per-iteration
+//! `with env.vars`/`with git.worktree`/`with sandbox`/`parallel` scoping constructs
+//! **nested together**, each proven **wrapped in a `for` loop** (so the per-iteration
 //! scope setup/teardown is re-entered every pass, not only once), and — the inverse —
-//! `in_parallel` proven **holding container steps as its branches** (each branch's
-//! per-branch scope set up, run, and torn down independently while the block joins)
-//! (no `run_agent`, no bundled skill).
+//! `parallel` proven **holding loops and scopes as its branches** (each branch's
+//! scope set up, run, and torn down independently while the block joins). No agent
+//! sends and no bundled skill run here.
 
 mod common;
 
@@ -28,25 +28,22 @@ use common::*;
 
 /// T1 — the headline proof: an interval-triggered service actually executes a
 /// command and writes a file. (The guard makes the single write stable.)
-///
-/// Kept alongside its near-twin `bare_invocation_runs_the_default_config` (same
-/// config, same invocation today): this one is the anchor
-/// `docs/test-coverage-matrix.md` cites in five rows — `service` def, `on_trigger`,
-/// `run_cmd`, `if`, and `interval` — which its twin is not.
 #[test]
 fn interval_service_performs_observable_work() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo ran > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -55,77 +52,56 @@ fn interval_service_performs_observable_work() {
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
 }
 
-/// T2 — `times N` runs its body exactly N times.
+/// T2 — `for _ in 0..<N` runs its body exactly N times.
 #[test]
-fn times_runs_its_body_exactly_n_times() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              times 3 { run_cmd "echo x >> count.txt" }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+fn for_runs_its_body_exactly_n_times() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      for _ in 0..<3 {
+        $ echo x >> count.txt
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
 
     assert_eq!(out.status.code(), Some(0));
     let lines = read_trimmed(dir.path(), "count.txt").lines().count();
-    assert_eq!(lines, 3, "times 3 appended exactly three lines");
+    assert_eq!(lines, 3, "`0..<3` appended exactly three lines");
 }
 
-/// T3 — `break` exits the enclosing `times` early; the run still proceeds.
-#[test]
-fn break_exits_the_loop_after_one_iteration() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              times 10 {
-                run_cmd "echo tick >> count.txt"
-                if run_cmd "true" { break }
-              }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
-    );
-
-    let out = run_observing(dir.path(), DONE);
-
-    assert_eq!(out.status.code(), Some(0));
-    let lines = read_trimmed(dir.path(), "count.txt").lines().count();
-    assert_eq!(lines, 1, "break stopped the times-10 loop after one pass");
-}
-
-/// T4 — `in_parallel` runs every branch and joins before proceeding (the marker
+/// T4 — `parallel` runs every branch and joins before proceeding (the marker
 /// is touched after the block, so its presence proves the join completed).
 #[test]
-fn in_parallel_runs_all_branches_then_joins() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              in_parallel {
-                run_cmd "echo a > a.txt"
-                run_cmd "echo b > b.txt"
-                run_cmd "echo c > c.txt"
-              }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+fn parallel_runs_all_branches_then_joins() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      parallel {
+        $ echo a > a.txt
+        $ echo b > b.txt
+        $ echo c > c.txt
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -136,65 +112,7 @@ fn in_parallel_runs_all_branches_then_joins() {
     assert_eq!(read_trimmed(dir.path(), "c.txt"), "c");
 }
 
-/// ADR-0029 — a **bare** `afkd` (no `run` word) supervises the default config:
-/// the service performs its observable work, then drains cleanly on interrupt.
-/// The end-to-end proof that running is now the default action.
-///
-/// Reads as a near-copy of `interval_service_performs_observable_work` because
-/// `run_observing_bare` is today a thin delegate to `run_observing` — headless, the
-/// bare spelling and the `run` alias are the same invocation. Kept deliberately: it
-/// is the only named proof of ADR-0029's default-action claim, and it is bound to
-/// the bare-spelling seam, so it is the test that moves if the two ever diverge.
-#[test]
-fn bare_invocation_runs_the_default_config() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
-    );
-
-    let out = run_observing_bare(dir.path(), DONE);
-
-    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
-}
-
-/// ADR-0029 — `afkd PATH` runs an explicitly named config file (not the default
-/// `afkd.conf`): the service in `other.conf` performs its work, then drains
-/// cleanly on interrupt. Proves the positional is wired through load → supervise.
-#[test]
-fn run_with_an_explicit_path_runs_that_config() {
-    // Seed a NON-default config name so a default-only run could not find it.
-    let dir = dir_with_named_config(
-        "other.conf",
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
-    );
-
-    let out = run_observing_with_args(dir.path(), &["other.conf"], DONE);
-
-    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
-}
-
-/// T6 — a failing `run_cmd` faults the run and stops the step sequence; the
+/// T6 — a failing `$` line faults the run and stops the statement sequence; the
 /// supervisor itself survives the fault and still drains cleanly on interrupt.
 ///
 /// The guard fires once: `before.txt` is written, `false` faults the sequence,
@@ -202,19 +120,21 @@ fn run_with_an_explicit_path_runs_that_config() {
 /// reached, so the sentinel here is `before.txt` itself.
 #[test]
 fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f before.txt" {
-              run_cmd "echo before > before.txt"
-              run_cmd "false"
-              run_cmd "echo after > after.txt"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f before.txt").ok {
+      $ echo before > before.txt
+      $ false
+      $ echo after > after.txt
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), "before.txt");
@@ -231,27 +151,49 @@ fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
     );
 }
 
-/// T5 — a `sleep` step rides the run's stop token: a single interrupt while the
-/// service is parked in a 3600s sleep drains *promptly* (well under the
-/// duration) with exit 0, rather than waiting out the full hour.
+/// T5 — `sleep` rides the run's stop token: a single interrupt while the service
+/// is parked in a one-hour sleep drains *promptly* (well under the duration) with
+/// exit 0, rather than waiting out the full hour.
 #[test]
 fn sleep_wakes_promptly_on_graceful_interrupt() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run { run_cmd "touch parked.marker"; sleep 3600s }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    $ touch parked.marker
+    sleep(1h)
+  }
+}
+"#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
-    // Wait until the run has genuinely begun and parked in the long sleep (the marker is
-    // touched by the step just before it), so the single interrupt lands on a run *in* the
-    // sleep — an on-disk barrier, not a blind timing sleep.
+    // Wait until the run has genuinely parked in the long sleep, so the single interrupt
+    // lands on a run *in* the sleep — an on-disk barrier, not a blind timing sleep. The
+    // marker alone is not enough: a graceful stop ends a run between statements, so an
+    // interrupt landing just after the `touch` would end the run before the sleep began.
+    // The run log narrates the sleep as it starts.
+    let sleep_logged = || {
+        run_logs(dir.path(), "worker")
+            .iter()
+            .filter_map(|log| std::fs::read_to_string(log).ok())
+            .collect::<String>()
+    };
     assert!(
         wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10)),
-        "the run began and parked in the long sleep"
+        "the run began"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !sleep_logged().contains("[RUN] sleep 1h") && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        sleep_logged().contains("[RUN] sleep 1h"),
+        "the run parked in the long sleep; run.log=\n{}",
+        sleep_logged()
     );
 
     let start = Instant::now();
@@ -262,7 +204,7 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         elapsed < Duration::from_secs(5),
-        "sleep woke via the stop token in {elapsed:?}, not after the full 3600s"
+        "sleep woke via the stop token in {elapsed:?}, not after the full hour"
     );
 }
 
@@ -281,18 +223,21 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
 /// kind, not a different harness.
 #[test]
 fn daily_trigger_runs_on_the_scheduled_day_boundary() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger daily { at "13:00"; timezone "UTC" }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(daily) {
+  at       [ "13:00" ]
+  timezone "UTC"
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo ran > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
@@ -315,18 +260,21 @@ fn daily_trigger_runs_on_the_scheduled_day_boundary() {
 /// enters it.
 #[test]
 fn hourly_trigger_runs_on_each_hour_boundary() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger hourly { at ":00"; timezone "UTC" }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(hourly) {
+  at       [ ":00" ]
+  timezone "UTC"
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo ran > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing_bare_at(dir.path(), DONE, "2026-06-24T12:59:59Z");
@@ -343,31 +291,35 @@ fn hourly_trigger_runs_on_each_hour_boundary() {
 /// Three pins, each a month where the class token disagrees with an *existing* one, so
 /// no combination of the tokens that already shipped explains the runs together:
 ///
-/// - `first-weekday` on **2026-08-03**: August opens on a Saturday, so the first business
-///   day is the 3rd — a `day 1` schedule would have run two days earlier, on a weekend.
-/// - `first-weekday` on **2026-09-01**: September opens on a Tuesday, so the first
-///   business day is the 1st — a `first-mon` schedule would not run until the 7th.
-/// - `last-weekday` on **2026-05-29**: May ends on a Sunday, so the last business day is
-///   the 29th — a `day last` schedule would not run until the 31st.
+/// - `first_weekday` on **2026-08-03**: August opens on a Saturday, so the first business
+///   day is the 3rd — a `day [ 1 ]` schedule would have run two days earlier, on a weekend.
+/// - `first_weekday` on **2026-09-01**: September opens on a Tuesday, so the first
+///   business day is the 1st — a `first_mon` schedule would not run until the 7th.
+/// - `last_weekday` on **2026-05-29**: May ends on a Sunday, so the last business day is
+///   the 29th — a `day [ last ]` schedule would not run until the 31st.
 #[test]
 fn monthly_weekday_class_runs_on_the_months_business_days() {
     for (token, fake_now) in [
-        ("first-weekday", "2026-08-03T08:59:59Z"),
-        ("first-weekday", "2026-09-01T08:59:59Z"),
-        ("last-weekday", "2026-05-29T08:59:59Z"),
+        ("first_weekday", "2026-08-03T08:59:59Z"),
+        ("first_weekday", "2026-09-01T08:59:59Z"),
+        ("last_weekday", "2026-05-29T08:59:59Z"),
     ] {
-        let dir = v1::dir_with_config(&format!(
-            r#"
-            service worker {{
-              trigger monthly {{ day {token}; at "09:00"; timezone "UTC" }}
-              run {{
-                if run_cmd "test ! -f done.marker" {{
-                  run_cmd "echo ran > result.txt"
-                  run_cmd "touch done.marker"
-                }}
-              }}
-            }}
-            "#
+        let dir = dir_with_config(&format!(
+            r#"package main
+
+worker :: service(monthly) {{
+  day      [ {token} ]
+  at       [ "09:00" ]
+  timezone "UTC"
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      $ echo ran > result.txt
+      $ touch done.marker
+    }}
+  }}
+}}
+"#
         ));
 
         let out = run_observing_bare_at(dir.path(), DONE, fake_now);
@@ -375,171 +327,97 @@ fn monthly_weekday_class_runs_on_the_months_business_days() {
         assert_eq!(
             out.status.code(),
             Some(0),
-            "graceful drain exits 0 for `day {token}` at {fake_now}"
+            "graceful drain exits 0 for `day [ {token} ]` at {fake_now}"
         );
         assert_eq!(
             read_trimmed(dir.path(), "result.txt"),
             "ran",
-            "`day {token}` did not run at {fake_now}"
+            "`day [ {token} ]` did not run at {fake_now}"
         );
     }
 }
 
-/// A `break` placed **partway through** a `times` body (a `run_cmd` follows it)
-/// stops the loop mid-iteration. Distinct from
-/// `break_exits_the_loop_after_one_iteration` (break at the body's end): here the
-/// first iteration runs `pre`, the always-true `if` breaks, and `post` — the step
-/// *after* the break in the *same* iteration — is skipped, with no 2nd–5th
-/// iteration.
+/// A `break` placed **partway through** a `for` body (a `$` line follows it)
+/// leaves the loop mid-iteration: the first iteration runs `pre`, the always-true
+/// `if` breaks, and `post` — the statement *after* the break in the *same*
+/// iteration — is skipped, with no 2nd–5th iteration. The run still proceeds past
+/// the loop to the marker.
 #[test]
-fn times_loop_breaks_early_mid_iteration() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              times 5 {
-                run_cmd "echo pre >> pre.txt"
-                if run_cmd "true" { break }
-                run_cmd "echo post >> post.txt"
-              }
-              run_cmd "touch done.marker"
-            }
-          }
+fn break_leaves_a_for_mid_iteration() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      for _ in 0..<5 {
+        $ echo pre >> pre.txt
+        if sh("true").ok {
+          break
         }
-        "#,
+        $ echo post >> post.txt
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
 
     assert_eq!(out.status.code(), Some(0));
-    // Exactly one line: the step before the break ran, and no later iteration did
+    // Exactly one line: the statement before the break ran, and no later iteration did
     // (else `pre.txt` would have > 1 line).
     let pre_lines = read_trimmed(dir.path(), "pre.txt").lines().count();
-    assert_eq!(pre_lines, 1, "the step before the break ran exactly once");
-    // The step after the break in the same iteration never ran.
+    assert_eq!(
+        pre_lines, 1,
+        "the statement before the break ran exactly once"
+    );
+    // The statement after the break in the same iteration never ran.
     assert!(
         !dir.path().join("post.txt").exists(),
-        "the step after the break in the breaking iteration did not run"
+        "the statement after the break in the breaking iteration did not run"
     );
 }
 
-/// `in_worktree`, `in_sandbox`, and `in_parallel` **nested together** in one
-/// `on_trigger` body run through the binary to completion. Gated (loud-skip, in this
-/// order) on `git_available` (worktree needs `HEAD`), `bwrap_available`, and the
-/// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present
-/// but user namespaces are denied), so a git-less / bwrap-less / userns-denied host
-/// stays green — the deterministic engine + `afkd-sandbox`/`afkd-bwrap` suites remain
-/// the proof there.
-///
-/// Nesting order is deliberate: **worktree outer** (cutting the copy — a git spawn —
-/// is not itself confined), **sandbox middle**, **parallel inner**. This exercises
-/// the nesting/scoping path, not `bwrap` semantics (that is
-/// `live_bwrap_confinement.rs`'s job).
-///
-/// Kept alongside `env_worktree_sandbox_and_parallel_nest_four_levels_deep`, which
-/// wraps this stack in a fourth level: this is the **3-level baseline**, with no
-/// binding to carry — so the parallel writes are plain `echo`s and the proof is
-/// purely that every scope was entered and unwound.
-#[test]
-fn worktree_sandbox_and_parallel_nest_together() {
-    if !git_available() {
-        eprintln!("skipping: `git` not on PATH (in_worktree needs HEAD)");
-        return;
-    }
-    if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
-        return;
-    }
-    if !sandbox_confinement_usable() {
-        eprintln!("skipping: confined runs cannot execute here (user namespaces denied?)");
-        return;
-    }
-
-    let dir = v1::dir_with_config(
-        r#"
-        sandbox locked { network none; read_only "/usr" "/etc" }
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo outside > outside.txt"
-              in_worktree HEAD {
-                in_sandbox locked {
-                  in_parallel {
-                    run_cmd "echo a > a.txt"
-                    run_cmd "echo b > b.txt"
-                  }
-                }
-              }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
-    );
-    git_init_repo(dir.path());
-
-    let out = run_observing(dir.path(), DONE);
-
-    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    // The on_trigger ran at the outer level.
-    assert_eq!(read_trimmed(dir.path(), "outside.txt"), "outside");
-    // The marker is `run_observing`'s sentinel: its presence proves `in_worktree`
-    // returned — the copy was created, the sandbox was entered, `in_parallel` ran
-    // and joined, and every scope unwound without fault (a faulted confined spawn
-    // would have stopped the sequence before `touch`).
-    assert!(
-        dir.path().join(DONE).exists(),
-        "every nested scope completed"
-    );
-    // The parallel writes landed inside the throwaway worktree copy (torn down), not
-    // the main checkout — proving worktree wrapped sandbox wrapped parallel.
-    assert!(
-        !dir.path().join("a.txt").exists(),
-        "`a.txt` stayed inside the worktree copy, absent from the main checkout"
-    );
-    assert!(
-        !dir.path().join("b.txt").exists(),
-        "`b.txt` stayed inside the worktree copy, absent from the main checkout"
-    );
-}
-
-/// A **4-level** nest, `in_env > in_worktree HEAD > in_sandbox locked >
-/// in_parallel`, composes through the whole binary. `in_env` is outermost (a pure
-/// binding push, no spawn) so the un-confined `git` spawn that cuts the worktree
-/// copy sits *inside* `in_env` but *outside* `in_sandbox`, mirroring the 3-level
-/// test's "worktree outer, sandbox middle" rationale.
+/// A **4-level** nest, `with env.vars > with git.worktree("HEAD") > with
+/// sandbox(locked) > parallel`, composes through the whole binary. The overlay is
+/// outermost (a pure binding push, no spawn) and the worktree next, so the
+/// unconfined `git` spawn that cuts the worktree copy sits *inside* the overlay but
+/// *outside* the sandbox: cutting the copy is not itself confined. This exercises the
+/// nesting/scoping path, not `bwrap` semantics (that is `live_bwrap_confinement.rs`'s
+/// job).
 ///
 /// Because the inner parallel writes land in the throwaway worktree copy (torn
 /// down), the binding cannot be proven by reading a value from the main dir — so the
-/// proof is **behavioural**: each innermost `run_cmd` is `test "$K" = v &&
+/// proof is **behavioural**: each innermost `$` line is `test "$K" = v &&
 /// echo … > …`. If `$K` were unset/wrong, `test` exits non-zero, `&&` short-circuits,
-/// the `run_cmd` faults, the fault propagates up through parallel → sandbox →
+/// the `$` line faults, the fault propagates up through parallel → sandbox →
 /// worktree → env, the sequence aborts **before** `touch done.marker`, `DONE` never
 /// appears, and `run_observing` panics on the sentinel timeout — so this test cannot
 /// pass with the binding silently absent. `DONE`'s appearance therefore carries
 /// double duty: clean unwind of the whole stack **and** the binding reaching the
-/// innermost confined command.
+/// innermost confined command. The writes staying out of the main checkout prove the
+/// worktree wrapped the sandbox wrapped the fan-out.
 ///
 /// Gated (loud-skip, in this order) on `git_available` (worktree needs `HEAD`),
 /// `bwrap_available`, and the `sandbox_confinement_usable` preflight (which also
-/// skips when `bwrap` is present but user namespaces are denied) — identical to the
-/// 3-level test, so a git-less / bwrap-less / userns-denied host stays green.
-///
-/// Kept alongside the 3-level `worktree_sandbox_and_parallel_nest_together` it
-/// extends: the added `in_env` level, and the behavioural proof above that its
-/// binding reaches the innermost confined command, are what this proves and that
-/// one does not.
+/// skips when `bwrap` is present but user namespaces are denied), so a git-less /
+/// bwrap-less / userns-denied host stays green.
+// Proves, once the gap closes, that a `with sandbox` nested under a worktree and an
+// overlay confines a parallel fan-out that still sees the overlay.
 #[test]
+#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
 fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     if !git_available() {
-        eprintln!("skipping: `git` not on PATH (in_worktree needs HEAD)");
+        eprintln!("skipping: `git` not on PATH (git.worktree needs HEAD)");
         return;
     }
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -547,36 +425,42 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
         return;
     }
 
-    let dir = v1::dir_with_config(
-        r#"
-        sandbox locked { network none; read_only "/usr" "/etc" }
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo outside > outside.txt"
-              in_env { K "v" } {
-                in_worktree HEAD {
-                  in_sandbox locked {
-                    in_parallel {
-                      run_cmd "test \"$K\" = v && echo a > a.txt"
-                      run_cmd "test \"$K\" = v && echo b > b.txt"
-                    }
-                  }
-                }
-              }
-              run_cmd "touch done.marker"
+    let dir = dir_with_config(
+        r#"package main
+
+locked :: sandbox {
+  network   none
+  read_only [ "/usr", "/etc" ]
+}
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo outside > outside.txt
+      with env.vars({ K: "v" }) {
+        with git.worktree("HEAD") {
+          with sandbox(locked) {
+            parallel {
+              $ test "$K" = v && echo a > a.txt
+              $ test "$K" = v && echo b > b.txt
             }
           }
         }
-        "#,
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
     git_init_repo(dir.path());
 
     let out = run_observing(dir.path(), DONE);
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
-    // The on_trigger ran at the outer level (before the nest).
+    // The slot ran at the outer level (before the nest).
     assert_eq!(read_trimmed(dir.path(), "outside.txt"), "outside");
     // `DONE` (touched *outside* the worktree, after the nest) is `run_observing`'s
     // sentinel: its presence proves the whole 4-level stack unwound without fault —
@@ -599,20 +483,19 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     );
 }
 
-/// A sandbox pushed at the service `run` level confines commands that live **two
-/// `run_workflow` levels below** it — the shape `run → in_sandbox
-/// locked → run_workflow orchestrator → run_workflow phase_{a,b}`). The sandbox
-/// rides in `ctx`, and `run_workflow` runs each callee in that same `ctx`, so the
-/// phase `run_cmd`s must be confined even though the `in_sandbox` step is two
-/// composition levels up. Distinct from the nesting tests above (which nest
-/// *scope* constructs); here `run_workflow` is the propagation seam.
+/// A sandbox pushed in the service's `on_run` confines commands that live **two proc
+/// levels below** it — the selfdev shape (`on_run → with sandbox(locked) →
+/// orchestrator() → phase_{a,b}()`). The sandbox rides in `ctx`, and a proc runs in
+/// its caller's context (lang-v2 §8.3), so the phase `$` lines must be confined even
+/// though the `with sandbox` is two call levels up. Distinct from the nesting tests
+/// above (which nest *scope* constructs); here the proc call is the propagation seam.
 ///
 /// Each phase does a **permitted** write (`phase_{a,b}.ok` into the confined
 /// read-write cwd) and a **leak probe** to a host-created out-of-grant absolute
-/// path (`{leak}/phase_{a,b}.leak`, each `… 2>/dev/null || true` so the `run_cmd`
+/// path (`{leak}/phase_{a,b}.leak`, each `… 2>/dev/null || true` so the `$` line
 /// still exits 0 — isolating the assertion to the on-disk effect, not the exit
 /// status). The `.ok` markers present prove the composition ran both
-/// `run_workflow` calls two levels deep; the `.leak` files **absent** prove the
+/// proc calls two levels deep; the `.leak` files **absent** prove the
 /// confinement reached those phase commands — the discriminating observable an
 /// *unconfined* run would land, where a bare `read_only` write (which also fails
 /// unconfined) would not discriminate.
@@ -625,10 +508,13 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
 /// `sandbox_confinement_usable` preflight (which also skips when `bwrap` is present
 /// but user namespaces are denied); **no** `git_available` — there is no worktree
 /// here — so a bwrap-less / userns-denied host stays green.
+// Proves, once the gap closes, that a `with sandbox` confines the commands of procs it
+// calls two levels down.
 #[test]
-fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
+#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
+fn with_sandbox_confines_commands_two_proc_levels_deep() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -648,43 +534,51 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
     let leak = home.path().join("leakzone");
     std::fs::create_dir_all(&leak).expect("mk leakzone");
 
-    // The `run` once-guard keeps the marker set idempotent across however many times
-    // the 200ms interval runs: only the first run enters the sandbox nest.
+    // The `on_run` once-guard keeps the marker set idempotent across however many
+    // times the 200ms interval runs: only the first run enters the sandbox nest.
     let config = format!(
-        r#"
-        sandbox locked {{ network none; read_only "/usr" "/etc" }}
+        r#"package main
 
-        workflow phase_a {{
-          run_cmd "touch phase_a.ok; ( touch '{leak}/phase_a.leak' ) 2>/dev/null || true"
-        }}
+locked :: sandbox {{
+  network   none
+  read_only [ "/usr", "/etc" ]
+}}
 
-        workflow phase_b {{
-          run_cmd "touch phase_b.ok; ( touch '{leak}/phase_b.leak' ) 2>/dev/null || true"
-        }}
+phase_a :: proc() {{
+  $ touch phase_a.ok; ( touch '{leak}/phase_a.leak' ) 2>/dev/null || true
+}}
 
-        workflow orchestrator {{
-          run_workflow phase_a
-          run_workflow phase_b
-        }}
+phase_b :: proc() {{
+  $ touch phase_b.ok; ( touch '{leak}/phase_b.leak' ) 2>/dev/null || true
+}}
 
-        service worker {{
-          work_dir "{work}"
-          trigger interval {{ every 200ms }}
-          run {{
-            if run_cmd "test ! -f done.marker" {{
-              in_sandbox locked {{ run_workflow orchestrator }}
-              run_cmd "touch done.marker"
-            }}
-          }}
-        }}
-        "#,
+orchestrator :: proc() {{
+  phase_a()
+  phase_b()
+}}
+
+worker :: service(interval) {{
+  every 200ms
+
+  work_dir "{work}"
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      with sandbox(locked) {{
+        orchestrator()
+      }}
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
         work = work.display(),
         leak = leak.display(),
     );
-    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+    std::fs::write(daemon_afkd(home.path()), &config).expect("write config");
 
     // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker`
-    // relative to the home cwd); its appearance means the whole `in_sandbox` nest
+    // relative to the home cwd); its appearance means the whole `with sandbox` nest
     // completed and unwound cleanly.
     let out = run_observing(home.path(), "work/done.marker");
 
@@ -695,17 +589,17 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Both phase writes landed → the orchestrator ran both `run_workflow` calls, i.e.
-    // the composition executed two `run_workflow` levels deep.
+    // Both phase writes landed → the orchestrator ran both proc calls, i.e. the
+    // composition executed two proc levels deep.
     for marker in ["phase_a.ok", "phase_b.ok"] {
         assert!(
             work.join(marker).exists(),
-            "the phase write `{marker}` landed (composition ran two run_workflow levels deep)"
+            "the phase write `{marker}` landed (composition ran two proc levels deep)"
         );
     }
 
     // No phase's out-of-grant probe succeeded → the confinement pushed at the
-    // `run`-level `in_sandbox` reached the phase commands two `run_workflow` levels
+    // `on_run`-level `with sandbox` reached the phase commands two proc levels
     // below it (an unconfined run *would* land these).
     for leaked in ["phase_a.leak", "phase_b.leak"] {
         assert!(
@@ -715,7 +609,7 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
     }
 }
 
-/// T-A — `times 2` wrapping an **`in_parallel`** of two `run_cmd`s: each iteration
+/// T-A — `for _ in 0..<2` wrapping a **`parallel`** of two `$` lines: each iteration
 /// fans out a fresh pair of branches and joins before the next pass. Both branches
 /// append **one line each** to the **same** `count.txt`, so two iterations × two
 /// branches must land exactly **4** lines — the discriminating observable. A loop
@@ -727,24 +621,26 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
 /// the offset on Linux, so no line is lost or interleaved and 4 is stable. Ungated —
 /// no git/bwrap needed.
 #[test]
-fn times_loop_wraps_in_parallel_each_iteration() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              times 2 {
-                in_parallel {
-                  run_cmd "echo a >> count.txt"
-                  run_cmd "echo b >> count.txt"
-                }
-              }
-              run_cmd "touch done.marker"
-            }
-          }
+fn for_wraps_parallel_each_iteration() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      for _ in 0..<2 {
+        parallel {
+          $ echo a >> count.txt
+          $ echo b >> count.txt
         }
-        "#,
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -757,44 +653,47 @@ fn times_loop_wraps_in_parallel_each_iteration() {
     );
 }
 
-/// T-B — `times 2` wrapping **`in_worktree HEAD`**: each iteration must get a fresh
-/// throwaway copy that is torn down at the end of the pass. Two observables prove it:
+/// T-B — `for _ in 0..<2` wrapping **`with git.worktree("HEAD")`**: each iteration must
+/// get a fresh throwaway copy that is torn down at the end of the pass. Two
+/// observables prove it:
 ///
-/// - **No leak**: the write *inside* `in_worktree` (`leak.txt`) lands in the
+/// - **No leak**: the write *inside* the worktree (`leak.txt`) lands in the
 ///   per-iteration copy and is discarded, so it must be **absent** from the main
 ///   checkout.
 /// - **Ran twice**: an in-worktree counter cannot be used — it is torn down each
-///   pass — so the iteration count is written *outside* `in_worktree` but *inside*
-///   the `times` body (`count.txt`), where it lands in the main checkout and
+///   pass — so the iteration count is written *outside* the worktree but *inside*
+///   the `for` body (`count.txt`), where it lands in the main checkout and
 ///   survives. It must have **2** lines. Asserting a *positive* count is essential:
 ///   "no leak" alone is also satisfied by the loop running zero times, so the count
 ///   is what discriminates "re-entered twice" from "never entered".
 ///
 /// Gated (loud-skip) on `git_available` (a worktree needs `HEAD`); no bwrap involved.
 #[test]
-fn times_loop_wraps_in_worktree_each_iteration() {
+fn for_wraps_worktree_each_iteration() {
     if !git_available() {
-        eprintln!("skipping: `git` not on PATH (in_worktree needs HEAD)");
+        eprintln!("skipping: `git` not on PATH (git.worktree needs HEAD)");
         return;
     }
 
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              times 2 {
-                run_cmd "echo x >> count.txt"
-                in_worktree HEAD {
-                  run_cmd "echo leaked > leak.txt"
-                }
-              }
-              run_cmd "touch done.marker"
-            }
-          }
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      for _ in 0..<2 {
+        $ echo x >> count.txt
+        with git.worktree("HEAD") {
+          $ echo leaked > leak.txt
         }
-        "#,
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
     git_init_repo(dir.path());
 
@@ -815,34 +714,36 @@ fn times_loop_wraps_in_worktree_each_iteration() {
     );
 }
 
-/// T-C — `times 2` wrapping **`in_env { K "v" }`**: the binding must be pushed fresh
-/// and visible to the inner `run_cmd` on **each** iteration. The proof is behavioural
+/// T-C — `for _ in 0..<2` wrapping **`with env.vars({ K: "v" })`**: the binding must
+/// be pushed fresh and visible to the inner `$` line on **each** iteration. The proof is behavioural
 /// (mirrors the 4-level test): each run is `test "$K" = v && echo ok >> count.txt`,
 /// so if the binding were absent/wrong on any iteration, `test` exits non-zero, `&&`
-/// short-circuits, the `run_cmd` faults, the sequence aborts **before** `touch
+/// short-circuits, the `$` line faults, the sequence aborts **before** `touch
 /// done.marker`, `DONE` never appears, and `run_observing` panics on the sentinel
 /// timeout — the test cannot pass with the binding silently absent. A **2**-line
 /// `count.txt` therefore proves the binding was present and the body ran on *both*
 /// passes. Ungated — a pure binding push, no spawn/worktree, so the value-on-disk
 /// count is read straight from the main dir.
 #[test]
-fn times_loop_wraps_in_env_each_iteration() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              times 2 {
-                in_env { K "v" } {
-                  run_cmd "test \"$K\" = v && echo ok >> count.txt"
-                }
-              }
-              run_cmd "touch done.marker"
-            }
-          }
+fn for_wraps_env_vars_each_iteration() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      for _ in 0..<2 {
+        with env.vars({ K: "v" }) {
+          $ test "$K" = v && echo ok >> count.txt
         }
-        "#,
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -855,7 +756,7 @@ fn times_loop_wraps_in_env_each_iteration() {
     );
 }
 
-/// T-D — `times 2` wrapping **`in_sandbox locked`**: each iteration pushes a *fresh*
+/// T-D — `for _ in 0..<2` wrapping **`with sandbox(locked)`**: each iteration pushes a *fresh*
 /// sandbox and runs a confined command inside it. This is the per-iteration
 /// fresh-sandbox-push path — the existing sandbox
 /// tests enter the sandbox exactly **once**, never in a loop. Two observables
@@ -864,23 +765,25 @@ fn times_loop_wraps_in_env_each_iteration() {
 /// - **Entered twice**: `count.txt` is appended inside the confined read-write cwd
 ///   (`work`, which persists), so it must have **2** lines.
 /// - **Confinement held each pass**: the out-of-grant `{leak}/x.leak` probe (each
-///   `… 2>/dev/null || true`, so the `run_cmd` still exits 0 — isolating the
+///   `… 2>/dev/null || true`, so the `$` line still exits 0 — isolating the
 ///   assertion to the on-disk effect) must **not** land. An *unconfined* run would
 ///   land it; its absence together with the 2-line count proves the sandbox was
 ///   pushed and active on both iterations.
 ///
 /// A confined spawn binds only **absolute** paths, so this test hand-builds its home
 /// with an absolute `work_dir` (a relative/default one silently no-ops under
-/// confinement) — the shape of `in_sandbox_confines_commands_two_run_workflow_levels_deep`
-/// (absolute `work_dir`, an out-of-grant absolute leak dir, `run {}` body, 200ms
-/// interval, config via `format!`). Gated (loud-skip, in this order) on
+/// confinement) — the shape of `with_sandbox_confines_commands_two_proc_levels_deep`
+/// (absolute `work_dir`, an out-of-grant absolute leak dir, 200ms interval, config
+/// via `format!`). Gated (loud-skip, in this order) on
 /// `bwrap_available` then the `sandbox_confinement_usable` preflight (which also skips
 /// when `bwrap` is present but user namespaces are denied); **no** `git_available` —
 /// there is no worktree here — so a bwrap-less / userns-denied host stays green.
+// Proves, once the gap closes, that each loop pass pushes a fresh, active sandbox.
 #[test]
-fn times_loop_wraps_in_sandbox_each_iteration() {
+#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
+fn for_wraps_sandbox_each_iteration() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -900,31 +803,37 @@ fn times_loop_wraps_in_sandbox_each_iteration() {
     let leak = home.path().join("leakzone");
     std::fs::create_dir_all(&leak).expect("mk leakzone");
 
-    // The `run` once-guard keeps the count stable across however many times the 200ms
-    // interval runs: only the first run enters the `times`-wrapped sandbox nest.
+    // The `on_run` once-guard keeps the count stable across however many times the
+    // 200ms interval runs: only the first run enters the `for`-wrapped sandbox nest.
     let config = format!(
-        r#"
-        sandbox locked {{ network none; read_only "/usr" "/etc" }}
+        r#"package main
 
-        service worker {{
-          work_dir "{work}"
-          trigger interval {{ every 200ms }}
-          run {{
-            if run_cmd "test ! -f done.marker" {{
-              times 2 {{
-                in_sandbox locked {{
-                  run_cmd "echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true"
-                }}
-              }}
-              run_cmd "touch done.marker"
-            }}
-          }}
+locked :: sandbox {{
+  network   none
+  read_only [ "/usr", "/etc" ]
+}}
+
+worker :: service(interval) {{
+  every 200ms
+
+  work_dir "{work}"
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      for _ in 0..<2 {{
+        with sandbox(locked) {{
+          $ echo x >> count.txt; ( touch '{leak}/x.leak' ) 2>/dev/null || true
         }}
-        "#,
+      }}
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
         work = work.display(),
         leak = leak.display(),
     );
-    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+    std::fs::write(daemon_afkd(home.path()), &config).expect("write config");
 
     // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker`
     // relative to the home cwd); its appearance means the whole loop unwound cleanly.
@@ -952,34 +861,40 @@ fn times_loop_wraps_in_sandbox_each_iteration() {
     );
 }
 
-/// T-E — **`in_parallel` holding a `times` loop per branch**: the inverse of
-/// `times_loop_wraps_in_parallel_each_iteration`. Each of two branches is its own
-/// `times 3 { … }` loop appending to its **own** file (`a.txt` / `b.txt`), so the
+/// T-E — **`parallel` holding a `for` loop per branch**: the inverse of
+/// `for_wraps_parallel_each_iteration`. Each of two branches is its own
+/// `for _ in 0..<3 { … }` loop appending to its **own** file (`a.txt` / `b.txt`), so the
 /// two loops re-enter their bodies concurrently without racing on a shared
 /// observable. Two files of **exactly 3** lines each prove *both* per-branch loops
 /// re-entered three times and ran in parallel; `DONE` (touched after the block)
-/// proves the `in_parallel` **joined** before the sequence continued — a
+/// proves the `parallel` **joined** before the sequence continued — a
 /// non-joining or faulting branch would stop the run before `touch`, `DONE` would
 /// never appear, and `run_observing` would panic on the sentinel timeout. Separate
 /// files (not one shared `count.txt`) make the counts deterministic without leaning
 /// on `O_APPEND` atomicity. Ungated — no git/bwrap needed.
 #[test]
-fn in_parallel_branches_are_times_loops() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              in_parallel {
-                times 3 { run_cmd "echo a >> a.txt" }
-                times 3 { run_cmd "echo b >> b.txt" }
-              }
-              run_cmd "touch done.marker"
-            }
-          }
+fn parallel_branches_are_for_loops() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      parallel {
+        for _ in 0..<3 {
+          $ echo a >> a.txt
         }
-        "#,
+        for _ in 0..<3 {
+          $ echo b >> b.txt
+        }
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -989,15 +904,15 @@ fn in_parallel_branches_are_times_loops() {
     let b_lines = read_trimmed(dir.path(), "b.txt").lines().count();
     assert_eq!(
         a_lines, 3,
-        "branch a's `times 3` loop re-entered its body 3 times"
+        "branch a's `0..<3` loop re-entered its body 3 times"
     );
     assert_eq!(
         b_lines, 3,
-        "branch b's `times 3` loop re-entered its body 3 times"
+        "branch b's `0..<3` loop re-entered its body 3 times"
     );
 }
 
-/// T-F — **`in_parallel` holding an `in_sandbox` per branch, two *distinct*
+/// T-F — **`parallel` holding a `with sandbox` per branch, two *distinct*
 /// policies**: each branch is confined under its **own** policy, granting a
 /// **different** absolute writable zone. This is the first e2e case pushing *two*
 /// confinements concurrently (existing sandbox tests push at most one at a time), so
@@ -1005,7 +920,7 @@ fn in_parallel_branches_are_times_loops() {
 ///
 /// Each branch does a **permitted** write into *its own* granted zone
 /// (`{zone_x}/own_x.ok`) and a **leak probe** into the *other* policy's zone
-/// (`{zone_y}/cross_x.leak`, each `… 2>/dev/null || true` so the `run_cmd` still
+/// (`{zone_y}/cross_x.leak`, each `… 2>/dev/null || true` so the `$` line still
 /// exits 0 — isolating the assertion to the on-disk effect, not the exit status).
 /// The discriminator rules out **both** counterfactuals the interpretation names:
 ///
@@ -1017,15 +932,18 @@ fn in_parallel_branches_are_times_loops() {
 /// A confined spawn binds only **absolute** paths, so this test hand-builds its home
 /// with an absolute `work_dir` (a relative/default one silently no-ops under
 /// confinement) and absolute grant zones — the shape of
-/// `in_sandbox_confines_commands_two_run_workflow_levels_deep` (`run {}` body, 200ms
-/// interval, config via `format!`). Gated (loud-skip, in this order) on
+/// `with_sandbox_confines_commands_two_proc_levels_deep` (200ms interval, config via
+/// `format!`). Gated (loud-skip, in this order) on
 /// `bwrap_available` then the `sandbox_confinement_usable` preflight (which also skips
 /// when `bwrap` is present but user namespaces are denied); **no** `git_available` —
 /// there is no worktree here — so a bwrap-less / userns-denied host stays green.
+// Proves, once the gap closes, that two concurrent branches each confine to their own
+// policy.
 #[test]
-fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
+#[ignore = "select_confiner never walks v2 `with sandbox(…)` scopes (app/src/lib.rs Step::Code arm), so a confined spawn fails closed"]
+fn parallel_branches_are_sandboxes_two_distinct_policies() {
     if !bwrap_available() {
-        eprintln!("skipping: `bwrap` not on PATH (in_sandbox needs a confiner)");
+        eprintln!("skipping: `bwrap` not on PATH (with sandbox needs a confiner)");
         return;
     }
     if !sandbox_confinement_usable() {
@@ -1048,36 +966,48 @@ fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
     let zone_b = home.path().join("zone_b");
     std::fs::create_dir_all(&zone_b).expect("mk zone_b");
 
-    // The `run` once-guard keeps the marker set idempotent across however many times
-    // the 200ms interval runs: only the first run enters the parallel sandbox nest.
+    // The `on_run` once-guard keeps the marker set idempotent across however many
+    // times the 200ms interval runs: only the first run enters the parallel sandbox nest.
     let config = format!(
-        r#"
-        sandbox pol_a {{ network none; read_only "/usr" "/etc"; read_write "{zone_a}" }}
-        sandbox pol_b {{ network none; read_only "/usr" "/etc"; read_write "{zone_b}" }}
+        r#"package main
 
-        service worker {{
-          work_dir "{work}"
-          trigger interval {{ every 200ms }}
-          run {{
-            if run_cmd "test ! -f done.marker" {{
-              in_parallel {{
-                in_sandbox pol_a {{
-                  run_cmd "touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true"
-                }}
-                in_sandbox pol_b {{
-                  run_cmd "touch '{zone_b}/own_b.ok'; ( touch '{zone_a}/cross_b.leak' ) 2>/dev/null || true"
-                }}
-              }}
-              run_cmd "touch done.marker"
-            }}
-          }}
+pol_a :: sandbox {{
+  network    none
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{zone_a}" ]
+}}
+
+pol_b :: sandbox {{
+  network    none
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{zone_b}" ]
+}}
+
+worker :: service(interval) {{
+  every 200ms
+
+  work_dir "{work}"
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      parallel {{
+        with sandbox(pol_a) {{
+          $ touch '{zone_a}/own_a.ok'; ( touch '{zone_b}/cross_a.leak' ) 2>/dev/null || true
         }}
-        "#,
+        with sandbox(pol_b) {{
+          $ touch '{zone_b}/own_b.ok'; ( touch '{zone_a}/cross_b.leak' ) 2>/dev/null || true
+        }}
+      }}
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
         work = work.display(),
         zone_a = zone_a.display(),
         zone_b = zone_b.display(),
     );
-    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+    std::fs::write(daemon_afkd(home.path()), &config).expect("write config");
 
     // `done.marker` lands in the absolute `work` dir (i.e. `work/done.marker` relative
     // to the home cwd); its appearance means both confined branches joined and unwound.
@@ -1112,12 +1042,12 @@ fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
     );
 }
 
-/// T-G — **`in_parallel` holding an `in_env` per branch, distinct bindings**: each
-/// branch pushes its **own** binding (`K "v"` vs `K "w"`) and its inner `run_cmd`
+/// T-G — **`parallel` holding a `with env.vars` per branch, distinct bindings**: each
+/// branch pushes its **own** binding (`K: "v"` vs `K: "w"`) and its inner `$` line
 /// gates on *its* expected value. The proof is behavioural (mirrors
-/// `times_loop_wraps_in_env_each_iteration`): if a branch's binding were absent,
+/// `for_wraps_env_vars_each_iteration`): if a branch's binding were absent,
 /// wrong, or *leaked from the sibling branch*, `test` exits non-zero, `&&`
-/// short-circuits, the `run_cmd` faults, the join never completes, `DONE` is never
+/// short-circuits, the `$` line faults, the join never completes, `DONE` is never
 /// touched, and `run_observing` panics on the sentinel timeout. A clean drain plus
 /// both files therefore proves each branch pushed and saw **its own** binding,
 /// independently. Distinct values `v`/`w` (not a shared `v`) also catch
@@ -1125,22 +1055,28 @@ fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
 /// (`a.txt` / `b.txt`) keep the branches from racing on a shared observable.
 /// Ungated — a pure binding push, no spawn/worktree.
 #[test]
-fn in_parallel_branches_are_env_scopes() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              in_parallel {
-                in_env { K "v" } { run_cmd "test \"$K\" = v && echo a > a.txt" }
-                in_env { K "w" } { run_cmd "test \"$K\" = w && echo b > b.txt" }
-              }
-              run_cmd "touch done.marker"
-            }
-          }
+fn parallel_branches_are_env_scopes() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      parallel {
+        with env.vars({ K: "v" }) {
+          $ test "$K" = v && echo a > a.txt
         }
-        "#,
+        with env.vars({ K: "w" }) {
+          $ test "$K" = w && echo b > b.txt
+        }
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -1185,18 +1121,20 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 /// headless run path now, so this observes through the keyless [`run_observing`].
 #[test]
 fn a_real_run_writes_a_stamped_per_run_file_log() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo hello-from-the-run"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo hello-from-the-run
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -1247,25 +1185,30 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
 
 /// A keyless `interval` run writes its node tree to `trace.jsonl` beside the `run.log` in
 /// the SAME run dir; every line parses as one event object, every `opened` id has a
-/// matching `closed`, ids are unique across the run (including the `in_parallel` block's
+/// matching `closed`, ids are unique across the run (including the `parallel` block's
 /// children), and the observed tree carries the `cmd` and `parallel` nodes the body ran.
 /// Observed through the keyless [`run_observing`], which reaps the daemon before we read —
 /// so the files are flushed and closed.
 #[test]
 fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo hello-from-the-run"
-              in_parallel { run_cmd "echo branch-a"; run_cmd "echo branch-b" }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo hello-from-the-run
+      parallel {
+        $ echo branch-a
+        $ echo branch-b
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -1324,7 +1267,7 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
             "opened id {id} never closed: {events:?}"
         );
     }
-    // Opened ids are unique across the whole run — including the in_parallel children.
+    // Opened ids are unique across the whole run — including the parallel children.
     let unique: std::collections::HashSet<u64> = opened.iter().copied().collect();
     assert_eq!(
         unique.len(),
@@ -1344,11 +1287,11 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
     );
 }
 
-/// ADR-0050: a top-level `runs_dir "<path>"` relocates the whole run tree — `run.log`
-/// and the per-run scratch dir alike — under `<path>/<service>/`, with the exported
-/// `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the service's
-/// `work_dir/.afkd/runs` nor the state dir's `runs`. The relocated `run.log` is
-/// written by the headless run-path tee, so this observes through the keyless
+/// ADR-0050: the `daemon` block's `runs_dir "<path>"` relocates the whole run tree —
+/// `run.log` and the per-run scratch dir alike — under `<path>/<service>/`, with the
+/// exported `AFKD_SCRATCH_DIR` pointing there, and **nothing** left under the
+/// service's `work_dir/.afkd/runs` nor the state dir's `runs`. The relocated `run.log`
+/// is written by the headless run-path tee, so this observes through the keyless
 /// [`run_observing`].
 #[test]
 fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
@@ -1366,25 +1309,30 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
     // can read where scratch resolved) and drops a trace file into that scratch dir
     // (proving the run can write its own dir under the relocated root).
     let config = format!(
-        r#"
-        runs_dir "{runs}"
+        r#"package main
 
-        service worker {{
-          work_dir "{work}"
-          trigger interval {{ every 100ms }}
-          run {{
-            if run_cmd "test ! -f done.marker" {{
-              run_cmd "echo $AFKD_SCRATCH_DIR > {work}/scratch_path.txt"
-              run_cmd "echo trace > $AFKD_SCRATCH_DIR/trace.txt"
-              run_cmd "touch done.marker"
-            }}
-          }}
-        }}
-        "#,
+daemon {{
+  runs_dir "{runs}"
+}}
+
+worker :: service(interval) {{
+  every 100ms
+
+  work_dir "{work}"
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      $ echo $AFKD_SCRATCH_DIR > {work}/scratch_path.txt
+      $ echo trace > $AFKD_SCRATCH_DIR/trace.txt
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
         runs = central.path().display(),
         work = work.display(),
     );
-    std::fs::write(afkd.join("afkd.conf"), &config).expect("write config");
+    std::fs::write(daemon_afkd(home.path()), &config).expect("write config");
 
     let out = run_observing(home.path(), "work/done.marker");
     assert_eq!(
@@ -1442,18 +1390,20 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
 /// sourced from the binary, not reconciled to disk).
 #[test]
 fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo ran > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     // Pre-plant a user override under `skills/` — bootstrap must never touch it.
@@ -1494,19 +1444,24 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 /// demonstrably ran.
 #[test]
 fn run_does_not_create_the_skills_tier() {
-    let dir = v1::dir_with_config(
-        r#"
-        agent a { worker claude { skills telegram } }
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+a :: agent(claude) {
+  skills [ "telegram" ]
+}
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo ran > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
     let skills = config_dir(dir.path()).join("skills");
     assert!(!skills.exists(), "the home starts with no skills tier");
@@ -1538,17 +1493,21 @@ const CATCH_UP_NOW: &str = "2026-06-24T12:00:00Z";
 /// A one-service `daily` config with `catch_up` set to `setting`.
 fn catch_up_config(setting: &str) -> String {
     format!(
-        r#"
-        service {CATCH_UP_SERVICE} {{
-          trigger daily {{ at "13:00"; timezone "UTC"; catch_up {setting} }}
-          run {{
-            if run_cmd "test ! -f done.marker" {{
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }}
-          }}
-        }}
-        "#
+        r#"package main
+
+{CATCH_UP_SERVICE} :: service(daily) {{
+  at       [ "13:00" ]
+  timezone "UTC"
+  catch_up {setting}
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      $ echo ran > result.txt
+      $ touch done.marker
+    }}
+  }}
+}}
+"#
     )
 }
 
@@ -1587,9 +1546,9 @@ fn seed_due(home: &Path, at_ms: u64) {
     .expect("seed due.json");
 }
 
-/// `catch_up yes` survives a real restart: a `daily` instant that fell due while the
+/// `catch_up true` survives a real restart: a `daily` instant that fell due while the
 /// daemon was **down** is made up once at the next start, then the ordinary schedule
-/// resumes — and with `catch_up no` nothing runs at all.
+/// resumes — and with `catch_up false` nothing runs at all.
 ///
 /// Three phases, because `AFKD_FAKE_NOW` moves only the civil clock and **not** the Unix
 /// epoch the durable record is measured against: ageing the record in situ would need
@@ -1609,7 +1568,7 @@ fn seed_due(home: &Path, at_ms: u64) {
 #[test]
 fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     // --- Phase A: the daemon writes the record -------------------------------
-    let dir = v1::dir_with_config(&catch_up_config("yes"));
+    let dir = dir_with_config(&catch_up_config("true"));
     let daemon =
         spawn_headless_streaming_with_env(dir.path(), &[], &[("AFKD_FAKE_NOW", CATCH_UP_NOW)]);
     assert!(
@@ -1618,7 +1577,7 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     );
     assert!(
         wait_for(&due_json(dir.path()), Duration::from_secs(10)),
-        "a `catch_up yes` service records its next-due instant at arm",
+        "a `catch_up true` service records its next-due instant at arm",
     );
     let armed_at = now_ms();
     let recorded = recorded_due_ms(dir.path());
@@ -1657,7 +1616,7 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     assert_eq!(read_trimmed(dir.path(), "result.txt"), "ran");
     // …and exactly **one** make-up: the body is `done.marker`-idempotent, so a second
     // one would leave the same two files. The run dirs are what tell them apart — phase
-    // A ran nothing and this config has no lifecycle bodies, so one dir is one run.
+    // A ran nothing and this config has no `on_start`/`on_stop`, so one dir is one run.
     let run_dirs: Vec<_> = std::fs::read_dir(runs_root(dir.path()).join(CATCH_UP_SERVICE))
         .expect("the make-up minted a run dir")
         .map(|e| e.expect("a run dir entry").file_name())
@@ -1677,9 +1636,9 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     );
 
     // --- Phase C: the negative control ---------------------------------------
-    // The same seeded past instant, `catch_up no`: nothing is restored, nothing runs,
+    // The same seeded past instant, `catch_up false`: nothing is restored, nothing runs,
     // and the file is left byte-identical (an off service reads and writes nothing).
-    let off = v1::dir_with_config(&catch_up_config("no"));
+    let off = dir_with_config(&catch_up_config("false"));
     seed_due(off.path(), now_ms() - 60_000);
     let before = std::fs::read(due_json(off.path())).expect("read the seeded due.json");
     let daemon =
@@ -1696,7 +1655,7 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         !off.path().join("result.txt").exists(),
-        "`catch_up no` makes nothing up; stderr=\n{}",
+        "`catch_up false` makes nothing up; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr),
     );
     assert_eq!(

@@ -6068,8 +6068,7 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
   icon "🈶"
 
   on_run() {
-    $ touch drain.sentinel
-    $ sleep 300
+    $ touch drain.sentinel; sleep 300
   }
 }
 
@@ -7597,8 +7596,7 @@ fn top_reattach_mid_drain_still_reads_quitting() {
   every 100ms
 
   on_run() {
-    $ touch drain.sentinel
-    $ sleep 300
+    $ touch drain.sentinel; sleep 300
   }
 }
 "#,
@@ -7673,8 +7671,7 @@ fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
   every 100ms
 
   on_run() {
-    $ touch drain.sentinel
-    $ sleep 300
+    $ touch drain.sentinel; sleep 300
   }
 }
 "#,
@@ -7788,8 +7785,7 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
   every 100ms
 
   on_run() {
-    $ touch drain.sentinel
-    $ sleep 300
+    $ touch drain.sentinel; sleep 300
   }
 }
 "#,
@@ -7912,8 +7908,7 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
   every 100ms
 
   on_run() {
-    $ touch drain.sentinel
-    $ sleep 300
+    $ touch drain.sentinel; sleep 300
   }
 }
 "#,

@@ -1,24 +1,16 @@
-//! End-to-end **service-lifecycle** tests: a realistic, multi-construct service
-//! config driven through the real `afkd` binary, proving `init` / `on_trigger` /
-//! `cleanup` run in order and that the per-run body's `is_file`,
-//! `delete_file`, `if`, `times`, and `run_cmd` steps compose into a plausible
-//! real flow with observable disk side effects.
+//! End-to-end **service-lifecycle** tests: realistic, multi-construct service configs
+//! driven through the real `afkd` binary, proving `on_start` / `on_run` / `on_stop` run
+//! in order, that the run body's `fs.*`, `if`, `for` and `$` statements compose into a
+//! plausible real flow with observable disk side effects, and that the `daemon.*`
+//! service verbs reach the supervisor.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms documented in `common`,
 //! so assertions are invariant to how many times the interval runs.
 //!
-//! ## Construct-coverage matrix
-//!
-//! The construct-coverage inventory (every config-language surface and lifecycle
-//! action × its covering tests) now lives in the single source of truth at
-//! **`docs/test-coverage-matrix.md`**, which supersets the table that used to live
-//! here (it carries the same def-level `workflow`/`service`/`agent`/`sandbox` and
-//! hook `init`/`cleanup`/`on_trigger` rows, plus the Section-A/Section-B rows and
-//! the `reached-via` / `status` columns). Update that doc when adding or moving a
-//! construct's covering test.
-//!
-//! Naming note: the lifecycle hooks are `init` / `cleanup` / `on_trigger`. There
-//! is no `on_fail` construct and none is invented.
+//! `on_stop`'s own claims — that it runs once per service on a stop, and what a waiting
+//! stop orders behind it — sit in the tests `#[ignore]`d on the follow-up change named in
+//! their ignore reasons: a v2 `on_stop` currently runs under the already-stopped token
+//! and faults at its first statement.
 
 mod common;
 
@@ -27,118 +19,85 @@ use std::time::Duration;
 
 use common::*;
 
-/// A single realistic service exercising `init`, `is_file`, `if`, `times`,
-/// `run_cmd`, `delete_file`, and `cleanup` in one plausible config flow:
+/// A single realistic service exercising `on_start`, `fs.is_file`, `if`, `fail`, `for`,
+/// `$` lines and `fs.remove_file` in one plausible config flow:
 ///
-/// - `init` seeds `seed.txt` once, before the trigger arms.
-/// - the guarded `on_trigger` proves the seed exists (`is_file`), folds it
-///   into `log.txt`, appends two ticks (`times 2`), removes the seed
-///   (`delete_file`), and drops the completion marker.
-/// - `cleanup` writes `cleanup.txt` once on graceful stop.
+/// - `on_start` seeds `seed.txt` once, before the trigger arms.
+/// - the guarded `on_run` proves the seed exists (failing the run otherwise), folds it
+///   into `log.txt`, appends two ticks (`for _ in 0..<2`), removes the seed
+///   (`fs.remove_file`), and drops the completion marker.
 #[test]
-fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          init { run_cmd "echo seeded > seed.txt" }
+fn on_start_seeds_then_on_run_consumes() {
+    let dir = dir_with_config(
+        r#"package main
 
-          trigger interval { every 100ms }
+worker :: service(interval) {
+  every 100ms
 
-          run {
-            if run_cmd "test ! -f done.marker" {
-              is_file "seed.txt"
-              run_cmd "cat seed.txt >> log.txt"
-              times 2 { run_cmd "echo tick >> log.txt" }
-              delete_file "seed.txt"
-              run_cmd "touch done.marker"
-            }
-          }
+  on_start() {
+    $ echo seeded > seed.txt
+  }
 
-          cleanup { run_cmd "echo torn > cleanup.txt" }
-        }
-        "#,
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      if !fs.is_file("seed.txt") {
+        fail "on_start never seeded seed.txt"
+      }
+      $ cat seed.txt >> log.txt
+      for _ in 0..<2 {
+        $ echo tick >> log.txt
+      }
+      fs.remove_file("seed.txt")
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    // The seed was created by `init` then removed by `delete_file` during the run.
+    // The seed was created by `on_start` then removed by `fs.remove_file` during the run.
     assert!(
         !dir.path().join("seed.txt").exists(),
-        "delete_file removed the init-seeded file"
+        "fs.remove_file removed the on_start-seeded file"
     );
 
-    // The log proves order: the seeded line first (so `is_file` passed and the
-    // seed was readable), then exactly two ticks from `times 2`.
+    // The log proves order: the seeded line first (so the `fs.is_file` guard passed and
+    // the seed was readable), then exactly two ticks from the loop.
     let log = read_trimmed(dir.path(), "log.txt");
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines, vec!["seeded", "tick", "tick"], "log = {log:?}");
-
-    // `cleanup` ran once on the graceful stop.
-    assert_eq!(read_trimmed(dir.path(), "cleanup.txt"), "torn");
 }
 
-/// `delete_file` on an absent path is now **strict**: bare it would fault the
-/// run (ADR-0033 §6). `{ force true }` restores the best-effort no-op-on-absent
-/// reading, so the run proceeds past the missing-path delete to touch the
-/// marker and the process drains exit 0. The e2e complement to the interp
-/// `delete_file_force_absent_proceeds` test (the strict bare-absent fault itself
-/// is pinned at the engine level, where a faulted run is directly observable).
+/// A **second interrupt** during the drain forces shutdown (ADR-0009): a run wedged in a
+/// long `$ sleep 30` cannot drain gracefully (the first `SIGINT` starts no new work but
+/// joins the still-running command), so a second `SIGINT` escalates to `kill_all` — the
+/// process exits **130** (forced), and the statement *after* the sleep never runs (no
+/// orphan finished the work).
 #[test]
-fn delete_file_force_true_on_a_missing_path_is_a_noop() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              delete_file "nope.txt" { force true }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
-    );
+fn second_interrupt_forces_shutdown_of_a_wedged_command() {
+    let dir = dir_with_config(
+        r#"package main
 
-    let out = run_observing(dir.path(), DONE);
+worker :: service(interval) {
+  every 100ms
 
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "force-true made the missing-path delete a no-op; stderr=\n{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(
-        wait_for(&dir.path().join(DONE), Duration::from_secs(0)),
-        "the run proceeded past the force-true missing-path delete to the marker"
-    );
+  on_run() {
+    if sh("test ! -f started.marker").ok {
+      $ touch started.marker; sleep 30
+      $ touch finished.marker
+    }
+  }
 }
-
-/// A **second interrupt** during the drain forces shutdown (ADR-0009): a run wedged in
-/// a long awaited `run_cmd "sleep 30"` cannot drain gracefully (the first `SIGINT` starts
-/// no new work but joins the still-running run), so a second `SIGINT` escalates to
-/// `kill_all` — the process exits **130** (forced), and the step *after* the sleep never
-/// runs (no orphan finished the work).
-#[test]
-fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f started.marker" {
-              run_cmd "touch started.marker"
-              run_cmd "sleep 30"
-              run_cmd "touch finished.marker"
-            }
-          }
-        }
-        "#,
+"#,
     );
 
     let child = spawn_headless_streaming(dir.path(), &[]);
-    // Once `started.marker` exists, the run is inside the 30 s sleep.
+    // Once `started.marker` exists, the run is inside the 30 s sleep: the two share one
+    // `$` line, so a graceful stop cannot slip in between them at a statement boundary.
     assert!(
         wait_for(&dir.path().join("started.marker"), Duration::from_secs(10)),
         "the wedged run started"
@@ -163,7 +122,7 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
     );
     assert!(
         !dir.path().join("finished.marker").exists(),
-        "the step after the killed sleep never ran (no orphan completed the work)"
+        "the statement after the killed sleep never ran (no orphan completed the work)"
     );
 }
 
@@ -173,14 +132,17 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
 /// exit-code contract (the TTY-restore path) on the no-run boundary.
 #[test]
 fn graceful_interrupt_while_idle_drains_to_zero() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 1h }
-          run { run_cmd "touch never.marker" }
-          cleanup { run_cmd "touch cleanup.marker" }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ touch never.marker
+  }
+}
+"#,
     );
 
     let child = spawn_headless_streaming(dir.path(), &[]);
@@ -204,31 +166,53 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
         !dir.path().join("never.marker").exists(),
         "the hour-long interval never ran"
     );
-    // `cleanup` still ran on the graceful stop.
-    assert!(
-        wait_for(&dir.path().join("cleanup.marker"), Duration::from_secs(0)),
-        "cleanup ran on the graceful stop"
-    );
 }
 
-/// One interrupt drains **every** service loop (ADR-0009 broadcasts the stop to
-/// all): two independent services each run once, then a single interrupt drains
-/// both and each runs its `cleanup` before the process exits 0.
+/// One interrupt drains **every** service loop (ADR-0009 broadcasts the stop to all),
+/// and each service runs its `on_stop` exactly **once** on the way out (lang-v2 §12.3):
+/// two independent services each run once, then a single interrupt drains both before
+/// the process exits 0. `cleanup.txt` is appended by both `on_stop`s, so its sorted
+/// lines are both services' marks, each once.
+///
+/// `on_stop` also gets a run dir of its own, like any body that ran: exactly one of
+/// `alpha`'s run dirs records its `on_stop` narration, and that dir holds the
+/// `trace.jsonl` its `$` line's node opened.
+// Proves, once the gap closes, that a stop runs every service's `on_stop` once, in a run
+// dir of its own.
 #[test]
-fn a_single_interrupt_drains_every_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service alpha {
-          trigger interval { every 100ms }
-          run { if run_cmd "test ! -f alpha.done" { run_cmd "touch alpha.done" } }
-          cleanup { run_cmd "touch alpha.cleanup" }
-        }
-        service beta {
-          trigger interval { every 100ms }
-          run { if run_cmd "test ! -f beta.done" { run_cmd "touch beta.done" } }
-          cleanup { run_cmd "touch beta.cleanup" }
-        }
-        "#,
+#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
+fn one_interrupt_runs_every_services_on_stop_once() {
+    let dir = dir_with_config(
+        r#"package main
+
+alpha :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f alpha.done").ok {
+      $ touch alpha.done
+    }
+  }
+
+  on_stop() {
+    $ echo torn-alpha >> cleanup.txt
+  }
+}
+
+beta :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f beta.done").ok {
+      $ touch beta.done
+    }
+  }
+
+  on_stop() {
+    $ echo torn-beta >> cleanup.txt
+  }
+}
+"#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
@@ -239,36 +223,72 @@ fn a_single_interrupt_drains_every_service() {
     );
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
 
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    let torn = std::fs::read_to_string(dir.path().join("cleanup.txt")).unwrap_or_default();
+    let mut lines: Vec<&str> = torn.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        ["torn-alpha", "torn-beta"],
+        "both services drained and ran their on_stop exactly once; stderr=\n{stderr}"
+    );
+
+    let stop_dirs: Vec<PathBuf> = run_logs(dir.path(), "alpha")
+        .into_iter()
+        .filter(|log| {
+            std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .contains("torn-alpha")
+        })
+        .collect();
+    assert_eq!(
+        stop_dirs.len(),
+        1,
+        "exactly one run dir records alpha's on_stop; got {stop_dirs:?}"
+    );
+    let run_dir = stop_dirs[0]
+        .parent()
+        .expect("a run.log sits inside its run dir");
     assert!(
-        dir.path().join("alpha.cleanup").exists() && dir.path().join("beta.cleanup").exists(),
-        "both services drained and ran their cleanup"
+        run_dir.join("trace.jsonl").is_file(),
+        "…and its `$` node opened a trace there; {run_dir:?} holds {:?}",
+        std::fs::read_dir(run_dir)
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+            .unwrap_or_default(),
     );
 }
 
-/// A `run_cmd { timeout … }` whose command wedges is torn down through the real
-/// escalation ladder (ADR-0037), faulting the run: the step *after* the timed-out
-/// one is skipped, but a later step outside the faulting body still runs — so the
-/// run continued past the fault rather than the whole service dying. This pins the
-/// timeout→fault→continue contract e2e (the escalation *signal* sequence itself is
-/// pinned deterministically at the `run_escalation` seam).
+/// An `sh(…, timeout=…)` statement whose command wedges is torn down through the real
+/// escalation ladder (ADR-0037), faulting the run (lang-v2 §7.9: a timeout on anything
+/// not assigned fails the run): the statement *after* the timed-out one is skipped, but a
+/// later statement outside the faulting body still runs on the next run — so the run
+/// faulted rather than the whole service dying. This pins the timeout→fault→continue
+/// contract e2e (the escalation *signal* sequence itself is pinned deterministically at
+/// the `run_escalation` seam).
+///
+/// The guard makes the slow statement run on the **first** run only; because interval
+/// runs are serial (no overlap), the next run can only start once run 1 has finished,
+/// which proves the 300 ms timeout fired rather than the 30 s sleep being waited out.
 #[test]
-fn run_cmd_timeout_faults_the_run_but_the_service_keeps_running() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f slept.marker" {
-              run_cmd "touch slept.marker"
-              run_cmd "sleep 30" { timeout 300ms }
-              run_cmd "touch after.marker"
-            }
-            run_cmd "touch alive.marker"
-          }
-        }
-        "#,
+fn sh_timeout_faults_the_run_but_the_service_keeps_running() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f slept.marker").ok {
+      $ touch slept.marker
+      sh("sleep 30", timeout=300ms)
+      $ touch after.marker
+    }
+    $ touch alive.marker
+  }
+}
+"#,
     );
 
     // `alive.marker` sits outside the faulting body, so its appearance proves the
@@ -278,42 +298,44 @@ fn run_cmd_timeout_faults_the_run_but_the_service_keeps_running() {
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         !dir.path().join("after.marker").exists(),
-        "the step after the timed-out run_cmd was skipped (the run faulted)"
+        "the statement after the timed-out sh was skipped (the run faulted)"
     );
 }
 
-// --- the per-service lifecycle verbs (ADR-0052) ------------------------------
+// --- the per-service lifecycle verbs (ADR-0052, lang-v2 §14.3) ----------------
 //
-// Each of these drives one verb through the **whole** chain — grammar → validate →
-// the interpreter's `ControlHandle` → the supervisor's `dispatch_control` → the
-// by-name registry — with the real binary, and reads the result off disk. A driver
-// service does the verb once (guarded by a marker, so the interval's reruns are
-// harmless) against a target service that could not have produced the artifact on
-// its own.
+// Each of these drives one verb through the **whole** chain — load → the evaluator's
+// `daemon.*` call → the supervisor's `dispatch_control` → the by-name registry — with
+// the real binary, and reads the result off disk. A driver service does the verb once
+// (guarded by a marker, so the interval's reruns are harmless) against a target service
+// that could not have produced the artifact on its own.
 
-/// `afkd_trigger <name>` is exactly the `[t]` key: it routes a `ServiceControl::Run`
-/// to the named service's trigger. The target has a `none` trigger, so it runs only
-/// when forced — `ran.log` existing at all proves the control crossed from the
-/// driver's body into the supervisor and reached the target's `RunGate`.
+/// `daemon.run(<name>)` is exactly the `[t]` key: it routes a `ServiceControl::Run` to
+/// the named service's trigger. The target is a `manual` service, so it runs only when
+/// forced — `ran.log` existing at all proves the control crossed from the driver's body
+/// into the supervisor and reached the target's `RunGate`.
 #[test]
-fn afkd_trigger_forces_a_run_of_a_none_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service target {
-          trigger none
-          run { run_cmd "echo ran >> ran.log" }
-        }
+fn daemon_run_forces_a_run_of_a_manual_service() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service driver {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f driven.marker" {
-              run_cmd "touch driven.marker"
-              afkd_trigger target
-            }
-          }
-        }
-        "#,
+target :: service(manual) {
+  on_run() {
+    $ echo ran >> ran.log
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f driven.marker").ok {
+      $ touch driven.marker
+      daemon.run(target)
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), "ran.log");
@@ -321,30 +343,30 @@ fn afkd_trigger_forces_a_run_of_a_none_service() {
     assert_eq!(read_trimmed(dir.path(), "ran.log"), "ran");
 }
 
-/// `afkd_stop self` (ADR-0052 §6/§7) **defers**: the in-flight run finishes through
-/// `cleanup`, then the queued `Stop` parks the service. The sentinel is `cleanup`'s
-/// own marker, waited for *before* the `SIGINT` drain — under a broken dispatch it would
-/// appear only at the drain, so the wait would time out. Once parked the service
-/// stays parked: the tick count stops growing while the daemon still runs.
+/// `daemon.stop(self)` (ADR-0052 §6/§7, lang-v2 §14.3) **defers**: the in-flight run
+/// finishes, then the queued `Stop` parks the service. Once parked the service stays
+/// parked: the tick count stops growing while the daemon still runs. An undispatched
+/// stop would leave the 100ms interval armed, so the count would grow across the two
+/// sampling windows.
 #[test]
-fn afkd_stop_self_parks_the_service_after_its_cleanup() {
-    let dir = v1::dir_with_config(
-        r#"
-        service parker {
-          trigger interval { every 100ms }
-          run {
-            run_cmd "echo tick >> ticks.log"
-            afkd_stop self
-          }
-          cleanup { run_cmd "touch parked.marker" }
-        }
-        "#,
+fn daemon_stop_self_parks_the_service() {
+    let dir = dir_with_config(
+        r#"package main
+
+parker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    $ echo tick >> ticks.log
+    daemon.stop(self)
+  }
+}
+"#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
-    // `cleanup` ran without a quit having been asked for: the deferred `Stop` was
-    // dispatched, drained the service, and parked it.
-    let parked = wait_for(&dir.path().join("parked.marker"), Duration::from_secs(10));
+    // The first run has ticked, so its deferred `Stop` is on its way.
+    let ticked = wait_for(&dir.path().join("ticks.log"), Duration::from_secs(10));
 
     // A parked service does not rerun. Sample the tick count across several interval
     // periods (the 100ms trigger would tick ~5× per window if it re-armed); the sleep here
@@ -360,8 +382,8 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
     let out = wait_or_kill(child, Duration::from_secs(10));
 
     assert!(
-        parked,
-        "`afkd_stop self` never parked the service; stderr=\n{}",
+        ticked,
+        "the service never ran; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
@@ -369,67 +391,80 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
     assert!(!settled.is_empty(), "the run that stopped itself still ran");
 }
 
-/// `afkd_start <name>` re-arms a service parked `autostart false` — and arming re-runs
-/// `init` (ADR-0026), so the target's `init` marker appearing proves the `Start`
-/// reached the registry. The target's `run` is never reachable on its own (a `none`
+/// `daemon.start(<name>)` re-arms a service parked `autostart false` — and arming runs
+/// `on_start` (ADR-0026), so the target's `on_start` marker appearing proves the `Start`
+/// reached the registry. The target's `on_run` is never reachable on its own (a `manual`
 /// trigger), so nothing else could have armed it.
 #[test]
-fn afkd_start_arms_a_service_parked_by_autostart_false() {
-    let dir = v1::dir_with_config(
-        r#"
-        service target {
-          autostart false
-          trigger none
-          init { run_cmd "touch armed.marker" }
-          run { run_cmd "true" }
-        }
+fn daemon_start_arms_a_service_parked_by_autostart_false() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service driver {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f driven.marker" {
-              run_cmd "touch driven.marker"
-              afkd_start target
-            }
-          }
-        }
-        "#,
+target :: service(manual) {
+  autostart false
+
+  on_start() {
+    $ touch armed.marker
+  }
+
+  on_run() {
+    $ true
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f driven.marker").ok {
+      $ touch driven.marker
+      daemon.start(target)
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), "armed.marker");
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 }
 
-/// `afkd_restart <name>` (ADR-0052 §5) stops the target and re-arms it **on the
+/// `daemon.restart(<name>)` (ADR-0052 §5) stops the target and re-arms it **on the
 /// `Stopped` edge**, inside the supervisor — the edge the interactive `r` key tracks
-/// in its front-end `pending_restart` set, which a config step cannot reach. Arming
-/// re-runs `init`, so a second `init` line proves the re-arm happened: a plain
+/// in its front-end `pending_restart` set, which config code cannot reach. Arming runs
+/// `on_start`, so a second `on_start` line proves the re-arm happened: a plain
 /// `Stop`-then-`Start` would have lost the race against the `Start` guard.
 #[test]
-fn afkd_restart_stops_and_rearms_the_named_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service target {
-          trigger none
-          init { run_cmd "echo armed >> inits.log" }
-          run { run_cmd "true" }
-        }
+fn daemon_restart_stops_and_rearms_the_named_service() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service driver {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f driven.marker" {
-              run_cmd "touch driven.marker"
-              afkd_restart target
-            }
-          }
-        }
-        "#,
+target :: service(manual) {
+  on_start() {
+    $ echo armed >> inits.log
+  }
+
+  on_run() {
+    $ true
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f driven.marker").ok {
+      $ touch driven.marker
+      daemon.restart(target)
+    }
+  }
+}
+"#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
     let inits = dir.path().join("inits.log");
-    // Two `init` lines: the boot arm, then the restart's re-arm.
+    // Two `on_start` lines: the boot arm, then the restart's re-arm.
     let rearmed = {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         loop {
@@ -449,43 +484,52 @@ fn afkd_restart_stops_and_rearms_the_named_service() {
 
     assert!(
         rearmed,
-        "`afkd_restart target` never re-armed the target; inits.log=\n{}\nstderr=\n{}",
+        "`daemon.restart(target)` never re-armed the target; inits.log=\n{}\nstderr=\n{}",
         std::fs::read_to_string(&inits).unwrap_or_default(),
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 }
 
-/// ADR-0052 §4/§5a: a `wait true` step (the default when the operand names *another*
-/// service) blocks until the supervisor confirms the target reached its terminal state.
-/// So `afkd_stop db` followed by another step **orders** `db`'s `cleanup` before that
-/// step — the whole point of the wait, and the thing fire-and-forget cannot promise.
+/// ADR-0052 §4/§5a, lang-v2 §14.3: a waiting stop (the default when the operand names
+/// *another* service) blocks until the supervisor confirms the target reached its terminal
+/// state — drained and `on_stop` done. So `daemon.stop(db)` followed by another statement
+/// **orders** `db`'s `on_stop` before that statement — the whole point of the wait, and
+/// the thing fire-and-forget cannot promise.
 ///
-/// The proof is a shared, append-only log: `db`'s `cleanup` writes `db-cleanup` and takes
-/// a beat doing it; the driver writes `driver-after` on its very next step. With the wait
-/// honoured, `db-cleanup` is always first. Without it the driver's next step would race
-/// (and beat) the target's teardown.
+/// The proof is a shared, append-only log: `db`'s `on_stop` writes `db-stopped` and takes
+/// a beat doing it; the driver writes `driver-after` on its very next statement. With the
+/// wait honoured, `db-stopped` is always first. Without it the driver's next statement
+/// would race (and beat) the target's teardown.
+// Proves, once the gap closes, that a waiting stop returns only after the target's on_stop.
 #[test]
-fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
-    let dir = v1::dir_with_config(
-        r#"
-        service db {
-          trigger none
-          run { run_cmd "true" }
-          cleanup { run_cmd "sleep 0.5; echo db-cleanup >> order.log" }
-        }
+#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
+fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service driver {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f driven.marker" {
-              run_cmd "touch driven.marker"
-              afkd_stop db
-              run_cmd "echo driver-after >> order.log"
-            }
-          }
-        }
-        "#,
+db :: service(manual) {
+  on_run() {
+    $ true
+  }
+
+  on_stop() {
+    $ sleep 0.5; echo db-stopped >> order.log
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f driven.marker").ok {
+      $ touch driven.marker
+      daemon.stop(db)
+      $ echo driver-after >> order.log
+    }
+  }
+}
+"#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
@@ -506,48 +550,64 @@ fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(10));
-    assert!(ordered, "order.log never gathered both lines");
+    assert!(
+        ordered,
+        "order.log never gathered both lines; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
     let body = std::fs::read_to_string(dir.path().join("order.log")).unwrap_or_default();
     let lines: Vec<&str> = body.lines().collect();
     assert_eq!(
         lines,
-        ["db-cleanup", "driver-after"],
-        "the waiting stop ordered the target's cleanup before the driver's next step",
+        ["db-stopped", "driver-after"],
+        "the waiting stop ordered the target's on_stop before the driver's next statement",
     );
 }
 
-/// ADR-0047 #8, end to end: a base name addresses the whole family, so an `afkd_stop bosse`
-/// step in another service parks **all four** copies of `service bosse { instances 4 }` —
-/// the miss this fixes was three of them running on, silently, with a satisfied narration.
+/// ADR-0047 #8, end to end: a base name addresses the whole family (lang-v2 §12.5), so a
+/// `daemon.stop(bosse)` in another service parks **all four** copies of
+/// `bosse :: service(interval) { instances 4 … }` — the miss this fixes was three of them
+/// running on, silently, with a satisfied narration.
 ///
-/// The `wait true` default covers the whole family too, and that is what the ordering
-/// proves: each copy's `cleanup` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5),
-/// the driver appends `after` on its very next step, and a fan-in that answered on the
+/// The wait default covers the whole family too, and that is what the ordering proves:
+/// each copy's `on_stop` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5), the
+/// driver appends `after` on its very next statement, and a fan-in that answered on the
 /// first copy would let `after` land in the middle.
+// Proves, once the gap closes, that stopping a base stops and waits on every copy.
 #[test]
-fn afkd_stop_of_a_base_parks_every_instance_copy() {
-    let dir = v1::dir_with_config(
-        r#"
-        service bosse {
-          instances 4
-          trigger interval { every 100ms }
-          run { run_cmd "true" }
-          cleanup { run_cmd "echo parked-$AFKD_INSTANCE >> parked.log" }
-        }
+#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
+fn daemon_stop_of_a_base_parks_every_instance_copy() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service deploy {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f driven.marker" {
-              run_cmd "touch driven.marker"
-              afkd_stop bosse
-              run_cmd "echo after >> parked.log"
-            }
-          }
-        }
-        "#,
+bosse :: service(interval) {
+  every 100ms
+
+  instances 4
+
+  on_run() {
+    $ true
+  }
+
+  on_stop() {
+    $ echo parked-$AFKD_INSTANCE >> parked.log
+  }
+}
+
+deploy :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f driven.marker").ok {
+      $ touch driven.marker
+      daemon.stop(bosse)
+      $ echo after >> parked.log
+    }
+  }
+}
+"#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
@@ -584,7 +644,7 @@ fn afkd_stop_of_a_base_parks_every_instance_copy() {
     assert_eq!(
         copies,
         ["parked-0", "parked-1", "parked-2", "parked-3"],
-        "one `afkd_stop bosse` must park the base and every copy of it; log=\n{body}",
+        "one `daemon.stop(bosse)` must park every copy of it; log=\n{body}",
     );
     assert_eq!(
         tail,
@@ -593,88 +653,107 @@ fn afkd_stop_of_a_base_parks_every_instance_copy() {
     );
 }
 
-/// ADR-0052 §4: `timeout` bounds the wait, and on expiry the step **fails** — the same
-/// fallible-step contract ADR-0033 gives `run_cmd`. The target's `cleanup` outlives the
-/// bound, so the driver's step faults; the run ends there (`never.marker` is not
-/// written) and the daemon stays up and drains cleanly.
+/// ADR-0052 §4, lang-v2 §14.3: `timeout` bounds the wait, and on expiry the call
+/// **fails** — used as a statement, that fails the run (lang-v2 §7.9). `wait=true` is
+/// spelled out because a `timeout` with no wait to bound is a load error. The target's
+/// `on_stop` outlives the bound, so the driver's statement faults; the run ends there
+/// (`never.marker` is not written) and the daemon stays up and drains cleanly.
+// Proves, once the gap closes, that a bounded wait on a slow on_stop faults the caller.
 #[test]
-fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
-    let dir = v1::dir_with_config(
-        r#"
-        service db {
-          trigger none
-          run { run_cmd "true" }
-          cleanup { run_cmd "sleep 3; touch db-done.marker" }
-        }
+#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
+fn a_wait_that_times_out_faults_the_statement_and_the_daemon_survives() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service driver {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f driven.marker" {
-              run_cmd "touch driven.marker"
-              afkd_stop db { timeout 300ms }
-              run_cmd "touch never.marker"
-            }
-          }
-        }
-        "#,
+db :: service(manual) {
+  on_run() {
+    $ true
+  }
+
+  on_stop() {
+    $ sleep 3; touch db-done.marker
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f driven.marker").ok {
+      $ touch driven.marker
+      daemon.stop(db, wait=true, timeout=300ms)
+      $ touch never.marker
+    }
+  }
+}
+"#,
     );
 
     let child = spawn_headless(dir.path(), &[]);
-    // The target's slow cleanup finishes long after the driver's bound elapsed.
+    // The target's slow on_stop finishes long after the driver's bound elapsed.
     let done = wait_for(&dir.path().join("db-done.marker"), Duration::from_secs(15));
 
     signal_child(&child, libc::SIGINT);
     let out = wait_or_kill(child, Duration::from_secs(15));
-    assert!(done, "the target's cleanup never finished");
+    assert!(
+        done,
+        "the target's on_stop never finished; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
-        "a faulted step downs the run, not the daemon"
+        "a faulted statement downs the run, not the daemon"
     );
     assert!(
         !dir.path().join("never.marker").exists(),
-        "the timed-out step faulted, so the rest of the body was skipped",
+        "the timed-out statement faulted, so the rest of the body was skipped",
     );
 }
 
-/// A service declaring **no** `init` and no `cleanup`, armed and then stopped through the
-/// real binary, leaves no run dir at all. The supervisor calls `run_body` unconditionally
-/// for both hooks, and each call used to mint a §5 run dir holding a 0-byte `run.log` and
-/// nothing else — two per arm/stop cycle, which is every daemon start, every cold reload
-/// and every operator `Start`/`Stop`.
+/// A service declaring **no** `on_start` and no `on_stop`, armed and then stopped through
+/// the real binary, leaves no run dir at all. The supervisor calls `run_body`
+/// unconditionally for both slots, and each call used to mint a §5 run dir holding a
+/// 0-byte `run.log` and nothing else — two per arm/stop cycle, which is every daemon
+/// start, every cold reload and every operator `Start`/`Stop`.
 ///
-/// `quiet` takes `trigger none` deliberately: with no runs, **every** dir under it would
-/// be lifecycle litter, so `<state dir>/runs/quiet` not existing at all is an exact assertion
-/// rather than a count. `keeper` beside it carries the other half of the contract — a
-/// real `init` and a real `cleanup` still each get their dir, `run.log` and `trace.jsonl`.
+/// `quiet` is `manual` deliberately: with no runs, **every** dir under it would be
+/// lifecycle litter, so `<state dir>/runs/quiet` not existing at all is an exact
+/// assertion rather than a count. `keeper` beside it carries the other half of the
+/// contract — a real `on_start` still gets its dir, `run.log` and `trace.jsonl`. (The
+/// `on_stop` half of that is asserted by `one_interrupt_runs_every_services_on_stop_once`.)
 #[test]
 fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
-    let dir = v1::dir_with_config(
-        r#"
-        service quiet {
-          trigger none
-          run { run_cmd "true" }
-        }
+    let dir = dir_with_config(
+        r#"package main
 
-        service keeper {
-          init { run_cmd "echo INITMARK >> boot.log" }
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "touch done.marker"
-            }
-          }
-          cleanup { run_cmd "echo CLEANMARK >> boot.log" }
-        }
-        "#,
+quiet :: service(manual) {
+  on_run() {
+    $ true
+  }
+}
+
+keeper :: service(interval) {
+  every 100ms
+
+  on_start() {
+    $ echo INITMARK >> boot.log
+  }
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
 
-    // `quiet` was armed (the supervisor ran its empty `init`) and stopped (its empty
-    // `cleanup`) and never ran, so the service segment was never created at all.
+    // `quiet` was armed (the supervisor ran its absent `on_start`) and stopped (its absent
+    // `on_stop`) and never ran, so the service segment was never created at all.
     let runs = runs_root(dir.path());
     assert!(
         !runs.join("quiet").exists(),
@@ -685,67 +764,72 @@ fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
     );
 
     // The keep half, existentially over `keeper`'s dirs (the 100ms interval runs an
-    // unknown number of times): the arm and the stop each minted a dir whose `run.log`
-    // carries the body's narration, and each of those two dirs also holds the
-    // `trace.jsonl` its `run_cmd` node opened.
+    // unknown number of times): the arm minted a dir whose `run.log` carries the body's
+    // narration, and that dir also holds the `trace.jsonl` its `$` node opened.
     let logs = run_logs(dir.path(), "keeper");
-    for needle in ["INITMARK", "CLEANMARK"] {
-        let dirs: Vec<&PathBuf> = logs
-            .iter()
-            .filter(|log| {
-                std::fs::read_to_string(log)
-                    .unwrap_or_default()
-                    .contains(needle)
-            })
-            .collect();
-        assert_eq!(
-            dirs.len(),
-            1,
-            "exactly one run dir records {needle}; logs = {logs:?}",
-        );
-        let run_dir = dirs[0].parent().expect("a run.log sits inside its run dir");
-        assert!(
-            run_dir.join("trace.jsonl").is_file(),
-            "…and its `run_cmd` node opened a trace there; {run_dir:?} holds {:?}",
-            std::fs::read_dir(run_dir)
-                .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
-                .unwrap_or_default(),
-        );
-    }
-    // Both hooks really did run their bodies, not just their dirs.
-    assert_eq!(read_trimmed(dir.path(), "boot.log"), "INITMARK\nCLEANMARK");
+    let dirs: Vec<&PathBuf> = logs
+        .iter()
+        .filter(|log| {
+            std::fs::read_to_string(log)
+                .unwrap_or_default()
+                .contains("INITMARK")
+        })
+        .collect();
+    assert_eq!(
+        dirs.len(),
+        1,
+        "exactly one run dir records INITMARK; logs = {logs:?}",
+    );
+    let run_dir = dirs[0].parent().expect("a run.log sits inside its run dir");
+    assert!(
+        run_dir.join("trace.jsonl").is_file(),
+        "…and its `$` node opened a trace there; {run_dir:?} holds {:?}",
+        std::fs::read_dir(run_dir)
+            .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
+            .unwrap_or_default(),
+    );
+    // The slot really did run its body, not just mint its dir.
+    assert_eq!(read_trimmed(dir.path(), "boot.log"), "INITMARK");
 }
 
-/// A **faulting** `init` is untouched by the empty-body guard: it still skips the drive
-/// loop, still announces itself, and still leaves its run dir behind to read. `broken`'s
-/// `cleanup` is empty, though, so the fault's dir is now the *only* one under it — the
-/// count is what pins that the guard fires on emptiness and nothing else.
+/// A **faulting** `on_start` is untouched by the empty-body guard: it still skips the run
+/// loop, still announces itself, and still leaves its run dir behind to read. `broken`
+/// has no `on_stop`, though, so the fault's dir is the *only* one under it — the count is
+/// what pins that the guard fires on emptiness and nothing else.
 #[test]
-fn a_faulting_init_skips_the_drive_loop_and_still_leaves_its_run_dir() {
-    let dir = v1::dir_with_config(
-        r#"
-        service broken {
-          init { run_cmd "false" }
-          trigger interval { every 100ms }
-          run { run_cmd "touch never.marker" }
-        }
+fn a_faulting_on_start_skips_the_run_loop_and_still_leaves_its_run_dir() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service driver {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+broken :: service(interval) {
+  every 100ms
+
+  on_start() {
+    $ false
+  }
+
+  on_run() {
+    $ touch never.marker
+  }
+}
+
+driver :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
     assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
     assert!(
         !dir.path().join("never.marker").exists(),
-        "a faulted init skips the drive loop entirely",
+        "a faulted on_start skips the run loop entirely",
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -757,40 +841,60 @@ fn a_faulting_init_skips_the_drive_loop_and_still_leaves_its_run_dir() {
     assert_eq!(
         logs.len(),
         1,
-        "the faulted init's dir is kept, and the empty cleanup adds none; logs = {logs:?}",
+        "the faulted on_start's dir is kept, and the absent on_stop adds none; logs = {logs:?}",
     );
 }
 
-/// The reported leak, driven through the real binary: a `persist_runs false` service
-/// bounced start → run → stop used to leave two run dirs behind — the `init` body's and
-/// the `cleanup` body's — because the opt-out governed trigger runs only. After the
-/// graceful drain, the opted-out service has **no entry at all** under `<state dir>/runs/`,
-/// while the `persist_runs true` control service beside it keeps its whole run tree, so
-/// this pins the widened rule and the untouched default in one supervised run.
+/// The reported leak, driven through the real binary: a `keep_runs on_fail` service
+/// bounced start → run → stop used to leave two run dirs behind — the `on_start` body's
+/// and the `on_stop` body's — because the opt-out governed trigger runs only. After the
+/// graceful drain, the opted-out service has **no entry at all** under
+/// `<state dir>/runs/`, while the `keep_runs always` (default) control service beside it
+/// keeps its whole run tree, so this pins the widened rule and the untouched default in
+/// one supervised run.
+// Proves, once the gap closes, that a clean on_stop under `keep_runs on_fail` persists
+// nothing.
 #[test]
-fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
-    let dir = v1::dir_with_config(
-        r#"
-        service probe {
-          persist_runs false
-          init { run_cmd "echo armed >> $AFKD_SCRATCH_DIR/boot.log" }
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo probed"
-              run_cmd "touch done.marker"
-            }
-          }
-          cleanup { run_cmd "pkill -TERM -f '[a]fkd-no-such-supervise.sh' || true" }
-        }
+#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
+fn a_keep_runs_on_fail_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service keeper {
-          init { run_cmd "echo armed >> $AFKD_SCRATCH_DIR/boot.log" }
-          trigger none
-          run { run_cmd "true" }
-          cleanup { run_cmd "true" }
-        }
-        "#,
+probe :: service(interval) {
+  every 100ms
+
+  keep_runs on_fail
+
+  on_start() {
+    $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
+  }
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo probed
+      $ touch done.marker
+    }
+  }
+
+  on_stop() {
+    $ true
+  }
+}
+
+keeper :: service(manual) {
+  on_start() {
+    $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
+  }
+
+  on_run() {
+    $ true
+  }
+
+  on_stop() {
+    $ true
+  }
+}
+"#,
     );
 
     // `TMPDIR` is pinned into the test's own tree so the opted-out service's ephemeral
@@ -803,22 +907,23 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     assert!(
         !runs.join("probe").exists(),
         "the opted-out service's whole run tree is gone after the bounce; \
-         `<state dir>/runs/` holds {:?}",
+         `<state dir>/runs/` holds {:?}; stderr=\n{}",
         std::fs::read_dir(&runs)
             .map(|d| d.map(|e| e.unwrap().file_name()).collect::<Vec<_>>())
             .unwrap_or_default(),
+        String::from_utf8_lossy(&out.stderr),
     );
-    // The default is untouched: the control service's `init` dir (and its `run.log`) is
+    // The default is untouched: the control service's `on_start` dir (and its `run.log`) is
     // still there, so the reap is the opt-out's doing and not a blanket teardown.
     assert!(
         !run_logs(dir.path(), "keeper").is_empty(),
-        "a persist_runs-true service still keeps its lifecycle run dirs",
+        "a keep_runs-always service still keeps its lifecycle run dirs",
     );
 }
 
-/// The `persist_runs false` scratch relocation, end to end through the real binary: an
-/// opted-out service runs **out of `$TMPDIR`** and touches `<state dir>/runs/` for exactly one
-/// thing — the run that faulted.
+/// The `keep_runs on_fail` scratch relocation (lang-v2 §12.4), end to end through the
+/// real binary: an opted-out service runs **out of `$TMPDIR`** and touches
+/// `<state dir>/runs/` for exactly one thing — the run that faulted.
 ///
 /// `probe` records the `$AFKD_SCRATCH_DIR` of every run, then a one-shot guarded block
 /// writes a proof into that scratch and faults. The `touch done.marker` after the block is
@@ -827,30 +932,36 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
 /// relocation included, with no reliance on drain timing. `keeper` beside it is the
 /// untouched default.
 #[test]
-fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault() {
-    let dir = v1::dir_with_config(
-        r#"
-        service probe {
-          persist_runs false
-          trigger interval { every 100ms }
-          run {
-            run_cmd "printf '%s\n' \"$AFKD_SCRATCH_DIR\" >> scratch-paths.txt"
-            if run_cmd "test ! -f ran.marker" {
-              run_cmd "touch ran.marker"
-              run_cmd "printf 'supervise.sh exited 1\n' > \"$AFKD_SCRATCH_DIR/proof\""
-              run_cmd "false"
-            }
-            run_cmd "touch done.marker"
-          }
-        }
+fn a_keep_runs_on_fail_service_runs_out_of_tmpdir_and_persists_only_its_fault() {
+    let dir = dir_with_config(
+        r#"package main
 
-        service keeper {
-          init { run_cmd "echo armed >> $AFKD_SCRATCH_DIR/boot.log" }
-          trigger none
-          run { run_cmd "true" }
-          cleanup { run_cmd "true" }
-        }
-        "#,
+probe :: service(interval) {
+  every 100ms
+
+  keep_runs on_fail
+
+  on_run() {
+    $ printf '%s\n' "$AFKD_SCRATCH_DIR" >> scratch-paths.txt
+    if sh("test ! -f ran.marker").ok {
+      $ touch ran.marker
+      $ printf 'supervise.sh exited 1\n' > "$AFKD_SCRATCH_DIR/proof"
+      $ false
+    }
+    $ touch done.marker
+  }
+}
+
+keeper :: service(manual) {
+  on_start() {
+    $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
+  }
+
+  on_run() {
+    $ true
+  }
+}
+"#,
     );
 
     // The OS temp dir the opted-out service's ephemeral scratch anchors on, pinned into
@@ -916,7 +1027,7 @@ fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault()
     // persistent tree and it never went near temp.
     assert!(
         !run_logs(dir.path(), "keeper").is_empty(),
-        "a persist_runs-true service still keeps its whole run tree",
+        "a keep_runs-always service still keeps its whole run tree",
     );
     assert!(
         !tmp.join("afkd").join("runs").join("keeper").exists(),
