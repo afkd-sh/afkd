@@ -791,7 +791,7 @@ fn monthly_day_1_is_silent() {
 fn plant_linear_plugin(home: &Path) {
     let path = manifest_path(home, "linear");
     std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the plugin dir");
-    std::fs::write(&path, manifest()).expect("write the manifest");
+    std::fs::write(&path, v1::manifest()).expect("write the manifest");
 }
 
 /// A realistic tracker block — a board URL, credentials from the environment, a

@@ -1183,11 +1183,11 @@ pub(crate) fn read_trimmed(dir: &Path, name: &str) -> String {
 /// because each integration test file is its own crate, so a fixture private to one is
 /// unreachable from the other — and these three describe the *same* plugin from the two
 /// ends that must agree about it.
-/// A realistic provider manifest: a forge-shaped trigger with a required credential, a
-/// repeatable filter, a duration-typed poll interval, a host tool and a two-level nested
-/// lifecycle vocabulary, plus a worker kind and two `run_plugin` command verbs — one
-/// taking a bag with a nested block, one bare. The shape a real out-of-tree provider
-/// ships, not a one-key placeholder.
+/// A realistic proto 2 provider manifest (lang-v2 §16.3): a handle type, a claiming main
+/// trigger kind with a required credential, a required team and a list-typed filter, whose
+/// `on_run` and post-run `on_done` slots are each passed the issue; a worker kind; and two
+/// actions taking the issue first — one with a named-only list, one bare. The shape a real
+/// out-of-tree provider ships, not a one-key placeholder.
 ///
 /// Shared rather than copied, because two suites assert about the *same* plugin from
 /// opposite ends: `e2e_plugins.rs` hand-places it and checks that discovery finds it, and
@@ -1199,79 +1199,115 @@ pub(crate) fn manifest() -> String {
     r#"
 name = "linear"
 version = "0.3.1"
-proto = 1
+proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-linear"
 exec = "afkd-linear"
 
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label", "on_done"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-durations = ["poll_interval"]
-[[trigger.requires]]
-executable = "linear-cli"
-probe_args = ["--version"]
+[[handle]]
+name = "Issue"
+field = [ { name = "title", type = "string" } ]
 
-[[trigger.block]]
-path = "on_done"
-settings = ["add_label", "comment", "move_to"]
-repeatable = ["add_label", "comment"]
+[[kind]]
+name = "linear"
+role = "trigger"
+main = true
+claims = true
 
-[[trigger.block]]
-path = "on_done.move_to"
-settings = ["at"]
+  [[kind.setting]]
+  name = "api_key"
+  type = "string"
+  required = true
 
-[[worker]]
-kind = "linear-bot"
-settings = ["model"]
+  [[kind.setting]]
+  name = "team"
+  type = "string"
+  required = true
 
-[[command]]
-verb = "comment"
-settings = ["text", "label", "move_to"]
-required = ["text"]
-repeatable = ["label"]
+  [[kind.setting]]
+  name = "label"
+  type = "list[string]"
 
-[[command.block]]
-path = "move_to"
-settings = ["at"]
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "issue", type = "Issue" } ]
 
-[[command]]
-verb = "is_stale"
+  [[kind.slot]]
+  name = "on_done"
+  when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "issue", type = "Issue" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
+
+[[kind]]
+name = "bot"
+role = "worker"
+
+  [[kind.setting]]
+  name = "model"
+  type = "string"
+
+[[action]]
+name = "comment"
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
+
+  [[action.param]]
+  name = "text"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "label"
+  type = "list[string]"
+  named_only = true
+
+[[action]]
+name = "is_stale"
+
+  [[action.param]]
+  name = "issue"
+  type = "Issue"
+  required = true
 "#
     .to_string()
 }
 
 /// A realistic **conf-pack** manifest (ADR-0082 §8): no `exec`, no `build`, no kinds —
-/// the whole payload is the `.conf` fragments beside it. Shared for the same reason
+/// the whole payload is the `.afkd` files beside it. Shared for the same reason
 /// [`manifest`] is: `e2e_plugins.rs` hand-places it to check the listing tells the three
 /// shapes apart, and `e2e_install.rs` drives `afkd install` over it.
 pub(crate) fn conf_pack_manifest() -> String {
     r#"# afkd-notes — a working recipe for a note-taking board.
 name = "notes"
 version = "1.2.0"
-proto = 1
+proto = 2
 shape = "conf-pack"
 source = "https://github.com/example/afkd-notes"
 "#
     .to_string()
 }
 
-/// The two fragments the shared conf pack ships, as `(file name, body)`.
+/// The two files the shared conf pack ships, as `(file name, body)` — package `notes`,
+/// which a config loads with `import "@local/notes"` once it is installed.
 ///
-/// Real config, not a placeholder: an agent and a service that names it, both under a
-/// multi-byte name, so a fragment that is placed but never spliced — or spliced in the
-/// wrong order — fails rather than passing vacuously.
-pub(crate) const CONF_PACK_FRAGMENTS: [(&str, &str); 2] = [
+/// Real config, not a placeholder: an agent and a service that sends to it, each in its
+/// own file, so a file that is placed but never loaded fails rather than passing
+/// vacuously. v2 identifiers are ASCII, so the multi-byte text rides in the strings.
+pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
-        "10-agents.conf",
-        "agent 記録 { timeout 5m; worker claude { model \"haiku\" } }\n",
+        "agents.afkd",
+        "package notes\n\nscribe :: agent(claude) {\n  timeout 5m\n  model   \"haiku\"\n}\n",
     ),
     (
-        "20-services.conf",
-        "service 会議ノート {\n  trigger none {}\n  \
-         run { run_agent 記録 { prompt \"note it\" } }\n}\n",
+        "services.afkd",
+        "package notes\n\nmeeting_notes :: service(manual) {\n  \
+         description \"会議ノート — minutes\"\n\n  on_run() {\n    scribe <- \"記録: note it\"\n  }\n}\n",
     ),
 ];
 
@@ -1384,6 +1420,58 @@ pub(crate) mod v1 {
         std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
         std::fs::write(&conf, config).expect("write default config");
         dir
+    }
+
+    /// The proto 1 [`super::manifest`]: a forge-shaped trigger with a required credential,
+    /// a repeatable filter, a duration-typed poll interval, a host tool and a two-level
+    /// nested lifecycle vocabulary, plus a worker kind and two `run_plugin` command verbs.
+    /// For the v1 `trigger linear` configs still validated against it.
+    pub(crate) fn manifest() -> String {
+        r#"
+name = "linear"
+version = "0.3.1"
+proto = 1
+shape = "provider"
+source = "https://github.com/example/afkd-linear"
+exec = "afkd-linear"
+
+[[trigger]]
+kind = "linear"
+settings = ["api_key", "team", "poll_interval", "label", "on_done"]
+required = ["api_key", "team"]
+repeatable = ["label"]
+durations = ["poll_interval"]
+[[trigger.requires]]
+executable = "linear-cli"
+probe_args = ["--version"]
+
+[[trigger.block]]
+path = "on_done"
+settings = ["add_label", "comment", "move_to"]
+repeatable = ["add_label", "comment"]
+
+[[trigger.block]]
+path = "on_done.move_to"
+settings = ["at"]
+
+[[worker]]
+kind = "linear-bot"
+settings = ["model"]
+
+[[command]]
+verb = "comment"
+settings = ["text", "label", "move_to"]
+required = ["text"]
+repeatable = ["label"]
+
+[[command.block]]
+path = "move_to"
+settings = ["at"]
+
+[[command]]
+verb = "is_stale"
+"#
+        .to_string()
     }
 
     /// The proto 1 [`super::plant_poller_plugin`], at `plugins/inbox`, for the v1
