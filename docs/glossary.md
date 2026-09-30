@@ -1,35 +1,40 @@
 # Glossary — one word per concept
 
-afkd uses one canonical word for each concept, in code, comments, ADRs, docs, CLI
-help, and the config DSL. This page pins those words so a reader never has to hold
-a translation table. When two words look interchangeable, the distinction is real
-and recorded here; use the canonical word.
-
-The vocabulary is already consistent across the tree — this is the reference that
-says so plainly, not a proposal to rename anything.
+afkd uses one canonical word for each concept, in code, comments, docs, CLI help,
+dashboard labels, log lines and the config language. This page pins those words so a
+reader never has to hold a translation table. When two words look interchangeable, the
+distinction is real and recorded here; use the canonical word. The **Retires** column
+names the words a term replaced: they do not appear in new text or new code.
 
 ---
 
 ## The core vocabulary
 
-| Term | What it names | Not to be confused with |
-|------|---------------|-------------------------|
-| **service** | One configured project: a name, a `work_dir`, exactly one `trigger`, the `on_trigger` workflow, and optional `init`/`cleanup`. The unit the supervisor owns a loop for. | — |
-| **trigger** | The condition that decides *when* a service acts — an interval, a `watch`, `daily`/`hourly`/`monthly`, a work-tracker poll, a `webhook`, or `none`. Exactly one per service. | a **fire** (the trigger is the condition; a fire is one activation of it). |
-| **fire** | One activation of a trigger — the *event*. "The trigger fired." | a **run** (event vs. execution). |
-| **run** | One execution of a service's `on_trigger` workflow. It gets a run-token, a per-run scratch dir, and a `run.log`. One fire drives one run. | a **fire** (execution vs. event); an **invocation** (a run may make several). |
-| **step** | One item in a workflow: `run_cmd`, `run_agent`, `sleep`, `in_parallel`, guards, sandbox/env scoping, and the rest. | — |
-| **workflow** | The ordered list of steps a run executes — `on_trigger`, and the `init`/`cleanup` bodies. | — |
-| **agent** | A configured AI persona (`agent { … }`): model, effort, permission mode, skills, tool lists, deadline, and its `worker` block. | a **worker** (the persona vs. the mechanism that launches it). |
-| **worker** | The provider abstraction that turns an agent + prompt into a real subprocess — the `Worker` trait, `WorkerTask`, `worker_kind` — and the config keyword `worker <kind> { … }`. | a **run** (the launcher vs. one execution). |
-| **invocation** | One `run_agent` step's agent call — finer grain than a run. | a **run** (a run can contain several invocations). |
-| **unit of work** | The external item a trigger turns into a run: a Trello card, a Gitea/GitHub/GitLab issue or PR/MR, or the `WorkerTask` itself. | a **run** (the input item vs. its execution). |
-| **claim** | The durable marker that a run / unit of work is owned (the headless claim + the stale-claim reaper). Also the verb: afkd *claims* a unit of work. | — |
-| **name** | A definition's identity *and* its key — a `service`/`agent`/`workflow`/`sandbox`/`queue`, a `const`, a `map`, and every `::` namespace segment of one. **Case-insensitive**: two names that differ only in case are one name, so declaring both is a load error, and the on-disk run directory and git branch segment are lowercase. | a **key** in a `map`, or an environment variable name — both data, and both case-**sensitive**. |
-| **seam** | An internal architectural boundary the core defines and vendors/front-ends plug into: the worker seam, `Reporter`, `ServiceControl`, `LogSink`, `WallClock`/`FsWatch`. | — |
-| **daemon** | The headless supervisor process (`afkd [PATH]`) — a server, or a systemd unit. | a **client**. |
-| **client** | A process that attaches to a daemon (`afkd top`). | a **daemon**. |
-| **attach** | Connecting a client to a daemon, over the local UDS or a configured TCP endpoint. | — |
+| Term | What it names | Retires |
+|------|---------------|---------|
+| **service** | A supervised unit: a name, one trigger named in its header (`service(interval)`), its settings, and up to three code slots. The unit the supervisor owns a loop for. | — |
+| **trigger** | What causes runs: an interval, a wall-clock schedule, a file watch, a `webhook`, `manual`, or a tracker plugin's poll. Its kind is the argument of `service(...)`, and a service has exactly one. | "trigger" as a verb |
+| **run** (noun) | One execution of a service's `on_run`, with its own scratch dir, `run.log` and run tree. | "fire" as a noun |
+| **run** (verb) | What a trigger does to a service; also `daemon.run(...)` in code, `afkd run` on the command line and the dashboard's "run now". | "fire", "force-fire" |
+| **run id** | A run's identifier: its directory name under `runs/<service>/`, the `id` of the `afkd.Run` a run slot receives, and the `RUN` column of `afkd runs`. | "stamp", "run name" |
+| **start**, **stop** | A service being armed or parked: `s` / `x` in `afkd top`, `afkd start` / `afkd stop`, `daemon.start(...)` / `daemon.stop(...)`. | "arm" in user-facing text |
+| **`on_start`**, **`on_run`**, **`on_stop`** | A service's lifecycle slots: code run once when it starts, once per run, and once when it stops. | `init`, `cleanup`, the v1 `run` body |
+| **hook** | A trigger kind's own `on_*` slot, such as a tracker's `on_claim` or `on_done`. | — |
+| **copy** | One of a service's instances: `develop.0`, `develop.1`. | `develop+1` |
+| **proc** | A named, typed piece of code, called like a function: `lint_and_test()`. | workflow |
+| **package** | A directory of `.afkd` files sharing one `package` name, loaded with `import "name"`. | namespace, include, fragment |
+| **step** | One node of the run tree: a call, a `$` line, a send, a scope, a branch. | — |
+| **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `daemon.*`) and of an agent send. Each has `.ok`, and reading it never fails the run. | — |
+| **scope**, **withable** | What `with` enters for one block (a worktree, a sandbox, an env overlay), and a call that returns one: `git.worktree(...)`, `sandbox(...)`, `env.vars(...)`. | the `in_*` steps |
+| **lane**, **slots** | A queue, and how many runs it admits at once. | parallelism, width |
+| **claim** | A tracker trigger taking one card, issue or merge request, handed to the kind's slots as a parameter. Also the verb: afkd *claims* an item. | thread |
+| **agent** | A named, pre-tuned AI worker with a deadline: `builder :: agent(claude) { … }`, its kind in the header and every setting flat in the block. | — |
+| **send** | Running an agent once with a prompt: `builder <- "…"`. | `run_agent` |
+| **name** | A definition's identity. **Case-sensitive**: a reference matches the declared spelling exactly, and two names in one scope that differ only in case are an error. Every declared name is written in its case — `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else. Its identity is `pkg.name`, or plain `name` in `package main`, and that one spelling is also its run directory and worktree branch segment. | `ns::name` |
+| **seam** | An internal architectural boundary the core defines and vendors or front-ends plug into: the `Worker` trait, `Reporter`, `ServiceControl`, `LogSink`, `WallClock`/`FsWatch`. | — |
+| **daemon** | The headless supervisor process (`afkd [PATH]`) — a server, or a systemd unit. Also the std namespace code acts on it through: `daemon.reload()`. | — |
+| **client** | A process that attaches to a daemon (`afkd top`). | — |
+| **attach** | Connecting a client to a daemon, over the local socket or a configured TCP endpoint. | — |
 
 ---
 
@@ -39,12 +44,13 @@ A few English words carry a distinct, deliberate second meaning. These are *not*
 drift, and are kept:
 
 - **unit** — a `unit test`, a duration *unit* (`ms`/`s`/`m`/`h`), a Rust *unit
-  struct*, or a *systemd unit*. There is no concept simply named "unit"; when the
-  external work item is meant, the term is **unit of work**.
+  struct*, or a *systemd unit*. There is no concept simply named "unit".
 - **job** — only the English idiom "X's job" (X's responsibility — `validate`'s
   job, the glob's job) and "the deep-fuzz CI job". There is **no concept named
   `job`**.
 - **task** — a `WorkerTask` (the request value handed to a worker), a `tokio`
   task, or "this task's scope" in prose about a change.
-- **worker** / **unit of work** — deliberate, load-bearing terms (a config keyword
-  and the work-item name). Reword neither; changing the keyword is its own change.
+- **worker** — the code seam that turns an agent and a prompt into a real
+  subprocess: the `Worker` trait, `WorkerTask`, `worker_kind`. The config spells the
+  kind in the agent's header instead, `agent(claude)`, so a reader of a config never
+  meets the word.

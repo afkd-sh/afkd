@@ -5,7 +5,8 @@
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` fences are real config, so
-//! `README.md` and `docs/concepts.md` join the two manuals — the key-inventory pair
+//! `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md` and
+//! `docs/glossary.md` join the two manuals — the key-inventory pair
 //! (2, 3) over [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` block in [`SNIPPET_PAGES`] is config language v2 that
@@ -111,6 +112,12 @@ const GETTING_STARTED_MD: &str = include_str!(concat!(
 const CONCEPTS_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/concepts.md"
+));
+
+/// The glossary — the one word per concept the other pages use.
+const GLOSSARY_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/glossary.md"
 ));
 
 /// The published pages that put words in an operator's shell. Every command word and
@@ -239,6 +246,12 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // reader who wants more than a shape.
     ("README.md", README, 2),
     ("docs/concepts.md", CONCEPTS_MD, 4),
+    // The companion's settings file, where the page explains how a companion is armed.
+    ("docs/cli.md", CLI_MD, 1),
+    // A floor of 0: the page carries no `conf` fence today, and any it grows is validated.
+    ("docs/getting-started.md", GETTING_STARTED_MD, 0),
+    // Likewise: none today, any it grows is validated.
+    ("docs/glossary.md", GLOSSARY_MD, 0),
 ];
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
@@ -4449,7 +4462,7 @@ fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
     }
 
     // `docs/cli.md` names the shape where it describes the verbs: in the listing, in
-    // `install`, and — for the include refusal — in `uninstall`.
+    // `install`, and — for what removing an imported pack does — in `uninstall`.
     let section = |heading: &str| -> String {
         let at = CLI_MD
             .find(heading)
@@ -4469,8 +4482,10 @@ fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
     }
     let uninstall = section("### `afkd uninstall NAME`");
     assert!(
-        uninstall.contains("include") && uninstall.contains("conf pack"),
-        "`afkd uninstall` must say it refuses while the config includes the pack's \
-         fragments: {uninstall}"
+        uninstall.contains("import")
+            && uninstall.contains("conf pack")
+            && uninstall.contains("is not installed"),
+        "`afkd uninstall` must say a conf pack a file still imports is removed anyway, and \
+         that the next load names the import: {uninstall}"
     );
 }

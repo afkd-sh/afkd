@@ -3,9 +3,10 @@
 Every command the `afkd` binary answers to, what each one prints, where it keeps
 its files, and the exit code it returns.
 
-Running is the **default action**: a bare `afkd` supervises, and there is no `run`
-subcommand. Everything else is a named command word, and help is the ordinary
-`-h` / `--help` flag rather than a command. The first bare word decides: a word
+Supervising is the **default action**: a bare `afkd` supervises, and `afkd run
+SERVICE` runs one service once on a daemon that already is. Everything else is a
+named command word, and help is the ordinary `-h` / `--help` flag rather than a
+command. The first bare word decides: a word
 afkd recognises is the command, and anything else is a config path for the
 implicit run — so `afkd ./validate` runs a file called `validate` rather than
 validating.
@@ -37,7 +38,7 @@ run; this page is the reference.
 | `afkd run SERVICE` | one service name | Runs an armed service now, once. |
 | `afkd stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
-| `afkd queue [NAME] [WIDTH]` | an optional lane, an optional width | Lists a daemon's queue lanes, reads one lane's parallelism, or sets it for as long as the daemon lives. |
+| `afkd queue [NAME] [WIDTH]` | an optional lane, an optional number of slots | Lists a daemon's queue lanes, reads one lane's slots, or sets them for as long as the daemon lives. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/daemon.afkd`, or a v1 `afkd.conf` when that is the only one
@@ -47,13 +48,13 @@ a second one is a usage error, and so is any positional at all after `status`,
 a named daemon rather than on one file. `runs` takes one optional positional too, but a
 *service* rather than a file — omit it and every service with runs is listed. The
 five *service* control verbs take one positional too, but a **required** one — the
-service to act on, spelled the way the daemon knows it (`namespace::service` for a
-namespaced one) — and omitting it is a usage error.
+service to act on, spelled the way the daemon knows it (`package.service` for one in a
+package other than `main`) — and omitting it is a usage error.
 `reload` is the odd one out: it acts on the config the daemon already holds, so it
 names neither a service nor a file.
 `queue` is the one command that takes **two** positionals, both optional — a lane
-and the width to set it to — and a third value there is a usage error like any
-other surplus.
+and the number of slots to set it to — and a third value there is a usage error like
+any other surplus.
 The three plugin verbs take the one positional too, and are the only commands whose
 positional is neither a config file nor a service: `install` takes a **required**
 source, `uninstall` a **required** plugin name, and `update` an optional one — omit it
@@ -89,13 +90,15 @@ A busier run, abridged: an agent works inside a sandbox and a command fails. `af
 renders these very events trimmed for a terminal.
 
 ```text
-260701 14:32:01.004 [backlog] [wf] run_workflow backlog_task: start
 260701 14:32:01.007 [backlog] [sbox] enter backlog_sandbox
-260701 14:32:13.510 [backlog] [RUN] run_agent: fixer  prompt_file=docs/agents/fixer.md
-260701 14:35:02.720 [backlog] [OK] run_agent: fixer  prompt_file=docs/agents/fixer.md (14 turns, 2m49s, $0.83)
-260701 14:35:13.440 [backlog] [ERR] run_cmd: cargo test (exit 101, 10.71s)
-260701 14:35:13.560 [backlog] [wf] run_workflow backlog_task: finished (3m12s, $0.83)
+260701 14:32:01.010 [backlog] [RUN] run_agent: fixer  prompt=Make cargo test pass...
+260701 14:34:50.220 [backlog] [OK] run_agent: fixer  prompt=Make cargo test pass... (14 turns, 2m49s, $0.83)
+260701 14:35:00.930 [backlog] [ERR] run_cmd: cargo test (exit 101, 10.71s)
+260701 14:35:00.932 [backlog] [sbox] leave backlog_sandbox
 ```
+
+Each `$` line narrates as `run_cmd:` and each `<-` send as `run_agent:`, naming the
+agent and the prompt's first words.
 
 An interrupt (`Ctrl-C`, or `SIGTERM` under a service manager) begins a graceful
 drain: in-flight work finishes, then the process exits `0`. A **second** interrupt
@@ -111,16 +114,21 @@ clean config prints a one-line verdict, and — when the config pulls in other f
 — the closure it actually covered:
 
 ```text
-✓ /home/you/.config/afkd/afkd.conf: valid
+✓ /home/you/.config/afkd/daemon.afkd: valid
 ```
 
-A broken one prints an aligned card, one row per fault, naming the file, the line,
-the problem and a one-line fix, followed by a counted verdict:
+A broken one prints one card per fault — the file, line and column, the problem, the
+line itself with the fault marked, and a hint — followed by a counted verdict:
 
 ```text
-✗ /home/you/.config/afkd/afkd.conf:4  `autostart` `mabye` is not a boolean  → Use yes/no/true/false
-✗ /home/you/.config/afkd/afkd.conf: invalid — 1 error, 0 warnings
+daemon.afkd:49:13: error: unknown name "yes"
+  autostart yes
+            ^^^
+  hint: did you mean "true"?
+✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error, 0 warnings
 ```
+
+Every fault is reported in one pass, not only the first.
 
 Findings go to stderr and the verdict to stdout, so a script can keep the two
 apart. Unknown keys are rejected with a "did you mean …?" hint rather than
@@ -141,10 +149,10 @@ no verdict at all, so a script can never read "could not ask" as "invalid".
 Three things are deliberately asymmetric with the local check:
 
 - The `[PATH]` is the local check's alone.
-- **A configured `top { endpoint }` does not redirect it.** Every other
+- **A configured `endpoint` in `top.afkd` does not redirect it.** Every other
   daemon-facing verb takes that default; `validate` does not, because it is one of
   the two commands that also have a local file to name, and silently reporting on
-  another machine's config when you named `./my.conf` would make the command a
+  another machine's config when you named `./my.afkd` would make the command a
   lie. Only an explicit `@host` goes remote.
 - **Nothing crosses but the card.** The daemon composes the findings and sends
   those, so its config file itself is never shipped anywhere.
@@ -194,15 +202,15 @@ that refused the pass, exits `1` with the reason on stderr and prints no report:
 Three things are deliberately asymmetric with the local pass:
 
 - The `[PATH]` is the local pass's alone.
-- **A configured `top { endpoint }` does not redirect it.** Every other
+- **A configured `endpoint` in `top.afkd` does not redirect it.** Every other
   daemon-facing verb takes that default; `doctor` does not, because it is one of
   the two that also have a local file to name (`validate` is the other), and
-  silently aiming `afkd doctor ./my.conf` at another machine would make the command
+  silently aiming `afkd doctor ./my.afkd` at another machine would make the command
   a lie. Only an explicit `@host` goes remote.
 - **The endpoint must be authenticated.** A readiness pass runs real programs, so
-  a daemon whose `bind` opted out with `password none` refuses it — while still
-  answering `status`, `runs` and `queue` as before. Give the endpoint a
-  `bind { password }` and the pass runs.
+  a daemon whose `daemon` block opted out with `password none` refuses it — while
+  still answering `status`, `runs` and `queue` as before. Give the endpoint a real
+  `password` in that block and the pass runs.
 
 The daemon runs at most one pass at a time and re-reads its config file for each
 one, so a query arriving while another is in flight is refused rather than
@@ -212,7 +220,7 @@ what a reload would load, and may differ from what the running daemon booted on.
 ### `afkd status` — is a daemon running?
 
 A one-shot read of the per-home status snapshot and the run lock. It starts
-nothing, and reads the config only for the client defaults in its `top` block.
+nothing, and reads the config only for the client defaults in `top.afkd`.
 
 ```text
 afkd: running (pid 1019044, up 1s) · 0 tok · $0.00
@@ -241,8 +249,8 @@ header so nothing is silent about which daemon answered:
 
 ```text
 afkd@orion:8788: running (pid 8123, up 2h14m) · 184320 tok · $4.02
-  lunchbox::develop    busy      runs 12  fail 0  run 41m03s  $3.10  [claim card]
-  noodles::discuss     idle      runs 3  fail 1  run 6m12s  $0.92  last ok 8s ago
+  lunchbox.develop     busy      runs 12  fail 0  run 41m03s  $3.10  [claim card]
+  noodles.discuss      idle      runs 3  fail 1  run 6m12s  $0.92  last ok 8s ago
 ```
 
 Every relative age in it — the uptime, `last ok … ago` — is computed on the
@@ -250,14 +258,14 @@ Every relative age in it — the uptime, `last ok … ago` — is computed on th
 reads them right. Exit `0` when the daemon answered and `1` when it could not be
 reached: the same liveness gate, aimed at another host.
 
-A configured `top { endpoint }` applies here exactly as it does to `afkd top`, so
+A configured `endpoint` in `top.afkd` applies here exactly as it does to `afkd top`, so
 with one in your config a bare `afkd status` reports on that daemon rather than
 the local one — one rule for every command that talks to a daemon. An explicit
 `@host` wins over it.
 
 ### `afkd runs [SERVICE]` — what has this daemon run?
 
-Every fire persists its `trace.jsonl` and `run.log` under
+Every run persists its `trace.jsonl` and `run.log` under
 `~/.local/state/afkd/runs/<service>/<run>/`, and that tree is the durable record of
 what a daemon has done. `afkd runs` reads it back: which runs are there, how long
 ago, how long each took, and how each ended.
@@ -274,18 +282,16 @@ The `SERVICE` and `RUN` cells concatenate into the argument
 tree is a copy of two columns:
 
 ```sh
-afkd runs lunchbox::develop
+afkd runs lunchbox.develop
 afkd trace lunchbox.develop/260905-101831-card-DW0mkCWQ-1
 ```
 
 Bare, it lists every service that has runs. Given a service it narrows to that one,
-named however you like — `lunchbox::develop` and `lunchbox.develop` are the same
-query. The `SERVICE` column always prints the **directory** spelling, because a
-run directory's name cannot be decoded back to a service name unambiguously; it is
-also the only way to name a copy from an `instances auto` pool, which no config
-lists.
+named by its identity, `lunchbox.develop` — the one spelling the config, the
+dashboard, the `SERVICE` column and the run directory all use. It is also the only
+way to name a copy from an `instances auto` pool, which no config lists.
 
-Each service lists its newest **20** runs. A run directory that recorded no fire —
+Each service lists its newest **20** runs. A run directory that recorded no run —
 a service that armed and never ran, or the lifecycle pass a reload of a sandboxed
 service persists — is not a run and is never listed.
 
@@ -294,7 +300,7 @@ daemon's disk instead, over the control wire `afkd top` attaches to:
 
 ```sh
 afkd @orion runs
-afkd runs @orion lunchbox::develop    # the target is position-free
+afkd runs @orion lunchbox.develop    # the target is position-free
 ```
 
 The remote listing carries one extra header line naming the daemon that answered,
@@ -304,7 +310,7 @@ offline and local: `runs` names another host's runs, it does not serve them.
 
 There is never an empty table. A home with no afkd directory, a state directory
 with no run corpus, a service afkd has no directory for, a service whose
-directories recorded no fire, and a daemon that could not be reached each print
+directories recorded no run, and a daemon that could not be reached each print
 their own one-line reason on stderr and exit `1`.
 
 ### `afkd top` — the live dashboard
@@ -325,10 +331,10 @@ x stop     + widen      i info        v grouped                 ? help
 t run now  - narrow     Enter peek    b busy ○                  q quit
 ```
 
-With no target it attaches over the local control socket (or whatever the
-config's `top` block names). Name a daemon with an `@host[:port]` target and it
-attaches over TCP instead — the port defaults to `8788`, and that daemon must
-have been configured to listen with a `bind` block:
+With no target it attaches over the local control socket (or whatever `endpoint`
+`top.afkd` names). Name a daemon with an `@host[:port]` target and it attaches
+over TCP instead — the port defaults to `8788`, and that daemon must have been
+configured to listen with `listen` and `password` in its `daemon` block:
 
 ```sh
 afkd @10.0.0.4:8787 top
@@ -336,7 +342,7 @@ afkd @10.0.0.4:8787 top
 
 The target is position-free: `afkd top @10.0.0.4:8787` is the same invocation.
 It takes an IPv4 or IPv6 address (bracket a v6 that carries a port,
-`@[::1]:9000`) or a DNS name, and it wins over a configured `top { endpoint }`.
+`@[::1]:9000`) or a DNS name, and it wins over a configured `endpoint`.
 `top` itself takes no positional, so a bare address after it is a usage error
 pointing at the target spelling.
 
@@ -350,13 +356,13 @@ are in [The afkd top dashboard](#the-afkd-top-dashboard) below.
 `start`, `stop`, `restart`, `run`, `stop --abandon` and `reload` send the daemon
 exactly what the dashboard's `s` / `x` / `r` / `t` / `Ctrl+R` keys send, one command per
 invocation, with no TUI. They are what goes in a deploy step, a systemd
-`ExecStartPre`, or another service's `run_cmd`:
+`ExecStartPre`, or a `$` line in another service's code:
 
 ```sh
-afkd stop lunchbox::develop            # the local daemon
-afkd @orion stop lunchbox::develop     # orion:8788
-afkd @orion:9000 restart noodles::discuss
-afkd start lunchbox::develop @orion    # the target is position-free
+afkd stop lunchbox.develop            # the local daemon
+afkd @orion stop lunchbox.develop     # orion:8788
+afkd @orion:9000 restart noodles.discuss
+afkd start lunchbox.develop @orion    # the target is position-free
 ```
 
 The five service verbs each take one service name, named as the daemon names it
@@ -367,7 +373,7 @@ service list before anything is sent, so a typo is refused rather than silently
 doing nothing:
 
 ```text
-afkd stop: no service named lunchbox::develp at /home/you/.local/state/afkd/sock
+afkd stop: no service named lunchbox.develp at /home/you/.local/state/afkd/sock
 ```
 
 Each prints one line per addressed copy — in family order, whichever copy answered
@@ -375,9 +381,9 @@ first — and exits `0` when the daemon did what was asked of every one of them,
 already done it, and `1` when any line is a failure:
 
 ```text
-lunchbox::develop: stopped
-lunchbox::develop: already stopped
-lunchbox::develop: the daemon did not run it (state: stopped)
+lunchbox.develop: stopped
+lunchbox.develop: already stopped
+lunchbox.develop: the daemon did not run it (state: stopped)
 ```
 
 ```text
@@ -399,20 +405,21 @@ considered and declined names the state it declined from, and exits `1`.
 
 ### `afkd start SERVICE` — re-arm a stopped service
 
-Reports `armed` only once the service's `init` has actually **succeeded** — which
-is the whole point of the verb over a blind "command sent". A service whose `init`
-fails prints the fault's own text and exits `1`:
+Reports `armed` only once the service's `on_start` has actually **succeeded** —
+which is the whole point of the verb over a blind "command sent". A service whose
+`on_start` fails prints the fault's own text, naming the file and line of the
+statement that failed, and exits `1`:
 
 ```text
-lunchbox::develop: init faulted - run_cmd `docker start lunchbox-mongodb` failed
+lunchbox.develop: init faulted - /home/you/.config/afkd/lunchbox/lunchbox.afkd:8: command failed: docker start lunchbox-mongodb (exit status 1)
 ```
 
-An `init` that is merely slow is not a failure. If it is still running after 30
+An `on_start` that is merely slow is not a failure. If it is still running after 30
 seconds the verb says so and exits `0` — the daemon accepted the arm and is
 working on it:
 
 ```text
-lunchbox::develop: starting - init has not finished
+lunchbox.develop: starting - init has not finished
 ```
 
 So `afkd start x && deploy` proceeds on an accepted arm; a script that needs the
@@ -420,12 +427,12 @@ stronger guarantee should look for the word `armed` in the output.
 
 ### `afkd stop SERVICE` — park a service
 
-Drains the in-flight fire, runs `cleanup`, and parks the service. Reports
+Drains the run in flight, runs `on_stop`, and parks the service. Reports
 `stopped` on the park. A drain that is still running after 30 seconds is reported
 in flight, exit `0` — the stop was accepted, and the run is finishing:
 
 ```text
-lunchbox::develop: draining a run in flight
+lunchbox.develop: draining a run in flight
 ```
 
 The service stays parked until something starts it: a `stop` survives a reload,
@@ -434,17 +441,17 @@ and only a `start`, a `restart` or a daemon restart re-arms it.
 ### `afkd restart SERVICE` — drain and re-arm
 
 `stop` then `start`, decided by the daemon so the two cannot interleave with
-anything else. It reports `restarted` once the fresh `init` has succeeded, and —
-like `start` — an `init` fault exits `1` with the fault's text.
+anything else. It reports `restarted` once the fresh `on_start` has succeeded, and —
+like `start` — an `on_start` fault exits `1` with the fault's text.
 
 ### `afkd run SERVICE` — run it now
 
 Runs an armed service once, now, whatever its trigger says, and it is the only
-way to run a `trigger none` service at all — the shell equivalent of the
+way to run a `manual` service at all — the shell equivalent of the
 dashboard's `t`. It reports `run started` when the run begins:
 
 ```text
-afkd run ops::nightly_backup
+afkd run ops.nightly_backup
 ```
 
 A service that is stopped, crashed or draining has nothing to run, so the daemon
@@ -462,13 +469,13 @@ the daemon force-settles it, kills the run's process group, and leaks the wedged
 thread rather than waiting on it. Reports `abandoned`. It is valid **only** on a
 service that is mid-stop; anywhere else the daemon declines and it exits `1`.
 `--abandon` is a flag on `stop` and nothing else, so it may sit anywhere in the
-arguments (`afkd stop lunchbox::develop --abandon` is the same invocation).
+arguments (`afkd stop lunchbox.develop --abandon` is the same invocation).
 
 An abandoned service is poisoned until its leaked thread finally exits, and until
 then `start` and `restart` refuse it:
 
 ```text
-lunchbox::develop: force-abandoned - the daemon will not re-arm it until its thread joins
+lunchbox.develop: force-abandoned - the daemon will not re-arm it until its thread joins
 ```
 
 ### `afkd reload` — re-read a daemon's config
@@ -516,46 +523,48 @@ and the verb exits `1` naming the shutdown, as it does for every other verb.
 Reloading is otherwise unchanged: added services arrive **parked** (a `start`
 arms them), a changed running service keeps its old recipe until it is restarted,
 and a removed running service becomes an orphan. The one thing a reload cannot
-apply is the `bind` block — the daemon holds the endpoint it bound at startup, and
-says so in its log rather than changing nothing silently.
+apply is the `daemon` block's `listen` and `password` — the daemon holds the endpoint
+it bound at startup, and says so in its log rather than changing nothing silently.
 
-### `afkd queue [NAME] [WIDTH]` — read or set a lane's width
+### `afkd queue [NAME] [WIDTH]` — read or set a lane's slots
 
 The seventh verb, and the scripted twin of the dashboard's `+` / `-`: it reads how
-many fires a [queue](configuration.md#queues) lane admits at once, and sets it. Three
-forms, chosen by how much you type:
+many runs a [queue](configuration.md#queues) lane admits at once — its slots — and
+sets them. Three forms, chosen by how much you type:
 
 ```sh
-afkd queue                  # every lane this daemon's services name, and each width
-afkd queue ops::heavy       # one lane's current width, the number alone
-afkd queue ops::heavy 3     # set it, and print what the lane ended up at
-afkd @orion queue ops::heavy 3
+afkd queue                  # every lane this daemon's services name, and its slots
+afkd queue ops.heavy        # one lane's current slots, the number alone
+afkd queue ops.heavy 3      # set them, and print what the lane ended up at
+afkd @orion queue ops.heavy 3
 ```
 
 The listing is one plain row per lane, sorted, with no header — and a read is the
 bare number, so it drops straight into a script:
 
 ```text
-build       parallelism 1
-ops::heavy  parallelism 3
+build      parallelism 1
+ops.heavy  parallelism 3
 ```
 
 ```text
 3
 ```
 
-The set form is **absolute**, never a delta: the daemon is told the width to hold,
+The set form is **absolute**, never a delta: the daemon is told the slots to hold,
 so two callers in the same second cannot stack. A script that wants one more reads
-first and sets the number it computed. It prints the lane and the width the lane
-ended up at, which is the daemon's own answer rather than the request echoed back:
+first and sets the number it computed. It prints the lane and the slots the lane
+ended up at, which is the daemon's own answer rather than the request echoed back
+(the word it prints, `parallelism`, is the daemon's own):
 
 ```text
-ops::heavy: parallelism 3
+ops.heavy: parallelism 3
 ```
 
 The change lives in the daemon's **memory**. Nothing is written to the config, so a
-restart — or any reload — puts the declared width back. That is what makes it the
-right instrument for a temporary decision:
+restart — or any reload — puts the declared slots back. That is what makes it the
+right instrument for a temporary decision, and what `daemon.set_slots(...)` does from
+a service's own code:
 
 ```sh
 afkd queue build 1                       # hold the build host to one job
@@ -563,23 +572,23 @@ trap 'afkd queue build 3' EXIT           # and put the lane back, whatever happe
 ./scripts/deploy.sh
 ```
 
-Widening admits a waiting fire at once; narrowing never interrupts one already
-running — the fires holding the lane finish, and nothing new is admitted until the
-lane is back under the new width. A width of `0` is that narrow taken to its limit: the
-lane is **paused**, admitting nothing new at all while the fires already holding it still
-finish, and a later width releases every waiter at once.
+Adding a slot admits a waiting run at once; removing one never interrupts a run
+already going — the runs holding the lane finish, and nothing new is admitted until
+the lane is back under the new number. `0` slots is that taken to its limit: the lane
+is **paused**, admitting nothing new at all while the runs already holding it still
+finish, and a later number releases every waiter at once.
 
 The lane is spelled the way the *daemon* spells it — the same string the listing
 prints, and the same rule the five service verbs state for a service name. The
-reads come off the daemon's live registry, not the config file, so a width set here
+reads come off the daemon's live registry, not the config file, so a number set here
 is what the next read returns.
 
 Every other outcome is a one-line reason on stderr at exit `1`: a lane no service is
 on, a daemon whose services name no lane at all, a lane the daemon does not have
 (which is refused, never created), a daemon that is draining, and one that could not
-be reached. A width that is not a whole number from 0 to 32 is a usage error at exit
+be reached. A number that is not a whole number from 0 to 32 is a usage error at exit
 `2`, refused before anything dials — the daemon would otherwise clamp it and hand
-back a width nobody asked for:
+back slots nobody asked for:
 
 ```text
 afkd: queue parallelism must be a whole number from 0 to 32: afkd queue NAME [0-32]
@@ -617,7 +626,7 @@ NAME           VERSION  SHAPE      SUPPLIES                                     
 
 The `SHAPE` column is what a plugin *is*: a **provider** supplies trigger or worker kinds,
 a **companion** a program the daemon runs alongside itself, and a **conf pack** nothing
-but config fragments. The `SUPPLIES` column is what it actually carries — its kinds, then
+but config files. The `SUPPLIES` column is what it actually carries — its kinds, then
 any commands and skills it ships. Only a provider fills it with a kind or a command, but
 **any** shape may fill it with a skill, since a skill is data. A plugin that supplies none
 of the three prints `—`. A [proto 2](plugins.md#manifest-v2) provider's cell reads as a
@@ -739,18 +748,20 @@ there, and reaches your plugins root by a single rename. A fetch that fails, a
 manifest afkd cannot believe, and a declared build that fails each abort with a named
 fault and leave either the previous plugin or nothing.
 
-**A companion plugin** is run by the **daemon**, not by you, and installing it does not
-start it — naming it does:
+**A companion plugin** is run by the **daemon**, not by you, and installing it is its
+opt-in: every installed companion runs, and uninstalling it is how to stop it. Its
+settings live in their own file beside its install directory,
+`plugins/@scope/name.afkd`, and with no file it runs on its manifest's defaults:
 
+<!-- validate: companion -->
 ```conf
-plugin webui {
-  port 8770
-}
+// ~/.config/afkd/plugins/@examples/web_ui.afkd
+port 8770
 ```
 
-With that block in your config, the next `afkd` (or the next reload) spawns the companion
-beside the supervisor, hands it the control socket it just bound, restarts it if it dies,
-and closes its stdin on the way down. `afkd install` places **nothing** on your `PATH` —
+After the install, the next `afkd` (or the next reload) spawns the companion beside the
+supervisor, hands it the control socket it just bound and its settings, restarts it if it
+dies, and closes its stdin on the way down. `afkd install` places **nothing** on your `PATH` —
 there is no `afkd-<name>` command and afkd never writes into `~/.local/bin`, so the
 install path is never a way to get something executable onto your machine by name. A
 git-style subcommand — the binary followed by the plugin's own name — is deliberately not
@@ -758,18 +769,17 @@ available either: the first bare word afkd reads is a config path, so typing one
 "supervise the file of that name".
 
 If an older afkd left an `afkd-*` symlink in your `~/.local/bin`, it is yours to delete —
-`uninstall` no longer looks there. What the block may carry, and what the daemon does when
-a companion will not stay up, is in
+`uninstall` no longer looks there. What the settings file may carry, and what the daemon
+does when a companion will not stay up, is in
 [writing a plugin](plugins.md#companion-plugins-the-control-wire).
 
 **A conf pack** is the third shape, and the one that runs nothing at all: its whole
-payload is config fragments — a service recipe, a sandbox policy, a set of named agents —
+payload is config files — a service recipe, a sandbox policy, a set of named agents —
 so its manifest declares no kinds, no executable and no build line, and one that declares
 any of the three is refused naming the contradiction. Nothing is compiled and nothing is
-spawned; the fragments are placed under the plugin's own directory and that is the end of
-it. **afkd does not touch your config**: you splice them in yourself with one relative
-`include`, which [configuration](configuration.md#conf-packs)
-spells out.
+spawned; the files are placed under the plugin's own directory and that is the end of
+it. **afkd does not touch your config**: a file loads the pack's package with one
+`import "@scope/name"`, which [configuration](configuration.md#conf-packs) spells out.
 
 **Installing is host-local, and there is no remote install.** A target refuses, naming
 the rule — and so do `update`, `uninstall`, `plugins` and `unpack-skills`:
@@ -780,13 +790,14 @@ afkd: refusing unrecognized input: @orion
   → install writes this host's own plugins root: run it on that host instead
 ```
 
-Placing a plugin on another host would change nothing there on its own: every shape is
-armed by *config* — a service naming its kind, a `plugin` block, an `include` — a running
-daemon never rescans, and afkd will not edit a config file it cannot see. You have to
-reach that host to arm it anyway, and once there `afkd install` is one more line. The
-other half is the security property: an install runs a stranger's declared build line, so
-carrying it on the wire would turn a control channel that only starts, stops, fires and
-reads into one that fetches and compiles arbitrary code on the daemon's behalf.
+Placing a plugin on another host would change little there on its own: a provider and a
+conf pack are armed by *config* — a service naming a kind, an `import` — and a companion
+by the next reload, and afkd will not edit a config file it cannot see or reload a daemon
+nobody asked it to. You have to reach that host anyway, and once there `afkd install` is
+one more line. The other half is the security property: an install runs a stranger's
+declared build line, so carrying it on the wire would turn a control channel that only
+starts, stops, runs and reads into one that fetches and compiles arbitrary code on the
+daemon's behalf.
 
 **There is no signing and no verification.** afkd checks no signature, no checksum
 and no publisher identity, and a plugin runs with your daemon's privileges. The one
@@ -867,23 +878,29 @@ Uninstalled @local/linear
 ```
 
 Like `update`, it refuses while your config still names one of the plugin's kinds,
-naming the service that holds it, and exits `1`. Stop that service and take the block
-out of the config first, or point the config at something else. An unknown name is a
-`1` too, with the nearest installed spelling as a hint.
+naming the service that holds it, and exits `1`. Stop that service and take it out of
+the config first, or point the config at something else. An unknown name is a `1` too,
+with the nearest installed spelling as a hint.
 
-It refuses on the same terms while your config still `include`s files from the plugin's
-own directory — a conf pack's ordinary shape — naming the including file, its line, and
-the target exactly as you wrote it, so you know which line to delete. Removing the
-fragments under a live directive would turn your next load into a missing-include error
-at a path that no longer explains itself, and afkd will not edit the directive out for
-you. Delete the line the refusal names, then run the same command again.
+A file's `import` of the plugin is not checked: a conf pack a file still imports is
+removed like any other, and the next `afkd validate` (or reload) names that import:
+
+```text
+daemon.afkd:3:1: error: plugin "@local/notes" is not installed
+import "@local/notes"
+^^^^^^^^^^^^^^^^^^^^^
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+```
+
+A reload that fails like that leaves the running config in place, so delete the
+`import` (and whatever used the pack) before the daemon next starts.
 
 The directory is moved aside and cleared from there, so your plugins root never holds
 a half-removed tree.
 
 ### `afkd trace [PATH]` — re-render a past run
 
-Every fire persists a `trace.jsonl` beside its `run.log`. This reads one back and
+Every run persists a `trace.jsonl` beside its `run.log`. This reads one back and
 prints the run tree, with no daemon and no socket involved — the same tree the
 dashboard's run view draws, for a run that finished days ago.
 
@@ -932,7 +949,7 @@ service list, plus the keys that work everywhere:
 | `/`         | Filter the list (`Esc` clears it)                  |
 | `b`         | Show only the services that are busy or crashed    |
 | `s` / `x`   | Start / stop the selected service                  |
-| `t`         | Run an idle service now (the only way to run a `none` service) |
+| `t`         | Run an idle service now (the only way to run a `manual` service) |
 | `r`         | Restart the selected service                       |
 | `o`         | Open the selected service's run view (on the log)  |
 | `i`         | Open the info / detail view (`i` / `Esc` back)     |
@@ -968,14 +985,14 @@ at its stock defaults.
 Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one
 under the cursor, mirroring how `g` / `G` jump to the first / last service.
 
-A **bare, non-namespaced** service renders at the top level of the tree, in no bucket;
+A service in `package main` renders at the top level of the tree, in no bucket;
 `h` / `l` are inert on it — it has no group to fold — but `Enter` / `Space` still
 peeks it, exactly like a grouped service.
 
 A default-icon service's diamond carries two cues, health × activity. It **grows** to
-the large diamond (🔹 → 🔷) while the service is executing its own code — `init` (arming),
-a fire (`run`), or cleanup — and shrinks back when parked; it turns **orange** (🔹/🔷 →
-🔸/🔶) while it has had a failed fire **or** crashed since it started, clearing when the
+the large diamond (🔹 → 🔷) while the service is executing its own code — `on_start`
+(arming), a run, or `on_stop` — and shrinks back when parked; it turns **orange** (🔹/🔷 →
+🔸/🔶) while it has had a failed run **or** crashed since it started, clearing when the
 fault does — the fail counter resets and the crash re-arms on restart. So the leftmost
 icon strip alone answers "is anything running?" and "is anything in trouble?": 🔹
 parked-clean, 🔸 parked-troubled (failed or crashed), 🔷 executing-clean, 🔶
@@ -1065,7 +1082,7 @@ loads: a second one refuses on the lock.
 
 A bare `afkd` is already headless: no TTY, structured logs to stdout, signals
 handled. **SIGTERM** drains in-flight agents before exit, **SIGHUP** hot-reloads
-the config (fire-and-forget — `afkd reload` is the same reload with an answer),
+the config (with no answer — `afkd reload` is the same reload with one),
 and the pid-stamped state lock above refuses a second instance;
 `afkd status` prints what a running one is doing, from the `status.json` beside
 that lock.
@@ -1084,7 +1101,7 @@ journalctl -u afkd -f -o cat
 ```
 
 That is the `[RUN]`/`[OK]` step lines and faults — what each service is *doing*.
-Each fire's *verbatim* agent and command transcript is deliberately kept off the
+Each run's *verbatim* agent and command transcript is deliberately kept off the
 journal (it is a firehose) and lives complete in that run's `run.log`, under the
 service's run tree in `runs_dir`. Running `afkd` **by hand** on a terminal still
 prints that transcript where you can see it.
@@ -1097,7 +1114,7 @@ prints that transcript where you can see it.
 |---|---|
 | `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, or a run that drained gracefully. |
 | `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, or a queue width outside the accepted range. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, or a queue's slots outside the accepted range. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain. |
 

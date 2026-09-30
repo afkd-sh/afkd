@@ -3,8 +3,8 @@
 From a bare Linux box to a supervised service: install afkd, watch the `welcome`
 service it seeds for you, and find out where it keeps its files.
 
-afkd is a supervisor. You describe *what* should happen — triggers, workflows,
-agents, sandboxes — in one config file, and afkd runs it: on a clock, on a file
+afkd is a supervisor. You describe *what* should happen — triggers, procs,
+agents, sandboxes — in a config, and afkd runs it: on a clock, on a file
 change, on a webhook, or on a card landing in a work tracker. This page gets the
 first one running. [Concepts](concepts.md) explains the pieces, the
 [configuration reference](configuration.md) is the full vocabulary, and the
@@ -21,12 +21,13 @@ published crate. Three things have to be in place first:
 |---|---|
 | **Linux** | the supervisor and its confinement backend are Linux-only |
 | **A Rust toolchain** (`cargo`) | afkd is a Cargo workspace you build yourself |
-| **`git`** | to clone the repo (and later, for the `in_worktree` step) |
+| **`git`** | to clone the repo (and later, for `with git.worktree(…)`) |
 
 Everything else is **per-feature, not up front**. You need the `claude` CLI only
-when a workflow actually runs an agent, and Bubblewrap (`bwrap`) only when a step
-enters an `in_sandbox` region. A workflow that just runs shell commands needs
-neither, and neither does the `welcome` service you are about to run.
+when your config actually sends a prompt to an agent, and Bubblewrap (`bwrap`) only
+when code runs under a sandbox, `with sandbox(…)` or a service's `sandbox` setting. A
+config that just runs shell commands needs neither, and neither does the `welcome`
+service you are about to run.
 `afkd doctor` (below) reports which of them *your* config wants, so you never have
 to guess.
 
@@ -59,9 +60,9 @@ surprising. Nothing in the active part carries a placeholder: it runs with zero
 edits.
 
 **It armed one service, called `welcome`.** The service is deliberately inert: it
-works in `/tmp`, writes no files, needs no credentials, and cannot fail. Its `init`
-body echoes one line at startup, and an `interval` trigger echoes a heartbeat every
-hour after that. It exists to prove the supervisor is alive on a fresh box — once
+works in `/tmp`, writes no files, needs no credentials, and cannot fail. Its `on_start`
+slot echoes one line at startup, and an `interval` trigger runs its `on_run`, a
+heartbeat echo, every hour after that. It exists to prove the supervisor is alive on a fresh box — once
 you have seen it, replace it with your own.
 
 **It created two directories.** afkd splits its files across two XDG base
@@ -104,7 +105,7 @@ interrupt drained the in-flight work rather than killing it.
 
 Leave that daemon running and open a second terminal. `afkd top` attaches a live
 board to it — one row per service, with its state, its trigger, how long since it
-last spoke and when it fires next:
+last spoke and when it runs next:
 
 ```text
 afkd 0.2.0 · ● Running 6s · 1 up                                                       0 tok · $0.00
@@ -118,12 +119,12 @@ x stop     + widen      i info        v grouped                 ? help
 t run now  - narrow     Enter peek    b busy ○                  q quit
 ```
 
-`Last Activity` is blank because this service has not fired yet — the `interval`
+`Last Activity` is blank because this service has not run yet — the `interval`
 is the gap *between* runs, so the first heartbeat is an hour away. The header
 counts tokens and dollars across every agent the daemon has run.
 
 `q` detaches; the daemon keeps running. The footer is the whole keyboard: `s`/`x`
-start and stop a service, `t` fires one now, `o` opens its run view (the log and
+start and stop a service, `t` runs one now, `o` opens its run view (the log and
 the collapsible run tree), and `?` lists the rest. Every binding is rebindable
 through a [`keys` block](configuration.md#keybindings-the-keys-block).
 
@@ -141,12 +142,15 @@ afkd validate                        # does it load and construct?
 afkd doctor                          # …and can this host actually run it?
 ```
 
-`validate` answers with a verdict and, when something is wrong, an aligned card
-naming the file, the line, and a one-line fix:
+`validate` answers with a verdict and, when something is wrong, one card per fault
+naming the file, line and column, the line itself, and a hint:
 
 ```text
-✗ /home/you/.config/afkd/afkd.conf:4  `autostart` `mabye` is not a boolean  → Use yes/no/true/false
-✗ /home/you/.config/afkd/afkd.conf: invalid — 1 error, 0 warnings
+daemon.afkd:49:13: error: unknown name "yes"
+  autostart yes
+            ^^^
+  hint: did you mean "true"?
+✗ /home/you/.config/afkd/daemon.afkd: invalid — 1 error, 0 warnings
 ```
 
 `doctor` adds the host half: one row per thing your config actually needs. The
@@ -180,7 +184,7 @@ hook or a pre-commit script.
 - **[Concepts](concepts.md)** — what a service, a trigger, a run, an agent and a
   sandbox actually are, and how they fit together. Read this before the grammar.
 - **[Configuration / DSL reference](configuration.md)** — every key, trigger kind,
-  workflow step, sandbox axis and skill, with the defaults afkd assumes.
+  statement, sandbox axis and skill, with the defaults afkd assumes.
 - **[CLI reference](cli.md)** — the six commands, their arguments, the options,
   where afkd keeps its files, and the exit codes.
 - **[Glossary](glossary.md)** — one canonical word per concept, and the
@@ -193,6 +197,6 @@ Then copy a working config out of the gallery — each one is a single lesson:
 - [`05-watch-rebuild`](../examples/gallery/05-watch-rebuild/) — an
   `fswatch` trigger: rebuild the moment a file changes.
 - [`06-sandbox`](../examples/gallery/06-sandbox/) — one confinement
-  policy, applied to a region and to a whole service.
+  policy, applied to a `with sandbox(…)` block and to a whole service.
 - [Issue trackers](configuration.md#issue-trackers) — a card on a board becomes a
   run: install a tracker plugin.
