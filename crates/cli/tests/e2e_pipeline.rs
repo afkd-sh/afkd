@@ -75,8 +75,8 @@ fn pipeline_config(dir: &Path, body: &str) -> String {
 /// A controlled `$HOME`/root tempdir seeded with a pipeline config built from its own
 /// path (so markers/artifacts land in the service root).
 fn dir_for_pipeline(body: &str) -> tempfile::TempDir {
-    let dir = dir_with_config("placeholder");
-    std::fs::write(main_conf(dir.path()), pipeline_config(dir.path(), body))
+    let dir = v1::dir_with_config("placeholder");
+    std::fs::write(v1::main_conf(dir.path()), pipeline_config(dir.path(), body))
         .expect("write pipeline config");
     dir
 }

@@ -42,7 +42,7 @@ service worker {
 #[allow(clippy::zombie_processes)]
 #[test]
 fn pdeathsig_kills_a_spawned_daemon_when_its_spawner_thread_exits() {
-    let dir = dir_with_config(CONFIG);
+    let dir = v1::dir_with_config(CONFIG);
     let dir_path = dir.path().to_path_buf();
     let (tx, rx) = mpsc::channel();
 

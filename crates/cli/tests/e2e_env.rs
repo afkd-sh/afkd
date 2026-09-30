@@ -20,7 +20,7 @@ use common::*;
 /// the whole binary).
 #[test]
 fn service_level_env_baseline_reaches_run_cmd() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           env { GREETING "hello" }
@@ -52,7 +52,7 @@ fn service_level_env_baseline_reaches_run_cmd() {
 /// no `ok.marker` was written. This is the whole-binary proof of the central export.
 #[test]
 fn scratch_dir_exported_to_run_cmd_on_interval() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -95,7 +95,7 @@ fn scratch_dir_exported_to_run_cmd_on_interval() {
 /// contract concretely through the whole binary.
 #[test]
 fn step_in_env_overrides_service_env_baseline() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           env { GREETING "service" }

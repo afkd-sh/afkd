@@ -37,7 +37,7 @@ const PARKED: &str = "lunchbox::parked";
 
 /// Start a daemon on a fresh home holding `config`, and wait for its control socket.
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -177,7 +177,7 @@ fn a_remote_status_reports_the_daemons_own_document() {
 
     // A second home: no config beyond a placeholder service, no daemon, no status.json — so
     // every figure below can only have crossed the wire.
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let endpoint = format!("127.0.0.1:{port}");
@@ -242,7 +242,7 @@ fn a_remote_status_at_a_dead_port_exits_one_and_prints_no_report() {
     // A `127.0.0.1:<port>` address, never a bare host: a `0.0.0.0` listener on this box
     // answers on every `127.x`, which would make an "unreachable" case quietly reachable.
     let port = free_loopback_port();
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let endpoint = format!("127.0.0.1:{port}");
@@ -342,7 +342,7 @@ fn a_remote_status_over_a_gated_endpoint_uses_the_stored_password() {
         log(dir.path())
     );
 
-    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
     let (code, out, err) = afkd(client.path(), &[&format!("@127.0.0.1:{port}"), "status"]);
     assert_eq!(code, Some(0), "the gated report succeeds; stderr=\n{err}");
     assert!(
@@ -390,7 +390,7 @@ fn a_remote_status_with_no_password_and_no_stdin_exits_one() {
     );
 
     // A client home with no `top { password }` at all, and stdin on /dev/null.
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let endpoint = format!("127.0.0.1:{port}");
@@ -442,7 +442,7 @@ fn a_status_targets_reads_the_same_either_side_of_the_word() {
         log(dir.path())
     );
 
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let target = format!("@127.0.0.1:{port}");

@@ -77,7 +77,7 @@ fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
 fn a_config_naming_a_plugin_trigger_kind_validates() {
     // The identical config
     // with the plugin removed still fails "Unknown trigger kind", so the pass is earned.
-    let dir = dir_with_config(&trigger_config(
+    let dir = v1::dir_with_config(&trigger_config(
         "    api_key \"lin_api_abc123\"\n    team \"media\"\n    poll_interval 2m\n    label \"bug\"\n    label \"ops\"",
     ));
 
@@ -101,7 +101,7 @@ fn a_config_naming_a_plugin_worker_kind_validates() {
                   \x20 trigger interval { }\n\
                   \x20 run { run_agent bot { prompt \"hi\" } }\n\
                   }\n";
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
 
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(1), "without the plugin: {out}{err}");
@@ -117,7 +117,7 @@ fn a_config_naming_a_plugin_worker_kind_validates() {
 
 #[test]
 fn an_unknown_setting_in_a_plugin_block_is_reported_by_validate() {
-    let dir = dir_with_config(&trigger_config(
+    let dir = v1::dir_with_config(&trigger_config(
         "    api_key \"k\"\n    team \"media\"\n    poll_intervl 2m",
     ));
     install(dir.path(), "linear", &manifest());
@@ -139,7 +139,7 @@ fn an_unknown_setting_in_a_plugin_block_is_reported_by_validate() {
     );
 
     // And a missing required key points at the block's own line, never a `:0`.
-    let dir = dir_with_config(&trigger_config("    api_key \"k\""));
+    let dir = v1::dir_with_config(&trigger_config("    api_key \"k\""));
     install(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["validate"]);
     let card = format!("{out}{err}");
@@ -171,7 +171,7 @@ fn plugin_config(name: &str, body: &str) -> String {
 
 #[test]
 fn a_plugin_block_naming_an_uninstalled_plugin_fails_validate() {
-    let dir = dir_with_config(&plugin_config("@testplugs/webui", "  port 8770"));
+    let dir = v1::dir_with_config(&plugin_config("@testplugs/webui", "  port 8770"));
     // Something near it *is* installed — a **scope typo** of the name the block wants —
     // so the hint has a candidate out of the **installed** names, and that candidate
     // being scoped is itself the proof that a scoped name reaches the suggester.
@@ -198,7 +198,7 @@ fn a_plugin_block_naming_an_uninstalled_plugin_fails_validate() {
     // installed, validates — so the refusal is about what is installed and nothing else.
     // Only the plugin directory's presence differs between the two halves, and the block
     // resolving at all is this change's work: before it, no `@`-scoped tree was a plugin.
-    let dir = dir_with_config(&plugin_config("@testplugs/webui", "  port 8770"));
+    let dir = v1::dir_with_config(&plugin_config("@testplugs/webui", "  port 8770"));
     install(
         dir.path(),
         "@testplugs/webui",
@@ -212,7 +212,7 @@ fn a_plugin_block_naming_an_uninstalled_plugin_fails_validate() {
 fn a_plugin_block_naming_a_provider_is_refused_by_shape() {
     // A `plugin` block says "run this, with these settings", and a
     // provider is not startable — its settings are per use, in the `trigger` block.
-    let dir = dir_with_config(&plugin_config("linear", "  api_key \"k\""));
+    let dir = v1::dir_with_config(&plugin_config("linear", "  api_key \"k\""));
     install(dir.path(), "linear", &manifest());
 
     let (out, err, code) = run(dir.path(), &["validate"]);
@@ -226,7 +226,7 @@ fn a_plugin_block_naming_a_provider_is_refused_by_shape() {
     assert!(card.contains("afkd.conf:5"), "the block's line: {card}");
 
     // A conf pack is refused the same way, worded to where *its* fragments are reached.
-    let dir = dir_with_config(&plugin_config("notes", ""));
+    let dir = v1::dir_with_config(&plugin_config("notes", ""));
     install(dir.path(), "notes", &conf_pack_manifest());
     let (out, err, code) = run(dir.path(), &["validate"]);
     let card = format!("{out}{err}");
@@ -236,7 +236,7 @@ fn a_plugin_block_naming_a_provider_is_refused_by_shape() {
 
     // The negative control: the **same** config against the same plugin re-declared a
     // companion validates, so the refusal is about the shape and nothing else.
-    let dir = dir_with_config(&plugin_config("linear", "  port 8770"));
+    let dir = v1::dir_with_config(&plugin_config("linear", "  port 8770"));
     install(dir.path(), "linear", &companion_manifest("linear"));
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -261,7 +261,7 @@ fn a_companion_blocks_unknown_key_reads_exactly_like_a_triggers() {
 
     // The same misspelling, on the same line of each config, through each surface.
     let through = |block: &str, name: &str, body: &str| -> String {
-        let dir = dir_with_config(body);
+        let dir = v1::dir_with_config(body);
         install(dir.path(), "twin", &twin);
         install(dir.path(), "webui", &webui);
         let (out, err, code) = run(dir.path(), &["validate"]);
@@ -306,7 +306,7 @@ fn a_companion_blocks_unknown_key_reads_exactly_like_a_triggers() {
 fn a_missing_required_key_points_at_the_blocks_opening_brace() {
     // An omission has no line of its own, so it is stamped with the
     // block's own opening brace rather than a `:0` an operator cannot act on.
-    let dir = dir_with_config(&plugin_config("webui", "  log_lines 500"));
+    let dir = v1::dir_with_config(&plugin_config("webui", "  log_lines 500"));
     install(dir.path(), "webui", &companion_manifest("webui"));
 
     let (out, err, code) = run(dir.path(), &["validate"]);
@@ -320,7 +320,7 @@ fn a_missing_required_key_points_at_the_blocks_opening_brace() {
     );
 
     // The control: adding it validates.
-    let dir = dir_with_config(&plugin_config("webui", "  port 8770\n  log_lines 500"));
+    let dir = v1::dir_with_config(&plugin_config("webui", "  port 8770\n  log_lines 500"));
     install(dir.path(), "webui", &companion_manifest("webui"));
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -330,7 +330,7 @@ fn a_missing_required_key_points_at_the_blocks_opening_brace() {
 fn two_plugin_blocks_for_one_plugin_fail_validate_naming_both_lines() {
     // A duplicate block names both lines, so the operator knows which
     // of the two to delete.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         "plugin webui {\n  port 8770\n}\nplugin webui {\n  port 8771\n}\n\
          service tick {\n  trigger interval { every 1h }\n  run { run_cmd \"true\" } }\n",
     );
@@ -344,7 +344,7 @@ fn two_plugin_blocks_for_one_plugin_fail_validate_naming_both_lines() {
 
     // …and two spellings differing only in case are two *plugins*, not a duplicate — so
     // the fault is the unknown-plugin one, not this one.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         "plugin WebUI {\n  port 8770\n}\nplugin webui {\n  port 8771\n}\n\
          service tick {\n  trigger interval { every 1h }\n  run { run_cmd \"true\" } }\n",
     );
@@ -368,12 +368,12 @@ fn a_companion_with_no_config_table_takes_an_empty_block_and_nothing_else() {
     // nothing still takes a block — but only an empty one.
     let bare = "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"companion\"\n\
                 source = \"/srv/webui\"\nexec = \"webui\"\n";
-    let dir = dir_with_config(&plugin_config("webui", ""));
+    let dir = v1::dir_with_config(&plugin_config("webui", ""));
     install(dir.path(), "webui", bare);
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "an empty block is legal: {out}{err}");
 
-    let dir = dir_with_config(&plugin_config("webui", "  port 8770"));
+    let dir = v1::dir_with_config(&plugin_config("webui", "  port 8770"));
     install(dir.path(), "webui", bare);
     let (out, err, code) = run(dir.path(), &["validate"]);
     let card = format!("{out}{err}");
@@ -388,7 +388,7 @@ fn a_companion_with_no_config_table_takes_an_empty_block_and_nothing_else() {
 fn a_malformed_manifest_is_the_same_named_fault_in_validate_doctor_and_a_run() {
     // One broken manifest, three invocations, the same
     // sentence — so an operator cannot fix it on one surface and be surprised by another.
-    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    let dir = v1::dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
     install(
         dir.path(),
         "linear",
@@ -422,7 +422,7 @@ fn a_block_path_that_does_not_resolve_is_the_same_named_fault_in_validate_doctor
     // A nested vocabulary is a manifest fact, so a `[[block]]` naming a path that resolves
     // nowhere is refused exactly as a protocol skew is: the same sentence, the same
     // manifest path, on all three surfaces (ADR-0082 §9).
-    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    let dir = v1::dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
     install(
         dir.path(),
         "linear",
@@ -449,7 +449,7 @@ fn a_block_path_that_does_not_resolve_is_the_same_named_fault_in_validate_doctor
     }
 
     // The control: the manifest as shipped, with the path spelled right, validates.
-    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    let dir = v1::dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
     install(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -463,7 +463,7 @@ fn a_nested_setting_fault_is_located_at_its_own_line() {
     let body = "    api_key \"k\"\n    team \"media\"\n    on_done {\n\
                 \x20     add_label \"shipped\"\n      add_labl \"reviewed\"\n\
                 \x20     comment \"デプロイ 済み\"\n      move_to \"Done\" { at top }\n    }";
-    let dir = dir_with_config(&trigger_config(body));
+    let dir = v1::dir_with_config(&trigger_config(body));
     install(dir.path(), "linear", &manifest());
 
     let (out, err, code) = run(dir.path(), &["validate"]);
@@ -480,7 +480,7 @@ fn a_nested_setting_fault_is_located_at_its_own_line() {
 
     // The control: the same body spelled right validates — so the fault above is the
     // typo's and not the block's.
-    let dir = dir_with_config(&trigger_config(&body.replace("add_labl ", "add_label ")));
+    let dir = v1::dir_with_config(&trigger_config(&body.replace("add_labl ", "add_label ")));
     install(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(
@@ -491,7 +491,7 @@ fn a_nested_setting_fault_is_located_at_its_own_line() {
 
     // …and a nested block under a key the manifest declares no `[[block]]` for is a fault
     // of its own, naming the key and its line rather than crossing the wire in silence.
-    let dir = dir_with_config(&trigger_config(
+    let dir = v1::dir_with_config(&trigger_config(
         "    api_key \"k\"\n    team \"media\"\n    on_done { }\n    label \"bug\" { at top }",
     ));
     install(dir.path(), "linear", &manifest());
@@ -515,7 +515,7 @@ fn a_scoped_plugin_is_discovered_listed_and_resolves() {
     // named exactly the path it lives at — listed under the scoped name with its version
     // and shape, and its trigger kind resolving in `validate` and `doctor`. The negative
     // control comes first: the identical config with nothing installed still fails.
-    let dir = dir_with_config(&trigger_config(
+    let dir = v1::dir_with_config(&trigger_config(
         "    api_key \"lin_api_abc123\"\n    team \"media\"\n    poll_interval 2m\n    label \"bug\"\n    label \"ops\"",
     ));
 
@@ -573,7 +573,7 @@ fn a_scoped_mismatch_is_the_same_named_fault_in_validate_doctor_and_a_run() {
     // naming **both**, on exactly the terms a flat mismatch is today — three invocations,
     // the same sentence, so an operator cannot fix it on one surface and be surprised by
     // another.
-    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    let dir = v1::dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
     install(
         dir.path(),
         "@testplugs/linear",
@@ -610,7 +610,7 @@ fn a_manifest_directly_inside_a_scope_is_a_named_fault_at_the_surface() {
     // The silence this change exists to kill. A manifest placed *directly* in a `@`
     // directory is a plugin where a scope goes — named, located at its own path, and not
     // swallowing the scope's good plugin beside it, which still lists and still resolves.
-    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    let dir = v1::dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
     install(dir.path(), "@testplugs", &companion_manifest("@testplugs"));
     install(
         dir.path(),
@@ -651,7 +651,7 @@ fn a_manifest_directly_inside_a_scope_is_a_named_fault_at_the_surface() {
 fn a_manifest_naming_a_builtin_kind_names_the_collision() {
     // A config that means `trigger interval` must never silently get someone else's,
     // and the refusal says which kind collided so the author can rename it.
-    let dir = dir_with_config("service tick {\n  trigger interval { }\n  run { }\n}\n");
+    let dir = v1::dir_with_config("service tick {\n  trigger interval { }\n  run { }\n}\n");
     install(
         dir.path(),
         "linear",
@@ -674,7 +674,7 @@ fn validate_and_doctor_never_spawn_the_plugin() {
     // through the service's `trigger linear` block, and the **companion**, through its own
     // `plugin` block — so a `plugin` block being judged is proved to cost no spawn, which
     // is the one thing this change could have broken (ADR-0082 §8).
-    let dir = dir_with_config(&format!(
+    let dir = v1::dir_with_config(&format!(
         "{}plugin webui {{\n  port 8770\n  refresh 30s\n}}\n",
         trigger_config("    api_key \"k\"\n    team \"media\"")
     ));
@@ -732,7 +732,7 @@ fn doctor_probes_the_manifests_declared_host_tool() {
     // of its own — the plumbing that did not exist before, since no built-in trigger
     // declares a requirement. The negative control is the same `doctor` without the
     // plugin, where no such row can appear.
-    let dir = dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
+    let dir = v1::dir_with_config(&trigger_config("    api_key \"k\"\n    team \"media\""));
 
     let (out, err, _) = run(dir.path(), &["doctor"]);
     assert!(
@@ -756,7 +756,7 @@ fn afkd_plugins_lists_what_is_installed() {
     // is visible here rather than in three tests that could each pass alone. Each of the
     // three also ships a skill, because the `SUPPLIES` column is not provider-only: a
     // skill is data, so a companion and a conf-pack fill it too.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
     install_skill(dir.path(), "linear", "triage");
     install(
@@ -845,7 +845,7 @@ fn afkd_plugins_lists_what_is_installed() {
 fn afkd_plugins_exits_0_with_none_installed() {
     // With a config directory that has no `plugins` root at all, and
     // with an empty one. Neither is a fault; the tier is opt-in and nothing creates it.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     let (out, err, code) = run(dir.path(), &["plugins"]);
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(out, "afkd: no plugins installed\n");
@@ -863,7 +863,7 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
     // "Never a silent skip", at the verb: the good plugin still lists on stdout, the
     // broken one is named on stderr with its path and problem, and the exit is 1 — a
     // listing that hid the fault behind exit 0 would be exactly the silent skip.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
     install(dir.path(), "zed", "this is not toml at all {{{");
 
@@ -886,7 +886,7 @@ fn afkd_plugins_reports_a_broken_manifest_and_exits_1() {
 fn afkd_plugins_ignores_a_directory_that_is_not_a_plugin() {
     // ADR-0082 §9: an editor backup or a stray checkout under the root is not a plugin
     // and not a fault — only a directory holding a manifest is either.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
     std::fs::create_dir_all(plugins_root(dir.path()).join("linear.bak")).expect("mk a backup dir");
     std::fs::write(plugins_root(dir.path()).join("NOTES.md"), "not a plugin")
@@ -905,7 +905,7 @@ fn a_target_on_a_host_local_verb_refuses_naming_the_rule() {
     // selector — as they always did, same offender, exit 2 — and now state the rule under
     // it, so an operator can tell a decision from a gap. No daemon is started and nothing
     // is dialled: the refusal is decided in the parser, before any connect.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
 
     for (args, hint) in [
         (
@@ -1087,10 +1087,10 @@ fn a_plugin_worker_runs_an_agent_step_and_narrates_its_metadata() {
     // worker's do. The prompt is the adversarial one — multi-line and wide/unicode —
     // and the plugin echoes what it was handed back on stderr, so the log proves the
     // whole task crossed the pipe and not just a flag.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         worker_config(
             dir.path(),
             "  timeout 5m\n  worker linear-bot { model \"fast\" }",
@@ -1175,7 +1175,7 @@ fn a_plugin_supplied_skill_is_staged_into_a_real_run() {
     // Both spellings at once: the flat `inbox/triage` stages as `inbox-triage`, and the
     // scoped `@testplugs/webui/triage` as `testplugs-webui-triage`, with the scope sigil
     // stripped because ADR-0021 would refuse it.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(
         dir.path(),
         "inbox",
@@ -1204,7 +1204,7 @@ fn a_plugin_supplied_skill_is_staged_into_a_real_run() {
     );
 
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         worker_config(
             dir.path(),
             "  timeout 5m\n  worker codex { skills inbox/triage @testplugs/webui/triage }",
@@ -1270,7 +1270,7 @@ fn a_config_dir_skill_shadows_the_plugins_copy() {
     // same mechanism ADR-0062 gives a bundled skill, spelled under the plugin's name.
     // The two copies differ in one line, and the stub reads that line back, so which one
     // was staged is read off the content rather than assumed.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(
         dir.path(),
         "inbox",
@@ -1294,7 +1294,7 @@ fn a_config_dir_skill_shadows_the_plugins_copy() {
          printf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"cached_input_tokens\":0,\"output_tokens\":1,\"reasoning_output_tokens\":0}}'\n",
     );
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         worker_config(
             dir.path(),
             "  timeout 5m\n  worker codex { skills inbox/triage }",
@@ -1324,10 +1324,10 @@ fn a_plugin_that_outlives_its_deadline_is_cut_short() {
     // deadline": the engine's per-agent timeout — not the plugin's cooperation — ends
     // the run, and the child's process group dies with it. The plugin would sleep for
     // ten minutes and never writes an envelope; the run is over in seconds.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         worker_config(
             dir.path(),
             "  timeout 1s\n  worker linear-bot { model \"fast\" }",
@@ -1385,10 +1385,10 @@ fn a_broken_plugin_worker_faults_the_step_naming_the_plugin() {
     // fault that names the plugin, in the service log — not a panic, and not a run
     // reported as successful. The plugin here writes a Python-shaped traceback to
     // stderr and nothing at all to stdout, which is the shape an author hits first.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         worker_config(
             dir.path(),
             "  timeout 5m\n  worker linear-bot { model \"fast\" }",
@@ -1475,7 +1475,7 @@ fn an_unresolvable_run_plugin_is_a_load_fault_never_a_parse_fault() {
         ("run_plugin linear comment { label \"x\" }", vec!["text"]),
     ];
     for (step, needles) in cases {
-        let dir = dir_with_config(&command_config(&format!("    {step}")));
+        let dir = v1::dir_with_config(&command_config(&format!("    {step}")));
         install(dir.path(), "linear", &manifest());
         install(dir.path(), "webui", &companion_manifest("webui"));
         let (out, err, code) = run(dir.path(), &["validate"]);
@@ -1498,7 +1498,7 @@ fn an_unresolvable_run_plugin_is_a_load_fault_never_a_parse_fault() {
 
     // The negative control: the same frame with a resolvable step validates clean, so none
     // of the refusals above is about `run_plugin` itself.
-    let dir = dir_with_config(&command_config(
+    let dir = v1::dir_with_config(&command_config(
         "    run_plugin linear comment {\n\
          \x20     text \"handled 媒体 in @{run:name}\"\n\
          \x20     label triaged\n\
@@ -1529,7 +1529,7 @@ fn an_unresolvable_run_plugin_is_refused_identically_by_validate_and_by_a_run() 
             "labl",
         ),
     ] {
-        let dir = dir_with_config(&command_config(&format!("    {step}")));
+        let dir = v1::dir_with_config(&command_config(&format!("    {step}")));
         install(dir.path(), "linear", &manifest());
 
         let (out, err, code) = run(dir.path(), &["validate"]);
@@ -1559,7 +1559,7 @@ fn validate_and_doctor_never_spawn_a_run_plugin_step() {
                 \x20 trigger linear { api_key \"k\"; team \"media\" }\n\
                 \x20 run { run_plugin linear comment { text \"t\" } }\n\
                 }\n";
-    let dir = dir_with_config(good);
+    let dir = v1::dir_with_config(good);
     install(dir.path(), "linear", &manifest());
     let exec = plugins_root(dir.path()).join("linear").join("afkd-linear");
     let sentinel = dir.path().join("linear.spawned");
@@ -1599,7 +1599,7 @@ fn validate_and_doctor_never_spawn_a_run_plugin_step() {
         "run_plugin linear comment { labl \"x\" }",
     ] {
         std::fs::write(
-            main_conf(dir.path()),
+            v1::main_conf(dir.path()),
             command_config(&format!("    {step}")),
         )
         .expect("rewrite the config");
@@ -1643,10 +1643,10 @@ fn a_run_plugin_step_dispatches_in_a_real_run() {
     //
     // The plugin records every request line, so what afkd wrote is read back rather than
     // inferred: two whole invocations, each greeting its own child.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     let root = dir.path().to_path_buf();
     std::fs::write(
-        main_conf(&root),
+        v1::main_conf(&root),
         format!(
             "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f ran.marker\" {{ break }}\n             \x20   run_cmd \"touch ran.marker\"\n             \x20   if not run_plugin linear is_stale {{\n             \x20     run_plugin linear comment {{\n             \x20       text \"handled 媒体 in @{{run:name}}\"\n             \x20       label triaged\n             \x20       label 媒体\n             \x20     }}\n             \x20   }}\n             \x20 }}\n             }}\n",
             root = root.display()
@@ -1706,10 +1706,10 @@ fn a_run_plugin_step_dispatches_in_a_real_run() {
 
 #[test]
 fn a_refused_run_plugin_statement_faults_the_run_with_the_plugins_reason() {
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     let root = dir.path().to_path_buf();
     std::fs::write(
-        main_conf(&root),
+        v1::main_conf(&root),
         format!(
             "service ship {{\n             \x20 work_dir \"{root}\"\n             \x20 trigger interval {{ every 200ms }}\n             \x20 run {{\n             \x20   if run_cmd \"test -f ran.marker\" {{ break }}\n             \x20   run_cmd \"touch ran.marker\"\n             \x20   run_plugin linear is_stale\n             \x20   run_cmd \"touch never.marker\"\n             \x20 }}\n             }}\n",
             root = root.display()
@@ -1807,9 +1807,10 @@ fn a_plugin_trigger_drives_a_service_end_to_end() {
     // naming a plugin-provided `trigger` kind arms, polls on its declared cadence, runs
     // its service's workflow for the unit the plugin hands over, and reports the outcome
     // back over the same pipe.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
-    std::fs::write(main_conf(dir.path()), plugin_trigger_config(dir.path())).expect("write config");
+    std::fs::write(v1::main_conf(dir.path()), plugin_trigger_config(dir.path()))
+        .expect("write config");
     plant_exec(dir.path(), &plugin_trigger_exec(dir.path()));
 
     let out = run_observing(dir.path(), "unit.txt");
@@ -1880,9 +1881,10 @@ fn a_broken_plugin_trigger_parks_its_service_crashed() {
     // fine — `validate` and `doctor` are green on a config that is perfectly well-formed —
     // and then faults on its first beat with a sentence naming the kind and the plugin.
     // Never a quiet drain that leaves the service looking healthy while it does nothing.
-    let dir = dir_with_config("");
+    let dir = v1::dir_with_config("");
     install(dir.path(), "linear", &manifest());
-    std::fs::write(main_conf(dir.path()), plugin_trigger_config(dir.path())).expect("write config");
+    std::fs::write(v1::main_conf(dir.path()), plugin_trigger_config(dir.path()))
+        .expect("write config");
 
     // The control: nothing about this config is invalid. The fault is a *drive*-time one.
     let (out, err, code) = run(dir.path(), &["validate"]);

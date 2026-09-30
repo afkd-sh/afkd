@@ -37,7 +37,7 @@ use common::*;
 /// - `cleanup` writes `cleanup.txt` once on graceful stop.
 #[test]
 fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           init { run_cmd "echo seeded > seed.txt" }
@@ -87,7 +87,7 @@ fn init_seeds_then_on_trigger_consumes_then_cleanup_tears_down() {
 /// is pinned at the engine level, where a faulted run is directly observable).
 #[test]
 fn delete_file_force_true_on_a_missing_path_is_a_noop() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -122,7 +122,7 @@ fn delete_file_force_true_on_a_missing_path_is_a_noop() {
 /// runs (no orphan finished the work).
 #[test]
 fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -173,7 +173,7 @@ fn second_interrupt_forces_shutdown_of_a_wedged_run_cmd() {
 /// exit-code contract (the TTY-restore path) on the no-run boundary.
 #[test]
 fn graceful_interrupt_while_idle_drains_to_zero() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 1h }
@@ -216,7 +216,7 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
 /// both and each runs its `cleanup` before the process exits 0.
 #[test]
 fn a_single_interrupt_drains_every_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service alpha {
           trigger interval { every 100ms }
@@ -255,7 +255,7 @@ fn a_single_interrupt_drains_every_service() {
 /// pinned deterministically at the `run_escalation` seam).
 #[test]
 fn run_cmd_timeout_faults_the_run_but_the_service_keeps_running() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -297,7 +297,7 @@ fn run_cmd_timeout_faults_the_run_but_the_service_keeps_running() {
 /// driver's body into the supervisor and reached the target's `RunGate`.
 #[test]
 fn afkd_trigger_forces_a_run_of_a_none_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service target {
           trigger none
@@ -328,7 +328,7 @@ fn afkd_trigger_forces_a_run_of_a_none_service() {
 /// stays parked: the tick count stops growing while the daemon still runs.
 #[test]
 fn afkd_stop_self_parks_the_service_after_its_cleanup() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service parker {
           trigger interval { every 100ms }
@@ -375,7 +375,7 @@ fn afkd_stop_self_parks_the_service_after_its_cleanup() {
 /// trigger), so nothing else could have armed it.
 #[test]
 fn afkd_start_arms_a_service_parked_by_autostart_false() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service target {
           autostart false
@@ -407,7 +407,7 @@ fn afkd_start_arms_a_service_parked_by_autostart_false() {
 /// `Stop`-then-`Start` would have lost the race against the `Start` guard.
 #[test]
 fn afkd_restart_stops_and_rearms_the_named_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service target {
           trigger none
@@ -467,7 +467,7 @@ fn afkd_restart_stops_and_rearms_the_named_service() {
 /// (and beat) the target's teardown.
 #[test]
 fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service db {
           trigger none
@@ -528,7 +528,7 @@ fn a_waiting_stop_orders_the_targets_cleanup_before_the_next_step() {
 /// first copy would let `after` land in the middle.
 #[test]
 fn afkd_stop_of_a_base_parks_every_instance_copy() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service bosse {
           instances 4
@@ -599,7 +599,7 @@ fn afkd_stop_of_a_base_parks_every_instance_copy() {
 /// written) and the daemon stays up and drains cleanly.
 #[test]
 fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service db {
           trigger none
@@ -650,7 +650,7 @@ fn a_wait_that_times_out_faults_the_step_and_the_daemon_survives() {
 /// real `init` and a real `cleanup` still each get their dir, `run.log` and `trace.jsonl`.
 #[test]
 fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service quiet {
           trigger none
@@ -722,7 +722,7 @@ fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
 /// count is what pins that the guard fires on emptiness and nothing else.
 #[test]
 fn a_faulting_init_skips_the_drive_loop_and_still_leaves_its_run_dir() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service broken {
           init { run_cmd "false" }
@@ -769,7 +769,7 @@ fn a_faulting_init_skips_the_drive_loop_and_still_leaves_its_run_dir() {
 /// this pins the widened rule and the untouched default in one supervised run.
 #[test]
 fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service probe {
           persist_runs false
@@ -828,7 +828,7 @@ fn a_persist_runs_false_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
 /// untouched default.
 #[test]
 fn a_persist_runs_false_service_runs_out_of_tmpdir_and_persists_only_its_fault() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service probe {
           persist_runs false

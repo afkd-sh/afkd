@@ -45,7 +45,7 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
 /// semantics; this proves dispatch through the whole binary.)
 #[test]
 fn on_trigger_run_workflow_executes_the_named_workflow() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow build {
           if run_cmd "test ! -f done.marker" {
@@ -79,7 +79,7 @@ fn on_trigger_run_workflow_executes_the_named_workflow() {
 /// workflow it names sits in the service's namespace.
 #[test]
 fn a_bare_local_run_workflow_inside_a_namespace_runs_clean() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow foo::task {
           if run_cmd "test ! -f done.marker" {
@@ -125,7 +125,7 @@ fn a_bare_local_run_workflow_inside_a_namespace_runs_clean() {
 /// sentinel is ever written.
 #[test]
 fn a_bare_local_run_agent_inside_a_namespace_runs_clean() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         agent foo::編集者 { worker claude }
 
@@ -202,7 +202,7 @@ fn a_bare_local_in_sandbox_resolves_to_its_own_namespaces_sandbox() {
         return;
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox foo::box {
           network    none
@@ -278,7 +278,7 @@ fn stub_claude_dir(root: &Path) -> std::path::PathBuf {
 /// indirectly, since `in_env` is the same binding machinery.)
 #[test]
 fn in_env_binding_is_visible_to_run_cmd() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -314,7 +314,7 @@ fn in_env_binding_is_visible_to_run_cmd() {
 /// how many times the interval runs. No external capability — runs anywhere.
 #[test]
 fn in_env_binding_reaches_every_times_iteration() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -348,7 +348,7 @@ fn in_env_binding_reaches_every_times_iteration() {
 /// external capability — runs anywhere.
 #[test]
 fn in_env_binding_reaches_every_parallel_branch() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -401,7 +401,7 @@ fn in_env_binding_crosses_the_sandbox_push() {
         return;
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
@@ -434,7 +434,7 @@ fn in_env_binding_crosses_the_sandbox_push() {
 /// complement to the engine-seam `run_agent_finished_proceeds` test.
 #[test]
 fn run_agent_referencing_a_defined_agent_validates() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         agent helper { worker claude { } }
 
@@ -468,7 +468,7 @@ fn run_agent_referencing_a_defined_agent_validates() {
 /// be **absent**, proving the timed-out command faulted the run.
 #[test]
 fn run_cmd_timeout_cuts_short_a_wedged_command() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -502,7 +502,7 @@ fn run_cmd_timeout_cuts_short_a_wedged_command() {
 /// (the engine seam pins the pure gate; this proves it against a real filesystem).
 #[test]
 fn if_is_file_true_branch_runs_when_the_path_is_present() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           init { run_cmd "echo seed > present.txt" }
@@ -534,7 +534,7 @@ fn if_is_file_true_branch_runs_when_the_path_is_present() {
 /// proceeds past the guard to touch the marker.
 #[test]
 fn if_is_file_false_branch_skips_when_the_path_is_absent() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -568,7 +568,7 @@ fn if_is_file_false_branch_skips_when_the_path_is_absent() {
 /// - `is_dir "adir"` holds, so the type predicate agrees with the kind on disk.
 #[test]
 fn path_exists_holds_for_a_directory_where_is_file_does_not() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           init { run_cmd "mkdir -p adir && echo seed > afile" }
@@ -615,7 +615,7 @@ fn path_exists_holds_for_a_directory_where_is_file_does_not() {
 /// observable side effect, then the run proceeds to the marker.
 #[test]
 fn create_dir_makes_the_directory() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -643,7 +643,7 @@ fn create_dir_makes_the_directory() {
 /// the bare `rmdir` that would fault on a non-empty dir.
 #[test]
 fn delete_dir_recurse_removes_a_non_empty_tree() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           init {
@@ -685,7 +685,7 @@ fn delete_dir_recurse_removes_a_non_empty_tree() {
 /// which let a service crash on its first run past a green `validate`.
 #[test]
 fn run_agent_referencing_an_undefined_agent_is_rejected_at_load() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         agent ghostwriter { worker claude { model sonnet } }
         service worker {
@@ -717,7 +717,7 @@ fn run_agent_referencing_an_undefined_agent_is_rejected_at_load() {
 /// same load-time fault, in the same shape.
 #[test]
 fn run_workflow_referencing_an_undefined_workflow_is_rejected_at_load() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow nightly_deploy { run_cmd "true" }
         service worker {
@@ -752,7 +752,7 @@ fn run_workflow_referencing_an_undefined_workflow_is_rejected_at_load() {
 /// exactly-one-branch: the false guard took the else, never the then.
 #[test]
 fn if_else_runs_the_else_branch_when_the_guard_is_false() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -794,7 +794,7 @@ fn if_else_runs_the_else_branch_when_the_guard_is_false() {
 /// collapse ADR-0039 flags.
 #[test]
 fn if_not_negates_the_guard() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           init { run_cmd "echo seed > present.txt" }
@@ -844,7 +844,7 @@ fn if_not_negates_the_guard() {
 /// rather than mere truthiness, which is why the `||` operands are commands.
 #[test]
 fn boolean_expression_guards_compose_and_short_circuit() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           init { run_cmd "echo seed > seed.txt" }
@@ -903,7 +903,7 @@ fn boolean_expression_guards_compose_and_short_circuit() {
 /// routes to the drained TUI scrollback), so it is not asserted.
 #[test]
 fn fail_step_aborts_the_run_with_its_reason() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -945,7 +945,7 @@ fn fail_step_aborts_the_run_with_its_reason() {
 /// aborted `on_trigger` after crossing the boundary.
 #[test]
 fn fail_in_a_workflow_propagates_to_the_trigger_on_fail() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow boom {
           run_cmd "touch wf_before.marker"
@@ -996,7 +996,7 @@ fn fail_in_a_workflow_propagates_to_the_trigger_on_fail() {
 /// markers, one per boundary crossed. No sandbox, so no gating.
 #[test]
 fn fail_in_a_phase_propagates_across_two_run_workflow_levels() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow phase_a {
           run_cmd "touch phase_a_before.marker"
@@ -1057,7 +1057,7 @@ fn fail_in_a_phase_propagates_across_two_run_workflow_levels() {
 /// test loudly.
 #[test]
 fn run_cmd_detached_does_not_block_the_sequence() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -1094,7 +1094,7 @@ fn run_cmd_detached_does_not_block_the_sequence() {
 /// marker is the sentinel, so it has finished before the graceful `q` drains.
 #[test]
 fn run_cmd_detached_child_outlives_the_step() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }

@@ -120,7 +120,7 @@ fn installs_from_a_local_path_and_records_the_source_it_resolved() {
     // The source is named **relatively** from the run's cwd, so the canonicalisation the
     // recorded source depends on is actually exercised: a verbatim record would leave
     // `update` resolving against whatever directory it was run from.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
 
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
@@ -178,7 +178,7 @@ fn a_placed_plugin_resolves_as_a_kind() {
                   poll_interval 2m; label \"bug\" }\n\
                   \x20 run { run_agent coder { prompt \"hi\" } }\n\
                   }\n";
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     plant_source(dir.path(), "linear", &manifest());
 
     // The negative control first: with nothing installed the same config is refused.
@@ -205,7 +205,7 @@ fn installs_from_a_git_url() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     git_repo(&source);
     let url = format!("file://{}", source.display());
@@ -252,7 +252,7 @@ fn installs_from_a_tarball_url() {
         eprintln!("SKIP: tar is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let body = linear_tarball(dir.path());
 
     let (url, server) = serve_once("linear-0.3.1.tar.gz", body);
@@ -353,7 +353,7 @@ fn serve_once(leaf: &str, body: Vec<u8>) -> (String, std::thread::JoinHandle<()>
 fn installing_over_an_installed_plugin_refuses_and_names_update() {
     // The refusal must also be a **no-op**: the manifest already placed is byte
     // identical afterwards, so a refused install is not a half-swap.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -383,7 +383,7 @@ fn installing_over_an_installed_plugin_refuses_and_names_update() {
 
 #[test]
 fn update_advances_every_installed_plugin_and_by_name_only_one() {
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let linear = plant_source(dir.path(), "linear", &plugin_manifest("linear", "0.3.1"));
     let notify = plant_source(dir.path(), "notify", &plugin_manifest("notify", "1.2.0"));
     for name in ["linear", "notify"] {
@@ -438,7 +438,7 @@ fn update_advances_every_installed_plugin_and_by_name_only_one() {
 fn update_of_a_current_plugin_is_a_no_op_success() {
     // A source edited without
     // a version bump does not advance, and the placed tree is not touched at all.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -474,7 +474,7 @@ fn update_of_a_source_that_renamed_itself_is_refused_and_spares_the_other_plugin
     // guard the only thing standing between the sweep and the clobber. A provider fixture
     // would be caught incidentally by the kind-collision check and would prove nothing
     // about the shape that has no kinds to collide.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_named_companion(dir.path(), "web", "1.0.0");
     plant_named_companion(dir.path(), "docs", "2.0.0");
     for name in ["web", "docs"] {
@@ -532,7 +532,7 @@ fn plant_named_companion(root: &Path, name: &str, version: &str) -> PathBuf {
 fn update_of_a_name_that_is_not_installed_is_a_named_failure() {
     // An unknown name is `uninstall`'s own fault and hint, not a second
     // vocabulary for the same mistake.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -577,7 +577,7 @@ fn holding_config() -> String {
 fn update_refuses_while_a_service_names_the_trigger_kind() {
     // Exit 1, the holder named, and the plugin still installed at the
     // version it was.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -592,7 +592,7 @@ fn update_refuses_while_a_service_names_the_trigger_kind() {
     );
 
     // …and once the config names the kind, it does not.
-    std::fs::write(main_conf(dir.path()), holding_config()).expect("write the config");
+    std::fs::write(v1::main_conf(dir.path()), holding_config()).expect("write the config");
     edit_source(&source, &plugin_manifest("linear", "0.5.0"));
     let (out, err, code) = run(dir.path(), &["update", "@local/linear"]);
     assert_eq!(code, Some(1), "{out}{err}");
@@ -617,7 +617,7 @@ fn uninstall_refuses_while_a_service_reaches_the_worker_kind() {
     // The held kind is a
     // **worker** sitting on an agent reached only through a workflow nested two deep inside
     // an `in_sandbox`, and the refusal must still name the service *and* the agent.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -632,7 +632,7 @@ fn uninstall_refuses_while_a_service_reaches_the_worker_kind() {
                        \x20 trigger none {}\n\
                        \x20 run { in_sandbox locked { run_workflow outer } }\n\
                        }\n";
-    std::fs::write(main_conf(dir.path()), worker_only).expect("write the config");
+    std::fs::write(v1::main_conf(dir.path()), worker_only).expect("write the config");
 
     let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(1), "{out}{err}");
@@ -656,7 +656,7 @@ fn uninstall_refuses_while_a_service_reaches_the_worker_kind() {
 fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
     // The refusal must not be a constant: the same `uninstall`, over the same plugin,
     // succeeds the moment the config stops spelling the kind.
-    let dir = dir_with_config(&holding_config());
+    let dir = v1::dir_with_config(&holding_config());
     plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -664,7 +664,7 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
     let (_, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(1), "held: {err}");
 
-    std::fs::write(main_conf(dir.path()), NEUTRAL_CONFIG).expect("rewrite the config");
+    std::fs::write(v1::main_conf(dir.path()), NEUTRAL_CONFIG).expect("rewrite the config");
     let (out, err, code) = run(dir.path(), &["uninstall", "@local/linear"]);
     assert_eq!(code, Some(0), "released: {out}{err}");
     assert!(out.contains("Uninstalled @local/linear"), "{out}");
@@ -677,7 +677,7 @@ fn the_refusal_lifts_once_the_config_stops_naming_the_kind() {
 #[test]
 fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
     // The held one is skipped and named, the other two still advance, and the sweep is 1.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let sources: Vec<(String, PathBuf)> = ["linear", "notify", "pager"]
         .iter()
         .map(|name| {
@@ -691,7 +691,7 @@ fn a_bare_update_skips_a_held_plugin_and_advances_the_rest() {
         edit_source(source, &plugin_manifest(name, "0.4.0"));
     }
     // Only `linear`'s kinds are named by the config.
-    std::fs::write(main_conf(dir.path()), holding_config()).expect("write the config");
+    std::fs::write(v1::main_conf(dir.path()), holding_config()).expect("write the config");
 
     let (out, err, code) = run(dir.path(), &["update"]);
     assert_eq!(
@@ -730,7 +730,7 @@ fn a_bare_update_that_fails_on_one_plugin_still_advances_the_others() {
     // The other half of the sweep decision: a plugin whose source has gone is a named
     // failure for that plugin alone. It is left exactly as it was — still listable, still
     // at its old version — and the plugins on either side of it in the sweep both advance.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let mut planted = Vec::new();
     for name in ["linear", "notify", "pager"] {
         planted.push((
@@ -808,7 +808,7 @@ fn a_companion_is_installed_and_uninstalled_with_nothing_placed_on_path() {
     // `install` tells the operator how
     // a companion gets run — by being named in a `plugin` block — and puts **nothing** in
     // `~/.local/bin`, which afkd no longer writes to at all (ADR-0082 §10/§12).
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_companion(dir.path(), "1.0.0");
 
     let (out, err, code) = run(dir.path(), &["install", "sources/web"]);
@@ -892,7 +892,7 @@ fn a_broken_manifest_aborts_and_places_nothing() {
         ),
     ];
     for (label, body, needle) in cases {
-        let dir = dir_with_config(NEUTRAL_CONFIG);
+        let dir = v1::dir_with_config(NEUTRAL_CONFIG);
         plant_source(dir.path(), "linear", &body);
         let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
 
@@ -923,7 +923,7 @@ fn a_scoped_plugin_installs_from_a_path_into_a_created_scope() {
     // A scoped name is a real name *and* the verbs place it now: `@testplugs/webui` lands
     // two levels down, under a `@testplugs` directory the install itself made. This is the
     // exact inverse of the refusal that used to live here.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
 
     let (out, err, code) = run(dir.path(), &["install", "sources/webui"]);
@@ -958,7 +958,7 @@ fn a_scoped_plugin_installs_from_a_path_into_a_created_scope() {
     // The negative control: the same tree with the name **flattened** lands at the root and
     // makes no scope at all — so the `@testplugs` directory above is the scoped name's
     // doing, not something every install leaves behind.
-    let flat = dir_with_config(NEUTRAL_CONFIG);
+    let flat = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_companion_at(
         &flat.path().join("sources").join("webui"),
         &scoped_companion_manifest("webui", "1.0.0", "port"),
@@ -976,7 +976,7 @@ fn a_scoped_plugin_installs_from_a_path_into_a_created_scope() {
 fn a_fetch_that_fails_aborts_and_places_nothing() {
     // A path that is not
     // there, and a URL that answers a status.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
 
     let (out, err, code) = run(dir.path(), &["install", "sources/nowhere"]);
     assert_eq!(code, Some(1), "{out}{err}");
@@ -1018,7 +1018,7 @@ fn a_failing_build_aborts_and_places_nothing() {
     // The fault has to carry the line, the status and what the build **wrote** — a
     // compiler's diagnostic is the one thing the operator needs, and an install that
     // swallowed it would be worse than no message at all.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let body = manifest().replace(
         "exec = \"afkd-linear\"",
         "exec = \"afkd-linear\"\nbuild = \"echo compiling; echo 'no such target' >&2; exit 7\"",
@@ -1036,7 +1036,7 @@ fn a_failing_build_aborts_and_places_nothing() {
 
 #[test]
 fn a_failed_update_leaves_the_previous_plugin_in_place() {
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0), "{out}{err}");
@@ -1074,7 +1074,7 @@ fn installs_a_plugin_that_declares_no_build_without_a_toolchain() {
     // The child's `PATH` holds `git` and
     // nothing else — no cargo, no cc — so "no build line means no toolchain is consulted"
     // is observed rather than assumed.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_source(dir.path(), "linear", &manifest());
     let bin = bin_dir_with_stubs(&["git"]);
     let scrubbed = bin.path().display().to_string();
@@ -1101,7 +1101,7 @@ fn installs_a_plugin_that_declares_no_build_without_a_toolchain() {
 
     // The negative control in the same test: the SAME source with a build line naming a
     // real toolchain fails under that same `PATH`, so the pass above is not vacuous.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_source(
         dir.path(),
         "linear",
@@ -1146,9 +1146,9 @@ fn config_including_the_pack(target: &str) -> String {
 fn installing_a_conf_pack_places_fragments_the_documented_include_resolves() {
     // The pack's fragments land where the documented `include` path resolves, and a
     // config that writes that line loads and validates.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_conf_pack(dir.path());
-    let conf = main_conf(dir.path());
+    let conf = v1::main_conf(dir.path());
     let before = std::fs::read(&conf).expect("read the config");
 
     let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
@@ -1224,7 +1224,7 @@ fn a_conf_pack_that_declares_an_executable_or_kinds_is_refused_in_staging() {
             "declares kinds",
         ),
     ] {
-        let dir = dir_with_config(NEUTRAL_CONFIG);
+        let dir = v1::dir_with_config(NEUTRAL_CONFIG);
         let source = plant_conf_pack(dir.path());
         std::fs::write(
             source.join("afkd-plugin.toml"),
@@ -1247,12 +1247,12 @@ fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
     // Each round: the refusal names the including file, its line and the target as the
     // operator wrote it; the pack is still installed; and `validate` still exits 0 — the
     // refusal left the config loadable, which is the guarantee.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_conf_pack(dir.path());
     let (out, err, code) = run(dir.path(), &["install", "sources/notes"]);
     assert_eq!(code, Some(0), "{out}{err}");
 
-    let conf = main_conf(dir.path());
+    let conf = v1::main_conf(dir.path());
     let conf_at = conf.display().to_string();
     let drop_in = config_dir(dir.path()).join("conf.d").join("local.conf");
     let drop_in_at = drop_in.display().to_string();
@@ -1355,7 +1355,7 @@ fn uninstall_refuses_while_the_config_includes_the_packs_fragments() {
 fn usage_and_exit_codes_follow_the_documented_table() {
     // 2 for a usage error, 1 for a fault, and no new code
     // minted for either.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_source(dir.path(), "linear", &manifest());
     let (_, _, code) = run(dir.path(), &["install", "sources/linear"]);
     assert_eq!(code, Some(0));
@@ -1415,7 +1415,7 @@ fn the_help_screen_and_the_manual_agree_on_the_three_verbs() {
     // The help screen is what an operator reads first, and the three verbs have to be on
     // it — the `--help` scrape in `config_manuals.rs` holds the *manual* to the binary, and
     // this holds the binary to having them at all.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let (out, err, code) = run(dir.path(), &["--help"]);
     assert_eq!(code, Some(0), "{err}");
     for label in ["install SOURCE", "update [NAME]", "uninstall NAME"] {
@@ -1483,7 +1483,7 @@ fn installs_by_name_through_the_index() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_source(dir.path(), "linear", &manifest());
     git_repo(&source);
     let url = format!("file://{}", source.display());
@@ -1540,7 +1540,7 @@ fn installs_by_name_through_the_index() {
     // …and it resolves as a kind, which is what installing it was for. The config is
     // rewritten in place so this is the same `$HOME` the install ran under.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         "agent coder { timeout 30m; worker linear-bot { model \"m\" } }\n\
          service cards {\n\
          \x20 trigger linear { api_key \"lin_api_abc123\"; team \"media\"; \
@@ -1562,7 +1562,7 @@ fn a_path_or_a_url_never_touches_the_index() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let path_source = plant_source(dir.path(), "linear", &manifest());
     let git_source = plant_source(dir.path(), "notify", &plugin_manifest("notify", "1.2.0"));
     git_repo(&git_source);
@@ -1640,7 +1640,7 @@ fn a_path_or_a_url_never_touches_the_index() {
 fn a_mistyped_path_is_still_a_path_and_is_never_looked_up() {
     // A word that was an attempt
     // at a **path** keeps the path sentence, so `./nope` never reads as an unlisted plugin.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let index = serve_index(r#"{"index": 1, "plugins": {}}"#);
     let pointed = [("AFKD_PLUGIN_INDEX_URL", index.url.as_str())];
     for word in ["./nope", "../nope", "/srv/plugins/nope", "~/plugins/nope"] {
@@ -1669,7 +1669,7 @@ fn each_index_failure_is_its_own_fault() {
     // Four shapes, four sentences, one exit code — ADR-0082 §10 mints no new code, so
     // what carries the distinction is the wording, and `only_this_fault` is what holds it:
     // every leg asserts the other three's phrases **absent**.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
 
     // (a) a name the index does not list.
     let listed = serve_index(&index_listing(
@@ -1770,7 +1770,7 @@ fn update_advances_a_name_installed_plugin_from_its_recorded_source() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     // Both sides are `file://` git remotes, because an index may only list a URL — a local
     // path in a published index is nonsense on every host but its author's, and the parser
     // refuses one.
@@ -1883,7 +1883,7 @@ fn scope_dir(home: &Path, scope: &str) -> PathBuf {
 fn uninstalling_a_scoped_plugin_reaps_an_emptied_scope_and_spares_an_occupied_one() {
     // A scope afkd made is a scope afkd takes back — but only when the last plugin leaves
     // it. `remove_dir` refuses a non-empty directory, which is the whole mechanism.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
     plant_scoped_companion(dir.path(), "logs", "@testplugs/logs", "2.0.0", "log_lines");
 
@@ -1927,7 +1927,7 @@ fn two_scopes_may_share_a_leaf_and_a_plugin_block_reaches_the_right_one() {
     // `webui`s are two different plugins. Each takes a different `[config]` key, so a block
     // that resolved to the wrong one is refused by the *setting* — which is the only way to
     // tell "reached the right plugin" from "reached something".
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_scoped_companion(dir.path(), "ours", "@testplugs/webui", "1.0.0", "port");
     plant_scoped_companion(dir.path(), "theirs", "@other/webui", "2.0.0", "listen");
 
@@ -1951,7 +1951,7 @@ fn two_scopes_may_share_a_leaf_and_a_plugin_block_reaches_the_right_one() {
     // A `plugin` block naming one by its full scoped name reaches that one's vocabulary.
     let block = |name: &str, key: &str| format!("plugin {name} {{ {key} 8080 }}\n{NEUTRAL_CONFIG}");
     for (name, key) in [("@testplugs/webui", "port"), ("@other/webui", "listen")] {
-        let scoped = dir_with_config(&block(name, key));
+        let scoped = v1::dir_with_config(&block(name, key));
         for source in ["ours", "theirs"] {
             copy_into(
                 &dir.path().join("sources").join(source),
@@ -1966,7 +1966,7 @@ fn two_scopes_may_share_a_leaf_and_a_plugin_block_reaches_the_right_one() {
         // …and the *other* scope's key is refused in this block, naming the setting: the
         // two leaves did not collapse into one vocabulary.
         let wrong = if key == "port" { "listen" } else { "port" };
-        let crossed = dir_with_config(&block(name, wrong));
+        let crossed = v1::dir_with_config(&block(name, wrong));
         for source in ["ours", "theirs"] {
             copy_into(
                 &dir.path().join("sources").join(source),
@@ -2004,7 +2004,7 @@ fn update_and_uninstall_take_a_scoped_name_and_suggest_the_nearest() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
     git_repo(&source);
     let url = format!("file://{}", source.display());
@@ -2065,7 +2065,7 @@ fn a_scoped_name_resolves_through_the_index_and_never_as_a_path() {
         eprintln!("SKIP: git is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let source = plant_scoped_companion(dir.path(), "webui", "@testplugs/webui", "1.0.0", "port");
     git_repo(&source);
     let url = format!("file://{}", source.display());
@@ -2112,7 +2112,7 @@ fn a_scoped_name_resolves_through_the_index_and_never_as_a_path() {
 
     // An index whose **key** is not a plugin name is a malformed index naming the key — not
     // an unlisted name, and not a mystery.
-    let broken = dir_with_config(NEUTRAL_CONFIG);
+    let broken = v1::dir_with_config(NEUTRAL_CONFIG);
     let malformed = serve_index(&index_listing("@testplugs/", &url));
     let (out, err, code) = run_with_env(
         broken.path(),
@@ -2130,7 +2130,7 @@ fn a_scoped_name_resolves_through_the_index_and_never_as_a_path() {
     // Path precedence: the same word, with a real directory of that name in the **cwd**,
     // installs from the directory and never asks the index. Planted at the cwd root rather
     // than under `sources/`, because `install` canonicalises the word the operator typed.
-    let local = dir_with_config(NEUTRAL_CONFIG);
+    let local = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_companion_at(
         &local.path().join("@testplugs").join("webui"),
         &scoped_companion_manifest("@testplugs/webui", "9.9.9", "port"),
@@ -2219,7 +2219,7 @@ fn a_tarball_install_on_a_terminal_draws_a_full_bar() {
         eprintln!("SKIP: tar is not on PATH");
         return;
     }
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let body = linear_tarball(dir.path());
     // Under 1 KiB, so the figure the bar prints is the exact byte count.
     assert!(body.len() < 1024, "the fixture is {} bytes", body.len());
@@ -2253,7 +2253,7 @@ fn a_tarball_install_on_a_terminal_draws_a_full_bar() {
 
 #[test]
 fn a_path_install_on_a_terminal_shows_copying_and_a_frozen_build_timer() {
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_source(dir.path(), "linear", &with_build(&manifest(), "sleep 2"));
 
     let run = run_with_stderr_on_pty(dir.path(), &["install", "sources/linear"]);
@@ -2284,7 +2284,7 @@ fn a_path_install_on_a_terminal_shows_copying_and_a_frozen_build_timer() {
 
 #[test]
 fn update_on_a_terminal_prefixes_each_header_with_the_plugin() {
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let linear = plant_source(dir.path(), "linear", &plugin_manifest("linear", "0.3.1"));
     let notify = plant_source(dir.path(), "notify", &plugin_manifest("notify", "1.2.0"));
     for name in ["linear", "notify"] {
@@ -2332,7 +2332,7 @@ fn update_on_a_terminal_prefixes_each_header_with_the_plugin() {
 fn a_piped_install_writes_nothing_to_stderr() {
     // The negative control for every test above: the same kind of install, with a build
     // long enough for the spinner to have turned, draws nothing once stderr is a pipe.
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     plant_source(dir.path(), "linear", &with_build(&manifest(), "sleep 1"));
 
     let (out, err, code) = run(dir.path(), &["install", "sources/linear"]);
@@ -2346,7 +2346,7 @@ fn a_piped_install_writes_nothing_to_stderr() {
 
 #[test]
 fn a_failing_build_on_a_terminal_starts_its_fault_on_its_own_line() {
-    let dir = dir_with_config(NEUTRAL_CONFIG);
+    let dir = v1::dir_with_config(NEUTRAL_CONFIG);
     let line = "echo compiling; echo 'no such target' >&2; sleep 1; exit 7";
     plant_source(dir.path(), "linear", &with_build(&manifest(), line));
 

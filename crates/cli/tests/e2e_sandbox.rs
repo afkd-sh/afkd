@@ -20,7 +20,7 @@ use common::*;
 /// validates cleanly (exit 0): the reference resolves.
 #[test]
 fn in_sandbox_referencing_a_defined_sandbox_validates() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none }
 
@@ -47,7 +47,7 @@ fn in_sandbox_referencing_a_defined_sandbox_validates() {
 /// at load time (exit 1) with an `unknown sandbox` diagnostic naming the ref.
 #[test]
 fn in_sandbox_referencing_an_undefined_sandbox_is_rejected() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 1s }
@@ -77,7 +77,7 @@ fn in_sandbox_referencing_an_undefined_sandbox_is_rejected() {
 /// `in_sandbox` reference resolves, all at load time with no spawn.
 #[test]
 fn sandbox_with_read_write_read_only_and_network_none_validates() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked {
           network    none
@@ -109,7 +109,7 @@ fn sandbox_with_read_write_read_only_and_network_none_validates() {
 /// named sandboxes, one per mode, each referenced by an `in_sandbox` scope.
 #[test]
 fn sandbox_all_network_modes_validate() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox off  { network none }
         sandbox lo   { network loopback }
@@ -140,7 +140,7 @@ fn sandbox_all_network_modes_validate() {
 /// validated hermetically, before any spawn, with a diagnostic naming `network`.
 #[test]
 fn sandbox_unknown_network_mode_is_rejected() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox bad { network bogus }
 
@@ -172,7 +172,7 @@ fn sandbox_unknown_network_mode_is_rejected() {
 /// same InvalidSetting path a bad vendor setting takes.
 #[test]
 fn sandbox_unknown_key_is_rejected() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox bad { network none; enforcement required }
 
@@ -204,7 +204,7 @@ fn sandbox_unknown_key_is_rejected() {
 /// resolution, provable without executing either policy.
 #[test]
 fn nested_in_sandbox_scopes_validate() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox outer { network none }
         sandbox inner { read_only "/etc/ssl" }
@@ -235,7 +235,7 @@ fn nested_in_sandbox_scopes_validate() {
 /// decision, so the grammar accepts overlapping paths without complaint.
 #[test]
 fn sandbox_overlapping_read_write_then_read_only_validates() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox carve {
           read_write "/repo"

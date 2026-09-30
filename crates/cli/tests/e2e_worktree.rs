@@ -31,7 +31,7 @@ fn in_worktree_writes_do_not_leak_into_the_main_checkout() {
         return;
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }

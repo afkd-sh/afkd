@@ -2,7 +2,7 @@
 //!
 //! Unlike `cli.rs` (which asserts routing/usage/config-fault behaviour without
 //! ever letting a service do work), these suites spawn the real `afkd`
-//! binary against a seeded `afkd.conf` and prove the supervisor actually
+//! binary against a seeded `daemon.afkd` and prove the supervisor actually
 //! **runs a trigger, executes steps, and produces observable side effects** —
 //! the layer that was previously untested end-to-end.
 //!
@@ -26,7 +26,17 @@
 //!
 //! An `interval` trigger runs repeatedly until interrupted, so naive
 //! append-and-count assertions are flaky. Every config here uses a **sentinel
-//! guard** — `if run_cmd "test ! -f done.marker" { …work…; run_cmd "touch done.marker" }`
+//! guard** —
+//!
+//! ```text
+//! on_run() {
+//!   if sh("test ! -f done.marker").ok {
+//!     …work…
+//!     $ touch done.marker
+//!   }
+//! }
+//! ```
+//!
 //! — so only the *first* run does work and every later run is a no-op. This is
 //! race-free because runs are serial (no overlap, ADR-0016 §4): by the second
 //! tick the marker exists, so the artifact is stable no matter how many runs
@@ -93,13 +103,7 @@ pub(crate) fn runs_root(home: &Path) -> PathBuf {
     state_dir(home).join("runs")
 }
 
-/// The v1 main config under a temp `$HOME` — `<config dir>/afkd.conf`, the default entry
-/// while no `daemon.afkd` sits beside it (lang-v2 §21.3). The suites here write v1 configs.
-pub(crate) fn main_conf(home: &Path) -> PathBuf {
-    config_dir(home).join("afkd.conf")
-}
-
-/// The default v2 entry file under a temp `$HOME` — `<config dir>/daemon.afkd`.
+/// The default entry file under a temp `$HOME` — `<config dir>/daemon.afkd` (lang-v2 §3.2).
 pub(crate) fn daemon_afkd(home: &Path) -> PathBuf {
     config_dir(home).join("daemon.afkd")
 }
@@ -286,22 +290,21 @@ pub(crate) fn proc_live(pid: i32) -> bool {
 }
 
 /// A directory that doubles as the controlled `$HOME`, seeded with the **default**
-/// config at `<dir>/.config/afkd/afkd.conf` (ADR-0020 §2, ADR-0075). The no-`[PATH]`
+/// entry at `<dir>/.config/afkd/daemon.afkd` (lang-v2 §3.2, ADR-0075). The no-`[PATH]`
 /// spawn helpers point `HOME` at this dir, so headless `afkd`/`validate` resolve the default
 /// to this seeded file while the run's CWD stays `dir` (where sentinels/artifacts
 /// land), keeping these suites independent of the developer's real `$HOME`.
 pub(crate) fn dir_with_config(config: &str) -> TempDir {
     let dir = TempDir::new().expect("tempdir");
-    let conf = main_conf(dir.path());
-    std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
-    std::fs::write(&conf, config).expect("write default config");
+    let entry = daemon_afkd(dir.path());
+    std::fs::create_dir_all(entry.parent().expect("has parent")).expect("mk the config dir");
+    std::fs::write(&entry, config).expect("write default config");
     dir
 }
 
-/// Write `body` to `<config dir>/<rel>` — a file sitting **beside** the default
-/// config seeded by [`dir_with_config`]. `include` targets resolve relative to
-/// the main config file's directory, so this is where an included `.conf` must land
-/// to be spliced in.
+/// Write `body` to `<config dir>/<rel>` — a file sitting **beside** the entry seeded by
+/// [`dir_with_config`]: a package file such as `lun/lun.afkd`, which an `import "lun"`
+/// loads, or a plugin's settings file under `plugins/`.
 pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
     let path = config_dir(dir).join(rel);
     std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk sibling dir");
@@ -799,7 +802,7 @@ pub(crate) fn spawn_with_args(dir: &Path, args: &[&str]) -> Daemon {
 
 /// Run a one-shot subcommand (e.g. `validate`) in `dir` and collect its output.
 /// `HOME` is pinned to `dir` so a no-`[PATH]` subcommand resolves the ADR-0020 §2
-/// default to `<dir>/.config/afkd/afkd.conf`.
+/// default to `<dir>/.config/afkd/daemon.afkd`.
 pub(crate) fn run_subcommand(dir: &Path, sub: &str) -> Output {
     run_subcommand_with_env(dir, sub, &[])
 }
@@ -1282,32 +1285,42 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
     plugins_root(home).join(name).join("afkd-plugin.toml")
 }
 
-/// Place a **poller** trigger plugin, `inbox`, under `home`'s plugins root: a proto 1 cousin
-/// of the guide's `trigger-plugin` (docs/plugins.md) with a slowed, never-draining poll, so
-/// a `◎ Checking` window is watchable and a pool always has work.
+/// Place a **poller** trigger plugin, `@local/inbox`, under `home`'s plugins root — where
+/// `afkd install` puts an unscoped plugin (lang-v2 §16.2): a proto 2 cousin of the guide's
+/// `@local/inbox` (docs/plugins.md) with a slowed, never-draining poll, so a `◎ Checking`
+/// window is watchable and a pool always has work.
 ///
-/// Its `trigger inbox { dir "…" }` watches `dir` for `*.md`; an empty `dir` answers every
-/// poll with no work. Beside its proto, two changes from the guide, both for the tests that
-/// drive it:
+/// A config imports it and writes `service(inbox)` under a service not named `inbox` (the
+/// leaf is an imported name). Its `dir` setting names the directory it watches for `*.md`;
+/// an empty `dir` answers every poll with no work. Two changes from the guide, both for the
+/// tests that drive it:
 /// - `poll` sleeps `poll_delay` before it looks — what a real tracker's list call costs —
 ///   so the check a beat takes is a dwell rather than a sub-frame blink;
 /// - `finish` moves nothing, and each unit's `key` is unique per poll, so an item keeps
 ///   running and pool copies (or repeat polls) never collide in one claim journal.
 ///
-/// The dashboard noun is `Inbox`. The interpreter is the absolute `python3` the caller
-/// has already gated on ([`python3_available`]).
+/// The interpreter is the absolute `python3` the caller has already gated on
+/// ([`python3_available`]).
 pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
-    let dir = plugins_root(home).join("inbox");
-    std::fs::create_dir_all(&dir).expect("mk the plugin dir");
-    std::fs::write(
-        dir.join("afkd-plugin.toml"),
-        "name = \"inbox\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+    plant_inbox(
+        &plugins_root(home).join("@local").join("inbox"),
+        "name = \"inbox\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
          source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
-         \n[[trigger]]\nkind = \"inbox\"\ndisplay_name = \"Inbox\"\n\
-         settings = [\"dir\", \"poll_interval\", \"max_attempts\"]\n\
-         required = [\"dir\"]\ndurations = [\"poll_interval\"]\n",
-    )
-    .expect("write the manifest");
+         \n[[handle]]\nname = \"Item\"\n\
+         \n[[kind]]\nname = \"inbox\"\nrole = \"trigger\"\nmain = true\nclaims = true\n\
+         \n  [[kind.setting]]\n  name = \"dir\"\n  type = \"string\"\n  required = true\n\
+         \n  [[kind.slot]]\n  name = \"on_run\"\n  \
+         param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"item\", type = \"Item\" } ]\n",
+        2,
+        poll_delay,
+    );
+}
+
+/// Write the `inbox` poller's `manifest` and program into `dir`; the program answers `hello`
+/// with `proto`. The one body behind [`plant_poller_plugin`] and its v1 twin.
+fn plant_inbox(dir: &Path, manifest: &str, proto: u8, poll_delay: Duration) {
+    std::fs::create_dir_all(dir).expect("mk the plugin dir");
+    std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("write the manifest");
     let exec = dir.join("afkd-inbox");
     std::fs::write(
         &exec,
@@ -1326,7 +1339,7 @@ for line in sys.stdin:
     call = request["call"]
     if call == "hello":
         watched = pathlib.Path(request["settings"]["dir"]).expanduser()
-        reply({{"ok": True, "proto": 1}})
+        reply({{"ok": True, "proto": {proto}}})
     elif call == "poll":
         time.sleep({delay})
         polls += 1
@@ -1349,6 +1362,44 @@ for line in sys.stdin:
     )
     .expect("write the plugin executable");
     std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+}
+
+/// The v1 config language's fixtures, for the suites not converted to v2 yet. The
+/// removal of v1 deletes this module and every caller it still has, so a straggler fails to
+/// compile rather than silently loading a language that no longer exists.
+pub(crate) mod v1 {
+    use super::*;
+
+    /// The v1 main config under a temp `$HOME` — `<config dir>/afkd.conf`, the default entry
+    /// while no `daemon.afkd` sits beside it (lang-v2 §21.3).
+    pub(crate) fn main_conf(home: &Path) -> PathBuf {
+        config_dir(home).join("afkd.conf")
+    }
+
+    /// [`super::dir_with_config`] for a v1 `config`: the controlled `$HOME`, seeded at
+    /// `<dir>/.config/afkd/afkd.conf`.
+    pub(crate) fn dir_with_config(config: &str) -> TempDir {
+        let dir = TempDir::new().expect("tempdir");
+        let conf = main_conf(dir.path());
+        std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
+        std::fs::write(&conf, config).expect("write default config");
+        dir
+    }
+
+    /// The proto 1 [`super::plant_poller_plugin`], at `plugins/inbox`, for the v1
+    /// `trigger inbox { dir "…" }` configs still driving it. Its dashboard noun is `Inbox`.
+    pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
+        plant_inbox(
+            &plugins_root(home).join("inbox"),
+            "name = \"inbox\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
+             source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
+             \n[[trigger]]\nkind = \"inbox\"\ndisplay_name = \"Inbox\"\n\
+             settings = [\"dir\", \"poll_interval\", \"max_attempts\"]\n\
+             required = [\"dir\"]\ndurations = [\"poll_interval\"]\n",
+            1,
+            poll_delay,
+        );
+    }
 }
 
 /// The fenced block a published page marks `<!-- example: NAME -->`, without its fence
@@ -1472,7 +1523,7 @@ pub(crate) fn bwrap_available() -> bool {
 /// guards). Non-panicking — it returns a bool and does not use `run_observing`'s
 /// asserts, so a denied-userns host degrades to a loud skip, not a failure.
 pub(crate) fn sandbox_confinement_usable() -> bool {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
@@ -1529,7 +1580,7 @@ pub(crate) fn skill_path(rel: &str) -> PathBuf {
 
 /// Turn `dir` into a git repo with one commit, so `HEAD` exists for
 /// `in_worktree HEAD`. Commits whatever already lives in `dir` (the seeded
-/// `afkd.conf` plus a seed file).
+/// config plus a seed file).
 pub(crate) fn git_init_repo(dir: &Path) {
     git_init(dir);
     std::fs::write(dir.join("seed.txt"), "seed\n").expect("write seed");

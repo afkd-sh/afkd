@@ -72,7 +72,7 @@ fn a_codex_config_validates() {
     // The card's proposed shape loads and validates clean: `worker codex` routes to a
     // registered provider (it used to fault as an unknown kind), and each documented
     // setting is recognized.
-    let dir = dir_with_config(&config_with(CODEXER));
+    let dir = v1::dir_with_config(&config_with(CODEXER));
     let out = run_subcommand(dir.path(), "validate");
     assert_eq!(
         out.status.code(),
@@ -88,7 +88,7 @@ fn an_unknown_codex_key_fails_validate_with_a_line_and_a_hint() {
     // A misspelling is rejected at load with the source line and a did-you-mean hint —
     // the provider's own `reject_unknown`, reached through the real binary.
     let agent = "\nagent codexer {\n  worker codex {\n    modle gpt-5.1-codex\n  }\n}\n";
-    let dir = dir_with_config(&config_with(agent));
+    let dir = v1::dir_with_config(&config_with(agent));
     let out = run_subcommand(dir.path(), "validate");
     assert_ne!(out.status.code(), Some(0), "an unknown key must fault");
     let text = format!(
@@ -111,7 +111,7 @@ fn a_claude_only_key_is_not_a_codex_setting() {
     // unknown-setting error", proven against the binary rather than the unit table.
     let agent =
         "\nagent codexer {\n  worker codex {\n    disallowed_tools \"Bash(git push *)\"\n  }\n}\n";
-    let dir = dir_with_config(&config_with(agent));
+    let dir = v1::dir_with_config(&config_with(agent));
     let out = run_subcommand(dir.path(), "validate");
     assert_ne!(out.status.code(), Some(0), "a claude-only key must fault");
     let text = format!(
@@ -155,7 +155,7 @@ fn doctor_fails_when_codex_is_absent_and_passes_with_a_stub() {
     // the same config twice, under two different `PATH`s. With a controlled `PATH`
     // holding no `codex`, doctor reports the CLI as a need and exits non-zero; add the
     // stub — which answers `--version` — and the same check passes.
-    let dir = dir_with_config(&config_with(CODEXER));
+    let dir = v1::dir_with_config(&config_with(CODEXER));
     let empty = tempfile::TempDir::new().expect("an empty PATH dir");
 
     let absent = run_subcommand_with_env(
@@ -212,7 +212,7 @@ const RUN_AGENT_BODY: &str =
 /// A controlled `$HOME`/root tempdir seeded with an interval-triggered service whose body
 /// runs a **codex** agent naming the bundled `telegram` skill.
 fn dir_for_pipeline() -> tempfile::TempDir {
-    let dir = dir_with_config("placeholder");
+    let dir = v1::dir_with_config("placeholder");
     let config = format!(
         r#"
         agent codexer {{
@@ -228,7 +228,7 @@ fn dir_for_pipeline() -> tempfile::TempDir {
         "#,
         root = dir.path().display(),
     );
-    std::fs::write(main_conf(dir.path()), config).expect("write config");
+    std::fs::write(v1::main_conf(dir.path()), config).expect("write config");
     dir
 }
 

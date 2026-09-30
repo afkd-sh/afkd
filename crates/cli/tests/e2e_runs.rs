@@ -42,7 +42,7 @@ const RUN_CMD: &str = "sleep 0.05";
 
 /// Start a daemon on a fresh home holding `config`, and wait for its control socket.
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -362,7 +362,7 @@ fn a_remotely_listed_pair_is_a_trace_argument() {
 
     // A second home: no daemon, no corpus of its own — so every cell below can only have
     // crossed the wire.
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let endpoint = format!("127.0.0.1:{port}");
@@ -416,7 +416,7 @@ fn a_home_with_no_run_corpus_answers_a_reason() {
     // No daemon has ever run here, so the state dir holds no `runs/` at all. The command says
     // so, naming the path it looked at, and exits 1 with nothing on stdout — the one shape it
     // refuses to print is a header with no rows under it.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let (code, out, err) = afkd(dir.path(), &["runs"]);

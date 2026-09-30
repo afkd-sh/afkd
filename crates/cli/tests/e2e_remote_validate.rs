@@ -97,7 +97,7 @@ fn daemon_config(port: u16) -> String {
 /// Start a daemon on a fresh home holding `config` plus the clean fragment, and wait for its
 /// control socket **and** its TCP endpoint.
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     write_sibling(dir.path(), FRAGMENT, CLEAN_FRAGMENT);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -170,7 +170,7 @@ fn drain(daemon: Daemon) {
 fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(&daemon_config(port));
-    let client = dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
+    let client = v1::dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
     let target = format!("@127.0.0.1:{port}");
 
     for (arm, clean) in [("as-seeded", true), ("include-broken", false)] {
@@ -255,7 +255,7 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
 fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(&daemon_config(port));
-    let client = dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
+    let client = v1::dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
     let target = format!("@127.0.0.1:{port}");
 
     // A version-skewed manifest under the daemon's own config directory, and a config row
@@ -337,7 +337,7 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
 
     // The client's home: a clean config of its own, plus the endpoint's password. It binds
     // nothing — only the daemon does.
-    let client = dir_with_config(&format!(
+    let client = v1::dir_with_config(&format!(
         "top {{\n  password \"{PASSWORD}\"\n}}\n\
          service client_only {{\n  trigger none {{}}\n  run {{ run_cmd \"true\" }}\n}}\n"
     ));
@@ -383,7 +383,7 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
 /// assertion lives in `args.rs` and neither proves the other.
 #[test]
 fn a_targeted_validate_refuses_a_positional_at_the_process_level() {
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     for args in [
         vec!["@orion", "validate", "some.conf"],
         vec!["validate", "some.conf", "@orion"],
@@ -439,7 +439,7 @@ fn a_targeted_validate_refuses_a_positional_at_the_process_level() {
 /// reach a daemon a developer happens to be running on this machine.
 #[test]
 fn an_unreachable_daemon_exits_one_and_prints_no_verdict() {
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     let (code, out, err) = afkd(dir.path(), &["@2001:db8::1", "validate"]);
     assert_eq!(code, Some(1), "an unreachable daemon fails at the dial");
     assert!(

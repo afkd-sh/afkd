@@ -46,7 +46,7 @@ const CONTROL_VERBS: [&[&str]; 5] = [
 /// Start a daemon on a fresh home holding `config`, and wait for its control socket. The
 /// prologue of every case below.
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -128,7 +128,7 @@ fn wait_for_status(dir: &std::path::Path, state: &str) -> bool {
 /// and the second interrupt is gated on the daemon's own drain notice so the two arrive as
 /// distinct events rather than coalescing.
 fn wedged_daemon_with(config: &str) -> (tempfile::TempDir, StreamingDaemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let daemon = spawn_headless_streaming(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -869,7 +869,7 @@ fn control_folds_the_operands_case_and_still_refuses_a_name_that_folds_to_nothin
 /// daemon. Swept over all five so a verb cannot quietly grow its own wording.
 #[test]
 fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service lunchbox::develop {
           trigger interval { every 1h }
@@ -908,7 +908,7 @@ fn every_control_verb_with_no_daemon_exits_one_with_the_pointer() {
 /// on every local address, `127.x` included).
 #[test]
 fn a_control_verb_at_an_unreachable_target_names_the_tcp_address() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service lunchbox::develop {
           trigger interval { every 1h }
@@ -972,7 +972,7 @@ fn control_over_a_gated_tcp_endpoint_uses_the_stored_password() {
         log(dir.path())
     );
 
-    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
     let target = format!("@127.0.0.1:{port}");
     let (code, out, err) = control(client.path(), &[&target, "stop", SVC]);
     assert_eq!(code, Some(0), "the gated stop succeeds; stderr=\n{err}");
@@ -1018,7 +1018,7 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
     );
 
     // A client home with no `top { password }` at all, and stdin on /dev/null.
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let endpoint = format!("127.0.0.1:{port}");
@@ -1062,7 +1062,7 @@ fn control_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
 /// is none here — so a refusal that fell through to the attach would exit 1 and be caught.
 #[test]
 fn a_control_verb_refuses_a_missing_or_surplus_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service lunchbox::develop {
           trigger interval { every 1h }
@@ -1122,7 +1122,7 @@ fn a_control_verbs_target_reads_the_same_either_side_of_the_verb() {
         log(dir.path())
     );
 
-    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
     let target = format!("@127.0.0.1:{port}");
     // The service is parked, so a stop is the idempotent case — repeatable, and identical
     // whichever order the two arguments were typed in.
@@ -1171,7 +1171,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
         log(dir.path())
     );
 
-    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
     let target = format!("@127.0.0.1:{port}");
     let local = control(dir.path(), &["reload"]);
     let remote = control(client.path(), &[&target, "reload"]);
@@ -1294,14 +1294,14 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
     );
     assert!(
         lines[0].contains("*.none")
-            && lines[0].starts_with(&format!("{}:", main_conf(dir.path()).display())),
+            && lines[0].starts_with(&format!("{}:", v1::main_conf(dir.path()).display())),
         "the warning names the config's own file; stderr=\n{err}"
     );
 
     // The applied arm carries them too: an edit that adds a service reconciles and swaps the
     // config, and its verdict comes out beside the same one warning.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         format!(
             "{WARNED_SERVICE}\nservice lunchbox::review {{\n  trigger interval {{ every 1h }}\n  \
              run {{ run_cmd \"true\" }}\n}}\n"
@@ -1347,7 +1347,7 @@ fn a_remote_reload_prints_the_daemons_warnings_not_the_clients() {
         log(dir.path())
     );
 
-    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
     let target = format!("@127.0.0.1:{port}");
     let (code, out, err) = control(client.path(), &[&target, "reload"]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
@@ -1360,7 +1360,7 @@ fn a_remote_reload_prints_the_daemons_warnings_not_the_clients() {
     );
     assert!(
         lines[0].contains("*.none")
-            && lines[0].starts_with(&format!("{}:", main_conf(dir.path()).display())),
+            && lines[0].starts_with(&format!("{}:", v1::main_conf(dir.path()).display())),
         "the warning names the daemon's file; stderr=\n{err}"
     );
     assert!(
@@ -1396,7 +1396,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
     );
 
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         "service lunchbox::develop { this is not valid afkd config",
     )
     .expect("rewrite the config to a malformed tree");
@@ -1429,7 +1429,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
 /// the attach would exit 1 and be caught.
 #[test]
 fn reload_refuses_a_surplus_positional() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service lunchbox::develop {
           trigger interval { every 1h }

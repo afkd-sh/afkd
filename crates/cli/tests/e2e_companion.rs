@@ -1,19 +1,18 @@
 //! End-to-end **companion plugins** against the real binary (ADR-0082 §1/§7): a controlled
 //! `$HOME`, a hand-placed (or really installed) companion, a headless daemon, and the one
-//! question the shape exists to answer — does naming a plugin in a `plugin NAME { … }` block
-//! make the daemon run it, and only then. Under a v2 config the answer moves (lang-v2
-//! §16.1/§16.4): installing a companion runs it, with settings from its
-//! `plugins/@scope/name.afkd`, and the `v2_*` legs below drive that half.
+//! question the shape exists to answer — does the daemon run it, told what, and for how
+//! long. Installing a companion runs it (lang-v2 §16.1): no config line names it, and its
+//! settings come from its own `plugins/@scope/name.afkd` (§16.4).
 //!
 //! `e2e_plugins.rs` drives the *provider* halves of the same protocol, and `e2e_install.rs`
 //! drives the verbs that place a tree; this suite is the lifecycle in between. Everything is
 //! observed the way an operator would see it: what the child wrote to disk, what the daemon
 //! log says, and whether a pid is still alive after the drain.
 //!
-//! The companions are python, so every leg **gates on `python3`** and skips loudly without
-//! it ([`python3_available`], the `e2e_pipeline` idiom) — a shell companion cannot open a
-//! unix socket, and leg 1's whole point is that the child reaches the daemon over the
-//! ordinary control wire with no new protocol.
+//! The companions are python, so every leg that runs one **gates on `python3`** and skips
+//! loudly without it ([`python3_available`], the `e2e_pipeline` idiom) — a shell companion
+//! cannot open a unix socket, and the install leg's whole point is that the child reaches
+//! the daemon over the ordinary control wire with no new protocol.
 //!
 //! The restart legs inject **millisecond** limits through the five `AFKD_COMPANION_*_MS`
 //! variables `Limits::from_env` reads — test-only, exactly as `AFKD_CONTROL_ACCEPT_MS` is —
@@ -30,50 +29,42 @@ use common::*;
 
 // --- fixtures ----------------------------------------------------------------------
 
-/// The companion's manifest: an `exec` one directory down (so the child's working directory
-/// is provably the *plugin* directory and not `exec`'s parent), and a `[config]` vocabulary
-/// rich enough to exercise every shape `settings_json` lowers — a required scalar, a
-/// repeatable key, a duration-typed key, a flag, and a value-carrying block whose own
-/// vocabulary a `[[config.block]]` declares.
-const COMPANION_MANIFEST: &str = "name = \"webui\"\nversion = \"0.1.0\"\nproto = 1\n\
-     shape = \"companion\"\nsource = \"/srv/webui\"\nexec = \"bin/webui\"\n\
-     \n[config]\nsettings = [\"port\", \"refresh\", \"allow\", \"title\", \"verbose\", \"tls\"]\n\
-     required = [\"port\"]\nrepeatable = [\"allow\"]\ndurations = [\"refresh\"]\n\
-     \n[[config.block]]\npath = \"tls\"\nsettings = [\"cert\"]\n";
+/// A `daemon.afkd` with one idle service and nothing about a companion: no config line
+/// names one (lang-v2 §16.1). The idle service makes the config a realistic whole rather than
+/// an empty file, and gives the daemon something to supervise while the child runs.
+const MAIN: &str = "package main\n\n\
+     tick :: service(interval) {\n  every 1h\n\n  on_run() {\n    $ true\n  }\n}\n";
 
-/// The `plugin webui { … }` block, with `port` at `port` — deliberately **not** a lone
-/// single-line key: a repeatable key written twice, a duration, a wide-glyph unicode scalar,
-/// a bare flag and a value-carrying nested block, so what crosses the `hello` wire is the
-/// tree that breaks a naive lowering.
-fn plugin_block(port: u16, refresh: &str) -> String {
+/// A proto 2 companion's manifest, `name`, with typed `[[config.setting]]`s covering each
+/// shape the `hello` JSON table maps: an int (`required`, or defaulted), a defaulted
+/// duration, a list, a string, a defaulted enum, a bool, and a string read from the
+/// daemon's environment. `exec` sits one directory down, so the child's working directory
+/// is provably the *plugin* directory and not `exec`'s parent.
+fn companion_manifest(name: &str, required: bool) -> String {
+    let port = match required {
+        true => "required = true",
+        false => "default = 8770",
+    };
     format!(
-        "plugin webui {{\n\
-         \x20 port {port}\n\
-         \x20 refresh {refresh}\n\
-         \x20 allow \"10.0.0.1\"\n\
-         \x20 allow \"::1\"\n\
-         \x20 title \"監視サービス — afkd\"\n\
-         \x20 verbose\n\
-         \x20 tls \"on\" {{ cert \"/etc/x.pem\" }}\n\
-         }}\n"
+        "name = \"{name}\"\nversion = \"0.2.0\"\nproto = 2\nshape = \"companion\"\n\
+         source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
+         \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\n{port}\n\
+         \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
+         \n[[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
+         \n[[config.setting]]\nname = \"title\"\ntype = \"string\"\n\
+         \n[[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
+         values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
+         \n[[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n\
+         \n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n"
     )
 }
 
-/// One idle service beside the companion, so the config is a realistic whole rather than a
-/// lone block — and so the daemon has something to supervise while the child runs.
-const IDLE_SERVICE: &str =
-    "service tick {\n  trigger interval { every 1h }\n  run { run_cmd \"true\" }\n}\n";
-
-/// A config naming the companion.
-fn config_with(port: u16, refresh: &str) -> String {
-    format!("{IDLE_SERVICE}{}", plugin_block(port, refresh))
-}
-
-/// Hand-place the companion at `<config dir>/plugins/webui/` with `body` as its program.
-fn place_companion(home: &Path, body: &str) {
-    let dir = plugins_root(home).join("webui");
+/// Hand-place a companion at `<config dir>/plugins/<name>/` with `manifest`, and `body` as
+/// its program.
+fn place_companion(home: &Path, name: &str, manifest: &str, body: &str) {
+    let dir = plugins_root(home).join(name);
     std::fs::create_dir_all(dir.join("bin")).expect("mk the plugin dir");
-    std::fs::write(dir.join("afkd-plugin.toml"), COMPANION_MANIFEST).expect("manifest");
+    std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("manifest");
     let exec = dir.join("bin").join("webui");
     std::fs::write(&exec, body).expect("exec");
     set_executable(&exec);
@@ -85,6 +76,33 @@ fn set_executable(path: &Path) {
     perms.set_mode(0o755);
     std::fs::set_permissions(path, perms).expect("chmod");
 }
+
+/// Write `<config dir>/plugins/<name>.afkd`, the file a companion reads (§16.4).
+fn write_plugin_file(home: &Path, name: &str, body: &str) {
+    let path = plugins_root(home).join(format!("{name}.afkd"));
+    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the scope dir");
+    std::fs::write(path, body).expect("write the plugin file");
+}
+
+/// A realistic `plugins/@local/webui.afkd`: a comment, a two-item list with an IPv6
+/// address, a wide-glyph title with an escaped line break, an enum word, a bool, and a
+/// token read from the daemon's environment — with `port` at `port` and `refresh` as
+/// written.
+fn webui_file(port: u16, refresh: &str) -> String {
+    format!(
+        "// ~/.config/afkd/plugins/@local/webui.afkd\n\
+         port    {port}\n\
+         refresh {refresh}\n\
+         allow   [ \"10.0.0.1\", \"::1\" ]\n\
+         title   \"監視サービス — afkd\\n第二行\"\n\
+         theme   light\n\
+         verbose true\n\
+         token   env.WEBUI_TOKEN\n"
+    )
+}
+
+/// The token [`webui_file`] reads from the daemon's environment.
+const WEBUI_TOKEN: (&str, &str) = ("WEBUI_TOKEN", "d6f1c0de-トークン");
 
 /// The cooperative companion: it answers `hello` in the protocol it was greeted in, **attaches to the socket the daemon told
 /// it about** as any control client does (ADR-0060), appends everything it learned to
@@ -149,8 +167,8 @@ fn wait_for_hellos(home: &Path, want: usize, budget: Duration) -> Vec<serde_json
 ///
 /// Counting rather than `contains`, because the reload legs need a barrier that distinguishes
 /// the *n*th reload from the one before it: every applied reload whose only edit was a
-/// `plugin` block narrates the same all-zero summary, so a `contains` on the sentence is
-/// satisfied by the previous phase and would let the next read race the SIGHUP.
+/// plugin's settings file narrates the same all-zero summary, so a `contains` on the sentence
+/// is satisfied by the previous phase and would let the next read race the SIGHUP.
 fn wait_for_daemon_log_count(home: &Path, needle: &str, want: usize, budget: Duration) -> String {
     let deadline = std::time::Instant::now() + budget;
     loop {
@@ -187,77 +205,6 @@ const FAST_LIMITS: [(&str, &str); 5] = [
 // --- the legs ----------------------------------------------------------------------
 
 #[test]
-fn a_configured_companion_is_started_and_told_where_the_socket_is() {
-    // The daemon spawns the child, hands it its name, its lowered
-    // settings and the socket it just bound, and the child reaches the daemon over the
-    // ordinary control wire — the welcome frame `afkd top` gets, with no new protocol.
-    if !python3_available() {
-        eprintln!("skipping: python3 is not on PATH, and the companion is python");
-        return;
-    }
-    let dir = dir_with_config(&config_with(8770, "1m"));
-    place_companion(dir.path(), &cooperative_companion());
-
-    let daemon = spawn_headless_streaming(dir.path(), &[]);
-    assert!(
-        daemon.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(20)),
-        "the daemon never reached its banner"
-    );
-    let seen = wait_for_hellos(dir.path(), 1, Duration::from_secs(20));
-    daemon.signal(libc::SIGINT);
-    let out = daemon.reap(Duration::from_secs(20));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-
-    assert_eq!(
-        seen.len(),
-        1,
-        "the companion never got its `hello`:\n{stderr}"
-    );
-    let hello = &seen[0]["hello"];
-    assert_eq!(hello["call"], "hello");
-    assert_eq!(hello["proto"], 1);
-    assert_eq!(hello["name"], "webui", "its own name crosses: {hello}");
-    assert_eq!(
-        hello["socket"].as_str().map(Path::new),
-        Some(socket_path(dir.path()).as_path()),
-        "the socket is the one the daemon bound, passed as data: {hello}"
-    );
-    // The lowering, in full: the required scalar, the repeatable key as an array at count 2,
-    // the declared duration canonicalized, the wide-glyph scalar intact, the flag as `true`,
-    // and the value-carrying block as an object under `@value`.
-    assert_eq!(
-        hello["settings"],
-        serde_json::json!({
-            "port": "8770",
-            "refresh": "60000ms",
-            "allow": ["10.0.0.1", "::1"],
-            "title": "監視サービス — afkd",
-            "verbose": true,
-            "tls": {"@value": "on", "cert": "/etc/x.pem"},
-        }),
-        "the block's tree is lowered the way a provider's settings are"
-    );
-    // …and the socket really is a daemon: the child's attach was welcomed.
-    assert_eq!(
-        seen[0]["welcome"]["afkd"], "welcome",
-        "the companion's own attach was not welcomed: {}",
-        seen[0]["welcome"]
-    );
-
-    // The banner names the companion, so an operator sees the set at boot.
-    assert!(
-        stderr.contains("supervising 1 service(s), 1 companion(s)"),
-        "the boot banner must name the companion set:\n{stderr}"
-    );
-    // The daemon log carries the lifecycle by name, which is the companion's only sink.
-    let log = std::fs::read_to_string(daemon_log(dir.path())).expect("daemon log");
-    assert!(
-        log.contains("companion webui: started"),
-        "the daemon log never named the start:\n{log}"
-    );
-}
-
-#[test]
 fn a_clean_drain_closes_the_companions_stdin_and_reaps_it() {
     // Shutdown closes stdin **first** — the companion's chance to close its listener —
     // and no companion outlives the daemon. Both halves, because either alone is satisfied
@@ -267,8 +214,13 @@ fn a_clean_drain_closes_the_companions_stdin_and_reaps_it() {
         eprintln!("skipping: python3 is not on PATH, and the companion is python");
         return;
     }
-    let dir = dir_with_config(&config_with(8770, "1m"));
-    place_companion(dir.path(), &cooperative_companion());
+    let dir = dir_with_config(MAIN);
+    place_companion(
+        dir.path(),
+        "@acme/webui",
+        &companion_manifest("@acme/webui", false),
+        &cooperative_companion(),
+    );
 
     let daemon = spawn_headless_streaming(dir.path(), &[]);
     let seen = wait_for_hellos(dir.path(), 1, Duration::from_secs(20));
@@ -296,7 +248,7 @@ fn a_clean_drain_closes_the_companions_stdin_and_reaps_it() {
     );
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("daemon log");
     assert!(
-        log.contains("companion webui: stopped (eof)"),
+        log.contains("companion @acme/webui: stopped (eof)"),
         "the log must say it went on the EOF, not on the grace expiring:\n{log}"
     );
 }
@@ -310,11 +262,13 @@ fn a_companion_that_keeps_exiting_is_restarted_then_parked() {
         eprintln!("skipping: python3 is not on PATH, and the companion is python");
         return;
     }
-    let dir = dir_with_config(&config_with(8770, "1m"));
+    let dir = dir_with_config(MAIN);
     // Appends one line and leaves — never answering `hello`, which is the realistic shape of
     // a companion whose listener cannot bind.
     place_companion(
         dir.path(),
+        "@acme/webui",
+        &companion_manifest("@acme/webui", false),
         "#!/usr/bin/env python3\n\
          import os\n\
          with open(os.path.join(os.environ['HOME'], 'attempts.log'), 'a') as f:\n\
@@ -326,7 +280,7 @@ fn a_companion_that_keeps_exiting_is_restarted_then_parked() {
     let daemon = spawn_headless_streaming_with_env(dir.path(), &[], &FAST_LIMITS);
     let log = wait_for_daemon_log(
         dir.path(),
-        "companion webui: parked",
+        "companion @acme/webui: parked",
         Duration::from_secs(30),
     );
     let attempts = |home: &Path| {
@@ -344,7 +298,7 @@ fn a_companion_that_keeps_exiting_is_restarted_then_parked() {
     let out = daemon.reap(Duration::from_secs(20));
 
     assert!(
-        log.contains("companion webui: parked"),
+        log.contains("companion @acme/webui: parked"),
         "the daemon never parked it:\n{log}"
     );
     assert!(
@@ -378,210 +332,21 @@ fn a_companion_that_keeps_exiting_is_restarted_then_parked() {
 }
 
 #[test]
-fn an_unnamed_companion_is_never_spawned_and_nothing_lands_on_path() {
-    if !python3_available() {
-        eprintln!("skipping: python3 is not on PATH, and the companion is python");
-        return;
-    }
-    // A config with no `plugin` block at all — everything else identical to leg 1's.
-    let dir = dir_with_config(IDLE_SERVICE);
-
-    // Installed through the real verb, so this is what an operator's disk looks like.
-    let source = dir.path().join("sources").join("webui");
-    std::fs::create_dir_all(source.join("bin")).expect("mk source");
-    std::fs::write(source.join("afkd-plugin.toml"), COMPANION_MANIFEST).expect("manifest");
-    let exec = source.join("bin").join("webui");
-    std::fs::write(&exec, cooperative_companion()).expect("exec");
-    set_executable(&exec);
-    let installed = run_subcommand_args(dir.path(), &["install", "sources/webui"]);
-    assert_eq!(
-        installed.status.code(),
-        Some(0),
-        "{}{}",
-        String::from_utf8_lossy(&installed.stdout),
-        String::from_utf8_lossy(&installed.stderr)
-    );
-    let on_path: Vec<String> = std::fs::read_dir(dir.path().join(".local").join("bin"))
-        .map(|entries| {
-            entries
-                .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect()
-        })
-        .unwrap_or_default();
-    assert!(
-        on_path.is_empty(),
-        "`afkd install` placed {on_path:?} in ~/.local/bin; nothing may go there"
-    );
-
-    let daemon = spawn_headless_streaming(dir.path(), &[]);
-    assert!(
-        daemon.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(20)),
-        "the daemon never reached its banner"
-    );
-    // A window several times wider than the one leg 1's child needed to write its record.
-    std::thread::sleep(Duration::from_secs(2));
-    daemon.signal(libc::SIGINT);
-    let out = daemon.reap(Duration::from_secs(20));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-
-    assert!(
-        !dir.path().join("hello.jsonl").exists(),
-        "an installed companion no `plugin` block names was spawned anyway:\n{stderr}"
-    );
-    assert!(
-        stderr.contains("supervising 1 service(s) - Ctrl-C to stop"),
-        "with no companion the banner stays byte-identical:\n{stderr}"
-    );
-    let log = std::fs::read_to_string(daemon_log(dir.path())).unwrap_or_default();
-    assert!(
-        !log.contains("companion"),
-        "nothing about a companion reaches the log either:\n{log}"
-    );
-    // And the positive control for the fixture: the very same tree, once a block names it,
-    // does start — so the absence above is the config's doing and not a broken companion.
-    // Installed unscoped, it is `@local/webui` (lang-v2 §16.2), and the block says so.
-    let named = config_with(8770, "1m").replace("plugin webui {", "plugin @local/webui {");
-    std::fs::write(main_conf(dir.path()), named).expect("rewrite the config");
-    let daemon = spawn_headless_streaming(dir.path(), &[]);
-    let seen = wait_for_hellos(dir.path(), 1, Duration::from_secs(20));
-    daemon.signal(libc::SIGINT);
-    let out = daemon.reap(Duration::from_secs(20));
-    assert_eq!(
-        seen.len(),
-        1,
-        "the same installed companion starts once a block names it: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-}
-
-#[test]
-fn a_reload_starts_stops_and_restarts_companions_to_match_the_config() {
-    // A settings change restarts the child, a
-    // spelling-only duration change does not, a removed block stops it, and a re-added block
-    // starts a fresh one. Each phase is a real SIGHUP through `headless_reload`, not a unit
-    // call on `reconcile`.
-    if !python3_available() {
-        eprintln!("skipping: python3 is not on PATH, and the companion is python");
-        return;
-    }
-    let dir = dir_with_config(&config_with(8770, "1m"));
-    place_companion(dir.path(), &cooperative_companion());
-
-    let daemon = spawn_headless_streaming(dir.path(), &[]);
-    let seen = wait_for_hellos(dir.path(), 1, Duration::from_secs(20));
-    assert_eq!(seen.len(), 1, "the companion never started");
-    let first = seen[0]["pid"].as_i64().expect("pid") as i32;
-
-    let reload = |body: String| {
-        std::fs::write(main_conf(dir.path()), body).expect("rewrite the config");
-        daemon.signal(libc::SIGHUP);
-    };
-
-    // (a) A changed value **restarts** it, and the new settings cross.
-    reload(config_with(8771, "1m"));
-    let seen = wait_for_hellos(dir.path(), 2, Duration::from_secs(20));
-    assert_eq!(seen.len(), 2, "the port change did not restart the child");
-    assert_eq!(seen[1]["hello"]["settings"]["port"], "8771");
-    let second = seen[1]["pid"].as_i64().expect("pid") as i32;
-    assert_ne!(second, first, "a restart is a new child");
-    assert!(
-        wait_for_daemon_log(
-            dir.path(),
-            "companion `webui` restarted",
-            Duration::from_secs(10)
-        )
-        .contains("companion `webui` restarted (settings changed)"),
-        "the reload must narrate the restart"
-    );
-
-    // (b) A **spelling-only** change on a manifest-declared duration key is not a change:
-    //     `1m` rewritten `60s` must leave the child exactly where it is. The barrier is the
-    //     *second* reload summary in the log — a reload the daemon has demonstrably finished
-    //     — so "no third hello" is read after the fact rather than racing the SIGHUP.
-    reload(config_with(8771, "60s"));
-    let log = wait_for_daemon_log_count(
-        dir.path(),
-        "reload: Config reloaded",
-        2,
-        Duration::from_secs(20),
-    );
-    assert!(
-        log.matches("reload: Config reloaded").count() >= 2,
-        "the daemon never finished the second reload:\n{log}"
-    );
-    assert_eq!(
-        hellos(dir.path()).len(),
-        2,
-        "`1m` rewritten `60s` restarted the child; it is the same value"
-    );
-    assert!(
-        proc_live(second),
-        "and the same child is still the one running"
-    );
-    assert_eq!(
-        log.matches("companion `webui` restarted").count(),
-        1,
-        "only the port change restarted it:\n{log}"
-    );
-
-    // (c) The block removed **stops** it.
-    reload(IDLE_SERVICE.to_string());
-    let log = wait_for_daemon_log(
-        dir.path(),
-        "companion `webui` stopped",
-        Duration::from_secs(20),
-    );
-    assert!(
-        log.contains("companion `webui` stopped (no longer configured)"),
-        "the reload must narrate the stop:\n{log}"
-    );
-    let gone = std::time::Instant::now() + Duration::from_secs(10);
-    while proc_live(second) && std::time::Instant::now() < gone {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(
-        !proc_live(second),
-        "a companion whose block left the config is still running"
-    );
-
-    // (d) …and re-adding it **starts** a fresh one. Without this leg a block *added* to a
-    //     config that had none never goes through the reload wiring at all.
-    reload(config_with(8772, "1m"));
-    let seen = wait_for_hellos(dir.path(), 3, Duration::from_secs(20));
-    daemon.signal(libc::SIGINT);
-    let out = daemon.reap(Duration::from_secs(20));
-    let stderr = String::from_utf8_lossy(&out.stderr);
-
-    assert_eq!(
-        seen.len(),
-        3,
-        "the re-added block started nothing:\n{stderr}"
-    );
-    assert_eq!(seen[2]["hello"]["settings"]["port"], "8772");
-    let third = seen[2]["pid"].as_i64().expect("pid") as i32;
-    assert!(
-        third != first && third != second,
-        "the re-add is a genuinely new child, not a resurrected pid"
-    );
-    assert!(
-        stderr.contains("companion `webui` started"),
-        "the reload must narrate the start:\n{stderr}"
-    );
-}
-
-#[test]
 fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
     // A `hello` reply declaring a protocol this build does not speak is a
     // start failure naming **both** versions — the half that tells the author which build to
-    // target — the child's group is ended, and the daemon itself stays up.
+    // target — the child's group is ended, and the daemon itself stays up. The companion is
+    // greeted in proto 2 and answers in proto 1, the skew a companion built for an older afkd
+    // has.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the companion is python");
         return;
     }
-    let dir = dir_with_config(&config_with(8770, "1m"));
+    let dir = dir_with_config(MAIN);
     place_companion(
         dir.path(),
+        "@acme/webui",
+        &companion_manifest("@acme/webui", false),
         "#!/usr/bin/env python3\n\
          import json, os, sys, time\n\
          sys.stdin.readline()\n\
@@ -589,7 +354,7 @@ fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
          \x20   f.write(str(os.getpid()) + '\\n')\n\
          \x20   f.flush()\n\
          \x20   os.fsync(f.fileno())\n\
-         sys.stdout.write(json.dumps({'ok': True, 'proto': 2}) + '\\n')\n\
+         sys.stdout.write(json.dumps({'ok': True, 'proto': 1}) + '\\n')\n\
          sys.stdout.flush()\n\
          time.sleep(600)\n",
     );
@@ -597,7 +362,7 @@ fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
     let daemon = spawn_headless_streaming_with_env(dir.path(), &[], &FAST_LIMITS);
     let log = wait_for_daemon_log(
         dir.path(),
-        "companion webui: parked",
+        "companion @acme/webui: parked",
         Duration::from_secs(30),
     );
     let pids: Vec<i32> = std::fs::read_to_string(dir.path().join("pid.txt"))
@@ -610,11 +375,11 @@ fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
     let stderr = String::from_utf8_lossy(&out.stderr);
 
     assert!(
-        log.contains("companion webui: start failed"),
+        log.contains("companion @acme/webui: start failed"),
         "a skewed `hello` reply is a start failure:\n{log}"
     );
     assert!(
-        log.contains("plugin protocol 2") && log.contains("this afkd speaks 1"),
+        log.contains("plugin protocol 1") && log.contains("this afkd speaks 2"),
         "the sentence must name both versions:\n{log}"
     );
     assert_eq!(
@@ -636,96 +401,25 @@ fn a_companion_that_answers_with_the_wrong_proto_is_refused() {
     assert_eq!(out.status.code(), Some(0), "and drain cleanly:\n{stderr}");
 }
 
-// --- v2: installing runs it ----------------------------------------------------------
-
-/// A v2 `daemon.afkd` with one idle service and nothing about a companion: under v2 no
-/// config line names one (lang-v2 §16.1).
-const V2_MAIN: &str = "package main\n\n\
-     tick :: service(interval) {\n  every 1h\n\n  on_run() {\n    $ true\n  }\n}\n";
-
-/// A proto 2 companion's manifest, `name`, with typed `[[config.setting]]`s covering each
-/// shape the `hello` JSON table maps: an int (`required`, or defaulted), a defaulted
-/// duration, a list, a string, a defaulted enum, a bool, and a string read from the
-/// daemon's environment.
-fn v2_manifest(name: &str, required: bool) -> String {
-    let port = match required {
-        true => "required = true",
-        false => "default = 8770",
-    };
-    format!(
-        "name = \"{name}\"\nversion = \"0.2.0\"\nproto = 2\nshape = \"companion\"\n\
-         source = \"/srv/webui\"\nexec = \"bin/webui\"\n\
-         \n[[config.setting]]\nname = \"port\"\ntype = \"int\"\n{port}\n\
-         \n[[config.setting]]\nname = \"refresh\"\ntype = \"duration\"\ndefault = \"30s\"\n\
-         \n[[config.setting]]\nname = \"allow\"\ntype = \"list[string]\"\n\
-         \n[[config.setting]]\nname = \"title\"\ntype = \"string\"\n\
-         \n[[config.setting]]\nname = \"theme\"\ntype = \"enum\"\n\
-         values = [\"dark\", \"light\"]\ndefault = \"dark\"\n\
-         \n[[config.setting]]\nname = \"verbose\"\ntype = \"bool\"\n\
-         \n[[config.setting]]\nname = \"token\"\ntype = \"string\"\n"
-    )
-}
-
-/// A home whose config directory holds [`V2_MAIN`] and nothing else.
-fn v2_home() -> tempfile::TempDir {
-    let home = tempfile::TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
-    std::fs::write(daemon_afkd(home.path()), V2_MAIN).expect("write daemon.afkd");
-    home
-}
-
-/// Hand-place a companion at `<config dir>/plugins/<name>/` with `manifest` and the
-/// [`cooperative_companion`] as its program.
-fn place_v2_companion(home: &Path, name: &str, manifest: &str) {
-    let dir = plugins_root(home).join(name);
-    std::fs::create_dir_all(dir.join("bin")).expect("mk the plugin dir");
-    std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("manifest");
-    let exec = dir.join("bin").join("webui");
-    std::fs::write(&exec, cooperative_companion()).expect("exec");
-    set_executable(&exec);
-}
-
-/// Write `<config dir>/plugins/<name>.afkd`, the file a v2 companion reads (§16.4).
-fn write_plugin_file(home: &Path, name: &str, body: &str) {
-    let path = plugins_root(home).join(format!("{name}.afkd"));
-    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the scope dir");
-    std::fs::write(path, body).expect("write the plugin file");
-}
-
-/// A realistic `plugins/@local/webui.afkd`: a comment, a two-item list with an IPv6
-/// address, a wide-glyph title with an escaped line break, an enum word, a bool, and a
-/// token read from the daemon's environment — with `port` at `port` and `refresh` as
-/// written.
-fn webui_file(port: u16, refresh: &str) -> String {
-    format!(
-        "// ~/.config/afkd/plugins/@local/webui.afkd\n\
-         port    {port}\n\
-         refresh {refresh}\n\
-         allow   [ \"10.0.0.1\", \"::1\" ]\n\
-         title   \"監視サービス — afkd\\n第二行\"\n\
-         theme   light\n\
-         verbose true\n\
-         token   env.WEBUI_TOKEN\n"
-    )
-}
-
-/// The token [`webui_file`] reads from the daemon's environment.
-const WEBUI_TOKEN: (&str, &str) = ("WEBUI_TOKEN", "d6f1c0de-トークン");
-
 #[test]
-fn a_v2_companion_starts_on_install_with_its_manifest_defaults() {
-    // Installed and no file: it runs, and its `hello` carries the manifest's defaults typed
-    // — the unwritten keys with no default absent. Removing the install stops it on the next
-    // reload: under v2 the install set is the configuration.
+fn a_companion_starts_on_install_with_its_manifest_defaults() {
+    // Installed and no file: it runs, is told where the daemon's socket is, and its `hello`
+    // carries the manifest's defaults typed — the unwritten keys with no default absent. The
+    // child reaches the daemon over the ordinary control wire, the welcome frame `afkd top`
+    // gets, with no new protocol. Removing the install stops it on the next reload, and
+    // putting it back starts a fresh child on the one after: the install set is the
+    // configuration.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the companion is python");
         return;
     }
-    let home = v2_home();
-    place_v2_companion(
+    let home = dir_with_config(MAIN);
+    let manifest = companion_manifest("@acme/webui", false);
+    place_companion(
         home.path(),
         "@acme/webui",
-        &v2_manifest("@acme/webui", false),
+        &manifest,
+        &cooperative_companion(),
     );
 
     let daemon = spawn_headless_streaming(home.path(), &[]);
@@ -740,11 +434,17 @@ fn a_v2_companion_starts_on_install_with_its_manifest_defaults() {
         "the installed companion never got its `hello`"
     );
     let hello = &seen[0]["hello"];
+    assert_eq!(hello["call"], "hello");
     assert_eq!(
         hello["name"], "@acme/webui",
         "its install name crosses: {hello}"
     );
     assert_eq!(hello["proto"], 2);
+    assert_eq!(
+        hello["socket"].as_str().map(Path::new),
+        Some(socket_path(home.path()).as_path()),
+        "the socket is the one the daemon bound, passed as data: {hello}"
+    );
     assert_eq!(
         hello["settings"],
         serde_json::json!({"port": 8770, "refresh": 30000, "theme": "dark"}),
@@ -770,6 +470,23 @@ fn a_v2_companion_starts_on_install_with_its_manifest_defaults() {
     while proc_live(pid) && std::time::Instant::now() < gone {
         std::thread::sleep(Duration::from_millis(20));
     }
+    let stopped = !proc_live(pid);
+
+    // Put back, then reloaded: a fresh child starts. Without this leg a companion *added* to
+    // a running daemon never goes through the reload wiring at all.
+    place_companion(
+        home.path(),
+        "@acme/webui",
+        &manifest,
+        &cooperative_companion(),
+    );
+    daemon.signal(libc::SIGHUP);
+    let seen = wait_for_hellos(home.path(), 2, Duration::from_secs(20));
+    let restarted = wait_for_daemon_log(
+        home.path(),
+        "companion `@acme/webui` started",
+        Duration::from_secs(10),
+    );
     daemon.signal(libc::SIGINT);
     let out = daemon.reap(Duration::from_secs(20));
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -786,12 +503,26 @@ fn a_v2_companion_starts_on_install_with_its_manifest_defaults() {
         log.contains("companion `@acme/webui` stopped (no longer configured)"),
         "the reload must narrate the stop:\n{log}"
     );
-    assert!(!proc_live(pid), "an uninstalled companion is still running");
+    assert!(stopped, "an uninstalled companion is still running");
+    assert_eq!(
+        seen.len(),
+        2,
+        "the reinstalled companion started nothing:\n{stderr}"
+    );
+    assert_ne!(
+        seen[1]["pid"].as_i64().expect("pid") as i32,
+        pid,
+        "the reinstall is a genuinely new child, not a resurrected pid"
+    );
+    assert!(
+        restarted.contains("companion `@acme/webui` started"),
+        "the reload must narrate the start:\n{restarted}"
+    );
     assert_eq!(out.status.code(), Some(0), "a clean drain:\n{stderr}");
 }
 
 #[test]
-fn a_v2_companion_reads_its_settings_file_and_restarts_when_it_changes() {
+fn a_companion_reads_its_settings_file_and_restarts_when_it_changes() {
     // Installed through the real verb — unscoped, so `@local/webui` — and configured by
     // `plugins/@local/webui.afkd`. The file's values cross typed; a respelled duration
     // under a new comment is the same value and bounces nothing; a changed port restarts it.
@@ -799,10 +530,14 @@ fn a_v2_companion_reads_its_settings_file_and_restarts_when_it_changes() {
         eprintln!("skipping: python3 is not on PATH, and the companion is python");
         return;
     }
-    let home = v2_home();
+    let home = dir_with_config(MAIN);
     let source = home.path().join("sources").join("webui");
     std::fs::create_dir_all(source.join("bin")).expect("mk source");
-    std::fs::write(source.join("afkd-plugin.toml"), v2_manifest("webui", true)).expect("manifest");
+    std::fs::write(
+        source.join("afkd-plugin.toml"),
+        companion_manifest("webui", true),
+    )
+    .expect("manifest");
     let exec = source.join("bin").join("webui");
     std::fs::write(&exec, cooperative_companion()).expect("exec");
     set_executable(&exec);
@@ -900,14 +635,15 @@ fn a_v2_companion_reads_its_settings_file_and_restarts_when_it_changes() {
 }
 
 #[test]
-fn a_v2_companion_missing_a_required_key_is_refused() {
+fn a_companion_missing_a_required_key_is_refused() {
     // `port` is required: with no file, and with a file that leaves it out, `validate`
     // names it and the daemon refuses to start — nothing is spawned.
-    let home = v2_home();
-    place_v2_companion(
+    let home = dir_with_config(MAIN);
+    place_companion(
         home.path(),
         "@acme/webui",
-        &v2_manifest("@acme/webui", true),
+        &companion_manifest("@acme/webui", true),
+        &cooperative_companion(),
     );
 
     let out = run_subcommand(home.path(), "validate");
@@ -957,17 +693,18 @@ fn a_v2_companion_missing_a_required_key_is_refused() {
 }
 
 #[test]
-fn an_orphan_v2_plugin_file_is_a_warning_and_ignored() {
+fn an_orphan_plugin_file_is_a_warning_and_ignored() {
     // A file for a plugin nobody installed, and one for a companion with no config schema:
     // each is a warning, never an error, and ignored — the schema-less companion still runs,
     // told nothing, and the orphan starts nothing.
-    let home = v2_home();
+    let home = dir_with_config(MAIN);
     write_plugin_file(home.path(), "@acme/ghost", "haunt true\n");
-    place_v2_companion(
+    place_companion(
         home.path(),
         "@acme/bare",
         "name = \"@acme/bare\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"companion\"\n\
          source = \"/srv/bare\"\nexec = \"bin/webui\"\n",
+        &cooperative_companion(),
     );
     write_plugin_file(home.path(), "@acme/bare", "volume 3\ntitle \"監視\"\n");
 

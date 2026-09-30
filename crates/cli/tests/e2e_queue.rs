@@ -30,7 +30,7 @@ const LANE: &str = "ops::heavy";
 
 /// Start a daemon on a fresh home holding `config`, and wait for its control socket.
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -43,7 +43,7 @@ fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
 /// (a run that cannot finish): its teardown has to force the quit, and the second interrupt is
 /// gated on the daemon's own drain notice so the two arrive as distinct events.
 fn wedged_daemon_with(config: &str) -> (tempfile::TempDir, StreamingDaemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let daemon = spawn_headless_streaming(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -354,7 +354,7 @@ fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
     assert_eq!(out, "3", "the read did not follow the lane");
     // …while the file the daemon was started from still says 1, which is what makes the read
     // above a runtime read rather than a config read.
-    let on_disk = std::fs::read_to_string(main_conf(dir.path())).expect("read the config");
+    let on_disk = std::fs::read_to_string(v1::main_conf(dir.path())).expect("read the config");
     assert!(
         on_disk.contains("parallelism 1"),
         "the config was rewritten — the verb must touch no file; config=\n{on_disk}"
@@ -702,7 +702,7 @@ fn a_queues_target_reads_the_same_either_side_of_the_verb() {
         log(dir.path())
     );
 
-    let client = dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
     let target = format!("@127.0.0.1:{port}");
     // An absolute set is idempotent, so the two invocations are comparable: whichever order
     // the three arguments are typed in, the lane ends up at 2 and says so.
@@ -757,7 +757,7 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
     );
 
     // A client home with no `top { password }` at all.
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let endpoint = format!("127.0.0.1:{port}");
@@ -832,7 +832,7 @@ fn queue_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
         log(dir.path())
     );
 
-    let client = dir_with_config(
+    let client = v1::dir_with_config(
         "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
     );
     let endpoint = format!("127.0.0.1:{port}");
@@ -940,7 +940,7 @@ fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
 /// host answers on every local address, `127.x` included).
 #[test]
 fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         queue ops::heavy { parallelism 1 }
 
@@ -999,7 +999,7 @@ fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
 /// fault the run raises when it loads that file, which names the file rather than a lane.
 #[test]
 fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         queue ops::heavy { parallelism 1 }
 

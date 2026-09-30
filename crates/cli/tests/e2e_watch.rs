@@ -25,7 +25,7 @@ use common::*;
 /// the change ourselves and wait on the marker, then drain cleanly on interrupt.
 #[test]
 fn watch_trigger_runs_when_a_watched_path_changes() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger fswatch {
@@ -84,7 +84,7 @@ fn watch_trigger_runs_when_a_watched_path_changes() {
 /// then repeatedly rewritten until the marker appears.
 #[test]
 fn watch_trigger_runs_on_modify_of_an_existing_file() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger fswatch {
@@ -140,7 +140,7 @@ fn watch_trigger_runs_on_modify_of_an_existing_file() {
 /// window. Proven by the sentinel's *absence*, then a clean drain on interrupt.
 #[test]
 fn watch_trigger_ignores_changes_outside_the_watched_paths() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger fswatch {

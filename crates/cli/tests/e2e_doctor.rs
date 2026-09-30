@@ -76,7 +76,7 @@ fn daemon_config(port: u16) -> String {
 /// Start a daemon on a fresh home holding `config` with `PATH` pinned to `bin`, and wait for
 /// its control socket **and** its TCP endpoint.
 fn daemon_with(config: &str, bin: &std::path::Path) -> (tempfile::TempDir, Daemon) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let daemon = spawn_headless_with_env(dir.path(), &[], &[("PATH", &bin.display().to_string())]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -185,7 +185,7 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
         // PATH — the same host, so every row is answering the same question.
         let (local_code, local_out, local_err) = afkd(dir.path(), bin.path(), &["doctor"]);
         // …and the remote one, from a home that knows only the endpoint's password.
-        let client = dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
+        let client = v1::dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
         let (remote_code, remote_out, remote_err) = afkd(
             client.path(),
             bin.path(),
@@ -240,7 +240,7 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
 
     // The client's home: the same config (so its local pass asks the same question) plus the
     // endpoint's password. It binds nothing — only the daemon does.
-    let client = dir_with_config(&format!(
+    let client = v1::dir_with_config(&format!(
         "top {{\n  password \"{PASSWORD}\"\n}}\n{CONFIG_BODY}"
     ));
 
@@ -286,7 +286,7 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
 /// assertion lives in `args.rs` and neither proves the other.
 #[test]
 fn a_targeted_doctor_refuses_a_positional_at_the_process_level() {
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     for args in [
         vec!["@orion", "doctor", "some.conf"],
         vec!["doctor", "some.conf", "@orion"],
@@ -340,7 +340,7 @@ fn a_targeted_doctor_refuses_a_positional_at_the_process_level() {
 /// accidentally reach a daemon a developer happens to be running on this machine.
 #[test]
 fn a_remote_doctor_at_an_unreachable_daemon_exits_one_and_prints_no_report() {
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     let (code, out, err) = afkd(dir.path(), dir.path(), &["@2001:db8::1", "doctor"]);
     assert_eq!(code, Some(1), "an unreachable daemon fails at the dial");
     assert_ne!(
@@ -382,7 +382,8 @@ fn an_unauthenticated_endpoint_refuses_a_remote_doctor_but_not_a_remote_status()
         ),
         stub.path(),
     );
-    let client = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let client =
+        v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     let target = format!("@127.0.0.1:{port}");
 
     let (code, out, err) = afkd(client.path(), stub.path(), &[&target, "doctor"]);

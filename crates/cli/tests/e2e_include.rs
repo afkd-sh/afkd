@@ -28,7 +28,7 @@ fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
 /// include was spliced and executed end-to-end.
 #[test]
 fn included_definitions_are_spliced_and_run() {
-    let dir = dir_with_config(r#"include "extra.conf""#);
+    let dir = v1::dir_with_config(r#"include "extra.conf""#);
     write_sibling(
         dir.path(),
         "extra.conf",
@@ -82,7 +82,7 @@ fn a_drop_in_directory_is_spliced_in_byte_order() {
     // a *directory* whose name ends in `.conf`. `validate`'s "Checked N files" listing
     // prints the walk's discovery order, so it pins the expansion order AND that the
     // three skipped entries never entered the closure.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         "workflow before { run_cmd \"true\" }\n\
          include \"conf.d/*.conf\"\n\
          workflow after { run_cmd \"true\" }\n",
@@ -142,7 +142,7 @@ fn an_empty_drop_in_directory_warns_in_source_position() {
     // no-op include is never silent. The directive sits on the LAST line, after two
     // semantic warnings, so the row can only land last by being sorted into source
     // position rather than by being appended.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         "workflow hollow { }\n\
          bind {\n  listen \"198.51.100.4:7777\"\n  password none\n}\n\
          include \"conf.d/*.conf\"\n",
@@ -169,7 +169,7 @@ fn an_empty_drop_in_directory_warns_in_source_position() {
 #[test]
 fn a_fragment_reached_from_two_files_is_spliced_once() {
     // Reached twice, spliced once, `✓ valid`.
-    let dir = dir_with_config("include \"a.conf\"\ninclude \"b.conf\"\n");
+    let dir = v1::dir_with_config("include \"a.conf\"\ninclude \"b.conf\"\n");
     for leaf in ["a.conf", "b.conf"] {
         write_sibling(dir.path(), leaf, "include \"shared.conf\"\n");
     }

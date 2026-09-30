@@ -90,7 +90,7 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// heartbeat paint is out of reach, and well over the tens of ms the fix needs over loopback.
 const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 
-/// How long the poller plugin ([`plant_poller_plugin`]) holds each poll before answering, for
+/// How long the poller plugin ([`v1::plant_poller_plugin`]) holds each poll before answering, for
 /// the tests that watch a poller's `◎ Checking` window on a real screen. It stands in for what
 /// a real board read costs (tens of seconds), and it
 /// is chosen against three bounds at once: ≥ 3 s so a `◎ Checking 2s` dwell is observable at
@@ -244,8 +244,8 @@ fn top_attaches_in_all_three_layout_shapes() {
     // path that shape predicts. The XDG leg points the two vars at two distinct dirs and
     // predicts the socket under the **state** one — the assertion a one-var resolver
     // fails.
-    let bare = dir_with_config(config);
-    let xdg_home = dir_with_config(config);
+    let bare = v1::dir_with_config(config);
+    let xdg_home = v1::dir_with_config(config);
     let xdg_config = tempfile::TempDir::new().expect("xdg config home");
     let xdg_state = tempfile::TempDir::new().expect("xdg state home");
     // The XDG leg's config must sit where `$XDG_CONFIG_HOME` points, not under `$HOME`.
@@ -327,7 +327,7 @@ fn top_attaches_in_all_three_layout_shapes() {
 /// (proving the client is a pure observer, additive to the daemon's supervised run).
 #[test]
 fn top_attaches_seeds_and_round_trips_a_control() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -404,7 +404,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 /// idle CI box satisfies it.
 #[test]
 fn top_paints_the_daemons_host_load_strip() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -490,7 +490,7 @@ fn top_paints_the_daemons_host_load_strip() {
 ///    is admitted and the service arms on a genuinely fresh thread.
 #[test]
 fn top_s_recovers_a_service_that_crashed_on_init() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           autostart false
@@ -569,7 +569,7 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
 /// explanation: the daemon's `control_no_op` frame reverted it.
 #[test]
 fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           autostart false
@@ -646,7 +646,7 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
 /// positive rebind.) The daemon reads the same `keys` block harmlessly (it ignores the keymap).
 #[test]
 fn top_dispatches_through_a_rebound_keymap_from_config() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         keys { overview { service_stop d } }
         service grp::svc {
@@ -706,7 +706,7 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
 /// cell to the widest glyph in the legend, so `d Stop service` never appears contiguously.
 #[test]
 fn top_footer_and_help_show_the_rebound_key() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         keys { overview { service_stop d } }
         service grp::svc {
@@ -791,7 +791,7 @@ fn top_footer_and_help_show_the_rebound_key() {
 fn top_t_and_r_ack_the_keystroke_in_the_footer() {
     // `trigger none` never runs on its own, so the row is `Idle` and quiet until `t`; the run is a
     // silent `true`, so the run settles straight back without a log line stealing the frame.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service lunchbox::デプロイ {
           trigger none
@@ -891,7 +891,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_run() {
     // run's trace and co-exists on the row, rendering the *same* bare `format_elapsed` token in
     // the same seconds band — so the read below takes the **Next Run** cell out of its own
     // column, the one thing that tells a countdown from an age.)
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 5s }
@@ -963,7 +963,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_run() {
 /// flattened to a misleading `1m`.
 #[test]
 fn top_renders_the_next_countdown_in_the_two_unit_form() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 2m }
@@ -1044,7 +1044,7 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
     // A `Fixed` period, not a range: the assertion is that the cell returns to the *full* period,
     // and a jittered draw would spread the post-run read across a band instead. `every 5m` also
     // puts the natural re-arm far past the budget, so the jump is the forced run's alone.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 5m }
@@ -1119,7 +1119,7 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
 /// *label* (`echo FAI''LOUT`).
 #[test]
 fn top_o_opens_one_full_screen_pane_and_tab_swaps_it() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 200ms }
@@ -1216,7 +1216,7 @@ fn top_o_opens_one_full_screen_pane_and_tab_swaps_it() {
 /// key path, so the follow is *observed* over the wire, not asserted on a fixture.
 #[test]
 fn top_scope_follows_the_tree_cursor_across_nodes() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 200ms }
@@ -1345,7 +1345,7 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
         "#,
     );
 
-    let dir = dir_with_config(&config);
+    let dir = v1::dir_with_config(&config);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -1409,7 +1409,7 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
 /// client-side) at the single render chokepoint, not just in a unit view.
 #[test]
 fn top_default_icon_flips_to_warning_on_a_failed_run() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 200ms }
@@ -1480,7 +1480,7 @@ fn top_default_icon_flips_to_warning_on_a_failed_run() {
 /// the single `card_icon` chokepoint, not just in a unit view.
 #[test]
 fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -1607,7 +1607,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     /// The ANSI cyan the accent used to be (SGR 36), which must now appear nowhere.
     const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         top { color truecolor }
         service grp::svc {
@@ -1747,7 +1747,7 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
     const ACCENT: vt100::Color = vt100::Color::Rgb(0x2e, 0xb8, 0xf8);
     const ACCENT_DIM: vt100::Color = vt100::Color::Rgb(0x29, 0x8a, 0xb9);
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         top { color truecolor }
 
@@ -1895,7 +1895,7 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
 /// practice.
 #[test]
 fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         top { color truecolour }
         service grp::svc {
@@ -1997,7 +1997,7 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
 /// fast run; here the slow run exposes the activity axis.
 #[test]
 fn top_default_icon_grows_the_diamond_while_a_run_executes() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -2202,7 +2202,7 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 /// view reads the same number back.
 #[test]
 fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         queue heavy { parallelism 2 }
         queue bulk { parallelism 32 }
@@ -2567,7 +2567,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
 /// regression by a factor of three.
 #[test]
 fn top_shows_a_queue_blocked_run_as_queued_then_re_anchors_busy_on_acquire() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         queue heavy
 
@@ -2776,12 +2776,12 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = dir_with_config("placeholder");
-    plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let dir = v1::dir_with_config("placeholder");
+    v1::plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         format!(
             r#"
             queue heavy
@@ -3003,8 +3003,8 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = dir_with_config("placeholder");
-    plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let dir = v1::dir_with_config("placeholder");
+    v1::plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the inbox");
     std::fs::write(
@@ -3013,7 +3013,7 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
     )
     .expect("an item");
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         format!(
             r#"
             service board::triage {{
@@ -3143,7 +3143,7 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
 /// folded at the real wire chokepoint, not a frozen value.
 #[test]
 fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -3266,7 +3266,7 @@ fn top_last_activity_survives_a_daemon_restart() {
         (total > 0).then_some(total)
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -3371,7 +3371,7 @@ fn top_last_activity_survives_a_daemon_restart() {
 /// cannot be satisfied by the same source.
 #[test]
 fn top_cold_reopen_seeds_the_latest_run_from_disk() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -3482,7 +3482,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
 /// can only come from the multi-run union.
 #[test]
 fn top_cold_reopen_unions_init_and_run_run_dirs() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -3600,7 +3600,7 @@ fn wedged_busy_daemon_with(
 ) -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
     use std::os::unix::ffi::OsStrExt;
 
-    let dir = dir_with_config(&format!(
+    let dir = v1::dir_with_config(&format!(
         r#"
         {extra}
         service grp::busy {{
@@ -3786,7 +3786,7 @@ fn free_loopback_port() -> u16 {
 /// `<state dir>/runs` is **empty**, so any run-tree node it renders can only have come from the
 /// daemon over the wire.
 fn tcp_client_home() -> tempfile::TempDir {
-    dir_with_config("top {\n  password \"s3cret\"\n}\n")
+    v1::dir_with_config("top {\n  password \"s3cret\"\n}\n")
 }
 
 /// The remote run-tree backfill: a **TCP** `afkd top` attaching
@@ -4112,7 +4112,7 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
 /// they differ by construction, so the assertion cannot confuse the surfaces.
 #[test]
 fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 200ms }
@@ -4197,7 +4197,7 @@ fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
 /// unaffected by the observer.
 #[test]
 fn top_group_key_fans_out_to_every_member() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::alpha {
           trigger interval { every 1h }
@@ -4300,7 +4300,7 @@ fn top_group_key_fans_out_to_every_member() {
 /// SIGINT.
 #[test]
 fn top_v_toggles_the_grouped_tree() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service lunchbox::refine {
           trigger interval { every 1h }
@@ -4401,7 +4401,7 @@ fn top_v_toggles_the_grouped_tree() {
 /// `q` detaches cleanly and the daemon drains on SIGINT, unaffected by the observer.
 #[test]
 fn top_l_and_h_bulk_fold_every_group() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service alpha::one {
           trigger interval { every 1h }
@@ -4509,7 +4509,7 @@ fn top_l_and_h_bulk_fold_every_group() {
 /// daemon — untouched by either quit — still drains on SIGINT (exit 0).
 #[test]
 fn top_two_clients_concurrently_control_a_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -4586,7 +4586,7 @@ fn top_two_clients_concurrently_control_a_service() {
 /// the exit code.
 #[test]
 fn top_with_no_daemon_exits_one_with_a_pointer() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -4635,7 +4635,7 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
 /// would need the probe-drop-rebind pattern that flakes under parallel `bcx`).
 #[test]
 fn top_tcp_endpoint_unreachable_exits_one() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         top { password "s3cret" }
         service grp::svc {
@@ -4679,7 +4679,7 @@ fn top_tcp_endpoint_unreachable_exits_one() {
 /// port, no daemon, no flake.
 #[test]
 fn top_tcp_without_a_stored_password_never_prompts() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -4714,7 +4714,7 @@ fn top_tcp_without_a_stored_password_never_prompts() {
 /// the exit code load-bearing here).
 #[test]
 fn top_with_a_positional_host_refuses_and_names_the_selector() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -4768,7 +4768,7 @@ fn top_with_a_positional_host_refuses_and_names_the_selector() {
 /// spelled.
 #[test]
 fn top_with_a_target_reaches_the_dial() {
-    let dir = dir_with_config("top { password \"s3cret\" }\n");
+    let dir = v1::dir_with_config("top { password \"s3cret\" }\n");
 
     let mut cmd = std::process::Command::new(bin_path());
     let out = clear_layout_env(&mut cmd)
@@ -4806,7 +4806,7 @@ fn top_with_a_target_reaches_the_dial() {
 /// than after a heartbeat — while `b`'s `init` (which only runs when armed) never runs.
 #[test]
 fn top_ctrl_r_reloads_the_daemon_config() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::a {
           init { run_cmd "touch a.marker" }
@@ -4833,7 +4833,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
     // `b`'s cadence is `2h` — distinct from `a`'s `1h` — so its trigger label is unique on
     // screen and its presence proves the added service's *real* label crossed the wire.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::a {
           init { run_cmd "touch a.marker" }
@@ -4916,7 +4916,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
 /// This is the state the 🪦 marker was made for, previously invisible to the client.
 #[test]
 fn top_ctrl_r_orphans_a_removed_running_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -4944,7 +4944,7 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped — and its row survives on the client.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -4988,7 +4988,7 @@ fn top_ctrl_r_orphans_a_removed_running_service() {
 /// (>1 member) after the drop and its confirm modal can name the re-derived member set.
 #[test]
 fn top_stopping_an_orphan_drops_its_row() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -5025,7 +5025,7 @@ fn top_stopping_an_orphan_drops_its_row() {
     // Orphan it: rewrite the config without `victim` and reload. It keeps running, so its row
     // survives with the 🪦 marker — the state this change starts from.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -5106,7 +5106,7 @@ fn top_stopping_an_orphan_drops_its_row() {
 /// zero clients attached; then a fresh client B proves the durable bit.
 #[test]
 fn top_late_attach_snapshots_an_orphan() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -5136,7 +5136,7 @@ fn top_late_attach_snapshots_an_orphan() {
     // Rewrite the config to drop `victim` (keeping `keep`), then reload. `victim` is still
     // running, so it is orphaned — not dropped.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -5186,7 +5186,7 @@ fn top_late_attach_snapshots_an_orphan() {
 /// anything about the running row — proving the marker, not an incidental metadata push.
 #[test]
 fn top_ctrl_r_marks_a_changed_running_service_stale() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -5215,7 +5215,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
     // Rewrite `victim`'s run body only (a stale-only drift — no wire-metadata change), then
     // reload. `victim` is still running, so it is staged + marked stale, never restarted.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -5284,7 +5284,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 /// 🕸️ row marker can come only from the snapshot. Warm client A is the sentinel.
 #[test]
 fn top_late_attach_snapshots_a_stale_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -5314,7 +5314,7 @@ fn top_late_attach_snapshots_a_stale_service() {
 
     // Rewrite `victim`'s run body only (a stale-only drift), then reload.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::victim {
           trigger interval { every 1h }
@@ -5367,7 +5367,7 @@ fn top_late_attach_snapshots_a_stale_service() {
 /// consistency check, not the prune guard.)
 #[test]
 fn top_ctrl_r_drops_a_removed_stopped_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -5397,7 +5397,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
     // Rewrite the config to drop `ghost` (keeping `keep`), then reload. `ghost` is parked
     // (not running), so it is dropped — not orphaned — and its row is pulled from the client.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::keep {
           trigger interval { every 1h }
@@ -5480,7 +5480,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
 /// the two `svc` rows are told apart by the header they hang under (and the 🪦 on the orphan).
 #[test]
 fn top_ctrl_r_re_namespaces_a_running_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service alpha::svc {
           trigger interval { every 1h }
@@ -5522,7 +5522,7 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
     // namespace is part of the service's qualified identity, so this is not a metadata tweak
     // to one service — it removes `alpha::svc` and introduces `omega::svc`.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service omega::svc {
           trigger interval { every 1h }
@@ -5582,7 +5582,7 @@ fn top_ctrl_r_re_namespaces_a_running_service() {
 /// `Idle` (it is its own target, not a group).
 #[test]
 fn top_bare_service_renders_at_the_top_level() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service chores::groomed {
           trigger interval { every 1h }
@@ -5703,7 +5703,7 @@ fn top_bare_service_renders_at_the_top_level() {
 /// and a real terminal draws the nesting.
 #[test]
 fn top_renders_a_nested_namespace_tree() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service a::b::svc {
           trigger interval { every 1h }
@@ -5828,7 +5828,7 @@ fn top_renders_a_nested_namespace_tree() {
 /// connector-indented under the same `grp` header — never at the top level.
 #[test]
 fn top_reload_added_service_lands_under_its_header_not_top_level() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::alpha {
           trigger interval { every 1h }
@@ -5858,7 +5858,7 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
 
     // Add `bravo` (same `grp` namespace ⇒ the same bucket) and reload.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service grp::alpha {
           trigger interval { every 1h }
@@ -5903,7 +5903,7 @@ fn top_reload_added_service_lands_under_its_header_not_top_level() {
 /// in config order rather than with the additions tacked on the end.
 #[test]
 fn top_reload_added_service_lands_at_its_config_position() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service workshop::service {
           trigger interval { every 1h }
@@ -5931,7 +5931,7 @@ fn top_reload_added_service_lands_at_its_config_position() {
 
     // Insert a whole new group *and* a bare service, both before the existing bare `zeta`.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         r#"
         service workshop::service {
           trigger interval { every 1h }
@@ -5985,7 +5985,7 @@ fn top_reload_added_service_lands_at_its_config_position() {
 /// active through the rejected reload.
 #[test]
 fn top_ctrl_r_flashes_a_malformed_config_fault() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::a {
           trigger interval { every 1h }
@@ -6009,7 +6009,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
 
     // Rewrite the config to a malformed tree, then reload: the build fails, last-good stays.
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         "service grp::a { this is not valid afkd config",
     )
     .expect("rewrite config to a malformed tree");
@@ -6050,7 +6050,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
 /// the second spawns, else the second refuses to start.
 #[test]
 fn top_survives_a_daemon_restart_and_resumes() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -6125,7 +6125,7 @@ fn top_survives_a_daemon_restart_and_resumes() {
 /// not a short ASCII placeholder.
 #[test]
 fn top_keeps_the_selection_bar_across_a_daemon_restart() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service "デプロイ-svc" {
           trigger interval { every 1h }
@@ -6238,7 +6238,7 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
 /// style-only, so this reads the vt100 attributes via `selection_bar_rows()`, not the text.
 #[test]
 fn top_keeps_the_selection_bar_on_a_connected_drain() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service "デプロイ-svc" {
           trigger interval { every 100ms }
@@ -6323,7 +6323,7 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
 /// A single autostart `interval { every 1h }` service — settles `Idle`, never runs — the
 /// minimal config for the version-skew round-trip tests, which only read the header row.
 fn one_service_config() -> tempfile::TempDir {
-    dir_with_config(
+    v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -6474,7 +6474,7 @@ fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
 
 #[test]
 fn top_renders_both_service_rows() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::alpha {
           trigger interval { every 1h }
@@ -6505,7 +6505,7 @@ fn top_renders_both_service_rows() {
 
 #[test]
 fn top_start_key_starts_a_stopped_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           autostart false
@@ -6544,7 +6544,7 @@ fn top_start_key_starts_a_stopped_service() {
 /// flash.
 #[test]
 fn top_restart_key_restarts_a_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           init { run_cmd "touch armed.marker" }
@@ -6589,7 +6589,7 @@ fn top_restart_key_restarts_a_service() {
 /// (a `none` service does not rerun).
 #[test]
 fn top_trigger_key_runs_a_none_service_once() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -6660,7 +6660,7 @@ fn top_trigger_key_runs_a_none_service_once() {
 /// daemon drains on SIGINT.
 #[test]
 fn top_group_t_confirms_then_runs_every_member() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc_one {
           trigger none
@@ -6754,7 +6754,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::OpenOptionsExt;
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::wedged {
           trigger none
@@ -6931,7 +6931,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
 fn top_gains_and_loses_a_pool_copys_card_live() {
     // A wide CJK icon on the base, so "the copy carries its base's metadata" is proved
     // against a glyph the default 🔹 could never be mistaken for.
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service bosse {
           instances auto
@@ -7031,7 +7031,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
 /// needle can pass on something the table never drew.
 #[test]
 fn top_activity_column_survives_narrow() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -7160,7 +7160,7 @@ fn top_activity_column_survives_narrow() {
 /// client-local `UiIntent`s, no daemon round-trip.
 #[test]
 fn top_run_view_opens_on_a_readable_pane_even_when_empty() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -7227,7 +7227,7 @@ fn top_run_view_opens_on_a_readable_pane_even_when_empty() {
 /// `UiIntent`s, no daemon round-trip.
 #[test]
 fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -7284,7 +7284,7 @@ fn top_service_peek_advertises_its_toggle_and_empties_to_empty() {
 /// proof the blob lived in that process's memory and nowhere on disk.
 #[test]
 fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service afkd::prune_runs {
           trigger interval { every 1h }
@@ -7410,7 +7410,7 @@ fn top_expand_and_peek_survive_a_reattach_but_not_a_daemon_restart() {
 /// them: the flag travelled without clobbering `expanded`.
 #[test]
 fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service afkd::prune_runs {
           trigger interval { every 1h }
@@ -7532,7 +7532,7 @@ fn top_view_choice_survives_a_reattach_and_flat_comes_back_with_its_folds() {
 /// and assertion); here we prove the real attach→run→`refresh_peek_for` wire path renders it.
 #[test]
 fn top_open_peek_renders_a_ran_nodes_activity_in_band() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow pulse {
           run_cmd "echo peek-node-abc"
@@ -7584,7 +7584,7 @@ fn top_open_peek_renders_a_ran_nodes_activity_in_band() {
 /// live↔finished parity, this proves the real attach→run→fold→peek wire path renders it.
 #[test]
 fn top_open_peek_descends_into_a_finished_containers_leaves() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow inner {
           run_cmd "echo tool-alpha"
@@ -7648,7 +7648,7 @@ fn top_open_peek_descends_into_a_finished_containers_leaves() {
 /// leaves`, with the guard label on exactly **one** row.
 #[test]
 fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow deep {
           run_cmd "echo tool-alpha"
@@ -7733,7 +7733,7 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
 /// `wait_until` covers the attach-before-run race.
 #[test]
 fn top_tree_view_opens_and_renders_the_run_tree() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow greet {
           run_cmd "false"
@@ -7794,7 +7794,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
 /// this proves the real-zero path paints across the whole chain.
 #[test]
 fn top_tree_view_renders_a_silent_command_as_zero_lines() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow silent {
           run_cmd "true"
@@ -7844,7 +7844,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
 /// proves the whole chain (interpreter → wire → fold → tree render) paints it.
 #[test]
 fn top_tree_view_shows_a_running_loops_pass_and_settles_on_the_break() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -7929,7 +7929,7 @@ fn top_tree_view_shows_a_running_loops_pass_and_settles_on_the_break() {
 /// SIGTERM forces the wedged run down so the daemon exits (130).
 #[test]
 fn top_reattach_mid_drain_still_reads_quitting() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 100ms }
@@ -8002,7 +8002,7 @@ fn top_reattach_mid_drain_still_reads_quitting() {
 /// true age rather than the age of its own connection.
 #[test]
 fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service stäubchen-north {
           # Bare, un-namespaced ⇒ top-level, so the drained service is on the grid the
@@ -8116,7 +8116,7 @@ fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
 /// uncoloured, so the tint neither leaks nor swallows the pad.
 #[test]
 fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service stäubchen-north {
           # Bare, un-namespaced ⇒ top-level (no group header to collapse over it), so the
@@ -8239,7 +8239,7 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
 /// on the grid — and under the cursor — the moment the client attaches.
 #[test]
 fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service stäubchen-north {
           # Bare, un-namespaced ⇒ top-level, so the cursor lands on the service row (not a
@@ -8397,7 +8397,7 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
 /// abandon.
 #[test]
 fn top_stop_from_another_services_dsl_waits_for_the_run() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::worker {
           trigger interval { every 100ms }
@@ -8497,7 +8497,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
 /// does the join land and the row settle `Stopped`.
 #[test]
 fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::worker {
           trigger interval { every 100ms }
@@ -8560,7 +8560,7 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
 /// the service is genuinely running before the `r`).
 #[test]
 fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::worker {
           trigger interval { every 100ms }
@@ -8670,7 +8670,7 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
 fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
     use std::os::unix::ffi::OsStrExt;
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::wedged {
           trigger none
@@ -8782,7 +8782,7 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
 /// production folds agree about one real service.
 #[test]
 fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           autostart false
@@ -8934,7 +8934,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
 /// back.
 #[test]
 fn top_reads_the_daemons_run_history_after_a_restart() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -9071,7 +9071,7 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
 /// that only this view surfaces, under an `afkd › grp::svc` title. A second `i` toggles back.
 #[test]
 fn top_info_view_opens_and_renders_the_service_detail() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -9127,7 +9127,7 @@ fn top_info_view_opens_and_renders_the_service_detail() {
 /// just the pure render.
 #[test]
 fn top_info_view_lays_out_the_structured_trigger_block() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::watcher {
           trigger fswatch {
@@ -9189,7 +9189,7 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
 /// render.
 #[test]
 fn top_info_view_names_the_shared_queue_lane_and_its_level() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         queue ops::heavy
 
@@ -9283,7 +9283,7 @@ fn top_info_view_names_the_shared_queue_lane_and_its_level() {
 /// real wire proves the fold, not just the pure layout.
 #[test]
 fn top_info_view_shows_the_in_flight_run_not_none() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger none
@@ -9358,7 +9358,7 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
 /// boot stamp, and the client's back-date all meet, over a real socket and a real PTY.
 #[test]
 fn top_late_attach_shows_the_true_state_dwell() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::svc {
           trigger interval { every 1h }
@@ -9444,7 +9444,7 @@ fn top_folds_a_run_tree_from_the_wire() {
     use afkd_engine::trace::{NodeKind, OutSize};
     use afkd_tui::tracetree::{NodeStatus, TraceTree};
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow wf {
           run_cmd "true"
@@ -9564,7 +9564,7 @@ fn top_folds_a_run_tree_from_the_wire() {
 /// idiom (`top_folds_a_run_tree_from_the_wire` above reads the same wire the same way).
 #[test]
 fn top_snapshot_carries_a_next_run_for_an_armed_interval_but_not_a_parked_one() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service grp::armed {
           trigger interval { every 1h }
@@ -9692,7 +9692,7 @@ fn stub_claude_cost_dir(cost: f64) -> tempfile::TempDir {
 /// the whole chain paints.
 #[test]
 fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         agent poster { worker claude { } }
         workflow wf { run_agent poster }
@@ -9765,7 +9765,7 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
 /// whenever two samples straddle the same 200 ms tick.
 #[test]
 fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         workflow pulse {
           run_cmd "c=$(cat tick.count 2>/dev/null || echo 0); echo $((c+1)) > tick.count"
@@ -9868,7 +9868,7 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
 /// daemon drains on SIGINT.
 #[test]
 fn top_b_lenses_the_board_to_the_busy_services() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service slow {
           trigger interval { every 1h }
@@ -9983,12 +9983,12 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = dir_with_config("placeholder");
-    plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let dir = v1::dir_with_config("placeholder");
+    v1::plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
-        main_conf(dir.path()),
+        v1::main_conf(dir.path()),
         format!(
             r#"
             queue heavy
@@ -10170,7 +10170,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
 /// what the keystrokes do.
 #[test]
 fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         queue ops::heavy
 

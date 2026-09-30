@@ -67,8 +67,8 @@ use std::time::Duration;
 
 use afkd_lang::schema::{self, ValueType};
 use common::{
-    config_dir, daemon_afkd, dir_with_config, doc_example, run_subcommand, run_subcommand_args,
-    run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE,
+    config_dir, daemon_afkd, doc_example, run_subcommand, run_subcommand_args,
+    run_subcommand_with_env, spawn_headless_streaming, v1, wait_for, DRAIN_NOTICE,
 };
 
 /// The repo-root manual, read at compile time.
@@ -3672,7 +3672,7 @@ fn every_command_word_the_cli_pages_name_is_a_real_command() {
     // Two directions, both needed. Per page: no invented word, so `afkd serve` cannot
     // reach the manual. Across the pages: their **union** is the whole command set, so a
     // reference that quietly drops `status` or `unpack-skills` is red too.
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     let help = run_subcommand_args(dir.path(), &["--help"]);
     assert_eq!(help.status.code(), Some(0), "`afkd --help` exits 0");
     let real = help_command_words(&String::from_utf8_lossy(&help.stdout));
@@ -3718,7 +3718,7 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // first positional for everything else. A flag scoped to one command is only accepted
     // beside it, so the probe hands such a flag its owning command word first.
     const COMMAND_SCOPED_FLAGS: &[(&str, &str)] = &[("--abandon", "stop")];
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     let probe = |flag: &str| {
         let owner = COMMAND_SCOPED_FLAGS
             .iter()
@@ -3918,7 +3918,7 @@ fn the_cli_pages_name_the_target_selector_and_no_retired_top_positional() {
     // on the flag — no dial is ever attempted (an accepted `afkd @host top` would sit in a
     // TCP connect). An accepted target is therefore "refused, but not named"; a rejected one
     // names itself alongside the flag.
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
     let probe = |target: &str| {
         let out = run_subcommand_args(dir.path(), &[target, "top", REFUSED_EXAMPLE_FLAG]);
         assert_eq!(
@@ -4016,7 +4016,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     };
 
     // 0 — a valid config validates, and says so on stdout.
-    let good = dir_with_config(
+    let good = v1::dir_with_config(
         "service nightly { work_dir \"/tmp\"; trigger interval { every 1h }\n\
          run { run_cmd \"true\" } }\n",
     );
@@ -4039,7 +4039,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 1 — a config that does not construct, and a daemon that is not there.
     let bad =
-        dir_with_config("service broken { trigger interval { every 1h }; autostart mabye }\n");
+        v1::dir_with_config("service broken { trigger interval { every 1h }; autostart mabye }\n");
     record(
         run_subcommand(bad.path(), "validate").status.code(),
         "validate on a broken config",
@@ -4065,7 +4065,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
-    let needs_a_worker = dir_with_config(
+    let needs_a_worker = v1::dir_with_config(
         "agent reviewer { worker claude { model opus } }\n\
          service review { work_dir \"/tmp\"; trigger interval { every 1h }\n\
          run { run_agent reviewer { prompt \"review\" } } }\n",
@@ -4086,7 +4086,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 130 — the forced quit: a run wedged in a long `sleep` cannot drain, so the second
     // interrupt escalates (the `e2e_lifecycle` idiom, gated on the daemon's own notice so
     // the two signals arrive as distinct events).
-    let wedged = dir_with_config(
+    let wedged = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }

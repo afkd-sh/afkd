@@ -35,7 +35,7 @@ use common::*;
 /// `run_cmd`, `if`, and `interval` — which its twin is not.
 #[test]
 fn interval_service_performs_observable_work() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -58,7 +58,7 @@ fn interval_service_performs_observable_work() {
 /// T2 — `times N` runs its body exactly N times.
 #[test]
 fn times_runs_its_body_exactly_n_times() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -82,7 +82,7 @@ fn times_runs_its_body_exactly_n_times() {
 /// T3 — `break` exits the enclosing `times` early; the run still proceeds.
 #[test]
 fn break_exits_the_loop_after_one_iteration() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -110,7 +110,7 @@ fn break_exits_the_loop_after_one_iteration() {
 /// is touched after the block, so its presence proves the join completed).
 #[test]
 fn in_parallel_runs_all_branches_then_joins() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -147,7 +147,7 @@ fn in_parallel_runs_all_branches_then_joins() {
 /// the bare-spelling seam, so it is the test that moves if the two ever diverge.
 #[test]
 fn bare_invocation_runs_the_default_config() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -202,7 +202,7 @@ fn run_with_an_explicit_path_runs_that_config() {
 /// reached, so the sentinel here is `before.txt` itself.
 #[test]
 fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -236,7 +236,7 @@ fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
 /// duration) with exit 0, rather than waiting out the full hour.
 #[test]
 fn sleep_wakes_promptly_on_graceful_interrupt() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -281,7 +281,7 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
 /// kind, not a different harness.
 #[test]
 fn daily_trigger_runs_on_the_scheduled_day_boundary() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger daily { at "13:00"; timezone "UTC" }
@@ -315,7 +315,7 @@ fn daily_trigger_runs_on_the_scheduled_day_boundary() {
 /// enters it.
 #[test]
 fn hourly_trigger_runs_on_each_hour_boundary() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger hourly { at ":00"; timezone "UTC" }
@@ -356,7 +356,7 @@ fn monthly_weekday_class_runs_on_the_months_business_days() {
         ("first-weekday", "2026-09-01T08:59:59Z"),
         ("last-weekday", "2026-05-29T08:59:59Z"),
     ] {
-        let dir = dir_with_config(&format!(
+        let dir = v1::dir_with_config(&format!(
             r#"
             service worker {{
               trigger monthly {{ day {token}; at "09:00"; timezone "UTC" }}
@@ -393,7 +393,7 @@ fn monthly_weekday_class_runs_on_the_months_business_days() {
 /// iteration.
 #[test]
 fn times_loop_breaks_early_mid_iteration() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -457,7 +457,7 @@ fn worktree_sandbox_and_parallel_nest_together() {
         return;
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
@@ -547,7 +547,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
         return;
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none; read_only "/usr" "/etc" }
         service worker {
@@ -728,7 +728,7 @@ fn in_sandbox_confines_commands_two_run_workflow_levels_deep() {
 /// no git/bwrap needed.
 #[test]
 fn times_loop_wraps_in_parallel_each_iteration() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -778,7 +778,7 @@ fn times_loop_wraps_in_worktree_each_iteration() {
         return;
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -827,7 +827,7 @@ fn times_loop_wraps_in_worktree_each_iteration() {
 /// count is read straight from the main dir.
 #[test]
 fn times_loop_wraps_in_env_each_iteration() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -965,7 +965,7 @@ fn times_loop_wraps_in_sandbox_each_iteration() {
 /// on `O_APPEND` atomicity. Ungated — no git/bwrap needed.
 #[test]
 fn in_parallel_branches_are_times_loops() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -1126,7 +1126,7 @@ fn in_parallel_branches_are_sandboxes_two_distinct_policies() {
 /// Ungated — a pure binding push, no spawn/worktree.
 #[test]
 fn in_parallel_branches_are_env_scopes() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -1185,7 +1185,7 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 /// headless run path now, so this observes through the keyless [`run_observing`].
 #[test]
 fn a_real_run_writes_a_stamped_per_run_file_log() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -1253,7 +1253,7 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
 /// so the files are flushed and closed.
 #[test]
 fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -1442,7 +1442,7 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
 /// sourced from the binary, not reconciled to disk).
 #[test]
 fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         service worker {
           trigger interval { every 100ms }
@@ -1494,7 +1494,7 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 /// demonstrably ran.
 #[test]
 fn run_does_not_create_the_skills_tier() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         agent a { worker claude { skills telegram } }
         service worker {
@@ -1609,7 +1609,7 @@ fn seed_due(home: &Path, at_ms: u64) {
 #[test]
 fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     // --- Phase A: the daemon writes the record -------------------------------
-    let dir = dir_with_config(&catch_up_config("yes"));
+    let dir = v1::dir_with_config(&catch_up_config("yes"));
     let daemon =
         spawn_headless_streaming_with_env(dir.path(), &[], &[("AFKD_FAKE_NOW", CATCH_UP_NOW)]);
     assert!(
@@ -1679,7 +1679,7 @@ fn catch_up_makes_up_one_daily_instant_missed_while_the_daemon_was_down() {
     // --- Phase C: the negative control ---------------------------------------
     // The same seeded past instant, `catch_up no`: nothing is restored, nothing runs,
     // and the file is left byte-identical (an off service reads and writes nothing).
-    let off = dir_with_config(&catch_up_config("no"));
+    let off = v1::dir_with_config(&catch_up_config("no"));
     seed_due(off.path(), now_ms() - 60_000);
     let before = std::fs::read(due_json(off.path())).expect("read the seeded due.json");
     let daemon =

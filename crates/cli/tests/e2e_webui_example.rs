@@ -196,7 +196,7 @@ fn serving_port(log: &str) -> Option<u16> {
 /// Start a headless daemon over `config` with the example installed, and wait for the page
 /// it serves. Returns the daemon, its `$HOME`, and the port the companion bound.
 fn daemon_serving(config: &str) -> (StreamingDaemon, TempDir, u16) {
-    let dir = dir_with_config(config);
+    let dir = v1::dir_with_config(config);
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "installing the shipped example: {out}{err}");
 
@@ -611,7 +611,7 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
     // on `PATH` — the negative control that the example really is run by the daemon and
     // never by the operator. Ungated on python: installing runs nothing, which is the same
     // claim as "no toolchain on the host".
-    let dir = dir_with_config(SERVICES);
+    let dir = v1::dir_with_config(SERVICES);
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "{out}{err}");
 
@@ -1060,7 +1060,7 @@ fn with_no_plugin_block_the_installed_companion_serves_nothing() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let dir = dir_with_config(SERVICES);
+    let dir = v1::dir_with_config(SERVICES);
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "{out}{err}");
 
@@ -1367,7 +1367,7 @@ fn an_empty_block_validates_and_comes_up_on_the_default_port() {
     // `required`) and an undeclared key is a named fault, not a silent shrug. The runtime
     // half is the claim that makes the empty block *worth* allowing: the companion still
     // comes up, on the default the program owns.
-    let dir = dir_with_config(&config_with_block(""));
+    let dir = v1::dir_with_config(&config_with_block(""));
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "{out}{err}");
 
@@ -1380,8 +1380,11 @@ fn an_empty_block_validates_and_comes_up_on_the_default_port() {
         String::from_utf8_lossy(&empty.stderr)
     );
 
-    std::fs::write(main_conf(dir.path()), config_with_block("  prot 8770\n"))
-        .expect("rewrite the config");
+    std::fs::write(
+        v1::main_conf(dir.path()),
+        config_with_block("  prot 8770\n"),
+    )
+    .expect("rewrite the config");
     let typo = run_subcommand(dir.path(), "validate");
     let said = format!(
         "{}{}",

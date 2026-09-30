@@ -41,7 +41,7 @@ use common::*;
 /// cleanly (exit 0): the property resolves exactly as an `in_sandbox` step does.
 #[test]
 fn service_sandbox_property_referencing_a_defined_sandbox_validates() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none }
 
@@ -68,7 +68,7 @@ fn service_sandbox_property_referencing_a_defined_sandbox_validates() {
 /// `in_sandbox` step raises (the property is sugar over one).
 #[test]
 fn service_sandbox_property_referencing_an_undefined_sandbox_is_rejected() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none }
 
@@ -99,7 +99,7 @@ fn service_sandbox_property_referencing_an_undefined_sandbox_is_rejected() {
 /// never a fault (the run still proceeds).
 #[test]
 fn a_looser_sandbox_nested_in_a_stricter_one_warns_but_validates() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox strict { network none }
         sandbox loose  { network host }
@@ -137,7 +137,7 @@ fn a_looser_sandbox_nested_in_a_stricter_one_warns_but_validates() {
 /// widening warning — the lint fires only on a genuine widening.
 #[test]
 fn a_purely_tightening_nest_prints_no_widening_warning() {
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox wide   { network host }
         sandbox narrow { network none }
@@ -351,7 +351,7 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
         return;
     }
 
-    let dir = dir_with_config(
+    let dir = v1::dir_with_config(
         r#"
         sandbox locked { network none }
 
