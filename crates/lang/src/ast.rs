@@ -9,6 +9,11 @@
 //! Where the parser met an error it still builds the node, with
 //! [`ExprKind::Error`] standing in for whatever could not be read, so the next phase
 //! can walk a partial tree and report its own errors alongside the parser's.
+//!
+//! The tree also keeps what the author wrote between the nodes, so a printer can give
+//! it back: every comment, and the count of blank lines before each line-level node.
+//! Each is [`Trivia`] on the node it belongs to, and on the closing `}` (or the end of
+//! the file) of the braces it ends; nothing past the parser reads it.
 
 use crate::diag::Span;
 use crate::lexer::DurationUnit;
@@ -43,6 +48,8 @@ pub struct File {
     pub items: Vec<Item>,
     /// The whole file.
     pub span: Span,
+    /// The comments and blank lines before the end of the file.
+    pub end: Trivia,
 }
 
 /// `package name`.
@@ -52,6 +59,8 @@ pub struct Package {
     pub name: Ident,
     /// From `package` to the name.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `import "name"` or `import "@scope/name" [as alias]`.
@@ -67,6 +76,8 @@ pub struct Import {
     pub alias: Option<Ident>,
     /// From `import` to the path or alias.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// What an `import` names (lang-v2 §3.4).
@@ -107,6 +118,8 @@ pub struct Daemon {
     pub body: Body,
     /// From `daemon` to the closing `}`.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `name :: value` or `name[index] :: value`.
@@ -118,6 +131,8 @@ pub struct Decl {
     pub value: DeclValue,
     /// From the name to the end of the value.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// A declaration's name, indexed inside a template `for`: `hooks[repo]`.
@@ -203,6 +218,8 @@ pub struct StructDecl {
     pub fields: Vec<FieldDecl>,
     /// From `struct` to the closing `}`.
     pub span: Span,
+    /// The comments and blank lines before its closing `}`.
+    pub end: Trivia,
 }
 
 /// One field of a struct: `name: type`.
@@ -214,6 +231,8 @@ pub struct FieldDecl {
     pub ty: Option<Type>,
     /// From the name to the end of the type.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `proc(params) -> T { body }` (lang-v2 §8).
@@ -243,6 +262,8 @@ pub struct Param {
     pub default: Option<Expr>,
     /// From the `~` or name to the end of the type or default.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// A written type (lang-v2 §5.1).
@@ -295,6 +316,10 @@ pub struct TemplateFor {
     pub items: Vec<Item>,
     /// From `for` to the closing `}`.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
+    /// The comments and blank lines before its closing `}`.
+    pub end: Trivia,
 }
 
 /// `for binds in iter`: the head a template `for` and a `for` statement share.
@@ -339,6 +364,8 @@ pub struct Body {
     pub settings: Vec<Setting>,
     /// From `{` to `}`.
     pub span: Span,
+    /// The comments and blank lines before its closing `}`.
+    pub end: Trivia,
 }
 
 /// `key value`.
@@ -350,6 +377,8 @@ pub struct Setting {
     pub value: SettingValue,
     /// From the key to the end of the value.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// A setting's value, read without the schema: the checker decides whether the key
@@ -413,6 +442,8 @@ pub struct SlotParam {
     pub ty: Option<Type>,
     /// From the name to the end of the type.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `{ statements }` (lang-v2 §7.1).
@@ -422,6 +453,8 @@ pub struct Block {
     pub stmts: Vec<Stmt>,
     /// From `{` to `}`.
     pub span: Span,
+    /// The comments and blank lines before its closing `}`.
+    pub end: Trivia,
 }
 
 /// One statement.
@@ -431,6 +464,19 @@ pub struct Stmt {
     pub kind: StmtKind,
     /// The statement's span, without its terminator.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
+}
+
+impl Stmt {
+    /// A statement with no trivia; the parser attaches it once the file is read.
+    pub fn new(kind: StmtKind, span: Span) -> Self {
+        Self {
+            kind,
+            span,
+            trivia: Trivia::NONE,
+        }
+    }
 }
 
 /// The statements of lang-v2 §7.
@@ -545,8 +591,9 @@ pub struct ForStmt {
 pub enum ParallelBody {
     /// `parallel { }`: each statement is a branch.
     Block(Block),
-    /// `parallel for …`: each iteration is a branch.
-    For(ForStmt),
+    /// `parallel for …`: each iteration is a branch. Boxed, so a `parallel { }` does
+    /// not carry a loop's size.
+    For(Box<ForStmt>),
 }
 
 /// An expression.
@@ -556,6 +603,19 @@ pub struct Expr {
     pub kind: ExprKind,
     /// The expression's span.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
+}
+
+impl Expr {
+    /// An expression with no trivia; the parser attaches it once the file is read.
+    pub fn new(kind: ExprKind, span: Span) -> Self {
+        Self {
+            kind,
+            span,
+            trivia: Trivia::NONE,
+        }
+    }
 }
 
 /// The expressions of lang-v2 §6.
@@ -752,6 +812,8 @@ pub struct Arg {
     pub value: Expr,
     /// From the name, or the value, to the value's end.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `key: value` in a map literal.
@@ -763,6 +825,8 @@ pub struct MapEntry {
     pub value: Expr,
     /// From the key to the value's end.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// `field: value` in a struct literal.
@@ -774,6 +838,8 @@ pub struct FieldInit {
     pub value: Expr,
     /// From the name to the value's end.
     pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
 }
 
 /// A map key: literal, never looked up (lang-v2 §2.6).
@@ -829,4 +895,102 @@ pub enum StrPart {
     Text(String),
     /// A `#{…}`'s expression.
     Interp(Expr),
+}
+
+/// One `//` or `/* */` comment, kept for a printer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Comment {
+    /// The comment as written, `//` or `/* */` included: a line comment without its
+    /// CRLF's `\r`, a block comment with the pairs nested in it.
+    pub text: String,
+    /// Where it was written.
+    pub span: Span,
+    /// The blank lines between it and what comes before it, uncapped.
+    pub blank_lines: u32,
+}
+
+/// The comments and blank lines the parser keeps on a node, for `afkd fmt`. A node
+/// without any holds nothing, so an ordinary tree allocates none of it.
+///
+/// Each comment of the file is on exactly one node:
+/// - one after code on its line (a block comment mid-line included) **trails** the
+///   outermost node that code ends, a `,` or `;` after it skipped: `x := 1 // why`
+///   trails the statement, `} // why` the `if` whose block it closes;
+/// - one on a line of its own **leads** the outermost node starting at the next token,
+///   so one right after an opener, `if x { // why`, leads the first statement;
+/// - one before a closing `}` of a [`Body`], [`Block`], [`StructDecl`] or
+///   [`TemplateFor`], or before the end of the file, leads that `end`;
+/// - one before any other closer, a `]`, a `)` or a map or struct literal's `}`,
+///   trails the last item;
+/// - anything else, such as a comment before an operator, trails the innermost node
+///   it sits in.
+///
+/// Blank lines are counted per gap, uncapped: before each comment, before each line's
+/// outermost node and before each `end`. A blank line anywhere else, inside an
+/// expression, before an operator or before a list's closer, is not kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trivia(Option<Box<TriviaData>>);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct TriviaData {
+    leading: Vec<Comment>,
+    blank_lines: u32,
+    trailing: Vec<Comment>,
+}
+
+impl Trivia {
+    /// No comments and no blank lines.
+    pub const NONE: Trivia = Trivia(None);
+
+    /// The comments on the lines before the node, in order.
+    pub fn leading(&self) -> &[Comment] {
+        self.0.as_deref().map_or(&[], |data| &data.leading)
+    }
+
+    /// The comments after the node, on its last line or inside it, in order.
+    pub fn trailing(&self) -> &[Comment] {
+        self.0.as_deref().map_or(&[], |data| &data.trailing)
+    }
+
+    /// The blank lines between the node and its last leading comment, or whatever
+    /// comes before it.
+    pub fn blank_lines(&self) -> u32 {
+        self.0.as_deref().map_or(0, |data| data.blank_lines)
+    }
+
+    /// Whether there is nothing here.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    /// Appends a run of leading comments, growing the list once.
+    pub(crate) fn extend_leading(&mut self, comments: impl ExactSizeIterator<Item = Comment>) {
+        extend(&mut self.data().leading, comments);
+    }
+
+    /// Appends a run of trailing comments, growing the list once.
+    pub(crate) fn extend_trailing(&mut self, comments: impl ExactSizeIterator<Item = Comment>) {
+        extend(&mut self.data().trailing, comments);
+    }
+
+    pub(crate) fn set_blank_lines(&mut self, blank_lines: u32) {
+        if blank_lines > 0 || self.0.is_some() {
+            self.data().blank_lines = blank_lines;
+        }
+    }
+
+    fn data(&mut self) -> &mut TriviaData {
+        self.0.get_or_insert_with(Box::default)
+    }
+}
+
+fn extend(list: &mut Vec<Comment>, comments: impl ExactSizeIterator<Item = Comment>) {
+    list.reserve_exact(comments.len());
+    list.extend(comments);
+}
+
+impl Default for Trivia {
+    fn default() -> Self {
+        Trivia::NONE
+    }
 }

@@ -255,6 +255,7 @@ pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
             let body = ast::Body {
                 settings: Vec::new(),
                 span: Span::default(),
+                end: ast::Trivia::NONE,
             };
             (
                 SourceFile::new(display, ""),

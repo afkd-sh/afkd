@@ -6,13 +6,13 @@
 #![allow(dead_code)]
 
 use afkd_lang::ast::{
-    Arg, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    IfStmt, Item, Member, ParallelBody, Param, QName, Setting, SettingValue, SlotParam, Stmt,
-    StmtKind, StrKind, StrLit, StrPart, Type, TypeKind,
+    Arg, Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
+    ForStmt, IfStmt, Item, Member, ParallelBody, Param, QName, Setting, SettingValue, SlotParam,
+    Stmt, StmtKind, StrKind, StrLit, StrPart, Trivia, Type, TypeKind,
 };
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use afkd_lang::schema::{
     self, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,
@@ -20,8 +20,9 @@ use afkd_lang::schema::{
 };
 use afkd_lang::types;
 use afkd_lang::{
-    lex, load, parse, resolve, CheckOptions, InstalledPlugin, LoadOptions, PluginShape, Program,
-    ResolveOptions, Resolved, Segment, SourceFile, Token, TokenKind, TopName,
+    lex, load, parse, parse_settings, resolve, CheckOptions, InstalledPlugin, LoadOptions,
+    PluginShape, Program, ResolveOptions, Resolved, Segment, SourceFile, Span, Token, TokenKind,
+    TopName,
 };
 use tempfile::TempDir;
 
@@ -444,6 +445,368 @@ fn string(lit: &StrLit) -> String {
     }
     out.push_str(close);
     out
+}
+
+/// Every `.afkd` file under `dir` whose first line of code is a `package` line,
+/// skipping build output, dependencies and hidden directories.
+pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    entries.sort();
+    for path in entries {
+        let name = path.file_name().unwrap().to_string_lossy();
+        if path.is_dir() {
+            if !(name.starts_with('.') || name == "target" || name == "node_modules") {
+                v2_files(&path, out);
+            }
+        } else if name.ends_with(".afkd") {
+            let text = fs::read_to_string(&path).unwrap();
+            let first = text.lines().map(str::trim).find(|line| {
+                !(line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
+            });
+            if first.is_some_and(|line| line.starts_with("package")) {
+                out.push(path);
+            }
+        }
+    }
+}
+
+/// Which trivia of its owner a [`Held`] is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Held {
+    /// A node's own.
+    Node,
+    /// The `end` of a file, body, block, struct or template `for`: its closing `}`.
+    End,
+}
+
+/// One [`Trivia`] of a tree, with the span of the node, or the braces, that holds it.
+pub(crate) struct Holder<'a> {
+    pub(crate) owner: Span,
+    pub(crate) held: Held,
+    pub(crate) trivia: &'a Trivia,
+}
+
+/// Where a comment sits on its holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Place {
+    Leading,
+    Trailing,
+    End,
+}
+
+impl Place {
+    fn as_str(self) -> &'static str {
+        match self {
+            Place::Leading => "leading",
+            Place::Trailing => "trailing",
+            Place::End => "end",
+        }
+    }
+}
+
+/// One comment of a tree and where it is attached.
+pub(crate) struct Attached<'a> {
+    pub(crate) owner: Span,
+    pub(crate) place: Place,
+    pub(crate) comment: &'a Comment,
+}
+
+/// Every [`Trivia`] of a `package` file's tree, whether or not it holds anything, found
+/// by a walk of every node that carries one; independent of the parser's own pass.
+pub(crate) fn holders(file: &File) -> Vec<Holder<'_>> {
+    let mut out = Vec::new();
+    if let Some(package) = &file.package {
+        hold(&mut out, package.span, Held::Node, &package.trivia);
+    }
+    for import in &file.imports {
+        hold(&mut out, import.span, Held::Node, &import.trivia);
+    }
+    for item in &file.items {
+        hold_item(item, &mut out);
+    }
+    hold(&mut out, file.span, Held::End, &file.end);
+    out
+}
+
+/// Every [`Trivia`] of a settings file's body, its `end` the end of the file.
+pub(crate) fn settings_holders(body: &Body) -> Vec<Holder<'_>> {
+    let mut out = Vec::new();
+    hold_body(body, &mut out);
+    out
+}
+
+/// Every comment the holders hold, in source order.
+pub(crate) fn comments<'a>(holders: &[Holder<'a>]) -> Vec<Attached<'a>> {
+    let mut out = Vec::new();
+    for holder in holders {
+        let (lead, trail) = match holder.held {
+            Held::Node => (Place::Leading, Place::Trailing),
+            Held::End => (Place::End, Place::End),
+        };
+        let leading = holder.trivia.leading().iter().map(|c| (lead, c));
+        let trailing = holder.trivia.trailing().iter().map(|c| (trail, c));
+        for (place, comment) in leading.chain(trailing) {
+            out.push(Attached {
+                owner: holder.owner,
+                place,
+                comment,
+            });
+        }
+    }
+    out.sort_by_key(|a| a.comment.span.start);
+    out
+}
+
+/// Where the comments and blank lines of `package` file `src` are kept, in source
+/// order: one line per comment, `{place} {owner} <- {comment} blank={n}`, and one per
+/// holder with blank lines before it, `blank={n} {owner}`. A node shows as the first line
+/// of its text, an `end` as `{…}` around the line its braces open on, and the file's
+/// own `end` as `<file>`.
+pub(crate) fn attachments(src: &str) -> String {
+    let parsed = parse(src);
+    render_attachments(src, &holders(&parsed.file))
+}
+
+/// [`attachments`] for a settings file.
+pub(crate) fn settings_attachments(src: &str) -> String {
+    let parsed = parse_settings(src);
+    render_attachments(src, &settings_holders(&parsed.body))
+}
+
+fn render_attachments(src: &str, holders: &[Holder<'_>]) -> String {
+    // A node by the first line of its text; an `end` by the line its braces open on,
+    // or `<file>` for the file's own.
+    let owner = |span: Span, held: Held| match held {
+        Held::Node => {
+            let text = &src[span.start..span.end];
+            format!("{:?}", text.lines().next().unwrap_or(""))
+        }
+        Held::End if span == Span::new(0, src.len()) => "<file>".to_string(),
+        Held::End => {
+            let start = src[..span.start].rfind('\n').map_or(0, |i| i + 1);
+            let line = src[start..].lines().next().unwrap_or("");
+            format!("{{{:?}}}", line.trim())
+        }
+    };
+    let mut lines = Vec::new();
+    for attached in comments(holders) {
+        let held = match attached.place {
+            Place::End => Held::End,
+            Place::Leading | Place::Trailing => Held::Node,
+        };
+        let line = format!(
+            "{} {} <- {:?} blank={}",
+            attached.place.as_str(),
+            owner(attached.owner, held),
+            attached.comment.text,
+            attached.comment.blank_lines,
+        );
+        lines.push((attached.comment.span.start, line));
+    }
+    for holder in holders {
+        let blank = holder.trivia.blank_lines();
+        if blank == 0 {
+            continue;
+        }
+        let at = match holder.held {
+            Held::Node => holder.owner.start,
+            Held::End => holder.owner.end,
+        };
+        lines.push((
+            at,
+            format!("blank={blank} {}", owner(holder.owner, holder.held)),
+        ));
+    }
+    lines.sort_by_key(|(at, _)| *at);
+    lines.into_iter().map(|(_, line)| line + "\n").collect()
+}
+
+fn hold<'a>(out: &mut Vec<Holder<'a>>, owner: Span, held: Held, trivia: &'a Trivia) {
+    out.push(Holder {
+        owner,
+        held,
+        trivia,
+    });
+}
+
+fn hold_item<'a>(item: &'a Item, out: &mut Vec<Holder<'a>>) {
+    match item {
+        Item::Decl(decl) => {
+            hold(out, decl.span, Held::Node, &decl.trivia);
+            if let Some(index) = &decl.name.index {
+                hold_expr(index, out);
+            }
+            match &decl.value {
+                DeclValue::Const(value) => hold_expr(value, out),
+                DeclValue::Def(def) => {
+                    if let Some(body) = &def.body {
+                        hold_body(body, out);
+                    }
+                }
+                DeclValue::Proc(proc) => {
+                    for param in &proc.params {
+                        hold(out, param.span, Held::Node, &param.trivia);
+                        if let Some(default) = &param.default {
+                            hold_expr(default, out);
+                        }
+                    }
+                    hold_block(&proc.body, out);
+                }
+                DeclValue::Struct(decl) => {
+                    for field in &decl.fields {
+                        hold(out, field.span, Held::Node, &field.trivia);
+                    }
+                    hold(out, decl.span, Held::End, &decl.end);
+                }
+            }
+        }
+        Item::For(tfor) => {
+            hold(out, tfor.span, Held::Node, &tfor.trivia);
+            hold_head(&tfor.head, out);
+            for item in &tfor.items {
+                hold_item(item, out);
+            }
+            hold(out, tfor.span, Held::End, &tfor.end);
+        }
+        Item::Daemon(daemon) => {
+            hold(out, daemon.span, Held::Node, &daemon.trivia);
+            hold_body(&daemon.body, out);
+        }
+    }
+}
+
+fn hold_body<'a>(body: &'a Body, out: &mut Vec<Holder<'a>>) {
+    for setting in &body.settings {
+        hold(out, setting.span, Held::Node, &setting.trivia);
+        match &setting.value {
+            SettingValue::Expr(value) => hold_expr(value, out),
+            SettingValue::Jitter { lo, hi, .. } => {
+                hold_expr(lo, out);
+                hold_expr(hi, out);
+            }
+            SettingValue::Block(block) => hold_block(block, out),
+            SettingValue::Slot(slot) => {
+                for param in &slot.params {
+                    hold(out, param.span, Held::Node, &param.trivia);
+                }
+                hold_block(&slot.body, out);
+            }
+            SettingValue::Body(body) => hold_body(body, out),
+        }
+    }
+    hold(out, body.span, Held::End, &body.end);
+}
+
+fn hold_block<'a>(block: &'a Block, out: &mut Vec<Holder<'a>>) {
+    for stmt in &block.stmts {
+        hold_stmt(stmt, out);
+    }
+    hold(out, block.span, Held::End, &block.end);
+}
+
+fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
+    hold(out, stmt.span, Held::Node, &stmt.trivia);
+    match &stmt.kind {
+        StmtKind::Let { value, .. } | StmtKind::Expr(value) | StmtKind::Return(Some(value)) => {
+            hold_expr(value, out);
+        }
+        StmtKind::Assign { target, value, .. } => {
+            hold_expr(target, out);
+            hold_expr(value, out);
+        }
+        StmtKind::If(stmt) => hold_if(stmt, out),
+        StmtKind::For(stmt) => hold_for(stmt, out),
+        StmtKind::Parallel { max, body } => {
+            if let Some(max) = max {
+                hold_expr(max, out);
+            }
+            match body {
+                ParallelBody::Block(block) => hold_block(block, out),
+                ParallelBody::For(stmt) => hold_for(stmt, out),
+            }
+        }
+        StmtKind::With { scope, body } => {
+            hold_expr(scope, out);
+            hold_block(body, out);
+        }
+        StmtKind::Block(block) => hold_block(block, out),
+        StmtKind::Return(None) | StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
+    }
+}
+
+fn hold_if<'a>(stmt: &'a IfStmt, out: &mut Vec<Holder<'a>>) {
+    hold_expr(&stmt.cond, out);
+    hold_block(&stmt.then, out);
+    match &stmt.else_ {
+        Some(Else::If(next)) => hold_if(next, out),
+        Some(Else::Block(block)) => hold_block(block, out),
+        None => {}
+    }
+}
+
+fn hold_for<'a>(stmt: &'a ForStmt, out: &mut Vec<Holder<'a>>) {
+    hold_head(&stmt.head, out);
+    hold_block(&stmt.body, out);
+}
+
+fn hold_head<'a>(head: &'a ForHead, out: &mut Vec<Holder<'a>>) {
+    match &head.iter {
+        ForIter::Expr(value) => hold_expr(value, out),
+        ForIter::Range { lo, hi } => {
+            hold_expr(lo, out);
+            hold_expr(hi, out);
+        }
+    }
+}
+
+fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
+    hold(out, expr.span, Held::Node, &expr.trivia);
+    match &expr.kind {
+        ExprKind::List(items) => items.iter().for_each(|item| hold_expr(item, out)),
+        ExprKind::Map(entries) => {
+            for entry in entries {
+                hold(out, entry.span, Held::Node, &entry.trivia);
+                hold_expr(&entry.value, out);
+            }
+        }
+        ExprKind::StructLit { fields, .. } => {
+            for field in fields {
+                hold(out, field.span, Held::Node, &field.trivia);
+                hold_expr(&field.value, out);
+            }
+        }
+        ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => hold_expr(inner, out),
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Index {
+            base: lhs,
+            index: rhs,
+        }
+        | ExprKind::Send {
+            agent: lhs,
+            prompt: rhs,
+        } => {
+            hold_expr(lhs, out);
+            hold_expr(rhs, out);
+        }
+        ExprKind::Field { base, .. } => hold_expr(base, out),
+        ExprKind::Call { callee, args } => {
+            hold_expr(callee, out);
+            for arg in args {
+                hold(out, arg.span, Held::Node, &arg.trivia);
+                hold_expr(&arg.value, out);
+            }
+        }
+        ExprKind::Int(_)
+        | ExprKind::Duration { .. }
+        | ExprKind::Str(_)
+        | ExprKind::Bool(_)
+        | ExprKind::SelfRef
+        | ExprKind::Name(_)
+        | ExprKind::Error => {}
+    }
 }
 
 /// A config directory holding `files`, each a `/`-separated path and its text.

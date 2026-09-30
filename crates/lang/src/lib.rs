@@ -3,9 +3,11 @@
 //! v2 is built here, beside the v1 pipeline in `afkd-config`; the app loads an entry file
 //! whose first line is `package …` through it (lang-v2 §21.3). The crate holds:
 //! - [`lexer`] turns one file's text into tokens with byte spans (lang-v2 §2, §7.11),
-//!   collecting every lexical error in the file rather than stopping at the first;
+//!   collecting every lexical error in the file rather than stopping at the first, and
+//!   records where each comment is;
 //! - [`parser`] turns the tokens into the syntax tree of [`ast`] (lang-v2 §3-§8,
-//!   §21.1), recovering after each syntax error so one pass reports them all;
+//!   §21.1), recovering after each syntax error so one pass reports them all, and keeps
+//!   the comments and blank lines on its nodes as [`Trivia`], for a printer;
 //! - [`package`] loads a package tree from its entry file (lang-v2 §3, §16.6, §17):
 //!   the scan, the one-package-per-directory rules, every file's imports followed from
 //!   `package main`, and the settings-only `top.afkd` and plugin config files;
@@ -69,10 +71,12 @@ pub mod resolve;
 pub mod schema;
 mod stdlib;
 mod suggest;
+mod trivia;
 pub mod types;
 
 pub use ast::{
-    Block, Body, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt, StmtKind,
+    Block, Body, Comment, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt,
+    StmtKind, Trivia,
 };
 pub use check::{check, CheckOptions, Checked};
 pub use consts::Value;

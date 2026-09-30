@@ -1,0 +1,677 @@
+//! The comments and blank lines the parser keeps (`ast::Trivia`): every comment of every
+//! v2 file in the repo lands on exactly one node, each placement rule as a
+//! `support::attachments` golden, the blank-line counts per gap, what is not a comment,
+//! the raw text of `$` lines and backtick strings, and a check that nothing past the
+//! parser reads any of it.
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+
+use afkd_lang::ast::{
+    Block, Body, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt, Item, ParallelBody,
+    SettingValue, StmtKind, StrKind, StrLit,
+};
+use afkd_lang::{lex, parse, parse_settings, Span};
+use support::{
+    attachments, build_ir, comments, config_dir, holders, provider, settings_attachments,
+    settings_holders, typecheck, v2_files, Held, Holder,
+};
+
+const SELFDEV_ENV: [(&str, &str); 4] = [
+    ("HOME", "/home/user"),
+    ("KANBAN_API_KEY", "key"),
+    ("KANBAN_TOKEN", "token"),
+    ("GH_TOKEN", "ghp_x"),
+];
+
+/// Asserts `src` parses without an error, keeps each of its comments once, and keeps
+/// its comments and blank lines as `expected` shows them.
+#[track_caller]
+fn assert_attached(src: &str, expected: &str) {
+    let parsed = parse(src);
+    assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
+    assert_each_comment_once(src, &holders(&parsed.file), "the source");
+    assert_eq!(attachments(src), expected, "for {src:?}");
+}
+
+/// Asserts `holders` hold exactly the comments `lex` found in `src`, each once, its text
+/// the source it came from, and no `end` has a trailing comment.
+#[track_caller]
+fn assert_each_comment_once(src: &str, holders: &[Holder<'_>], what: &str) {
+    let attached = comments(holders);
+    let spans: Vec<Span> = attached.iter().map(|a| a.comment.span).collect();
+    assert_eq!(spans, lex(src).comments, "{what}: the tree's comments");
+    for a in &attached {
+        let span = a.comment.span;
+        assert_eq!(a.comment.text, &src[span.start..span.end], "{what}");
+    }
+    for holder in holders {
+        if holder.held == Held::End {
+            assert!(
+                holder.trivia.trailing().is_empty(),
+                "{what}: a trailing end"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_comment_in_every_v2_file_is_in_the_tree_once() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    v2_files(&root, &mut files);
+    let found: Vec<String> = files
+        .iter()
+        .map(|path| {
+            let rel = path.strip_prefix(&root).unwrap();
+            rel.to_string_lossy().replace('\\', "/")
+        })
+        .collect();
+    for expected in [
+        "crates/app/assets/default-config.afkd",
+        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afkd",
+        "crates/cli/tests/fixtures/v2/tools/tools.afkd",
+    ] {
+        assert!(
+            found.iter().any(|f| f == expected),
+            "{expected} not in {found:?}"
+        );
+    }
+    let mut total = 0;
+    for (path, name) in files.iter().zip(&found) {
+        let src = fs::read_to_string(path).unwrap();
+        let parsed = parse(&src);
+        assert_eq!(parsed.diagnostics, [], "{name} parses clean");
+        assert_each_comment_once(&src, &holders(&parsed.file), name);
+
+        // Independent of the lexer's list: outside the tokens, the comments and a `#!`
+        // line, the file is whitespace, so the lexer recorded every comment in it.
+        let lexed = lex(&src);
+        let mut covered = vec![false; src.len()];
+        if src.starts_with("#!") {
+            let end = src.find('\n').unwrap_or(src.len());
+            covered[..end].fill(true);
+        }
+        let tokens = lexed.tokens.iter().map(|t| t.span);
+        for span in tokens.chain(lexed.comments.iter().copied()) {
+            covered[span.start..span.end].fill(true);
+        }
+        for (i, byte) in src.bytes().enumerate() {
+            assert!(
+                covered[i] || byte.is_ascii_whitespace(),
+                "{name}: byte {i} ({:?}) is in no token and no comment",
+                byte as char
+            );
+        }
+        total += lexed.comments.len();
+    }
+
+    // Not vacuous: the seeded config's walkthrough is 241 comment lines, all in the tree.
+    let seeded = fs::read_to_string(root.join("crates/app/assets/default-config.afkd")).unwrap();
+    assert_eq!(lex(&seeded).comments.len(), 241);
+    assert_eq!(comments(&holders(&parse(&seeded).file)).len(), 241);
+    assert!(total > 241, "{total} comments over {found:?}");
+}
+
+#[test]
+fn own_line_comments_lead_the_next_node() {
+    let src = "\
+// config for the 名前 🦀 board
+// second header line
+package main
+
+// the shared repo
+REPO :: \"/srv/afkd\"
+
+Repo :: struct {
+  // where it is checked out
+  path: string,
+  /* its branch */
+  branch: string,
+}
+
+jail :: sandbox {
+  // no network for agents
+  // (they fetch through git)
+  network none
+}
+
+tidy :: proc(
+  // the run to tidy
+  run: afkd.Run,
+) {
+  // start clean
+  $ git reset --hard
+  sh(
+    \"git\",
+    // é: the flag
+    \"clean\",
+  )
+  names := [
+    // the first
+    \"a\",
+    \"b\",
+  ]
+  repos := {
+    // é
+    main: REPO,
+  }
+}
+";
+    assert_attached(
+        src,
+        r#"leading "package main" <- "// config for the 名前 🦀 board" blank=0
+leading "package main" <- "// second header line" blank=0
+leading "REPO :: \"/srv/afkd\"" <- "// the shared repo" blank=1
+blank=1 "Repo :: struct {"
+leading "path: string" <- "// where it is checked out" blank=0
+leading "branch: string" <- "/* its branch */" blank=0
+blank=1 "jail :: sandbox {"
+leading "network none" <- "// no network for agents" blank=0
+leading "network none" <- "// (they fetch through git)" blank=0
+blank=1 "tidy :: proc("
+leading "run: afkd.Run" <- "// the run to tidy" blank=0
+leading "$ git reset --hard" <- "// start clean" blank=0
+leading "\"clean\"" <- "// é: the flag" blank=0
+leading "\"a\"" <- "// the first" blank=0
+leading "main: REPO" <- "// é" blank=0
+"#,
+    );
+}
+
+#[test]
+fn a_comment_after_code_trails_its_node() {
+    let src = "\
+package main // the entry é
+
+X :: 1 // one
+heavy :: queue { slots 2; } // two slots
+lanes :: queue {
+  slots 2; // parallel lanes
+}
+
+p :: proc() {
+  m := {
+    a: 1, // the a
+    b: 2,
+  }
+  if m.a > 0 {
+    m.b = 3
+  } // after the if
+  $ echo // shell text, not a comment
+}
+";
+    assert_attached(
+        src,
+        r#"trailing "package main" <- "// the entry é" blank=0
+blank=1 "X :: 1"
+trailing "X :: 1" <- "// one" blank=0
+trailing "heavy :: queue { slots 2; }" <- "// two slots" blank=0
+trailing "slots 2" <- "// parallel lanes" blank=0
+blank=1 "p :: proc() {"
+trailing "a: 1" <- "// the a" blank=0
+trailing "if m.a > 0 {" <- "// after the if" blank=0
+"#,
+    );
+}
+
+#[test]
+fn a_comment_before_a_closing_brace_ends_the_block() {
+    let src = "\
+package main
+
+jail :: sandbox {
+  network none
+  // more settings to come
+}
+open :: sandbox {
+  // none yet
+}
+Repo :: struct {
+  path: string,
+  // more fields to come
+}
+p :: proc() {
+  x := 1
+  // done
+}
+q :: proc() {
+  // nothing yet
+}
+for r in [\"a\"] {
+  hooks[r] :: 1
+  // more per repo
+}
+for r in [\"a\"] {
+  // nothing per repo
+}
+// the end of the file
+// é🦀
+";
+    assert_attached(
+        src,
+        r#"blank=1 "jail :: sandbox {"
+end {"jail :: sandbox {"} <- "// more settings to come" blank=0
+end {"open :: sandbox {"} <- "// none yet" blank=0
+end {"Repo :: struct {"} <- "// more fields to come" blank=0
+end {"p :: proc() {"} <- "// done" blank=0
+end {"q :: proc() {"} <- "// nothing yet" blank=0
+end {"for r in [\"a\"] {"} <- "// more per repo" blank=0
+end {"for r in [\"a\"] {"} <- "// nothing per repo" blank=0
+end <file> <- "// the end of the file" blank=0
+end <file> <- "// é🦀" blank=0
+"#,
+    );
+
+    let settings = "\
+theme dark
+keys {
+  // only quit
+  quit [\"ctrl-q\"]
+  // more keys
+}
+// the end of the settings
+";
+    let parsed = parse_settings(settings);
+    assert_eq!(parsed.diagnostics, []);
+    assert_each_comment_once(settings, &settings_holders(&parsed.body), "settings");
+    assert_eq!(
+        settings_attachments(settings),
+        r#"leading "quit [\"ctrl-q\"]" <- "// only quit" blank=0
+end {"keys {"} <- "// more keys" blank=0
+end <file> <- "// the end of the settings" blank=0
+"#
+    );
+}
+
+#[test]
+fn comments_right_after_an_opener_lead_the_first_child() {
+    let src = "\
+package main
+p :: proc(ok: bool) {
+  if ok { // why it holds
+    a()
+  }
+  xs := [ // the list
+    1,
+  ]
+}
+";
+    assert_attached(
+        src,
+        r#"leading "a()" <- "// why it holds" blank=0
+leading "1" <- "// the list" blank=0
+"#,
+    );
+}
+
+#[test]
+fn comments_before_a_list_closer_trail_the_last_item() {
+    let src = "\
+package main
+XS :: [
+  1,
+  2,
+  // more later
+]
+YS :: [
+  // none yet
+]
+p :: proc() {
+  sh(
+    \"git\",
+    \"status\",
+    // more flags later
+  )
+  r := Repo{
+    path: \"/srv\",
+    // é more fields
+  }
+}
+";
+    assert_attached(
+        src,
+        r#"trailing "2" <- "// more later" blank=0
+trailing "[" <- "// none yet" blank=0
+trailing "\"status\"" <- "// more flags later" blank=0
+trailing "path: \"/srv\"" <- "// é more fields" blank=0
+"#,
+    );
+}
+
+#[test]
+fn a_comment_inside_an_expression_trails_its_innermost_node() {
+    let src = "package main\nX :: (a\n// before the operator\n+ b)\n";
+    assert_attached(
+        src,
+        r#"trailing "a" <- "// before the operator" blank=0
+"#,
+    );
+    let parsed = parse(src);
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Const(paren) = &decl.value else {
+        panic!("a constant");
+    };
+    let ExprKind::Paren(sum) = &paren.kind else {
+        panic!("a parenthesised sum");
+    };
+    assert!(matches!(sum.kind, ExprKind::Binary { .. }));
+    assert_eq!(sum.trivia.trailing()[0].text, "// before the operator");
+    assert!(paren.trivia.is_empty());
+}
+
+#[test]
+fn block_comments() {
+    let src = "\
+package main
+X :: a /* mid-line */ + b
+/* a comment
+   /* nested é */
+   over lines */
+Y :: 1
+";
+    assert_attached(
+        src,
+        r#"trailing "a" <- "/* mid-line */" blank=0
+leading "Y :: 1" <- "/* a comment\n   /* nested é */\n   over lines */" blank=0
+"#,
+    );
+
+    let crlf = "package main\r\n// crlf é\r\nX :: 1 // one\r\n";
+    assert_attached(
+        crlf,
+        r#"leading "X :: 1" <- "// crlf é" blank=0
+trailing "X :: 1" <- "// one" blank=0
+"#,
+    );
+}
+
+#[test]
+fn blank_lines_are_counted_per_gap() {
+    let src = "\n\npackage main\nA :: 1\n\nB :: 2\n\n\n\nC :: 3\n// c\n\n// d\n \t\r\n\n\nD :: 4\nE :: 5\n\n\n\n";
+    assert_attached(
+        src,
+        r#"blank=2 "package main"
+blank=1 "B :: 2"
+blank=3 "C :: 3"
+leading "D :: 4" <- "// c" blank=0
+leading "D :: 4" <- "// d" blank=1
+blank=3 "D :: 4"
+blank=3 <file>
+"#,
+    );
+    let src = "package main\np :: proc() {\n  x := 1\n\n\n  // done\n\n}\n";
+    assert_attached(
+        src,
+        r#"end {"p :: proc() {"} <- "// done" blank=2
+blank=1 {"p :: proc() {"}
+"#,
+    );
+
+    // A node at the very start has none, and one starting mid-line has none; neither
+    // holds anything.
+    let parsed = parse("package main\nX :: 1\n");
+    let Item::Decl(decl) = &parsed.file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Const(one) = &decl.value else {
+        panic!("a constant");
+    };
+    assert!(one.trivia.is_empty());
+    assert!(decl.trivia.is_empty());
+    assert!(parsed.file.package.unwrap().trivia.is_empty());
+    assert!(parsed.file.end.is_empty());
+}
+
+#[test]
+fn text_inside_strings_is_not_a_comment() {
+    let src = "\
+package main
+A :: \"// no\"
+B :: \"#{ a /* no */ }\"
+C :: ```
+  // no
+  /* no */
+  ```
+p :: proc() {
+  $ echo // no /* no */
+}
+";
+    let parsed = parse(src);
+    assert!(lex(src).comments.is_empty());
+    let holders = holders(&parsed.file);
+    assert!(holders.iter().all(|h| h.trivia.leading().is_empty()));
+    assert!(holders.iter().all(|h| h.trivia.trailing().is_empty()));
+    assert_eq!(attachments(src), "");
+}
+
+#[test]
+fn shell_lines_and_backtick_strings_keep_their_raw_text() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    v2_files(&root, &mut files);
+    let mut seen = 0;
+    for path in &files {
+        let src = fs::read_to_string(path).unwrap();
+        for lit in string_literals(&parse(&src).file) {
+            let raw = &src[lit.span.start..lit.span.end];
+            match lit.kind {
+                // From the `$` to the end of its last line, a CRLF's `\r` left out.
+                StrKind::Shell => {
+                    assert!(raw.starts_with('$'), "{raw:?}");
+                    let rest = &src[lit.span.end..];
+                    assert!(
+                        rest.is_empty() || rest.starts_with('\n') || rest.starts_with("\r\n"),
+                        "{raw:?}"
+                    );
+                }
+                // From the opening fence through the closing one, on a line of its own.
+                StrKind::Fenced => {
+                    let fence = &raw[..raw.len() - raw.trim_start_matches('`').len()];
+                    let (_, closer) = raw.rsplit_once('\n').expect("a multi-line string");
+                    assert_eq!(closer.trim_start(), fence, "{raw:?}");
+                }
+                StrKind::Quoted => continue,
+            }
+            seen += 1;
+        }
+    }
+    assert!(seen > 10, "{seen} raw literals");
+
+    // selfdev's continued `$` line: both lines, the `\` and the line break kept.
+    let selfdev = include_str!("fixtures/selfdev/selfdev/selfdev.afkd");
+    let lines: Vec<&str> = selfdev.lines().collect();
+    let first = lines
+        .iter()
+        .position(|line| line.trim_start().starts_with('$') && line.ends_with('\\'))
+        .expect("a continued `$` line");
+    let expected = format!("{}\n{}", lines[first].trim_start(), lines[first + 1]);
+    let shell: Vec<&str> = string_literals(&parse(selfdev).file)
+        .iter()
+        .filter(|lit| lit.kind == StrKind::Shell)
+        .map(|lit| &selfdev[lit.span.start..lit.span.end])
+        .collect();
+    assert!(
+        shell.contains(&expected.as_str()),
+        "{expected:?} in {shell:#?}"
+    );
+
+    let crlf = "package main\r\np :: proc() {\r\n  $ echo hi // é\r\n}\r\n";
+    let lits = string_literals(&parse(crlf).file);
+    assert_eq!(
+        &crlf[lits[0].span.start..lits[0].span.end],
+        "$ echo hi // é"
+    );
+}
+
+/// Every string-like literal in `file`'s tree, outside interpolations.
+fn string_literals(file: &File) -> Vec<StrLit> {
+    let mut out = Vec::new();
+    for item in &file.items {
+        lits_in_item(item, &mut out);
+    }
+    out
+}
+
+fn lits_in_body(body: &Body, out: &mut Vec<StrLit>) {
+    for setting in &body.settings {
+        match &setting.value {
+            SettingValue::Expr(value) => lits_in_expr(value, out),
+            SettingValue::Jitter { lo, hi, .. } => {
+                lits_in_expr(lo, out);
+                lits_in_expr(hi, out);
+            }
+            SettingValue::Block(code) => lits_in_block(code, out),
+            SettingValue::Slot(slot) => lits_in_block(&slot.body, out),
+            SettingValue::Body(inner) => lits_in_body(inner, out),
+        }
+    }
+}
+fn lits_in_block(block: &Block, out: &mut Vec<StrLit>) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            StmtKind::Shell(lit) | StmtKind::Fail(Some(lit)) => out.push(lit.clone()),
+            StmtKind::Let { value, .. } | StmtKind::Expr(value) | StmtKind::Return(Some(value)) => {
+                lits_in_expr(value, out)
+            }
+            StmtKind::Assign { target, value, .. } => {
+                lits_in_expr(target, out);
+                lits_in_expr(value, out);
+            }
+            StmtKind::If(stmt) => {
+                let mut next = Some(stmt);
+                while let Some(stmt) = next {
+                    lits_in_expr(&stmt.cond, out);
+                    lits_in_block(&stmt.then, out);
+                    next = match &stmt.else_ {
+                        Some(Else::If(stmt)) => Some(stmt),
+                        Some(Else::Block(code)) => {
+                            lits_in_block(code, out);
+                            None
+                        }
+                        None => None,
+                    };
+                }
+            }
+            StmtKind::For(stmt) => lits_in_for(stmt, out),
+            StmtKind::Parallel {
+                body: ParallelBody::For(stmt),
+                ..
+            } => lits_in_for(stmt, out),
+            StmtKind::Parallel {
+                body: ParallelBody::Block(code),
+                ..
+            }
+            | StmtKind::Block(code) => lits_in_block(code, out),
+            StmtKind::With { scope, body } => {
+                lits_in_expr(scope, out);
+                lits_in_block(body, out);
+            }
+            StmtKind::Return(None) | StmtKind::Break | StmtKind::Fail(None) => {}
+        }
+    }
+}
+fn lits_in_for(stmt: &ForStmt, out: &mut Vec<StrLit>) {
+    match &stmt.head.iter {
+        ForIter::Expr(value) => lits_in_expr(value, out),
+        ForIter::Range { lo, hi } => {
+            lits_in_expr(lo, out);
+            lits_in_expr(hi, out);
+        }
+    }
+    lits_in_block(&stmt.body, out);
+}
+
+fn lits_in_expr(e: &Expr, out: &mut Vec<StrLit>) {
+    match &e.kind {
+        ExprKind::Str(lit) => out.push(lit.clone()),
+        ExprKind::List(items) => items.iter().for_each(|item| lits_in_expr(item, out)),
+        ExprKind::Map(entries) => entries.iter().for_each(|e| lits_in_expr(&e.value, out)),
+        ExprKind::StructLit { fields, .. } => {
+            fields.iter().for_each(|f| lits_in_expr(&f.value, out))
+        }
+        ExprKind::Call { callee, args } => {
+            lits_in_expr(callee, out);
+            args.iter().for_each(|arg| lits_in_expr(&arg.value, out));
+        }
+        ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => lits_in_expr(inner, out),
+        ExprKind::Binary { lhs, rhs, .. }
+        | ExprKind::Index {
+            base: lhs,
+            index: rhs,
+        }
+        | ExprKind::Send {
+            agent: lhs,
+            prompt: rhs,
+        } => {
+            lits_in_expr(lhs, out);
+            lits_in_expr(rhs, out);
+        }
+        ExprKind::Field { base, .. } => lits_in_expr(base, out),
+        _ => {}
+    }
+}
+fn lits_in_item(item: &Item, out: &mut Vec<StrLit>) {
+    match item {
+        Item::Decl(decl) => match &decl.value {
+            DeclValue::Const(value) => lits_in_expr(value, out),
+            DeclValue::Def(def) => def.body.iter().for_each(|b| lits_in_body(b, out)),
+            DeclValue::Proc(proc) => lits_in_block(&proc.body, out),
+            DeclValue::Struct(_) => {}
+        },
+        Item::For(tfor) => tfor.items.iter().for_each(|i| lits_in_item(i, out)),
+        Item::Daemon(daemon) => lits_in_body(&daemon.body, out),
+    }
+}
+
+#[test]
+fn comments_change_nothing_after_parsing() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
+    let written: Vec<(&str, String)> =
+        ["daemon.afkd", "shared/queues.afkd", "selfdev/selfdev.afkd"]
+            .into_iter()
+            .map(|name| (name, fs::read_to_string(root.join(name)).unwrap()))
+            .collect();
+    // Every comment byte but a line break blanked, so offsets and lines stay put.
+    let blank = |src: &str| {
+        let mut bytes = src.as_bytes().to_vec();
+        for span in lex(src).comments {
+            for byte in &mut bytes[span.start..span.end] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+        }
+        String::from_utf8(bytes).unwrap()
+    };
+    let blanked: Vec<(&str, String)> = written
+        .iter()
+        .map(|(name, src)| (*name, blank(src)))
+        .collect();
+    assert!(written != blanked, "the fixture has comments");
+    assert!(blanked.iter().all(|(_, src)| lex(src).comments.is_empty()));
+
+    // One directory, rewritten in place, so every path the output names is the same.
+    let dir = config_dir(&[]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    let run = |tree: &[(&str, String)]| {
+        for (name, src) in tree {
+            let path = dir.path().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, src).unwrap();
+        }
+        let checked = typecheck(dir.path(), &installed, &SELFDEV_ENV);
+        let ir = build_ir(dir.path(), &installed, &SELFDEV_ENV)
+            .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+        (checked, ir)
+    };
+    let (checked, ir) = run(&written);
+    assert_eq!(checked, "");
+    let (checked_blanked, ir_blanked) = run(&blanked);
+    assert_eq!(checked_blanked, checked);
+    assert_eq!(ir_blanked, ir);
+}

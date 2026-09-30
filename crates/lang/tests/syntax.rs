@@ -5,7 +5,7 @@
 mod support;
 
 use afkd_lang::ast::{Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart};
-use afkd_lang::{parse, SourceFile, Span};
+use afkd_lang::{lex, parse, SourceFile, Span};
 use proptest::prelude::*;
 
 /// Asserts `src` parses without an error into `tree`, the dump after its `package`
@@ -544,9 +544,9 @@ develop :: service(kanban) {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2048))]
 
-    /// Over a soup of v2's keywords, punctuation, brackets, newlines and multi-byte
-    /// text, parsing never panics, every diagnostic renders, and every span lies on
-    /// character boundaries inside the file.
+    /// Over a soup of v2's keywords, punctuation, brackets, newlines, comments and
+    /// multi-byte text, parsing never panics, every diagnostic renders, every span lies
+    /// on character boundaries inside the file, and every comment is in the tree once.
     #[test]
     fn any_input_parses_without_panicking(
         pieces in proptest::collection::vec(
@@ -561,7 +561,8 @@ proptest! {
                 Just("for"), Just("in"), Just("to"), Just("proc"), Just("parallel"),
                 Just("with"), Just("return"), Just("fail"), Just("import"),
                 Just("agent"), Just("service"), Just("queue"), Just("daemon"),
-                Just("max"), Just("list"),
+                Just("max"), Just("list"), Just("// c é\n"), Just("/* c */"),
+                Just("/*\n*/"),
             ],
             0..40,
         )
@@ -575,5 +576,11 @@ proptest! {
             diag.render(&file);
         }
         support::tree(&src);
+        let holders = support::holders(&parsed.file);
+        let attached: Vec<Span> = support::comments(&holders)
+            .iter()
+            .map(|a| a.comment.span)
+            .collect();
+        prop_assert_eq!(attached, lex(&src).comments, "in {:?}", src);
     }
 }

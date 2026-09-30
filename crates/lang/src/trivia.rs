@@ -1,0 +1,496 @@
+//! The parser's last pass: puts each comment the lexer recorded, and the blank lines
+//! between the nodes, on the node they belong to, by the rules [`Trivia`] documents.
+//!
+//! The pass collects every node that carries trivia, and every closing `}` that has an
+//! `end`, in one walk of the finished tree. Each comment then finds its node through the
+//! tokens around it: the one before it on its line, the one after it, or the closer it
+//! sits before. Attachment is total: every comment lands on exactly one node or `end`,
+//! the file's own if nothing else fits, so a broken file loses none either.
+
+use crate::ast::{
+    Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
+    IfStmt, Item, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
+};
+use crate::diag::Span;
+use crate::lexer::{Token, TokenKind};
+
+/// Attaches the comments and blank lines of a `package` file to its tree. `tokens` are
+/// the file's top-level tokens and `comments` the lexer's comment spans.
+pub(crate) fn attach_file(file: &mut File, src: &str, tokens: &[Token], comments: &[Span]) {
+    let mut tree = Tree::with_capacity(tokens.len());
+    if let Some(package) = &mut file.package {
+        tree.node(package.span, &mut package.trivia);
+    }
+    for import in &mut file.imports {
+        tree.node(import.span, &mut import.trivia);
+    }
+    for item in &mut file.items {
+        tree.item(item);
+    }
+    tree.attach(src, tokens, comments, &mut file.end);
+}
+
+/// Attaches the comments and blank lines of a settings file to its body, whose `end`
+/// is the end of the file.
+pub(crate) fn attach_settings(body: &mut Body, src: &str, tokens: &[Token], comments: &[Span]) {
+    let mut tree = Tree::with_capacity(tokens.len());
+    for setting in &mut body.settings {
+        tree.setting(setting);
+    }
+    tree.attach(src, tokens, comments, &mut body.end);
+}
+
+/// A node that carries trivia.
+struct Slot<'t> {
+    span: Span,
+    trivia: &'t mut Trivia,
+}
+
+/// Every trivia carrier of a tree, in pre-order, and every closing `}` with an `end`.
+struct Tree<'t> {
+    nodes: Vec<Slot<'t>>,
+    /// Each `end` by its container's span, which ends at the `}`.
+    ends: Vec<(Span, &'t mut Trivia)>,
+}
+
+impl<'t> Tree<'t> {
+    /// Room for about as many nodes as the file has tokens, which a tree seldom
+    /// outgrows.
+    fn with_capacity(tokens: usize) -> Self {
+        Self {
+            nodes: Vec::with_capacity(tokens),
+            ends: Vec::new(),
+        }
+    }
+
+    // --- Collect ------------------------------------------------------------------
+
+    fn node(&mut self, span: Span, trivia: &'t mut Trivia) {
+        self.nodes.push(Slot { span, trivia });
+    }
+
+    fn end(&mut self, span: Span, end: &'t mut Trivia) {
+        self.ends.push((span, end));
+    }
+
+    fn item(&mut self, item: &'t mut Item) {
+        match item {
+            Item::Decl(decl) => self.decl(decl),
+            Item::For(tfor) => {
+                self.node(tfor.span, &mut tfor.trivia);
+                self.head(&mut tfor.head);
+                for item in &mut tfor.items {
+                    self.item(item);
+                }
+                self.end(tfor.span, &mut tfor.end);
+            }
+            Item::Daemon(daemon) => {
+                self.node(daemon.span, &mut daemon.trivia);
+                self.body(&mut daemon.body);
+            }
+        }
+    }
+
+    fn decl(&mut self, decl: &'t mut Decl) {
+        self.node(decl.span, &mut decl.trivia);
+        if let Some(index) = &mut decl.name.index {
+            self.expr(index);
+        }
+        match &mut decl.value {
+            DeclValue::Const(value) => self.expr(value),
+            DeclValue::Def(def) => {
+                if let Some(body) = &mut def.body {
+                    self.body(body);
+                }
+            }
+            DeclValue::Proc(proc) => {
+                for param in &mut proc.params {
+                    self.node(param.span, &mut param.trivia);
+                    if let Some(default) = &mut param.default {
+                        self.expr(default);
+                    }
+                }
+                self.block(&mut proc.body);
+            }
+            DeclValue::Struct(decl) => {
+                for field in &mut decl.fields {
+                    self.node(field.span, &mut field.trivia);
+                }
+                self.end(decl.span, &mut decl.end);
+            }
+        }
+    }
+
+    fn body(&mut self, body: &'t mut Body) {
+        for setting in &mut body.settings {
+            self.setting(setting);
+        }
+        self.end(body.span, &mut body.end);
+    }
+
+    fn setting(&mut self, setting: &'t mut Setting) {
+        self.node(setting.span, &mut setting.trivia);
+        match &mut setting.value {
+            SettingValue::Expr(value) => self.expr(value),
+            SettingValue::Jitter { lo, hi, .. } => {
+                self.expr(lo);
+                self.expr(hi);
+            }
+            SettingValue::Block(block) => self.block(block),
+            SettingValue::Slot(slot) => {
+                for param in &mut slot.params {
+                    self.node(param.span, &mut param.trivia);
+                }
+                self.block(&mut slot.body);
+            }
+            SettingValue::Body(body) => self.body(body),
+        }
+    }
+
+    fn block(&mut self, block: &'t mut Block) {
+        for stmt in &mut block.stmts {
+            self.stmt(stmt);
+        }
+        self.end(block.span, &mut block.end);
+    }
+
+    fn stmt(&mut self, stmt: &'t mut Stmt) {
+        self.node(stmt.span, &mut stmt.trivia);
+        match &mut stmt.kind {
+            StmtKind::Let { value, .. } => self.expr(value),
+            StmtKind::Assign { target, value, .. } => {
+                self.expr(target);
+                self.expr(value);
+            }
+            StmtKind::If(stmt) => self.if_stmt(stmt),
+            StmtKind::For(stmt) => self.for_stmt(stmt),
+            StmtKind::Parallel { max, body } => {
+                if let Some(max) = max {
+                    self.expr(max);
+                }
+                match body {
+                    ParallelBody::Block(block) => self.block(block),
+                    ParallelBody::For(stmt) => self.for_stmt(stmt),
+                }
+            }
+            StmtKind::With { scope, body } => {
+                self.expr(scope);
+                self.block(body);
+            }
+            StmtKind::Return(value) => {
+                if let Some(value) = value {
+                    self.expr(value);
+                }
+            }
+            StmtKind::Block(block) => self.block(block),
+            StmtKind::Expr(value) => self.expr(value),
+            // A string's `#{…}`s hold no recorded comment.
+            StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
+        }
+    }
+
+    fn if_stmt(&mut self, stmt: &'t mut IfStmt) {
+        self.expr(&mut stmt.cond);
+        self.block(&mut stmt.then);
+        match &mut stmt.else_ {
+            Some(Else::If(next)) => self.if_stmt(next),
+            Some(Else::Block(block)) => self.block(block),
+            None => {}
+        }
+    }
+
+    fn for_stmt(&mut self, stmt: &'t mut ForStmt) {
+        self.head(&mut stmt.head);
+        self.block(&mut stmt.body);
+    }
+
+    fn head(&mut self, head: &'t mut ForHead) {
+        match &mut head.iter {
+            ForIter::Expr(value) => self.expr(value),
+            ForIter::Range { lo, hi } => {
+                self.expr(lo);
+                self.expr(hi);
+            }
+        }
+    }
+
+    fn expr(&mut self, expr: &'t mut Expr) {
+        self.node(expr.span, &mut expr.trivia);
+        match &mut expr.kind {
+            ExprKind::List(items) => {
+                for item in items {
+                    self.expr(item);
+                }
+            }
+            ExprKind::Map(entries) => {
+                for entry in entries {
+                    self.node(entry.span, &mut entry.trivia);
+                    self.expr(&mut entry.value);
+                }
+            }
+            ExprKind::StructLit { fields, .. } => {
+                for field in fields {
+                    self.node(field.span, &mut field.trivia);
+                    self.expr(&mut field.value);
+                }
+            }
+            ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Unary { operand, .. } => self.expr(operand),
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.expr(lhs);
+                self.expr(rhs);
+            }
+            ExprKind::Field { base, .. } => self.expr(base),
+            ExprKind::Index { base, index } => {
+                self.expr(base);
+                self.expr(index);
+            }
+            ExprKind::Call { callee, args } => {
+                self.expr(callee);
+                for arg in args {
+                    self.node(arg.span, &mut arg.trivia);
+                    self.expr(&mut arg.value);
+                }
+            }
+            ExprKind::Send { agent, prompt } => {
+                self.expr(agent);
+                self.expr(prompt);
+            }
+            ExprKind::Int(_)
+            | ExprKind::Duration { .. }
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::SelfRef
+            | ExprKind::Name(_)
+            | ExprKind::Error => {}
+        }
+    }
+
+    // --- Attach -------------------------------------------------------------------
+
+    /// Stores the blank-line counts, then puts each comment on its node, or on `root`,
+    /// the `end` of the whole file.
+    fn attach(mut self, src: &str, tokens: &[Token], comments: &[Span], root: &mut Trivia) {
+        // Pre-order is sorted already unless recovery built an odd span; stability
+        // keeps the outermost node first among those starting at one offset.
+        if !self.nodes.is_sorted_by_key(|slot| slot.span.start) {
+            self.nodes.sort_by_key(|slot| slot.span.start);
+        }
+        let mut last = None;
+        for slot in &mut self.nodes {
+            if last != Some(slot.span.start) {
+                last = Some(slot.span.start);
+                let blank_lines = blank_lines_before(src, slot.span.start);
+                slot.trivia.set_blank_lines(blank_lines);
+            }
+        }
+        for (span, end) in &mut self.ends {
+            if let Some(closer) = closer_start(src, *span) {
+                end.set_blank_lines(blank_lines_before(src, closer));
+            }
+        }
+        root.set_blank_lines(blank_lines_before(src, src.len()));
+        if comments.is_empty() {
+            return;
+        }
+
+        self.ends.sort_by_key(|(span, _)| span.end);
+        let places = Places {
+            src,
+            tokens,
+            nodes: &self.nodes,
+            ends: &self.ends,
+            by_end: Vec::new(),
+            token_at: 0,
+            node_at: 0,
+        };
+        let placed: Vec<Place> = places.all(comments);
+        // Comments come in runs, a block of `//` lines leading one node, so each run
+        // is added at once.
+        let mut at = 0;
+        for run in placed.chunk_by(|a, b| a == b) {
+            let spans = &comments[at..at + run.len()];
+            at += run.len();
+            let run_comments = spans.iter().map(|&span| Comment {
+                text: src[span.start..span.end].to_string(),
+                span,
+                blank_lines: blank_lines_before(src, span.start),
+            });
+            match run[0] {
+                Place::Leading(i) => self.nodes[i].trivia.extend_leading(run_comments),
+                Place::Trailing(i) => self.nodes[i].trivia.extend_trailing(run_comments),
+                Place::End(i) => self.ends[i].1.extend_leading(run_comments),
+                Place::Root => root.extend_leading(run_comments),
+            }
+        }
+    }
+}
+
+/// Where a comment goes: a node's leading or trailing comments, by its index in the
+/// sorted nodes, an `end`, by its index in the sorted ends, or the file's own `end`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Leading(usize),
+    Trailing(usize),
+    End(usize),
+    Root,
+}
+
+/// The lookups that place comments, over the collected nodes sorted by start and the
+/// ends sorted by their `}`.
+struct Places<'a, 't> {
+    src: &'a str,
+    /// The file's top-level tokens, `Newline`s included, ending in `Eof`.
+    tokens: &'a [Token],
+    nodes: &'a [Slot<'t>],
+    ends: &'a [(Span, &'t mut Trivia)],
+    /// Node indexes by where each node ends, the outermost first; built on first use,
+    /// since a file of own-line comments never needs it.
+    by_end: Vec<usize>,
+    /// The first token not ending before the last comment placed, and the first node
+    /// not starting before the token after it: comments come in source order, so both
+    /// only move forward.
+    token_at: usize,
+    node_at: usize,
+}
+
+impl Places<'_, '_> {
+    fn all(mut self, comments: &[Span]) -> Vec<Place> {
+        comments.iter().map(|&span| self.place(span)).collect()
+    }
+
+    /// Applies [`Trivia`]'s rules in order; the last always places.
+    fn place(&mut self, comment: Span) -> Place {
+        // `Eof` ends at the end of the file, after every comment.
+        while self.tokens[self.token_at].span.end <= comment.start {
+            self.token_at += 1;
+        }
+        let after = self.token_at;
+        let prev = self.before(after);
+        let next = (after..self.tokens.len())
+            .find(|&i| self.tokens[i].kind != TokenKind::Newline)
+            .expect("the tokens end in `Eof`");
+        let next = &self.tokens[next];
+
+        // After code on its line, a `,` or `;` after that code skipped.
+        if let Some(prev) = prev {
+            let gap = &self.src[self.tokens[prev].span.end..comment.start];
+            if !gap.contains('\n') {
+                let anchor = match self.tokens[prev].kind {
+                    TokenKind::Comma | TokenKind::Semi => self.before(prev).unwrap_or(prev),
+                    _ => prev,
+                };
+                if let Some(i) = self.ending_at(self.tokens[anchor].span.end) {
+                    return Place::Trailing(i);
+                }
+            }
+        }
+        // Before a node: the outermost one starting there.
+        while self
+            .nodes
+            .get(self.node_at)
+            .is_some_and(|slot| slot.span.start < next.span.start)
+        {
+            self.node_at += 1;
+        }
+        if self
+            .nodes
+            .get(self.node_at)
+            .is_some_and(|slot| slot.span.start == next.span.start)
+        {
+            return Place::Leading(self.node_at);
+        }
+        match next.kind {
+            TokenKind::Eof => return Place::Root,
+            TokenKind::RBrace => {
+                let at = self
+                    .ends
+                    .partition_point(|(span, _)| span.end < next.span.end);
+                if self
+                    .ends
+                    .get(at)
+                    .is_some_and(|(span, _)| span.end == next.span.end)
+                {
+                    return Place::End(at);
+                }
+            }
+            _ => {}
+        }
+        // Before any other closer: the last item, a `,` after it skipped.
+        if matches!(
+            next.kind,
+            TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace
+        ) {
+            let last = prev.and_then(|prev| match self.tokens[prev].kind {
+                TokenKind::Comma => self.before(prev),
+                _ => Some(prev),
+            });
+            if let Some(i) = last.and_then(|last| self.ending_at(self.tokens[last].span.end)) {
+                return Place::Trailing(i);
+            }
+        }
+        match self.innermost_around(comment) {
+            Some(i) => Place::Trailing(i),
+            None => Place::Root,
+        }
+    }
+
+    /// The index of the last token before `i` that is not a `Newline`.
+    fn before(&self, i: usize) -> Option<usize> {
+        (0..i)
+            .rev()
+            .find(|&i| self.tokens[i].kind != TokenKind::Newline)
+    }
+
+    /// The outermost node ending at `end`.
+    fn ending_at(&mut self, end: usize) -> Option<usize> {
+        if self.by_end.is_empty() {
+            // Nodes are sorted by start, so among those ending together the outermost,
+            // which starts first, comes first.
+            self.by_end = (0..self.nodes.len()).collect();
+            let nodes = self.nodes;
+            self.by_end.sort_by_key(|&i| nodes[i].span.end);
+        }
+        let at = self
+            .by_end
+            .partition_point(|&i| self.nodes[i].span.end < end);
+        self.by_end
+            .get(at)
+            .copied()
+            .filter(|&i| self.nodes[i].span.end == end)
+    }
+
+    /// The innermost node whose span holds `comment`.
+    fn innermost_around(&self, comment: Span) -> Option<usize> {
+        let starts = self
+            .nodes
+            .partition_point(|slot| slot.span.start <= comment.start);
+        (0..starts)
+            .rev()
+            .find(|&i| self.nodes[i].span.end >= comment.end)
+    }
+}
+
+/// Where the `}` closing a container spanning `span` starts, if it closed with one.
+fn closer_start(src: &str, span: Span) -> Option<usize> {
+    (span.end > span.start && src.as_bytes()[span.end - 1] == b'}').then(|| span.end - 1)
+}
+
+/// The blank lines right before `pos`: the lines holding only blanks between the last
+/// thing written before it and it, or every line before it at the start of the file.
+fn blank_lines_before(src: &str, pos: usize) -> u32 {
+    let mut newlines = 0usize;
+    for &byte in src.as_bytes()[..pos].iter().rev() {
+        match byte {
+            b'\n' => newlines += 1,
+            b' ' | b'\t' | b'\r' => {}
+            // The first line break only ends the line the last thing is on.
+            _ => return count(newlines.saturating_sub(1)),
+        }
+    }
+    count(newlines)
+}
+
+fn count(lines: usize) -> u32 {
+    u32::try_from(lines).unwrap_or(u32::MAX)
+}

@@ -49,6 +49,9 @@
 //!   through [`parse_settings`], which reads top-level `key value` lines as a body
 //!   does and reports a `package` line, an import, a declaration or a code block with
 //!   statements in it, at any depth.
+//! - **Trivia.** Once the tree is built, a last pass puts every comment and the blank
+//!   lines between nodes on the node they belong to, as [`Trivia`](crate::ast::Trivia)
+//!   documents; nothing about the parse itself depends on them.
 //! - **No double reports.** A token the lexer already rejected is never reported
 //!   again, and nor is anything starting inside a lexical error's span, such as the
 //!   inside of an unterminated `#{`.
@@ -58,13 +61,14 @@ use crate::ast::{
     Definition, Else, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter, ForStmt, Ident,
     IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, Package, ParallelBody, Param, Proc,
     QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
-    StructDecl, TemplateFor, Type, TypeKind, UnaryOp,
+    StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind};
+use crate::trivia;
 
 /// How deep brackets, blocks, bodies and operator chains may nest. At this depth the
-/// costliest path, nested map literals, takes about 1.4 MB of stack in a debug build
+/// costliest path, nested map literals, takes about 1.5 MB of stack in a debug build
 /// and under 256 KB optimized, inside a default 2 MiB thread.
 pub const MAX_DEPTH: usize = 128;
 
@@ -80,7 +84,8 @@ pub struct Parsed {
 
 /// Parses one `package` file's text.
 pub fn parse(src: &str) -> Parsed {
-    let (file, diagnostics) = run(src, |parser| parser.file());
+    let (mut file, diagnostics, rest) = run(src, |parser| parser.file());
+    trivia::attach_file(&mut file, src, &rest.tokens, &rest.comments);
     Parsed { file, diagnostics }
 }
 
@@ -99,17 +104,26 @@ pub struct ParsedSettings {
 /// (§16.4), which hold `key value` settings and no `package` line, import, declaration
 /// or code.
 pub fn parse_settings(src: &str) -> ParsedSettings {
-    let (body, diagnostics) = run(src, |parser| {
+    let (mut body, diagnostics, rest) = run(src, |parser| {
         let body = parser.settings_file();
         reject_code(&body, &mut parser.diags);
         body
     });
+    trivia::attach_settings(&mut body, src, &rest.tokens, &rest.comments);
     ParsedSettings { body, diagnostics }
 }
 
+/// What a parse leaves for the trivia pass: the file's top-level tokens and the spans of
+/// its comments.
+struct Rest {
+    tokens: Vec<Token>,
+    comments: Vec<Span>,
+}
+
 /// Lexes `src`, parses its tokens with `top`, and returns the result with the lexical
-/// and syntax errors merged in source order, none starting inside a lexical error.
-fn run<T>(src: &str, top: impl FnOnce(&mut Parser<'_>) -> T) -> (T, Vec<Diagnostic>) {
+/// and syntax errors merged in source order, none starting inside a lexical error, and
+/// what the trivia pass needs.
+fn run<T>(src: &str, top: impl FnOnce(&mut Parser<'_>) -> T) -> (T, Vec<Diagnostic>, Rest) {
     let lexed = lex(src);
     let broken: Vec<Span> = lexed.diagnostics.iter().map(|d| d.span).collect();
     let mut parser = Parser::new(src, lexed.tokens, &broken, 0, false);
@@ -121,7 +135,11 @@ fn run<T>(src: &str, top: impl FnOnce(&mut Parser<'_>) -> T) -> (T, Vec<Diagnost
             .any(|b| b.start <= d.span.start && d.span.start < b.end)
     }));
     diagnostics.sort_by_key(|d| d.span.start);
-    (out, diagnostics)
+    let rest = Rest {
+        tokens: parser.tokens,
+        comments: lexed.comments,
+    };
+    (out, diagnostics, rest)
 }
 
 /// Reports each code slot, and each code block with statements, in `body`, at any
@@ -593,6 +611,7 @@ impl<'s> Parser<'s> {
             imports,
             items,
             span: Span::new(0, self.src.len()),
+            end: Trivia::NONE,
         }
     }
 
@@ -645,6 +664,7 @@ impl<'s> Parser<'s> {
         Body {
             settings,
             span: Span::new(0, self.src.len()),
+            end: Trivia::NONE,
         }
     }
 
@@ -666,6 +686,7 @@ impl<'s> Parser<'s> {
                 let package = Package {
                     name,
                     span: self.since(start),
+                    trivia: Trivia::NONE,
                 };
                 self.term("declarations");
                 Some(package)
@@ -725,6 +746,7 @@ impl<'s> Parser<'s> {
             kind,
             alias,
             span: self.since(start),
+            trivia: Trivia::NONE,
         })
     }
 
@@ -738,6 +760,7 @@ impl<'s> Parser<'s> {
                 Ok(Item::Daemon(Daemon {
                     body,
                     span: self.since(start),
+                    trivia: Trivia::NONE,
                 }))
             }
             TokenKind::Ident(_) => self.decl().map(Item::Decl),
@@ -773,6 +796,7 @@ impl<'s> Parser<'s> {
             span: self.since(name.span.start),
             name,
             value,
+            trivia: Trivia::NONE,
         })
     }
 
@@ -901,6 +925,7 @@ impl<'s> Parser<'s> {
             ty,
             default,
             span: self.since(start),
+            trivia: Trivia::NONE,
         })
     }
 
@@ -923,6 +948,7 @@ impl<'s> Parser<'s> {
         Ok(StructDecl {
             fields: fields.into_iter().flatten().collect(),
             span,
+            end: Trivia::NONE,
         })
     }
 
@@ -953,7 +979,12 @@ impl<'s> Parser<'s> {
                 ),
             );
         }
-        Ok(Some(FieldDecl { name, ty, span }))
+        Ok(Some(FieldDecl {
+            name,
+            ty,
+            span,
+            trivia: Trivia::NONE,
+        }))
     }
 
     /// A written type (§5.1).
@@ -1069,6 +1100,8 @@ impl<'s> Parser<'s> {
             head,
             items,
             span: self.since(start),
+            trivia: Trivia::NONE,
+            end: Trivia::NONE,
         })
     }
 
@@ -1150,6 +1183,7 @@ impl<'s> Parser<'s> {
         Ok(Body {
             settings,
             span: self.since(open.start),
+            end: Trivia::NONE,
         })
     }
 
@@ -1184,6 +1218,7 @@ impl<'s> Parser<'s> {
             span: self.since(key.span.start),
             key,
             value,
+            trivia: Trivia::NONE,
         })
     }
 
@@ -1262,6 +1297,7 @@ impl<'s> Parser<'s> {
             span: self.since(name.span.start),
             name,
             ty,
+            trivia: Trivia::NONE,
         })
     }
 
@@ -1299,6 +1335,7 @@ impl<'s> Parser<'s> {
         Ok(Block {
             stmts,
             span: self.since(open.start),
+            end: Trivia::NONE,
         })
     }
 
@@ -1354,10 +1391,7 @@ impl<'s> Parser<'s> {
             }
             _ => self.expr_stmt()?,
         };
-        Ok(Stmt {
-            kind,
-            span: self.since(start),
-        })
+        Ok(Stmt::new(kind, self.since(start)))
     }
 
     /// An expression statement, `:=` or an assignment.
@@ -1388,10 +1422,7 @@ impl<'s> Parser<'s> {
                 Err(Bail)
             }
             (Some(op), kind) => {
-                let target = Expr {
-                    kind,
-                    span: target.span,
-                };
+                let target = Expr::new(kind, target.span);
                 if !is_place(&target) {
                     self.diags.push(
                         Diagnostic::error(target.span, "cannot assign to this expression").hint(
@@ -1484,7 +1515,7 @@ impl<'s> Parser<'s> {
             None => None,
         };
         let body = if self.at_kw(Keyword::For) {
-            ParallelBody::For(self.for_stmt()?)
+            ParallelBody::For(Box::new(self.for_stmt()?))
         } else {
             ParallelBody::Block(self.block()?)
         };
@@ -1507,13 +1538,14 @@ impl<'s> Parser<'s> {
             return Ok(agent);
         }
         let prompt = self.expr()?;
-        Ok(Expr {
-            span: Span::new(agent.span.start, prompt.span.end),
-            kind: ExprKind::Send {
+        let span = Span::new(agent.span.start, prompt.span.end);
+        Ok(Expr::new(
+            ExprKind::Send {
                 agent: Box::new(agent),
                 prompt: Box::new(prompt),
             },
-        })
+            span,
+        ))
     }
 
     /// The binary levels from `min` up, by precedence climbing; each level folds
@@ -1579,13 +1611,14 @@ impl<'s> Parser<'s> {
         let operand = self.unary();
         self.leave();
         let operand = operand?;
-        Ok(Expr {
-            span: Span::new(start, operand.span.end),
-            kind: ExprKind::Unary {
+        let span = Span::new(start, operand.span.end);
+        Ok(Expr::new(
+            ExprKind::Unary {
                 op,
                 operand: Box::new(operand),
             },
-        })
+            span,
+        ))
     }
 
     /// A primary followed by any run of `.name`, `.N`, `[index]` and `(args)`.
@@ -1645,10 +1678,7 @@ impl<'s> Parser<'s> {
                     args: self.comma_list(token.span, Noun::Args, Self::arg),
                 },
             };
-            expr = Expr {
-                kind,
-                span: self.since(start),
-            };
+            expr = Expr::new(kind, self.since(start));
         };
         self.depth -= folds;
         result
@@ -1687,6 +1717,7 @@ impl<'s> Parser<'s> {
             span: self.since(name.span.start),
             name,
             value,
+            trivia: Trivia::NONE,
         })
     }
 
@@ -1702,41 +1733,32 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(name) => ExprKind::Name(name.clone()),
             TokenKind::Invalid => ExprKind::Error,
             TokenKind::Str(_) | TokenKind::Fenced(_) => {
-                return Ok(Expr {
-                    kind: ExprKind::Str(self.str_lit()),
-                    span,
-                });
+                return Ok(Expr::new(ExprKind::Str(self.str_lit()), span));
             }
             TokenKind::LBracket => {
                 let open = self.bump().span;
                 let items = self.comma_list(open, Noun::List, Self::expr);
-                return Ok(Expr {
-                    kind: ExprKind::List(items),
-                    span: self.since(open.start),
-                });
+                return Ok(Expr::new(ExprKind::List(items), self.since(open.start)));
             }
             TokenKind::LBrace => {
                 let open = self.bump().span;
                 self.map_depth += 1;
                 let entries = self.comma_list(open, Noun::Map, Self::map_entry);
                 self.map_depth -= 1;
-                return Ok(Expr {
-                    kind: ExprKind::Map(entries),
-                    span: self.since(open.start),
-                });
+                return Ok(Expr::new(ExprKind::Map(entries), self.since(open.start)));
             }
             TokenKind::LParen => {
                 let open = self.bump().span;
                 let inner = self.bracketed(open, &TokenKind::RParen, "(", ")");
-                return Ok(Expr {
-                    kind: ExprKind::Paren(Box::new(inner)),
-                    span: self.since(open.start),
-                });
+                return Ok(Expr::new(
+                    ExprKind::Paren(Box::new(inner)),
+                    self.since(open.start),
+                ));
             }
             _ => return Err(self.expected("an expression")),
         };
         self.bump();
-        Ok(Expr { kind, span })
+        Ok(Expr::new(kind, span))
     }
 
     /// The expression inside `( )` or `[ ]` whose opener (at `open`) is consumed,
@@ -1757,10 +1779,7 @@ impl<'s> Parser<'s> {
             }
             Err(Bail) => {
                 self.skip_to_closer(close);
-                Expr {
-                    kind: ExprKind::Error,
-                    span: self.since(start),
-                }
+                Expr::new(ExprKind::Error, self.since(start))
             }
         }
     }
@@ -1903,6 +1922,7 @@ impl<'s> Parser<'s> {
             name,
             value,
             span: self.since(start),
+            trivia: Trivia::NONE,
         })
     }
 
@@ -1946,6 +1966,7 @@ impl<'s> Parser<'s> {
             span: self.since(key.span.start),
             key,
             value,
+            trivia: Trivia::NONE,
         })
     }
 
@@ -1975,10 +1996,7 @@ impl<'s> Parser<'s> {
     /// One `#{…}`: exactly one expression, parsed over the lexer's nested tokens. An
     /// unterminated one is the lexer's error alone.
     fn interp(&mut self, interp: Interp) -> Expr {
-        let error = Expr {
-            kind: ExprKind::Error,
-            span: interp.span,
-        };
+        let error = Expr::new(ExprKind::Error, interp.span);
         if self.broken.iter().any(|b| b.start == interp.span.start) {
             return error;
         }
@@ -2043,15 +2061,16 @@ fn binary_op(kind: &TokenKind) -> Option<(BinaryOp, u8)> {
 }
 
 fn fold(lhs: Expr, op: BinaryOp, op_span: Span, rhs: Expr) -> Expr {
-    Expr {
-        span: Span::new(lhs.span.start, rhs.span.end),
-        kind: ExprKind::Binary {
+    let span = Span::new(lhs.span.start, rhs.span.end);
+    Expr::new(
+        ExprKind::Binary {
             op,
             op_span,
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
         },
-    }
+        span,
+    )
 }
 
 /// Whether `kind` can start an expression.

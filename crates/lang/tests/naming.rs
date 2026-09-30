@@ -6,10 +6,10 @@
 mod support;
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use afkd_lang::{naming, parse, SourceFile};
-use support::{assert_check, assert_typecheck, config_dir, provider};
+use support::{assert_check, assert_typecheck, config_dir, provider, v2_files};
 
 /// The kanban tracker's settings, which a `service(kanban)` needs.
 const BOARD: &str =
@@ -327,32 +327,6 @@ fn the_specs_example_is_what_a_load_reports() {
         "package main\n\nREPO :: \"/srv/afkd\"\n\nsites :: { blog: \"/srv/blog\" }\n",
     )]);
     assert_check(dir.path(), &[], &[], example);
-}
-
-/// Every `.afkd` file under `dir` whose first line of code is a `package` line,
-/// skipping build output, dependencies and hidden directories.
-fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let mut entries: Vec<_> = fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    entries.sort();
-    for path in entries {
-        let name = path.file_name().unwrap().to_string_lossy();
-        if path.is_dir() {
-            if !(name.starts_with('.') || name == "target" || name == "node_modules") {
-                v2_files(&path, out);
-            }
-        } else if name.ends_with(".afkd") {
-            let text = fs::read_to_string(&path).unwrap();
-            let first = text.lines().map(str::trim).find(|line| {
-                !(line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
-            });
-            if first.is_some_and(|line| line.starts_with("package")) {
-                out.push(path);
-            }
-        }
-    }
 }
 
 #[test]

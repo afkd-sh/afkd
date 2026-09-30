@@ -16,6 +16,9 @@
 //!   comment that spans lines counts as a newline, so `a /*…*/ b` over two lines never
 //!   joins them. A closer pops back to its matching opener; bracket balance itself is
 //!   the parser's to report, with better context.
+//! - **Comments.** No token carries one, but [`Lexed::comments`] records every `//` and
+//!   `/* */` outside a string, a `$` line or a `#{…}`, and the parser keeps them in the
+//!   tree as [`Trivia`](crate::ast::Trivia).
 //! - **Keywords.** Only §2.5's Keywords row lexes as [`TokenKind::Kw`]. Definition
 //!   kinds, std namespaces and prelude names stay [`TokenKind::Ident`], since they
 //!   are also expression names (`daemon.set_slots`, `sandbox(...)`); reserving them
@@ -312,6 +315,10 @@ pub struct Lexed {
     pub tokens: Vec<Token>,
     /// Every lexical error in the file, ordered by where it starts.
     pub diagnostics: Vec<Diagnostic>,
+    /// Every comment, in source order: a `//` to its line end, without a CRLF's `\r`,
+    /// or a `/* */` with the pairs nested in it, running to the end of the file if it
+    /// never closes.
+    pub comments: Vec<Span>,
 }
 
 /// Lexes one file's text.
@@ -328,6 +335,7 @@ pub fn lex(src: &str) -> Lexed {
     Lexed {
         tokens: lexer.tokens,
         diagnostics: lexer.diags,
+        comments: lexer.comments,
     }
 }
 
@@ -344,6 +352,8 @@ struct Lexer<'a> {
     interp: bool,
     tokens: Vec<Token>,
     diags: Vec<Diagnostic>,
+    /// The comments met; a `#{…}`'s are not recorded.
+    comments: Vec<Span>,
     /// Open `(`, `[` and `{`, innermost last.
     brackets: Vec<u8>,
     /// Nothing but blanks and comments since the last `\n` (or the start of the file).
@@ -360,6 +370,7 @@ impl<'a> Lexer<'a> {
             interp,
             tokens: Vec::new(),
             diags: Vec::new(),
+            comments: Vec::new(),
             brackets: Vec::new(),
             line_start: !interp,
         }
@@ -395,7 +406,14 @@ impl<'a> Lexer<'a> {
             b' ' | b'\t' | b'\r' => self.pos += 1,
             b'#' if start == 0 && self.at("#!") => self.pos = self.line_end(start),
             b'#' => self.hash(start),
-            b'/' if self.at("//") => self.pos = self.line_end(start),
+            b'/' if self.at("//") => {
+                self.pos = self.line_end(start);
+                let text = &self.src[start..self.pos];
+                let end = text
+                    .strip_suffix('\r')
+                    .map_or(self.pos, |t| start + t.len());
+                self.comment(Span::new(start, end));
+            }
             b'/' if self.at("/*") => self.block_comment(start),
             b'$' => self.shell_line(start),
             b'"' => self.string(start),
@@ -484,6 +502,13 @@ impl<'a> Lexer<'a> {
         self.pos = self.line_end(start);
     }
 
+    /// Records a comment, unless inside a `#{…}`, whose text is its string's.
+    fn comment(&mut self, span: Span) {
+        if !self.interp {
+            self.comments.push(span);
+        }
+    }
+
     /// A nesting `/* … */`, counted as one newline if it spans lines.
     fn block_comment(&mut self, start: usize) {
         let mut depth = 0usize;
@@ -496,6 +521,7 @@ impl<'a> Lexer<'a> {
                 depth -= 1;
                 self.pos += 2;
                 if depth == 0 {
+                    self.comment(Span::new(start, self.pos));
                     if spans_lines {
                         self.newline(Span::new(start, self.pos));
                     }
@@ -506,6 +532,7 @@ impl<'a> Lexer<'a> {
                 self.pos += 1;
             }
         }
+        self.comment(Span::new(start, self.pos));
         self.diags.push(
             Diagnostic::error(Span::new(start, start + 2), "unterminated block comment")
                 .hint("close it with `*/`; block comments nest, so every `/*` needs one"),

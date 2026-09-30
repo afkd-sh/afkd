@@ -38,7 +38,7 @@ use std::collections::{HashMap, HashSet};
 use super::{key, param_local, Checker, Code, DeclKey, Local, Owner, Scope, Site, Slot, VALUE};
 use crate::ast::{
     self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
-    StrPart, UnaryOp,
+    StrPart, Trivia, UnaryOp,
 };
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Span};
@@ -57,6 +57,7 @@ use crate::types::{kind_text, Type};
 static EMPTY: Body = Body {
     settings: Vec::new(),
     span: Span { start: 0, end: 0 },
+    end: Trivia::NONE,
 };
 
 /// The service a body belongs to, for its code slots.

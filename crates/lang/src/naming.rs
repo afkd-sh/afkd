@@ -16,8 +16,8 @@
 //! words are the resolver's to report, so they are skipped here.
 
 use crate::ast::{
-    Block, Body, DeclValue, Else, File, ForHead, Ident, IfStmt, ImportKind, Item, ParallelBody,
-    SettingValue, StmtKind,
+    Block, Body, DeclValue, Else, File, ForHead, ForStmt, Ident, IfStmt, ImportKind, Item,
+    ParallelBody, SettingValue, StmtKind,
 };
 use crate::diag::Diagnostic;
 use crate::resolve::is_reserved_word;
@@ -170,19 +170,21 @@ fn body_names(diags: &mut Vec<Diagnostic>, body: &Body) {
     }
 }
 
+fn for_names(diags: &mut Vec<Diagnostic>, stmt: &ForStmt) {
+    binds(diags, &stmt.head);
+    block_names(diags, &stmt.body);
+}
+
 fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
     for stmt in &block.stmts {
         match &stmt.kind {
             StmtKind::Let { name, .. } => misnamed(diags, name, "local", Case::Lower),
             StmtKind::If(stmt) => if_names(diags, stmt),
-            StmtKind::For(stmt)
-            | StmtKind::Parallel {
+            StmtKind::For(stmt) => for_names(diags, stmt),
+            StmtKind::Parallel {
                 body: ParallelBody::For(stmt),
                 ..
-            } => {
-                binds(diags, &stmt.head);
-                block_names(diags, &stmt.body);
-            }
+            } => for_names(diags, stmt),
             StmtKind::Parallel {
                 body: ParallelBody::Block(block),
                 ..
