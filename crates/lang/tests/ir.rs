@@ -247,16 +247,18 @@ for repo, dir in REPOS {
 
 #[test]
 fn enum_words_stay_words_and_strings_stay_strings() {
-    // A constant named `high` does not turn `effort high` into its value.
+    // A queue named `high` does not turn `effort high` into a reference to it, and a
+    // constant is read where it is named.
     let program = ir_of(
         r#"package main
 
-high :: "not the word"
+high :: queue
+WORD :: "not the word"
 
 b :: agent(claude) {
   effort          high
   permission_mode accept_edits
-  model           high
+  model           WORD
 }
 "#,
         &[],
@@ -702,12 +704,12 @@ fn a_struct_is_a_value_at_load_and_a_map_in_code() {
 
 Repo :: struct { path: string, branch: string }
 
-afkd_repo :: Repo{ path: "/srv/日本/afkd", branch: "main" }
+AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main" }
 
 site :: service(manual) {
-  work_dir afkd_repo.path
+  work_dir AFKD_REPO.path
   on_run() {
-    r := Repo{ path: afkd_repo.path, branch: "next" }
+    r := Repo{ path: AFKD_REPO.path, branch: "next" }
     $ echo #{r.branch}
   }
 }

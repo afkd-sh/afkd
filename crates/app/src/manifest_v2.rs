@@ -45,6 +45,7 @@
 //! - a slot or param names only a handle type the manifest declares, and a handle param
 //!   is its action's or withable's first, positional and required, with no `default`: the
 //!   item it acts on (§16.3);
+//! - a handle type is `Ada_Case`, as every type is (§2.4): `Card`, `Pull_Request`;
 //! - a handle type declares neither `id` nor `key`, which every handle has;
 //! - a plugin's kinds, actions, values, withables and handle types share one namespace
 //!   (§16.3): a withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`,
@@ -61,7 +62,7 @@ use afkd_lang::schema::{
     Timing, HANDLE_CORE,
 };
 use afkd_lang::types::Type;
-use afkd_lang::{schema, Keyword, PluginSchema, Schema, TokenKind, Value, ValueType};
+use afkd_lang::{schema, Case, Keyword, PluginSchema, Schema, TokenKind, Value, ValueType};
 
 use crate::plugins::Shape;
 
@@ -248,6 +249,7 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     let mut declared_handles = BTreeMap::new();
     for decl in &manifest.handle {
         declared("handle type", &decl.name, "")?;
+        ada_case(&decl.name)?;
         claim(&mut names, &decl.name, "handle type")?;
         declared_handles.insert(decl.name.clone(), read_handle(decl)?);
     }
@@ -367,6 +369,22 @@ fn declared(what: &str, name: &str, owner: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+/// Holds a handle type's `name` to the case every type is written in (lang-v2 §2.4), so a
+/// config names it as it names its own structs.
+fn ada_case(name: &str) -> Result<(), String> {
+    if Case::Ada.fits(name) {
+        return Ok(());
+    }
+    let fix = match Case::Ada.fix(name) {
+        Some(fixed) => format!("name it `{fixed}`"),
+        None => "start it with a letter".to_string(),
+    };
+    Err(format!(
+        "declares handle type `{name}`, which is not {}; {fix}",
+        Case::Ada.label()
+    ))
 }
 
 /// Enters `name`, declared as `what`, into the plugin's one namespace.
@@ -1905,6 +1923,28 @@ name = "lock"
                 handle("Pull-Request", &[]),
                 "declares handle type `Pull-Request`, which is not an identifier \
                  ([A-Za-z_][A-Za-z0-9_]*)",
+            ),
+            (
+                handle("card", &[]),
+                "declares handle type `card`, which is not Ada_Case; name it `Card`",
+            ),
+            (
+                handle("pull_request", &[]),
+                "declares handle type `pull_request`, which is not Ada_Case; name it \
+                 `Pull_Request`",
+            ),
+            (
+                handle("PullRequest", &[]),
+                "declares handle type `PullRequest`, which is not Ada_Case; name it \
+                 `Pull_Request`",
+            ),
+            (
+                handle("MR", &[]),
+                "declares handle type `MR`, which is not Ada_Case; name it `Mr`",
+            ),
+            (
+                handle("_1", &[]),
+                "declares handle type `_1`, which is not Ada_Case; start it with a letter",
             ),
         ];
         for (tables, expected) in cases {

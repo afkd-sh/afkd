@@ -6,7 +6,8 @@
 //! 1. **File scopes.** Each file's imports bind names in that file only: a package
 //!    under its own name, a plugin under its leaf or `as` name (§3.4, §16.2).
 //! 2. **Top-level tables.** Every package's declarations across its files, a templated
-//!    name (`hooks[repo]`) as one group however many `for`s feed it (§4.4).
+//!    name (`hooks[repo]`) as one group however many `for`s feed it (§4.4), and every
+//!    file's declared names in their case (§2.4, [`naming`](crate::naming)).
 //! 3. **Evaluation.** Every constant and every template `for`, lazily and memoized, so
 //!    a template may iterate a constant that reads another template's expansion.
 //! 4. **The code walk.** Every definition, proc and `daemon` block, with a scope stack
@@ -58,6 +59,7 @@ use crate::ast::{
 };
 use crate::consts::{Bind, Memo, Value};
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::naming;
 use crate::package::{
     FileDiagnostic, FileId, InstalledPlugin, LoadedFile, PackageOrigin, PluginShape, Program,
 };
@@ -651,6 +653,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
             }
             self.tables.insert(pkg, BTreeMap::new());
             for file in &package.files {
+                for diagnostic in naming::check(&file.ast) {
+                    self.push(file.id, diagnostic);
+                }
                 for item in &file.ast.items {
                     self.table_item(pkg, file.id, item, None);
                 }

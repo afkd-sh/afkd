@@ -9,6 +9,8 @@
 //! - [`package`] loads a package tree from its entry file (lang-v2 §3, §16.6, §17):
 //!   the scan, the one-package-per-directory rules, every file's imports followed from
 //!   `package main`, and the settings-only `top.afkd` and plugin config files;
+//! - [`naming`] checks that every declared name is written in its case (lang-v2 §2.4):
+//!   `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else;
 //! - [`resolve`](mod@resolve) resolves every name of the loaded packages (lang-v2 §3.5,
 //!   §7.2, §7.3, §16.1, §16.2), and drives [`consts`], which evaluates the constants
 //!   and expands the top-level template `for`s at load (lang-v2 §4.1, §4.4, §19.2);
@@ -60,6 +62,7 @@ pub mod consts;
 pub mod diag;
 pub mod ir;
 pub mod lexer;
+pub mod naming;
 pub mod package;
 pub mod parser;
 pub mod resolve;
@@ -78,6 +81,7 @@ pub use ir::build;
 pub use lexer::{
     is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,
 };
+pub use naming::Case;
 pub use package::{
     load, load_settings, FileDiagnostic, FileId, FileImports, InstalledPlugin, LoadOptions,
     LoadedFile, LoadedPackage, PackageImport, PackageOrigin, PluginImport, PluginShape, Program,

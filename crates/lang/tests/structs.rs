@@ -83,12 +83,12 @@ Fleet :: struct {
   stage:   "canary" | "stable",
 }
 
-afkd_repo :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test", "cargo clippy -- -D warnings" ] }
+AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test", "cargo clippy -- -D warnings" ] }
 
-prod_fleet :: Fleet{
-  primary: afkd_repo,
-  mirrors: [ afkd_repo, Repo{ path: "/srv/mirror", branch: "main", checks: [ ] } ],
-  by_host: { "ci.example": afkd_repo },
+PROD_FLEET :: Fleet{
+  primary: AFKD_REPO,
+  mirrors: [ AFKD_REPO, Repo{ path: "/srv/mirror", branch: "main", checks: [ ] } ],
+  by_host: { "ci.example": AFKD_REPO },
   remote:  shared.Remote{ name: "origin", url: "https://git.example/afkd.git" },
   stage:   "canary",
 }
@@ -109,13 +109,13 @@ primary :: proc(f: Fleet) -> Repo {
 }
 
 remotes :: proc() -> list[shared.Remote] {
-  return [ prod_fleet.remote, shared.Remote{ name: "backup", url: "ssh://backup/afkd" } ]
+  return [ PROD_FLEET.remote, shared.Remote{ name: "backup", url: "ssh://backup/afkd" } ]
 }
 
 site :: service(daily) {
   at [ "09:00" ]
   on_run(run) {
-    built := nightly(primary(prod_fleet), dry=true)
+    built := nightly(primary(PROD_FLEET), dry=true)
     $ echo "#{built.path} #{built.branch} #{len(remotes())}"
   }
 }
@@ -230,24 +230,24 @@ Repo :: struct {
   checks: list[string],
 }
 
-afkd_repo :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test" ] }
-PATH      :: afkd_repo.path
-CHECK     :: afkd_repo.checks[0]
-ORIGIN    :: shared.Remote{ name: "origin", url: "https://git.example/#{afkd_repo.branch}" }
-SAME      :: afkd_repo == Repo{ path: PATH, branch: "master", checks: [ CHECK ] }
-repos     :: [ afkd_repo, Repo{ path: "/srv/mirror \"β\"", branch: "main", checks: [ ] } ]
+AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test" ] }
+PATH      :: AFKD_REPO.path
+CHECK     :: AFKD_REPO.checks[0]
+ORIGIN    :: shared.Remote{ name: "origin", url: "https://git.example/#{AFKD_REPO.branch}" }
+SAME      :: AFKD_REPO == Repo{ path: PATH, branch: "master", checks: [ CHECK ] }
+REPOS     :: [ AFKD_REPO, Repo{ path: "/srv/mirror \"β\"", branch: "main", checks: [ ] } ]
 
-for r in repos {
-  paths[r.branch] :: r.path
+for r in REPOS {
+  PATHS[r.branch] :: r.path
 }
 
 site :: service(daily) {
   at [ "09:00" ]
-  work_dir afkd_repo.path
+  work_dir AFKD_REPO.path
   on_run(run) {
-    local := afkd_repo
+    local := AFKD_REPO
     local.checks += [ "cargo doc" ]
-    $ echo #{local.path} #{ORIGIN.url} #{paths.main}
+    $ echo #{local.path} #{ORIGIN.url} #{PATHS.main}
   }
 }
 "##,
@@ -260,16 +260,16 @@ site :: service(daily) {
     let resolved = resolve(&program, &with_env(&[], &env));
     assert_text(
         &values(&resolved, "main"),
-        r##"CHECK [CHECK] = "cargo test"
+        r##"AFKD_REPO [AFKD_REPO] = Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }
+CHECK [CHECK] = "cargo test"
 MASTER [MASTER] = "master"
 ORIGIN [ORIGIN] = shared.Remote{ name: "origin", url: "https://git.example/master" }
 PATH [PATH] = "/srv/日本/afkd"
+PATHS[main] [PATHS.main] (r = Repo{ branch: "main", checks: [ ], path: "/srv/mirror \"β\"" }) = "/srv/mirror \"β\""
+PATHS[master] [PATHS.master] (r = Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }) = "/srv/日本/afkd"
+REPOS [REPOS] = [ Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }, Repo{ branch: "main", checks: [ ], path: "/srv/mirror \"β\"" } ]
 Repo [Repo] = -
 SAME [SAME] = true
-afkd_repo [afkd_repo] = Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }
-paths[main] [paths.main] (r = Repo{ branch: "main", checks: [ ], path: "/srv/mirror \"β\"" }) = "/srv/mirror \"β\""
-paths[master] [paths.master] (r = Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }) = "/srv/日本/afkd"
-repos [repos] = [ Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }, Repo{ branch: "main", checks: [ ], path: "/srv/mirror \"β\"" } ]
 site [site] = -
 "##,
     );
@@ -277,7 +277,7 @@ site [site] = -
     // A field's value has the field's type, and a map is not a struct.
     assert_apps(
         r#"MASTER :: "master"
-bad :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
+BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
 
 build :: proc(repo: Repo) {
   $ echo #{repo.path}
@@ -292,10 +292,10 @@ site :: service(daily) {
 }
 "#,
         r##"apps/repos.afkd:5:20: error: expected string, found int
-bad :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
+BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
                    ^^
 apps/repos.afkd:5:48: error: expected list[string], found string
-bad :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
+BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
                                                ^^^^^^^^^^^^
 apps/repos.afkd:14:11: error: expected Repo, found map[string]
     build({ path: "/srv", branch: "main" })
@@ -314,26 +314,26 @@ apps/repos.afkd:15:11: error: expected Repo, found map
 #[test]
 fn every_field_is_required() {
     assert_apps(
-        r#"one  :: Repo{ path: "/srv/日本", branch: "main" }
-two  :: Repo{
+        r#"ONE  :: Repo{ path: "/srv/日本", branch: "main" }
+TWO  :: Repo{
   path: "/srv",
 }
-none :: Repo{}
+NONE :: Repo{}
 
 remote :: proc() -> shared.Remote {
   return shared.Remote{ name: "origin" }
 }
 "#,
         r##"apps/repos.afkd:4:9: error: Repo is missing field "checks"
-one  :: Repo{ path: "/srv/日本", branch: "main" }
+ONE  :: Repo{ path: "/srv/日本", branch: "main" }
         ^^^^
   hint: every field is required; struct fields have no defaults
 apps/repos.afkd:5:9: error: Repo is missing fields "branch" and "checks"
-two  :: Repo{
+TWO  :: Repo{
         ^^^^
   hint: every field is required; struct fields have no defaults
 apps/repos.afkd:8:9: error: Repo is missing fields "path", "branch" and "checks"
-none :: Repo{}
+NONE :: Repo{}
         ^^^^
   hint: every field is required; struct fields have no defaults
 apps/repos.afkd:11:10: error: Remote is missing field "url"
@@ -347,28 +347,28 @@ apps/repos.afkd:11:10: error: Remote is missing field "url"
 #[test]
 fn an_unknown_field_is_an_error() {
     assert_apps(
-        r#"near :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
-far  :: Repo{ path: "/srv", branch: "main", checks: [ ], zzzzzz: 1 }
-dup  :: Repo{ path: "/srv", path: "/srv/2", branch: "main", checks: [ ] }
+        r#"NEAR :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
+FAR  :: Repo{ path: "/srv", branch: "main", checks: [ ], zzzzzz: 1 }
+DUP  :: Repo{ path: "/srv", path: "/srv/2", branch: "main", checks: [ ] }
 
 branch :: proc(repo: Repo) -> string {
   return repo.brnch
 }
 "#,
         r##"apps/repos.afkd:4:9: error: Repo is missing field "path"
-near :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
+NEAR :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
         ^^^^
   hint: every field is required; struct fields have no defaults
 apps/repos.afkd:4:15: error: Repo has no field "pth"
-near :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
+NEAR :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
               ^^^
   hint: did you mean "path"?
 apps/repos.afkd:5:58: error: Repo has no field "zzzzzz"
-far  :: Repo{ path: "/srv", branch: "main", checks: [ ], zzzzzz: 1 }
+FAR  :: Repo{ path: "/srv", branch: "main", checks: [ ], zzzzzz: 1 }
                                                          ^^^^^^
   note: its fields are path, branch, checks
 apps/repos.afkd:6:29: error: field "path" is set twice
-dup  :: Repo{ path: "/srv", path: "/srv/2", branch: "main", checks: [ ] }
+DUP  :: Repo{ path: "/srv", path: "/srv/2", branch: "main", checks: [ ] }
                             ^^^^
   note: the first is here (apps/repos.afkd:6)
 apps/repos.afkd:9:15: error: Repo has no field "brnch"
@@ -447,9 +447,9 @@ apps/repos.afkd:14:6: error: Job values cannot be compared
 #[test]
 fn interpolating_a_struct_is_an_error_but_a_field_is_not() {
     assert_apps(
-        r##"afkd_repo :: Repo{ path: "/srv/日本/afkd", branch: "main", checks: [ ] }
-LABEL :: "repo #{afkd_repo}"
-PATH  :: "#{afkd_repo.path}/target"
+        r##"AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main", checks: [ ] }
+LABEL :: "repo #{AFKD_REPO}"
+PATH  :: "#{AFKD_REPO.path}/target"
 
 report :: proc(repo: Repo) {
   $ echo #{repo}
@@ -458,9 +458,9 @@ report :: proc(repo: Repo) {
 }
 "##,
         r##"apps/repos.afkd:5:18: error: cannot interpolate a Repo
-LABEL :: "repo #{afkd_repo}"
+LABEL :: "repo #{AFKD_REPO}"
                  ^^^^^^^^^
-  hint: interpolate one of its fields: #{afkd_repo.<field>}
+  hint: interpolate one of its fields: #{AFKD_REPO.<field>}
 apps/repos.afkd:9:12: error: cannot interpolate a Repo
   $ echo #{repo}
            ^^^^
@@ -476,15 +476,15 @@ apps/repos.afkd:10:23: error: cannot interpolate a Repo
 #[test]
 fn a_struct_constant_is_immutable_and_a_struct_is_a_type() {
     assert_apps(
-        r#"afkd_repo :: Repo{ path: "/srv", branch: "main", checks: [ ] }
+        r#"AFKD_REPO :: Repo{ path: "/srv", branch: "main", checks: [ ] }
 TYPE :: Repo
 
 touch :: proc(repo: Repo) {
-  afkd_repo.branch = "next"
+  AFKD_REPO.branch = "next"
   repo.branch = "next"
-  Repo = afkd_repo
+  Repo = AFKD_REPO
   r := Repo
-  Repo(afkd_repo)
+  Repo(AFKD_REPO)
   $ echo #{repo.branch} #{len(r)}
 }
 "#,
@@ -492,12 +492,12 @@ touch :: proc(repo: Repo) {
 TYPE :: Repo
         ^^^^
   hint: build one with Repo{ … }
-apps/repos.afkd:8:3: error: cannot assign to constant "afkd_repo"
-  afkd_repo.branch = "next"
+apps/repos.afkd:8:3: error: cannot assign to constant "AFKD_REPO"
+  AFKD_REPO.branch = "next"
   ^^^^^^^^^^^^^^^^
   hint: constants are immutable; copy it into a local with :=
 apps/repos.afkd:10:3: error: cannot assign to struct "Repo"
-  Repo = afkd_repo
+  Repo = AFKD_REPO
   ^^^^
   hint: a struct is a type
 apps/repos.afkd:11:8: error: struct "Repo" is a type, not a value
@@ -505,7 +505,7 @@ apps/repos.afkd:11:8: error: struct "Repo" is a type, not a value
        ^^^^
   hint: build one with Repo{ … }
 apps/repos.afkd:12:3: error: struct "Repo" is not callable
-  Repo(afkd_repo)
+  Repo(AFKD_REPO)
   ^^^^
   note: only procs, prelude functions, std functions and plugin actions are called
 "##,
@@ -531,9 +531,9 @@ c :: proc(x: Rpo) { }
 d :: proc(x: shared.Rmote) { }
 e :: proc(x: list[repo]) { }
 
-f :: Rpo{ path: "/srv" }
-g :: int{ x: 1 }
-h :: afkd.Run{ id: "r-1" }
+F :: Rpo{ path: "/srv" }
+G :: int{ x: 1 }
+H :: afkd.Run{ id: "r-1" }
 
 site :: service(daily) {
   at [ "09:00" ]
@@ -576,11 +576,11 @@ e :: proc(x: list[repo]) { }
                   ^^^^
   hint: did you mean "Repo"?
 daemon.afkd:13:6: error: unknown type "Rpo"
-f :: Rpo{ path: "/srv" }
+F :: Rpo{ path: "/srv" }
      ^^^
   hint: did you mean "Repo"?
 daemon.afkd:14:6: error: int is not a struct
-g :: int{ x: 1 }
+G :: int{ x: 1 }
      ^^^
   hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
 daemon.afkd:19:15: error: unknown type "float"
@@ -588,7 +588,7 @@ daemon.afkd:19:15: error: unknown type "float"
               ^^^^^
   hint: the types are int, bool, string, duration, list[T], map[T], a choice such as "a" | "b", a struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
 daemon.afkd:15:6: error: an afkd.Run cannot be built from a literal
-h :: afkd.Run{ id: "r-1" }
+H :: afkd.Run{ id: "r-1" }
      ^^^^^^^^^^^^^^^^^^^^^
   hint: afkd values come from slot parameters, calls and sends
 "##,

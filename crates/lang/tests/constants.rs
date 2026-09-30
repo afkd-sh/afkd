@@ -34,26 +34,26 @@ LONG   :: 90m
 BACK   :: -5m
 TEXTS  :: "#{LONG} #{1500ms} #{N} #{true} #{0s}"
 CHECKS :: !(1 < 2) || 3 >= 3 && "a" < "b"
-IN     :: [ 2 in [ 1, 2 ], "blog" in sites, "x" in sites ]
-EQ     :: [ LIST == [ 1, 2, 3 ], sites != { }, 30s == 30000ms ]
+IN     :: [ 2 in [ 1, 2 ], "blog" in SITES, "x" in SITES ]
+EQ     :: [ LIST == [ 1, 2, 3 ], SITES != { }, 30s == 30000ms ]
 PROMPT :: `
   日本語 🦀 #{N}
   ##{literal}
   `
 LIST   :: [ 1 ] + [ 2, 3 ]
-sites  :: {
+SITES  :: {
   blog:     { dir: "/srv/blog", port: 8080 },
   "web-ui": { dir: "/srv/ui", port: 8081 },
 }
-BLOG   :: sites.blog.dir
-UI     :: sites["web-ui"].port
+BLOG   :: SITES.blog.dir
+UI     :: SITES["web-ui"].port
 LAST   :: LIST[2]
 SHARED :: shared.GREETING
 NOTES  :: notes.TRIAGE
 UNSET  :: env.HOOK_UNSET ?? "dev-hook"
 EMPTY  :: (env.HOOK_EMPTY) ?? "dev-hook"
 SET    :: env.HOOK_SET ?? "dev-hook"
-KEY    :: sites.shop ?? { dir: "/srv/shop", port: 1 }
+KEY    :: SITES.shop ?? { dir: "/srv/shop", port: 1 }
 "##,
         ),
         (
@@ -89,10 +89,10 @@ NOTES [NOTES] = 42
 PROMPT [PROMPT] = "日本語 🦀 -1998\n##{literal}"
 SET [SET] = "s3cret"
 SHARED [SHARED] = "world, \"hi\"\n"
+SITES [SITES] = { blog: { dir: "/srv/blog", port: 8080 }, "web-ui": { dir: "/srv/ui", port: 8081 } }
 TEXTS [TEXTS] = "90m 1500ms -1998 true 0s"
 UI [UI] = 8081
 UNSET [UNSET] = "dev-hook"
-sites [sites] = { blog: { dir: "/srv/blog", port: 8080 }, "web-ui": { dir: "/srv/ui", port: 8081 } }
 "#,
     );
     assert_text(
@@ -203,11 +203,11 @@ SELF  :: SELF
 A     :: B + 1
 B     :: A + 1
 LATER :: A
-for r in [ urls.a ] {
-  urls[r] :: "https://#{r}"
+for r in [ URLS.a ] {
+  URLS[r] :: "https://#{r}"
 }
 for r in [ "a" ] {
-  loop[r] :: loop.a
+  LOOP[r] :: LOOP.a
 }
 "##,
         ),
@@ -237,11 +237,11 @@ A     :: B + 1
 ^
   hint: a constant cannot depend on itself
 daemon.afkd:8:1: error: constant cycle: for r (daemon.afkd:8) -> for r (daemon.afkd:8)
-for r in [ urls.a ] {
+for r in [ URLS.a ] {
 ^^^^^^^^^^^^^^^^^^^
   hint: a constant cannot depend on itself
-daemon.afkd:12:3: error: constant cycle: loop.a -> loop.a
-  loop[r] :: loop.a
+daemon.afkd:12:3: error: constant cycle: LOOP.a -> LOOP.a
+  LOOP[r] :: LOOP.a
   ^^^^^^^
   hint: a constant cannot depend on itself
 apps/a.afkd:3:1: error: constant cycle: apps.A -> shared.B -> apps.A
@@ -336,14 +336,14 @@ fn value_errors() {
         "daemon.afkd",
         r##"package main
 
-sites :: { blog: "/srv/blog" }
+SITES :: { blog: "/srv/blog" }
 DIV   :: 1 / 0
 ADD   :: 9223372036854775807 + 1
 SUB   :: -9223372036854775807 - 2
 LIT   :: 3000000000000h
 SUM   :: 2000000000000h + 2000000000000h
-KEY   :: sites.blgo
-QUOTE :: sites["nope"]
+KEY   :: SITES.blgo
+QUOTE :: SITES["nope"]
 AT    :: [ 1, 2, 3 ][5]
 NEG   :: [ 1 ][-1]
 AFTER :: DIV + 1
@@ -369,13 +369,13 @@ LIT   :: 3000000000000h
 daemon.afkd:8:10: error: duration overflow
 SUM   :: 2000000000000h + 2000000000000h
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-daemon.afkd:9:16: error: constant map sites has no key "blgo"
-KEY   :: sites.blgo
+daemon.afkd:9:16: error: constant map SITES has no key "blgo"
+KEY   :: SITES.blgo
                ^^^^
   hint: did you mean "blog"?
   hint: give a default with ?? where the key may be missing
-daemon.afkd:10:16: error: constant map sites has no key "nope"
-QUOTE :: sites["nope"]
+daemon.afkd:10:16: error: constant map SITES has no key "nope"
+QUOTE :: SITES["nope"]
                ^^^^^^
   hint: give a default with ?? where the key may be missing
 daemon.afkd:11:10: error: index 5 is out of range for a list of 3 items

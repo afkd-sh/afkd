@@ -12,12 +12,12 @@ fn spec_example(pkg: &str) -> String {
     format!(
         r#"package {pkg}
 
-repos :: {{
+REPOS :: {{
   blog: env.HOOK_BLOG,
   api:  env.HOOK_API,
 }}
 
-for repo, hook in repos {{
+for repo, hook in REPOS {{
   hooks[repo] :: service(webhook) {{
     secret hook
     on_run() {{ daemon.run(develop) }}
@@ -67,10 +67,10 @@ fn the_spec_example_expands_to_hooks_blog_and_hooks_api() {
     let resolved = resolve(&program, &with_env(&[], &env));
     assert_text(
         &values(&resolved, "web"),
-        r#"develop [web.develop] = -
+        r#"REPOS [web.REPOS] = { api: "api-secret", blog: "blog-secret" }
+develop [web.develop] = -
 hooks[api] [web.hooks.api] (repo = "api", hook = "api-secret") = -
 hooks[blog] [web.hooks.blog] (repo = "blog", hook = "blog-secret") = -
-repos [web.repos] = { api: "api-secret", blog: "blog-secret" }
 "#,
     );
 
@@ -94,30 +94,30 @@ fn nested_for_ranges_and_lazy_expansion() {
         "daemon.afkd",
         r##"package main
 
-sites :: {
+SITES :: {
   blog: { hosts: { eu: 1, us: 2 } },
   shop: { hosts: { ap: 3 } },
 }
-for site, s in sites {
+for site, s in SITES {
   for host, n in s.hosts {
-    ports["#{site}-#{host}"] :: 8000 + n
+    PORTS["#{site}-#{host}"] :: 8000 + n
   }
 }
 
 for i in 0..<3 {
-  copies[i] :: "copy #{i} of 3"
+  COPIES[i] :: "copy #{i} of 3"
 }
-SECOND :: copies.1
-THIRD  :: copies[2]
+SECOND :: COPIES.1
+THIRD  :: COPIES[2]
 
-// `BLOG` reads an expansion of `urls`, whose `for` comes later in the file.
-BLOG :: urls.blog
+// `BLOG` reads an expansion of `URLS`, whose `for` comes later in the file.
+BLOG :: URLS.blog
 for u in [ BLOG ] {
   mirrors[u] :: queue
 }
 for r in [ "blog", "api" ] {
-  urls[r]  :: "https://#{r}.example"
-  alias[r] :: urls.api
+  URLS[r]  :: "https://#{r}.example"
+  ALIAS[r] :: URLS.api
 }
 "##,
     )]);
@@ -127,21 +127,21 @@ for r in [ "blog", "api" ] {
     let resolved = resolve(&program, &with_env(&[], &env));
     assert_text(
         &values(&resolved, "main"),
-        r#"BLOG [BLOG] = "https://blog.example"
+        r#"ALIAS[api] [ALIAS.api] (r = "api") = "https://api.example"
+ALIAS[blog] [ALIAS.blog] (r = "blog") = "https://api.example"
+BLOG [BLOG] = "https://blog.example"
+COPIES[0] [COPIES.0] (i = 0) = "copy 0 of 3"
+COPIES[1] [COPIES.1] (i = 1) = "copy 1 of 3"
+COPIES[2] [COPIES.2] (i = 2) = "copy 2 of 3"
+PORTS[blog-eu] [PORTS.blog-eu] (site = "blog", s = { hosts: { eu: 1, us: 2 } }, host = "eu", n = 1) = 8001
+PORTS[blog-us] [PORTS.blog-us] (site = "blog", s = { hosts: { eu: 1, us: 2 } }, host = "us", n = 2) = 8002
+PORTS[shop-ap] [PORTS.shop-ap] (site = "shop", s = { hosts: { ap: 3 } }, host = "ap", n = 3) = 8003
 SECOND [SECOND] = "copy 1 of 3"
+SITES [SITES] = { blog: { hosts: { eu: 1, us: 2 } }, shop: { hosts: { ap: 3 } } }
 THIRD [THIRD] = "copy 2 of 3"
-alias[api] [alias.api] (r = "api") = "https://api.example"
-alias[blog] [alias.blog] (r = "blog") = "https://api.example"
-copies[0] [copies.0] (i = 0) = "copy 0 of 3"
-copies[1] [copies.1] (i = 1) = "copy 1 of 3"
-copies[2] [copies.2] (i = 2) = "copy 2 of 3"
+URLS[api] [URLS.api] (r = "api") = "https://api.example"
+URLS[blog] [URLS.blog] (r = "blog") = "https://blog.example"
 mirrors[https://blog.example] [mirrors.https://blog.example] (u = "https://blog.example") = -
-ports[blog-eu] [ports.blog-eu] (site = "blog", s = { hosts: { eu: 1, us: 2 } }, host = "eu", n = 1) = 8001
-ports[blog-us] [ports.blog-us] (site = "blog", s = { hosts: { eu: 1, us: 2 } }, host = "us", n = 2) = 8002
-ports[shop-ap] [ports.shop-ap] (site = "shop", s = { hosts: { ap: 3 } }, host = "ap", n = 3) = 8003
-sites [sites] = { blog: { hosts: { eu: 1, us: 2 } }, shop: { hosts: { ap: 3 } } }
-urls[api] [urls.api] (r = "api") = "https://api.example"
-urls[blog] [urls.blog] (r = "blog") = "https://blog.example"
 "#,
     );
 }
@@ -311,7 +311,11 @@ for r in [ "a" ] {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afkd:4:5: error: "REPO" is already declared
+        r#"daemon.afkd:4:5: error: loop variable "REPO" is not lower_snake
+for REPO in [ "a" ] { a[REPO] :: queue }
+    ^^^^
+  hint: rename it to "repo"
+daemon.afkd:4:5: error: "REPO" is already declared
 for REPO in [ "a" ] { a[REPO] :: queue }
     ^^^^
   note: the top-level REPO is here (daemon.afkd:3)
@@ -344,7 +348,7 @@ for i in 0..<9223372036854775807 { huge[i] :: queue }
 for a in 0..<100 {
   for b in 0..<100 { grid["#{a}-#{b}"] :: queue }
 }
-for i in 0..<10_000 { full[i] :: i * 2 }
+for i in 0..<10_000 { FULL[i] :: i * 2 }
 for i in 5..<0 { none[i] :: queue }
 
 // What reads a `for` past the bound reports nothing more.
@@ -377,10 +381,10 @@ daemon.afkd:5:12: error: a template for iterates at most 10000 items
     assert!(group("huge").is_empty());
     assert!(group("grid").is_empty());
     assert!(group("none").is_empty());
-    let full = group("full");
+    let full = group("FULL");
     assert_eq!(full.len(), 10_000);
     let last = &full["9999"];
-    assert_eq!(last.identity, "full.9999");
+    assert_eq!(last.identity, "FULL.9999");
     assert_eq!(
         last.value.as_ref().map(ToString::to_string).as_deref(),
         Some("19998")
@@ -393,19 +397,19 @@ fn names_in_a_body_that_expands_to_nothing_still_resolve() {
         "daemon.afkd",
         r##"package main
 
-repos :: { }
-for repo, hook in repos {
+REPOS :: { }
+for repo, hook in REPOS {
   hooks[repo] :: service(webhok) { secret hook }
-  urls[repo]  :: `
+  URLS[repo]  :: `
     https://日本.example/#{repp} — docs
   `
 }
 for r in [ ] {
-  x[nope] :: 1
+  X[nope] :: 1
   for s in missing { y[s] :: queue }
 }
 // Expanded twice, reported once.
-for r in [ "a", "b" ] { z[r] :: typo }
+for r in [ "a", "b" ] { Z[r] :: typo }
 "##,
     )]);
     assert_check(
@@ -421,13 +425,13 @@ daemon.afkd:7:26: error: unknown name "repp"
                            ^^^^
   hint: did you mean "repo" (daemon.afkd:4)?
 daemon.afkd:11:5: error: unknown name "nope"
-  x[nope] :: 1
+  X[nope] :: 1
     ^^^^
 daemon.afkd:12:12: error: unknown name "missing"
   for s in missing { y[s] :: queue }
            ^^^^^^^
 daemon.afkd:15:33: error: unknown name "typo"
-for r in [ "a", "b" ] { z[r] :: typo }
+for r in [ "a", "b" ] { Z[r] :: typo }
                                 ^^^^
 "#,
     );

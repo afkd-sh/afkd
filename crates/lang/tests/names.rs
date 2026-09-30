@@ -127,8 +127,8 @@ fn unknown_members_of_packages_and_expansions() {
             r#"package apps
 import "shared"
 
-repos :: { blog: 1, api: 2 }
-for repo, _ in repos {
+REPOS :: { blog: 1, api: 2 }
+for repo, _ in REPOS {
   hooks[repo] :: service(webhook) { secret "s" }
 }
 for i in 0..<3 {
@@ -253,9 +253,9 @@ fn duplicates_across_files_and_case_only_duplicates() {
             "apps/b.afkd",
             r#"package apps
 develop :: queue { slots 2 }
-repo    :: "/b"
-hooks   :: 3
-Hooks   :: 4
+repo    :: queue
+hooks   :: queue
+Hooks   :: struct { n: int }
 for r in [ "y" ] {
   hooks[r] :: queue
 }
@@ -278,16 +278,16 @@ develop :: queue { slots 2 }
 ^^^^^^^
   note: first declared here (apps/a.afkd:3)
 apps/b.afkd:3:1: error: "repo" and "REPO" differ only in case
-repo    :: "/b"
+repo    :: queue
 ^^^^
   note: "REPO" is declared here (apps/a.afkd:2)
   hint: names are case-sensitive but must not differ only in case; rename one
 apps/b.afkd:4:1: error: "hooks" is declared twice in package apps
-hooks   :: 3
+hooks   :: queue
 ^^^^^
   note: first declared here (apps/a.afkd:5)
 apps/b.afkd:5:1: error: "Hooks" and "hooks" differ only in case
-Hooks   :: 4
+Hooks   :: struct { n: int }
 ^^^^^
   note: "hooks" is declared here (apps/a.afkd:5)
   hint: names are case-sensitive but must not differ only in case; rename one
@@ -295,6 +295,10 @@ apps/b.afkd:9:29: error: parameter "phase" is declared twice
 gate :: proc(phase: string, phase: string, Phase: string) {
                             ^^^^^
   note: the first is here (apps/b.afkd:9)
+apps/b.afkd:9:44: error: parameter "Phase" is not lower_snake
+gate :: proc(phase: string, phase: string, Phase: string) {
+                                           ^^^^^
+  hint: rename it to "phase"
 apps/b.afkd:9:44: error: "Phase" and "phase" differ only in case
 gate :: proc(phase: string, phase: string, Phase: string) {
                                            ^^^^^
@@ -305,6 +309,10 @@ apps/b.afkd:11:3: error: "x" is already declared in this block
   ^
   note: the first is here (apps/b.afkd:10)
   hint: use `=` to reassign
+apps/b.afkd:12:3: error: local "X" is not lower_snake
+  X := 3
+  ^
+  hint: rename it to "x"
 apps/b.afkd:12:3: error: "X" and "x" differ only in case
   X := 3
   ^
@@ -437,6 +445,10 @@ daemon.afkd:11:7: error: "step" is already declared
       ^^^^
   note: the local step is here (daemon.afkd:9)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+daemon.afkd:13:5: error: local "REPO" is not lower_snake
+    REPO := 2
+    ^^^^
+  hint: rename it to "repo"
 daemon.afkd:13:5: error: "REPO" is already declared
     REPO := 2
     ^^^^
@@ -474,14 +486,14 @@ import "shared"
 import "@test/kanban"
 
 REPO  :: "/srv"
-sites :: { blog: "/srv/blog" }
+SITES :: { blog: "/srv/blog" }
 GIT_WRITES :: [ "Bash(git push *)" ]
 builder :: agent(claude) { }
 gate :: proc() { }
 for repo in [ "blog" ] {
   deploy[repo] :: proc(target: string) {
     REPO = "/x"
-    sites.blog = "/x"
+    SITES.blog = "/x"
     GIT_WRITES += [ "Bash(git reset *)" ]
     builder = 1
     gate = 1
@@ -513,8 +525,8 @@ for repo in [ "blog" ] {
     REPO = "/x"
     ^^^^
   hint: constants are immutable; copy it into a local with :=
-daemon.afkd:13:5: error: cannot assign to constant "sites"
-    sites.blog = "/x"
+daemon.afkd:13:5: error: cannot assign to constant "SITES"
+    SITES.blog = "/x"
     ^^^^^^^^^^
   hint: constants are immutable; copy it into a local with :=
 daemon.afkd:14:5: error: cannot assign to constant "GIT_WRITES"
@@ -601,7 +613,7 @@ review :: service(acme_kanban.pr) {
         ),
         (
             "apps/other.afkd",
-            "package apps\nimport \"@test/other\"\n\nother :: \"a top-level name\"\n",
+            "package apps\nimport \"@test/other\"\n\nother :: queue\n",
         ),
     ]);
     let installed = [

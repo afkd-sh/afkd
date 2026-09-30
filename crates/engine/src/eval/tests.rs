@@ -490,15 +490,15 @@ fn structs_are_values() {
     // A struct is copied on assignment, call and return (§5.8), compares by its
     // fields, and reads and writes its fields like a map's keys.
     let h = Harness::new(
-        r##"local := afkd_repo
+        r##"local := AFKD_REPO
 local.branch = "日本/next"
 rename(local)
-$ echo #{afkd_repo.branch} #{local.branch}
+$ echo #{AFKD_REPO.branch} #{local.branch}
 same := Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
-$ echo #{same == afkd_repo} #{local != afkd_repo} #{afkd_repo in [ same ]}
-grown := grow(afkd_repo)
-$ echo #{len(grown.checks)} #{len(afkd_repo.checks)} #{grown == afkd_repo}
-built := Repo{ path: "#{afkd_repo.path}/sub dir", branch: local.branch, checks: grown.checks }
+$ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{AFKD_REPO in [ same ]}
+grown := grow(AFKD_REPO)
+$ echo #{len(grown.checks)} #{len(AFKD_REPO.checks)} #{grown == AFKD_REPO}
+built := Repo{ path: "#{AFKD_REPO.path}/sub dir", branch: local.branch, checks: grown.checks }
 $ echo #{built.path} #{built.checks[1]}"##,
         r#"
 Repo :: struct {
@@ -507,7 +507,7 @@ Repo :: struct {
   checks: list[string],
 }
 
-afkd_repo :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
+AFKD_REPO :: Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
 
 rename :: proc(repo: Repo) {
   repo.branch = "renamed"

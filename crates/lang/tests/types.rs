@@ -567,7 +567,7 @@ values :: proc() {
   z := shared[1]
   w := kanban["a"]
   b := shared.nope
-  c := shared.hooks.nope
+  c := shared.HOOKS.nope
   a := env.UNSET
   n := len(shared)
   p := some_proc
@@ -585,7 +585,7 @@ values :: proc() {
 LIMIT :: 3
 helper :: proc() { }
 for repo in [ "blog", "api" ] {
-  hooks[repo] :: "/srv/#{repo}"
+  HOOKS[repo] :: "/srv/#{repo}"
 }
 "##,
         ),
@@ -634,8 +634,8 @@ daemon.afkd:19:8: error: plugin kanban is not a value
 daemon.afkd:20:15: error: package shared has no name "nope"
   b := shared.nope
               ^^^^
-daemon.afkd:21:21: error: shared.hooks has no expansion "nope"
-  c := shared.hooks.nope
+daemon.afkd:21:21: error: shared.HOOKS has no expansion "nope"
+  c := shared.HOOKS.nope
                     ^^^^
   note: its expansions are api, blog
 daemon.afkd:22:8: error: environment variable UNSET is not set
@@ -716,7 +716,7 @@ fn templated_names_and_loops_are_typed() {
 
 for repo in [ "blog", "api" ] {
   hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run() { sleep(1s) } }
-  roots[repo] :: "/srv/#{repo}"
+  ROOTS[repo] :: "/srv/#{repo}"
 }
 for i in 0..<"3" {
   lanes[i] :: queue
@@ -727,9 +727,9 @@ deploy :: proc(n: int) {
     daemon.stop(hook, timeout=1m)
   }
   daemon.stop(hooks.blog)
-  root := roots["api"] + roots[n]
-  bad := roots[[ 1 ]]
-  daemon.stop(roots.blog)
+  root := ROOTS["api"] + ROOTS[n]
+  bad := ROOTS[[ 1 ]]
+  daemon.stop(ROOTS.blog)
   for x in n {
     $ echo #{x}
   }
@@ -748,14 +748,14 @@ deploy :: proc(n: int) {
 for i in 0..<"3" {
              ^^^
 apps/templates.afkd:16:11: error: cannot apply + to string and string
-  root := roots["api"] + roots[n]
+  root := ROOTS["api"] + ROOTS[n]
           ^^^^^^^^^^^^^^^^^^^^^^^
   hint: build strings with interpolation: "#{a}#{b}"
-apps/templates.afkd:17:16: error: the index of roots[…] must be a string or an int, found list[int]
-  bad := roots[[ 1 ]]
+apps/templates.afkd:17:16: error: the index of ROOTS[…] must be a string or an int, found list[int]
+  bad := ROOTS[[ 1 ]]
                ^^^^^
 apps/templates.afkd:18:15: error: expected afkd.Service, found string
-  daemon.stop(roots.blog)
+  daemon.stop(ROOTS.blog)
               ^^^^^^^^^^
 apps/templates.afkd:19:12: error: cannot iterate an int
   for x in n {

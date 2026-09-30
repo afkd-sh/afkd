@@ -466,7 +466,7 @@ kanban.fast, action kanban.move_to, value kanban.me, withable kanban.lock`.
 
 | Table | Keys |
 |---|---|
-| `[[handle]]` | a handle type: `name`, which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
+| `[[handle]]` | a handle type: `name`, `Ada_Case` like every type (`Card`, `Pull_Request`; install refuses another case), which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
 | `[[handle.field]]` | one read-only field of the handle beyond `id` and `key`: `name` and `type` |
 | `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`poll_interval`, `max_attempts`, `follow_comments`) apply |
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo to hi` range), `required = true` or a `default` |

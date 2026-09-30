@@ -31,7 +31,7 @@ fn segments(src: &str) -> Vec<String> {
 fn the_specs_backtick_examples_dedent_to_their_text() {
     // §2.6 verbatim: a single fence with an interpolation, and a double fence holding
     // single backticks and a ``` fence as content.
-    let src = r#"task_prompt :: `
+    let src = r#"TASK_PROMPT :: `
   Implement task.md, try #{attempt}.
   Keep changes minimal.
   `

@@ -1,0 +1,304 @@
+//! Naming conventions (lang-v2 §2.4): the §18.2 "Names" check that every declared
+//! name is written in its case.
+//!
+//! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct
+//!   here, and a plugin's handle type where the app reads its manifest.
+//! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`, a templated `PORTS[k]` too.
+//! - **Everything else declared is `lower_snake`:** procs, definitions (templated ones
+//!   too), parameters, locals, loop variables, struct fields, package names and plugin
+//!   `as` names.
+//!
+//! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
+//! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
+//! Map keys, template index values, enum words, kinds, named arguments and struct
+//! literal fields are data or someone else's vocabulary, and are never looked at:
+//! [`check`] walks declarations and statements, never expressions. `_` and reserved
+//! words are the resolver's to report, so they are skipped here.
+
+use crate::ast::{
+    Block, Body, DeclValue, Else, File, ForHead, Ident, IfStmt, ImportKind, Item, ParallelBody,
+    SettingValue, StmtKind,
+};
+use crate::diag::Diagnostic;
+use crate::resolve::is_reserved_word;
+
+/// One of the three cases a declared name is written in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Case {
+    /// `lower_snake`: every word lower-case.
+    Lower,
+    /// `UPPER_SNAKE`: every word upper-case.
+    Upper,
+    /// `Ada_Case`: every word capitalised.
+    Ada,
+}
+
+impl Case {
+    /// The case's name, spelled in itself.
+    pub fn label(self) -> &'static str {
+        match self {
+            Case::Lower => "lower_snake",
+            Case::Upper => "UPPER_SNAKE",
+            Case::Ada => "Ada_Case",
+        }
+    }
+
+    /// `name` converted to this case: its [`words`] recased and joined by `_`, so
+    /// `myRepo` is `my_repo`, `MyStruct` is `My_Struct` and `sites` is `SITES`.
+    pub fn spell(self, name: &str) -> String {
+        let words: Vec<String> = words(name)
+            .into_iter()
+            .map(|word| match self {
+                Case::Lower => word.to_ascii_lowercase(),
+                Case::Upper => word.to_ascii_uppercase(),
+                Case::Ada => {
+                    let (first, rest) = word.split_at(1);
+                    first.to_ascii_uppercase() + &rest.to_ascii_lowercase()
+                }
+            })
+            .collect();
+        words.join("_")
+    }
+
+    /// Whether `name` is written in this case.
+    pub fn fits(self, name: &str) -> bool {
+        self.spell(name) == name
+    }
+
+    /// `name` spelled in this case, if that spelling can name anything: it starts with a
+    /// letter, where `_1` spells `1` and `_` spells nothing.
+    pub fn fix(self, name: &str) -> Option<String> {
+        let fixed = self.spell(name);
+        fixed
+            .starts_with(|c: char| c.is_ascii_alphabetic())
+            .then_some(fixed)
+    }
+}
+
+/// The words of `name`: its `_`-separated pieces, empty ones dropped, each broken
+/// before an upper-case letter that follows a lower-case one (`myRepo`) or that starts
+/// a capitalised word after an acronym or a number (`HTTPRequest`, `Http2Request`).
+/// `SHA256SUM` and `v2` stay one word.
+fn words(name: &str) -> Vec<&str> {
+    let mut words = Vec::new();
+    for piece in name.split('_').filter(|piece| !piece.is_empty()) {
+        let bytes = piece.as_bytes();
+        let mut start = 0;
+        for i in 1..bytes.len() {
+            let (prev, cur) = (bytes[i - 1], bytes[i]);
+            let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
+            let breaks = cur.is_ascii_uppercase()
+                && (prev.is_ascii_lowercase()
+                    || (prev.is_ascii_uppercase() || prev.is_ascii_digit()) && next_lower);
+            if breaks {
+                words.push(&piece[start..i]);
+                start = i;
+            }
+        }
+        words.push(&piece[start..]);
+    }
+    words
+}
+
+/// Every declared name of `file` not written in its case, in source order.
+pub fn check(file: &File) -> Vec<Diagnostic> {
+    let mut diags = Vec::new();
+    if let Some(package) = &file.package {
+        misnamed(&mut diags, &package.name, "package", Case::Lower);
+    }
+    for import in &file.imports {
+        if let (ImportKind::Plugin, Some(alias)) = (import.kind, &import.alias) {
+            misnamed(&mut diags, alias, "plugin name", Case::Lower);
+        }
+    }
+    for item in &file.items {
+        item_names(&mut diags, item);
+    }
+    diags
+}
+
+fn item_names(diags: &mut Vec<Diagnostic>, item: &Item) {
+    match item {
+        Item::Decl(decl) => {
+            let ident = &decl.name.ident;
+            match &decl.value {
+                DeclValue::Const(_) => misnamed(diags, ident, "constant", Case::Upper),
+                DeclValue::Struct(decl) => {
+                    misnamed(diags, ident, "struct", Case::Ada);
+                    for field in &decl.fields {
+                        misnamed(diags, &field.name, "field", Case::Lower);
+                    }
+                }
+                DeclValue::Proc(proc) => {
+                    misnamed(diags, ident, "proc", Case::Lower);
+                    for param in &proc.params {
+                        misnamed(diags, &param.name, "parameter", Case::Lower);
+                    }
+                    block_names(diags, &proc.body);
+                }
+                DeclValue::Def(def) => {
+                    misnamed(diags, ident, def.kind.as_str(), Case::Lower);
+                    if let Some(body) = &def.body {
+                        body_names(diags, body);
+                    }
+                }
+            }
+        }
+        Item::For(tfor) => {
+            binds(diags, &tfor.head);
+            for item in &tfor.items {
+                item_names(diags, item);
+            }
+        }
+        Item::Daemon(daemon) => body_names(diags, &daemon.body),
+    }
+}
+
+fn body_names(diags: &mut Vec<Diagnostic>, body: &Body) {
+    for setting in &body.settings {
+        match &setting.value {
+            SettingValue::Slot(slot) => {
+                for param in &slot.params {
+                    misnamed(diags, &param.name, "parameter", Case::Lower);
+                }
+                block_names(diags, &slot.body);
+            }
+            SettingValue::Block(block) => block_names(diags, block),
+            SettingValue::Body(body) => body_names(diags, body),
+            SettingValue::Expr(_) | SettingValue::Jitter { .. } => {}
+        }
+    }
+}
+
+fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
+    for stmt in &block.stmts {
+        match &stmt.kind {
+            StmtKind::Let { name, .. } => misnamed(diags, name, "local", Case::Lower),
+            StmtKind::If(stmt) => if_names(diags, stmt),
+            StmtKind::For(stmt)
+            | StmtKind::Parallel {
+                body: ParallelBody::For(stmt),
+                ..
+            } => {
+                binds(diags, &stmt.head);
+                block_names(diags, &stmt.body);
+            }
+            StmtKind::Parallel {
+                body: ParallelBody::Block(block),
+                ..
+            }
+            | StmtKind::With { body: block, .. }
+            | StmtKind::Block(block) => block_names(diags, block),
+            StmtKind::Assign { .. }
+            | StmtKind::Return(_)
+            | StmtKind::Break
+            | StmtKind::Fail(_)
+            | StmtKind::Expr(_)
+            | StmtKind::Shell(_) => {}
+        }
+    }
+}
+
+fn if_names(diags: &mut Vec<Diagnostic>, stmt: &IfStmt) {
+    block_names(diags, &stmt.then);
+    match &stmt.else_ {
+        Some(Else::If(next)) => if_names(diags, next),
+        Some(Else::Block(block)) => block_names(diags, block),
+        None => {}
+    }
+}
+
+fn binds(diags: &mut Vec<Diagnostic>, head: &ForHead) {
+    for bind in &head.binds {
+        misnamed(diags, bind, "loop variable", Case::Lower);
+    }
+}
+
+/// `<noun> "<name>" is not <Case>` if `ident` is not written in `case`, with the name
+/// converted to it for the hint. `_` and reserved words are the resolver's to report.
+fn misnamed(diags: &mut Vec<Diagnostic>, ident: &Ident, noun: &str, case: Case) {
+    let name = ident.name.as_str();
+    if name == "_" || is_reserved_word(name) || case.fits(name) {
+        return;
+    }
+    let hint = match case.fix(name) {
+        Some(fixed) => format!("rename it to \"{fixed}\""),
+        None => "start it with a letter".to_string(),
+    };
+    diags.push(
+        Diagnostic::error(
+            ident.span,
+            format!("{noun} \"{name}\" is not {}", case.label()),
+        )
+        .hint(hint),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Case;
+    use proptest::prelude::*;
+
+    #[test]
+    fn spell_converts_each_case() {
+        let cases = [
+            (Case::Lower, "myRepo", "my_repo"),
+            (Case::Ada, "MyStruct", "My_Struct"),
+            (Case::Upper, "sites", "SITES"),
+            (Case::Ada, "repo_info", "Repo_Info"),
+            (Case::Ada, "HTTPRequest", "Http_Request"),
+            (Case::Lower, "HTTPRequest", "http_request"),
+            (Case::Ada, "Http2Request", "Http2_Request"),
+            (Case::Upper, "SHA256SUM", "SHA256SUM"),
+            (Case::Lower, "sha256sum", "sha256sum"),
+            (Case::Lower, "v2", "v2"),
+            (Case::Upper, "gitWrites", "GIT_WRITES"),
+            (Case::Lower, "__init__", "init"),
+            (Case::Lower, "_1", "1"),
+            (Case::Ada, "REPO", "Repo"),
+            (Case::Lower, "GIT_WRITES", "git_writes"),
+            (Case::Lower, "IPv6", "i_pv6"),
+            (Case::Lower, "_", ""),
+        ];
+        for (case, name, spelled) in cases {
+            assert_eq!(case.spell(name), spelled, "{case:?} of {name}");
+        }
+    }
+
+    #[test]
+    fn fits_only_its_own_spelling() {
+        for name in ["repo", "my_repo", "v2", "sha256sum", "http2_request"] {
+            assert!(Case::Lower.fits(name), "{name}");
+        }
+        for name in ["REPO", "GIT_WRITES", "TRIES", "SHA256SUM"] {
+            assert!(Case::Upper.fits(name), "{name}");
+        }
+        for name in ["Repo", "My_Struct", "Http2_Request", "Pull_Request", "T"] {
+            assert!(Case::Ada.fits(name), "{name}");
+        }
+        for name in ["myRepo", "_tmp", "tmp_", "my__repo", "Repo", "a_B"] {
+            assert!(!Case::Lower.fits(name), "{name}");
+        }
+        for name in ["sites", "Sites", "GIT__WRITES", "_REPO"] {
+            assert!(!Case::Upper.fits(name), "{name}");
+        }
+        for name in ["repo", "REPO", "MyStruct", "Repo_info", "HTTP_Request"] {
+            assert!(!Case::Ada.fits(name), "{name}");
+        }
+    }
+
+    proptest! {
+        /// The hint and the check agree: a converted name converts to itself, so it
+        /// fits its case whenever it is a name at all.
+        #[test]
+        fn spell_is_a_fixed_point(name in "[A-Za-z_][A-Za-z0-9_]{0,12}") {
+            for case in [Case::Lower, Case::Upper, Case::Ada] {
+                let spelled = case.spell(&name);
+                prop_assert_eq!(case.spell(&spelled), spelled.clone());
+                if let Some(fixed) = case.fix(&name) {
+                    prop_assert!(case.fits(&fixed));
+                }
+            }
+        }
+    }
+}
