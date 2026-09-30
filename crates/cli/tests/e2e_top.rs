@@ -90,7 +90,7 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// heartbeat paint is out of reach, and well over the tens of ms the fix needs over loopback.
 const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 
-/// How long the poller plugin ([`v1::plant_poller_plugin`]) holds each poll before answering, for
+/// How long the poller plugin ([`plant_poller_plugin`]) holds each poll before answering, for
 /// the tests that watch a poller's `◎ Checking` window on a real screen. It stands in for what
 /// a real board read costs (tens of seconds), and it
 /// is chosen against three bounds at once: ≥ 3 s so a `◎ Checking 2s` dwell is observable at
@@ -98,6 +98,43 @@ const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 /// the `● Idle` the close brings back is still reached inside one wait. It is also the margin
 /// a teardown taken *inside* the window has to land in.
 const CHECK_DELAY: Duration = Duration::from_secs(6);
+
+/// A home whose `daemon.afkd` is `package main`, importing each package in `packages` and then
+/// `main` verbatim (which may open with its own plugin imports), with each package written to
+/// `<pkg>/<pkg>.afkd` under its `package` line — the shape every dashboard group takes, since a
+/// v2 group is its package (lang-v2 §3.6).
+fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = dir_with_config("");
+    write_tree(dir.path(), main, packages);
+    dir
+}
+
+/// The body behind [`dir_with_tree`].
+fn write_tree(dir: &std::path::Path, main: &str, packages: &[(&str, &str)]) {
+    let imports: String = packages
+        .iter()
+        .map(|(pkg, _)| format!("import \"{pkg}\"\n"))
+        .collect();
+    let gap = if imports.is_empty() { "" } else { "\n" };
+    std::fs::write(
+        daemon_afkd(dir),
+        format!("package main\n\n{imports}{gap}{main}"),
+    )
+    .expect("write daemon.afkd");
+    for (pkg, body) in packages {
+        write_sibling(
+            dir,
+            &format!("{pkg}/{pkg}.afkd"),
+            &format!("package {pkg}\n\n{body}"),
+        );
+    }
+}
+
+/// An idle hourly interval service `name` running `$ true` — it arms, settles `Idle` and never
+/// runs inside a test. The fixture most tests here share.
+fn hourly(name: &str) -> String {
+    format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run() {{\n    $ true\n  }}\n}}\n")
+}
 
 /// Poll the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
 /// has been recorded at least `count` times, returning whether it was inside [`BUDGET`].
@@ -233,27 +270,24 @@ fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
 /// so a pass cannot come from two sides agreeing on the wrong place.
 #[test]
 fn top_attaches_in_all_three_layout_shapes() {
-    let config = r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#;
+    // One file per shape, so the service sits in package main: the shapes differ in where the
+    // entry lives, not in the tree beside it.
+    let config = format!("package main\n\n{}", hourly("svc"));
 
     // Each shape: the extra env the daemon AND the client both run under, and the socket
     // path that shape predicts. The XDG leg points the two vars at two distinct dirs and
     // predicts the socket under the **state** one — the assertion a one-var resolver
     // fails.
-    let bare = v1::dir_with_config(config);
-    let xdg_home = v1::dir_with_config(config);
+    let bare = dir_with_config(&config);
+    let xdg_home = dir_with_config(&config);
     let xdg_config = tempfile::TempDir::new().expect("xdg config home");
     let xdg_state = tempfile::TempDir::new().expect("xdg state home");
     // The XDG leg's config must sit where `$XDG_CONFIG_HOME` points, not under `$HOME`.
     std::fs::create_dir_all(xdg_config.path().join("afkd")).expect("mk the xdg config dir");
-    std::fs::write(xdg_config.path().join("afkd").join("afkd.conf"), config)
+    std::fs::write(xdg_config.path().join("afkd").join("daemon.afkd"), &config)
         .expect("seed the xdg config");
     let flat = tempfile::TempDir::new().expect("afkd home");
-    std::fs::write(flat.path().join("afkd.conf"), config).expect("seed the flat config");
+    std::fs::write(flat.path().join("daemon.afkd"), &config).expect("seed the flat config");
 
     /// One layout shape: the label a failure names it by, the `$HOME` both processes are
     /// pinned to, the extra env they both run under, and the socket path that shape
@@ -319,7 +353,7 @@ fn top_attaches_in_all_three_layout_shapes() {
 }
 
 /// The core round-trip (attach + snapshot seed + event fold + wire control): a daemon
-/// with one autostart `interval { every 1h }` service (settles `Idle`, never runs); the
+/// with one autostart `service(interval)` `every 1h` service (settles `Idle`, never runs); the
 /// client attaches, renders the service `Idle` (proving attach + snapshot + the arm event
 /// folded), then `x` stops it over the wire and the row settles `Stopped` (proving a
 /// control flows and its resulting events fold back). `q` detaches the client (exit 0),
@@ -327,14 +361,7 @@ fn top_attaches_in_all_three_layout_shapes() {
 /// (proving the client is a pure observer, additive to the daemon's supervised run).
 #[test]
 fn top_attaches_seeds_and_round_trips_a_control() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -404,14 +431,7 @@ fn top_attaches_seeds_and_round_trips_a_control() {
 /// idle CI box satisfies it.
 #[test]
 fn top_paints_the_daemons_host_load_strip() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -474,12 +494,12 @@ fn top_paints_the_daemons_host_load_strip() {
     );
 }
 
-/// A parked service's `init` faults (`test -f ready` with no `ready` file), so its thread
+/// A parked service's `on_start` faults (`test -f ready` with no `ready` file), so its thread
 /// reports `crashed` and exits — and nothing joined it, so the supervisor entry stayed
-/// `Running` and the `Start` guard turned every later `[s]` into a silent no-op. Three
-/// legs, all observed on the client's screen:
+/// `Running` and the `Start` guard turned every later `[s]` into a silent no-op. Three legs,
+/// all observed on the client's screen:
 ///
-/// 1. `s` → `Crashed`: the alarm lands while the crashed arm's `cleanup` (a `sleep 3`, the
+/// 1. `s` → `Crashed`: the alarm lands while the crashed arm's `on_stop` (a `sleep 3`, the
 ///    `docker stop`-shaped teardown of the field case) is still running.
 /// 2. `s` **inside that crash window** → the `Start` meets the still-`Running` entry and is
 ///    silently refused, so the optimistic `Starting` badge has no event to settle it. The
@@ -490,16 +510,27 @@ fn top_paints_the_daemons_host_load_strip() {
 ///    is admitted and the service arms on a genuinely fresh thread.
 #[test]
 fn top_s_recovers_a_service_that_crashed_on_init() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          autostart false
-          trigger interval { every 1h }
-          init { run_cmd "test -f ready" }
-          cleanup { run_cmd "sleep 3" }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 1h
+
+  autostart false
+
+  on_start() {
+    $ test -f ready
+  }
+  on_run() {
+    $ true
+  }
+  on_stop() {
+    $ sleep 3
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -516,7 +547,7 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         tui.screen()
     );
 
-    // Leg 1 — `s` arms it, `init` faults, the alarm lands (its `cleanup` is still running).
+    // Leg 1 — `s` arms it, `on_start` faults, the alarm lands (its `on_stop` is still running).
     tui.send(b"s");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Crashed")),
@@ -538,11 +569,11 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         tui.screen()
     );
 
-    // Leg 3 — the operator fixes what `init` needed and starts it for real. The re-`Start` is
-    // only admissible once the crash window has *closed*: wait for the park to join the dead
+    // Leg 3 — the operator fixes what `on_start` needed and starts it for real. The re-`Start`
+    // is only admissible once the crash window has *closed*: wait for the park to join the dead
     // thread, which the daemon logs as its second announcement of the same crash.
     assert!(
-        wait_for_log_count(dir.path(), "service grp::svc: crashed", 2),
+        wait_for_log_count(dir.path(), "service grp.svc: crashed", 2),
         "the park never joined the crashed thread; last screen:\n{}",
         tui.screen()
     );
@@ -560,25 +591,36 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
 /// `[s]` mints `Starting` locally the moment it is pressed; a `Start` the daemon resolves
 /// `NoOp` emits **no** event, so before this fix nothing could supersede that badge.
 ///
-/// The no-op is made **deterministic**, not raced: the service's `init` faults, and its
-/// crashed arm's `cleanup` blocks on a `go` sentinel that does not exist. So the supervisor
+/// The no-op is made **deterministic**, not raced: the service's `on_start` faults, and its
+/// crashed arm's `on_stop` blocks on a `go` sentinel that does not exist. So the supervisor
 /// entry is stuck `Running` on the dead thread for as long as the test wants — every `[s]` in
 /// that window is a guaranteed `NoOp`, and the park (the *other* edge that could clear the
-/// badge) provably cannot happen, because the thread it would join is still in `cleanup`.
+/// badge) provably cannot happen, because the thread it would join is still in `on_stop`.
 /// The card returning to `Crashed` while `go` is absent therefore has exactly one
 /// explanation: the daemon's `control_no_op` frame reverted it.
 #[test]
 fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          autostart false
-          trigger interval { every 1h }
-          init { run_cmd "test -f ready" }
-          cleanup { run_cmd "until [ -f go ]; do sleep 0.05; done" }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 1h
+
+  autostart false
+
+  on_start() {
+    $ test -f ready
+  }
+  on_run() {
+    $ true
+  }
+  on_stop() {
+    $ until [ -f go ]; do sleep 0.05; done
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -595,7 +637,7 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
         tui.screen()
     );
 
-    // Arm it: `init` faults, the crash alarm lands, and the arm's `cleanup` now blocks on the
+    // Arm it: `on_start` faults, the crash alarm lands, and the arm's `on_stop` now blocks on the
     // absent `go` sentinel — the crash window is open until this test closes it.
     tui.send(b"s");
     assert!(
@@ -611,12 +653,12 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
     // other, far inside one screen poll.
     tui.send(b"s");
     assert!(
-        wait_for_log_count(dir.path(), "start grp::svc", 2),
+        wait_for_log_count(dir.path(), "start grp.svc", 2),
         "the second `s` never reached the daemon as a control; last screen:\n{}",
         tui.screen()
     );
 
-    // The card is back on the badge the press found it on — while `cleanup` is provably still
+    // The card is back on the badge the press found it on — while `on_stop` is provably still
     // blocked, so the park cannot be what cleared it.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Crashed") && !s.contains("Starting")),
@@ -625,17 +667,17 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
     );
     assert!(
         !dir.path().join("go").exists(),
-        "the cleanup gate is still shut: the crashed thread was never joined, so no park \
+        "the on_stop gate is still shut: the crashed thread was never joined, so no park \
          could have folded this card"
     );
 
-    // Release the gate so the arm's `cleanup` finishes and the daemon can drain inside BUDGET.
-    std::fs::write(dir.path().join("go"), b"").expect("release the cleanup gate");
+    // Release the gate so the arm's `on_stop` finishes and the daemon can drain inside BUDGET.
+    std::fs::write(dir.path().join("go"), b"").expect("release the on_stop gate");
     detach_and_drain(tui, daemon);
 }
 
-/// Keybindings slice 2, end-to-end: a `keys { }` rebind in the client's own `afkd.conf`
-/// **actually drives dispatch**. The config binds `overview.service_stop` to `d` (moving it
+/// Keybindings slice 2, end-to-end: a `keys { }` rebind in the client's own `top.afkd`
+/// **actually drives dispatch**. The file binds `overview.service_stop` to `[ "d" ]` (moving it
 /// off the stock `x`); the client reads that block into its `Keymap` at boot
 /// ([`Shell::enter`]) and `translate_key` resolves the pressed key through it. So pressing
 /// `d` — a key that does *nothing* under the default keymap — stops the service over the
@@ -643,17 +685,15 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
 /// PTY client: config → lowered keymap → `chord_of` → `action_for(overview, d)` →
 /// `StopSelected` → wire `Stop`. (The old-key-is-dead and unbound-inert halves are unit-proven
 /// in `shell.rs`; a negative "x did nothing" wait is inherently racy, so this observes the
-/// positive rebind.) The daemon reads the same `keys` block harmlessly (it ignores the keymap).
+/// positive rebind.) The daemon never reads `top.afkd` (lang-v2 §17.2), so only the client's
+/// load can make `d` stop anything.
 #[test]
 fn top_dispatches_through_a_rebound_keymap_from_config() {
-    let dir = v1::dir_with_config(
-        r#"
-        keys { overview { service_stop d } }
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
+    write_sibling(
+        dir.path(),
+        "top.afkd",
+        "keys {\n  overview { service_stop [ \"d\" ] }\n}\n",
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -706,14 +746,11 @@ fn top_dispatches_through_a_rebound_keymap_from_config() {
 /// cell to the widest glyph in the legend, so `d Stop service` never appears contiguously.
 #[test]
 fn top_footer_and_help_show_the_rebound_key() {
-    let dir = v1::dir_with_config(
-        r#"
-        keys { overview { service_stop d } }
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
+    write_sibling(
+        dir.path(),
+        "top.afkd",
+        "keys {\n  overview { service_stop [ \"d\" ] }\n}\n",
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -781,23 +818,23 @@ fn top_footer_and_help_show_the_rebound_key() {
 /// `s`/`x` acknowledge themselves — their optimistic `Starting`/`Stopping` edge flips the row in
 /// the frame that handled the keypress. `t` mints none on purpose (a run may claim nothing and
 /// start no run, so there is no honest badge to invent) and neither does `r` on a `Stopped`
-/// card, which then waits on `ServiceArmed` — emitted only after `init` returns. Both used to
+/// card, which then waits on `ServiceArmed` — emitted only after `on_start` returns. Both used to
 /// repaint a byte-identical board. Here the daemon is real, the keys ride the wire, and the
 /// observable is the footer: `t` **replaces** the contextual `x stop …` legend with
 /// `Run sent to <name>`, which expires back to that legend, and `r` on the stopped row reads
-/// `Restarting <name>`. The service is namespaced with a wide-glyph leaf, so the message is
-/// carried verbatim through the footer's own width accounting.
+/// `Restarting <name>`. The service sits in a package, so the message names its qualified
+/// `pkg.name` identity. (It used to carry a wide-glyph leaf through the footer's width
+/// accounting too; a v2 name is ASCII (lang-v2 §2.4), so that input is gone.)
 #[test]
 fn top_t_and_r_ack_the_keystroke_in_the_footer() {
-    // `trigger none` never runs on its own, so the row is `Idle` and quiet until `t`; the run is a
-    // silent `true`, so the run settles straight back without a log line stealing the frame.
-    let dir = v1::dir_with_config(
-        r#"
-        service lunchbox::デプロイ {
-          trigger none
-          run { run_cmd "true" }
-        }
-        "#,
+    // `service(manual)` never runs on its own, so the row is `Idle` and quiet until `t`; the run
+    // is a silent `true`, so the run settles straight back without a log line stealing the frame.
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "lunchbox",
+            "deploy :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -818,7 +855,7 @@ fn top_t_and_r_ack_the_keystroke_in_the_footer() {
     // `t`: the run reaches the wire and the footer says so, in place of the legend.
     tui.send(b"t");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Run sent to lunchbox::デプロイ")),
+        tui.wait_until(BUDGET, |s| s.contains("Run sent to lunchbox.deploy")),
         "`t` never acked itself in the footer; last screen:\n{}",
         tui.screen()
     );
@@ -847,7 +884,7 @@ fn top_t_and_r_ack_the_keystroke_in_the_footer() {
     );
     tui.send(b"r");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Restarting lunchbox::デプロイ")),
+        tui.wait_until(BUDGET, |s| s.contains("Restarting lunchbox.deploy")),
         "`r` on a stopped row never acked itself in the footer; last screen:\n{}",
         tui.screen()
     );
@@ -871,7 +908,7 @@ fn top_t_and_r_ack_the_keystroke_in_the_footer() {
 }
 
 /// ADR-0070 Proof-3: the `Next` countdown, end-to-end over the wire, **re-arming live after a
-/// run**. A daemon runs one autostart `interval { every 5s }` scheduler `svc`; the client
+/// run**. A daemon runs one autostart `service(interval)` `every 5s` scheduler `svc`; the client
 /// attaches and the snapshot seeds a **bare** next-run countdown (`\d+s`, no leading `~` —
 /// proving `is_poller = false` crosses for a scheduler and `next_ms` is read into the client
 /// model). The countdown ticks off the client's own 1 Hz heartbeat down toward `0s`; when the
@@ -891,13 +928,12 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_run() {
     // run's trace and co-exists on the row, rendering the *same* bare `format_elapsed` token in
     // the same seconds band — so the read below takes the **Next Run** cell out of its own
     // column, the one thing that tells a countdown from an age.)
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 5s }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            "svc :: service(interval) {\n  every 5s\n\n  on_run() {\n    $ true\n  }\n}\n",
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -963,13 +999,12 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_run() {
 /// flattened to a misleading `1m`.
 #[test]
 fn top_renders_the_next_countdown_in_the_two_unit_form() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 2m }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            "svc :: service(interval) {\n  every 2m\n\n  on_run() {\n    $ true\n  }\n}\n",
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -1030,7 +1065,7 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
 }
 
 /// A `[t]` forced run **re-bases** an interval service's gap, watched where an operator watches
-/// it: the `Next Run` countdown. A daemon runs one autostart `interval { every 5m }` service; the
+/// it: the `Next Run` countdown. A daemon runs one autostart `service(interval)` `every 5m` service; the
 /// client attaches, and the countdown descends off its own 1 Hz heartbeat. Once it has visibly
 /// decayed a clear margin below the full period, `t` forces a run — and the beat after that run
 /// re-anchors on a **fresh** period measured from it, which the daemon re-reports live
@@ -1044,13 +1079,12 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
     // A `Fixed` period, not a range: the assertion is that the cell returns to the *full* period,
     // and a jittered draw would spread the post-run read across a band instead. `every 5m` also
     // puts the natural re-arm far past the budget, so the jump is the forced run's alone.
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 5m }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            "svc :: service(interval) {\n  every 5m\n\n  on_run() {\n    $ true\n  }\n}\n",
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -1109,7 +1143,7 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
 /// The **one-pane output view** end-to-end (ADR-0076): `o` opens ONE view showing ONE pane —
 /// a pinned list-row **header** over the full-screen **log** — and `Tab` swaps the body to the
 /// full-screen **tree**, the log gone from the screen entirely. A daemon runs a short-interval
-/// service whose `run` echoes `SIBLINGOUT` then `FAILOUT` (and fails), so both a tree node
+/// service whose `on_run` echoes `SIBLINGOUT` then `FAILOUT` (and fails), so both a tree node
 /// label and streamed log output are present. The discriminators are the **pane titles** plus
 /// each pane's own footer legend (`scroll` ↔ `collapse/expand`) — a failed leaf's output is
 /// auto-expanded inline in the *tree*, so a log *line* alone would not tell the two apart.
@@ -1119,16 +1153,20 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
 /// *label* (`echo FAI''LOUT`).
 #[test]
 fn top_o_opens_one_full_screen_pane_and_tab_swaps_it() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 200ms }
-          run {
-            run_cmd "echo SIB''LINGOUT"
-            run_cmd "echo FAI''LOUT; false"
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 200ms
+
+  on_run() {
+    $ echo SIB''LINGOUT
+    $ echo FAI''LOUT; false
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -1216,16 +1254,20 @@ fn top_o_opens_one_full_screen_pane_and_tab_swaps_it() {
 /// key path, so the follow is *observed* over the wire, not asserted on a fixture.
 #[test]
 fn top_scope_follows_the_tree_cursor_across_nodes() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 200ms }
-          run {
-            run_cmd "echo A''OUT"
-            run_cmd "echo B''OUT; until [ -f RELEASE ]; do sleep 0.05; done"
-          }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 200ms
+
+  on_run() {
+    $ echo A''OUT
+    $ echo B''OUT; until [ -f RELEASE ]; do sleep 0.05; done
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -1321,31 +1363,24 @@ fn top_scope_follows_the_tree_cursor_across_nodes() {
 /// The run-tree **scrollbar**: a run tree taller than the pane shows the
 /// `░`/`█` gutter in its last column — the same 1-column scrollbar the log view carries
 /// (ADR-0027), driven by the *shared* `scrollbar` thumb helper. A short PTY (14 rows → a
-/// handful of body rows) plus a run of a dozen-plus `run_cmd` steps — one with a long label
+/// handful of body rows) plus a run of a dozen-plus `$` steps — one with a long label
 /// that must truncate — overflows the pane, so the proportional thumb renders over the
 /// wire. Drives the real attach → run → tree render path, not a canned fixture.
 #[test]
 fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
     // A long first command so its node label overflows the pane and must budget-truncate
     // against the reduced (gutter-reserved) width — the adversarial input for the rail.
-    let mut run = String::from("            run_cmd \"echo ");
+    let mut run = String::from("    $ echo ");
     run.push_str(&"long".repeat(30));
-    run.push_str("\"\n");
+    run.push('\n');
     // Then a dozen more short leaves so the flattened tree is far taller than the body.
     for i in 0..14 {
-        run.push_str(&format!("            run_cmd \"echo step{i:02}\"\n"));
+        run.push_str(&format!("    $ echo step{i:02}\n"));
     }
-    let config = format!(
-        r#"
-        service grp::svc {{
-          trigger interval {{ every 300ms }}
-          run {{
-{run}          }}
-        }}
-        "#,
-    );
+    let svc =
+        format!("svc :: service(interval) {{\n  every 300ms\n\n  on_run() {{\n{run}  }}\n}}\n");
 
-    let dir = v1::dir_with_config(&config);
+    let dir = dir_with_tree("", &[("grp", &svc)]);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -1403,19 +1438,18 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
 /// The default-icon failed-run cue end-to-end: a default-icon service whose
 /// fast run **fails** flips its 🔹 (small blue diamond) to 🔸 (small orange diamond) in the
 /// live list, riding the fail counter's lifetime. `svc` (default icon, no config `icon`) runs
-/// every 200ms and its lone `run_cmd` fails, so the client — parked on the list view — watches
+/// every 200ms and its lone `$` line fails, so the client — parked on the list view — watches
 /// the row that opened 🔹 repaint to 🔸 the moment the first run faults, alongside a non-zero
 /// fail count. Proves the flip crosses the real wire (`card.fail` stamped daemon-side, folded
 /// client-side) at the single render chokepoint, not just in a unit view.
 #[test]
 fn top_default_icon_flips_to_warning_on_a_failed_run() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 200ms }
-          run { run_cmd "false" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            "svc :: service(interval) {\n  every 200ms\n\n  on_run() {\n    $ false\n  }\n}\n",
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -1473,24 +1507,19 @@ fn top_default_icon_flips_to_warning_on_a_failed_run() {
 /// The default-icon **switched-off** flip end-to-end (the third sibling of the color
 /// and size flips above): a stopped service leaves the diamonds entirely for ▪️, so the icon strip
 /// answers "is anything switched off?" — which it could not while a stopped service and an armed,
-/// idle one both wore 🔹. Two default-icon services on one board (an `interval { every 1h }` pair
+/// idle one both wore 🔹. Two default-icon services on one board (a `service(interval)` `every 1h` pair
 /// that settles `Idle` and never runs) so the flip is watched *against a live control*: `x` stops
 /// the selected one over the real wire, its row repaints 🔹 → ▪️ while its sibling keeps 🔹 on the
 /// same screen, and `s` starts it back to 🔹 — proving the cue rides the badge's real lifetime at
 /// the single `card_icon` chokepoint, not just in a unit view.
 #[test]
 fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::stäubchen {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            &format!("{}\n{}", hourly("svc"), hourly("staubchen")),
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -1511,7 +1540,7 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     // Both default-icon services arm and park: two 🔹 rows, indistinguishable — which is exactly
     // the state the stop has to break.
     assert!(
-        tui.wait_until(BUDGET, |s| ["svc", "stäubchen"].iter().all(
+        tui.wait_until(BUDGET, |s| ["svc", "staubchen"].iter().all(
             |n| row(s, n).is_some_and(|l| l.contains("🔹") && l.contains("Idle"))
         )),
         "the two armed, idle rows never both rendered 🔹; last screen:\n{}",
@@ -1522,8 +1551,8 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     // *service* stop — no header to step off, and none to fan out over — and the sibling stays
     // armed.
     // Selection is style-only, so it is read off the bar's vt100 attributes. The sibling is
-    // `grp::stäubchen`, so the needle cannot false-positive onto the wrong row.
-    tui.wait_for_selection(BUDGET, |rows| rows.iter().any(|r| r.contains("grp::svc")))
+    // `grp.staubchen`, so the needle cannot false-positive onto the wrong row.
+    tui.wait_for_selection(BUDGET, |rows| rows.iter().any(|r| r.contains("grp.svc")))
         .unwrap_or_else(|rows| {
             panic!(
                 "the cursor never landed on the svc row (bar rows {rows:?}); last screen:\n{}",
@@ -1547,7 +1576,7 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     );
     // … while its untouched sibling still reads 🔹 on the same frame: off is now distinguishable
     // from armed-and-waiting at a glance, which is the whole point of the glyph.
-    let armed = row(&screen, "stäubchen").expect("the sibling row");
+    let armed = row(&screen, "staubchen").expect("the sibling row");
     assert!(
         armed.contains("🔹") && !armed.contains("▪️"),
         "the untouched sibling should still read 🔹; line: {armed:?}"
@@ -1581,23 +1610,23 @@ fn top_default_icon_becomes_the_off_square_when_a_service_is_stopped() {
     );
 }
 
-/// The palette depth switch end-to-end (ADR-0060 §7): `top { color truecolor }` in
-/// the **client's own** `afkd.conf` makes a live `afkd top` paint the `▶ Busy` state cell in
+/// The palette depth switch end-to-end (ADR-0060 §7): `color truecolor` in the
+/// **client's own** `top.afkd` makes a live `afkd top` paint the `▶ Busy` state cell in
 /// the terminal blue `#2eb8f8` — the same blue the 🔹/🔷 row icons already carry as
 /// self-coloured emoji, which is what the TUI's accent has to match — instead of the
 /// terminal-defined ANSI cyan.
 ///
 /// Driven the way `top_default_icon_grows_the_diamond_while_a_run_executes` drives a catchable
-/// Busy window: a `none`-trigger service with a slow `run` (`sleep 4`), forced to run with `t`.
+/// Busy window: a `service(manual)` with a slow `on_run` (`sleep 4`), forced to run with `t`.
 /// The hue is read off the **vt100 grid** at the badge glyph's own column (never a byte index —
 /// the `▶` is multi-byte), so this is the real SGR the client emitted, not a `TestBackend`
 /// value. The absence sweep on the other side is what makes it a *move*: no cell on the frame
 /// carries ANSI cyan any more, so the accent left the 16-colour palette rather than gaining a
 /// second spelling.
 ///
-/// The same run proves two more halves of the switch at no extra cost. The **daemon** loaded
-/// the identical file and ignored the key — `top { }` bodies are opaque to the core, exactly as
-/// `keys { }` is — so it drains cleanly at exit 0. And the client's selection bar is found by
+/// The same run proves two more halves of the switch at no extra cost. The **daemon** never
+/// reads `top.afkd` (lang-v2 §17.2), so it drains cleanly at exit 0 whatever depth the client
+/// paints at. And the client's selection bar is found by
 /// `selection_bar_rows` before any key is sent, which at this depth is the 24-bit `#0d4a63`
 /// bar: the helper really is palette-independent, not quietly pinned to `Indexed(24)`.
 #[test]
@@ -1607,15 +1636,14 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     /// The ANSI cyan the accent used to be (SGR 36), which must now appear nowhere.
     const ANSI_CYAN: vt100::Color = vt100::Color::Idx(6);
 
-    let dir = v1::dir_with_config(
-        r#"
-        top { color truecolor }
-        service grp::svc {
-          trigger none
-          run { run_cmd "sleep 4" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            "svc :: service(manual) {\n  on_run() {\n    $ sleep 4\n  }\n}\n",
+        )],
     );
+    write_sibling(dir.path(), "top.afkd", "color truecolor\n");
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -1674,7 +1702,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
     assert_eq!(
         cells[col].1,
         BRAND_BLUE,
-        "the `▶ Busy` state cell paints the terminal blue under `top {{ color truecolor }}`; \
+        "the `▶ Busy` state cell paints the terminal blue under `color truecolor`; \
          last screen:\n{}",
         tui.screen()
     );
@@ -1714,24 +1742,24 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
         String::from_utf8_lossy(&client.stderr)
     );
 
-    // The daemon parsed the very same file and ignored the client-only key.
+    // The daemon never read the client's file.
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, BUDGET);
     assert_eq!(
         out.status.code(),
         Some(0),
-        "the daemon ignores the client's `top {{ color }}` and drains cleanly (exit 0); \
+        "the daemon ignores the client's `color` and drains cleanly (exit 0); \
          stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 }
 
-/// The pre-run tier's own hue, end-to-end: at `top { color truecolor }` a `▷ Queued` cell and
+/// The pre-run tier's own hue, end-to-end: at `color truecolor` a `▷ Queued` cell and
 /// the `▶ Busy` cell beside it carry **different foreground colours** — `#298ab9`, a darker step
 /// of the accent, against the accent's own `#2eb8f8` — rather than one hue told apart by a `DIM`
 /// attribute a terminal is free to ignore.
 ///
-/// Driven on the only board a real daemon puts a waiter on: two services on one `queue heavy`
+/// Driven on the only board a real daemon puts a waiter on: two services on one `heavy :: queue`
 /// lane, the holder pinned inside a slow run and the waiter forced to run behind it (the same
 /// fixture `top_shows_a_queue_blocked_run_as_queued_then_re_anchors_busy_on_acquire` uses). So
 /// the two tiers are on screen **in the same frame**, which is the comparison the contract is
@@ -1747,25 +1775,33 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
     const ACCENT: vt100::Color = vt100::Color::Rgb(0x2e, 0xb8, 0xf8);
     const ACCENT_DIM: vt100::Color = vt100::Color::Rgb(0x29, 0x8a, 0xb9);
 
-    let dir = v1::dir_with_config(
-        r#"
-        top { color truecolor }
+    let dir = dir_with_config(
+        r#"package main
 
-        queue heavy
+heavy :: queue
 
-        service holder {
-          queue heavy
-          trigger interval { every 1h }
-          run { run_cmd "sleep 6" }
-        }
+holder :: service(interval) {
+  every 1h
 
-        service waiter {
-          queue heavy
-          trigger interval { every 1h }
-          run { run_cmd "sleep 4" }
-        }
-        "#,
+  queue heavy
+
+  on_run() {
+    $ sleep 6
+  }
+}
+
+waiter :: service(interval) {
+  every 1h
+
+  queue heavy
+
+  on_run() {
+    $ sleep 4
+  }
+}
+"#,
     );
+    write_sibling(dir.path(), "top.afkd", "color truecolor\n");
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -1846,7 +1882,7 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
     assert_eq!(
         busy_fg,
         ACCENT,
-        "`▶ Busy` paints afkd's accent under `top {{ color truecolor }}`; last screen:\n{}",
+        "`▶ Busy` paints afkd's accent under `color truecolor`; last screen:\n{}",
         tui.screen()
     );
     assert_eq!(
@@ -1889,21 +1925,20 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
 }
 
 /// The fallback half of the switch, end-to-end: a **bad** `color` value is a stamped
-/// `<config>:<line>: …` line on plain stderr — emitted *before* the alternate screen swallows
+/// `<file>:<line>:<col>: error: …` line on plain stderr — emitted *before* the alternate screen swallows
 /// it — and the session runs on at today's 16-colour depth rather than refusing to start over
 /// a colour. `top`'s config read is best-effort by design, and this is what that means in
 /// practice.
 #[test]
 fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
-    let dir = v1::dir_with_config(
-        r#"
-        top { color truecolour }
-        service grp::svc {
-          trigger none
-          run { run_cmd "sleep 4" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            "svc :: service(manual) {\n  on_run() {\n    $ sleep 4\n  }\n}\n",
+        )],
     );
+    write_sibling(dir.path(), "top.afkd", "color truecolour\n");
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -1950,12 +1985,12 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
     let client = tui.wait_exit(BUDGET);
     assert_eq!(client.status.code(), Some(0), "the session still exits 0");
 
-    // Exactly one stamped line, naming the file, the `color` line, the offending word and the
-    // three legal values — on stderr, which never entered the alternate screen.
+    // Exactly one stamped §18.1 headline, naming the file, the `color` line and column and the
+    // offending word — on stderr, which never entered the alternate screen.
     let stderr = String::from_utf8_lossy(&client.stderr);
     let faults: Vec<&str> = stderr
         .lines()
-        .filter(|l| l.contains("is not a color depth"))
+        .filter(|l| l.contains("error: color has no value"))
         .collect();
     assert_eq!(
         faults.len(),
@@ -1964,15 +1999,12 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
     );
     let fault = faults[0];
     assert!(
-        fault.contains("afkd.conf:2:"),
-        "the fault is stamped with the config path and the `color` line: {fault}"
+        fault.contains("top.afkd:1:7:"),
+        "the fault is stamped with the client file and the `color` value's position: {fault}"
     );
     assert!(
-        fault.contains("`truecolour`")
-            && fault.contains("`ansi`")
-            && fault.contains("`truecolor`")
-            && fault.contains("`auto`"),
-        "the fault quotes the bad word and names the three legal values: {fault}"
+        fault.contains("\"truecolour\""),
+        "the fault quotes the bad word: {fault}"
     );
 
     signal_child(&daemon, libc::SIGINT);
@@ -1986,7 +2018,7 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
 /// The default-icon **size** flip end-to-end: a
 /// default-icon service *grows* its diamond to the large 🔷 while it is executing service code,
 /// and shrinks back once parked — so the leftmost icon strip alone shows what is running. A
-/// `none`-trigger `svc` (default icon, never runs on its own) has a **slow, failing** `run`
+/// `service(manual)` `svc` (default icon, never runs on its own) has a **slow, failing** `on_run`
 /// (`sleep 4; false`) so a forced run holds a catchable in-flight window — wide enough that the
 /// badge elapsed visibly ticks while the silent leaf is open: forced to run with `t`,
 /// its row grows 🔹 → 🔷 (executing, still clean) while the run sleeps, then settles to 🔸
@@ -1997,13 +2029,12 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
 /// fast run; here the slow run exposes the activity axis.
 #[test]
 fn top_default_icon_grows_the_diamond_while_a_run_executes() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          run { run_cmd "sleep 4; false" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            "svc :: service(manual) {\n  on_run() {\n    $ sleep 4; false\n  }\n}\n",
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -2013,7 +2044,7 @@ fn top_default_icon_grows_the_diamond_while_a_run_executes() {
     );
 
     let tui = attach_and_wait_for_board(dir.path());
-    // Parked and clean on attach: a `none` service never runs on its own, so the default-icon svc row
+    // Parked and clean on attach: a `manual` service never runs on its own, so the default-icon svc row
     // renders the small 🔹 and settles `Idle`.
     assert!(
         tui.wait_until(BUDGET, |s| s
@@ -2023,10 +2054,10 @@ fn top_default_icon_grows_the_diamond_while_a_run_executes() {
         tui.screen()
     );
 
-    // Force a run of it (`t` on the selected member): the slow `run` holds it `Busy`, so the row
+    // Force a run of it (`t` on the selected member): the slow `on_run` holds it `Busy`, so the row
     // grows to the large 🔷 — executing, still clean (the fail counter has not ticked yet). The
     // run's elapsed rides the `▶ Busy {elapsed}` badge in the `State` column live over the wire
-    // (ADR-0030). The `sleep 4` is a silent `run_cmd` leaf — it opens its `Cmd` node, stamps the
+    // (ADR-0030). The `sleep 4` is a silent `$` leaf — it opens its `Cmd` node, stamps the
     // anchor once, then emits nothing — so the freeze holds: the `Last Activity` cell reads
     // `now` (an executing command is not dead air, and blank would read as "nothing"), NOT a
     // climbing age, while the badge keeps ticking `Busy Ns`. The badge must have *ticked off
@@ -2191,7 +2222,7 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 
 /// **The `Queues` section, end to end against a real daemon.**
 ///
-/// Driven over a declared `queue heavy { parallelism 2 }` with two services on it, one of them
+/// Driven over a declared `heavy :: queue { slots 2 }` with two services on it, one of them
 /// deliberately **stopped**: `s` on a lane row must reach no wire, and a still-`Stopped` row is
 /// the observable that proves it (the same key one row up would have started it).
 ///
@@ -2202,30 +2233,43 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 /// view reads the same number back.
 #[test]
 fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
-    let dir = v1::dir_with_config(
-        r#"
-        queue heavy { parallelism 2 }
-        queue bulk { parallelism 32 }
+    let dir = dir_with_config(
+        r#"package main
 
-        service render {
-          queue heavy
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
+heavy :: queue { slots 2 }
+bulk :: queue { slots 32 }
 
-        service encode {
-          queue heavy
-          autostart false
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
+render :: service(interval) {
+  every 1h
 
-        service archive {
-          queue bulk
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+  queue heavy
+
+  on_run() {
+    $ true
+  }
+}
+
+encode :: service(interval) {
+  every 1h
+
+  queue     heavy
+  autostart false
+
+  on_run() {
+    $ true
+  }
+}
+
+archive :: service(interval) {
+  every 1h
+
+  queue bulk
+
+  on_run() {
+    $ true
+  }
+}
+"#,
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -2551,7 +2595,7 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     );
 }
 
-/// A queue-blocked run's `▷ Queued` state on a real screen: two services on one `queue heavy`
+/// A queue-blocked run's `▷ Queued` state on a real screen: two services on one `heavy :: queue`
 /// lane, one pinned inside a slow run, the other forced to run behind it.
 ///
 /// The blocked row must read `▷ Queued <elapsed>` with the **small** 🔹 (nothing of its run is
@@ -2567,22 +2611,31 @@ fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
 /// regression by a factor of three.
 #[test]
 fn top_shows_a_queue_blocked_run_as_queued_then_re_anchors_busy_on_acquire() {
-    let dir = v1::dir_with_config(
-        r#"
-        queue heavy
+    let dir = dir_with_config(
+        r#"package main
 
-        service holder {
-          queue heavy
-          trigger interval { every 1h }
-          run { run_cmd "sleep 6" }
-        }
+heavy :: queue
 
-        service waiter {
-          queue heavy
-          trigger interval { every 1h }
-          run { run_cmd "sleep 4" }
-        }
-        "#,
+holder :: service(interval) {
+  every 1h
+
+  queue heavy
+
+  on_run() {
+    $ sleep 6
+  }
+}
+
+waiter :: service(interval) {
+  every 1h
+
+  queue heavy
+
+  on_run() {
+    $ sleep 4
+  }
+}
+"#,
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -2776,32 +2829,41 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = v1::dir_with_config("placeholder");
-    v1::plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let dir = dir_with_config("package main\n");
+    plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
-        v1::main_conf(dir.path()),
+        daemon_afkd(dir.path()),
         format!(
-            r#"
-            queue heavy
+            r#"package main
 
-            service holder {{
-              queue heavy
-              trigger interval {{ every 1h }}
-              run {{ run_cmd "sleep 10" }}
-            }}
+import "@local/inbox"
 
-            service waiter {{
-              work_dir "{root}"
-              queue heavy
-              trigger inbox {{
-                dir "{inbox}"
-                poll_interval 30s
-              }}
-              run {{ run_cmd "true" }}
-            }}
-            "#,
+heavy :: queue
+
+holder :: service(interval) {{
+  every 1h
+
+  queue heavy
+
+  on_run() {{
+    $ sleep 10
+  }}
+}}
+
+waiter :: service(inbox) {{
+  dir           "{inbox}"
+  poll_interval 30s
+
+  work_dir "{root}"
+  queue    heavy
+
+  on_run() {{
+    $ true
+  }}
+}}
+"#,
             root = dir.path().display(),
             inbox = inbox.display(),
         ),
@@ -2953,7 +3015,7 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
     );
 
     // A cut check claimed nothing, so it may leave no run behind at all: `waiter` declares no
-    // `init`/`cleanup`, so emptiness — not a count — is the shape of "logged no run that did
+    // `on_start`/`on_stop`, so emptiness — not a count — is the shape of "logged no run that did
     // not run".
     assert!(
         run_logs(dir.path(), "waiter").is_empty(),
@@ -3003,8 +3065,8 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = v1::dir_with_config("placeholder");
-    v1::plant_poller_plugin(dir.path(), CHECK_DELAY);
+    let dir = dir_with_config("package main\n");
+    plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the inbox");
     std::fs::write(
@@ -3012,24 +3074,30 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
         "Ship the release notes — 東京 edition.\n",
     )
     .expect("an item");
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        format!(
-            r#"
-            service board::triage {{
-              work_dir "{root}"
-              trigger inbox {{
-                dir "{inbox}"
-                poll_interval 30s
-              }}
-              run {{ run_cmd "sleep 4" }}
-            }}
-            "#,
-            root = dir.path().display(),
-            inbox = inbox.display(),
-        ),
-    )
-    .expect("write the unqueued-poller config");
+    write_tree(
+        dir.path(),
+        "",
+        &[(
+            "board",
+            &format!(
+                r#"import "@local/inbox"
+
+triage :: service(inbox) {{
+  dir           "{inbox}"
+  poll_interval 30s
+
+  work_dir "{root}"
+
+  on_run() {{
+    $ sleep 4
+  }}
+}}
+"#,
+                root = dir.path().display(),
+                inbox = inbox.display(),
+            ),
+        )],
+    );
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -3125,16 +3193,16 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
     // however brief, and this service took no lane at all — so there is none to find.
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
-        !log.contains("service board::triage: queued"),
+        !log.contains("service board.triage: queued"),
         "an unqueued poller recorded a lane wait:\n{log}"
     );
 }
 
 /// The list `Last Activity` column's last-**run**-output age end-to-end (ADR-0030 as amended): the age since a service last emitted output *from a run*, live over the
 /// wire — **blank** before it has ever run, **refreshing** on a run's output, and **ticking**
-/// between emissions. A `none`-trigger `svc` (never runs on its own, so its `Next` cell is blank and
+/// between emissions. A `service(manual)` `svc` (never runs on its own, so its `Next` cell is blank and
 /// — while `Idle` — no `▶ Busy {elapsed}` badge shows either, leaving the age the *only*
-/// duration token on the row) has a `run` that **echoes output**.
+/// duration token on the row) has an `on_run` that **echoes output**.
 ///
 /// A forced run (`t`) then echoes a fresh line, so both sides stamp and the age reads `now` (a
 /// sub-second age reads `now`, never the meaningless `0s`); it then **ticks up** off the client
@@ -3143,13 +3211,17 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
 /// folded at the real wire chokepoint, not a frozen value.
 #[test]
 fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          run { run_cmd "echo ALIVE''MARK" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(manual) {
+  on_run() {
+    $ echo ALIVE''MARK
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -3159,7 +3231,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
     );
 
     let tui = attach_and_wait_for_board(dir.path());
-    // The Last Activity header renders, and the never-run `none` svc settles `Idle`.
+    // The Last Activity header renders, and the never-run `manual` svc settles `Idle`.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Last Activity")
             && s.lines().any(|l| l.contains("svc") && l.contains("Idle"))),
@@ -3182,7 +3254,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         tui.screen()
     );
 
-    // Force a run of it (`t` on the selected member): the `run` echoes a line from inside the run,
+    // Force a run of it (`t` on the selected member): the `on_run` echoes a line from inside the run,
     // so both the daemon's sinks and the client's folds stamp the anchor — the cell fills with
     // the freshest possible reading, `now`.
     tui.send(b"t");
@@ -3192,7 +3264,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         tui.screen()
     );
 
-    // The age then ticks up off the heartbeat while the svc sits quiet — a `none` service never
+    // The age then ticks up off the heartbeat while the svc sits quiet — a `manual` service never
     // runs on its own, so it climbs monotonically from the run's last output. Catch it at `3s`, a
     // clear non-zero band that only the tick can produce.
     assert!(
@@ -3238,7 +3310,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
 /// The `Last Activity` boot seed end-to-end: the column answers "when
 /// did this service last actually run", and that answer **survives a daemon restart**, because
 /// the durable per-run files on disk already hold it (ADR-0068 decision 5 — the daemon keeps no
-/// ring). A `none`-trigger `svc` with no sandbox and no `init` — the `afkd::update` shape from
+/// ring). A `service(manual)` `svc` with no sandbox and no `on_start` — the `afkd::update` shape from
 /// the report — runs once under daemon #1, which is the only thing that ever emits in its name.
 /// The daemon is then drained and a **second** one started over the same `HOME`: nothing has
 /// emitted since *its* boot, so before this change the snapshot crossed `last_activity_ms: None`
@@ -3266,13 +3338,17 @@ fn top_last_activity_survives_a_daemon_restart() {
         (total > 0).then_some(total)
     }
 
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          run { run_cmd "echo ALIVE''MARK" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(manual) {
+  on_run() {
+    $ echo ALIVE''MARK
+  }
+}
+"#,
+        )],
     );
 
     // --- Daemon #1: run once, so the run dir on disk is the only record of any activity. ---
@@ -3360,8 +3436,8 @@ fn top_last_activity_survives_a_daemon_restart() {
 /// The on-attach backfill end-to-end (ADR-0068/ADR-0063): a `afkd top` client
 /// seeds each service's run tree and log from its **latest persisted run on disk** when it
 /// attaches — so a run that completed while a client was *not* watching is still shown, and a
-/// closed-and-reopened `afkd top` is not blank. A `none`-trigger service `svc` runs once via
-/// `t` (its `run` echoes `COLDOUT` then fails, so the run writes both `trace.jsonl` and
+/// closed-and-reopened `afkd top` is not blank. A `service(manual)` `svc` runs once via
+/// `t` (its `on_run` echoes `COLDOUT` then fails, so the run writes both `trace.jsonl` and
 /// `run.log`). The **running client detaches**, the run is now history on disk. A **fresh**
 /// client then attaches cold — it never saw the run live — yet `o` opens the combined run
 /// view (ADR-0071) with **both** panes seeded from disk at once: the tree pane shows the
@@ -3371,13 +3447,17 @@ fn top_last_activity_survives_a_daemon_restart() {
 /// cannot be satisfied by the same source.
 #[test]
 fn top_cold_reopen_seeds_the_latest_run_from_disk() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          run { run_cmd "echo COLD''OUT; false" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(manual) {
+  on_run() {
+    $ echo COLD''OUT; false
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -3386,7 +3466,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
         "the daemon never bound its control socket"
     );
 
-    // A first client forces a run of the `none` service once, then detaches — the run completes
+    // A first client forces a run of the `manual` service once, then detaches — the run completes
     // and its trace.jsonl + run.log land on disk, with no client left watching.
     let running = attach_and_wait_for_board(dir.path());
     assert!(
@@ -3396,7 +3476,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     );
     running.send(b"t");
     // Wait until the run has fully landed on disk: its run.log carries the output marker.
-    // The namespaced service writes under the `.`-encoded segment (`grp::svc` → `grp.svc`).
+    // The packaged service writes under its `pkg.name` identity (lang-v2 §3.6).
     let runs = runs_root(dir.path()).join("grp.svc");
     let run_log_has_mark = || {
         std::fs::read_dir(&runs)
@@ -3431,7 +3511,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
     // newest mtime. On unpatched code the log anchored on the newest dir by mtime, so it read
     // this empty dir → the COLDOUT tail below came up empty. The fix anchors the log on the
     // newest *trace-bearing* run (the same real-run list the tree folds), which skips this dir.
-    // The daemon is idle (svc is `none`, no client watching), so it writes no further svc run dir
+    // The daemon is idle (svc is `manual`, no client watching), so it writes no further svc run dir
     // and the plant stays newest. Only plant after the running client has detached so nothing else
     // touches the runs dir.
     let abandoned = runs.join("260718-235959-m");
@@ -3473,23 +3553,33 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
 }
 
 /// The **multi-run** on-attach backfill end-to-end (ADR-0068 2026-07-16 amendment): a service's
-/// `init` lifecycle and each run persist in **separate** run dirs, so the tree backfill must union
-/// the generation's run dirs — not just the latest — or a reconnecting client loses the init
-/// subtree. A **cold** client that never watched either run attaches and drills into the tree with
-/// `o`: it must show **both** the `⊘ not is_dir` guard (the init run the old latest-dir-only
-/// backfill dropped on every restart) **and** the `echo RUNLEAF…` cmd leaf (the run). The guard's
-/// presence is the whole point — the latest-single-dir fold always lands on the run, so the guard
-/// can only come from the multi-run union.
+/// `on_start` lifecycle and each run persist in **separate** run dirs, so the tree backfill must
+/// union the generation's run dirs — not just the latest — or a reconnecting client loses the
+/// `on_start` subtree. A **cold** client that never watched either run attaches and drills into
+/// the tree with `o`: it must show **both** the `test -d .config` guard (the `on_start` run the
+/// old latest-dir-only backfill dropped on every restart) **and** the `echo RUNLEAF…` cmd leaf
+/// (the run). The guard's presence is the whole point — the latest-single-dir fold always lands
+/// on the run, so the guard can only come from the multi-run union. (v1's `if not is_dir` opened
+/// a `guard` node of its own; a v2 `if` opens none (lang-v2 §19.8), so the guard is the `sh`
+/// call its condition makes.)
 #[test]
 fn top_cold_reopen_unions_init_and_run_run_dirs() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger none
-          init { if not is_dir ".config" { run_cmd "echo NEVER" } }
-          run { run_cmd "echo RUNLEAF''MARK; false" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(manual) {
+  on_start() {
+    if !sh("test -d .config").ok {
+      $ echo NEVER
+    }
+  }
+  on_run() {
+    $ echo RUNLEAF''MARK; false
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -3498,8 +3588,8 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
         "the daemon never bound its control socket"
     );
 
-    // Any run dir under `svc` whose `trace.jsonl` carries `needle` (a `"kind":"…"` tag).
-    // The namespaced service writes under the `.`-encoded segment (`grp::svc` → `grp.svc`).
+    // Any run dir under `svc` whose `trace.jsonl` carries `needle` (a node's `"label":"…"`).
+    // The packaged service writes under its `pkg.name` identity (lang-v2 §3.6).
     let runs = runs_root(dir.path()).join("grp.svc");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
@@ -3524,12 +3614,13 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
         );
     };
 
-    // The autostart init runs its guard, Skipped, persisting a guard node (id 1) in its own
-    // run dir — before any client attaches.
-    wait_disk("\"kind\":\"guard\"");
+    // The autostart `on_start` runs its guard, persisting the guard's cmd node in its own run
+    // dir — before any client attaches.
+    wait_disk("\"label\":\"test -d .config\"");
 
-    // A first client forces a run of the `none` service once — a *trigger* run (a cmd node, id 2) in
-    // a **separate** run dir — then detaches. Both runs are now history, no client watching.
+    // A first client forces a run of the `manual` service once — a *trigger* run (the
+    // `echo RUNLEAF` cmd node) in a **separate** run dir — then detaches. Both runs are now
+    // history, no client watching.
     let running = attach_and_wait_for_board(dir.path());
     assert!(
         running.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
@@ -3537,7 +3628,7 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
         running.screen()
     );
     running.send(b"t");
-    wait_disk("\"kind\":\"cmd\"");
+    wait_disk("\"label\":\"echo RUNLEAF");
     running.send(b"q");
     assert_eq!(
         running.wait_exit(BUDGET).status.code(),
@@ -3546,9 +3637,9 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
     );
 
     // A fresh client attaches **cold** — it never saw either run live. Drilling into the tree
-    // with `o`, the multi-run backfill has unioned the init and run dirs, so the tree
-    // shows **both** the init guard (which the latest-dir-only backfill dropped) and the run
-    // cmd leaf.
+    // with `o`, the multi-run backfill has unioned the `on_start` and run dirs, so the tree
+    // shows **both** the `on_start` guard (which the latest-dir-only backfill dropped) and the
+    // run cmd leaf.
     let cold = attach_and_wait_for_board(dir.path());
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("svc")),
@@ -3559,56 +3650,57 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
     cold.send(b"\t"); // Tab to the tree pane (`o` lands on the log, ADR-0076)
     assert!(
         cold.wait_until(BUDGET, |s| s.contains("Tree")
-            && s.contains("not is_dir")
+            && s.contains("test -d .config")
             && s.contains("echo RUNLEAF")),
-        "the cold-attach tree must union the init guard AND the run cmd; last screen:\n{}",
+        "the cold-attach tree must union the on_start guard AND the run cmd; last screen:\n{}",
         cold.screen()
     );
 
     detach_and_drain(cold, daemon);
 }
 
-/// Stand up a daemon whose `busy` service (`trigger none`) runs `echo PRE''MARK` then wedges
+/// Stand up a daemon whose `busy` service (`service(manual)`) runs `echo PRE''MARK` then wedges
 /// on `cat wedge.fifo`, and hold it there mid-run: a throwaway client forces a run of it, waits
 /// until the PRE-attach nodes are on disk AND the card reads `Busy`, then detaches (exit 0).
 /// Returns the pinned tempdir, the FIFO path (its write end releases the wedge at teardown),
 /// and the still-busy daemon — ready for a fresh **cold** client to attach mid-run and
 /// exercise the busy in-progress-run backfill.
 fn wedged_busy_daemon() -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
-    wedged_busy_daemon_with("", WEDGE_STEPS)
+    wedged_busy_daemon_with("", "", WEDGE_STEPS)
 }
 
 /// The wedged run's two steps, as a bare run body: a step parents onto `ctx.trace_node`, which
 /// is `None` at the top of a run, so both open as **root-level** nodes with no ancestor row.
-const WEDGE_STEPS: &str = r#"run_cmd "echo PRE''MARK"; run_cmd "cat wedge.fifo""#;
+const WEDGE_STEPS: &str = "$ echo PRE''MARK\n$ cat wedge.fifo";
 
-/// The same two steps wrapped in a `workflow`, whose definition [`WEDGE_WORKFLOW`] must sit at
-/// config top level: the `run_workflow` node becomes their **ancestor**, so the tree has real
-/// nesting to render — what the remote tests below need to observe live leaves hanging off a
-/// backfilled parent rather than re-rooting as orphans.
-const WEDGE_NESTED: &str = "run_workflow wedge";
-const WEDGE_WORKFLOW: &str =
-    r#"workflow wedge { run_cmd "echo PRE''MARK"; run_cmd "cat wedge.fifo" }"#;
+/// The same two steps wrapped in a proc, whose definition [`WEDGE_WORKFLOW`] must sit beside
+/// `busy` in package `grp`: the `wedge()` call's `workflow` node becomes their **ancestor**, so
+/// the tree has real nesting to render — what the remote tests below need to observe live leaves
+/// hanging off a backfilled parent rather than re-rooting as orphans.
+const WEDGE_NESTED: &str = "wedge()";
+const WEDGE_WORKFLOW: &str = "wedge :: proc() {\n  $ echo PRE''MARK\n  $ cat wedge.fifo\n}\n";
 
-/// [`wedged_busy_daemon`] with `extra` prepended to the daemon's config (a `bind { … }` block
-/// and/or a `workflow` definition, for the two-process TCP tests below) and `run_body` as the
-/// service's run block. `("", WEDGE_STEPS)` reproduces the original fixture byte-for-byte, so
-/// the local callers are unaffected.
+/// [`wedged_busy_daemon`] with `main_extra` in the entry file (a `daemon { … }` block, for the
+/// two-process TCP tests below), `grp_extra` beside `busy` in package `grp` (the
+/// [`WEDGE_WORKFLOW`] proc its body calls), and `run_body` as the service's `on_run`, one
+/// statement per line. `("", "", WEDGE_STEPS)` is the plain fixture the local callers use.
 fn wedged_busy_daemon_with(
-    extra: &str,
+    main_extra: &str,
+    grp_extra: &str,
     run_body: &str,
 ) -> (tempfile::TempDir, std::path::PathBuf, Daemon) {
     use std::os::unix::ffi::OsStrExt;
 
-    let dir = v1::dir_with_config(&format!(
-        r#"
-        {extra}
-        service grp::busy {{
-          trigger none
-          run {{ {run_body} }}
-        }}
-        "#
-    ));
+    let run_body: String = run_body.lines().map(|l| format!("    {l}\n")).collect();
+    let dir = dir_with_tree(
+        main_extra,
+        &[(
+            "grp",
+            &format!(
+                "{grp_extra}\nbusy :: service(manual) {{\n  on_run() {{\n{run_body}  }}\n}}\n"
+            ),
+        )],
+    );
     // The FIFO the run wedges on: `cat` blocks on the FIFO's open until a writer appears, so
     // the run is genuinely in flight (the card `Busy`) with no client watching.
     let fifo = dir.path().join("wedge.fifo");
@@ -3625,7 +3717,7 @@ fn wedged_busy_daemon_with(
         "the daemon never bound its control socket"
     );
 
-    // A throwaway client forces a run of the `none` service, then detaches once it is genuinely
+    // A throwaway client forces a run of the `manual` service, then detaches once it is genuinely
     // wedged — the `echo PRE''MARK` node has closed and the `cat wedge.fifo` node is on disk
     // (so the cold client below has a real in-progress tree to backfill).
     let running = attach_and_wait_for_board(dir.path());
@@ -3645,7 +3737,7 @@ fn wedged_busy_daemon_with(
 
     // Both PRE-attach nodes are persisted: `cat wedge` opening implies the earlier
     // `echo PRE''MARK` already opened AND closed (the run body is sequential).
-    // The namespaced service writes under the `.`-encoded segment (`grp::busy` → `grp.busy`).
+    // The packaged service writes under its `pkg.name` identity (lang-v2 §3.6).
     let runs = runs_root(dir.path()).join("grp.busy");
     let trace_has = |needle: &str| {
         std::fs::read_dir(&runs)
@@ -3770,7 +3862,7 @@ fn top_busy_reattach_backfills_the_in_progress_log() {
 }
 
 /// A free loopback port: bind `127.0.0.1:0`, read the port the kernel assigned, and release it
-/// so the daemon's own `bind { listen … }` can take it. A bind-then-release, so the window in
+/// so the daemon's own `daemon { listen … }` can take it. A bind-then-release, so the window in
 /// which another process could steal the port is microseconds wide and loopback-only — the
 /// standard trick for handing a *config file* a port that is known-free.
 fn free_loopback_port() -> u16 {
@@ -3780,13 +3872,22 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-/// A client home holding **only** `top { password "s3cret" }` — no services, no runs. Two
-/// properties the TCP tests below rest on: the password comes from config rather than the
+/// The entry-file `daemon { … }` block that binds the password-gated TCP endpoint on `port`.
+fn tcp_daemon_block(port: u16) -> String {
+    format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n")
+}
+
+/// A client home holding **only** a `top.afkd` with `password "s3cret"` — no services, no runs.
+/// Two properties the TCP tests below rest on: the password comes from config rather than the
 /// no-echo TTY prompt (a `Challenge` would otherwise park the client), and the client's own
 /// `<state dir>/runs` is **empty**, so any run-tree node it renders can only have come from the
 /// daemon over the wire.
 fn tcp_client_home() -> tempfile::TempDir {
-    v1::dir_with_config("top {\n  password \"s3cret\"\n}\n")
+    // The stub `daemon.afkd` is there only because `afkd top` ignores a `top.afkd` without one
+    // beside it; "fix(tui,app): afkd top under a v2 config" removes it.
+    let home = dir_with_config("package main\n");
+    write_sibling(home.path(), "top.afkd", "password \"s3cret\"\n");
+    home
 }
 
 /// The remote run-tree backfill: a **TCP** `afkd top` attaching
@@ -3799,16 +3900,12 @@ fn tcp_client_home() -> tempfile::TempDir {
 /// own**. Nothing streams live while `cat` is parked, so the pre-attach `echo PRE''MARK` node on
 /// screen can only have crossed the wire from the daemon's disk. The wedged body is the
 /// **nested** shape ([`WEDGE_NESTED`]), so the second symptom is on screen too: the leaves render
-/// **indented beneath** their `run_workflow` ancestor rather than as bare roots.
+/// **indented beneath** their `wedge()` proc ancestor rather than as bare roots.
 #[test]
 fn top_tcp_attach_backfills_the_in_progress_tree() {
     let port = free_loopback_port();
-    let (dir, fifo, daemon) = wedged_busy_daemon_with(
-        &format!(
-            "bind {{\n  listen \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n{WEDGE_WORKFLOW}\n"
-        ),
-        WEDGE_NESTED,
-    );
+    let (dir, fifo, daemon) =
+        wedged_busy_daemon_with(&tcp_daemon_block(port), WEDGE_WORKFLOW, WEDGE_NESTED);
     assert!(
         wait_for_log_count(dir.path(), "tcp endpoint bound", 1),
         "the daemon never bound its TCP endpoint"
@@ -3834,7 +3931,7 @@ fn top_tcp_attach_backfills_the_in_progress_tree() {
         remote.screen()
     );
     // Not the empty-tree symptom the card reports — and not the bare-leaves one either: both
-    // steps render under their `wedge` workflow ancestor, with the tree's branch glyphs.
+    // steps render under their `wedge` proc ancestor, with the tree's branch glyphs.
     let screen = remote.screen();
     assert!(
         !screen.contains("empty"),
@@ -3847,7 +3944,7 @@ fn top_tcp_attach_backfills_the_in_progress_tree() {
     };
     assert!(
         screen.contains("wedge") && indented("echo PRE") && indented("cat wedge"),
-        "the served leaves must hang off their backfilled `run_workflow` ancestor, not re-root \
+        "the served leaves must hang off their backfilled `wedge()` ancestor, not re-root \
          as bare leaves; screen:\n{screen}",
     );
 
@@ -3865,7 +3962,7 @@ fn top_tcp_attach_backfills_the_in_progress_tree() {
 ///
 /// Two homes over TCP, and **no keypress on the observed client** (a key would force
 /// `pending_redraw` and mask the defect). A *primer* client opens `busy`'s inline peek and
-/// detaches, pushing `ViewState{expanded:{grp}, peeked:{grp::busy}}` to the daemon (ADR-0066),
+/// detaches, pushing `ViewState{expanded:{grp}, peeked:{grp.busy}}` to the daemon (ADR-0066),
 /// which holds it. The observed client then attaches and its snapshot restores that open peek
 /// with no interaction. The daemon is quiescent — the run is parked on `cat wedge.fifo`, so
 /// nothing streams live — hence the only carriers of the peek's `cat wedge` node are the
@@ -3875,12 +3972,8 @@ fn top_tcp_attach_backfills_the_in_progress_tree() {
 #[test]
 fn top_tcp_attach_paints_the_restored_peek_before_the_heartbeat() {
     let port = free_loopback_port();
-    let (dir, fifo, daemon) = wedged_busy_daemon_with(
-        &format!(
-            "bind {{\n  listen \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n{WEDGE_WORKFLOW}\n"
-        ),
-        WEDGE_NESTED,
-    );
+    let (dir, fifo, daemon) =
+        wedged_busy_daemon_with(&tcp_daemon_block(port), WEDGE_WORKFLOW, WEDGE_NESTED);
     assert!(
         wait_for_log_count(dir.path(), "tcp endpoint bound", 1),
         "the daemon never bound its TCP endpoint"
@@ -3950,12 +4043,8 @@ fn top_tcp_attach_paints_the_restored_peek_before_the_heartbeat() {
 #[test]
 fn top_tcp_reconnect_reseeds_the_run_tree() {
     let port = free_loopback_port();
-    let (dir, fifo, daemon1) = wedged_busy_daemon_with(
-        &format!(
-            "bind {{\n  listen \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n{WEDGE_WORKFLOW}\n"
-        ),
-        WEDGE_NESTED,
-    );
+    let (dir, fifo, daemon1) =
+        wedged_busy_daemon_with(&tcp_daemon_block(port), WEDGE_WORKFLOW, WEDGE_NESTED);
     assert!(
         wait_for_log_count(dir.path(), "tcp endpoint bound", 1),
         "the first daemon never bound its TCP endpoint"
@@ -4112,13 +4201,19 @@ fn top_busy_backfill_live_seam_has_no_duplicate_nodes() {
 /// they differ by construction, so the assertion cannot confuse the surfaces.
 #[test]
 fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 200ms }
-          run { run_cmd "echo FAI''LOUT; false" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "grp",
+            r#"svc :: service(interval) {
+  every 200ms
+
+  on_run() {
+    $ echo FAI''LOUT; false
+  }
+}
+"#,
+        )],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -4186,7 +4281,7 @@ fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
 }
 
 /// A **group** operator key fans out to every member over the real socket (ADR-0064): a
-/// daemon with two autostart `interval { every 1h }` services (both in the `grp` namespace,
+/// daemon with two autostart `service(interval)` `every 1h` services (both in the `grp` package,
 /// both settle `Idle`); the client attaches, selects the group header
 /// (`g` → `SelectFirst`, which lands on row 0), and presses `x`. Acting on **two** services
 /// is confirm-gated (ADR-0066 amendment): the modal states `Stop 2 services?` and lists both
@@ -4197,17 +4292,9 @@ fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
 /// unaffected by the observer.
 #[test]
 fn top_group_key_fans_out_to_every_member() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::alpha {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::beta {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[("grp", &[hourly("alpha"), hourly("beta")].join("\n"))],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -4292,33 +4379,20 @@ fn top_group_key_fans_out_to_every_member() {
 
 /// The view toggle over the wire (ADR-0066 amendment): the overview **boots flat** — every
 /// service a top-level, fully-qualified row, no header — and `v` flips to the grouped tree and
-/// back. The fixture is the ambiguity the flat view exists for: `lunchbox::refine` and
-/// `internal::refine` share the leaf `refine`, so a leaf-only spelling could not tell them apart
-/// — plus a bare un-namespaced service and a nested one. The first `v` renders the tree with
+/// back. The fixture is the ambiguity the flat view exists for: `lunchbox.refine` and
+/// `internal.refine` share the leaf `refine`, so a leaf-only spelling could not tell them apart
+/// — plus a bare service in package main. The first `v` renders the tree with
 /// **every group expanded** (the boot seed, no `L` needed) and a footer that reads `v flat`; `v`
 /// again returns to the flat board with `v grouped`. `q` detaches cleanly and the daemon drains on
 /// SIGINT.
 #[test]
 fn top_v_toggles_the_grouped_tree() {
-    let dir = v1::dir_with_config(
-        r#"
-        service lunchbox::refine {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service lunchbox::promo {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service internal::refine {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service standalone {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        &hourly("standalone"),
+        &[
+            ("lunchbox", &[hourly("refine"), hourly("promo")].join("\n")),
+            ("internal", &hourly("refine")),
+        ],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -4331,9 +4405,9 @@ fn top_v_toggles_the_grouped_tree() {
     // Frame one is the **flat** board: every service on its own row, fully qualified — the two
     // `refine`s distinguishable — with the footer naming the tree as the destination.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("lunchbox::refine")
-            && s.contains("lunchbox::promo")
-            && s.contains("internal::refine")
+        tui.wait_until(BUDGET, |s| s.contains("lunchbox.refine")
+            && s.contains("lunchbox.promo")
+            && s.contains("internal.refine")
             && s.contains("standalone")
             && s.contains("v grouped")),
         "the client never booted on the flat, fully-qualified list; last screen:\n{}",
@@ -4369,8 +4443,8 @@ fn top_v_toggles_the_grouped_tree() {
     // `v` again returns to the flat board — byte-for-byte the one it booted on.
     tui.send(b"v");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("lunchbox::refine")
-            && s.contains("internal::refine")
+        tui.wait_until(BUDGET, |s| s.contains("lunchbox.refine")
+            && s.contains("internal.refine")
             && s.contains("v grouped")
             && !s.contains('⊟')
             && !s.contains('⊞')),
@@ -4401,21 +4475,12 @@ fn top_v_toggles_the_grouped_tree() {
 /// `q` detaches cleanly and the daemon drains on SIGINT, unaffected by the observer.
 #[test]
 fn top_l_and_h_bulk_fold_every_group() {
-    let dir = v1::dir_with_config(
-        r#"
-        service alpha::one {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service alpha::two {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service beta::three {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+    let dir = dir_with_tree(
+        "",
+        &[
+            ("alpha", &[hourly("one"), hourly("two")].join("\n")),
+            ("beta", &hourly("three")),
+        ],
     );
 
     let daemon = spawn_headless(dir.path(), &[]);
@@ -4429,7 +4494,7 @@ fn top_l_and_h_bulk_fold_every_group() {
     // fold. `v` enters the grouped tree, which the boot seed opens **expanded**, so `H` puts it in
     // the two-collapsed-headers state this test drives `L` from.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("alpha::one")),
+        tui.wait_until(BUDGET, |s| s.contains("alpha.one")),
         "the client never booted on the flat board; last screen:\n{}",
         tui.screen()
     );
@@ -4499,7 +4564,7 @@ fn top_l_and_h_bulk_fold_every_group() {
 }
 
 /// Two `top` clients concurrently controlling one service, end-to-end (the card's named
-/// e2e gap). A daemon runs one autostart `interval { every 1h }` service `svc`; two PTY
+/// e2e gap). A daemon runs one autostart `service(interval)` `every 1h` service `svc`; two PTY
 /// clients A and B attach against the same `HOME` and both render `svc Idle`. A sends `x`
 /// (Stop) and **both** clients settle the row `Stopped` — A's command muxed over its own
 /// connection, the resulting events fanned out to both. B then sends `s` (Start) and both
@@ -4509,14 +4574,7 @@ fn top_l_and_h_bulk_fold_every_group() {
 /// daemon — untouched by either quit — still drains on SIGINT (exit 0).
 #[test]
 fn top_two_clients_concurrently_control_a_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -4525,7 +4583,7 @@ fn top_two_clients_concurrently_control_a_service() {
     );
 
     // Two independent client processes under the same HOME attach to the one daemon; each boots on
-    // the flat board (ADR-0066 amendment), where `grp::svc` is the selected top-level row.
+    // the flat board (ADR-0066 amendment), where `grp.svc` is the selected top-level row.
     let a = attach_and_wait_for_board(dir.path());
     let b = attach_and_wait_for_board(dir.path());
     for (tui, who) in [(&a, "A"), (&b, "B")] {
@@ -4586,14 +4644,7 @@ fn top_two_clients_concurrently_control_a_service() {
 /// the exit code.
 #[test]
 fn top_with_no_daemon_exits_one_with_a_pointer() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     // A plain spawn (no PTY): with no socket, the client refuses on plain stderr and never
     // reaches raw mode.
@@ -4628,22 +4679,15 @@ fn top_with_no_daemon_exits_one_with_a_pointer() {
 
 /// A TCP endpoint that refuses the connection → exit 1 with the `bind`-endpoint pointer
 /// (ADR-0060 §7). `afkd @127.0.0.1:1 top` targets port 1 (always refused, no free-port probe
-/// needed): the client resolves the `@host[:port]` target as a TCP target, uses the config's stored
-/// `top { password }` (so no interactive prompt), fails the connect, and exits 1 on plain
+/// needed): the client resolves the `@host[:port]` target as a TCP target, uses the `password`
+/// stored in its `top.afkd` (so no interactive prompt), fails the connect, and exits 1 on plain
 /// stderr — proving the TCP client path + the no-daemon exit code deterministically. A green
 /// TCP attach is proven by the `host`/`top` two-sided integration tests (a concrete free port
 /// would need the probe-drop-rebind pattern that flakes under parallel `bcx`).
 #[test]
 fn top_tcp_endpoint_unreachable_exits_one() {
-    let dir = v1::dir_with_config(
-        r#"
-        top { password "s3cret" }
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
+    write_sibling(dir.path(), "top.afkd", "password \"s3cret\"\n");
 
     // A plain spawn (no PTY, stdin nulled so no prompt could ever block): the TCP connect to
     // 127.0.0.1:1 is refused and the client exits 1 before any raw-mode entry.
@@ -4671,7 +4715,7 @@ fn top_tcp_endpoint_unreachable_exits_one() {
 
 /// The dial-first client never prompts up front (ADR-0060 §6 amendment). Same deterministic
 /// refused port as [`top_tcp_endpoint_unreachable_exits_one`], but with **no**
-/// `top { password }` stored and on a **PTY** — the two conditions under which the old eager
+/// `password` stored in a `top.afkd` and on a **PTY** — the two conditions under which the old eager
 /// prompt ran. Before this change the client would `eprint!("Password: ")` and block on a
 /// stdin that never answers (the harness would SIGKILL and panic); now it dials first, the
 /// connect to `127.0.0.1:1` is refused, and it exits 1 having asked for nothing — proof that
@@ -4679,14 +4723,7 @@ fn top_tcp_endpoint_unreachable_exits_one() {
 /// port, no daemon, no flake.
 #[test]
 fn top_tcp_without_a_stored_password_never_prompts() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     // stdin and stdout on the PTY slave (so a prompt *could* render and a read *could*
     // block); stderr is the pipe the prompt would land on.
@@ -4714,14 +4751,7 @@ fn top_tcp_without_a_stored_password_never_prompts() {
 /// the exit code load-bearing here).
 #[test]
 fn top_with_a_positional_host_refuses_and_names_the_selector() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = dir_with_tree("", &[("grp", &hourly("svc"))]);
 
     for host in ["orion", "10.0.0.4:8787"] {
         let mut cmd = std::process::Command::new(bin_path());
@@ -4768,7 +4798,10 @@ fn top_with_a_positional_host_refuses_and_names_the_selector() {
 /// spelled.
 #[test]
 fn top_with_a_target_reaches_the_dial() {
-    let dir = v1::dir_with_config("top { password \"s3cret\" }\n");
+    // The stub `daemon.afkd` is there only because `afkd top` ignores a `top.afkd` without one
+    // beside it; "fix(tui,app): afkd top under a v2 config" removes it.
+    let dir = dir_with_config("package main\n");
+    write_sibling(dir.path(), "top.afkd", "password \"s3cret\"\n");
 
     let mut cmd = std::process::Command::new(bin_path());
     let out = clear_layout_env(&mut cmd)
@@ -5693,133 +5726,6 @@ fn top_bare_service_renders_at_the_top_level() {
     detach_and_drain(tui, daemon);
 }
 
-/// ADR-0073 over the wire: an `a::b::svc` config draws a **nested** tree — one header per
-/// namespace segment, each spelling only its own leaf, the deeper header connector-indented
-/// under its parent and the member indented once more again. Collapse state is per node, so
-/// `l` on the root opens only the root (the `b` header appears, its member still hidden),
-/// stepping onto `b` and pressing `l` opens the member, and `h` back on the root folds the
-/// **whole** subtree away — descendant header included. A bare peer keeps its top-level slot
-/// throughout. The unit tests own the exact cells; this proves the wire carries a deep `group`
-/// and a real terminal draws the nesting.
-#[test]
-fn top_renders_a_nested_namespace_tree() {
-    let dir = v1::dir_with_config(
-        r#"
-        service a::b::svc {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service loose {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
-
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    // The board boots flat (ADR-0066 amendment); `v` enters the grouped tree, which the boot seed
-    // opens **expanded**, so `H` folds it back to the fully-collapsed start this test walks out
-    // from: the root `a` header and the bare `loose` row, nothing else.
-    let tui = spawn_captured(dir.path(), &["top"]);
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("a::b::svc") && s.contains("loose")),
-        "the flat board never rendered on attach; last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"v");
-    tui.send(b"H");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("⊞ 📦 a")
-            && s.contains("loose")
-            && !s.contains("svc")),
-        "the collapsed root header never rendered; last screen:\n{}",
-        tui.screen()
-    );
-
-    // `l` on the root opens exactly one level: the `b` header appears, connector-indented and
-    // spelling only its leaf (never `a::b`), and its own member stays hidden. (`H` left the cursor
-    // where it was; `g` re-seats it on the root header.)
-    tui.send(b"g");
-    tui.send(b"l");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("⊞ 📦 b")),
-        "`l` on the root never revealed the nested header; last screen:\n{}",
-        tui.screen()
-    );
-    let screen = tui.screen();
-    let nested_header = screen
-        .lines()
-        .find(|l| l.contains("📦 b"))
-        .expect("the nested header row");
-    assert!(
-        nested_header.trim_start().starts_with("└─ ⊞ 📦 b"),
-        "the nested header is not connector-indented under its parent: {nested_header:?}"
-    );
-    assert!(
-        !screen.contains("a::b"),
-        "the header spelled its ancestor path instead of its leaf; last screen:\n{screen}"
-    );
-    assert!(
-        !screen.contains("svc"),
-        "a collapsed nested header still shows its member; last screen:\n{screen}"
-    );
-
-    // Step onto the `b` header and open it: the member lands one indent deeper again — two
-    // levels of tree gutter before its icon.
-    tui.send(b"j");
-    tui.send(b"l");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")),
-        "the nested member never rendered; last screen:\n{}",
-        tui.screen()
-    );
-    use unicode_width::UnicodeWidthStr;
-    let screen = tui.screen();
-    let member = screen
-        .lines()
-        .find(|l| l.contains("svc"))
-        .expect("the member row");
-    let icon_col = |line: &str, icon: &str| -> usize {
-        let byte = line
-            .find(icon)
-            .unwrap_or_else(|| panic!("no {icon} on {line:?}"));
-        UnicodeWidthStr::width(&line[..byte])
-    };
-    let root = screen.lines().find(|l| l.contains("📦 a")).unwrap();
-    let nested_header = screen.lines().find(|l| l.contains("📦 b")).unwrap();
-    assert_eq!(icon_col(root, "📦"), 2, "the root header sits flush");
-    assert_eq!(
-        icon_col(nested_header, "📦"),
-        5,
-        "the nested header is one connector in: {nested_header:?}"
-    );
-    assert_eq!(
-        icon_col(member, "🔹"),
-        6,
-        "the member is two levels in: {member:?}"
-    );
-
-    // `g` back to the root header, `h` folds the whole subtree — the nested header and its
-    // member both vanish, while the bare peer keeps its slot.
-    tui.send(b"g");
-    tui.send(b"h");
-    assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("svc")
-            && !s.contains("📦 b")
-            && s.contains("⊞ 📦 a")
-            && s.contains("loose")),
-        "`h` on the root did not fold the whole subtree; last screen:\n{}",
-        tui.screen()
-    );
-
-    detach_and_drain(tui, daemon);
-}
-
 /// ADR-0066/ADR-0072 regression: a reload that **adds** a namespaced service must land it under
 /// its namespace header, **not** at the top level. The `ServiceEvent::Added` event carries the
 /// added service's real group (its namespace), so an empty group (top level) only ever comes
@@ -6470,115 +6376,6 @@ fn detach_and_drain(tui: CapturedTui, daemon: Daemon) {
         "the daemon drains cleanly (exit 0), unaffected by the client's detach; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
-}
-
-#[test]
-fn top_renders_both_service_rows() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::alpha {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        service grp::beta {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
-
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    let tui = attach_and_wait_for_board(dir.path());
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("alpha") && s.contains("beta")),
-        "both service rows never rendered over the wire; last screen:\n{}",
-        tui.screen()
-    );
-
-    detach_and_drain(tui, daemon);
-}
-
-#[test]
-fn top_start_key_starts_a_stopped_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          autostart false
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
-
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    let tui = attach_and_wait_for_board(dir.path());
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Stopped")),
-        "svc never rendered Stopped (autostart false seed); last screen:\n{}",
-        tui.screen()
-    );
-
-    // `s` on the group header fans a wire `Start` out to its lone member → daemon arms the
-    // service → the row folds back to `Idle`.
-    tui.send(b"s");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Idle")),
-        "svc never rendered Idle after `s`; last screen:\n{}",
-        tui.screen()
-    );
-
-    detach_and_drain(tui, daemon);
-}
-
-/// The deterministic on-disk observable is chosen over racing the transient restart badge
-/// flash.
-#[test]
-fn top_restart_key_restarts_a_service() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          init { run_cmd "touch armed.marker" }
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
-
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    let tui = attach_and_wait_for_board(dir.path());
-    let marker = dir.path().join("armed.marker");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("svc") && s.contains("Idle")) && marker.exists(),
-        "svc never armed (Idle + init marker); last screen:\n{}",
-        tui.screen()
-    );
-
-    // Delete the first-arm marker so its reappearance can only come from a fresh arm. `r` on
-    // the group header fans a wire `Restart` out to its lone member.
-    std::fs::remove_file(&marker).expect("remove armed.marker");
-    tui.send(b"r");
-    assert!(
-        wait_for(&marker, BUDGET),
-        "`r` never re-ran init over the wire (armed.marker did not reappear); last screen:\n{}",
-        tui.screen()
-    );
-
-    detach_and_drain(tui, daemon);
 }
 
 /// The `t` on-demand run over the wire (from `interactive_trigger_key_runs_a_none_service_
@@ -7829,93 +7626,6 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Tree") && s.contains("0 ln")),
         "the run tree never rendered a silent command's `0 ln` OUT cell; last screen:\n{}",
-        tui.screen()
-    );
-
-    detach_and_drain(tui, daemon);
-}
-
-/// **Observed end to end**: a running `times` loop's node carries the pass it is on, and a
-/// `break` settles it on the pass that actually ran. A service's `init` runs a `times 3` loop
-/// whose body sleeps a second per pass and bumps a counter, breaking once the counter reaches
-/// 2 — so a real trace folds `🌀 times 3` open, then `times 1/3`, then `times 2/3`, then the
-/// close. The client watches the row advance live and settle on `times 2/3`: it never claims
-/// the third pass the `break` skipped. The unit tests pin the emit order and the fold; this
-/// proves the whole chain (interpreter → wire → fold → tree render) paints it.
-#[test]
-fn top_tree_view_shows_a_running_loops_pass_and_settles_on_the_break() {
-    let dir = v1::dir_with_config(
-        r#"
-        service grp::svc {
-          trigger interval { every 1h }
-          init {
-            times 3 {
-              run_cmd "sleep 1; c=$(cat pass.count 2>/dev/null || echo 0); echo $((c+1)) > pass.count"
-              if run_cmd "test $(cat pass.count) -ge 2" { break }
-            }
-          }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
-
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), BUDGET),
-        "the daemon never bound its control socket"
-    );
-
-    let tui = attach_and_wait_for_board(dir.path());
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("svc")),
-        "the svc row never rendered; last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"o");
-    tui.send(b"\t"); // Tab to the tree pane (`o` lands on the log, ADR-0076)
-
-    // The loop node reads the pass it is executing, and the number advances as passes run.
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("times 1/3")),
-        "the loop node never showed its first pass; last screen:\n{}",
-        tui.screen()
-    );
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("times 2/3")),
-        "the loop node never advanced to its second pass; last screen:\n{}",
-        tui.screen()
-    );
-
-    // The `break` on pass 2 closes the node on `times 2/3` — the settled label is the count
-    // that actually ran, never the full `times 3` it opened with. Match the loop's OWN row
-    // (its label and its `✓` ST cell on one line), not just a `✓` anywhere on the screen.
-    let loop_row_closed = |s: &str| {
-        s.lines()
-            .any(|line| line.contains("times 2/3") && line.contains('✓'))
-    };
-    assert!(
-        tui.wait_until(BUDGET, loop_row_closed),
-        "the broken-out loop never settled closed on its second pass; last screen:\n{}",
-        tui.screen()
-    );
-    let settled = tui.screen();
-    assert!(
-        !settled.contains("times 3/3"),
-        "a break-shortened loop must not claim the third pass; last screen:\n{settled}"
-    );
-
-    // The **second** surface: back on the list (`Esc`), the service's `Enter` peek mini-tree
-    // reads the same settled `times 2/3` — the two render paths share one label seam.
-    tui.send(b"\x1b");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Service")),
-        "the tree view never returned to the list; last screen:\n{}",
-        tui.screen()
-    );
-    tui.send(b"\r");
-    assert!(
-        tui.wait_until(BUDGET, |s| s.contains("times 2/3")),
-        "the peek mini-tree never showed the loop's settled pass; last screen:\n{}",
         tui.screen()
     );
 
