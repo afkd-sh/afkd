@@ -460,3 +460,56 @@ daemon.afkd:17:10: error: with takes an afkd.Scope, found int
 "##,
     );
 }
+
+#[test]
+fn handle_fields_are_the_manifests_and_id_and_key() {
+    // `kanban.Card` declares `title` and `url`, and `kanban.Pull_Request` an int `number`,
+    // beyond the `id` and `key` every handle has: each reads as its declared type, and any
+    // other field is an error with the nearest.
+    assert_types(
+        r##"package main
+import "@test/kanban"
+
+limit :: proc(text: string) -> int {
+  return 1
+}
+
+develop :: service(kanban) {
+  BOARD
+  on_claim(run, card) {
+    $ echo "#{card.title} — 看板 ✓ #{card.url} #{card.id} #{card.key}"
+    $ echo #{card.titel}
+    $ echo #{card.number}
+  }
+  on_run(run, card) {
+    $ make
+  }
+}
+
+reviews :: service(kanban.pr) {
+  repo "acme/web"
+  on_merged(run, pr, outcome) {
+    next := pr.number + 1
+    $ echo #{next} #{pr.key}
+    n := limit(pr.number)
+  }
+  on_run(run, pr) {
+    $ make
+  }
+}
+"##,
+        r##"daemon.afkd:12:19: error: kanban.Card has no field "titel"
+    $ echo #{card.titel}
+                  ^^^^^
+  hint: did you mean "title"?
+daemon.afkd:13:19: error: kanban.Card has no field "number"
+    $ echo #{card.number}
+                  ^^^^^^
+  note: its fields are id, key, title, url
+daemon.afkd:25:16: error: expected string, found int
+    n := limit(pr.number)
+               ^^^^^^^^^
+  note: parameter text of limit is declared here (daemon.afkd:4)
+"##,
+    );
+}

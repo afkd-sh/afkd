@@ -105,8 +105,8 @@
 //!   de-duplicated; a forced run's is empty. **`request`** is the `afkd.Webhook_Request`
 //!   that rang the doorbell, the latest of a burst, its path's secret redacted to
 //!   `/hook/***`; a forced run's is empty. **`item`** is the claimed unit's handle, its
-//!   `id` and `key` as the plugin handed them over: another field fails the run with
-//!   `no key`, until manifests declare a handle's fields.
+//!   `id` and `key` as the plugin handed them over. The other fields its manifest declares
+//!   type at load, and are not delivered yet: reading one fails the run with `no key`.
 //! - **`outcome`** is an `afkd.Outcome`: `ok` the hook's verdict (true for `on_done` and
 //!   `on_park`), `duration` the deciding attempt's, and `error` its fault, `failed` when
 //!   it failed with none, `""` when ok.

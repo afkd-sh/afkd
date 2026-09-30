@@ -2,15 +2,15 @@
 //! v2 config whose `service(kanban)` fills the four hook slots of a proto 2 plugin's main
 //! trigger kind, driven by a headless daemon over the real plugin wire.
 //!
-//! The plugin, `@acme/kanban`, is a shell script that records every request line it is
-//! sent and answers by content, so the record is exactly what crossed the pipe, in order:
-//! each hook's plugin actions as `call` requests, placed against the plugin's own claim
+//! The plugin, `@acme/kanban`, is a shell script that records every request line it is sent
+//! and answers by content, so the record is exactly what crossed the pipe, in order: each
+//! hook's plugin actions as `call` requests, placed against the plugin's own claim
 //! (`poll`), its `classify` and its `finish`. Four units cross it — one whose `on_claim`
 //! fails, one clean whose `on_done` fails, one failed and one parked — so each hook's
-//! moment and each failure rule is read off one run. Each hook reads the item and outcome
-//! its slot is passed into its comment, so what afkd handed each slot crosses the pipe too.
+//! moment and each failure rule is read off one run.
 //!
-//! A gated second test runs a hook under the service's `env` and `sandbox`, where bwrap and
+//! A third test passes a handle of the wrong type, which `validate` refuses at load, and a
+//! gated fourth runs a hook under the service's `env` and `sandbox`, where bwrap and
 //! unprivileged user namespaces are usable.
 
 mod common;
@@ -19,14 +19,24 @@ use std::path::Path;
 
 use common::*;
 
-/// `@acme/kanban`'s proto 2 manifest: a claiming main trigger kind `card` with its four
-/// hooks, three actions and one value.
+/// `@acme/kanban`'s proto 2 manifest: the handle types `Card` and `Pull_Request`; a
+/// claiming main trigger kind `card`, its `on_run` and four hooks each passed a `Card`; a
+/// claiming `pr` kind passed a `Pull_Request`; three actions, each taking the `Card` it acts
+/// on first; and one value.
 const MANIFEST: &str = r#"name = "@acme/kanban"
 version = "0.1.0"
 proto = 2
 shape = "provider"
 source = "https://example.com/afkd-kanban"
 exec = "afkd-kanban"
+
+[[handle]]
+name = "Card"
+field = [ { name = "title", type = "string" }, { name = "url", type = "string" } ]
+
+[[handle]]
+name = "Pull_Request"
+field = [ { name = "number", type = "int" } ]
 
 [[kind]]
 name = "card"
@@ -39,24 +49,63 @@ claims = true
   type = "string"
   required = true
 
-  [[kind.hook]]
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+
+  [[kind.slot]]
   name = "on_claim"
   when = "pre"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_done"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_park"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_fail"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
+
+[[kind]]
+name = "pr"
+role = "trigger"
+claims = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "pr", type = "Pull_Request" } ]
+
+  [[kind.slot]]
+  name = "on_claim"
+  when = "pre"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "pr", type = "Pull_Request" } ]
 
 [[action]]
 name = "add_member"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
 
   [[action.param]]
   name = "member"
@@ -65,6 +114,11 @@ name = "add_member"
 
 [[action]]
 name = "move_to"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
 
   [[action.param]]
   name = "list"
@@ -82,6 +136,11 @@ name = "move_to"
 name = "comment"
 
   [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
   name = "text"
   type = "string"
   required = true
@@ -96,13 +155,14 @@ const HELLO: &str =
     r#"{"ok":true,"proto":2,"calls":["release","classify"],"values":{"me":"afkd-bot ✓"}}"#;
 
 /// The v2 config: `develop` fills all four hooks, or the three post-run ones when
-/// `on_claim` is false, each naming the parameters its kind passes (lang-v2 §12.6).
-/// `on_run` records the unit it ran for, from the unit's environment and from the item it
-/// is passed, into `ran.txt` and fails for a unit whose environment says so. Each post-run
-/// hook's comment names the item's key and the outcome it is passed.
+/// `on_claim` is false, each naming the parameters its kind passes (lang-v2 §12.6) and
+/// passing the card it is handed to each action. `on_run` records the unit it ran for,
+/// from the unit's environment and from the item it is passed, into `ran.txt` and fails
+/// for a unit whose environment says so. Each post-run hook's comment names the item's key
+/// and the outcome it is passed.
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim(run, card) {\n    kanban.add_member(kanban.me)\n    kanban.move_to(\"In Progress — 進行中 ✓\", at=top)\n  }\n"
+        "  on_claim(run, card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=top)\n  }\n"
     } else {
         ""
     };
@@ -121,13 +181,13 @@ develop :: service(kanban) {{
     $ test "$KANBAN_FATE" != fail
   }}
   on_done(run, card, outcome) {{
-    kanban.comment("landed ✓ — 着地 #{{card.key}} ok=#{{outcome.ok}}")
+    kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.ok}}")
   }}
   on_fail(_, card, outcome) {{
-    kanban.comment("failed — 失敗 #{{card.key}} ok=#{{outcome.ok}}: #{{outcome.error}}")
+    kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.ok}}: #{{outcome.error}}")
   }}
   on_park(run, card, outcome) {{
-    kanban.comment("parked ✓ #{{card.key}} ok=#{{outcome.ok}} error=#{{outcome.error}}")
+    kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.ok}} error=#{{outcome.error}}")
   }}
 }}
 "#,
@@ -139,9 +199,10 @@ develop :: service(kanban) {{
 /// its first polls, each with its key as `KANBAN_KEY` in its environment and the third
 /// with `KANBAN_FATE=fail` too, and is idle
 /// after, counting polls in a file so a restarted child would carry on where the last left
-/// off. Its `call` answers by action and key: `add_member` refuses `kanban:1`, `comment`
-/// refuses `kanban:2`, everything else is done, and the `comment` for `last` also touches
-/// `done.marker`. `classify` parks `kanban:4` and otherwise keeps afkd's own verdict.
+/// off. Its `call` answers by action and the key of the card it names, the one `"key"` in
+/// the request: `add_member` refuses `kanban:1`, `comment` refuses `kanban:2`, everything
+/// else is done, and the `comment` for `last` also touches `done.marker`. `classify` parks
+/// `kanban:4` and otherwise keeps afkd's own verdict.
 fn exec(home: &Path, units: &[&str], last: &str) -> String {
     let mut polls = String::new();
     for (i, key) in units.iter().enumerate() {
@@ -240,11 +301,16 @@ fn recorded(home: &Path) -> Vec<serde_json::Value> {
 }
 
 /// A request projected to what the order is asserted on: `call`, then the `action`, the
-/// unit's `key` and the `outcome` it carries, where it has them.
+/// unit's `key` — for a `call`, the key of the card it names, since it names no unit — and
+/// the `outcome` it carries, where it has them.
 fn step(request: &serde_json::Value) -> String {
     let mut out = request["call"].as_str().unwrap_or_default().to_string();
-    for field in ["action", "key", "outcome"] {
-        if let Some(value) = request[field].as_str() {
+    let key = match request["call"] == "call" {
+        true => &request["args"]["card"]["key"],
+        false => &request["key"],
+    };
+    for value in [&request["action"], key, &request["outcome"]] {
+        if let Some(value) = value.as_str() {
             out.push(' ');
             out.push_str(value);
         }
@@ -337,22 +403,34 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
     );
 
     let calls: Vec<&serde_json::Value> = requests.iter().filter(|r| r["call"] == "call").collect();
-    // Each action by the manifest's own name, its arguments bound: a value read into a
-    // positional, a named enum word, and the `at` default filled.
+    // Each action by the manifest's own name, its arguments bound: the card `on_claim` was
+    // handed, as the item the plugin handed over, first; a value read into a positional; a
+    // named enum word; and the `at` default filled.
     assert_eq!(
         calls[0]["args"],
-        serde_json::json!({"member": "afkd-bot ✓"})
+        serde_json::json!({"card": {"id": "1", "key": "kanban:1"}, "member": "afkd-bot ✓"})
     );
     assert_eq!(
         calls[2]["args"],
-        serde_json::json!({"list": "In Progress — 進行中 ✓", "at": "top"})
+        serde_json::json!({
+            "card": {"id": "2", "key": "kanban:2"},
+            "list": "In Progress — 進行中 ✓",
+            "at": "top",
+        })
     );
-    // Each post-run hook's comment goes out against the unit it followed, and names the
-    // item and the outcome its slot was passed: `on_park` is ok, `on_fail` is not and says
-    // why, in the run's own fault.
+    // A `call` names no unit of its own: what it acts on is its card.
+    for call in &calls {
+        assert_eq!(call.get("key"), None, "{call}");
+    }
+    // Each post-run hook's comment goes out against the card its slot was passed, and names
+    // the item and the outcome that slot was passed: `on_park` is ok, `on_fail` is not and
+    // says why, in the run's own fault.
     let comment = |i: usize| {
         (
-            calls[i]["key"].as_str().unwrap_or_default().to_string(),
+            calls[i]["args"]["card"]["key"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string(),
             calls[i]["args"]["text"]
                 .as_str()
                 .unwrap_or_default()
@@ -411,6 +489,42 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
     );
 }
 
+/// A handle of another type than the action's is refused at load (lang-v2 §5.9, §16.3):
+/// `reviews` hands its `on_claim`'s `kanban.Pull_Request` to `move_to`, which takes the
+/// `kanban.Card` it acts on. `validate` says so, at the argument, and the daemon never runs.
+#[test]
+fn passing_a_handle_of_the_wrong_type_is_a_load_error() {
+    let home = home_configured(&["kanban:1"], "kanban:1", |_| {
+        r#"package main
+
+import "@acme/kanban"
+
+reviews :: service(kanban.pr) {
+  poll_interval 100ms
+
+  on_claim(run, pr) {
+    kanban.move_to(pr, "Review — 査読")
+  }
+  on_run(run, pr) {
+    $ echo reviewing #{pr.key}
+  }
+}
+"#
+        .to_string()
+    });
+    let dir = home.path();
+
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert_eq!(
+        err,
+        "daemon.afkd:9:20: error: expected kanban.Card, found kanban.Pull_Request\n    \
+         kanban.move_to(pr, \"Review — 査読\")\n                   ^^\n",
+        "{out}"
+    );
+    assert!(recorded(dir).is_empty(), "validate never spawns the plugin");
+}
+
 /// A service's `env` and `sandbox` cover every slot it has (lang-v2 §12.1), a trigger hook
 /// included, and every sandbox binds the run's scratch dir read-write though its policy
 /// never lists it. `develop` runs under `jail`, which grants only system dirs: its `on_run`
@@ -452,7 +566,7 @@ develop :: service(kanban) {{
   on_done(run, card, outcome) {{
     $ printf '%s\n' "$HOOK_TAG" > "$AFKD_SCRATCH_DIR/hook-env.txt"
     escape := sh("touch '{outside}/escaped'")
-    kanban.comment("#{{card.key}} escaped=#{{escape.ok}}")
+    kanban.comment(card, "#{{card.key}} escaped=#{{escape.ok}}")
   }}
 }}
 "##,

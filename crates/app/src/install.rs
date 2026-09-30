@@ -2291,9 +2291,10 @@ source = "https://github.com/example/afkd-notes"
     #[test]
     fn install_refuses_a_reserved_service_key_two_mains_and_a_shared_name() {
         let root = tempfile::tempdir().expect("tempdir");
-        let namespace = "a plugin's kinds, actions, values and withables share one namespace";
+        let namespace = "a plugin's kinds, actions, values, withables and handle types share \
+                         one namespace";
         // Each case renames one declaration of the fixture: `from` becomes `to`.
-        let cases: [(&str, &str, &str, String); 7] = [
+        let cases: [(&str, &str, &str, String); 8] = [
             (
                 "work_dir",
                 "name = \"board\"",
@@ -2303,10 +2304,10 @@ source = "https://github.com/example/afkd-notes"
                     .to_string(),
             ),
             (
-                "on_run",
+                "on_start",
                 "name = \"on_claim\"",
-                "name = \"on_run\"",
-                "declares `on_run` on kind `card`, a key every service has (lang-v2 §12.1); a \
+                "name = \"on_start\"",
+                "declares `on_start` on kind `card`, a key every service has (lang-v2 §12.1); a \
                  trigger kind cannot redeclare it"
                     .to_string(),
             ),
@@ -2340,6 +2341,12 @@ source = "https://github.com/example/afkd-notes"
                 "name = \"lock\"",
                 "name = \"move_to\"",
                 format!("declares `move_to` as both an action and a withable; {namespace}"),
+            ),
+            (
+                "handle_value",
+                "name = \"me\"",
+                "name = \"Card\"",
+                format!("declares `Card` as both a handle type and a value; {namespace}"),
             ),
         ];
         for (label, from, to, expected) in cases {

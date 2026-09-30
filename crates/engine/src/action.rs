@@ -1,7 +1,7 @@
 //! The plugin-action seam (lang-v2 §13.8, §16.3): how code in a trigger hook reaches the
 //! plugin that provides its service's trigger.
 //!
-//! A hook's `kanban.move_to("In Progress", at=top)` is one request over that plugin's
+//! A hook's `kanban.move_to(card, "In Progress", at=top)` is one request over that plugin's
 //! wire, and `kanban.me` a value its handshake supplied. The engine knows neither the
 //! wire nor the manifest: the trigger that runs a hook stamps a [`PluginActions`] onto the
 //! hook's [`RunContext`](crate::context::RunContext), and the evaluator calls through it.

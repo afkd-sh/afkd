@@ -496,8 +496,8 @@ mod tests {
         // Each schema-driven check the manifest drives, over the real discovery path: an
         // unknown key with its near miss, an enum word outside `values`, a missing required
         // key, a jitter range on a key that takes none, a hook naming more parameters than
-        // its kind passes it (the item a provisional handle until manifests type it), and
-        // a companion's config file against its typed `[config]`. Then the import
+        // its kind passes it (the item the manifest's own handle type), and a companion's
+        // config file against its typed `[config]`. Then the import
         // rules: a file that does not import the plugin, a plugin that is not installed,
         // and a proto 1 provider, reported once at its import.
         let (_dir, entry, providers) = installed_tree(&[
@@ -564,7 +564,7 @@ board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s to 20s
                ^^^^^^^^^^
   hint: write one duration
-board/cards.afkd:9:23: error: too many parameters: on_claim under service(kanban) gives (run: afkd.Run, item: kanban.Item)
+board/cards.afkd:9:23: error: too many parameters: on_claim under service(kanban) gives (run: afkd.Run, card: kanban.Card)
   on_claim(run, card, outcome) {
                       ^^^^^^^
 board/elsewhere.afkd:3:1: error: plugin "@acme/absent" is not installed

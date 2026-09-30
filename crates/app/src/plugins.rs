@@ -2329,10 +2329,17 @@ durations = ["refresh"]
             schemas.keys().collect::<Vec<_>>(),
             ["@acme/kanban", "@other/kanban"]
         );
-        // The same kinds, keys and actions; each passes its slots its own item handle,
-        // spelled by the shared leaf.
+        // The same kinds, keys, actions and handle types; each passes its slots and takes in
+        // its actions its own item handle, spelled by the shared leaf.
         let (acme, other) = (&schemas["@acme/kanban"], &schemas["@other/kanban"]);
-        assert_eq!(acme.actions, other.actions);
+        assert_eq!(acme.handles, other.handles);
+        assert_eq!(
+            acme.actions.keys().collect::<Vec<_>>(),
+            other.actions.keys().collect::<Vec<_>>()
+        );
+        let card =
+            |schema: &afkd_lang::PluginSchema| schema.actions["move_to"].params[0].ty.clone();
+        assert_ne!(card(acme), card(other), "each takes its own plugin's Card");
         for (kind, trigger) in &acme.triggers {
             assert_eq!(
                 trigger.settings.names(),

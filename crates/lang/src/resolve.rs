@@ -16,7 +16,7 @@
 //! - **Enum words.** A bare word is a schema enum value where a schema can take one:
 //!   a setting's whole value, an item of a list that is a setting's whole value, and a
 //!   whole argument of a std or plugin call (`effort high`, `days [ mon ]`,
-//!   `kanban.move_to("Review", at=top)`). There an unresolved name is left to the
+//!   `kanban.move_to(card, "Review", at=top)`). There an unresolved name is left to the
 //!   schema check; anywhere else it is an error.
 //! - **Dotted first segment.** A top-level name of the current package is a first
 //!   segment too, ahead of imports, std namespaces and plugins, since `hooks.blog` and

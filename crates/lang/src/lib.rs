@@ -89,6 +89,6 @@ pub use resolve::{
     Resolved, TopName,
 };
 pub use schema::{
-    check_top, top_settings, CallSchema, Key, KindSchema, ParamSchema, PluginSchema, Schema,
-    Schemas, TopRead, ValueType,
+    check_top, top_settings, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
+    PluginSchema, Schema, Schemas, TopRead, ValueType,
 };

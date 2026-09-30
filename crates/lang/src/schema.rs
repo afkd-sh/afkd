@@ -338,12 +338,26 @@ pub struct PluginSchema {
     pub workers: BTreeMap<String, KindSchema>,
     /// A companion's config file schema, if it declares one.
     pub config: Option<Schema>,
-    /// Its actions, by name: each returns an `afkd.Result` (§16.3).
+    /// Its actions, by name: each returns an `afkd.Result`, and one that acts on an item
+    /// takes its handle first (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// Its values, by name.
     pub values: BTreeMap<String, ValueType>,
     /// What it offers to `with`, by name: each returns an `afkd.Scope` (§15.2).
     pub withables: BTreeMap<String, CallSchema>,
+    /// Its handle types, by name (§5.9).
+    pub handles: BTreeMap<String, HandleSchema>,
+}
+
+/// The fields every handle has, whatever its plugin declares: the plugin's own `id` for the
+/// item, and afkd's claim `key` for it. Both are strings.
+pub const HANDLE_CORE: [&str; 2] = ["id", "key"];
+
+/// A plugin's handle type (§5.9): an opaque item its code reads the fields of.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HandleSchema {
+    /// Its read-only fields beyond [`HANDLE_CORE`], by name.
+    pub fields: BTreeMap<String, ValueType>,
 }
 
 /// The parameters of a plugin's action or withable (§8.1, §16.3).
@@ -359,13 +373,22 @@ pub struct ParamSchema {
     /// Its name.
     pub name: String,
     /// What its argument is.
-    pub ty: ValueType,
+    pub ty: ParamType,
     /// Passed by name only: §8.1's `~`.
     pub named_only: bool,
     /// A call must pass it.
     pub required: bool,
     /// What it is when not passed, if anything.
     pub default: Option<Value>,
+}
+
+/// What a plugin action's or withable's parameter takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ParamType {
+    /// A value of the type.
+    Value(ValueType),
+    /// A handle of the plugin's: always a [`Type::Handle`].
+    Handle(Type),
 }
 
 /// Where the schemas of installed plugins come from: their proto 2 manifests. The app

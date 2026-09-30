@@ -2,8 +2,9 @@
 //! (lang-v2 §16.3): the typing half of the trigger wire's `call` request, beside the wire
 //! half in [`crate::plugintrigger`].
 //!
-//! The checker leaves plugin actions open — it checks no action name or argument at load —
-//! so this is where a call is bound and typed, the moment it runs:
+//! The checker binds a call of an action the manifest declares at load, and leaves an
+//! undeclared one open; this stays the authority on what crosses the wire, the moment the
+//! call runs:
 //!
 //! - **Binding.** Positional arguments fill the positional parameters in declaration
 //!   order, a named one fills its parameter by name, and an absent parameter takes its
@@ -14,6 +15,9 @@
 //!   an array and a `map` an object. A value of the wrong type — an enum word outside its
 //!   `values`, an int outside its range — is a fault rather than something the plugin
 //!   would have to refuse.
+//! - **Handles.** A handle argument is the item it names, as the plugin identified it in
+//!   `poll`: `{"id":"42","key":"kanban:42"}`, its `id` and afkd's claim `key`. The call
+//!   names no other unit, so it acts on the handle passed, never on an implied claim.
 //! - **Values.** A value the `hello` reply supplied is read back by the same table, so
 //!   `"me": 42` for a `string` value is a fault naming what was supplied.
 //!
@@ -22,7 +26,7 @@
 
 use std::collections::BTreeMap;
 
-use afkd_lang::schema::{CallSchema, ParamSchema};
+use afkd_lang::schema::{CallSchema, ParamSchema, ParamType};
 use afkd_lang::{Value, ValueType};
 
 /// `args`, as a call wrote them, bound to `schema`'s parameters: the `args` object of
@@ -73,13 +77,29 @@ pub(crate) fn bind(
 
 /// `value` as `param`'s JSON, or why it is not one.
 fn arg_json(param: &ParamSchema, value: &Value) -> Result<serde_json::Value, String> {
-    to_json(value, &param.ty).ok_or_else(|| {
+    let (json, takes) = match &param.ty {
+        ParamType::Value(ty) => (to_json(value, ty), spelled(ty)),
+        ParamType::Handle(ty) => (handle_json(value), ty.to_string()),
+    };
+    json.ok_or_else(|| {
         format!(
-            "parameter {} takes {}, and was given {value}",
-            param.name,
-            spelled(&param.ty)
+            "parameter {} takes {takes}, and was given {value}",
+            param.name
         )
     })
+}
+
+/// A handle as the wire names its item: `{"id":…,"key":…}`, both strings, or `None` when
+/// `value` is not a handle. Its other fields stay on afkd's side.
+fn handle_json(value: &Value) -> Option<serde_json::Value> {
+    let Value::Map(fields) = value else {
+        return None;
+    };
+    let text = |name: &str| match fields.get(name) {
+        Some(Value::Str(text)) => Some(text.clone()),
+        _ => None,
+    };
+    Some(serde_json::json!({"id": text("id")?, "key": text("key")?}))
 }
 
 /// `value` as JSON of type `ty`, or `None` when it is not a value of `ty`.
@@ -168,20 +188,32 @@ pub(crate) fn spelled(ty: &ValueType) -> String {
 mod tests {
     use super::*;
     use afkd_lang::schema::MapKeys;
+    use afkd_lang::types::Type;
     use serde_json::json;
 
-    /// The fixture manifest's `move_to`: a required positional `list`, and two named-only
-    /// params, `at` an enum defaulted to `top` and `note` optional with no default.
+    /// The fixture manifest's `move_to`: the `kanban.Card` it acts on and a `list`, both
+    /// required positionals, and two named-only params, `at` an enum defaulted to `top` and
+    /// `note` optional with no default.
     fn move_to() -> CallSchema {
         let param = |name: &str, ty: ValueType, named_only: bool| ParamSchema {
             name: name.into(),
-            ty,
+            ty: ParamType::Value(ty),
             named_only,
             required: false,
             default: None,
         };
         CallSchema {
             params: vec![
+                ParamSchema {
+                    name: "card".into(),
+                    ty: ParamType::Handle(Type::Handle {
+                        install: "@acme/kanban".into(),
+                        name: "Card".into(),
+                    }),
+                    named_only: false,
+                    required: true,
+                    default: None,
+                },
                 ParamSchema {
                     required: true,
                     ..param("list", ValueType::string(), false)
@@ -199,18 +231,40 @@ mod tests {
         Value::Str(t.into())
     }
 
+    /// A `kanban.Card` as a slot is passed it: a map of its fields.
+    fn card(fields: &[(&str, Value)]) -> Value {
+        Value::Map(
+            fields
+                .iter()
+                .map(|(name, value)| (name.to_string(), value.clone()))
+                .collect(),
+        )
+    }
+
+    /// The card `kanban:42`, as the plugin handed it over.
+    fn card_42() -> Value {
+        card(&[("id", text("42")), ("key", text("kanban:42"))])
+    }
+
     #[test]
     fn arguments_bind_by_position_then_name_with_defaults_filled() {
         let bound = bind(
             "@acme/kanban",
             "move_to",
             &move_to(),
-            vec![(None, text("In Progress — 進行中 ✓\n\"quoted\" `$(id)`"))],
+            vec![
+                (None, card_42()),
+                (None, text("In Progress — 進行中 ✓\n\"quoted\" `$(id)`")),
+            ],
         )
         .expect("binds");
         assert_eq!(
             serde_json::Value::Object(bound),
-            json!({"list": "In Progress — 進行中 ✓\n\"quoted\" `$(id)`", "at": "top"}),
+            json!({
+                "card": {"id": "42", "key": "kanban:42"},
+                "list": "In Progress — 進行中 ✓\n\"quoted\" `$(id)`",
+                "at": "top",
+            }),
             "the defaulted `at` is filled, the optional `note` left out"
         );
         let bound = bind(
@@ -218,6 +272,7 @@ mod tests {
             "move_to",
             &move_to(),
             vec![
+                (None, card_42()),
                 (Some("note".into()), text("")),
                 (Some("at".into()), text("bottom")),
                 (Some("list".into()), text("Done")),
@@ -226,7 +281,12 @@ mod tests {
         .expect("binds");
         assert_eq!(
             serde_json::Value::Object(bound),
-            json!({"list": "Done", "at": "bottom", "note": ""})
+            json!({
+                "card": {"id": "42", "key": "kanban:42"},
+                "list": "Done",
+                "at": "bottom",
+                "note": "",
+            })
         );
     }
 
@@ -236,31 +296,108 @@ mod tests {
             bind("@acme/kanban", "move_to", &move_to(), args).expect_err("a fault")
         };
         assert_eq!(
-            fault(vec![(None, text("a")), (None, text("b"))]),
-            "@acme/kanban.move_to: takes 1 positional argument, and was given more"
+            fault(vec![
+                (None, card_42()),
+                (None, text("a")),
+                (None, text("b"))
+            ]),
+            "@acme/kanban.move_to: takes 2 positional arguments, and was given more"
         );
         assert_eq!(
             fault(vec![
+                (None, card_42()),
                 (None, text("a")),
                 (Some("colour".into()), text("red"))
             ]),
             "@acme/kanban.move_to: has no parameter colour"
         );
         assert_eq!(
-            fault(vec![(None, text("a")), (Some("list".into()), text("b"))]),
+            fault(vec![
+                (None, card_42()),
+                (None, text("a")),
+                (Some("list".into()), text("b"))
+            ]),
             "@acme/kanban.move_to: parameter list is passed twice"
         );
         assert_eq!(
-            fault(vec![(Some("at".into()), text("top"))]),
+            fault(vec![(None, card_42()), (Some("at".into()), text("top"))]),
             "@acme/kanban.move_to: parameter list is required"
         );
         assert_eq!(
-            fault(vec![(None, text("a")), (Some("at".into()), text("middle"))]),
+            fault(vec![(Some("list".into()), text("Done"))]),
+            "@acme/kanban.move_to: parameter card is required"
+        );
+        assert_eq!(
+            fault(vec![
+                (None, card_42()),
+                (None, text("a")),
+                (Some("at".into()), text("middle"))
+            ]),
             "@acme/kanban.move_to: parameter at takes one of top, bottom, and was given \"middle\""
         );
         assert_eq!(
-            fault(vec![(None, Value::Int(3))]),
+            fault(vec![(None, card_42()), (None, Value::Int(3))]),
             "@acme/kanban.move_to: parameter list takes string, and was given 3"
+        );
+    }
+
+    #[test]
+    fn a_handle_argument_is_sent_as_the_item() {
+        // Its `id` and `key` as the plugin handed the item over, and nothing else: a
+        // declared field afkd delivered stays on afkd's side of the wire.
+        let rich = card(&[
+            ("id", text("42 ✓ — 看板")),
+            ("key", text("kanban:42")),
+            ("title", text("Fix the \"login\" page\nsecond line `$(id)`")),
+            ("number", Value::Int(7)),
+        ]);
+        let bound = bind(
+            "@acme/kanban",
+            "move_to",
+            &move_to(),
+            vec![(None, rich), (None, text("Review"))],
+        )
+        .expect("binds");
+        assert_eq!(
+            bound["card"],
+            json!({"id": "42 ✓ — 看板", "key": "kanban:42"})
+        );
+        // An empty id is still the plugin's to judge.
+        let bare = card(&[("id", text("")), ("key", text("kanban:"))]);
+        assert_eq!(
+            handle_json(&bare),
+            Some(json!({"id": "", "key": "kanban:"}))
+        );
+    }
+
+    #[test]
+    fn a_value_that_is_no_handle_is_a_fault() {
+        let fault = |value: Value| {
+            bind(
+                "@acme/kanban",
+                "move_to",
+                &move_to(),
+                vec![(None, value), (None, text("Review"))],
+            )
+            .expect_err("a fault")
+        };
+        assert_eq!(
+            fault(text("kanban:42")),
+            "@acme/kanban.move_to: parameter card takes kanban.Card, and was given \"kanban:42\""
+        );
+        let no_key = fault(card(&[("id", text("42"))]));
+        assert!(
+            no_key.starts_with(
+                "@acme/kanban.move_to: parameter card takes kanban.Card, and was given "
+            ),
+            "{no_key}"
+        );
+        let int_id = fault(card(&[("id", Value::Int(42)), ("key", text("kanban:42"))]));
+        assert!(
+            int_id.starts_with(
+                "@acme/kanban.move_to: parameter card takes kanban.Card, and was given "
+            ),
+            "{int_id}"
         );
     }
 

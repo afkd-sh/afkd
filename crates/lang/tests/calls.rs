@@ -203,7 +203,7 @@ develop :: service(manual) {
       $ make c
     }
     fs.make_dir("cache/日本", parents=yes)
-    kanban.move_to("Review", at=top)
+    kanban.archive("Review", at=top)
   }
 }
 "##,
@@ -254,5 +254,94 @@ apps/std.afkd:39:37: error: unknown name "yes"
                                       ^^^
   note: std functions take no bare enum words
 "#,
+    );
+}
+
+#[test]
+fn a_plugin_action_binds_against_its_manifest() {
+    // `@test/kanban` declares `move_to(card: kanban.Card, list: string, ~at: top|bottom = top)`
+    // and `comment(card: kanban.Card, text: string)`, each returning an afkd.Result; an
+    // action it does not declare stays open.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"package main
+import "@test/kanban"
+
+develop :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs"
+  on_claim(run, card) {
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=top)
+    kanban.move_to(card, "Doing", at="bottom")
+    kanban.archive(card, "anything", at=whatever)
+    kanban.move_to(run, "x")
+    kanban.move_to("Review — 査読")
+    kanban.move_to(card, "x", colour=red)
+    kanban.move_to(card, crad)
+    kanban.move_to(card, "x", at="middle")
+    kanban.move_to(card, "x", at=tpo)
+    kanban.move_to(card, list="x")
+    r := kanban.comment(card, "landed ✓\nsecond line `$(id)`")
+    $ echo #{r.ok} #{r.code}
+  }
+  on_run(run, card) {
+    $ make
+  }
+}
+
+reviews :: service(kanban.pr) {
+  repo "acme/web"
+  on_merged(run, pr, outcome) {
+    kanban.move_to(pr, "Review — 査読")
+  }
+  on_run(run, pr) {
+    $ make
+  }
+}
+"##,
+    )]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r##"daemon.afkd:13:20: error: expected kanban.Card, found afkd.Run
+    kanban.move_to(run, "x")
+                   ^^^
+daemon.afkd:14:5: error: missing argument list of kanban.move_to
+    kanban.move_to("Review — 査読")
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+daemon.afkd:14:20: error: a kanban.Card cannot be built from a literal
+    kanban.move_to("Review — 査読")
+                   ^^^^^^^^^^^^^^^
+  hint: a handle comes from a slot parameter or a plugin action
+daemon.afkd:15:31: error: kanban.move_to has no parameter "colour"
+    kanban.move_to(card, "x", colour=red)
+                              ^^^^^^
+daemon.afkd:16:26: error: unknown name "crad"
+    kanban.move_to(card, crad)
+                         ^^^^
+  note: only an enum parameter of a plugin action takes a bare word
+daemon.afkd:17:34: error: "middle" is not one of "bottom" | "top"
+    kanban.move_to(card, "x", at="middle")
+                                 ^^^^^^^^
+daemon.afkd:18:34: error: at has no value "tpo"
+    kanban.move_to(card, "x", at=tpo)
+                                 ^^^
+  hint: did you mean "top"?
+  note: at takes bottom or top
+daemon.afkd:19:26: error: list is positional: pass it without the name
+    kanban.move_to(card, list="x")
+                         ^^^^
+daemon.afkd:21:24: error: afkd.Result has no field "code"
+    $ echo #{r.ok} #{r.code}
+                       ^^^^
+  note: code is a field of afkd.Process_Result, which sh and git.fetch return
+daemon.afkd:31:20: error: expected kanban.Card, found kanban.Pull_Request
+    kanban.move_to(pr, "Review — 査読")
+                   ^^
+"##,
     );
 }

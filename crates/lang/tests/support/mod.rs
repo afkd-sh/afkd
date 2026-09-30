@@ -15,7 +15,8 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::schema::{
-    self, Key, KindSchema, PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
+    self, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType, PluginSchema, Schema,
+    Schemas, SlotSig, Timing, ValueType,
 };
 use afkd_lang::types;
 use afkd_lang::{
@@ -523,10 +524,13 @@ pub(crate) fn assert_check(
 
 /// The plugin manifests the tests install, standing in for the app's proto 2 ones
 /// (§12.6, §16.3, §16.4):
-/// - `@test/kanban`, a tracker whose main trigger kind `card` claims a `kanban.Card`,
-///   with a claiming `pr` kind whose item is a `kanban.Pull_Request`, a worker kind
-///   `fast`, and the skill `@test/kanban/kanban`. Each run slot takes the run and the
-///   item, and each post-run hook the outcome too, written out as a manifest would;
+/// - `@test/kanban`, a tracker whose main trigger kind `card` claims a `kanban.Card`
+///   (`title` and `url` beyond `id` and `key`), with a claiming `pr` kind whose item is
+///   a `kanban.Pull_Request` (`number`), a worker kind `fast`, and the skill
+///   `@test/kanban/kanban`. Each run slot takes the run and the item, and each post-run
+///   hook the outcome too, written out as a manifest would. Its actions each take a
+///   `kanban.Card` first: `add_member(card, member)`, `move_to(card, list, ~at)` with `at`
+///   `top` or `bottom`, defaulting to `top`, and `comment(card, text)`;
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@examples/web_ui`, a companion with a config schema, and `@local/quiet`, one
 ///   without.
@@ -593,10 +597,57 @@ impl TestSchemas {
             claims: false,
             ..KindSchema::default()
         };
+        let action_param = |name: &str, ty: ParamType| ParamSchema {
+            name: name.into(),
+            ty,
+            named_only: false,
+            required: true,
+            default: None,
+        };
+        let card_param = || action_param("card", ParamType::Handle(handle("Card")));
+        let text_param = |name: &str| action_param(name, ParamType::Value(string()));
+        let at = ParamSchema {
+            named_only: true,
+            required: false,
+            default: Some(afkd_lang::Value::Str("top".into())),
+            ..action_param("at", ParamType::Value(ValueType::words(&["top", "bottom"])))
+        };
+        let action = |params: Vec<ParamSchema>| CallSchema { params };
+        let fields = |fields: &[(&str, ValueType)]| HandleSchema {
+            fields: fields
+                .iter()
+                .map(|(name, ty)| (name.to_string(), ty.clone()))
+                .collect(),
+        };
+        let int = ValueType::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        };
         let kanban = PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card), ("pr".into(), pr)]),
             workers: BTreeMap::from([("fast".into(), fast)]),
+            actions: BTreeMap::from([
+                (
+                    "add_member".into(),
+                    action(vec![card_param(), text_param("member")]),
+                ),
+                (
+                    "move_to".into(),
+                    action(vec![card_param(), text_param("list"), at]),
+                ),
+                (
+                    "comment".into(),
+                    action(vec![card_param(), text_param("text")]),
+                ),
+            ]),
+            handles: BTreeMap::from([
+                (
+                    "Card".into(),
+                    fields(&[("title", string()), ("url", string())]),
+                ),
+                ("Pull_Request".into(), fields(&[("number", int)])),
+            ]),
             ..PluginSchema::default()
         };
         let plain = PluginSchema {

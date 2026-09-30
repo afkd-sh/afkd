@@ -315,13 +315,13 @@ A config written in [config language v2](lang-v2.md) — an entry file whose fir
 `package main` — reads a plugin from a **`proto = 2`** manifest. It keeps the header above
 (`name`, `version`, `shape`, `source`, `exec`, `build`) and declares what the plugin
 provides as **typed** tables, in place of proto 1's name lists: which kind is the main one,
-every setting's type, which settings are code slots and whether each runs before or after
-the run, and every action's signature.
+every setting's type, its handle types and their fields, each run slot's signature and
+whether it runs before or after the run, and every action's signature.
 
 | | Read by a v1 config | Read by a v2 config |
 |---|---|---|
 | a proto 1 provider | its `[[trigger]]`, `[[worker]]` and `[[command]]` tables | refused at the file's `import` line: it has no proto 2 manifest |
-| a proto 2 provider | nothing — its kinds are not v1 kinds | its `[[kind]]`, `[[action]]`, `[[value]]` and `[[withable]]` tables |
+| a proto 2 provider | nothing — its kinds are not v1 kinds | its `[[handle]]`, `[[kind]]`, `[[action]]`, `[[value]]` and `[[withable]]` tables |
 | a proto 1 companion | its `[config]` lists, from a `plugin NAME { … }` block | nothing — it has no config schema, so it runs with `settings` `{}` |
 | a proto 2 companion | its typed `[config]`, as the block's four lists | its typed `[config]`, from `plugins/@scope/name.afkd` |
 
@@ -339,6 +339,10 @@ proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-kanban"
 exec = "afkd-kanban"
+
+[[handle]]
+name = "Card"
+field = [ { name = "title", type = "string" }, { name = "url", type = "string" } ]
 
 [[kind]]
 name = "card"
@@ -363,13 +367,23 @@ claims = true
   jitter = true
   default = "10m"
 
-  [[kind.hook]]
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+
+  [[kind.slot]]
   name = "on_claim"
   when = "pre"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_done"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
 [[kind]]
 name = "pr"
@@ -379,6 +393,10 @@ role = "trigger"
   name = "repo"
   type = "string"
   required = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" } ]
 
 [[kind]]
 name = "fast"
@@ -395,6 +413,11 @@ role = "worker"
 
 [[action]]
 name = "move_to"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
 
   [[action.param]]
   name = "list"
@@ -417,7 +440,7 @@ name = "lock"
 
   [[withable.param]]
   name = "card"
-  type = "string"
+  type = "Card"
   required = true
 ```
 
@@ -430,9 +453,10 @@ import "@acme/kanban"
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: agent(kanban.fast) { … }
-kanban.move_to("Review", at=top)         an action, returning a result
+kanban.move_to(card, "Review", at=top)   an action, returning a result
 kanban.me                                a value
 with kanban.lock(card) { … }             a withable
+kanban.Card                              a handle type
 ```
 
 `afkd plugins` lists them the same way: `service kanban, service kanban.pr, agent
@@ -442,9 +466,11 @@ kanban.fast, action kanban.move_to, value kanban.me, withable kanban.lock`.
 
 | Table | Keys |
 |---|---|
-| `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so `run.claim` and afkd's claim keys (`poll_interval`, `max_attempts`, `follow_comments`) apply |
+| `[[handle]]` | a handle type: `name`, which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
+| `[[handle.field]]` | one read-only field of the handle beyond `id` and `key`: `name` and `type` |
+| `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`poll_interval`, `max_attempts`, `follow_comments`) apply |
 | `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo to hi` range), `required = true` or a `default` |
-| `[[kind.hook]]` | a trigger's code slot: `name`, starting `on_`, and `when`, `"pre"` or `"post"` the run |
+| `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `ok`, `text`, `duration` and `error`: `name` and `type` |
 | `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
 | `[[value]]` | `name` and `type` |
@@ -460,19 +486,33 @@ A `type` is one of:
 | `enum` | one of `values`, written bare: `discuss_with anyone` |
 | `list[T]` | `[ a, b ]` of `T`, a scalar or `enum` |
 | `map[T]` | `{ key: v }` of `T`, a scalar |
+| a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 
-A value's and a reply field's `type` takes the same grammar without `enum`. A `default`
-must be a value of its type, and a key with one is never `required`.
+A value's, a reply field's and a handle field's `type` takes the same grammar without
+`enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome` or a handle
+type's name. A `default` must be a value of its type, and a key with one is never
+`required`.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
 `~`: the caller writes `at=top`. A positional parameter is `required` or has a `default`,
 the required ones come first, and every named-only one comes after them; a named-only one
 may be required, defaulted, or neither.
 
-**Hooks** are the settings of a service of the kind that hold code. `when = "pre"` runs
-before the run, like `on_claim`; `"post"` after it, like `on_done`, and only there may the
-code read `run.duration`, `run.cost` and `run.turns`
-([lang-v2 §13.8](lang-v2.md)).
+**Slots** are the settings of a service of the kind that hold code, and the kind owns
+each one's signature ([lang-v2 §12.6](lang-v2.md)), `on_run` included: a trigger kind
+declares `on_run` with no `when`, and every other slot runs `when = "pre"` the run, like
+`on_claim`, or `"post"` it, like `on_done`. afkd passes a slot its arguments by position,
+so its `param` list is fixed: an `afkd.Run`; then, on a kind that `claims`, the item's
+handle; then, after the run, the `afkd.Outcome`. The names are yours, and a config's slot
+names a prefix of them. Every slot of one kind is passed the same handle type.
+
+**Handles** are the items a plugin hands over, opaque to config code: it reads their
+fields, passes them and compares them, and never builds one. Every handle has `id`, the
+plugin's own id for the item, and `key`, afkd's claim key for it, both strings; a
+`[[handle.field]]` declares one more. An action or withable that acts on an item takes its
+handle as its first parameter, positional and `required`, with no `default`:
+`kanban.move_to(card, "Review", at=top)` acts on the card passed, never on an implied
+current one, and passing another handle type is a load error.
 
 ### What install refuses
 
@@ -483,20 +523,27 @@ anything is placed, and names the rule.
 - **A leaf a config cannot write** (lang-v2 §16.2): not an identifier
   (`[A-Za-z_][A-Za-z0-9_]*`, so `@acme/kan-ban` is refused), `_`, or a reserved word such
   as `queue` or `for`.
-- **A name a config cannot write**: a kind, setting, hook, reply field, action, parameter,
-  value or withable that is not an identifier, is `_`, or is a keyword such as `to`, `in`
-  or `return`. A parameter may not be any reserved word at all, `env` and `sandbox`
-  included.
+- **A name a config cannot write**: a handle type, field, kind, setting, slot, reply
+  field, action, parameter, value or withable that is not an identifier, is `_`, or is a
+  keyword such as `to`, `in` or `return`. A parameter may not be any reserved word at all,
+  `env` and `sandbox` included.
 - **More than one main kind.**
-- **A reserved service key** (lang-v2 §12.1) as a trigger kind's setting or hook:
-  `work_dir`, `env`, `on_run` and the rest of the keys every service has.
-- **Two of the plugin's kinds, actions, values and withables sharing a name**: they share
-  one namespace, so `move_to` cannot be both an action and a value.
-- A hook not starting `on_`, a `when` that is neither `"pre"` nor `"post"`, a setting
-  starting `on_`, `claims` or a hook on a worker, a reply field on a trigger or naming a core
-  field, a type outside the grammar, `values` on a non-enum, `jitter` on a non-duration, a
-  `default` that does not fit or beside `required`, parameters out of order, and one name
-  declared twice.
+- **A reserved service key** (lang-v2 §12.1) as a trigger kind's setting or slot:
+  `work_dir`, `env`, `on_start` and the rest of the keys every service has.
+- **A slot afkd would pass something else**: a trigger kind with no `on_run` slot, a slot
+  whose `param` types are not the run, then the item's handle on a claiming kind, then the
+  outcome after the run, and two slots of one kind passed different handle types.
+- **A handle type the manifest does not declare**, named by a slot or parameter.
+- **A handle parameter that is not the item the call acts on**: not its call's first,
+  `named_only`, not `required`, or with a `default` or `values`.
+- **A handle field `id` or `key`**, which every handle has.
+- **Two of the plugin's kinds, actions, values, withables and handle types sharing a
+  name**: they share one namespace, so `move_to` cannot be both an action and a value.
+- A slot not starting `on_`, a `when` on `on_run` or a missing or other `when` elsewhere, a
+  setting starting `on_`, `claims` or a slot on a worker, a reply field on a trigger or
+  naming a core field, a type outside the grammar, `values` on a non-enum, `jitter` on a
+  non-duration, a `default` that does not fit or beside `required`, parameters out of
+  order, and one name declared twice.
 
 Two plugins **may** share a leaf, as `@acme/kanban` and `@other/kanban` do: a file imports
 one of them by its full name, and renames the other with `as` if it imports both.
@@ -803,6 +850,30 @@ reply, and afkd sends those and **only** those; a plugin that lists none is aske
   should be answered `null`.
 - **Credentials travel in `env`.** A skill that needs your tracker's token gets it from the
   unit's `env`, like any other per-unit binding.
+
+### Hook actions: the call request
+
+A proto 2 trigger plugin answers one more request, which it does not list at `hello`: each
+plugin action a service's slot calls is one `call`, sent while the slot runs.
+
+```text
+→ {"call":"call","action":"move_to","args":{"card":{"id":"42","key":"kanban:42"},"list":"Review","at":"top"}}
+← {"ok":true}
+← {"ok":false,"error":"no such list"}
+```
+
+- **`action` is the manifest's own name**, never the name a config file imported the
+  plugin as.
+- **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
+  positionals in declaration order, named ones by name, an absent parameter its default or
+  left out. A string or enum word is a JSON string, an `int` a number, a `bool` a bool, a
+  `duration` whole milliseconds, a `list` an array and a `map` an object.
+- **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
+  the unit your `poll` returned. The request has no `key` of its own, so act on the handle
+  in `args` — a hook may pass another item than the one its run claimed.
+- **Your reply is the call's `afkd.Result`**: `ok`, and your `error`, or `the plugin
+  refused the action` when you send none. afkd never retries a hook action; your
+  implementation owns its retries.
 
 ## The worker protocol
 

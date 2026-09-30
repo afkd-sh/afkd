@@ -293,15 +293,20 @@ fn a_broken_reload_keeps_the_running_v2_config() {
     );
 }
 
-/// A proto 2 provider as its author ships it, unscoped: a claiming main trigger with typed
-/// settings and hooks either side of the run, a second trigger, a worker, an action, a
-/// value and a withable (docs/plugins.md, "Manifest v2").
+/// A proto 2 provider as its author ships it, unscoped: a handle type, a claiming main
+/// trigger with typed settings and slots either side of the run, a second trigger, a
+/// worker, an action taking the handle, a value and a withable (docs/plugins.md, "Manifest
+/// v2").
 const KANBAN_V2: &str = r#"name = "kanban"
 version = "0.1.0"
 proto = 2
 shape = "provider"
 source = "https://example.com/afkd-kanban"
 exec = "afkd-kanban"
+
+[[handle]]
+name = "Card"
+field = [ { name = "title", type = "string" } ]
 
 [[kind]]
 name = "card"
@@ -320,13 +325,23 @@ claims = true
   values = ["owner", "anyone"]
   default = "owner"
 
-  [[kind.hook]]
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+
+  [[kind.slot]]
   name = "on_claim"
   when = "pre"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_done"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
 [[kind]]
 name = "pr"
@@ -337,12 +352,21 @@ role = "trigger"
   type = "string"
   required = true
 
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" } ]
+
 [[kind]]
 name = "fast"
 role = "worker"
 
 [[action]]
 name = "move_to"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
 
   [[action.param]]
   name = "list"

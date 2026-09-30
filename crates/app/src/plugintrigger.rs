@@ -32,8 +32,8 @@
 //! → {"call":"classify","key":"…","scratch":"…","outcome":"clean"}
 //!                                             ← {"outcome":"clean"|"park"|"failed"}
 //!
-//! → {"call":"call","action":"move_to","args":{"list":"In Progress","at":"top"},
-//!      "key":"linear:ENG-421"}                    (proto 2: a trigger hook's action)
+//! → {"call":"call","action":"move_to",            (proto 2: a trigger hook's action)
+//!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"list":"In Progress","at":"top"}}
 //! ← {"ok":true}                           or {"ok":false,"error":"no such list"}
 //! ```
 //!
@@ -68,8 +68,9 @@
 //! first attempt, and `on_done`, `on_park` or `on_fail` — the one the outcome picks — after
 //! the plugin's own `finish`, whatever its verdict. Each plugin action a hook calls is one
 //! `call` request, typed against the manifest ([`crate::pluginaction`]) and named by the
-//! action's own name, with the unit's `key` (`null` for a bare run); `hello`'s `values`
-//! are what its plugin values read. A failing `on_claim` fails the run — no attempt, no
+//! action's own name. The request names no unit: a handle argument is the item it names,
+//! `{"id":…,"key":…}`, so an action acts on the handle the code passed, and never on an
+//! implied claim. `hello`'s `values` are what its plugin values read. A failing `on_claim` fails the run — no attempt, no
 //! `finish` — and gives the claim back with `release`; a failing post-run hook is
 //! diagnosed and changes nothing. afkd retries no hook action.
 //!
@@ -1073,11 +1074,11 @@ impl Wire {
         self.process_groups.deregister(pgid);
     }
 
-    /// Plugin action `action` with `args`, about the unit keyed `key` (`None` for a bare
-    /// run), as one `call` request (lang-v2 §13.8): bound and typed against the manifest's
-    /// declaration ([`pluginaction::bind`](crate::pluginaction::bind)), then sent through
-    /// [`exchange`](Self::exchange), so a missed reply backs the wire off and a malformed
-    /// one latches it, exactly as for every other call.
+    /// Plugin action `action` with `args`, as one `call` request (lang-v2 §13.8): bound and
+    /// typed against the manifest's declaration
+    /// ([`pluginaction::bind`](crate::pluginaction::bind)), a handle argument as the item
+    /// it names, then sent through [`exchange`](Self::exchange), so a missed reply backs
+    /// the wire off and a malformed one latches it, exactly as for every other call.
     ///
     /// `Err` is a fault of the config: an action the manifest does not declare, or
     /// arguments that do not bind. The plugin's refusal and a wire that failed the call are
@@ -1086,7 +1087,6 @@ impl Wire {
         &self,
         action: &str,
         args: Vec<(Option<String>, Value)>,
-        key: Option<&str>,
     ) -> Result<ActionEnd, String> {
         let declared = self
             .schema
@@ -1102,7 +1102,6 @@ impl Wire {
             call: CALL,
             action,
             args: crate::pluginaction::bind(&self.install, action, declared, args)?,
-            key,
         };
         let started = Instant::now();
         let (ok, error) = match self.exchange::<CallReply>(CALL, &request) {
@@ -1314,18 +1313,16 @@ impl PluginUnits {
         self.wire.shutdown();
     }
 
-    /// Run hook `body` for `unit` through `runner`, in the spine's `ctx` with this
+    /// Run hook `body` through `runner`, in the spine's `ctx` for its unit with this
     /// plugin's actions and values stamped on it: the fault that failed it, if any.
     fn run_hook(
         &self,
-        unit: &PluginUnit,
         body: &[Step],
         runner: &(dyn StepsRunner + Sync),
         ctx: &RunContext,
     ) -> Option<String> {
         let actions = HookActions {
             wire: Arc::clone(&self.wire),
-            key: (!unit.bare).then(|| unit.key.clone()),
         };
         let ctx = ctx
             .clone()
@@ -1337,12 +1334,10 @@ impl PluginUnits {
     }
 }
 
-/// The plugin a trigger hook's actions and values go to: this trigger's own, about the
-/// unit the hook runs for.
+/// The plugin a trigger hook's actions and values go to: this trigger's own. What an
+/// action acts on is its handle argument, not the unit the hook runs for.
 struct HookActions {
     wire: Arc<Wire>,
-    /// The unit's key, `None` for a bare run's synthesised unit.
-    key: Option<String>,
 }
 
 impl HookActions {
@@ -1368,7 +1363,7 @@ impl PluginActions for HookActions {
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String> {
         self.own(install, action)?;
-        self.wire.action(action, args, self.key.as_deref())
+        self.wire.action(action, args)
     }
 
     fn value(&self, install: &str, name: &str) -> Result<Value, String> {
@@ -1714,7 +1709,7 @@ impl ForgeUnits for PluginUnits {
         if self.hooks.on_claim.is_empty() {
             return Ok(());
         }
-        match self.run_hook(unit, &self.hooks.on_claim, runner, ctx) {
+        match self.run_hook(&self.hooks.on_claim, runner, ctx) {
             Some(reason) => Err(format!("on_claim failed for {}: {reason}", unit.key)),
             None => Ok(()),
         }
@@ -1734,7 +1729,7 @@ impl ForgeUnits for PluginUnits {
         if body.is_empty() {
             return;
         }
-        if let Some(reason) = self.run_hook(unit, body, runner, ctx) {
+        if let Some(reason) = self.run_hook(body, runner, ctx) {
             diag.err(&format_args!("{name} failed for {}: {reason}", unit.key));
         }
     }
@@ -1976,14 +1971,14 @@ struct HelloReply {
     values: BTreeMap<String, serde_json::Value>,
 }
 
-/// The `call` request (proto 2): a trigger hook's plugin action by its own name, its
-/// arguments bound by parameter name, and the unit it is about — `null` for a bare run.
+/// The `call` request (proto 2): a trigger hook's plugin action by its own name, and its
+/// arguments bound by parameter name, a handle as the item it names. It names no unit of
+/// its own.
 #[derive(Debug, Serialize)]
 struct CallRequest<'a> {
     call: &'static str,
     action: &'a str,
     args: serde_json::Map<String, serde_json::Value>,
-    key: Option<&'a str>,
 }
 
 /// The `call` reply: whether the plugin did the action, and why not.
@@ -5442,6 +5437,15 @@ durations = ["poll_interval", "follow_comments"]
         Value::Str(t.to_string())
     }
 
+    /// The `kanban.Card` a slot is passed for the unit keyed `key`, as code hands it to an
+    /// action: a map of its `id` and `key`.
+    fn card_of(key: &str) -> Value {
+        Value::Map(BTreeMap::from([
+            ("id".to_string(), text(key.trim_start_matches("kanban:"))),
+            ("key".to_string(), text(key)),
+        ]))
+    }
+
     /// `armed`'s next unit, run to its end through `runner`: whether the beat did work.
     fn run_next(armed: &Armed, runner: &HookRunner) -> bool {
         let unit = armed
@@ -5470,6 +5474,7 @@ durations = ["poll_interval", "follow_comments"]
                     Act::Call(
                         "move_to",
                         vec![
+                            (None, card_of("kanban:7")),
                             (None, text("In Progress — 進行中 ✓\nline two")),
                             (Some("note".into()), text("`$(id)` \"q\" ; rm")),
                         ],
@@ -5481,7 +5486,12 @@ durations = ["poll_interval", "follow_comments"]
                 "on_done",
                 vec![Act::Call(
                     "move_to",
-                    vec![(Some("at".into()), text("bottom")), (None, text("Done"))],
+                    // Another card than the unit's: the call acts on the handle passed.
+                    vec![
+                        (None, card_of("kanban:12")),
+                        (Some("at".into()), text("bottom")),
+                        (None, text("Done")),
+                    ],
                 )],
             ),
         ]);
@@ -5500,17 +5510,20 @@ durations = ["poll_interval", "follow_comments"]
                     "call": "call",
                     "action": "move_to",
                     "args": {
+                        "card": {"id": "7", "key": "kanban:7"},
                         "list": "In Progress — 進行中 ✓\nline two",
                         "at": "top",
                         "note": "`$(id)` \"q\" ; rm",
                     },
-                    "key": "kanban:7",
                 }),
                 serde_json::json!({
                     "call": "call",
                     "action": "move_to",
-                    "args": {"list": "Done", "at": "bottom"},
-                    "key": "kanban:7",
+                    "args": {
+                        "card": {"id": "12", "key": "kanban:12"},
+                        "list": "Done",
+                        "at": "bottom",
+                    },
                 }),
             ]
         );
@@ -5536,7 +5549,9 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
-    fn a_bare_runs_hook_actions_carry_no_key() {
+    fn a_call_request_names_no_unit() {
+        // A bare run's hook names the item its code passes, not the run's synthesised unit:
+        // the request is the action, its arguments and nothing else.
         let plugin = Plugin::kanban(
             &["release"],
             serde_json::json!({}),
@@ -5546,15 +5561,28 @@ durations = ["poll_interval", "follow_comments"]
         let armed = Armed::hooked(&plugin, &[hook("on_done")], &journal);
         let runner = HookRunner::new(&[(
             "on_done",
-            vec![Act::Call("move_to", vec![(None, text("Done ✓"))])],
+            vec![Act::Call(
+                "move_to",
+                vec![(None, card_of("kanban:42")), (None, text("Done ✓"))],
+            )],
         )]);
 
         assert!(run_next(&armed, &runner));
         let call = plugin.call("call");
-        assert_eq!(call["key"], serde_json::Value::Null);
+        let keys: Vec<&str> = call
+            .as_object()
+            .expect("the request is an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(keys, ["action", "args", "call"]);
         assert_eq!(
             call["args"],
-            serde_json::json!({"list": "Done ✓", "at": "top"})
+            serde_json::json!({
+                "card": {"id": "42", "key": "kanban:42"},
+                "list": "Done ✓",
+                "at": "top",
+            })
         );
     }
 
@@ -5577,8 +5605,11 @@ durations = ["poll_interval", "follow_comments"]
         armed.idle_beat();
         let wire = &armed.trigger.inner.units().wire;
         let call = || {
-            wire.action("move_to", vec![(None, text("Doing"))], Some("kanban:7"))
-                .expect("the call binds")
+            wire.action(
+                "move_to",
+                vec![(None, card_of("kanban:7")), (None, text("Doing"))],
+            )
+            .expect("the call binds")
         };
 
         let refused = call();
@@ -5627,19 +5658,18 @@ durations = ["poll_interval", "follow_comments"]
             Err("@acme/kanban.board_id: plugin `@acme/kanban` declares no value board_id".into())
         );
         assert_eq!(
-            wire.action("frobnicate", Vec::new(), None),
+            wire.action("frobnicate", Vec::new()),
             Err(
                 "@acme/kanban.frobnicate: plugin `@acme/kanban` declares no action frobnicate"
                     .into()
             )
         );
         assert_eq!(
-            wire.action("move_to", vec![(Some("colour".into()), text("red"))], None),
+            wire.action("move_to", vec![(Some("colour".into()), text("red"))]),
             Err("@acme/kanban.move_to: has no parameter colour".into())
         );
         let other = HookActions {
             wire: Arc::clone(wire),
-            key: None,
         };
         let refused = other
             .call("@other/kanban", "move_to", vec![(None, text("x"))])
@@ -5702,7 +5732,10 @@ durations = ["poll_interval", "follow_comments"]
     fn claiming() -> HookRunner {
         HookRunner::new(&[(
             "on_claim",
-            vec![Act::Call("move_to", vec![(None, text("In Progress"))])],
+            vec![Act::Call(
+                "move_to",
+                vec![(None, card_of("kanban:7")), (None, text("In Progress"))],
+            )],
         )])
     }
 

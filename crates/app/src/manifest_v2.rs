@@ -5,14 +5,17 @@
 //! `source`, `exec`, `build`), which [`crate::plugins`] reads, and replaces the untyped
 //! `[[trigger]]`/`[[worker]]`/`[[command]]` lists with typed tables, read here:
 //!
+//! - `[[handle]]`: a handle type (lang-v2 §5.9), `name` and its read-only `[[handle.field]]`s,
+//!   each a `name` and a `type`. Every handle also has the fields `id` and `key`, strings:
+//!   the plugin's own id for the item and afkd's claim key, which a manifest does not
+//!   declare. A config writes the type `<leaf>.<name>`, `kanban.Card`.
 //! - `[[kind]]`: `name`, `role` (`trigger` or `worker`), `main = true` on at most one kind,
 //!   and `claims = true` on a trigger that takes one item per run (afkd's claim keys and
 //!   `session per_claim` apply). Its `[[kind.setting]]` tables are typed settings; its
-//!   `[[kind.hook]]` tables (triggers only) are code slots, `when = "pre"` or `"post"` the
-//!   run; its `[[kind.reply]]` tables (workers only) are reply fields. A trigger's `on_run`
-//!   and hooks are passed the run, a claiming one's the claimed item too, and a post-run
-//!   hook's the outcome (lang-v2 §12.6). Until manifests declare handle types, the item
-//!   is the provisional handle `<leaf>.Item`.
+//!   `[[kind.slot]]` tables (triggers only) are its run slots, each a `name`, a `when` and
+//!   the `param` list it is passed, each param a `name` and a `type`; its `[[kind.reply]]`
+//!   tables (workers only) are reply fields. `on_run` is a slot with no `when`, and every
+//!   other slot runs `when = "pre"` or `"post"` the run.
 //! - `[[action]]` with typed `[[action.param]]`s, each returning `afkd.Result`; `[[value]]`
 //!   with a `type`; `[[withable]]` with params like an action, each returning `afkd.Scope`.
 //! - `[config]` with `[[config.setting]]`s: a companion's config file schema.
@@ -21,8 +24,10 @@
 //! only), `required` and `default` (never both). A param takes the same keys but `jitter`,
 //! plus `named_only`, §8.1's `~`. A `type` is `int`, `bool`, `string`, `duration`, `enum`,
 //! `list[T]` (T a scalar or `enum`) or `map[T]` (T a scalar); a value's and a reply
-//! field's `type` takes the same grammar without `enum`. A duration default is written as
-//! a v2 duration literal in a string, `"30s"`.
+//! field's and a handle field's `type` takes the same grammar without `enum`. A param's
+//! `type` may also name a handle type the manifest declares, bare (`Card`). A slot param's
+//! `type` is `afkd.Run`, `afkd.Outcome` or a declared handle type. A duration default is
+//! written as a v2 duration literal in a string, `"30s"`.
 //!
 //! [`read`] also holds the rules that make a manifest one a v2 config can use. Discovery
 //! runs it, and install validates a staged tree through discovery, so each rule is an
@@ -32,10 +37,18 @@
 //!   read as the keyword, so no config could spell it; a param name is no reserved word at
 //!   all (§2.5);
 //! - at most one kind is main (§16.3);
-//! - a trigger kind declares no reserved service key (§12.1) as a setting or hook;
-//! - a plugin's kinds, actions, values and withables share one namespace (§16.3): a
-//!   withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`, so the two
-//!   read alike.
+//! - a trigger kind declares no reserved service key (§12.1) as a setting or slot, and
+//!   declares `on_run`: the kind owns the signature of each of its run slots (§12.6);
+//! - a slot is passed exactly what afkd passes it, in order: the run, then the claimed
+//!   item's handle when the kind claims work, then the outcome when it runs after the run
+//!   (§12.6, §13.8). Every slot of one kind is passed the same handle type;
+//! - a slot or param names only a handle type the manifest declares, and a handle param
+//!   is its action's or withable's first, positional and required, with no `default`: the
+//!   item it acts on (§16.3);
+//! - a handle type declares neither `id` nor `key`, which every handle has;
+//! - a plugin's kinds, actions, values, withables and handle types share one namespace
+//!   (§16.3): a withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`,
+//!   so the two read alike, and a handle type as `leaf.Name`.
 //!
 //! It names no tracker: a plugin's vocabulary is its manifest's.
 
@@ -43,9 +56,12 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use afkd_lang::schema::{self, CallSchema, Key, KindSchema, MapKeys, ParamSchema, SlotSig, Timing};
+use afkd_lang::schema::{
+    CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, SlotParam, SlotSig,
+    Timing, HANDLE_CORE,
+};
 use afkd_lang::types::Type;
-use afkd_lang::{Keyword, PluginSchema, Schema, TokenKind, Value, ValueType};
+use afkd_lang::{schema, Keyword, PluginSchema, Schema, TokenKind, Value, ValueType};
 
 use crate::plugins::Shape;
 
@@ -54,6 +70,8 @@ use crate::plugins::Shape;
 /// by name.
 #[derive(Debug, Deserialize)]
 struct ManifestV2 {
+    #[serde(default)]
+    handle: Vec<HandleDecl>,
     #[serde(default)]
     kind: Vec<KindDecl>,
     #[serde(default)]
@@ -80,9 +98,17 @@ struct KindDecl {
     #[serde(default)]
     setting: Vec<SettingDecl>,
     #[serde(default)]
-    hook: Vec<HookDecl>,
+    slot: Vec<SlotDecl>,
     #[serde(default)]
     reply: Vec<TypedDecl>,
+}
+
+/// One `[[handle]]` table: a handle type and its fields beyond the core ones.
+#[derive(Debug, Deserialize)]
+struct HandleDecl {
+    name: String,
+    #[serde(default)]
+    field: Vec<TypedDecl>,
 }
 
 /// One `[[kind.setting]]`, `[[config.setting]]` or `[[action.param]]` table: `jitter` is a
@@ -104,15 +130,19 @@ struct SettingDecl {
     named_only: bool,
 }
 
-/// One `[[kind.hook]]` table: a code slot of the kind's services.
+/// One `[[kind.slot]]` table: a run slot of the kind's services, and what it is passed.
 #[derive(Debug, Deserialize)]
-struct HookDecl {
+struct SlotDecl {
     name: String,
-    /// `pre` or `post` the run.
-    when: String,
+    /// `pre` or `post` the run; `on_run`, the run itself, has none.
+    #[serde(default)]
+    when: Option<String>,
+    #[serde(default)]
+    param: Vec<TypedDecl>,
 }
 
-/// One `[[value]]` or `[[kind.reply]]` table: a name and its type.
+/// One `[[value]]`, `[[kind.reply]]`, `[[handle.field]]` or `[[kind.slot.param]]` table: a
+/// name and its type.
 #[derive(Debug, Deserialize)]
 struct TypedDecl {
     name: String,
@@ -174,11 +204,12 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     let provides = !manifest.kind.is_empty()
         || !manifest.action.is_empty()
         || !manifest.value.is_empty()
-        || !manifest.withable.is_empty();
+        || !manifest.withable.is_empty()
+        || !manifest.handle.is_empty();
     if provides && shape != Shape::Provider {
         return Err(format!(
-            "declares kinds, actions, values or withables, but its shape is `{shape}`; only a \
-             `provider` provides them"
+            "declares kinds, actions, values, withables or handle types, but its shape is \
+             `{shape}`; only a `provider` provides them"
         ));
     }
     if manifest.config.is_some() && shape != Shape::Companion {
@@ -213,6 +244,18 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     // Every name in the plugin's one namespace, with what declared it.
     let mut names: BTreeMap<String, &'static str> = BTreeMap::new();
 
+    // Handle types first: the slots and params below name them.
+    let mut declared_handles = BTreeMap::new();
+    for decl in &manifest.handle {
+        declared("handle type", &decl.name, "")?;
+        claim(&mut names, &decl.name, "handle type")?;
+        declared_handles.insert(decl.name.clone(), read_handle(decl)?);
+    }
+    let handles = Handles {
+        install,
+        declared: &declared_handles,
+    };
+
     let mut mains = manifest.kind.iter().filter(|kind| kind.main);
     if let (Some(first), Some(second)) = (mains.next(), mains.next()) {
         return Err(format!(
@@ -223,7 +266,7 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     for decl in &manifest.kind {
         declared("kind", &decl.name, "")?;
         claim(&mut names, &decl.name, "kind")?;
-        let (kind, worker) = read_kind(decl, install)?;
+        let (kind, worker) = read_kind(decl, &handles)?;
         if decl.main {
             schema.main = Some(decl.name.clone());
         }
@@ -246,14 +289,14 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     for decl in &manifest.action {
         declared("action", &decl.name, "")?;
         claim(&mut names, &decl.name, "action")?;
-        let call = read_call(decl, "action")?;
+        let call = read_call(decl, "action", &handles)?;
         schema.actions.insert(decl.name.clone(), call);
         listing.push(format!("action {leaf}.{}", decl.name));
     }
     for decl in &manifest.value {
         declared("value", &decl.name, "")?;
         claim(&mut names, &decl.name, "value")?;
-        let ty = value_type(&decl.ty, None, false)
+        let ty = value_type(&decl.ty, None, false, "")
             .map_err(|problem| format!("declares value `{}` with {problem}", decl.name))?;
         schema.values.insert(decl.name.clone(), ty);
         listing.push(format!("value {leaf}.{}", decl.name));
@@ -261,10 +304,12 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     for decl in &manifest.withable {
         declared("withable", &decl.name, "")?;
         claim(&mut names, &decl.name, "withable")?;
-        let call = read_call(decl, "withable")?;
+        let call = read_call(decl, "withable", &handles)?;
         schema.withables.insert(decl.name.clone(), call);
         listing.push(format!("withable {leaf}.{}", decl.name));
     }
+
+    schema.handles = declared_handles;
 
     let config_vocab = match &manifest.config {
         Some(config) => {
@@ -338,16 +383,68 @@ fn claim(
         None => Ok(()),
         Some(other) if other == what => Err(format!("declares {what} `{name}` twice")),
         Some(other) => Err(format!(
-            "declares `{name}` as both {} and {}; a plugin's kinds, actions, values and \
-             withables share one namespace",
+            "declares `{name}` as both {} and {}; a plugin's kinds, actions, values, \
+             withables and handle types share one namespace",
             article(other),
             article(what)
         )),
     }
 }
 
+/// The handle types a manifest declares, which its slots and params name bare.
+struct Handles<'a> {
+    /// The plugin's install name, whose handle types these are.
+    install: &'a str,
+    declared: &'a BTreeMap<String, HandleSchema>,
+}
+
+impl Handles<'_> {
+    /// The type `name` names, if it is a declared handle type.
+    fn get(&self, name: &str) -> Option<Type> {
+        self.declared.contains_key(name).then(|| Type::Handle {
+            install: self.install.to_string(),
+            name: name.to_string(),
+        })
+    }
+
+    /// ` or a handle type it declares (Card, Pull_Request)`, or nothing when it declares
+    /// none: the tail of a fault listing what a `type` may be.
+    fn listed(&self) -> String {
+        match self.declared.is_empty() {
+            true => String::new(),
+            false => {
+                let names: Vec<&str> = self.declared.keys().map(String::as_str).collect();
+                format!(" or a handle type it declares ({})", names.join(", "))
+            }
+        }
+    }
+}
+
+/// One `[[handle]]`'s fields.
+fn read_handle(decl: &HandleDecl) -> Result<HandleSchema, String> {
+    let owner = format!(" on handle `{}`", decl.name);
+    let mut fields = BTreeMap::new();
+    for field in &decl.field {
+        declared("field", &field.name, &owner)?;
+        if HANDLE_CORE.contains(&field.name.as_str()) {
+            return Err(format!(
+                "declares field `{}`{owner}, which every handle has; a handle type declares \
+                 only the fields beyond {}",
+                field.name,
+                HANDLE_CORE.join(" and ")
+            ));
+        }
+        let ty = value_type(&field.ty, None, false, "")
+            .map_err(|problem| format!("declares field `{}`{owner} with {problem}", field.name))?;
+        if fields.insert(field.name.clone(), ty).is_some() {
+            return Err(format!("declares field `{}`{owner} twice", field.name));
+        }
+    }
+    Ok(HandleSchema { fields })
+}
+
 /// One `[[kind]]`'s schema, and whether it is a worker.
-fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), String> {
+fn read_kind(decl: &KindDecl, handles: &Handles) -> Result<(KindSchema, bool), String> {
     let name = &decl.name;
     let owner = format!(" on kind `{name}`");
     let worker = match decl.role.as_str() {
@@ -365,9 +462,9 @@ fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), Strin
             "declares worker kind `{name}` with `claims`; only a trigger kind claims work"
         ));
     }
-    if worker && !decl.hook.is_empty() {
+    if worker && !decl.slot.is_empty() {
         return Err(format!(
-            "declares a hook on worker kind `{name}`; only a trigger kind has hooks"
+            "declares a slot on worker kind `{name}`; only a trigger kind has slots"
         ));
     }
     if !worker && !decl.reply.is_empty() {
@@ -376,12 +473,6 @@ fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), Strin
         ));
     }
 
-    // The item a claiming trigger's slots are passed: a provisional handle type until
-    // manifests declare theirs (lang-v2 §12.6).
-    let item = (!worker && decl.claims).then(|| Type::Handle {
-        install: install.to_string(),
-        name: "Item".to_string(),
-    });
     let reserved = schema::service_reserved();
     let service_key = |key: &str| -> Result<(), String> {
         match !worker && reserved.key(key).is_some() {
@@ -392,7 +483,7 @@ fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), Strin
             false => Ok(()),
         }
     };
-    let mut keys: Vec<Key> = Vec::with_capacity(decl.setting.len() + decl.hook.len());
+    let mut keys: Vec<Key> = Vec::with_capacity(decl.setting.len() + decl.slot.len());
     let mut take = |key: Key| -> Result<(), String> {
         if keys.iter().any(|k| k.name == key.name) {
             return Err(format!("declares `{}`{owner} twice", key.name));
@@ -405,39 +496,56 @@ fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), Strin
         if key.name.starts_with("on_") {
             return Err(format!(
                 "declares setting `{}`{owner}, which starts `on_`; a name starting `on_` is a \
-                 hook, declared as `[[kind.hook]]`",
+                 slot, declared as `[[kind.slot]]`",
                 key.name
             ));
         }
         service_key(&key.name)?;
         take(key)?;
     }
-    for hook in &decl.hook {
-        declared("hook", &hook.name, &owner)?;
-        if !hook.name.starts_with("on_") {
-            return Err(format!(
-                "declares hook `{}`{owner}, which does not start `on_`; every hook does",
-                hook.name
-            ));
-        }
-        let timing = match hook.when.as_str() {
-            "pre" => Timing::PreRun,
-            "post" => Timing::PostRun,
-            other => {
-                return Err(format!(
-                    "declares hook `{}`{owner} with `when = \"{other}\"`; a hook runs \
-                     `\"pre\"` or `\"post\"` the run",
-                    hook.name
-                ))
+    let mut on_run = None;
+    // The handle type the kind's slots are passed, fixed by the first that passes one.
+    let mut item: Option<(Type, &str)> = None;
+    for slot in &decl.slot {
+        let (timing, params) = read_slot(slot, decl.claims, handles, &owner)?;
+        let passed = params
+            .iter()
+            .find(|param| matches!(param.ty, Type::Handle { .. }));
+        if let Some(passed) = passed {
+            match &item {
+                Some((first, by)) if *first != passed.ty => {
+                    return Err(format!(
+                        "declares slot `{}`{owner} passed {}, and slot `{by}` passed {first}; \
+                         every slot of a kind is passed its one item",
+                        slot.name, passed.ty
+                    ))
+                }
+                Some(_) => {}
+                None => item = Some((passed.ty.clone(), &slot.name)),
             }
-        };
-        service_key(&hook.name)?;
-        let params = schema::hook_params(timing, item.clone());
+        }
+        if timing == Timing::Run {
+            if on_run.replace(params).is_some() {
+                return Err(format!("declares `on_run`{owner} twice"));
+            }
+            continue;
+        }
+        service_key(&slot.name)?;
         take(Key::new(
-            &hook.name,
+            &slot.name,
             ValueType::Slot(SlotSig::new(timing, params)),
         ))?;
     }
+    let on_run = match (worker, on_run) {
+        (true, _) => Vec::new(),
+        (false, Some(params)) => params,
+        (false, None) => {
+            return Err(format!(
+                "declares trigger kind `{name}` with no `on_run` slot; a trigger kind declares \
+                 the signature of each run slot, `on_run` included"
+            ))
+        }
+    };
     let mut reply = BTreeMap::new();
     for field in &decl.reply {
         declared("reply field", &field.name, &owner)?;
@@ -449,7 +557,7 @@ fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), Strin
                 CORE_REPLY.join(", ")
             ));
         }
-        let ty = value_type(&field.ty, None, false).map_err(|problem| {
+        let ty = value_type(&field.ty, None, false, "").map_err(|problem| {
             format!(
                 "declares reply field `{}`{owner} with {problem}",
                 field.name
@@ -465,10 +573,7 @@ fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), Strin
     Ok((
         KindSchema {
             settings: Schema::new(keys),
-            on_run: match worker {
-                true => Vec::new(),
-                false => schema::run_params(item),
-            },
+            on_run,
             claims: decl.claims,
             reply,
         },
@@ -476,20 +581,137 @@ fn read_kind(decl: &KindDecl, install: &str) -> Result<(KindSchema, bool), Strin
     ))
 }
 
-/// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
-/// positionals, then defaulted ones, then the named-only ones.
-fn read_call(decl: &CallDecl, what: &str) -> Result<CallSchema, String> {
-    let owner = format!(" on {what} `{}`", decl.name);
-    let mut params: Vec<ParamSchema> = Vec::with_capacity(decl.param.len());
-    for param in &decl.param {
-        declared("parameter", &param.name, &owner)?;
-        if afkd_lang::is_reserved_word(&param.name) {
+/// One `[[kind.slot]]` of a kind that `claims` work or not: when it runs, and its
+/// parameters, held to what afkd passes a slot run then (lang-v2 §12.6, §13.8). `owner` is
+/// `" on kind `card`"`.
+fn read_slot(
+    slot: &SlotDecl,
+    claims: bool,
+    handles: &Handles,
+    owner: &str,
+) -> Result<(Timing, Vec<SlotParam>), String> {
+    let name = &slot.name;
+    declared("slot", name, owner)?;
+    if !name.starts_with("on_") {
+        return Err(format!(
+            "declares slot `{name}`{owner}, which does not start `on_`; every slot does"
+        ));
+    }
+    let timing = match (name == "on_run", slot.when.as_deref()) {
+        (true, None) => Timing::Run,
+        (true, Some(_)) => {
             return Err(format!(
-                "declares parameter `{}`{owner}, which is a reserved word; a parameter \
-                 cannot use one",
+                "declares slot `on_run`{owner} with a `when`; `on_run` is the run itself"
+            ))
+        }
+        (false, Some("pre")) => Timing::PreRun,
+        (false, Some("post")) => Timing::PostRun,
+        (false, when) => {
+            let written = match when {
+                Some(other) => format!("`when = \"{other}\"`"),
+                None => "no `when`".to_string(),
+            };
+            return Err(format!(
+                "declares slot `{name}`{owner} with {written}; a slot other than `on_run` runs \
+                 `\"pre\"` or `\"post\"` the run"
+            ));
+        }
+    };
+    let param_owner = format!(" on slot `{name}`{owner}");
+    let mut params: Vec<SlotParam> = Vec::with_capacity(slot.param.len());
+    for param in &slot.param {
+        param_name(&param.name, &param_owner)?;
+        if params.iter().any(|p| p.name == param.name) {
+            return Err(format!(
+                "declares parameter `{}`{param_owner} twice",
                 param.name
             ));
         }
+        let ty = match param.ty.as_str() {
+            "afkd.Run" => Type::Run,
+            "afkd.Outcome" => Type::Outcome,
+            other => handles.get(other).ok_or_else(|| {
+                format!(
+                    "declares parameter `{}`{param_owner} with type `{other}`; a slot parameter \
+                     is afkd.Run, afkd.Outcome{}",
+                    param.name,
+                    match handles.listed() {
+                        listed if listed.is_empty() => {
+                            ", or a handle type it declares, and it declares none".to_string()
+                        }
+                        listed => listed,
+                    }
+                )
+            })?,
+        };
+        params.push(SlotParam::new(&param.name, ty));
+    }
+
+    // What afkd passes, by position (lang-v2 §12.6): the run, the item when the kind claims
+    // one, whatever its handle type, and the outcome after the run.
+    let mut want = vec![Some(Type::Run)];
+    if claims {
+        want.push(None);
+    }
+    if timing == Timing::PostRun {
+        want.push(Some(Type::Outcome));
+    }
+    let fits = |ty: &Type, want: &Option<Type>| match want {
+        Some(want) => ty == want,
+        None => matches!(ty, Type::Handle { .. }),
+    };
+    let shaped =
+        params.len() == want.len() && params.iter().zip(&want).all(|(p, w)| fits(&p.ty, w));
+    if !shaped {
+        let wanted: Vec<String> = want
+            .iter()
+            .map(|ty| match ty {
+                Some(ty) => ty.to_string(),
+                None => "its item's handle".to_string(),
+            })
+            .collect();
+        let when = match timing {
+            Timing::Run => "`on_run`",
+            Timing::PostRun => "a slot run after the run",
+            _ => "a slot run before the run",
+        };
+        let kind = match claims {
+            true => "a claiming kind",
+            false => "a kind that claims nothing",
+        };
+        let taking = match params.is_empty() {
+            true => "no parameters".to_string(),
+            false => SlotSig::new(timing, params).shown(),
+        };
+        return Err(format!(
+            "declares slot `{name}`{owner} taking {taking}; afkd passes {when} of {kind} ({})",
+            wanted.join(", ")
+        ));
+    }
+    Ok((timing, params))
+}
+
+/// Holds parameter `name` to the rules a declared name follows, and to no reserved word at
+/// all (§2.5): a config writes it as a local. `owner` names where it is declared.
+fn param_name(name: &str, owner: &str) -> Result<(), String> {
+    declared("parameter", name, owner)?;
+    if afkd_lang::is_reserved_word(name) {
+        return Err(format!(
+            "declares parameter `{name}`{owner}, which is a reserved word; a parameter cannot \
+             use one"
+        ));
+    }
+    Ok(())
+}
+
+/// One `[[action]]`'s or `[[withable]]`'s parameters, held to §8.1's order: required
+/// positionals, then defaulted ones, then the named-only ones. A handle param comes first
+/// of them all: the item the call acts on (§16.3).
+fn read_call(decl: &CallDecl, what: &str, handles: &Handles) -> Result<CallSchema, String> {
+    let owner = format!(" on {what} `{}`", decl.name);
+    let mut params: Vec<ParamSchema> = Vec::with_capacity(decl.param.len());
+    for param in &decl.param {
+        param_name(&param.name, &owner)?;
         if param.jitter {
             return Err(format!(
                 "declares parameter `{}`{owner} with `jitter`; only a setting takes a \
@@ -500,7 +722,11 @@ fn read_call(decl: &CallDecl, what: &str) -> Result<CallSchema, String> {
         if params.iter().any(|p| p.name == param.name) {
             return Err(format!("declares parameter `{}`{owner} twice", param.name));
         }
-        let key = typed(param).map_err(|problem| {
+        if let Some(handle) = handles.get(&param.ty) {
+            params.push(handle_param(param, handle, &params, what, &owner)?);
+            continue;
+        }
+        let key = typed(param, &handles.listed()).map_err(|problem| {
             format!("declares parameter `{}`{owner} with {problem}", param.name)
         })?;
         if !param.named_only {
@@ -530,7 +756,7 @@ fn read_call(decl: &CallDecl, what: &str) -> Result<CallSchema, String> {
         }
         params.push(ParamSchema {
             name: key.name,
-            ty: key.ty,
+            ty: ParamType::Value(key.ty),
             named_only: param.named_only,
             required: key.required,
             default: key.default,
@@ -539,11 +765,49 @@ fn read_call(decl: &CallDecl, what: &str) -> Result<CallSchema, String> {
     Ok(CallSchema { params })
 }
 
+/// `param`, typed as `handle`, held to a handle param's rules: the first of `before`, and
+/// passed by position every call, since it is the item a `what` acts on.
+fn handle_param(
+    param: &SettingDecl,
+    handle: Type,
+    before: &[ParamSchema],
+    what: &str,
+    owner: &str,
+) -> Result<ParamSchema, String> {
+    let name = &param.name;
+    let problem = if let Some(first) = before.first() {
+        Some(format!("after parameter `{}`", first.name))
+    } else if param.named_only {
+        Some("with `named_only`".to_string())
+    } else if param.default.is_some() {
+        Some("with a `default`".to_string())
+    } else if param.values.is_some() {
+        Some("with `values`".to_string())
+    } else if !param.required {
+        Some("without `required`".to_string())
+    } else {
+        None
+    };
+    if let Some(problem) = problem {
+        return Err(format!(
+            "declares handle parameter `{name}`{owner} {problem}; a handle parameter is the \
+             {what}'s first, positional and required, with no `default`: the item it acts on"
+        ));
+    }
+    Ok(ParamSchema {
+        name: name.clone(),
+        ty: ParamType::Handle(handle),
+        named_only: false,
+        required: true,
+        default: None,
+    })
+}
+
 /// One `[[kind.setting]]` or `[[config.setting]]` as a [`Key`]. `what` and `owner` name it
 /// in a fault.
 fn read_setting(decl: &SettingDecl, what: &str, owner: &str) -> Result<Key, String> {
     declared(what, &decl.name, owner)?;
-    let key = typed(decl)
+    let key = typed(decl, "")
         .map_err(|problem| format!("declares {what} `{}`{owner} with {problem}", decl.name))?;
     if decl.named_only {
         return Err(format!(
@@ -564,9 +828,9 @@ fn read_setting(decl: &SettingDecl, what: &str, owner: &str) -> Result<Key, Stri
 }
 
 /// A setting's or param's type, `required` and `default` as a [`Key`], or the clause its
-/// caller hangs off `declares … with`.
-fn typed(decl: &SettingDecl) -> Result<Key, String> {
-    let ty = value_type(&decl.ty, decl.values.as_deref(), true)?;
+/// caller hangs off `declares … with`. `handles` is [`Handles::listed`] for a param.
+fn typed(decl: &SettingDecl, handles: &str) -> Result<Key, String> {
+    let ty = value_type(&decl.ty, decl.values.as_deref(), true, handles)?;
     let mut key = Key::new(&decl.name, ty);
     match (&decl.default, decl.required) {
         (Some(_), true) => {
@@ -584,8 +848,14 @@ fn typed(decl: &SettingDecl) -> Result<Key, String> {
 }
 
 /// The [`ValueType`] `ty` spells, with the enum words `values`. `enum` is allowed where
-/// `enums` is, as a type or a `list[…]`'s item.
-fn value_type(ty: &str, values: Option<&[String]>, enums: bool) -> Result<ValueType, String> {
+/// `enums` is, as a type or a `list[…]`'s item. `handles` ends the list of what a type may
+/// be, where a handle type is one too: [`Handles::listed`].
+fn value_type(
+    ty: &str,
+    values: Option<&[String]>,
+    enums: bool,
+    handles: &str,
+) -> Result<ValueType, String> {
     let (outer, inner) = match ty.strip_suffix(']').and_then(|t| t.split_once('[')) {
         Some((outer, inner)) => (outer, Some(inner)),
         None => (ty, None),
@@ -603,10 +873,13 @@ fn value_type(ty: &str, values: Option<&[String]>, enums: bool) -> Result<ValueT
         })
     };
     let unknown = || {
-        let takes = match enums {
+        let mut takes = match enums {
             true => TYPES.to_string(),
             false => TYPES.replace(", enum", ""),
         };
+        if !handles.is_empty() {
+            takes = takes.replace(" or map[T]", ", map[T]") + handles;
+        }
         format!("type `{ty}`; a type is {takes}")
     };
     let enum_of = |values: Option<&[String]>| -> Result<ValueType, String> {
@@ -706,11 +979,24 @@ mod tests {
                           shape = \"provider\"\nsource = \"https://example.com/afkd-kanban\"\n\
                           exec = \"afkd-kanban\"\n";
 
-    /// A realistic provider: a claiming main trigger with typed settings of every shape (a
-    /// wide-glyph default among them) and hooks either side of the run, a second trigger, a
-    /// worker with reply fields, an action with positional and named-only params, a value
-    /// and a withable.
+    /// A realistic provider: two handle types, one with its fields inline and one with
+    /// `[[handle.field]]` tables; a claiming main trigger with typed settings of every shape
+    /// (a wide-glyph default among them) and slots either side of the run, each passed a
+    /// `Card`; a second claiming trigger passed a `Pull_Request`; a worker with reply fields;
+    /// an action taking a `Card` first, then positional and named-only params; a value; and
+    /// a withable taking a `Card`.
     pub(super) const KANBAN: &str = r#"
+[[handle]]
+name = "Card"
+field = [ { name = "title", type = "string" }, { name = "url", type = "string" } ]
+
+[[handle]]
+name = "Pull_Request"
+
+  [[handle.field]]
+  name = "number"
+  type = "int"
+
 [[kind]]
 name = "card"
 role = "trigger"
@@ -755,21 +1041,41 @@ claims = true
   type = "map[int]"
   default = { open = 3, "in review" = 1 }
 
-  [[kind.hook]]
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+
+  [[kind.slot]]
   name = "on_claim"
   when = "pre"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_done"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_park"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
-  [[kind.hook]]
+  [[kind.slot]]
   name = "on_fail"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "card", type = "Card" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
 [[kind]]
 name = "pr"
@@ -781,9 +1087,18 @@ claims = true
   type = "string"
   required = true
 
-  [[kind.hook]]
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "pr", type = "Pull_Request" } ]
+
+  [[kind.slot]]
   name = "on_merged"
   when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "pr", type = "Pull_Request" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
 
 [[kind]]
 name = "fast"
@@ -804,6 +1119,11 @@ role = "worker"
 
 [[action]]
 name = "move_to"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
 
   [[action.param]]
   name = "list"
@@ -831,7 +1151,7 @@ name = "lock"
 
   [[withable.param]]
   name = "card"
-  type = "string"
+  type = "Card"
   required = true
 
   [[withable.param]]
@@ -880,6 +1200,53 @@ name = "lock"
         format!("[[action]]\nname = \"{name}\"\n{params}")
     }
 
+    /// A `[[kind.slot]]` table `name`, run `when` (none when empty), passed `params`: each
+    /// a `name: type` pair.
+    fn slot(name: &str, when: &str, params: &[(&str, &str)]) -> String {
+        let when = match when {
+            "" => String::new(),
+            when => format!("when = \"{when}\"\n"),
+        };
+        let params: Vec<String> = params
+            .iter()
+            .map(|(name, ty)| format!("{{ name = \"{name}\", type = \"{ty}\" }}"))
+            .collect();
+        format!(
+            "[[kind.slot]]\nname = \"{name}\"\n{when}param = [ {} ]\n",
+            params.join(", ")
+        )
+    }
+
+    /// A trigger kind `name` that claims nothing, holding `body` and an `on_run` passed the
+    /// run.
+    fn trigger(name: &str, body: &str) -> String {
+        kind(
+            name,
+            "trigger",
+            &format!("{body}{}", slot("on_run", "", &[("run", "afkd.Run")])),
+        )
+    }
+
+    /// A `[[handle]]` table `name` with the inline `fields`, each `name: type`.
+    fn handle(name: &str, fields: &[(&str, &str)]) -> String {
+        let fields: Vec<String> = fields
+            .iter()
+            .map(|(name, ty)| format!("{{ name = \"{name}\", type = \"{ty}\" }}"))
+            .collect();
+        format!(
+            "[[handle]]\nname = \"{name}\"\nfield = [ {} ]\n",
+            fields.join(", ")
+        )
+    }
+
+    /// `@acme/kanban`'s handle type `name`.
+    fn handle_type(name: &str) -> Type {
+        Type::Handle {
+            install: "@acme/kanban".into(),
+            name: name.into(),
+        }
+    }
+
     fn param_schema(
         name: &str,
         ty: ValueType,
@@ -889,10 +1256,21 @@ name = "lock"
     ) -> ParamSchema {
         ParamSchema {
             name: name.into(),
-            ty,
+            ty: ParamType::Value(ty),
             named_only,
             required,
             default,
+        }
+    }
+
+    /// A required handle parameter `name` of `@acme/kanban`'s handle type `ty`.
+    fn handle_param(name: &str, ty: &str) -> ParamSchema {
+        ParamSchema {
+            name: name.into(),
+            ty: ParamType::Handle(handle_type(ty)),
+            named_only: false,
+            required: true,
+            default: None,
         }
     }
 
@@ -902,16 +1280,19 @@ name = "lock"
             min: i64::MIN,
             max: i64::MAX,
         };
-        // A claiming trigger's slots are passed the run and its provisional item handle,
-        // and a post-run hook the outcome too.
-        let item = || {
-            Some(Type::Handle {
-                install: "@acme/kanban".into(),
-                name: "Item".into(),
-            })
+        // Each slot is passed what the manifest names: the run, the kind's handle, and after
+        // the run the outcome.
+        let passed = |item: &str, ty: &str, timing| {
+            let mut params = vec![
+                SlotParam::new("run", Type::Run),
+                SlotParam::new(item, handle_type(ty)),
+            ];
+            if timing == Timing::PostRun {
+                params.push(SlotParam::new("outcome", Type::Outcome));
+            }
+            params
         };
-        let hook =
-            |timing| ValueType::Slot(SlotSig::new(timing, schema::hook_params(timing, item())));
+        let hook = |timing| ValueType::Slot(SlotSig::new(timing, passed("card", "Card", timing)));
         let card = KindSchema {
             settings: Schema::new(vec![
                 Key::new("board", ValueType::string()).required(),
@@ -939,16 +1320,22 @@ name = "lock"
                 Key::new("on_park", hook(Timing::PostRun)),
                 Key::new("on_fail", hook(Timing::PostRun)),
             ]),
-            on_run: schema::run_params(item()),
+            on_run: passed("card", "Card", Timing::Run),
             claims: true,
             reply: BTreeMap::new(),
         };
         let pr = KindSchema {
             settings: Schema::new(vec![
                 Key::new("repo", ValueType::string()).required(),
-                Key::new("on_merged", hook(Timing::PostRun)),
+                Key::new(
+                    "on_merged",
+                    ValueType::Slot(SlotSig::new(
+                        Timing::PostRun,
+                        passed("pr", "Pull_Request", Timing::PostRun),
+                    )),
+                ),
             ]),
-            on_run: schema::run_params(item()),
+            on_run: passed("pr", "Pull_Request", Timing::Run),
             claims: true,
             reply: BTreeMap::new(),
         };
@@ -973,6 +1360,7 @@ name = "lock"
                 "move_to".into(),
                 CallSchema {
                     params: vec![
+                        handle_param("card", "Card"),
                         param_schema("list", ValueType::string(), false, true, None),
                         param_schema(
                             "at",
@@ -990,7 +1378,7 @@ name = "lock"
                 "lock".into(),
                 CallSchema {
                     params: vec![
-                        param_schema("card", ValueType::string(), false, true, None),
+                        handle_param("card", "Card"),
                         param_schema(
                             "ttl",
                             ValueType::Duration,
@@ -1001,6 +1389,23 @@ name = "lock"
                     ],
                 },
             )]),
+            handles: BTreeMap::from([
+                (
+                    "Card".into(),
+                    HandleSchema {
+                        fields: BTreeMap::from([
+                            ("title".into(), ValueType::string()),
+                            ("url".into(), ValueType::string()),
+                        ]),
+                    },
+                ),
+                (
+                    "Pull_Request".into(),
+                    HandleSchema {
+                        fields: BTreeMap::from([("number".into(), int())]),
+                    },
+                ),
+            ]),
         };
         let read = kanban();
         assert_eq!(read.schema, expected);
@@ -1081,8 +1486,8 @@ name = "lock"
                 "@acme/kanban",
                 Shape::Companion
             ),
-            "declares kinds, actions, values or withables, but its shape is `companion`; \
-             only a `provider` provides them"
+            "declares kinds, actions, values, withables or handle types, but its shape is \
+             `companion`; only a `provider` provides them"
         );
         assert_eq!(
             problem_as(
@@ -1090,8 +1495,17 @@ name = "lock"
                 "@acme/kanban",
                 Shape::ConfPack
             ),
-            "declares kinds, actions, values or withables, but its shape is `conf-pack`; \
-             only a `provider` provides them"
+            "declares kinds, actions, values, withables or handle types, but its shape is \
+             `conf-pack`; only a `provider` provides them"
+        );
+        assert_eq!(
+            problem_as(
+                &handle("Card", &[("title", "string")]),
+                "@examples/web_ui",
+                Shape::Companion
+            ),
+            "declares kinds, actions, values, withables or handle types, but its shape is \
+             `companion`; only a `provider` provides them"
         );
         assert_eq!(
             problem("[config]\n"),
@@ -1254,21 +1668,17 @@ name = "lock"
     #[test]
     fn a_trigger_kind_cannot_redeclare_a_service_key() {
         assert_eq!(
-            problem(&kind(
-                "card",
-                "trigger",
-                &setting("work_dir", "type = \"string\"")
-            )),
+            problem(&trigger("card", &setting("work_dir", "type = \"string\""))),
             "declares `work_dir` on kind `card`, a key every service has (lang-v2 §12.1); a \
              trigger kind cannot redeclare it"
         );
+        // `on_start` is the base service's slot, however it is passed (§12.1).
         assert_eq!(
-            problem(&kind(
+            problem(&trigger(
                 "card",
-                "trigger",
-                "[[kind.hook]]\nname = \"on_run\"\nwhen = \"pre\"\n"
+                &slot("on_start", "pre", &[("run", "afkd.Run")])
             )),
-            "declares `on_run` on kind `card`, a key every service has (lang-v2 §12.1); a \
+            "declares `on_start` on kind `card`, a key every service has (lang-v2 §12.1); a \
              trigger kind cannot redeclare it"
         );
     }
@@ -1284,32 +1694,51 @@ name = "lock"
     }
 
     #[test]
-    fn kinds_actions_values_and_withables_share_one_namespace() {
+    fn kinds_actions_values_withables_and_handle_types_share_one_namespace() {
         let value = |name: &str| format!("[[value]]\nname = \"{name}\"\ntype = \"string\"\n");
         let withable = |name: &str| format!("[[withable]]\nname = \"{name}\"\n");
         let cases = [
             (
-                kind("move_to", "trigger", "") + &action("move_to", ""),
+                trigger("move_to", "") + &action("move_to", ""),
                 "declares `move_to` as both a kind and an action; a plugin's kinds, actions, \
-                 values and withables share one namespace",
+                 values, withables and handle types share one namespace",
             ),
             (
                 kind("me", "worker", "") + &value("me"),
-                "declares `me` as both a kind and a value; a plugin's kinds, actions, values \
-                 and withables share one namespace",
+                "declares `me` as both a kind and a value; a plugin's kinds, actions, values, \
+                 withables and handle types share one namespace",
             ),
             (
                 action("move_to", "") + &value("move_to"),
                 "declares `move_to` as both an action and a value; a plugin's kinds, actions, \
-                 values and withables share one namespace",
+                 values, withables and handle types share one namespace",
             ),
             (
                 action("lock", "") + &withable("lock"),
                 "declares `lock` as both an action and a withable; a plugin's kinds, actions, \
-                 values and withables share one namespace",
+                 values, withables and handle types share one namespace",
             ),
             (
-                kind("card", "trigger", "") + &kind("card", "worker", ""),
+                handle("Card", &[]) + &trigger("Card", ""),
+                "declares `Card` as both a handle type and a kind; a plugin's kinds, actions, \
+                 values, withables and handle types share one namespace",
+            ),
+            (
+                handle("Card", &[]) + &action("Card", ""),
+                "declares `Card` as both a handle type and an action; a plugin's kinds, \
+                 actions, values, withables and handle types share one namespace",
+            ),
+            (
+                handle("Card", &[]) + &value("Card"),
+                "declares `Card` as both a handle type and a value; a plugin's kinds, \
+                 actions, values, withables and handle types share one namespace",
+            ),
+            (
+                handle("Card", &[]) + &handle("Card", &[("title", "string")]),
+                "declares handle type `Card` twice",
+            ),
+            (
+                trigger("card", "") + &kind("card", "worker", ""),
                 "declares kind `card` twice",
             ),
         ];
@@ -1334,9 +1763,9 @@ name = "lock"
                 kind(
                     "fast",
                     "worker",
-                    "[[kind.hook]]\nname = \"on_done\"\nwhen = \"post\"\n",
+                    &slot("on_run", "", &[("run", "afkd.Run")]),
                 ),
-                "declares a hook on worker kind `fast`; only a trigger kind has hooks",
+                "declares a slot on worker kind `fast`; only a trigger kind has slots",
             ),
             (
                 kind(
@@ -1362,47 +1791,357 @@ name = "lock"
     }
 
     #[test]
-    fn hooks_start_on_and_run_pre_or_post() {
-        let hook = |name: &str, when: &str| {
-            kind(
-                "card",
-                "trigger",
-                &format!("[[kind.hook]]\nname = \"{name}\"\nwhen = \"{when}\"\n"),
-            )
-        };
+    fn slots_start_on_and_run_pre_or_post_the_run_or_are_on_run() {
+        let run = [("run", "afkd.Run")];
         assert_eq!(
-            problem(&hook("claimed", "pre")),
-            "declares hook `claimed` on kind `card`, which does not start `on_`; every hook \
+            problem(&trigger("card", &slot("claimed", "pre", &run))),
+            "declares slot `claimed` on kind `card`, which does not start `on_`; every slot \
              does"
         );
         assert_eq!(
-            problem(&hook("on_claim", "during")),
-            "declares hook `on_claim` on kind `card` with `when = \"during\"`; a hook runs \
-             `\"pre\"` or `\"post\"` the run"
+            problem(&trigger("card", &slot("on_claim", "during", &run))),
+            "declares slot `on_claim` on kind `card` with `when = \"during\"`; a slot other \
+             than `on_run` runs `\"pre\"` or `\"post\"` the run"
         );
+        assert_eq!(
+            problem(&trigger("card", &slot("on_claim", "", &run))),
+            "declares slot `on_claim` on kind `card` with no `when`; a slot other than \
+             `on_run` runs `\"pre\"` or `\"post\"` the run"
+        );
+        assert_eq!(
+            problem(&kind("card", "trigger", &slot("on_run", "pre", &run))),
+            "declares slot `on_run` on kind `card` with a `when`; `on_run` is the run itself"
+        );
+        assert_eq!(
+            problem(&trigger("card", &setting("on_claim", "type = \"string\""))),
+            "declares setting `on_claim` on kind `card`, which starts `on_`; a name starting \
+             `on_` is a slot, declared as `[[kind.slot]]`"
+        );
+        let run_post = [("run", "afkd.Run"), ("outcome", "afkd.Outcome")];
+        let twice = trigger(
+            "card",
+            &(setting("board", "type = \"string\"")
+                + &slot("on_done", "post", &run_post)
+                + &slot("on_done", "post", &run_post)),
+        );
+        assert_eq!(problem(&twice), "declares `on_done` on kind `card` twice");
+        let twice = trigger("card", &slot("on_run", "", &run));
+        assert_eq!(problem(&twice), "declares `on_run` on kind `card` twice");
+        let twice = trigger(
+            "card",
+            &(setting("board", "type = \"string\"") + &setting("board", "type = \"int\"")),
+        );
+        assert_eq!(problem(&twice), "declares `board` on kind `card` twice");
+    }
+
+    #[test]
+    fn handle_types_are_declared_with_their_fields() {
+        let read = read(
+            &format!(
+                "{HEADER}{}",
+                handle(
+                    "Card",
+                    &[
+                        ("title", "string"),
+                        ("labels", "list[string]"),
+                        ("votes", "int")
+                    ]
+                )
+            ),
+            "@acme/kanban",
+            Shape::Provider,
+        )
+        .expect("a handle type reads");
+        let int = ValueType::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        };
+        assert_eq!(
+            read.schema.handles,
+            BTreeMap::from([(
+                "Card".into(),
+                HandleSchema {
+                    fields: BTreeMap::from([
+                        ("labels".into(), ValueType::list(ValueType::string())),
+                        ("title".into(), ValueType::string()),
+                        ("votes".into(), int),
+                    ]),
+                }
+            )])
+        );
+        assert!(read.listing.is_empty(), "a handle type is no listed row");
+
+        let cases = [
+            (
+                handle("Card", &[("id", "int")]),
+                "declares field `id` on handle `Card`, which every handle has; a handle type \
+                 declares only the fields beyond id and key",
+            ),
+            (
+                handle("Card", &[("key", "string")]),
+                "declares field `key` on handle `Card`, which every handle has; a handle type \
+                 declares only the fields beyond id and key",
+            ),
+            (
+                handle("Card", &[("title", "string"), ("title", "int")]),
+                "declares field `title` on handle `Card` twice",
+            ),
+            (
+                handle("Card", &[("in", "string")]),
+                "declares field `in` on handle `Card`, which is a keyword; a keyword cannot \
+                 name a plugin's field",
+            ),
+            (
+                handle("Card", &[("list", "enum")]),
+                "declares field `list` on handle `Card` with type `enum`; a type is int, bool, \
+                 string, duration, list[T] or map[T]",
+            ),
+            (
+                handle("for", &[]),
+                "declares handle type `for`, which is a keyword; a keyword cannot name a \
+                 plugin's handle type",
+            ),
+            (
+                handle("Pull-Request", &[]),
+                "declares handle type `Pull-Request`, which is not an identifier \
+                 ([A-Za-z_][A-Za-z0-9_]*)",
+            ),
+        ];
+        for (tables, expected) in cases {
+            assert_eq!(problem(&tables), expected, "{tables}");
+        }
+    }
+
+    #[test]
+    fn a_slot_or_action_naming_an_undeclared_handle_type_is_refused() {
+        let card =
+            handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
+        let claiming = |body: &str| {
+            kind(
+                "card",
+                "trigger",
+                &format!(
+                    "claims = true\n{}{body}",
+                    slot("on_run", "", &[("run", "afkd.Run"), ("card", "Card")])
+                ),
+            )
+        };
+        let cases = [
+            (
+                claiming(&slot(
+                    "on_claim",
+                    "pre",
+                    &[("run", "afkd.Run"), ("card", "Crad")],
+                )),
+                "declares parameter `card` on slot `on_claim` on kind `card` with type `Crad`; \
+                 a slot parameter is afkd.Run, afkd.Outcome or a handle type it declares \
+                 (Card, Pull_Request)",
+            ),
+            (
+                claiming(&slot(
+                    "on_claim",
+                    "pre",
+                    &[("run", "Run"), ("card", "Card")],
+                )),
+                "declares parameter `run` on slot `on_claim` on kind `card` with type `Run`; a \
+                 slot parameter is afkd.Run, afkd.Outcome or a handle type it declares (Card, \
+                 Pull_Request)",
+            ),
+            (
+                action(
+                    "move_to",
+                    &param("card", "type = \"kanban.Card\"\nrequired = true"),
+                ),
+                "declares parameter `card` on action `move_to` with type `kanban.Card`; a type \
+                 is int, bool, string, duration, enum, list[T], map[T] or a handle type it \
+                 declares (Card, Pull_Request)",
+            ),
+            (
+                "[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"card\"\n\
+                 type = \"Issue\"\nrequired = true\n"
+                    .to_string(),
+                "declares parameter `card` on withable `lock` with type `Issue`; a type is \
+                 int, bool, string, duration, enum, list[T], map[T] or a handle type it \
+                 declares (Card, Pull_Request)",
+            ),
+        ];
+        for (tables, expected) in cases {
+            assert_eq!(problem(&format!("{card}{tables}")), expected, "{tables}");
+        }
+        // With no handle type declared, the slot names none and a param's types are the
+        // value types.
         assert_eq!(
             problem(&kind(
                 "card",
                 "trigger",
-                &setting("on_claim", "type = \"string\"")
+                &slot("on_run", "", &[("run", "afkd.Run"), ("card", "Card")])
             )),
-            "declares setting `on_claim` on kind `card`, which starts `on_`; a name starting \
-             `on_` is a hook, declared as `[[kind.hook]]`"
+            "declares parameter `card` on slot `on_run` on kind `card` with type `Card`; a slot \
+             parameter is afkd.Run, afkd.Outcome, or a handle type it declares, and it \
+             declares none"
         );
-        let twice = kind(
-            "card",
-            "trigger",
-            &(setting("board", "type = \"string\"")
-                + "[[kind.hook]]\nname = \"on_done\"\nwhen = \"post\"\n"
-                + "[[kind.hook]]\nname = \"on_done\"\nwhen = \"pre\"\n"),
+        assert_eq!(
+            problem(&action(
+                "move_to",
+                &param("card", "type = \"Card\"\nrequired = true")
+            )),
+            "declares parameter `card` on action `move_to` with type `Card`; a type is int, \
+             bool, string, duration, enum, list[T] or map[T]"
         );
-        assert_eq!(problem(&twice), "declares `on_done` on kind `card` twice");
-        let twice = kind(
-            "card",
-            "trigger",
-            &(setting("board", "type = \"string\"") + &setting("board", "type = \"int\"")),
+    }
+
+    #[test]
+    fn slots_are_passed_the_run_the_item_and_after_the_run_the_outcome() {
+        let handles =
+            handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
+        let run = ("run", "afkd.Run");
+        let card = ("card", "Card");
+        let outcome = ("outcome", "afkd.Outcome");
+        let on_run = slot("on_run", "", &[run, card]);
+        // A claiming kind `card`, its `on_run` passed a `Card`, holding `body`.
+        let claiming =
+            |body: &str| kind("card", "trigger", &format!("claims = true\n{on_run}{body}"));
+        let cases = [
+            (
+                claiming(&slot("on_claim", "pre", &[card])),
+                "declares slot `on_claim` on kind `card` taking (card: kanban.Card); afkd \
+                 passes a slot run before the run of a claiming kind (afkd.Run, its item's \
+                 handle)",
+            ),
+            (
+                claiming(&slot("on_claim", "pre", &[card, run])),
+                "declares slot `on_claim` on kind `card` taking (card: kanban.Card, run: \
+                 afkd.Run); afkd passes a slot run before the run of a claiming kind \
+                 (afkd.Run, its item's handle)",
+            ),
+            (
+                claiming(&slot("on_claim", "pre", &[run, card, outcome])),
+                "declares slot `on_claim` on kind `card` taking (run: afkd.Run, card: \
+                 kanban.Card, outcome: afkd.Outcome); afkd passes a slot run before the run of \
+                 a claiming kind (afkd.Run, its item's handle)",
+            ),
+            (
+                claiming(&slot("on_done", "post", &[run, card])),
+                "declares slot `on_done` on kind `card` taking (run: afkd.Run, card: \
+                 kanban.Card); afkd passes a slot run after the run of a claiming kind \
+                 (afkd.Run, its item's handle, afkd.Outcome)",
+            ),
+            (
+                kind("check", "trigger", &slot("on_run", "", &[run, card])),
+                "declares slot `on_run` on kind `check` taking (run: afkd.Run, card: \
+                 kanban.Card); afkd passes `on_run` of a kind that claims nothing (afkd.Run)",
+            ),
+            (
+                kind(
+                    "card",
+                    "trigger",
+                    &format!("claims = true\n{}", slot("on_run", "", &[run])),
+                ),
+                "declares slot `on_run` on kind `card` taking (run: afkd.Run); afkd passes \
+                 `on_run` of a claiming kind (afkd.Run, its item's handle)",
+            ),
+            (
+                kind(
+                    "card",
+                    "trigger",
+                    &format!("claims = true\n{}", slot("on_run", "", &[])),
+                ),
+                "declares slot `on_run` on kind `card` taking no parameters; afkd passes \
+                 `on_run` of a claiming kind (afkd.Run, its item's handle)",
+            ),
+            (
+                claiming(&slot(
+                    "on_merged",
+                    "post",
+                    &[run, ("pr", "Pull_Request"), outcome],
+                )),
+                "declares slot `on_merged` on kind `card` passed kanban.Pull_Request, and slot \
+                 `on_run` passed kanban.Card; every slot of a kind is passed its one item",
+            ),
+            (
+                kind("pr", "trigger", "claims = true\n"),
+                "declares trigger kind `pr` with no `on_run` slot; a trigger kind declares the \
+                 signature of each run slot, `on_run` included",
+            ),
+            (
+                claiming(&slot("on_claim", "pre", &[run, ("run", "Card")])),
+                "declares parameter `run` on slot `on_claim` on kind `card` twice",
+            ),
+            (
+                claiming(&slot("on_claim", "pre", &[("env", "afkd.Run"), card])),
+                "declares parameter `env` on slot `on_claim` on kind `card`, which is a \
+                 reserved word; a parameter cannot use one",
+            ),
+        ];
+        for (tables, expected) in cases {
+            assert_eq!(problem(&format!("{handles}{tables}")), expected, "{tables}");
+        }
+        // A stale `[[kind.hook]]` table is no slot, so its kind declares no `on_run`.
+        assert_eq!(
+            problem(&kind(
+                "card",
+                "trigger",
+                "[[kind.hook]]\nname = \"on_done\"\nwhen = \"post\"\n"
+            )),
+            "declares trigger kind `card` with no `on_run` slot; a trigger kind declares the \
+             signature of each run slot, `on_run` included"
         );
-        assert_eq!(problem(&twice), "declares `board` on kind `card` twice");
+    }
+
+    #[test]
+    fn a_handle_parameter_is_the_required_first_positional() {
+        let card = handle("Card", &[("title", "string")]);
+        let first = param("card", "type = \"Card\"\nrequired = true");
+        let cases = [
+            (
+                param("list", "type = \"string\"\nrequired = true") + &first,
+                "declares handle parameter `card` on action `move_to` after parameter `list`; \
+                 a handle parameter is the action's first, positional and required, with no \
+                 `default`: the item it acts on",
+            ),
+            (
+                first.clone() + &param("other", "type = \"Card\"\nrequired = true"),
+                "declares handle parameter `other` on action `move_to` after parameter `card`; \
+                 a handle parameter is the action's first, positional and required, with no \
+                 `default`: the item it acts on",
+            ),
+            (
+                param("card", "type = \"Card\"\nnamed_only = true"),
+                "declares handle parameter `card` on action `move_to` with `named_only`; a \
+                 handle parameter is the action's first, positional and required, with no \
+                 `default`: the item it acts on",
+            ),
+            (
+                param("card", "type = \"Card\"\ndefault = \"42\""),
+                "declares handle parameter `card` on action `move_to` with a `default`; a \
+                 handle parameter is the action's first, positional and required, with no \
+                 `default`: the item it acts on",
+            ),
+            (
+                param("card", "type = \"Card\""),
+                "declares handle parameter `card` on action `move_to` without `required`; a \
+                 handle parameter is the action's first, positional and required, with no \
+                 `default`: the item it acts on",
+            ),
+        ];
+        for (params, expected) in cases {
+            assert_eq!(
+                problem(&format!("{card}{}", action("move_to", &params))),
+                expected,
+                "{params}"
+            );
+        }
+        // The same rule holds a withable's.
+        assert_eq!(
+            problem(&format!(
+                "{card}[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"ttl\"\n\
+                 type = \"duration\"\nrequired = true\n[[withable.param]]\nname = \"card\"\n\
+                 type = \"Card\"\nrequired = true\n"
+            )),
+            "declares handle parameter `card` on withable `lock` after parameter `ttl`; a \
+             handle parameter is the withable's first, positional and required, with no \
+             `default`: the item it acts on"
+        );
     }
 
     #[test]

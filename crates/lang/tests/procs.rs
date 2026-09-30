@@ -274,7 +274,7 @@ checks :: proc(xs: list[string], path: string) {
     Review the tree. 日本語でも可。
     `
   notify("x")
-  kanban.comment("done")
+  kanban.archive("done")
   (sleep(1s))
   y := notify("x")
   z := sleep(1s)

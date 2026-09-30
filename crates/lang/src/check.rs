@@ -18,9 +18,11 @@
 //!   definition and kind): a value is typed against its key's type, and an empty `[ ]`
 //!   or `{ }` takes that type. A key the schema does not know, or a body whose kind is
 //!   not known, is typed for its own consistency only.
-//! - **Plugins are open.** A plugin's members and the return of its actions are
-//!   `Unknown`, and a plugin agent's reply has typed core fields only; the manifest
-//!   types the rest.
+//! - **Plugin actions bind against the manifest.** An action the plugin's schema
+//!   declares is bound like a std call and returns `afkd.Result`; its enum parameter is a
+//!   choice of its words, which takes a bare word, and every other parameter takes none.
+//!   An action the schema does not declare, a withable and a plugin's values stay open
+//!   (`Unknown`), and a plugin agent's reply has typed core fields only.
 //! - **Arguments bind by kind** (§6.6, §8.1): a parameter without `~` only
 //!   positionally, defaulted or not, and one with `~` only by name.
 //! - **Choices.** A plain string literal where a choice is wanted, or compared with a
@@ -39,8 +41,9 @@
 //!   are part of no run. That is judged where the call is written: a proc can hold a run
 //!   only when it was given one.
 //! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, and a
-//!   provider plugin's handle types, `kanban.Card`, whose fields are open until the
-//!   manifest types them.
+//!   provider plugin's handle types, `kanban.Card`, whose fields are `id` and `key`,
+//!   strings, and the ones its manifest declares. A handle type the manifest does not
+//!   declare is open.
 //! - **Structs (§5.8)** are nominal: a literal sets every field of its type once, each to
 //!   a value of the field's type, and a missing field has no default. A struct compares
 //!   with `==` when every field type does, recursively. Its fields are assignable where a
@@ -53,7 +56,7 @@
 //!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$` line
 //!   is not judged.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use crate::ast::{
@@ -68,7 +71,7 @@ use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Progr
 use crate::resolve::{
     flatten, identity, member_key, member_span, type_not_value, Resolved, Target, TopName,
 };
-use crate::schema::Schemas;
+use crate::schema::{or_list, CallSchema, ParamType, Schemas, ValueType, HANDLE_CORE};
 use crate::stdlib::{self, StdFn};
 use crate::suggest::nearest;
 use crate::types::{
@@ -241,12 +244,14 @@ enum Code<'a> {
     /// Not in code.
     None,
     /// A code slot: of this service when it is one and not templated, its index into
-    /// [`Checker::slots`] when it is a service's, and whether it is the base service's
-    /// `on_start` or `on_stop`, which no run is part of.
+    /// [`Checker::slots`] when it is a service's, whether it is the base service's
+    /// `on_start` or `on_stop`, which no run is part of, and whether it was written
+    /// without its parentheses, whose unknown names the resolver leaves to that error.
     Slot {
         service: Option<&'a ast::Decl>,
         slot: Option<usize>,
         base: bool,
+        no_parens: bool,
     },
     /// A proc's body, with its return type.
     Proc {
@@ -290,6 +295,18 @@ impl<'a> Scope<'a> {
         }
     }
 
+    /// Whether the walk is in a slot written without its parentheses, where an unknown
+    /// name may be a parameter it lacks.
+    fn no_parens(&self) -> bool {
+        matches!(
+            self.code,
+            Code::Slot {
+                no_parens: true,
+                ..
+            }
+        )
+    }
+
     fn local(&self, name: &str) -> Option<&Local<'a>> {
         self.frames
             .iter()
@@ -304,15 +321,43 @@ impl<'a> Scope<'a> {
 struct Pos {
     /// The operand of `with`, where a scope belongs.
     with_operand: bool,
-    /// A whole argument of a std namespace's function, where the resolver left an
-    /// unresolved bare word to this check.
-    std_arg: bool,
+    /// For a whole argument of a call whose unresolved bare words the resolver left to
+    /// this check, the note reporting one; `None` where a bare word is not reported.
+    bare_word: Option<&'static str>,
 }
 
 const VALUE: Pos = Pos {
     with_operand: false,
-    std_arg: false,
+    bare_word: None,
 };
+
+/// Whose rules an unresolved bare word passed as a whole argument falls under.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Words {
+    /// A proc's or prelude function's: the resolver reports it.
+    Resolver,
+    /// A std namespace function's, which takes no bare word.
+    Std,
+    /// A plugin action's, whose enum parameters take their words.
+    Action,
+}
+
+impl Words {
+    /// The note an unresolved bare word bound to `param`, or to no parameter, is reported
+    /// with; `None` where it is not reported.
+    fn note(self, param: Option<&SigParam>) -> Option<&'static str> {
+        match (self, param.map(|p| &p.ty)) {
+            (Words::Resolver, _) => None,
+            (Words::Std, _) => Some("std functions take no bare enum words"),
+            // Bound to no parameter, which is reported already; or an enum's word, which
+            // `bind` holds to its words.
+            (Words::Action, None | Some(ParamTy::Is(Type::Choice(_)))) => None,
+            (Words::Action, Some(_)) => {
+                Some("only an enum parameter of a plugin action takes a bare word")
+            }
+        }
+    }
+}
 
 /// Why a value is expected to have a type, for the note under a mismatch.
 enum Why<'s> {
@@ -331,7 +376,10 @@ enum Why<'s> {
 enum Callee<'a> {
     Proc(&'a ast::Decl),
     Std(&'static StdFn),
-    /// A plugin action, or a callee already reported: its arguments are only typed.
+    /// A plugin action its manifest declares.
+    Action(Rc<Signature>),
+    /// An undeclared plugin action, or a callee already reported: its arguments are only
+    /// typed.
     Open,
 }
 
@@ -573,6 +621,7 @@ impl<'a> Checker<'a> {
                     service,
                     slot: None,
                     base: false,
+                    no_parens: true,
                 };
                 self.in_code(sc, Site::Code, code, |this, sc| this.block(sc, block));
             }
@@ -581,6 +630,7 @@ impl<'a> Checker<'a> {
                     service,
                     slot: None,
                     base: false,
+                    no_parens: false,
                 };
                 let params = slot
                     .params
@@ -1421,7 +1471,7 @@ impl<'a> Checker<'a> {
                 inner,
                 expected,
                 Pos {
-                    std_arg: false,
+                    bare_word: None,
                     ..pos
                 },
             ),
@@ -1586,13 +1636,12 @@ impl<'a> Checker<'a> {
         }
         match self.lookup(sc.file, name) {
             None => {
-                // The resolver left a bare word here to the schema, which a std
-                // function does not have.
-                if pos.std_arg {
+                // The resolver left a bare word here to the schema, which this parameter
+                // does not take one from.
+                if let Some(note) = pos.bare_word.filter(|_| !sc.no_parens()) {
                     self.push(
                         sc.file,
-                        Diagnostic::error(span, format!("unknown name \"{name}\""))
-                            .note("std functions take no bare enum words"),
+                        Diagnostic::error(span, format!("unknown name \"{name}\"")).note(note),
                     );
                 }
                 Type::Unknown
@@ -2080,8 +2129,33 @@ impl<'a> Checker<'a> {
         };
         let field = name.name.as_str();
         let (found, fields): (Option<Type>, &[&str]) = match ty {
-            // A handle's fields are the manifest's to type.
-            Type::Unknown | Type::Handle { .. } => return (Type::Unknown, false),
+            Type::Unknown => return (Type::Unknown, false),
+            Type::Handle {
+                install,
+                name: handle,
+            } => {
+                // An undeclared handle type is open.
+                let Some(declared) = self
+                    .opts
+                    .schemas
+                    .plugin(install)
+                    .and_then(|schema| schema.handles.get(handle))
+                else {
+                    return (Type::Unknown, false);
+                };
+                if HANDLE_CORE.contains(&field) {
+                    return (Type::String, false);
+                }
+                if let Some(found) = declared.fields.get(field) {
+                    return (found.ty().unwrap_or(Type::Unknown), false);
+                }
+                let names: Vec<&str> = HANDLE_CORE
+                    .into_iter()
+                    .chain(declared.fields.keys().map(String::as_str))
+                    .collect();
+                self.push(sc.file, no_field(name.span, ty, field, &names));
+                return (Type::Unknown, false);
+            }
             Type::Map(item) => return ((**item).clone(), true),
             Type::Struct { .. } => {
                 let declared = self.struct_fields(ty).unwrap_or_default();
@@ -2266,7 +2340,7 @@ impl<'a> Checker<'a> {
             }
             Site::Code | Site::Setting => {}
         }
-        let (sig, std) = match self.callee(sc, callee) {
+        let (sig, std, words) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
                 if let Some(owner) = Self::owner(sc) {
                     self.calls.push((owner, key(decl)));
@@ -2298,9 +2372,16 @@ impl<'a> Checker<'a> {
                         return sig.ret.clone();
                     }
                 }
-                (sig, None)
+                (sig, None, Words::Resolver)
             }
-            Callee::Std(f) => (Rc::new(f.signature()), Some(f)),
+            Callee::Std(f) => {
+                let words = match f.ns {
+                    Some(_) => Words::Std,
+                    None => Words::Resolver,
+                };
+                (Rc::new(f.signature()), Some(f), words)
+            }
+            Callee::Action(sig) => (sig, None, Words::Action),
             Callee::Open => {
                 for arg in args {
                     self.expr(sc, &arg.value, None, VALUE);
@@ -2309,8 +2390,7 @@ impl<'a> Checker<'a> {
             }
         };
         let shown = self.text(sc.file, callee.span);
-        let std_arg = std.is_some_and(|f| f.ns.is_some());
-        let bound = self.bind(sc, expr.span, &sig, args, shown, std_arg);
+        let bound = self.bind(sc, expr.span, &sig, args, shown, words);
         if let Some(f) = std {
             self.std_rules(sc, f, &sig, &bound);
         }
@@ -2339,8 +2419,14 @@ impl<'a> Checker<'a> {
         let resolved = self.resolved;
         if let Some(target) = target {
             match (target, members.as_slice()) {
+                (Some(Target::Plugin), [(Member::Name(member), _)]) => {
+                    return match self.plugin_action(sc.file, root, &member.name) {
+                        Some(sig) => Callee::Action(sig),
+                        None => Callee::Open,
+                    };
+                }
                 // Undefined, a failed import, or a package, plugin or std namespace
-                // itself: the resolver's or the loader's. A plugin's action is open.
+                // itself: the resolver's or the loader's.
                 (None | Some(Target::Unknown | Target::Plugin), _)
                 | (Some(Target::Package(_) | Target::Std(_)), []) => return Callee::Open,
                 (Some(Target::Prelude(p)), []) => {
@@ -2411,6 +2497,22 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// What a call of action `action` of the plugin `root` names in `file` binds against,
+    /// when the plugin's manifest declares it (§16.3).
+    fn plugin_action(&self, file: FileId, root: &Expr, action: &str) -> Option<Rc<Signature>> {
+        let ExprKind::Name(name) = &root.kind else {
+            return None;
+        };
+        let plugin = self.resolved.files.get(&file)?.plugins.get(name)?;
+        let call = self
+            .opts
+            .schemas
+            .plugin(&plugin.install)?
+            .actions
+            .get(action)?;
+        Some(Rc::new(action_sig(call)))
+    }
+
     /// §12.6: a proc taking an `afkd.Run`, called at `callee` in base slot `slot`.
     fn run_outside_a_run(&mut self, sc: &Scope<'a>, callee: &'a Expr, slot: usize) {
         let shown = self.text(sc.file, callee.span);
@@ -2471,7 +2573,7 @@ impl<'a> Checker<'a> {
         sig: &Signature,
         args: &'a [Arg],
         shown: &str,
-        std_arg: bool,
+        words: Words,
     ) -> Vec<Option<&'a Arg>> {
         let params = &sig.params;
         let mut bound: Vec<Option<&'a Arg>> = vec![None; params.len()];
@@ -2479,7 +2581,6 @@ impl<'a> Checker<'a> {
             .filter(|&i| !params[i].named_only)
             .collect();
         let (mut next, mut named) = (0, false);
-        let pos = Pos { std_arg, ..VALUE };
         for arg in args {
             let slot = match &arg.name {
                 None => {
@@ -2563,12 +2664,23 @@ impl<'a> Checker<'a> {
                 }
             };
             let Some(i) = slot else {
+                let pos = Pos {
+                    bare_word: words.note(None),
+                    ..VALUE
+                };
                 self.expr(sc, &arg.value, None, pos);
                 continue;
             };
             bound[i] = Some(arg);
             let param = &params[i];
+            let pos = Pos {
+                bare_word: words.note(Some(param)),
+                ..VALUE
+            };
             match &param.ty {
+                ParamTy::Is(Type::Choice(choices)) if words == Words::Action => {
+                    self.enum_arg(sc, &arg.value, param, choices, shown);
+                }
                 ParamTy::Is(ty) => {
                     self.expect(
                         sc,
@@ -2616,6 +2728,37 @@ impl<'a> Checker<'a> {
             );
         }
         bound
+    }
+
+    /// Argument `value` of plugin action `callee`'s enum parameter `param` (§5.2): a bare
+    /// word, which must be one of `choices`, or a value of the choice.
+    fn enum_arg(
+        &mut self,
+        sc: &mut Scope<'a>,
+        value: &'a Expr,
+        param: &SigParam,
+        choices: &BTreeSet<String>,
+        callee: &str,
+    ) {
+        if let ExprKind::Name(word) = &value.kind {
+            if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word).is_none() {
+                if !choices.contains(word) && !sc.no_parens() {
+                    let name = &param.name;
+                    let words: Vec<String> = choices.iter().cloned().collect();
+                    let spellings: Vec<&str> = words.iter().map(String::as_str).collect();
+                    let mut diag =
+                        Diagnostic::error(value.span, format!("{name} has no value \"{word}\""));
+                    if let Some(near) = nearest(word, &spellings) {
+                        diag = diag.hint(format!("did you mean \"{near}\"?"));
+                    }
+                    let diag = diag.note(format!("{name} takes {}", or_list(&words)));
+                    self.push(sc.file, diag);
+                }
+                return;
+            }
+        }
+        let expected = Type::Choice(choices.clone());
+        self.expect(sc, value, &expected, VALUE, Why::Param { param, callee });
     }
 
     /// The rules std functions add to their signatures (§14.1, §14.3, §14.4).
@@ -2909,6 +3052,43 @@ fn is_literal(expr: &Expr) -> bool {
             | ExprKind::Map(_)
             | ExprKind::StructLit { .. }
     )
+}
+
+/// What a call of the plugin action the manifest declares as `call` binds against
+/// (§16.3): its parameters as declared, and an `afkd.Result`.
+fn action_sig(call: &CallSchema) -> Signature {
+    let params = call
+        .params
+        .iter()
+        .map(|param| SigParam {
+            name: param.name.clone(),
+            ty: ParamTy::Is(match &param.ty {
+                ParamType::Value(ty) => value_type(ty),
+                ParamType::Handle(ty) => ty.clone(),
+            }),
+            named_only: param.named_only,
+            presence: match (param.required, &param.default) {
+                (true, _) => Presence::Required,
+                (false, Some(_)) => Presence::Default,
+                (false, None) => Presence::Optional,
+            },
+            at: None,
+        })
+        .collect();
+    Signature {
+        params,
+        ret: Some(Type::Result),
+    }
+}
+
+/// The checked type of a plugin parameter of type `ty`: an enum is a choice of its words.
+fn value_type(ty: &ValueType) -> Type {
+    match ty {
+        ValueType::Enum(words) => Type::Choice(words.iter().cloned().collect()),
+        ValueType::List(item) => Type::List(Box::new(value_type(item))),
+        ValueType::Map(item, _) => Type::Map(Box::new(value_type(item))),
+        ty => ty.ty().unwrap_or(Type::Unknown),
+    }
 }
 
 /// `Repo has no field "pth"` at `span`, with the nearest of the struct's `fields`, or

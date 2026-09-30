@@ -154,6 +154,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
             service: running,
             slot,
             base: sig.timing == Timing::Base,
+            no_parens: written.is_none(),
         };
         self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
             sc.frames.push(params);

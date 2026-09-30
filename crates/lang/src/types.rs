@@ -9,8 +9,8 @@
 //!
 //! Every built-in type lives in `afkd` (§5.1): [`Type::afkd`] maps the names. What a
 //! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
-//! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`], whose fields stay open
-//! until the plugin's manifest declares them.
+//! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`], whose fields are `id`, `key`
+//! and the ones the plugin's manifest declares.
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Choices.** A choice value is a string (§5.2): a choice fits `string` and a
@@ -67,8 +67,8 @@ pub enum Type {
     Outcome,
     /// `afkd.Webhook_Request`: what a webhook's `on_run` receives (§13.6).
     WebhookRequest,
-    /// A plugin's handle type, such as `kanban.Card`: opaque, its fields open until the
-    /// manifest declares them.
+    /// A plugin's handle type, such as `kanban.Card`: opaque, its fields `id`, `key` and
+    /// the manifest's.
     Handle {
         /// The plugin's install name, `@scope/name`.
         install: String,
@@ -408,8 +408,8 @@ fn is_plugin_kind(kind: &str) -> bool {
     !matches!(kind, "claude" | "codex")
 }
 
-/// What a call binds its arguments against: a proc's, a prelude function's or a std
-/// function's parameters (§6.6, §8.1, §14).
+/// What a call binds its arguments against: a proc's, a prelude function's, a std
+/// function's or a plugin action's parameters (§6.6, §8.1, §14, §16.3).
 #[derive(Debug, Clone)]
 pub(crate) struct Signature {
     /// The parameters, in order.
@@ -451,7 +451,7 @@ pub(crate) enum Presence {
     Required,
     /// It has a default.
     Default,
-    /// A std parameter that is absent when left out (§14.1).
+    /// A std or plugin action parameter that is absent when left out (§14.1, §16.3).
     Optional,
 }
 
