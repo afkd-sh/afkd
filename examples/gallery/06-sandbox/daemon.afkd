@@ -1,0 +1,56 @@
+// 06 — Reusable sandbox: a `with sandbox` region + the whole-service `sandbox` setting
+//
+// A `sandbox` names a confinement policy once; it is then APPLIED in one of two ways,
+// both the same mechanism:
+//   with sandbox(NAME) { ... }   wrap a REGION: every command and agent inside runs confined.
+//   sandbox NAME                 a whole-service SETTING: confines every slot of the
+//                                service (`on_start`, `on_run`, `on_stop`) the same way.
+// There is no agent or per-call sandbox setting; confinement is only ever a scope.
+//
+// The policy keys are intent vocabulary (`network none|loopback|host` and the
+// `read_only`/`read_write` paths), enforced by whichever platform backend afkd
+// selects. Paths MUST be absolute. Every sandbox also binds the run's own scratch
+// dir read-write, so it is never listed.
+//
+// Note: a config that uses a sandbox is also what `afkd doctor` reads a host-readiness
+// probe from (it must find a confinement backend). The probe is DERIVED from this
+// usage; there is no `needs`/`requires` keyword to declare it.
+
+package main
+
+repo_only :: sandbox {
+  network    none                      // no network: maximum defense-in-depth
+  read_write [ "/path/to/repo" ]       // the working tree is writable
+  read_only  [ "/usr", "/etc/ssl" ]    // toolchain + TLS roots visible, not writable
+}
+
+// Region form: confine just the build, leaving the rest of the run unconfined.
+build_release :: service(interval) {
+  every 6h
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    with sandbox(repo_only) {
+      $ cargo build --release
+    }
+    $ ./scripts/upload-release.sh
+  }
+}
+
+// Whole-service form: `sandbox repo_only` confines every slot of this service, so
+// `on_start` and `on_run` below both run under the policy without a `with`.
+audit_deps :: service(interval) {
+  every 12h
+
+  work_dir "/path/to/repo"
+  sandbox  repo_only
+
+  on_start() {
+    $ cargo fetch
+  }
+
+  on_run() {
+    $ cargo audit
+  }
+}

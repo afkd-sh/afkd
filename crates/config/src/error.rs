@@ -2250,7 +2250,7 @@ impl ConfigError {
                 "Valid scopes: global, overview, output, info, confirm".to_string()
             }
             ConfigError::KeyUnknownAction { .. } => {
-                "See examples/keys.conf for the actions each scope binds".to_string()
+                "See examples/tour/top.afkd for the actions each scope binds".to_string()
             }
             ConfigError::KeyUnknownToken { .. } => {
                 "Use a named key (up/enter/…), a printable char, or ctrl-<key>".to_string()

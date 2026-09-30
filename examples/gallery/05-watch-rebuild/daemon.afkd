@@ -1,0 +1,35 @@
+// 05 — Filesystem watch
+//
+// `fswatch` runs on filesystem changes under one or more `paths`. A relative entry
+// resolves against `work_dir`; an absolute one is used as written. Reach for it to
+// rebuild, re-test, or re-lint the moment a source file changes: an edit/save loop
+// instead of a clock.
+//
+// Depth is the `match` glob's job (`*.md` is top-level only, `**/*.md` is any
+// depth), so there is no `recursive` key. `events` selects which changes count,
+// `ignore` excludes paths, and `debounce` collapses a burst of saves into one run
+// once the tree falls quiet. The run slot receives the paths that changed.
+
+package main
+
+rebuild_docs :: service(fswatch) {
+  // An entry may name a single FILE as well as a directory: `README.md` here is
+  // matched by `match` on its own name, and afkd watches its containing folder so
+  // an editor's save-and-rename does not kill the watch.
+  paths    [ "docs", "README.md" ]            // relative to work_dir; may be absolute
+  events   [ create, modify ]                 // new or changed files, not deletes
+  match    [ "**/*.md" ]                      // only markdown, at any depth
+  ignore   [ "**/node_modules/**", "*.tmp" ]
+  debounce 500ms                              // run once the tree is quiet for 500ms
+
+  work_dir "/path/to/repo"
+
+  // `changes` lists every path that passed the filters in the window that started
+  // this run, relative to work_dir, sorted. A run started by hand gets an empty list.
+  on_run(run, changes) {
+    for path in changes {
+      $ echo changed: #{path}
+    }
+    $ make docs
+  }
+}

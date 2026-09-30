@@ -2973,186 +2973,138 @@ mod tests {
         );
     }
 
-    /// One shipped example config and the contract it must honour. Keep in
-    /// lockstep with the files under `examples/` — `every_shipped_example_config_is_a_tested_contract`
-    /// asserts the directory and this table name the same set, so a newly shipped
-    /// `.conf` that is not listed here fails the build (the data-driven
-    /// guarantee). The trigger kinds are read verbatim from each file's
-    /// `trigger <kind>` token, the same word the model stores (`*_KIND` above).
+    /// One shipped example: the entry file of a config tree under `examples/`, and the
+    /// trigger kind of each service it loads. Keep in lockstep with the tree —
+    /// `every_shipped_example_config_is_a_tested_contract` asserts the `daemon.afkd`
+    /// files on disk and this table name the same set, so a newly shipped example that
+    /// is not listed here fails the build. The kinds are the lowered model's, so a
+    /// `manual` service reads `"none"`.
     struct ExpectedConfig {
-        /// Path relative to the `examples/` root (e.g. `"afkd.conf"`,
-        /// `"gallery/02-interval-job.conf"`).
-        file: &'static str,
-        disposition: Disposition,
+        /// The entry file, relative to the `examples/` root (e.g.
+        /// `"gallery/02-interval-job/daemon.afkd"`).
+        entry: &'static str,
+        /// The trigger kind of each service the tree loads, in load order.
+        kinds: &'static [&'static str],
     }
 
-    /// What a shipped `.conf` is, and so which assertions apply to it.
-    enum Disposition {
-        /// Declares ≥1 service: the expected trigger kind of each service, in
-        /// declaration order (the load-bearing per-service assertion).
-        Standalone(&'static [&'static str]),
-        /// No service; designed to be `include`d. Asserted to load and to be
-        /// spliced into its including config.
-        Fragment {
-            /// The standalone config (relative to the examples root) that
-            /// `include`s this fragment and into which it must splice.
-            included_by: &'static str,
-        },
-        /// A full **reference dump** a user reads and copies from: it loads and
-        /// validates clean, declares **no** service, and is `include`d by no one.
-        /// `keys.conf` is the first of the class (it documents every keybinding at
-        /// its default); asserted to load, validate, and be service-less.
-        Reference,
-    }
-
-    /// Every config shipped under `examples/`, with the contract it must honour.
+    /// Every config tree shipped under `examples/`, with the services it must load.
     /// This is the single source of truth for *what we ship and expect*; the
     /// directory walk in the test is checked against it, so an added or removed
-    /// file is caught. The ADR rationale once carried by the per-file example
-    /// tests now lives here:
-    /// - `afkd.conf` (`include`s `agents.conf`) is the canonical service set
-    ///   spanning the braced-lifecycle trigger kinds (ADR-0006 Q-2: braced lifecycle
-    ///   form). `monthly` (ADR-0048) is exercised by `gallery/19-monthly-report.conf`
-    ///   rather than added here.
-    /// - `gallery/08-service-lifecycle.conf` exercises the migrated
-    ///   `delete_file "…" { force true }` idiom and an `if`-guarded `init`
-    ///   (ADR-0033 §6).
+    /// example is caught. Which *files* each tree reads is the binary's to prove:
+    /// `crates/cli/tests/e2e_validate.rs` holds every `.afkd` under `examples/` to a
+    /// clean `afkd validate` that reached it.
     const SHIPPED_EXAMPLES: &[ExpectedConfig] = &[
         ExpectedConfig {
-            file: "afkd.conf",
-            disposition: Disposition::Standalone(&[
-                "interval", "interval", "daily", "hourly", "fswatch",
-            ]),
+            // The tour: one service per clock and watch kind, plus the `agents`
+            // package it imports. `monthly` is exercised by lesson 19 instead.
+            entry: "tour/daemon.afkd",
+            kinds: &["interval", "interval", "daily", "hourly", "fswatch"],
         },
         ExpectedConfig {
-            file: "agents.conf",
-            disposition: Disposition::Fragment {
-                included_by: "afkd.conf",
-            },
+            entry: "gallery/02-interval-job/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "keys.conf",
-            disposition: Disposition::Reference,
+            entry: "gallery/03-daily-schedule/daemon.afkd",
+            kinds: &["daily"],
         },
         ExpectedConfig {
-            file: "gallery/02-interval-job.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/04-hourly-window/daemon.afkd",
+            kinds: &["hourly"],
         },
         ExpectedConfig {
-            file: "gallery/03-daily-schedule.conf",
-            disposition: Disposition::Standalone(&["daily"]),
+            entry: "gallery/05-watch-rebuild/daemon.afkd",
+            kinds: &["fswatch"],
         },
         ExpectedConfig {
-            file: "gallery/04-hourly-window.conf",
-            disposition: Disposition::Standalone(&["hourly"]),
+            entry: "gallery/06-sandbox/daemon.afkd",
+            kinds: &["interval", "interval"],
         },
         ExpectedConfig {
-            file: "gallery/05-watch-rebuild.conf",
-            disposition: Disposition::Standalone(&["fswatch"]),
+            entry: "gallery/07-worktree/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/06-sandbox.conf",
-            disposition: Disposition::Standalone(&["interval", "interval"]),
+            entry: "gallery/08-service-lifecycle/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/07-worktree.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/09-agent-permissions/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/08-service-lifecycle.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/10-shared-proc/daemon.afkd",
+            kinds: &["daily", "fswatch"],
         },
         ExpectedConfig {
-            file: "gallery/09-named-agent-override.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/12-import/daemon.afkd",
+            kinds: &["daily"],
         },
         ExpectedConfig {
-            file: "gallery/10-shared-workflow.conf",
-            disposition: Disposition::Standalone(&["daily", "fswatch"]),
+            entry: "gallery/13-environment/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/12-include.conf",
-            disposition: Disposition::Standalone(&["daily"]),
+            entry: "gallery/14-parallel/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/shared-agents.conf",
-            disposition: Disposition::Fragment {
-                included_by: "gallery/12-include.conf",
-            },
+            entry: "gallery/15-background-service/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/13-environment.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/16-control-flow/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/14-parallel.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/19-monthly-report/daemon.afkd",
+            kinds: &["monthly", "monthly", "monthly"],
         },
         ExpectedConfig {
-            file: "gallery/15-background-service.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/20-self-update/daemon.afkd",
+            kinds: &["interval", "fswatch"],
         },
         ExpectedConfig {
-            file: "gallery/16-control-flow.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/21-webhook-doorbell/daemon.afkd",
+            kinds: &["webhook"],
         },
         ExpectedConfig {
-            file: "gallery/19-monthly-report.conf",
-            disposition: Disposition::Standalone(&["monthly", "monthly", "monthly"]),
+            entry: "gallery/22-on-demand/daemon.afkd",
+            kinds: &["none"],
         },
         ExpectedConfig {
-            file: "gallery/20-self-update.conf",
-            disposition: Disposition::Standalone(&["interval", "fswatch"]),
+            // The two managed services come before the `manual` controller that
+            // drives them by name, so the lesson defines every name above its use.
+            entry: "gallery/23-service-control/daemon.afkd",
+            kinds: &["interval", "interval", "none"],
         },
         ExpectedConfig {
-            file: "gallery/21-webhook-doorbell.conf",
-            disposition: Disposition::Standalone(&["webhook"]),
-        },
-        ExpectedConfig {
-            file: "gallery/22-on-demand.conf",
-            disposition: Disposition::Standalone(&["none"]),
-        },
-        ExpectedConfig {
-            // The two managed services are declared before the `none` controller
-            // that drives them by name (`afkd_stop`/`afkd_start`/…, and `afkd_queue`
-            // for the lane they share), so the kinds below read
-            // `interval, interval, none` — the lesson defines every name above its
-            // first use.
-            file: "gallery/23-service-control.conf",
-            disposition: Disposition::Standalone(&["interval", "interval", "none"]),
-        },
-        ExpectedConfig {
-            file: "gallery/24-constants.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/24-constants/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
             // Three `interval` copies from the fixed `instances 3` block. The names are
             // pinned by `the_instances_gallery_expands_to_the_documented_names`.
-            file: "gallery/25-service-instances.conf",
-            disposition: Disposition::Standalone(&["interval", "interval", "interval"]),
+            entry: "gallery/25-service-instances/daemon.afkd",
+            kinds: &["interval", "interval", "interval"],
         },
         ExpectedConfig {
-            file: "gallery/26-file-guards.conf",
-            disposition: Disposition::Standalone(&["interval"]),
+            entry: "gallery/26-file-guards/daemon.afkd",
+            kinds: &["interval"],
         },
         ExpectedConfig {
-            file: "gallery/27-config-reload.conf",
-            disposition: Disposition::Standalone(&["fswatch"]),
+            entry: "gallery/27-config-reload/daemon.afkd",
+            kinds: &["fswatch"],
         },
         ExpectedConfig {
-            // The lesson declares no service of its own: both come from the
-            // `conf.d/` fragments its one patterned `include` expands, and the kinds
-            // below are therefore in **expansion** order — `10-backup.conf` before
-            // `20-report.conf`, byte-wise on the entry name. The fragments live one
-            // level down, so `discover_shipped_configs` (which walks `examples/` and
-            // `examples/gallery/` only) never sees them; this load covers them
-            // transitively, which is stronger than a `Fragment` row would be.
-            file: "gallery/28-drop-in-directory.conf",
-            disposition: Disposition::Standalone(&["daily", "interval"]),
+            // The entry declares no service of its own: both come from the `jobs`
+            // package its one import loads, so this load covers the package's files.
+            entry: "gallery/28-drop-in-directory/daemon.afkd",
+            kinds: &["daily", "interval"],
         },
         ExpectedConfig {
-            file: "gallery/29-queue-priority.conf",
-            disposition: Disposition::Standalone(&["interval", "fswatch", "none"]),
+            entry: "gallery/29-queue-priority/daemon.afkd",
+            kinds: &["interval", "fswatch", "none"],
         },
     ];
 
@@ -3160,114 +3112,28 @@ mod tests {
     /// same anchor the example tests have always used.
     const EXAMPLES_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
-    /// Collect every `.conf` under `examples/` and `examples/gallery/` as paths
-    /// relative to the examples root (e.g. `"afkd.conf"`,
-    /// `"gallery/02-interval-job.conf"`). Two explicit dirs, not a deep recursive
-    /// walker: the gallery is the only subdir today, and a new subdir is itself a
-    /// structural change worth a deliberate test edit. Non-`.conf` files (today
-    /// `README.md`) are filtered out by extension, so they are never treated as
-    /// configs.
+    /// Every entry file (`daemon.afkd`) under `examples/`, as a path relative to the
+    /// examples root (e.g. `"gallery/02-interval-job/daemon.afkd"`). The walk is
+    /// recursive, so a lesson in a new directory is found without a test edit, and it
+    /// skips `plugins/`, which holds an installable plugin rather than a config.
     fn discover_shipped_configs() -> std::collections::BTreeSet<String> {
-        fn conf_files(dir: &Path, prefix: &str, out: &mut std::collections::BTreeSet<String>) {
+        fn walk(dir: &Path, root: &Path, out: &mut std::collections::BTreeSet<String>) {
             for entry in std::fs::read_dir(dir).expect("examples dir is readable") {
                 let path = entry.expect("dir entry").path();
-                if path.extension().and_then(|e| e.to_str()) == Some("conf") {
-                    let name = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .expect("utf-8 name");
-                    out.insert(format!("{prefix}{name}"));
+                if path.is_dir() {
+                    if path != root.join("plugins") {
+                        walk(&path, root, out);
+                    }
+                } else if path.file_name().and_then(|n| n.to_str()) == Some("daemon.afkd") {
+                    let relative = path.strip_prefix(root).expect("under the examples root");
+                    out.insert(relative.to_str().expect("utf-8 path").to_string());
                 }
             }
         }
         let root = Path::new(EXAMPLES_ROOT);
         let mut found = std::collections::BTreeSet::new();
-        conf_files(root, "", &mut found);
-        conf_files(&root.join("gallery"), "gallery/", &mut found);
+        walk(root, root, &mut found);
         found
-    }
-
-    /// Count the leaf **action** steps reachable from `steps` for one run:
-    /// descend every nested body (`repeat`/`if`/`in_worktree`/`in_env`/
-    /// `in_parallel`/`in_sandbox`) and follow each `run_workflow` target once
-    /// (guarded by `seen_workflows`, so a workflow cycle terminates), tallying
-    /// every action leaf — `run_agent`/`run_workflow`/`run_cmd`/`path_exists`/
-    /// `is_file`/`is_dir`/`delete_file`/`delete_dir`/`create_dir`/`sleep`/`break`. Mirrors
-    /// [`collect_reachable_refs`]' shape; the contract test asserts this is `> 0`
-    /// for every shipped service, making "non-empty reachable step set" an
-    /// explicit, structural guarantee rather than an incidental one. The
-    /// exhaustive `match` (no `_` arm) makes a newly added `Step` variant a
-    /// compile error here, so the walk cannot silently miss a new step shape.
-    fn count_reachable_action_steps<'a>(
-        steps: &'a [Step],
-        config: &'a Config,
-        seen_workflows: &mut Vec<&'a str>,
-    ) -> usize {
-        let mut count = 0;
-        for step in steps {
-            match step {
-                Step::RunAgent { .. }
-                | Step::RunCmd { .. }
-                | Step::PathExists { .. }
-                | Step::IsFile { .. }
-                | Step::IsDir { .. }
-                | Step::DeleteFile { .. }
-                | Step::DeleteDir { .. }
-                | Step::CreateDir { .. }
-                // A `run_plugin` is an action leaf like `run_cmd`: it dispatches a verb
-                // to a plugin, so a body whose only step is one is not empty.
-                | Step::RunPlugin { .. }
-                | Step::Sleep { .. }
-                | Step::Break { .. }
-                // `afkd_quit` is a terminal action leaf: `afkd_selfrestart`'s
-                // body is this step alone, and it must count as a non-empty action set
-                // (ADR-0049).
-                | Step::AfkdQuit { .. }
-                // `afkd_reload` is a terminal action leaf too: a service whose only body
-                // step reloads the config still has a non-empty action set (ADR-0028).
-                | Step::AfkdReload { .. }
-                // And `afkd_queue`: a service whose only body step sets a lane's width
-                // still has a non-empty action set (ADR-0052 §11).
-                | Step::AfkdQueue { .. }
-                // A per-service lifecycle verb is a terminal action leaf too: a service
-                // whose only body step is `afkd_stop self` has a non-empty action set
-                // (ADR-0052).
-                | Step::AfkdLifecycle { .. }
-                // `fail` is a terminal action leaf: a service whose only reachable
-                // step is a `fail` still has a non-empty action set (ADR-0039).
-                | Step::Fail { .. }
-                // A v2 code slot is one action leaf, its statements the evaluator's: a
-                // body that holds one is not empty.
-                | Step::Code { .. } => count += 1,
-                Step::RunWorkflow { name } => {
-                    count += 1;
-                    if !seen_workflows.contains(&name.as_str()) {
-                        seen_workflows.push(name);
-                        if let Some(wf) = config.workflows.iter().find(|w| &w.name == name) {
-                            count +=
-                                count_reachable_action_steps(&wf.steps, config, seen_workflows);
-                        }
-                    }
-                }
-                Step::If {
-                    body, else_body, ..
-                } => {
-                    count += count_reachable_action_steps(body, config, seen_workflows);
-                    count += count_reachable_action_steps(else_body, config, seen_workflows);
-                }
-                Step::InSandbox { body, .. }
-                | Step::Repeat { body, .. }
-                | Step::InWorktree { body, .. }
-                | Step::InEnv { body, .. }
-                | Step::InParallel { body }
-                // Dead post-expansion (a lowered `Config` holds no `foreach`); recurse
-                // the body for totality.
-                | Step::ForEach { body, .. } => {
-                    count += count_reachable_action_steps(body, config, seen_workflows);
-                }
-            }
-        }
-        count
     }
 
     #[test]
@@ -3277,7 +3143,7 @@ mod tests {
         // fixed count expands to `.0`-suffixed copies at load, copy 0 included, each
         // carrying both instance variables and no `pool`.
         let config = load(
-            format!("{EXAMPLES_ROOT}/gallery/25-service-instances.conf"),
+            format!("{EXAMPLES_ROOT}/gallery/25-service-instances/daemon.afkd"),
             &ProviderRegistry::builtin(),
         )
         .expect("the gallery example parses");
@@ -3295,547 +3161,60 @@ mod tests {
 
     #[test]
     fn every_shipped_example_config_is_a_tested_contract() {
-        // One authoritative, data-driven guard over EVERY config we ship under
-        // `examples/`. It subsumes the former per-file example/gallery validation
-        // tests (afkd.conf, the lifecycle gallery) by asserting
-        // a strict superset for those files — load + validate + per-service trigger
-        // kind — without leaving duplicated, drifting assertions. Hermetic: it only
+        // One authoritative, data-driven guard over EVERY config tree we ship under
+        // `examples/`: load + validate + per-service trigger kind. Hermetic: it only
         // reads in-repo files via CARGO_MANIFEST_DIR and constructs/drops config
-        // models; `load`/`validate` do no network, no spawn, no afkd-directory reads,
-        // no filesystem mutation.
+        // models; `load`/`validate` do no network, no spawn, no filesystem mutation.
 
-        // (1) Total coverage: the directory and the manifest must name the SAME
-        // set of `.conf` files. A new config slipped in untested, or a renamed /
-        // deleted one, fails here with the symmetric difference — the documented
-        // data-driven mechanism, and the reason adding an example costs one
-        // manifest line.
+        // (1) Total coverage: the directory and the manifest must name the SAME set of
+        // entry files. A new example slipped in untested, or a renamed / deleted one,
+        // fails here with the symmetric difference — the reason adding an example
+        // costs one manifest line.
         let on_disk = discover_shipped_configs();
         let in_manifest: std::collections::BTreeSet<String> = SHIPPED_EXAMPLES
             .iter()
-            .map(|e| e.file.to_string())
+            .map(|e| e.entry.to_string())
             .collect();
         let unlisted: Vec<&String> = on_disk.difference(&in_manifest).collect();
         let missing: Vec<&String> = in_manifest.difference(&on_disk).collect();
         assert!(
             unlisted.is_empty() && missing.is_empty(),
             "examples/ and SHIPPED_EXAMPLES disagree.\n  \
-             on disk but not in the manifest (a new config slipped in untested): {unlisted:?}\n  \
-             in the manifest but not on disk (a renamed/deleted config): {missing:?}"
+             on disk but not in the manifest (a new example slipped in untested): {unlisted:?}\n  \
+             in the manifest but not on disk (a renamed/deleted example): {missing:?}"
         );
 
-        // (2) Per-file contract, dispatched on disposition.
+        // (2) Per tree: loads and validates through the binary's load → build_services
+        // path (minus the supervisor), then the trigger kind per service, in load
+        // order. An `interval` silently lowered as `fswatch`, or a dropped/extra
+        // service, fails here.
         for entry in SHIPPED_EXAMPLES {
-            let path = format!("{EXAMPLES_ROOT}/{}", entry.file);
-            match &entry.disposition {
-                Disposition::Standalone(expected_kinds) => {
-                    // (2a) Loads + validates through the binary's load → build_services
-                    // path (minus the supervisor). `validate` Ok IS the no-dangling-
-                    // reference guarantee — undefined run_workflow/run_agent/in_sandbox
-                    // names are rejected at load time.
-                    let config = load(&path, &ProviderRegistry::builtin())
-                        .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
-                    validate(&path, &ProviderRegistry::builtin())
-                        .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
-
-                    // (2b) Trigger kind per service, in declaration order. An
-                    // `interval` silently parsed as `fswatch`, or a dropped/extra
-                    // service, fails here.
-                    let kinds: Vec<String> =
-                        service_plan(&config).map(|d| d.trigger_kind).collect();
-                    assert_eq!(
-                        kinds, *expected_kinds,
-                        "{} trigger kinds differ",
-                        entry.file
-                    );
-
-                    // (2c) Non-empty reachable per-run step set for every service.
-                    // The "no dangling references" half is carried by (2a); this is
-                    // the "non-empty" half.
-                    for service in &config.services {
-                        let mut seen = Vec::new();
-                        let reachable =
-                            count_reachable_action_steps(&service.on_trigger, &config, &mut seen);
-                        assert!(
-                            reachable > 0,
-                            "{} service `{}` has an empty reachable step set",
-                            entry.file,
-                            service.name
-                        );
-                    }
-                }
-                Disposition::Fragment { included_by } => {
-                    // Loads / parses.
-                    let frag = load(&path, &ProviderRegistry::builtin())
-                        .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
-                    // Is genuinely a fragment — confirms the classification rather
-                    // than trusting the manifest label, and documents why the
-                    // standalone per-service assertions are skipped.
-                    assert!(
-                        frag.services.is_empty(),
-                        "{} is labelled a fragment but declares services",
-                        entry.file
-                    );
-                    // Reachable via its including config: `include`ing it actually
-                    // splices the fragment in (the includer's full validation is
-                    // covered by its own standalone arm). Read the agent names from
-                    // the fragment itself, so nothing is hardcoded.
-                    let includer_path = format!("{EXAMPLES_ROOT}/{included_by}");
-                    let includer = load(&includer_path, &ProviderRegistry::builtin())
-                        .unwrap_or_else(|e| panic!("{included_by} parses: {e:?}"));
-                    for agent in &frag.agents {
-                        assert!(
-                            includer.agents.iter().any(|a| a.name == agent.name),
-                            "{included_by} does not include fragment agent `{}` from {}",
-                            agent.name,
-                            entry.file
-                        );
-                    }
-                }
-                Disposition::Reference => {
-                    // A full reference dump: loads + validates clean and declares no
-                    // service (it exists to be read/copied, not run). `keys.conf` is
-                    // the first — its keymap-equals-default guarantee is a dedicated
-                    // test (`shipped_keys_conf_lowers_to_the_default_keymap`).
-                    let config = load(&path, &ProviderRegistry::builtin())
-                        .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.file));
-                    validate(&path, &ProviderRegistry::builtin())
-                        .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.file));
-                    assert!(
-                        config.services.is_empty(),
-                        "{} is a reference dump but declares services",
-                        entry.file
-                    );
-                }
-            }
-        }
-    }
-
-    /// The six reference shapes the define-before-use guard recognizes.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    enum RefShape {
-        RunAgent,
-        RunWorkflow,
-        InSandbox,
-        /// The whole-service `sandbox NAME` **property** — an indented two-token
-        /// line, as opposed to the flush-left `sandbox NAME { … }` definition.
-        SandboxProperty,
-        /// `afkd_stop`/`afkd_start`/`afkd_restart`/`afkd_trigger NAME`.
-        ServiceControl,
-        /// The whole-service `queue NAME { priority … }?` **property** — indented, as
-        /// opposed to the flush-left bodyless `queue NAME` declaration.
-        QueueProperty,
-    }
-
-    impl RefShape {
-        const ALL: &'static [RefShape] = &[
-            RefShape::RunAgent,
-            RefShape::RunWorkflow,
-            RefShape::InSandbox,
-            RefShape::SandboxProperty,
-            RefShape::ServiceControl,
-            RefShape::QueueProperty,
-        ];
-
-        fn label(self) -> &'static str {
-            match self {
-                RefShape::RunAgent => "run_agent NAME",
-                RefShape::RunWorkflow => "run_workflow NAME",
-                RefShape::InSandbox => "in_sandbox NAME",
-                RefShape::SandboxProperty => "a service's `sandbox NAME` property",
-                RefShape::ServiceControl => "afkd_stop/start/restart/trigger NAME",
-                RefShape::QueueProperty => "a service's `queue NAME` property",
-            }
-        }
-    }
-
-    /// Cut `line` at the first `#` that is not inside a `"…"` string, so a trailing
-    /// comment never reads as config. Load-bearing rather than decorative:
-    /// `gallery/06-sandbox.conf`'s `sandbox  repo-only   # sugar: wraps
-    /// init/run/cleanup in in_sandbox` would otherwise report an `in_sandbox`
-    /// reference from inside its own explanation.
-    fn strip_comment(line: &str) -> &str {
-        let mut in_string = false;
-        for (index, ch) in line.char_indices() {
-            match ch {
-                '"' => in_string = !in_string,
-                '#' if !in_string => return &line[..index],
-                _ => {}
-            }
-        }
-        line
-    }
-
-    /// The config text of `source` as `(1-based line number, code)` pairs: comments
-    /// stripped, and every line of a `"""…"""` block string dropped entirely — an
-    /// agent prompt is prose and must never be mistaken for config. A line whose
-    /// `"""` count is **odd** opens or closes such a block and contributes nothing;
-    /// a single-line `prompt """…"""` has an even count and is scanned, which is
-    /// harmless (no shipped prompt contains a reference keyword) and far cheaper
-    /// than a character-level block-string scanner.
-    fn config_code_lines(source: &str) -> Vec<(usize, &str)> {
-        let mut inside_block_string = false;
-        let mut code = Vec::new();
-        for (index, line) in source.lines().enumerate() {
-            if line.matches("\"\"\"").count() % 2 == 1 {
-                inside_block_string = !inside_block_string;
-                continue;
-            }
-            if !inside_block_string {
-                code.push((index + 1, strip_comment(line)));
-            }
-        }
-        code
-    }
-
-    /// The name a flush-left `agent|workflow|sandbox|service NAME {` — or
-    /// `queue NAME [{ … }]` — line defines, if the line is one. Flush-left is exactly
-    /// what separates the `sandbox repo-only { … }` **definition** from the indented
-    /// whole-service `sandbox repo-only` **property**, and the same for `queue`.
-    fn definition(code: &str) -> Option<&str> {
-        if code.starts_with(char::is_whitespace) {
-            return None;
-        }
-        let mut tokens = code.split_whitespace();
-        let kind = tokens.next()?;
-        // The one definition kind whose block is **optional**: `queue NAME` on its own
-        // line, or `queue NAME { parallelism N }`. The brace-requiring path below would
-        // return `None` for the bodyless spelling.
-        if kind == "queue" {
-            let name = tokens.next()?;
-            let (name, glued) = match name.split_once('{') {
-                Some((name, _)) => (name, true),
-                None => (name, false),
-            };
-            if name.is_empty() {
-                return None;
-            }
-            return (glued || matches!(tokens.next(), None | Some("{"))).then_some(name);
-        }
-        if !matches!(kind, "agent" | "workflow" | "sandbox" | "service") {
-            return None;
-        }
-        let name = tokens.next()?;
-        match name.strip_suffix('{') {
-            // `agent coder{` — the brace glued to the name.
-            Some(name) => (!name.is_empty()).then_some(name),
-            None => (tokens.next() == Some("{")).then_some(name),
-        }
-    }
-
-    /// Every name `code` references, with the shape it was written in.
-    fn references(code: &str) -> Vec<(RefShape, &str)> {
-        let tokens: Vec<&str> = code.split_whitespace().collect();
-        // The whole-service property: an indented line whose only tokens are
-        // `sandbox` and the policy name. `split_whitespace` absorbs the run of
-        // spaces `06-sandbox.conf` writes it with.
-        if code.starts_with(char::is_whitespace) && tokens.len() == 2 && tokens[0] == "sandbox" {
-            return vec![(RefShape::SandboxProperty, tokens[1])];
-        }
-        // The whole-service `queue NAME` property: an indented line whose FIRST token is
-        // `queue`, with the lane name second. Unlike `sandbox`, the line may carry an
-        // optional same-line `{ priority … }` bag, so the token count is not pinned — the
-        // name is simply the second token, brace-trimmed.
-        if code.starts_with(char::is_whitespace) && tokens.first() == Some(&"queue") {
-            if let Some(name) = tokens.get(1).map(|t| t.trim_matches(['{', '}'])) {
-                if !name.is_empty() {
-                    return vec![(RefShape::QueueProperty, name)];
-                }
-            }
-        }
-        let mut found = Vec::new();
-        for pair in tokens.windows(2) {
-            let shape = match pair[0] {
-                "run_agent" => RefShape::RunAgent,
-                "run_workflow" => RefShape::RunWorkflow,
-                "in_sandbox" => RefShape::InSandbox,
-                "afkd_stop" | "afkd_start" | "afkd_restart" | "afkd_trigger" => {
-                    RefShape::ServiceControl
-                }
-                _ => continue,
-            };
-            // `run_agent coder {` and `run { run_workflow ship_task }` both put the
-            // brace in its own token, but trim either side defensively — a name can
-            // carry neither.
-            let name = pair[1].trim_matches(['{', '}']);
-            // `afkd_stop self` names the running service, not a declaration.
-            if !name.is_empty() && name != "self" {
-                found.push((shape, name));
-            }
-        }
-        found
-    }
-
-    /// What [`scan_define_before_use`] found in one config's source text.
-    #[derive(Default)]
-    struct DefineBeforeUse {
-        /// One `(reference line, name, definition line)` per reference that names
-        /// something declared *lower* in the same source.
-        violations: Vec<(usize, String, usize)>,
-        /// How many references of each shape resolved to a name this source defines,
-        /// in [`RefShape::ALL`] order.
-        resolved: Vec<(RefShape, usize)>,
-    }
-
-    /// Scan one config source for references that precede their definition. Lines are
-    /// 1-based within `source`, so a caller scanning a fence body adds the fence's own
-    /// offset to report a file line.
-    ///
-    /// A reference to a name `source` does **not** define is ignored: it came in
-    /// through an `include`, and cross-file order is the `include` directive's job.
-    fn scan_define_before_use(source: &str) -> DefineBeforeUse {
-        let code = config_code_lines(source);
-
-        // Keep the FIRST line a name is defined at; a definition line can never also
-        // match a reference shape, so the two passes need no interlock.
-        let mut defined: std::collections::BTreeMap<&str, usize> =
-            std::collections::BTreeMap::new();
-        for &(line, text) in &code {
-            if let Some(name) = definition(text) {
-                defined.entry(name).or_insert(line);
-            }
-        }
-
-        let mut found = DefineBeforeUse {
-            resolved: RefShape::ALL.iter().map(|&shape| (shape, 0)).collect(),
-            ..Default::default()
-        };
-        for &(line, text) in &code {
-            for (shape, name) in references(text) {
-                let Some(&declared) = defined.get(name) else {
-                    continue;
-                };
-                let tally = found
-                    .resolved
-                    .iter_mut()
-                    .find(|(s, _)| *s == shape)
-                    .expect("every shape is tallied");
-                tally.1 += 1;
-                if declared > line {
-                    found.violations.push((line, name.to_string(), declared));
-                }
-            }
-        }
-        found
-    }
-
-    /// Every shipped example reads define-before-use: a reader walking the file top
-    /// to bottom never meets a `run_agent`/`run_workflow`/`in_sandbox`/whole-service
-    /// `sandbox`/`afkd_*` reference to a name the file has not shown yet. The DSL
-    /// does not require this (only `const`/`map` force it — ADR-0051 §7 / ADR-0061
-    /// §7); it is house style for the material we ship, so the teaching corpus reads
-    /// the way the language already makes people write.
-    ///
-    /// It works on **source text**, not on a loaded [`Config`]: the lowered model
-    /// keeps agents, workflows and services in three separate `Vec`s, so their
-    /// interleaved source order is gone by then, and `RawConfig` — which does carry
-    /// a merged-order rank — is `pub(crate)` to `afkd-config`. Source text is the
-    /// honest oracle anyway: the contract is about what a *reader* meets first.
-    ///
-    /// `examples/gallery/conf.d/*.conf` is out of the walk's reach by construction
-    /// (`discover_shipped_configs` reads `examples/` and `examples/gallery/` only),
-    /// harmlessly: both fragments declare a service and reference nothing.
-    #[test]
-    fn every_shipped_example_defines_a_name_before_it_uses_it() {
-        let mut violations = Vec::new();
-        let mut seen: Vec<(RefShape, usize)> =
-            RefShape::ALL.iter().map(|&shape| (shape, 0)).collect();
-
-        for file in discover_shipped_configs() {
-            let source = std::fs::read_to_string(format!("{EXAMPLES_ROOT}/{file}"))
-                .unwrap_or_else(|e| panic!("{file} is readable: {e}"));
-            let found = scan_define_before_use(&source);
-            for (line, name, declared) in found.violations {
-                violations.push(format!(
-                    "  {file}:{line} uses `{name}`, defined below at :{declared}"
-                ));
-            }
-            for ((_, total), (_, count)) in seen.iter_mut().zip(found.resolved) {
-                *total += count;
-            }
-        }
-
-        assert!(
-            violations.is_empty(),
-            "shipped examples must define a name above its first use; move the \
-             definition up:\n{}",
-            violations.join("\n")
-        );
-
-        // Non-vacuity: a matcher that silently stops matching reds here instead of
-        // passing. Every shape below has at least one instance in today's corpus
-        // (16 `run_agent`, 7 `run_workflow`, 3 `in_sandbox`, 1 service `sandbox`
-        // property in `gallery/06-sandbox.conf`, 4 `afkd_*` verbs in
-        // `gallery/23-service-control.conf`, 4 service `queue` properties — 3 in
-        // `gallery/29-queue-priority.conf` and the lane-mate in `gallery/23`), so a
-        // zero means the scan went blind —
-        // not that the corpus grew quieter.
-        for (shape, count) in seen {
-            assert!(
-                count > 0,
-                "the define-before-use scan resolved no `{}` reference — the matcher \
-                 has gone blind, or the last example using that shape was reworded",
-                shape.label(),
-            );
-        }
-    }
-
-    /// A config written to break the define-before-use scanner: a comment that
-    /// *names* two reference shapes, a multi-line `"""` prompt that does the same, a
-    /// unicode path carrying a `#` inside its string, the two-space `sandbox  NAME`
-    /// property `gallery/06-sandbox.conf` really writes, a `queue NAME { … }`
-    /// reference whose same-line bag must not read as the name, an `afkd_stop self`
-    /// (which names no declaration), a `run_agent` borrowed from an `include`, and
-    /// exactly one genuine violation. Every one of the six shapes appears exactly
-    /// once, so the fixture also pins the tally.
-    ///
-    /// `crates/cli/tests/config_manuals.rs` holds this guard's sibling for `llms.txt`,
-    /// which is config language v2 now: its scanner reads v2's one declaration form and
-    /// has a v2 fixture of its own, while this one stays v1 until `examples/` converts.
-    /// The two scanners were deliberate copies (no shared test util, and neither crate
-    /// depends on the other's test tree), so each fixture keeps its own scanner honest.
-    const DEFINE_BEFORE_USE_FIXTURE: &str = r#"# Adversarial fixture for the define-before-use scan.
-
-agent scribe {
-  worker claude { model opus }
-}
-
-sandbox repo-only {
-  network    none
-  read_write "/srv/données/#cache"   # a `#` inside the string, then a real comment
-}
-
-workflow ship_task {
-  in_sandbox repo-only {
-    run_agent scribe {
-      prompt """
-        Prose, never config: do not run_agent nightwatch or in_sandbox scratch-only here,
-        even though both are declared further down. Wide, and unicode — 世界 ✓.
-      """
-    }
-    # `planner` comes from an include, so the scan has nothing to order it against.
-    run_agent planner { prompt """Plan the work; write no code yet.""" }
-  }
-}
-
-service watchdog {
-  work_dir "/srv/web"
-  sandbox  repo-only   # sugar: wraps each body in in_sandbox repo-only, not in_sandbox scratch-only
-  trigger interval { every 10m }
-  run {
-    run_workflow ship_task
-    afkd_stop    self               # `self` is the running service, not a declaration
-    afkd_restart api_server         # …but this one is declared BELOW: the violation
-  }
-}
-
-service api_server {
-  trigger interval { every 30s }
-  run { run_cmd "curl -fsS http://localhost:8080/health" }
-}
-
-agent nightwatch {
-  worker claude { model sonnet }
-}
-
-sandbox scratch-only {
-  network    none
-  read_write "/tmp/scratch"
-}
-
-queue 媒体-heavy
-
-service ingest {
-  work_dir "/srv/média"
-  queue    媒体-heavy { priority high }   # a run of spaces, then the same-line bag
-  trigger interval { every 5m }
-  run { run_cmd "./ingest.sh" }
-}
-"#;
-
-    #[test]
-    fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_config() {
-        // The corpus guard above is a positive over material that is now clean, so on
-        // its own it cannot show the scan still REPORTS anything. This drives the
-        // negative — and every trap that would make a lazier matcher either miss the
-        // real violation or invent a fake one.
-        let found = scan_define_before_use(DEFINE_BEFORE_USE_FIXTURE);
-
-        assert_eq!(
-            found.violations,
-            [(32, "api_server".to_string(), 36)],
-            "exactly one violation, named with both line numbers: `afkd_restart \
-             api_server` at :32 against `service api_server` at :36. Anything else \
-             means the comment on :27 or the `\"\"\"` prompt on :15-18 leaked into the \
-             scan, or the include-borrowed `run_agent planner` on :21 resolved."
-        );
-
-        // One of each shape, so no arm is silently dead — and `planner` (line 21,
-        // include-borrowed) and `self` are both absent from the tally.
-        assert_eq!(
-            found.resolved,
-            [
-                (RefShape::RunAgent, 1),
-                (RefShape::RunWorkflow, 1),
-                (RefShape::InSandbox, 1),
-                (RefShape::SandboxProperty, 1),
-                (RefShape::ServiceControl, 1),
-                (RefShape::QueueProperty, 1),
-            ]
-        );
-
-        // The fixture is a real config, not a lookalike: the thing the scan reads is
-        // the thing afkd would load.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("fixture.conf");
-        std::fs::write(
-            &path,
-            DEFINE_BEFORE_USE_FIXTURE.replace("run_agent planner", "run_agent scribe"),
-        )
-        .expect("write the fixture");
-        validate(&path, &ProviderRegistry::builtin())
-            .expect("the fixture is a config afkd validates");
-    }
-
-    #[test]
-    fn shipped_keys_conf_lowers_to_the_default_keymap() {
-        // The shipped `examples/keys.conf` documents every action AT ITS DEFAULT, so
-        // lowering it must yield a keymap byte-for-byte equal to the stock default —
-        // proving the reference file carries no drift from the built-in table
-        // (keybindings slice 1). A drifted binding (or a dropped/added action line)
-        // reds here.
-        let path = format!("{EXAMPLES_ROOT}/keys.conf");
-        let config = load(&path, &ProviderRegistry::builtin()).expect("keys.conf parses");
-        assert_eq!(config.keymap, afkd_config::Keymap::default());
-    }
-
-    /// The three shipped examples that write `read_write` on **two lines** — a
-    /// literal tree, then the per-run scratch dir — behave as their inline comments
-    /// say: both lines reach the policy, in source order. The first atom is the
-    /// **const-resolved** value (the const pass rewrites `@{REPO}`/`@{ROOT}` at
-    /// load) while `@{run:scratch_dir}` stays a literal ref for the composer to
-    /// late-bind (ADR-0011 §4.3). Table-driven, so a fourth example with the shape
-    /// is one line.
-    #[test]
-    fn every_two_line_sandbox_example_grants_both_lines() {
-        for (file, first) in [
-            ("afkd.conf", "/home/user/Projects/acme"),
-            ("gallery/06-sandbox.conf", "/path/to/repo"),
-            ("gallery/24-constants.conf", "/home/user/Projects/acme"),
-        ] {
-            let path = format!("{EXAMPLES_ROOT}/{file}");
+            let path = format!("{EXAMPLES_ROOT}/{}", entry.entry);
             let config = load(&path, &ProviderRegistry::builtin())
-                .unwrap_or_else(|e| panic!("{file} parses: {e:?}"));
-            let sandbox = config
-                .sandboxes
-                .iter()
-                .find(|sb| sb.name == "repo-only")
-                .unwrap_or_else(|| panic!("{file} defines `sandbox repo-only`"));
-            assert_eq!(
-                sandbox.policy.list("read_write"),
-                vec![first.to_string(), "@{run:scratch_dir}".to_string()],
-                "{file}: both read_write lines reach the policy, in source order",
-            );
+                .unwrap_or_else(|e| panic!("{} parses: {e:?}", entry.entry));
+            validate(&path, &ProviderRegistry::builtin())
+                .unwrap_or_else(|e| panic!("{} validates: {e:?}", entry.entry));
+            let kinds: Vec<String> = service_plan(&config).map(|d| d.trigger_kind).collect();
+            assert_eq!(kinds, entry.kinds, "{} trigger kinds differ", entry.entry);
         }
+    }
+
+    #[test]
+    fn shipped_top_afkd_lowers_to_the_default_keymap() {
+        // The shipped `examples/tour/top.afkd` documents every action AT ITS DEFAULT,
+        // so reading it must yield a keymap equal to the stock default — proving the
+        // reference file carries no drift from the built-in table. A drifted binding
+        // (or a dropped/added action line) reds here. `afkd validate` never reads a
+        // `top.afkd`, so this is the file's only load.
+        let path = format!("{EXAMPLES_ROOT}/tour/top.afkd");
+        let top = afkd_config::load_top(Path::new(&path), &|_| None)
+            .unwrap_or_else(|findings| panic!("top.afkd reads clean: {findings:?}"));
+        assert!(
+            top.top.is_none(),
+            "the tour's client settings stay commented out"
+        );
+        assert_eq!(top.color_fault, None);
+        assert_eq!(top.keymap, afkd_config::Keymap::default());
     }
 
     #[test]
@@ -4397,19 +3776,6 @@ service ingest {
             .root("afkd.conf")
             .load()
             .unwrap()
-    }
-
-    /// ADR-0052: a per-service lifecycle verb is a terminal action leaf, so a service
-    /// whose whole body is `afkd_stop self` has a **non-empty** reachable action set —
-    /// the guarantee the shipped-corpus contract asserts over every service.
-    #[test]
-    fn a_lifecycle_verb_counts_as_a_reachable_action() {
-        let config = load_src("service parker {\n  trigger none\n  run { afkd_stop self }\n}\n");
-        let mut seen = Vec::new();
-        assert_eq!(
-            count_reachable_action_steps(&config.services[0].on_trigger, &config, &mut seen),
-            1,
-        );
     }
 
     /// ADR-0050 §2/§6b (ADR-0075 corrected): with **no** `runs_dir` directive,

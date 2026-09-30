@@ -49,10 +49,11 @@
 //! re-reading of `args.rs`.
 //!
 //! A sixth is house style rather than correctness: **every ```` ```conf ```` fence in
-//! `llms.txt` defines a name above its first use**. Top-level names are order-independent
-//! within a package, so either order loads; but `llms.txt` is served verbatim at
-//! <https://afkd.sh/llms.txt>, so a fence that calls a name defined further down is what a
-//! reader — and a model — meets first.
+//! `llms.txt`, and every config file under `examples/`, defines a name above its first
+//! use**. Top-level names are order-independent within a package, so either order loads;
+//! but `llms.txt` is served verbatim at <https://afkd.sh/llms.txt> and the examples are
+//! the gallery a reader copies from, so a name defined further down is what a reader —
+//! and a model — meets first.
 //!
 //! The inventory is read **live** off the v2 schemas in `afkd_lang::schema`, so a key a
 //! schema gains reddens here until both manuals name it. What the schemas do not hold is
@@ -1909,25 +1910,11 @@ fn published_routes() -> BTreeSet<String> {
     );
 
     routes.insert("/docs/gallery".to_string());
-    let gallery = std::fs::read_dir(root.join("examples/gallery")).expect("read examples/gallery");
-    for entry in gallery {
-        let path = entry.expect("gallery entry").path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("conf") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            continue;
-        };
-        let lesson = stem.len() > 3
-            && stem.as_bytes()[..2].iter().all(u8::is_ascii_digit)
-            && stem.as_bytes()[2] == b'-'
-            && stem[3..]
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-        if lesson {
-            routes.insert(format!("/docs/gallery/{stem}"));
-        }
-    }
+    routes.extend(
+        gallery_lesson_slugs()
+            .into_iter()
+            .map(|slug| format!("/docs/gallery/{slug}")),
+    );
     routes
 }
 
@@ -2115,6 +2102,75 @@ fn every_conf_snippet_defines_a_name_before_it_uses_it() {
          floor of {MIN_RESOLVED_SNIPPET_REFS} — the matcher has gone blind, so this test is \
          passing over nothing",
         snippets.len()
+    );
+}
+
+/// How many same-file uses the shipped examples must resolve for
+/// [`every_shipped_example_defines_a_name_before_it_uses_it`] to mean anything: half the
+/// 38 they resolve today, so a reworded lesson does not red the guard and a blind scanner
+/// does.
+const MIN_RESOLVED_EXAMPLE_REFS: usize = 19;
+
+/// Every config file under `examples/`, recursively and sorted, skipping the `plugins/`
+/// directory, which holds an installable plugin rather than a config.
+fn example_config_files() -> Vec<PathBuf> {
+    fn walk(root: &Path, dir: &Path, into: &mut Vec<PathBuf>) {
+        let entries =
+            std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.expect("a readable dir entry").path();
+            if path.is_dir() {
+                if path != root.join("plugins") {
+                    walk(root, &path, into);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "afkd") {
+                into.push(path);
+            }
+        }
+    }
+    let root = PathBuf::from(REPO_ROOT).join("examples");
+    let mut files = Vec::new();
+    walk(&root, &root, &mut files);
+    files.sort();
+    files
+}
+
+#[test]
+fn every_shipped_example_defines_a_name_before_it_uses_it() {
+    // `examples/README.md` promises that every example reads define-before-use: walking a
+    // file top to bottom, a reader never meets a name the file has not shown yet. The
+    // language does not require it (a package's names are order-independent, lang-v2 §4);
+    // it is house style for the material we ship. Scoped per file, like the fences above:
+    // a name another file of the package declares is that file's to show.
+    let root = PathBuf::from(REPO_ROOT);
+    let files = example_config_files();
+    let mut violations = Vec::new();
+    let mut resolved = 0;
+    for file in &files {
+        let source = std::fs::read_to_string(file)
+            .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        let found = scan_define_before_use(&source);
+        let path = file.strip_prefix(&root).unwrap_or(file).display();
+        for (line, name, declared) in found.violations {
+            violations.push(format!(
+                "  {path}:{line} uses `{name}`, declared below at :{declared}"
+            ));
+        }
+        resolved += found.resolved;
+    }
+
+    assert!(
+        violations.is_empty(),
+        "shipped examples must declare a name above its first use; move the declaration \
+         up:\n{}",
+        violations.join("\n")
+    );
+    assert!(
+        resolved >= MIN_RESOLVED_EXAMPLE_REFS,
+        "the scan resolved only {resolved} same-file uses across {} example files, under the \
+         floor of {MIN_RESOLVED_EXAMPLE_REFS} — the matcher has gone blind, so this test is \
+         passing over nothing",
+        files.len()
     );
 }
 
@@ -3022,34 +3078,57 @@ fn capitalized(word: &str) -> String {
     }
 }
 
-/// The gallery lessons: `NN-*.conf` entries **directly** under `examples/gallery/`.
-/// `shared-agents.conf` fails the digit test.
+/// A package directory inside a lesson (`12-import/shared/`) is below the walk.
 fn gallery_lessons() -> usize {
-    gallery_lesson_numbers().len()
+    gallery_lesson_slugs().len()
+}
+
+/// Whether `name`, an entry directly under `examples/gallery/`, is a lesson's directory
+/// name: two digits, a dash, then a lowercase slug.
+fn is_lesson_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() > 3
+        && bytes[..2].iter().all(u8::is_ascii_digit)
+        && bytes[2] == b'-'
+        && name[3..]
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// Every entry directly under `examples/gallery/`, split into the lesson slugs (a lesson
+/// name that is a directory holding a `daemon.afkd`) and everything else, both sorted.
+fn gallery_entries() -> (Vec<String>, Vec<String>) {
+    let dir = PathBuf::from(REPO_ROOT).join("examples/gallery");
+    let (mut lessons, mut others) = (Vec::new(), Vec::new());
+    for entry in
+        std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
+    {
+        let entry = entry.expect("dir entry");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_lesson_name(&name) && entry.path().join("daemon.afkd").is_file() {
+            lessons.push(name);
+        } else {
+            others.push(name);
+        }
+    }
+    lessons.sort();
+    others.sort();
+    (lessons, others)
+}
+
+/// The slug of every gallery lesson, ascending: its directory name.
+fn gallery_lesson_slugs() -> Vec<String> {
+    gallery_entries().0
 }
 
 /// The `NN` prefix of every [`gallery_lessons`] entry, ascending. The numbering has gaps
 /// where a lesson left the gallery rather than being renumbered, so the range a reader is
 /// told is read off the first and last of these, never assumed to start at `01`.
 fn gallery_lesson_numbers() -> Vec<u32> {
-    let dir = PathBuf::from(REPO_ROOT).join("examples/gallery");
-    let mut numbers: Vec<u32> = std::fs::read_dir(&dir)
-        .unwrap_or_else(|e| panic!("cannot read {}: {e}", dir.display()))
-        .map(|entry| entry.expect("dir entry"))
-        .filter(|entry| entry.path().is_file())
-        .filter_map(|entry| {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let bytes = name.as_bytes();
-            let lesson = name.ends_with(".conf")
-                && bytes.len() > 3
-                && bytes[0].is_ascii_digit()
-                && bytes[1].is_ascii_digit()
-                && bytes[2] == b'-';
-            lesson.then(|| name[..2].parse().expect("two digits"))
-        })
-        .collect();
-    numbers.sort_unstable();
-    numbers
+    gallery_lesson_slugs()
+        .iter()
+        .map(|slug| slug[..2].parse().expect("two digits"))
+        .collect()
 }
 
 /// The product crates, plus the 1-based lines the `members` list opens and closes on — the
@@ -3139,7 +3218,7 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
         assert!(
             band.contains(&format!("{n} focused, single-feature")),
             "README.md:{} claims a gallery size the checkout does not hold — \
-             `examples/gallery/` holds {n} `NN-*.conf` lessons, and the band reads {:?}",
+             `examples/gallery/` holds {n} `NN-*` lessons, and the band reads {:?}",
             at + 1,
             lines[at]
         );
@@ -3152,10 +3231,12 @@ fn the_readme_and_the_manual_count_the_gallery_lessons_the_checkout_holds() {
              {first:02} to {last:02}",
             at + 1
         );
-        for fragment in ["shared-agents.conf", "conf.d/"] {
+        // Nothing sits beside the lessons today, but whatever does must be named for
+        // what it is, or a reader who counts the directory finds a lesson too many.
+        for other in gallery_entries().1 {
             assert!(
-                band.contains(fragment),
-                "README.md:{} must name `{fragment}` for what it is: it sits in \
+                band.contains(&other),
+                "README.md:{} must name `{other}` for what it is: it sits in \
                  `examples/gallery/` beside the {n} lessons without being one, and a reader \
                  who counts the directory finds it",
                 at + 1
@@ -4277,7 +4358,7 @@ fn the_sweep_guards_are_not_vacuous() {
         "docs/configuration.md",
         "packaging/afkd.service",
         "crates/app/assets/default-config.afkd",
-        "examples/afkd.conf",
+        "examples/tour/daemon.afkd",
         "tools/vscode-afkd/README.md",
     ] {
         assert!(rel.contains(reached), "the sweep never reached {reached}");

@@ -1,0 +1,25 @@
+// 14 — parallel: run independent checks concurrently
+//
+// `parallel { ... }` runs each direct statement as a concurrent branch and joins
+// FAIL-FAST: the first branch to fail stops the rest and fails the run. Reach for it
+// when steps are independent and you want the wall-clock cost of the slowest, not
+// the sum.
+//
+// Each branch is an `sh("...", timeout=...)` so one hung check cannot stall the join:
+// `timeout` bounds the command and fails it if it overruns.
+
+package main
+
+pre_merge_checks :: service(interval) {
+  every 15m
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    parallel {
+      sh("cargo test", timeout=10m)
+      sh("cargo clippy", timeout=5m)
+      sh("cargo fmt --check", timeout=1m)
+    }
+  }
+}

@@ -6,8 +6,8 @@ description: Read the @examples/web_ui companion's service board over HTTP and r
 # board-tour
 
 The `@examples/web_ui` companion serves the daemon's whole model as JSON at
-`GET /state`, on the port its `plugin @examples/web_ui { port … }` block names
-(`8770` by default). That endpoint is the testable contract; the HTML page is
+`GET /state`, on the port its settings file `plugins/@examples/web_ui.afkd`
+names (`8770` by default). That endpoint is the testable contract; the HTML page is
 just one reader of it.
 
 ## Read the board

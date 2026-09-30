@@ -1,0 +1,40 @@
+// 16 — Control flow: if / && / || / ! / else / fail
+//
+// An `if` takes a `bool`. A command's result is not one; its `.ok` is, and reading it
+// never fails the run, whatever the command's exit status:
+//   if <cond> { ... }       run the block when the condition HOLDS.
+//   a && b   /   a || b     conjunction / disjunction, both SHORT-CIRCUITING.
+//   !<cond>                 inverts it.
+//   ( ... )                 grouping. Precedence: ! > && > ||.
+//   } else { ... }          the else block runs when the if block was skipped.
+//   fail / fail "reason"    end the run with an explicit fault.
+//
+// Here: refuse to proceed on a dirty tree, then run the suite and branch on it.
+
+package main
+
+gated_release :: service(interval) {
+  every 1h
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    // A dirty tree means uncommitted work: refuse rather than release it.
+    if !sh("git diff --quiet").ok {
+      fail "working tree is dirty; commit or stash before releasing"
+    }
+
+    // `||` short-circuits: the network build runs only if the offline one failed.
+    // A condition's commands may have side effects; that is the point of this form.
+    if sh("cargo build --offline").ok || sh("cargo build").ok {
+      // `&&` short-circuits too: the suite runs, and only a green suite on a repo
+      // without the opt-out marker reaches the release script.
+      if sh("cargo test").ok && !fs.is_file(".skip-release") {
+        $ ./scripts/release.sh
+      } else {
+        // A bare `fail` ends the run without a reason when the cause is obvious.
+        fail
+      }
+    }
+  }
+}

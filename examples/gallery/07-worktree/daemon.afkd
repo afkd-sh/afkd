@@ -1,0 +1,35 @@
+// 07 — Worktree isolation
+//
+// `with git.worktree("<rev>") { ... }` runs its block in a throwaway worktree
+// cut from <rev>, so an agent can edit freely without touching your checkout. The
+// revision is any git revision (`origin/main`, a branch, a tag, a SHA), and the
+// worktree and its branch are removed when the block ends, however it ends.
+//
+// The classic shape: retry up to N times, breaking out as soon as a check passes.
+// `sh("<cmd>")` runs the shell command, and reading its `.ok` takes the branch on
+// exit 0 without failing the run when the command fails.
+
+package main
+
+// The agent the service below sends to. Minimal, so this file validates on its own.
+fixer :: agent(claude) {
+  timeout 30m
+  model   "sonnet"; permission_mode accept_edits
+}
+
+fix_flaky :: service(interval) {
+  every 2h
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    with git.worktree("origin/main") {
+      for _ in 0..<3 {
+        fixer <- "Make `cargo test` pass. Keep changes minimal."
+        if sh("cargo test").ok {    // stop the loop once the suite is green
+          break
+        }
+      }
+    }
+  }
+}

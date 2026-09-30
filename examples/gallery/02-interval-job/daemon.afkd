@@ -1,0 +1,21 @@
+// 02 — Interval job
+//
+// The simplest trigger: run on a fixed monotonic interval, no wall clock and no
+// task board. Reach for `interval` for periodic chores ("every N do X") where the
+// exact time of day does not matter, only the spacing between runs.
+//
+// This service runs a command directly, with no agent: afkd as a plain scheduler.
+// `every` takes a duration (`30s`, `15m`, `1h`, ...), and the first run starts one
+// period after the service starts.
+
+package main
+
+periodic_cleanup :: service(interval) {
+  every 1h
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    $ ./scripts/cleanup.sh
+  }
+}

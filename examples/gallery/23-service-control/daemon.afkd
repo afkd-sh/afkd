@@ -1,0 +1,74 @@
+// 23 — Service control: one service driving others
+//           (daemon.stop / daemon.start / daemon.restart / daemon.run)
+//
+// The four per-service calls let one service ORCHESTRATE others by name:
+//   daemon.stop(<self|name>)      drain, clean up, and park a running service
+//   daemon.start(<name>)          start a stopped service (never `self`)
+//   daemon.restart(<self|name>)   stop one service and start it again
+//   daemon.run(<self|name>)       run it once now, as pressing `t` does
+//
+// Here an on-demand controller performs a coordinated release: drain the background
+// worker so no job is mid-flight, swap the release, bounce the API to pick it up,
+// resume the worker, then run an immediate smoke check. `wait=true` makes a call
+// return only once the daemon confirms the action, so the ordering is observed: the
+// worker is fully stopped before the swap, and back up before the smoke run.
+//
+// `wait` defaults to `true` when the call names ANOTHER service (as here) and to
+// `false` for `self`; an action on `self` is deferred until the current slot returns.
+//
+// `daemon.set_slots(NAME, n)` drives a shared QUEUE LANE rather than a service: it
+// sets how many runs the lane admits at once. The release holds `build` down to one
+// slot while the release is swapped, and `daemon.reset_slots(build)` puts back the
+// declared number, so nothing else on that lane starts mid-swap. The change is
+// immediate and in memory only: a restart, or any reload, restores the declared
+// slots. Removing a slot never interrupts a run already holding it; the lane simply
+// admits nobody new until it is back under the new number.
+//
+// Pairing the two calls is YOURS; there is no scope for it. A slot that sets a lane's
+// slots and then ends leaves them set (that is the point), and a run that fails
+// between the two leaves the narrow lane behind until the next reload.
+
+package main
+
+// The shared lane, declared before the services that join it: up to two runs from
+// this lane's members may go at once.
+build :: queue { slots 2 }
+
+// The managed services, defined before the controller that drives them by name. Each
+// runs on its own schedule; the `release` service below only steps in to coordinate
+// them during a deploy.
+api_server :: service(interval) {
+  every 30s
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    $ curl -fsS http://localhost:8080/health
+  }
+}
+
+background_worker :: service(interval) {
+  every 5m
+
+  work_dir "/path/to/repo"
+  queue    build                             // a member of the lane the release narrows
+
+  on_run() {
+    $ ./scripts/drain-queue.sh
+  }
+}
+
+// An on-demand controller: it runs only when the operator runs it.
+release :: service(manual) {
+  work_dir "/path/to/repo"
+
+  on_run() {
+    daemon.stop(background_worker, wait=true)   // drain in-flight jobs first
+    daemon.set_slots(build, 1)                  // hold the shared lane down for the swap
+    $ ./scripts/swap-release.sh
+    daemon.reset_slots(build)                   // and put its declared slots back
+    daemon.restart(api_server)                  // bounce onto the new release
+    daemon.start(background_worker)             // resume background jobs
+    daemon.run(api_server)                      // an immediate post-deploy run
+  }
+}

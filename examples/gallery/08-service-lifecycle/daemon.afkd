@@ -1,0 +1,38 @@
+// 08 — Service lifecycle: on_start / on_run / on_stop
+//
+// A service holds up to three code slots around its trigger:
+//   on_start  runs ONCE at start, before the trigger arms (setup the runs
+//             assume is already done).
+//   on_run    runs on EACH run.
+//   on_stop   runs ONCE at stop, on EVERY exit path (including a failed
+//             on_start), so write it DEFENSIVELY: tolerate a half-finished setup.
+//
+// Here: prepare a cache dir up front, use it each run, and tear it down on stop.
+// Filesystem steps are native, not shelled out: `fs.make_dir(p, parents=true)` is
+// `mkdir -p`, and `fs.remove_dir(p, recursive=true, force=true)` is `rm -rf`. With
+// `force=true` both `fs.remove_file` and `fs.remove_dir` succeed when the target is
+// absent, so `on_stop` is safe even if `on_start` never finished.
+
+package main
+
+report_builder :: service(interval) {
+  every 1h
+
+  work_dir "/path/to/repo"
+
+  on_start() {
+    fs.make_dir("cache", parents=true)
+    if fs.is_file(".env") {
+      $ ./scripts/load-secrets.sh
+    }
+  }
+
+  on_run() {
+    $ ./scripts/build-report.sh cache
+  }
+
+  on_stop() {
+    fs.remove_file("cache/.lock", force=true)
+    fs.remove_dir("cache/tmp", recursive=true, force=true)
+  }
+}

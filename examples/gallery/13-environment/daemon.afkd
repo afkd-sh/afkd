@@ -1,0 +1,31 @@
+// 13 — Environment: service-level baseline and a scoped `env.vars`
+//
+// Two surfaces set environment variables for the commands and agents a service runs:
+//   env { ... }                      a service-level BASELINE, in effect for every
+//                                    slot of the service.
+//   with env.vars({ ... }) { ... }   a SCOPE that overlays variables for one block
+//                                    only; its keys win over the baseline inside
+//                                    the block and are gone after it.
+//
+// Here the baseline marks the whole run as staging, and one block overrides
+// DEPLOY_ENV to production just around the deploy, so only that command sees it.
+
+package main
+
+deploy :: service(interval) {
+  every 30m
+
+  work_dir "/path/to/repo"
+  env {
+    DEPLOY_ENV: "staging",
+    LOG_LEVEL:  "info",
+  }
+
+  on_run() {
+    $ ./scripts/build.sh
+
+    with env.vars({ DEPLOY_ENV: "production" }) {
+      $ ./scripts/deploy.sh
+    }
+  }
+}

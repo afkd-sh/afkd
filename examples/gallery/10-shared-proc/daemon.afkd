@@ -1,0 +1,38 @@
+// 10 — One proc reused by two services
+//
+// A `proc` is a named, typed sequence of statements that any number of services (or
+// other procs) call like a function: `lint_and_test()`. Define the procedure once and
+// share it. Here the same lint-and-test routine runs both on a schedule and on every
+// filesystem change, with no duplication.
+
+package main
+
+lint_and_test :: proc() {
+  $ cargo fmt --check
+  $ cargo clippy -- -D warnings
+  $ cargo test
+}
+
+// Nightly full run on a wall-clock schedule.
+nightly_check :: service(daily) {
+  at [ "02:00" ]
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    lint_and_test()
+  }
+}
+
+// The same routine again, this time on every source change.
+check_on_change :: service(fswatch) {
+  paths    [ "src" ]
+  match    [ "**/*.rs" ]
+  debounce 1s
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    lint_and_test()
+  }
+}

@@ -1233,27 +1233,24 @@ fn doctor_reads_a_bare_local_in_sandbox_exactly_as_the_qualified_spelling() {
     );
 }
 
-/// The three shipped examples whose `sandbox repo-only` writes `read_write` on two
-/// lines — a literal tree, then the per-run scratch dir. The same set the in-src
-/// `every_two_line_sandbox_example_grants_both_lines` asserts the composition for,
-/// so both halves of the criterion cover the same files.
-const TWO_LINE_SANDBOX_EXAMPLES: [&str; 3] = [
-    "afkd.conf",
-    "gallery/06-sandbox.conf",
-    "gallery/24-constants.conf",
+/// The three shipped examples that define the `repo_only` sandbox: the tour, and the
+/// sandbox and constants lessons.
+const SANDBOX_EXAMPLES: [&str; 3] = [
+    "tour/daemon.afkd",
+    "gallery/06-sandbox/daemon.afkd",
+    "gallery/24-constants/daemon.afkd",
 ];
 
 #[test]
 fn doctor_confines_the_shipped_example_sandboxes() {
-    // Their scratch line used to be inert; now that a list key folds, all three
-    // compose a real `@{run:scratch_dir}` grant — and `doctor` must still report
-    // them confinable, against the stand-in run context (ADR-0014 §7).
+    // Each composes the scratch dir every sandbox binds (lang-v2 §10.1) against the
+    // stand-in run context (ADR-0014 §7), and `doctor` must report them confinable.
     //
-    // The ROW is the assertion, never the exit code: `examples/afkd.conf` exits 3 on
-    // unrelated checks (a `codex` not on PATH, unbundled skills). Nor is the spacing
-    // matched — the check-name column is padded to the longest name in *that* config.
+    // The ROW is the assertion, never the exit code: the tour exits 3 on unrelated
+    // checks (a `codex` not on PATH). Nor is the spacing matched — the check-name
+    // column is padded to the longest name in *that* config.
     let examples = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
-    for file in TWO_LINE_SANDBOX_EXAMPLES {
+    for file in SANDBOX_EXAMPLES {
         let home = empty_home();
         // A pinned, empty `TMPDIR`: the stand-in scratch dir is derived from it.
         let tmp = TempDir::new().expect("tempdir for TMPDIR");
@@ -1270,13 +1267,13 @@ fn doctor_confines_the_shipped_example_sandboxes() {
         );
         let row = combined
             .lines()
-            .find(|l| l.contains("sandbox") && l.contains("repo-only"))
-            .unwrap_or_else(|| panic!("{file}: a row for repo-only: {combined}"))
+            .find(|l| l.contains("sandbox") && l.contains("repo_only"))
+            .unwrap_or_else(|| panic!("{file}: a row for repo_only: {combined}"))
             .to_string();
         if common::bwrap_available() {
             assert!(
                 row.ends_with("→ confinable on this host (run paths checked against a stand-in)"),
-                "{file}: the folded scratch grant still composes and confines: {row}"
+                "{file}: the scratch grant composes and confines: {row}"
             );
         } else {
             // No confinement backend here: fail-closed, exactly as the sibling

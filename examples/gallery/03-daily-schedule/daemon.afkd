@@ -1,0 +1,29 @@
+// 03 — Daily wall-clock schedule
+//
+// `daily` runs at one or more times of day (24h `HH:MM`), on a chosen set of
+// weekdays, in a named IANA timezone. Reach for it when "what civil time is it"
+// matters (a morning digest, an end-of-day report) rather than a raw interval.
+//
+// `days` defaults to every day and `timezone` to the system zone; both are shown
+// here for clarity. `catch_up` is off by default: with it on, a 09:00 instant the
+// host slept through is made up **once** the next time afkd starts.
+
+package main
+
+// The agent the service below sends to. Minimal, so this file validates on its own.
+reviewer :: agent(claude) {
+  model "opus"; effort high
+}
+
+standup_digest :: service(daily) {
+  at       [ "09:00" ]                  // one or more wall-clock times (24h)
+  days     [ mon, tue, wed, thu, fri ]  // default: every day
+  timezone "America/Chicago"            // default: system local
+  catch_up true                         // default: false - make up one missed 09:00
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    reviewer <- "Summarize what changed since yesterday and flag anything urgent."
+  }
+}

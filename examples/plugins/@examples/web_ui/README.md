@@ -9,10 +9,11 @@ state and cadence, a live event stream, and buttons that post `start` / `stop` /
 It is the worked example for [`docs/plugins.md`](../../../../docs/plugins.md): python3,
 standard library only, one file, no build step and no toolchain on the host.
 
-## Install it, then name it
+## Install it
 
-Two steps, and neither of them is "run the plugin" — installing a companion does not start
-it; the config naming it does.
+One step: installing a companion is its opt-in. Under a config in afkd's config language
+(`daemon.afkd`), every installed companion runs at startup and on every reload, and
+uninstalling it is how to stop it.
 
 ```console
 $ afkd install ./examples/plugins/@examples/web_ui
@@ -20,12 +21,15 @@ Installed @examples/web_ui 0.2.0 (companion) from /home/you/src/afkd/examples/pl
   name it in a `plugin` block and the daemon will run it
 ```
 
-Then add a block to your main config and start the daemon:
+The hint on the last line is for a v1 `afkd.conf`, which runs a companion only once a
+`plugin @examples/web_ui { … }` block names it.
+
+Its settings live in their own file, named by its install name and sitting beside its
+install directory, so `afkd update` never replaces it:
 
 ```conf
-plugin @examples/web_ui {
-  port 8770
-}
+// ~/.config/afkd/plugins/@examples/web_ui.afkd
+port 8770
 ```
 
 The daemon spawns it, hands it the socket it just bound, and pumps its output into the
@@ -36,8 +40,8 @@ companion @examples/web_ui: started (pid=5467)
 companion @examples/web_ui: out (serving http://127.0.0.1:8770)
 ```
 
-An empty block is legal and comes up on the defaults; a key the manifest does not declare
-fails `afkd validate` rather than being quietly ignored.
+No file means the manifest's defaults; a key the manifest does not declare fails
+`afkd validate` rather than being quietly ignored.
 
 ## The skill it ships
 
@@ -46,8 +50,8 @@ board over `GET /state` rather than attaching to the control socket itself. A pl
 skills are named by the plugin, then the skill, so a config reaches this one as:
 
 ```conf
-agent watcher {
-  worker claude { skills @examples/web_ui/board-tour }
+watcher :: agent(claude) {
+  skills [ "@examples/web_ui/board-tour" ]
 }
 ```
 
@@ -66,9 +70,10 @@ declaring each setting as a typed `[[config.setting]]`:
 | `port` | `8770` | the port to serve on. `0` binds an ephemeral one and prints the port it got |
 | `log_lines` | `200` | how many log lines to keep per service |
 
-Every value arrives as a string — afkd lowers a scalar to a JSON string and a bare key with
-no value to `true` — so the program coerces both in one place and says so in a sentence when
-the coercion fails.
+From a settings file a value arrives typed by that declaration, an `int` as a JSON number.
+A v1 `plugin` block delivers every value as a string (and a bare key with no value as
+`true`), so the program coerces both in one place and says so in a sentence when the
+coercion fails.
 
 ## Routes
 

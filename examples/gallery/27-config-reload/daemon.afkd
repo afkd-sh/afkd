@@ -1,0 +1,33 @@
+// 27 — Live config reload: apply a config edit in place, no restart
+//
+// The light, config-only sibling of self-update (gallery 20). When ONLY the config
+// changed (no binary change), a full `daemon.quit()` and restart is overkill: it
+// drains and bounces every service's in-flight run. `daemon.reload()` re-reads the
+// config and reconciles it in place (the same reconcile a SIGHUP or `afkd top`'s
+// `ctrl-r` drives), keeping the process and every other service's runs alive.
+//
+// This service watches the config's own files; when one changes it reloads. The
+// reload is applied BETWEEN runs (never inside the running step: code reloading the
+// config that defines it would be a reentrancy hazard), so the in-flight run finishes
+// against the config it started with and the next run sees the new one.
+//
+// `events [ create, modify ]`, not `modify` alone: an editor saves by writing a temp
+// and renaming it over the target, which afkd reports as a `modify` of the file, but
+// a fresh write of a file that was not there is a `create`.
+
+package main
+
+config_reload :: service(fswatch) {
+  // afkd expands no `~`: `#{env.HOME}` names your home, read when the config loads.
+  // Watch the config DIRECTORY and narrow to its `.afkd` files with `match`; if you
+  // set `$XDG_CONFIG_HOME`, say `"#{env.XDG_CONFIG_HOME}/afkd"` instead.
+  paths    [ "#{env.HOME}/.config/afkd" ]   // the daemon's own config directory
+  match    [ "**/*.afkd" ]                  // ...narrowed to the config files, any depth
+  events   [ create, modify ]               // a save may arrive as either (see above)
+  debounce 2s                               // collapse a save's write burst into one run
+
+  // Config-only reload: re-read and reconcile in place, no drain-and-bounce.
+  on_run() {
+    daemon.reload()
+  }
+}

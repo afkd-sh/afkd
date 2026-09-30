@@ -1,0 +1,37 @@
+// 26 — Filesystem guards: fs.exists / fs.is_dir / fs.make_dir
+//
+// The filesystem PREDICATES test on-disk state without shelling out, so code can
+// branch on what is (or isn't) there. Each returns a `bool` and cannot fail, so it
+// reads straight into an `if` or a `&&` / `!` operand:
+//   fs.exists(path)    the path exists at all (a file OR a directory)
+//   fs.is_file(path)   the path is a regular file        (shown in 08 and 16)
+//   fs.is_dir(path)    the path is a directory
+// `fs.make_dir(path)` MAKES a directory; `parents=true` is `mkdir -p`.
+//
+// Here `on_start` makes the cache tree idempotently, and each run refuses to go on
+// unless its inputs are in place (a directory of inputs AND a config file) rather
+// than failing deep inside the ingest.
+
+package main
+
+ingest :: service(interval) {
+  every 15m
+
+  work_dir "/path/to/repo"
+
+  // Idempotent setup: `parents=true` makes the whole tree and succeeds when it
+  // already exists, so a restart runs `on_start` again safely.
+  on_start() {
+    fs.make_dir("var/cache", parents=true)
+  }
+
+  // Gate the run on its preconditions: the inputs dir must exist AND be a directory,
+  // and the config file must be present, before the ingest runs.
+  on_run() {
+    if fs.is_dir("inputs") && fs.exists("config/ingest.toml") {
+      $ ./scripts/ingest.sh inputs var/cache
+    } else {
+      fail "ingest preconditions missing: need inputs/ and config/ingest.toml"
+    }
+  }
+}

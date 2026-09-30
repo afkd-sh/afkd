@@ -1,0 +1,51 @@
+// 20 — Self-update: pull, re-install, restart into the new binary
+//
+// afkd's supported install is a git clone plus a Rust toolchain, so keeping it
+// current is `git pull --ff-only && cargo xtask install`. This pair of services
+// automates that and then quits afkd; the process manager (systemd `Restart=always`)
+// relaunches it into the freshly installed binary.
+//
+// The mechanism is split in two on purpose:
+//   afkd_selfupdate   polls upstream on a coarse interval and does the slow pull +
+//                     re-install, but ONLY on a real new commit.
+//   afkd_selfrestart  watches the install dir; when a new binary is swapped in (an
+//                     atomic rename, a fresh inode the watch sees), `daemon.quit()`
+//                     drains the daemon and exits 0.
+//
+// It is loop-free: the new-commit guard means a restart relaunches a binary whose
+// HEAD already matches the remote, so the next poll finds nothing and does not pull
+// again. `--ff-only` refuses a diverged or rewritten remote rather than adopting it.
+// This auto-runs upstream code from the tracked branch: an accepted risk for the
+// self-hosting clone+toolchain audience.
+
+package main
+
+afkd_selfupdate :: service(interval) {
+  every 6h
+
+  work_dir "/path/to/afkd-clone"
+
+  on_run() {
+    // Only pull when the tracked branch actually moved: compare local HEAD against
+    // the remote tip first, so a no-op poll never pulls, installs, or restarts.
+    if sh("test \"$(git rev-parse HEAD)\" != \"$(git ls-remote origin master | cut -f1)\"").ok {
+      $ git pull --ff-only
+      $ cargo xtask install
+    }
+  }
+}
+
+afkd_selfrestart :: service(fswatch) {
+  // afkd expands no `~`: `#{env.HOME}` names your home, read when the config loads
+  // (an unset HOME is a load error).
+  paths    [ "#{env.HOME}/.local/bin" ]   // the install dir
+  match    [ "afkd" ]                     // narrowed to the binary the installer swaps in
+  events   [ create, modify ]             // the atomic rename-in arrives as either
+  debounce 2s                             // collapse the install's write burst into one run
+
+  // Daemon-wide quit: drain every service on the same path `q` uses, then exit 0. The
+  // process manager (`Restart=always`) relaunches afkd into the new binary.
+  on_run() {
+    daemon.quit()
+  }
+}

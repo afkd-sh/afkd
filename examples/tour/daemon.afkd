@@ -1,0 +1,163 @@
+// daemon.afkd - the tour: one config that shows everything at once, the way a real
+// setup looks.
+//
+// This is the entry file, so it is `package main`. The agents live in their own
+// package, the `agents/` directory beside this file, loaded with one `import`; its
+// definitions are then `agents.<name>`. The client's settings (`afkd top`'s endpoint
+// and keymap) live in `top.afkd`, which the daemon never reads.
+
+package main
+
+import "agents"
+
+// ---- The daemon itself --------------------------------------------------------
+// `runs_dir` is the root every service's run tree lives under: each run's `run.log`
+// and scratch dir go to `<runs_dir>/<service>/<run id>/`. Omit it for the default,
+// `~/.local/state/afkd/runs`. `listen` and `password` open a TCP endpoint for a
+// remote `afkd top`. The block is valid only in `package main`.
+// daemon {
+//   runs_dir "/var/lib/afkd/runs"
+//   listen   "127.0.0.1:8788"
+//   password env.AFKD_PASSWORD
+// }
+
+// A constant names a value once, so it is written once: this checkout's path appears
+// in the sandbox and in every service below. `#{REPO}` interpolates it inside a
+// string. See the `24-constants` lesson for the rest.
+REPO :: "/home/user/Projects/acme"
+
+// ---- A reusable confinement policy --------------------------------------------
+// A sandbox names WHAT to confine, never HOW: `network none|loopback|host` and the
+// `read_only`/`read_write` paths, enforced by the platform backend. Paths MUST be
+// absolute. Every sandbox also binds the run's own scratch dir read-write, so it is
+// never listed.
+repo_only :: sandbox {
+  network    host                     // the agents reach their vendor's API
+  read_write [ REPO ]                 // the working tree is writable
+  read_only  [ "/usr", "/etc/ssl" ]   // toolchain + TLS roots visible, not writable
+}
+
+// ---- A reusable proc ------------------------------------------------------------
+// A named, typed sequence of statements that services (or other procs) call. A proc
+// has no context of its own: it runs in its caller's `work_dir`, `env` and sandbox.
+ship_task :: proc() {
+  // 1) Plan the work (no code yet). A backtick fence holds a multi-line string.
+  agents.planner <- `
+    Read the task description, explore the repository, and write a concise
+    implementation plan to plan.md. Do not write code yet.
+    `
+
+  // 2) Implement inside a throwaway worktree cut from origin/main, up to 3 tries.
+  // `with` runs a block inside a scope and always tears it down after.
+  with git.worktree("origin/main") {
+    for _ in 0..<3 {
+      agents.coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
+      // `sh` returns a result; reading `.ok` never fails the run. Stop once the
+      // tests pass.
+      if sh("cargo test").ok {
+        break
+      }
+    }
+
+    // 3) Review before handing the work off, with the read-only reviewer.
+    agents.reviewer <- "Review the diff for correctness and clarity. Be strict: do not modify anything."
+  }
+}
+
+// ---- Service: run the proc on a timer -----------------------------------------
+// A service names its trigger kind in the header, sets that kind's keys and its own
+// flat in the block, and holds up to three code slots: `on_start` (once at start),
+// `on_run` (each run) and `on_stop` (once at stop).
+acme :: service(interval) {
+  every 1h
+
+  // `sandbox` confines every slot of the service, and so every proc and agent they
+  // call. `with sandbox(repo_only) { ... }` would confine one block instead.
+  work_dir REPO
+  sandbox  repo_only
+
+  // An issue tracker (a card on a board becomes a run) is a plugin: install it,
+  // import it, and name its kind in the header in place of `interval`.
+  on_run() {
+    ship_task()
+  }
+}
+
+// ---- Service: a clock-driven job with a lifecycle -------------------------------
+nightly_docs :: service(interval) {
+  every 1h
+
+  work_dir REPO
+
+  // `on_start` runs ONCE when the service starts, before the trigger arms: setup
+  // the runs assume is done (make a directory, load secrets, warm a tool).
+  on_start() {
+    fs.make_dir("cache", parents=true)
+    if fs.is_file(".env") {
+      $ ./scripts/load-secrets.sh
+    }
+  }
+
+  on_run() {
+    agents.codexer <- "Scan the docs/ folder for anything stale and list the fixes."
+  }
+
+  // `on_stop` runs ONCE when the service stops, on every exit path, including a
+  // failed `on_start`, so it tolerates a half-finished setup: with `force=true`
+  // both removals succeed when the target is absent.
+  on_stop() {
+    fs.remove_file("cache/.lock", force=true)
+    fs.remove_dir("cache/tmp", recursive=true, force=true)
+  }
+}
+
+// ---- Service: a wall-clock daily schedule -------------------------------------
+// `daily` runs at one or more times of day (24h `HH:MM`), on a set of weekdays
+// (default every day), in a named IANA zone (default system local).
+standup_prep :: service(daily) {
+  at       [ "09:00", "13:30", "17:00" ]    // one or more wall-clock times (24h)
+  days     [ mon, tue, wed, thu, fri ]      // default: every day
+  timezone "America/New_York"               // default: system local
+
+  work_dir REPO
+
+  on_run() {
+    agents.reviewer <- "Summarize what changed since the last run and flag anything urgent."
+  }
+}
+
+// ---- Service: a wall-clock hourly schedule ------------------------------------
+// `hourly` runs at minutes past each hour (`:MM`), optionally only inside an
+// active window, on a set of weekdays.
+poll_inbox :: service(hourly) {
+  at       [ ":15", ":45" ]             // one or more minutes past the hour
+  between  [ "08:00", "20:00" ]         // optional active window; default: all day
+  days     [ mon, tue, wed, thu, fri ]  // default: every day
+  timezone "Pacific/Auckland"           // default: system local
+
+  work_dir REPO
+
+  on_run() {
+    $ ./scripts/check-inbox.sh
+  }
+}
+
+// ---- Service: a filesystem watcher --------------------------------------------
+// `fswatch` runs on changes under `paths`, relative to `work_dir`. An entry may name
+// a single file. Depth is the glob's job (`*.md` is top-level only, `**/*.md` any
+// depth), so there is no `recursive` key. `events` picks which changes count,
+// `ignore` excludes paths, and `debounce` collapses a burst of saves into one run.
+rebuild_docs :: service(fswatch) {
+  paths    [ "docs", "README.md" ]            // a directory and a file
+  events   [ create, modify ]                 // new or changed files, not deletes
+  match    [ "**/*.md" ]                      // only markdown, at any depth
+  ignore   [ "**/node_modules/**", "*.tmp" ]
+  debounce 500ms                              // run once the tree is quiet for 500ms
+
+  work_dir REPO
+
+  // `changes` is the list of paths that started this run.
+  on_run(run, changes) {
+    $ make docs
+  }
+}

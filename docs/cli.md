@@ -962,7 +962,7 @@ pane is shown; the rest act on that pane:
 
 Every one of these is rebindable — see the
 [`keys` block](configuration.md#keybindings-the-keys-block) in the config
-reference, and [`examples/keys.conf`](../examples/keys.conf) for the whole table
+reference, and [`examples/tour/top.afkd`](../examples/tour/top.afkd) for the whole table
 at its stock defaults.
 
 Shift amplifies scope: `H` / `L` fold **every** group the way `h` / `l` fold the one

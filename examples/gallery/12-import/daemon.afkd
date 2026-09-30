@@ -1,0 +1,24 @@
+// 12 — import: share definitions across files
+//
+// A config is a tree of packages. Every file starts with a `package` line, and every
+// `.afkd` file in one directory is part of that one package. `import "shared"` loads
+// the package named `shared`, found anywhere under this file's directory, and its
+// definitions are then reached as `shared.<name>`. Reach for it to define an agent
+// (or a proc, or a sandbox) once and use it from every file that needs it.
+//
+// Here the `reviewer` agent lives in `shared/agents.afkd` and is sent to below as
+// `shared.reviewer`. A package is found by its name, never by a path.
+
+package main
+
+import "shared"
+
+nightly_review :: service(daily) {
+  at [ "02:00" ]
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    shared.reviewer <- "Review yesterday's merged commits and flag anything risky."
+  }
+}

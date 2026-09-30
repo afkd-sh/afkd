@@ -17,10 +17,10 @@ use common::*;
 /// The shipped example corpus, reached from this crate the way the doc manuals are.
 const EXAMPLES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples");
 
-/// The number of `.conf` files `examples/` holds today — 3 top-level, 26 in `gallery/`,
-/// 2 in `gallery/conf.d/`. A floor, not an equality: a new example must be *covered*, not
+/// The number of entry files (`daemon.afkd`) `examples/` holds today — the tour and 25
+/// gallery lessons. A floor, not an equality: a new example must be *covered*, not
 /// counted, and the walk finds it the day it lands.
-const MIN_SHIPPED_EXAMPLES: usize = 31;
+const MIN_SHIPPED_EXAMPLES: usize = 26;
 
 /// `afkd validate` over the seeded default config, returning `(stdout, stderr, code)`.
 fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
@@ -32,71 +32,130 @@ fn validate(dir: &std::path::Path) -> (String, String, Option<i32>) {
     )
 }
 
-/// Every `.conf` under `dir`, recursively, appended to `into`.
-///
-/// A walk rather than a hand-listed table, and recursive rather than the two explicit
-/// directories `afkd_app`'s `discover_shipped_configs` reads: `examples/gallery/conf.d/`
-/// is where the drop-in lesson's two files live, and they are otherwise asserted on only
-/// transitively, through the `include` that splices them.
-fn conf_files(dir: &Path, into: &mut Vec<PathBuf>) {
+/// Every file under `dir`, recursively, appended to `into` — except the `plugins/`
+/// directory directly under `root`, which holds an installable plugin, not a config.
+fn example_files(root: &Path, dir: &Path, into: &mut Vec<PathBuf>) {
     let entries = std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
     for entry in entries {
         let path = entry.expect("a readable dir entry").path();
         if path.is_dir() {
-            conf_files(&path, into);
-        } else if path.extension().is_some_and(|ext| ext == "conf") {
+            if path != root.join("plugins") {
+                example_files(root, &path, into);
+            }
+        } else {
             into.push(path);
         }
     }
 }
 
+/// The files `afkd validate` says it read, from its `Checked N files under <dir>:` list,
+/// as paths joined onto that directory. A load that read only its entry file prints no
+/// list, so that one file is the whole answer.
+fn checked_files(entry: &Path, stdout: &str) -> Vec<PathBuf> {
+    let dir = entry.parent().expect("an entry file has a directory");
+    let mut lines = stdout
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("Checked "));
+    if lines.next().is_none() {
+        return vec![entry.to_path_buf()];
+    }
+    lines
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| dir.join(l.trim()))
+        .collect()
+}
+
 #[test]
 fn every_shipped_example_passes_the_real_validate_binary() {
-    // `examples/README.md` promises the reader "Every file passes `afkd validate`" — the
-    // *binary*. The app-side `every_shipped_example_config_is_a_tested_contract` asserts
-    // trigger kinds and reachable step sets through the in-process `load`, which is a
-    // weaker oracle than the CLI's collecting path (it accepts a service with no `run`
-    // block), and it reads two explicit directories. This is the binary-oracle layer:
-    // every `.conf` the directory holds, validated by its own absolute path.
+    // `examples/README.md` promises the reader "Every example passes `afkd validate`" —
+    // the *binary*. The app-side `every_shipped_example_config_is_a_tested_contract`
+    // asserts the trigger kinds through the in-process `load`; this is the binary-oracle
+    // layer, and it owns the files: every `daemon.afkd` validates clean by its own
+    // absolute path, with no warning (so no unreachable package and no stray file), and
+    // every other `.afkd` is one of those loads' files, or a `top.afkd` beside an entry,
+    // which only `afkd top` reads.
     let root = std::fs::canonicalize(EXAMPLES).expect("examples/ resolves");
     let mut files = Vec::new();
-    conf_files(&root, &mut files);
+    example_files(&root, &root, &mut files);
     files.sort();
+    let relative = |p: &Path| p.strip_prefix(&root).unwrap_or(p).display().to_string();
 
-    // Non-vacuity, in the idiom of `the_sweep_guards_are_not_vacuous`: the walk found a
-    // corpus, and it reached the nested directory that is the reason it recurses.
-    assert!(
-        files.len() >= MIN_SHIPPED_EXAMPLES,
-        "the walk found only {} `.conf` under examples/ — at least {MIN_SHIPPED_EXAMPLES} \
-         ship today, so the walk is broken",
-        files.len()
-    );
-    let reached: Vec<String> = files
+    // Only config and the README live here: a leftover v1 `.conf` is a failure, not
+    // something the walk skips.
+    let strays: Vec<String> = files
         .iter()
-        .map(|p| p.strip_prefix(&root).unwrap_or(p).display().to_string())
+        .filter(|p| !p.extension().is_some_and(|ext| ext == "afkd"))
+        .map(|p| relative(p))
+        .filter(|p| !p.ends_with("README.md"))
         .collect();
-    for nested in ["afkd.conf", "gallery/conf.d/10-backup.conf"] {
+    assert!(
+        strays.is_empty(),
+        "examples/ holds files that are neither config nor a README: {strays:?}"
+    );
+
+    let is_named = |p: &PathBuf, name: &str| p.file_name().is_some_and(|n| n == name);
+    let entries: Vec<&PathBuf> = files
+        .iter()
+        .filter(|p| is_named(p, "daemon.afkd"))
+        .collect();
+    // Non-vacuity, in the idiom of `the_sweep_guards_are_not_vacuous`: the walk found a
+    // corpus, and it reached the package files that are the reason it recurses.
+    assert!(
+        entries.len() >= MIN_SHIPPED_EXAMPLES,
+        "the walk found only {} `daemon.afkd` under examples/ — at least \
+         {MIN_SHIPPED_EXAMPLES} ship today, so the walk is broken",
+        entries.len()
+    );
+    for nested in [
+        "tour/agents/agents.afkd",
+        "gallery/28-drop-in-directory/jobs/backup.afkd",
+    ] {
         assert!(
-            reached.iter().any(|p| p == nested),
+            files.iter().any(|p| relative(p) == nested),
             "the walk never reached {nested}:\n  {}",
-            reached.join("\n  ")
+            files
+                .iter()
+                .map(|p| relative(p))
+                .collect::<Vec<_>>()
+                .join("\n  ")
         );
     }
 
     // The positional path overrides the `$HOME` default, so the seeded config is
     // irrelevant — the temp dir is only there to keep `$HOME` off the developer's own.
     let dir = dir_with_config("");
-    for file in &files {
-        let out = run_subcommand_args(dir.path(), &["validate", &file.display().to_string()]);
-        assert_eq!(
-            out.status.code(),
-            Some(0),
-            "examples/{}: a shipped example does not validate.\n{}{}",
-            file.strip_prefix(&root).unwrap_or(file).display(),
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr),
+    let mut read = std::collections::BTreeSet::new();
+    for entry in &entries {
+        let out = run_subcommand_args(dir.path(), &["validate", &entry.display().to_string()]);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.code() == Some(0) && !stderr.contains("warning") && !stdout.contains('⚠'),
+            "examples/{}: a shipped example does not validate clean.\n{stdout}{stderr}",
+            relative(entry),
         );
+        read.extend(checked_files(entry, &stdout));
+        let top = entry.with_file_name("top.afkd");
+        if top.exists() {
+            afkd_config::load_top(&top, &|_| None).unwrap_or_else(|findings| {
+                panic!(
+                    "examples/{} does not read clean: {findings:?}",
+                    relative(&top)
+                )
+            });
+            read.insert(top);
+        }
     }
+
+    let unread: Vec<String> = files
+        .iter()
+        .filter(|p| p.extension().is_some_and(|ext| ext == "afkd") && !read.contains(*p))
+        .map(|p| relative(p))
+        .collect();
+    assert!(
+        unread.is_empty(),
+        "no example's load reads these files, so nothing proves they validate: {unread:?}"
+    );
 }
 
 /// The byte index of `needle` in `haystack`, or a panic naming the missing text.

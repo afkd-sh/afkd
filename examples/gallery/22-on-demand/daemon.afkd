@@ -1,0 +1,26 @@
+// 22 — On-demand: a service that runs ONLY when you say so
+//
+// `manual` is the trigger with no cadence: no clock, no poll, no watch. A `manual`
+// service starts and sits idle until you run it BY HAND, with the `t` key on its row
+// in the live dashboard (`afkd top`) or `afkd run` from a shell. Reach for it when a
+// task should run "only when I say so, on no schedule at all": a manual release, a
+// one-off reindex, a break-glass action you never want on a timer.
+//
+// `manual` takes NO settings of its own; any trigger key in the block is rejected.
+// `t` is not limited to `manual` services (it runs any idle service now), but a
+// `manual` service is the only one for which running it by hand is the ONLY way.
+
+package main
+
+// The agent the service below sends to. Minimal, so this file validates on its own.
+maintainer :: agent(claude) {
+  model "sonnet"
+}
+
+reindex_search :: service(manual) {
+  work_dir "/path/to/repo"
+
+  on_run() {
+    maintainer <- "Rebuild the search index from scratch and report the new document count."
+  }
+}

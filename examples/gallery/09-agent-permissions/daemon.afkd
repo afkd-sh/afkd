@@ -1,0 +1,48 @@
+// 09 — Agent tool permissions
+//
+// An `agent` is a pre-tuned worker that code sends a prompt to with `<-`. Its kind is
+// fixed in the header and every setting sits flat in the block. Three tool-permission
+// lists scope what a claude agent may do, each forwarded to a `claude` flag verbatim:
+//   tools   the loaded universe
+//   allow   auto-approved without a prompt
+//   deny    blocked (deny wins over allow)
+// These are SCOPING, not confinement: the OS sandbox stays the security boundary.
+//
+// A send has no call-site overrides. A stricter set of permissions (or a shorter
+// timeout) for one job is a second agent with those settings, so each agent's
+// permissions read in one place.
+
+package main
+
+coder :: agent(claude) {
+  timeout         30m
+  model           "sonnet"
+  effort          medium
+  permission_mode accept_edits
+  tools           [ "Read", "Edit", "Bash", "Grep", "Glob" ]    // the loaded universe
+  allow           [ "Bash(git *)", "Bash(cargo *)" ]            // auto-approved
+  deny            [ "Bash(rm *)" ]                              // blocked
+}
+
+// The same worker, pinned to a read-only review by blocking the mutating tools.
+reviewer :: agent(claude) {
+  timeout 30m
+  model   "sonnet"
+  tools   [ "Read", "Bash", "Grep", "Glob" ]
+  deny    [ "Write", "Edit", "Bash(rm *)", "Bash(git commit *)" ]
+}
+
+implement_and_review :: service(interval) {
+  every 4h
+
+  work_dir "/path/to/repo"
+
+  on_run() {
+    coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
+    reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
+
+    // `fs.read` loads a prompt from a file when it runs: reach for it when the
+    // prompt is long, or shared across services, so it lives in one versioned file.
+    coder <- fs.read("prompts/summarize-release.md")
+  }
+}

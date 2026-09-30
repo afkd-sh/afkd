@@ -1,0 +1,82 @@
+// 29 — Queues and priority: never run at once, and say who goes first
+//
+// A `queue` is a named lane spanning services: the way to say "these share one
+// expensive thing". Declare it at the top level, and a service joins it with its
+// `queue` setting. A bare declaration is a lane of ONE slot, and the lane covers every
+// run: a run that comes due on a full lane WAITS and goes when a holder finishes.
+// Nothing is ever dropped. When the shared thing takes more than one job at a time,
+// the declaration says so:
+//
+//     heavy :: queue { slots 2 }     a whole number, 0 to 32; 1 by default, 0 pauses the lane
+//
+// By default a lane is granted in plain arrival order, which is fine while it carries
+// one kind of job. When it carries two, the service's own `priority` setting says
+// which matters more:
+//
+//     priority high                  high > normal > low; `priority` needs a `queue`
+//
+// No `priority` means `normal`. When the lane frees it goes to the waiting run with
+// the highest level, ties broken by arrival order, so below, a hotfix takes the lane
+// ahead of a reindex that came due first, while two `low` runs are served
+// oldest-first.
+//
+// Four rules go with that, and they are the whole of it:
+//
+//   * Nothing is preempted. Priority decides who goes NEXT, never who is interrupted:
+//     the half-hour reindex below holds the lane for its whole half hour.
+//   * A free lane is taken by whoever asks, at any level.
+//   * Only lane-mates are compared. There is no global scheduler.
+//   * Priority is STRICT: a `low` service behind a lane-mate that is always ready at a
+//     higher level can wait indefinitely. There is no ageing rule. Do not put work that
+//     must eventually run behind an always-ready `high` service.
+//
+// `on_start` and `on_stop` never take a slot (the lane serializes the jobs, not the
+// brackets around them), so a service on a busy lane still starts at once and `r`
+// restarts it without waiting for a lane-mate.
+
+package main
+
+// The lane, one slot: the default, and what these three want. A per-lane default
+// LEVEL would only say "everyone here is important", so the level belongs to each
+// service; the slots are the shared thing's own, so they belong here.
+heavy :: queue
+
+// The lowest of the three: a long rebuild that may always give way. It still holds
+// the lane for its whole run once it has it.
+reindexer :: service(interval) {
+  every 30m
+
+  work_dir "/path/to/repo"
+  queue    heavy
+  priority low
+
+  on_run() {
+    sh("./reindex.sh", timeout=45m)
+  }
+}
+
+// No `priority` at all: the default `normal`. It goes ahead of the reindexer and
+// behind the hotfix.
+builder :: service(fswatch) {
+  paths [ "src" ]
+
+  work_dir "/path/to/repo"
+  queue    heavy
+
+  on_run() {
+    sh("./build.sh", timeout=10m)
+  }
+}
+
+// The one you run by hand when production is on fire. `manual` gives it no schedule
+// of its own, and `priority high` means the lane is its the moment it frees, however
+// long the line in front of it is.
+hotfix :: service(manual) {
+  work_dir "/path/to/repo"
+  queue    heavy
+  priority high
+
+  on_run() {
+    sh("./ship-hotfix.sh", timeout=10m)
+  }
+}

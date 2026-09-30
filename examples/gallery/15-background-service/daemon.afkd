@@ -1,0 +1,47 @@
+// 15 — Background service: detached launch, sleep, and teardown
+//
+// The pattern for supervising a long-running child (a dev server, a watcher):
+//   on_start  launch it DETACHED (returns once spawned, does not wait), record its
+//             process group in a relative pidfile, then `sleep` to let it bind.
+//   on_run    probe it each run, guarded by `fs.is_file` so a missing pidfile is
+//             skipped rather than failing.
+//   on_stop   reap the whole group with the negative-pid idiom, then drop the pidfile.
+//
+// `$$` is the `sh -c` leader's pid and afkd puts each command in its own process
+// group, so that pid IS the group id; `exec` replaces the shell in place, keeping it.
+// `kill -- -<pgid>` (a NEGATIVE pid) signals the whole group.
+//
+// This pattern is UNSANDBOXED. Under a sandbox each step gets its own pid namespace,
+// so the pidfile records a pid that means nothing to the `on_stop` step reading it
+// back, but a sandboxed detached child dies with its own step's sandbox anyway.
+
+package main
+
+dev_server :: service(interval) {
+  every 5m
+
+  work_dir "/path/to/repo"
+
+  // `autostart` decides whether the service starts at boot; it defaults to `true`.
+  // With `autostart false` the service boots stopped, its trigger not armed, until
+  // you start it with `s` in `afkd top`. `on_start` is not skipped, only DEFERRED: it
+  // runs at that start, so the server launches when you sit down to work, not at
+  // every boot.
+  autostart false
+
+  on_start() {
+    sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true)
+    sleep(2s)
+  }
+
+  on_run() {
+    if fs.is_file(".server.pid") {
+      $ curl -fsS http://localhost:8080/health
+    }
+  }
+
+  on_stop() {
+    $ kill -- -$(cat .server.pid)
+    fs.remove_file(".server.pid", force=true)
+  }
+}

@@ -188,11 +188,11 @@ hook or a pre-commit script.
 
 Then copy a working config out of the gallery — each one is a single lesson:
 
-- [`02-interval-job.conf`](../examples/gallery/02-interval-job.conf) — the
+- [`02-interval-job`](../examples/gallery/02-interval-job/) — the
   simplest possible scheduled service.
-- [`05-watch-rebuild.conf`](../examples/gallery/05-watch-rebuild.conf) — an
+- [`05-watch-rebuild`](../examples/gallery/05-watch-rebuild/) — an
   `fswatch` trigger: rebuild the moment a file changes.
-- [`06-sandbox.conf`](../examples/gallery/06-sandbox.conf) — one confinement
+- [`06-sandbox`](../examples/gallery/06-sandbox/) — one confinement
   policy, applied to a region and to a whole service.
 - [Issue trackers](configuration.md#issue-trackers) — a card on a board becomes a
   run: install a tracker plugin.

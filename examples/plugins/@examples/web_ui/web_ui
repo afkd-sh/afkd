@@ -2,8 +2,9 @@
 """@examples/web_ui — an afkd companion that serves the service board as a page.
 
 The daemon starts this program, hands it the control socket it already bound and the
-settings its `plugin @examples/web_ui { … }` block carried, and from there this is an
-ordinary control-wire client: it folds the daemon's frames into a model and serves that
+settings its `plugins/@examples/web_ui.afkd` file carries (or, under a v1 config, its
+`plugin @examples/web_ui { … }` block), and from there this is an ordinary control-wire
+client: it folds the daemon's frames into a model and serves that
 model on 127.0.0.1 — as a page, as JSON, and as an event stream — posting the operator's
 clicks back as `command` frames.
 
@@ -27,8 +28,8 @@ WIRE_PROTO = 1
 # The most bytes either end buffers for one JSONL frame — the bound the daemon holds too.
 MAX_LINE = 64 * 1024
 
-# What an unwritten setting means. A block naming this companion with nothing in it must
-# still come up, which is the first thing anybody tries.
+# What an unwritten setting means. A companion with no settings file must still come up,
+# which is the first thing anybody tries.
 DEFAULT_PORT = 8770
 DEFAULT_LOG_LINES = 200
 

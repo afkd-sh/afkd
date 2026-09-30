@@ -1435,13 +1435,13 @@ from:
 
 | Trigger    | Runs when…                                    | Copy from |
 |------------|-----------------------------------------------|-----------|
-| `interval` | a fixed period elapses (`every 1h`)           | [`02-interval-job.conf`](../examples/gallery/02-interval-job.conf) |
-| `hourly`   | a chosen minute of each hour arrives          | [`04-hourly-window.conf`](../examples/gallery/04-hourly-window.conf) |
-| `daily`    | a wall-clock time each day arrives            | [`03-daily-schedule.conf`](../examples/gallery/03-daily-schedule.conf) |
-| `monthly`  | a day of the month and a time arrive          | [`19-monthly-report.conf`](../examples/gallery/19-monthly-report.conf) |
-| `fswatch`  | watched paths change (debounced)              | [`05-watch-rebuild.conf`](../examples/gallery/05-watch-rebuild.conf) |
-| `webhook`  | an inbound HTTP request rings the doorbell    | [`21-webhook-doorbell.conf`](../examples/gallery/21-webhook-doorbell.conf) |
-| `manual`   | you ask for a run (on demand only)            | [`22-on-demand.conf`](../examples/gallery/22-on-demand.conf) |
+| `interval` | a fixed period elapses (`every 1h`)           | [`02-interval-job`](../examples/gallery/02-interval-job/) |
+| `hourly`   | a chosen minute of each hour arrives          | [`04-hourly-window`](../examples/gallery/04-hourly-window/) |
+| `daily`    | a wall-clock time each day arrives            | [`03-daily-schedule`](../examples/gallery/03-daily-schedule/) |
+| `monthly`  | a day of the month and a time arrive          | [`19-monthly-report`](../examples/gallery/19-monthly-report/) |
+| `fswatch`  | watched paths change (debounced)              | [`05-watch-rebuild`](../examples/gallery/05-watch-rebuild/) |
+| `webhook`  | an inbound HTTP request rings the doorbell    | [`21-webhook-doorbell`](../examples/gallery/21-webhook-doorbell/) |
+| `manual`   | you ask for a run (on demand only)            | [`22-on-demand`](../examples/gallery/22-on-demand/) |
 
 A kind nothing provides is an error with a did-you-mean. A setting that took one or more
 values is a `list`, and always takes brackets, even for one item: `at [ "09:00" ]`. Runs

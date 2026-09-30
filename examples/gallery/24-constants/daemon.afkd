@@ -1,0 +1,43 @@
+// 24 — Constants: name a value once, reference it everywhere
+//
+// A constant names a value at the top level so it is written ONCE and referenced
+// everywhere else: an install prefix that appears in many paths, a token shared across
+// services, a trust-root list repeated at every sandbox. `NAME :: value` declares it,
+// and names are UPPER_SNAKE. Then:
+//   NAME          the value itself, its TYPE kept (`every POLL` stays a duration,
+//                 `read_only TRUST` stays a list).
+//   "#{NAME}"     interpolation INSIDE a string: `work_dir "#{ROOT}/docs"`.
+//   A + [ ... ]   list concatenation: lists compose and never nest.
+//   ##{           a literal `#{`, for the rare string that needs those two characters.
+//
+// Constants are immutable and visible to every file of the package, in any order, so
+// a constant may be used above the line that declares it. They are evaluated once,
+// when the config loads; `env.NAME` reads the daemon's environment there.
+
+package main
+
+ROOT  :: "/home/user/Projects/acme"
+POLL  :: 30m
+MODEL :: "opus"
+TRUST :: [ "/usr", "/etc/ssl" ]
+
+repo_only :: sandbox {
+  network    none
+  read_write [ ROOT ]                           // a constant as the whole list item
+  read_only  TRUST + [ "/etc/resolv.conf" ]     // TRUST plus one more path
+}
+
+reviewer :: agent(claude) {
+  model MODEL                                   // MODEL stays a string
+}
+
+docs_audit :: service(interval) {
+  every POLL                                    // POLL stays a duration
+
+  work_dir "#{ROOT}/docs"                       // the same ROOT, interpolated with a suffix
+  sandbox  repo_only
+
+  on_run() {
+    reviewer <- "Scan the docs for anything stale and list the fixes."
+  }
+}
