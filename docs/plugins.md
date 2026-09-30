@@ -1,8 +1,8 @@
 # Writing an afkd plugin
 
 A plugin is a separate executable, in any language, that afkd runs as a child and talks
-to over newline-delimited JSON — or, for a conf pack, a directory of config fragments and
-no executable at all.
+to over newline-delimited JSON — or, for a conf pack, a directory of config files and no
+executable at all.
 
 afkd loads nothing into its own process: there is no shared library, no dynamic symbol and
 no in-process extension point, and there is deliberately never going to be one. Everything
@@ -10,7 +10,8 @@ below is what crosses a pipe or a socket between two processes, so a plugin writ
 Python, Go, Ruby or a shell script is a first-class one.
 
 This page is for the person writing that program. The operator's side — installing a
-plugin, writing the config block that names its kind, splicing a pack's fragments — is in
+plugin, importing it in a [v2 config](lang-v2.md) and writing the service that names its
+kind, importing a conf pack — is in
 [the configuration manual](configuration.md#a-kind-can-come-from-a-plugin) and
 [the CLI reference](cli.md#afkd-plugins--what-is-installed); this page links across to
 them rather than repeating them.
@@ -22,9 +23,9 @@ protocol — if any — it speaks.
 
 | Shape | What it supplies | Executable | Protocol |
 |---|---|---|---|
-| `provider` | trigger kinds, worker kinds, or both — and skills | required | the trigger and/or worker protocol |
+| `provider` | trigger kinds, worker kinds, or both, the actions a service's code calls — and skills | required | the trigger and/or worker protocol |
 | `companion` | a program the daemon runs alongside itself — a web UI, a notifier, an exporter — and skills | required | the control wire, as a **client** |
-| `conf-pack` | config fragments an operator `include`s, and skills | refused | none |
+| `conf-pack` | a package of config files an operator imports, and skills | refused | none |
 
 Every shape may carry skills, because a skill is **data** — see
 [Shipping a skill](#shipping-a-skill).
@@ -32,17 +33,16 @@ Every shape may carry skills, because a skill is **data** — see
 Which one do you want?
 
 - You have a work source afkd cannot poll — a tracker, a queue, a mailbox — and you want a
-  service to fire when it has an item. That is a **provider** with a `[[trigger]]`.
+  service to fire when it has an item. That is a **provider** with a trigger `[[kind]]`.
 - You have an agent runner that is not Claude Code or Codex. That is a **provider** with a
-  `[[worker]]`.
+  worker `[[kind]]`.
 - You want to watch or drive a running daemon from something that is not `afkd top`. That
   is a **companion**, and it extends nothing: the daemon runs it alongside itself, and it
   attaches to the daemon's control socket and speaks the same protocol the dashboard and
-  the scripted verbs already speak. A v1 `.conf` runs it once a `plugin NAME { … }` block
-  names it; a [v2 config](lang-v2.md) runs every installed companion, configured by its
+  the scripted verbs already speak. Every installed companion runs, configured by its
   `plugins/@scope/name.afkd`.
 - You want to ship a working recipe — a service, a sandbox policy, a set of agents — for
-  someone to drop into their config. That is a **conf pack**, and it runs nothing.
+  someone to import into their config. That is a **conf pack**, and it runs nothing.
 
 ## Where a plugin lives
 
@@ -95,150 +95,97 @@ nothing is reported. afkd never creates it for you.
 `afkd-plugin.toml` is read as **data** and never run. That is what lets `afkd validate`
 and `afkd doctor` answer completely offline, without ever spawning a stranger's binary.
 
-Eleven top-level keys:
+Thirteen top-level keys:
 
 | Key | Type | Required | What it is |
 |---|---|---|---|
 | `name` | string | yes | the plugin's name: a scoped `@scope/leaf`, or an unscoped one that installs as `@local/<name>` — the path it lives at under the plugins root either way |
 | `version` | string | yes | your version, shown by `afkd plugins` |
-| `proto` | integer | yes | the plugin protocol version you speak — `1`, or `2` for [a manifest v2](#manifest-v2) |
+| `proto` | integer | yes | the plugin protocol version you speak: `2`, the protocol this page documents |
 | `shape` | string | yes | `provider`, `companion` or `conf-pack` |
 | `source` | string | yes | where it came from; the install verbs rewrite this in place |
 | `exec` | string | shape-conditional | the program, relative to the plugin's own directory |
 | `build` | string | no | a command that builds `exec` from source at install time |
-| `[config]` | table | shape-conditional | a companion's own settings vocabulary |
-| `[[trigger]]` | table array | no | one trigger kind this plugin provides |
-| `[[worker]]` | table array | no | one worker kind this plugin provides |
-| `[[command]]` | table array | no | one command verb a `run_plugin` step may invoke |
+| `[[handle]]` | table array | no | one [handle type](#the-tables): an item your plugin hands over |
+| `[[kind]]` | table array | no | one [trigger or worker kind](#the-tables) this plugin provides |
+| `[[action]]` | table array | no | one [action](#plugin-actions) a service's code may call |
+| `[[value]]` | table array | no | one [value](#the-tables) your `hello` reply supplies |
+| `[[withable]]` | table array | no | one [withable](#the-tables) a `with` block may open |
+| `[config]` | table | shape-conditional | a companion's own [settings](#the-tables), as `[[config.setting]]`s |
 
 `exec` is **conditional, not optional**: a `provider` or a `companion` without one is
 refused, and a `conf-pack` *with* one is refused too, because a conf pack's whole payload
-is config fragments and there is nothing to run. `build` follows the same rule.
+is config files and there is nothing to run. `build` follows the same rule.
 
 Unknown top-level keys are tolerated, so a newer plugin's extra field is not a fault on an
-older afkd. `proto` is the one version gate. The tables below are `proto = 1`'s; a
-`proto = 2` manifest keeps the same header and declares the rest as
-[typed tables](#manifest-v2).
-
-### A kind's declaration
-
-Each `[[trigger]]` and `[[worker]]` table declares one kind and its vocabulary:
-
-| Key | What it is |
-|---|---|
-| `kind` | the word a config writes — `trigger inbox { … }` |
-| `settings` | every setting the block may carry |
-| `required` | the settings the block must carry |
-| `repeatable` | the settings that may be written more than once |
-| `durations` | the settings that hold a duration |
-| `[[trigger.requires]]` | a program that must be on `PATH`, with the arguments `doctor` probes it with |
-| `[[trigger.block]]` | the vocabulary of one **nested** block, named by a dotted `path` |
-| `run_kind` | trigger only: the word your runs are named with, `…-<run_kind>-<id>-<attempt>`. Default `unit`; at most 32 characters of `A-Z a-z 0-9 . _ -` |
-| `display_name` | trigger only: the noun the dashboard labels your services with. Default: your `kind` with its first letter capitalized; at most 32 columns, one line |
-| `info_keys` | trigger only: the settings the dashboard's info view shows, in this order. Each must be in `settings`; a `repeatable` one is shown as a list. Default: none |
-
-The last three only change how your kind **looks** — its run directories and its card —
-so a worker declaring any of them is refused:
-
-```toml
-[[trigger]]
-kind = "inbox"
-settings = ["dir", "poll_interval", "follow_comments"]
-required = ["dir"]
-durations = ["poll_interval", "follow_comments"]
-run_kind = "item"
-display_name = "Inbox"
-info_keys = ["dir", "poll_interval"]
-```
-
-**Declare all of it.** Nothing here is enforced on your program — you receive whatever the
-operator wrote — but four things in afkd read these lists before your program is ever
-spawned, and a manifest that omits them costs all four:
-
-1. **The did-you-mean hint.** A misspelled setting in an operator's block is answered with
-   the nearest name out of `settings`; with nothing declared there is no nearest name, and
-   the hint is simply absent.
-2. **The unknown-key rejection.** A setting that is not in `settings` is refused at load,
-   naming your kind and the line. So an undeclared key is one the operator *cannot write
-   at all* — declare nothing and your kind's block must be empty. This is the one of the
-   four that fails loudly, and it fails at your reader.
-3. **`doctor`'s readiness probe.** Each `[[…requires]]` is a row in `afkd doctor`'s report,
-   answered before anything is armed. Undeclared, the missing tool surfaces as a run
-   failure at 3am instead.
-4. **The reload's duration comparison.** A key in `durations` is compared by **value**
-   across a reload, so `1m` and `60s` are the same setting. Undeclared, they are two
-   different strings and the reload restarts your service for a spelling change.
-
-A `repeatable` key always crosses the wire as an **array**, at any count — one occurrence
-is a one-element array, not a bare string — so you never have to accept two shapes for one
-key. That holds at **any depth**, not only at the top level.
-
-#### Nested blocks
-
-A setting may carry a block of its own — the shape every forge lifecycle body uses,
-`on_done { add_label "shipped"; comment "…" }` — and each `[[trigger.block]]` /
-`[[worker.block]]` / `[[config.block]]` table declares the vocabulary of exactly one of
-them. It carries the same `settings`, `required` and `repeatable` a kind carries, and names
-the level it governs with a dotted `path`:
-
-| Key | What it is |
-|---|---|
-| `path` | the dotted path into your settings — `on_done`, `on_done.move_to` |
-| `settings` | every setting that nested block may carry |
-| `required` | the settings it must carry, binding **only when the block is written** |
-| `repeatable` | the settings that may be written more than once |
-
-A dotted path rather than nested tables, so the declarations are order-free and flat to
-read: `on_done.move_to` may be written above `on_done`. There is deliberately no
-`durations` — a nested key of the same spelling as a top-level one is a different key, and
-afkd canonicalizes durations at the top level only, for built-in kinds and plugin kinds
-alike.
-
-Four things refuse the manifest at load, each naming your plugin directory and the
-offending path: a `path` whose first segment is not in the kind's own `settings`, a later
-segment not in the `settings` of the `[[block]]` declaring its parent path, a parent path
-with no `[[block]]` of its own, and two tables for one path. A `required`/`repeatable` key
-outside that block's own `settings` is refused the same way the flat lists are.
-
-And the rejection rule descends with the vocabulary: **a nested block written under a key
-no `[[block]]` declares is refused at load**, naming the key and its line — an *empty* one
-too, because the block was written. So an operator can write exactly the levels you
-declared, spell-checked against exactly the names you gave, with the omission of a required
-inner key reported at that block's own opening brace.
+older afkd. `proto` is the one version gate: a manifest whose `proto` this afkd does not
+speak is refused at discovery. What each typed table holds is in
+[Manifest v2](#manifest-v2) below.
 
 ### A worked manifest, per shape
 
-A provider, with a trigger kind and the host tool it needs:
+A provider, with a claiming trigger kind, the handle type its items are, and two actions:
 
 <!-- example: trigger-manifest -->
 ```toml
 name = "inbox"
 version = "0.1.0"
-proto = 1
+proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-inbox"
 exec = "afkd-inbox"
 
-[[trigger]]
-kind = "inbox"
-settings = ["dir", "poll_interval", "max_attempts", "on_done"]
-required = ["dir"]
-durations = ["poll_interval"]
-[[trigger.requires]]
-executable = "python3"
-probe_args = ["--version"]
+[[handle]]
+name = "Item"
 
-[[trigger.block]]
-path = "on_done"
-settings = ["add_label", "comment", "move_to"]
-repeatable = ["add_label", "comment"]
+[[kind]]
+name = "inbox"
+role = "trigger"
+main = true
+claims = true
 
-[[trigger.block]]
-path = "on_done.move_to"
-settings = ["at"]
+  [[kind.setting]]
+  name = "dir"
+  type = "string"
+  required = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "item", type = "Item" } ]
+
+  [[kind.slot]]
+  name = "on_done"
+  when = "post"
+  param = [
+    { name = "run", type = "afkd.Run" },
+    { name = "item", type = "Item" },
+    { name = "outcome", type = "afkd.Outcome" },
+  ]
+
+[[action]]
+name = "archive"
+
+  [[action.param]]
+  name = "item"
+  type = "Item"
+  required = true
+
+[[action]]
+name = "note"
+
+  [[action.param]]
+  name = "text"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "labels"
+  type = "list[string]"
+  named_only = true
+  default = []
 ```
 
-A provider with a worker kind — the same file, a different table. One plugin may declare
+A provider with a worker kind — the same file, a different `role`. One plugin may declare
 both; it is then one executable serving both protocols, which it tells apart by the
 request's `call` field.
 
@@ -246,90 +193,73 @@ request's `call` field.
 ```toml
 name = "echoer"
 version = "0.1.0"
-proto = 1
+proto = 2
 shape = "provider"
 source = "https://github.com/example/afkd-echoer"
 exec = "afkd-echoer"
 
-[[worker]]
-kind = "echoer"
-settings = ["model"]
+[[kind]]
+name = "echoer"
+role = "worker"
+main = true
+
+  [[kind.setting]]
+  name = "model"
+  type = "string"
 ```
 
-A conf pack — no `exec`, no `build`, no kinds:
+A conf pack — no `exec`, no `build`, no kinds; its `.afkd` files are the
+[package an import loads](lang-v2.md):
 
 ```toml
 name = "notes"
 version = "1.2.0"
-proto = 1
+proto = 2
 shape = "conf-pack"
 source = "https://github.com/example/afkd-notes"
 ```
 
 A companion is a `provider`'s header with `shape = "companion"` and no kind tables; its
-`exec` is what the **daemon runs** once a `plugin NAME { … }` block names it — nothing is
-placed on the operator's `PATH`. It declares the settings that block may carry in a
-`[config]` table:
+`exec` is what the **daemon runs** once it is installed — nothing is placed on the
+operator's `PATH`. It declares the settings its config file may carry as
+`[[config.setting]]` tables, each typed exactly as [a kind's setting](#the-tables) is. This
+is the repo's own [`@examples/web_ui`](../examples/plugins/@examples/web_ui/):
 
 ```toml
-name = "webui"
-version = "0.1.0"
-proto = 1
+name = "@examples/web_ui"
+version = "0.2.0"
+proto = 2
 shape = "companion"
-source = "https://github.com/example/afkd-webui"
-exec = "webui"
+source = "https://github.com/afkd-sh/afkd"
+exec = "web_ui"
 
-[config]
-settings = ["port", "log_lines", "refresh"]
-required = ["port"]
-repeatable = []
-durations = ["refresh"]
+[[config.setting]]
+name = "port"
+type = "int"
+default = 8770
+
+[[config.setting]]
+name = "log_lines"
+type = "int"
+default = 200
 ```
 
-The four keys are the four a kind's table carries, read by the same code and earning their
-place for the same reasons — so an operator writing `prot 8770` gets the nearest name out
-of `settings`, a key you never declared is refused at load naming your plugin and the line,
-and a `refresh 1m` compares equal to a `refresh 60s` across a reload:
-
-| Key | What it is |
-|---|---|
-| `settings` | every setting the `plugin` block may carry |
-| `required` | the settings the block must carry |
-| `repeatable` | the settings that may be written more than once |
-| `durations` | the settings that hold a duration |
-| `[[config.block]]` | the vocabulary of one **nested** block, named by a dotted `path` |
-
 `[config]` is **conditional too**: only a `companion` may carry one, because only a
-companion has a `plugin` block to be configured by — a provider's settings are per *use*
-and go in the `trigger`/`worker` block that names its kind, and a conf pack's fragments are
-reached by an `include` line. A companion that declares no `[config]` takes no settings at
-all, so its block may still be written but only empty. Every key in `required`,
-`repeatable` and `durations` must also be in `settings`; one that is not refuses the
-manifest at load. A `[[config.block]]` is [a kind's `[[trigger.block]]`](#nested-blocks)
-under another name, read by the same code and held to the same four rules, so a companion's
-nested block is declared, spell-checked and lowered exactly as a provider's is.
+companion has a config file of its own — a provider's settings are per *use* and go in the
+service or agent that names its kind, and a conf pack runs nothing. A companion that
+declares no `[config]` takes no settings at all, so it runs on `{}`.
 
 ## Manifest v2
 
 A config written in [config language v2](lang-v2.md) — an entry file whose first line is
-`package main` — reads a plugin from a **`proto = 2`** manifest. It keeps the header above
+`package main` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
 (`name`, `version`, `shape`, `source`, `exec`, `build`) and declares what the plugin
-provides as **typed** tables, in place of proto 1's name lists: which kind is the main one,
-every setting's type, its handle types and their fields, each run slot's signature and
-whether it runs before or after the run, and every action's signature.
+provides as **typed** tables: which kind is the main one, every setting's type, its handle
+types and their fields, each run slot's signature and whether it runs before or after the
+run, and every action's signature.
 
-| | Read by a v1 config | Read by a v2 config |
-|---|---|---|
-| a proto 1 provider | its `[[trigger]]`, `[[worker]]` and `[[command]]` tables | refused at the file's `import` line: it has no proto 2 manifest |
-| a proto 2 provider | nothing — its kinds are not v1 kinds | its `[[handle]]`, `[[kind]]`, `[[action]]`, `[[value]]` and `[[withable]]` tables |
-| a proto 1 companion | its `[config]` lists, from a `plugin NAME { … }` block | nothing — it has no config schema, so it runs with `settings` `{}` |
-| a proto 2 companion | its typed `[config]`, as the block's four lists | its typed `[config]`, from `plugins/@scope/name.afkd` |
-
-A proto 2 manifest carrying a proto 1 table — a `[[trigger]]`, a `[[worker]]`, a
-`[[command]]` or a `[config]` name list — is refused, naming it. This afkd type-checks a v2
-config against a proto 2 provider; the protocol requests that run its kinds and actions
-land with the next plugin protocol card, so a proto 2 provider is for checking a config
-against today, not yet for running one.
+A proto 2 provider's trigger kinds, their hooks and its actions run today. The runtime for
+its worker kinds is on its way ([the worker protocol](#the-worker-protocol)).
 
 <!-- example: manifest-v2 -->
 ```toml
@@ -557,12 +487,13 @@ a flat `skills/`, holding the `SKILL.md` that makes it a skill:
 
 ```text
 ~/.config/afkd/plugins/
-└── inbox/
-    ├── afkd-plugin.toml
-    ├── afkd-inbox
-    └── skills/
-        └── triage/
-            └── SKILL.md
+└── @local/
+    └── inbox/
+        ├── afkd-plugin.toml
+        ├── afkd-inbox
+        └── skills/
+            └── triage/
+                └── SKILL.md
 ```
 
 There is **no manifest key** for this. The tree is the declaration: a skill directory
@@ -572,16 +503,19 @@ be a source of truth that could disagree with what is actually on disk. A child 
 `afkd-plugin.toml` is — an editor backup is not a fault. The layout is one level deep;
 nothing nested under `skills/<name>/` is a second skill.
 
-An operator names it with **your plugin's name, then the skill's**:
+An operator names it with **your plugin's install name, then the skill's**:
 
 ```conf
-agent sorter {
-  worker claude { model sonnet; skills inbox/triage }
+package main
+
+sorter :: agent(claude) {
+  model  "sonnet"
+  skills [ "@local/inbox/triage" ]
 }
 ```
 
-For a scoped plugin the whole name carries the scope, so `@examples/web_ui` supplying
-`board-tour` is written `skills @examples/web_ui/board-tour`. (afkd flattens that to a
+A scoped plugin's install name is its own, so `@examples/web_ui` supplying `board-tour` is
+written `skills [ "@examples/web_ui/board-tour" ]`. (afkd flattens that to a
 single directory segment when it stages the skill for the agent's CLI, dropping the `@` —
 which is why a skill directory's own name should be kebab-case.)
 
@@ -592,7 +526,7 @@ Three things follow from naming it that way, and they are the reason for it:
   a coin flip.
 - **An operator can always override you.** Skills resolve project → user → **installed
   plugin** → the skills afkd ships, so dropping
-  `<config dir>/skills/inbox/triage/SKILL.md` shadows your copy without touching your
+  `<config dir>/skills/@local/inbox/triage/SKILL.md` shadows your copy without touching your
   plugin.
 - **You can never shadow a skill afkd ships**, or a project's own, because those names
   carry no plugin prefix.
@@ -605,20 +539,21 @@ bundle. `afkd plugins` lists them in the `SUPPLIES` column, beside any kinds.
 Nothing auto-attaches. Your trigger being in use hands your skill to no agent: it reaches
 one only where a config's `skills` list names it. `afkd validate` raises no note for a name
 an installed plugin supplies, and still raises one when nothing supplies it — a typo in
-either half of `inbox/triage` is caught. `afkd doctor` resolves the name against your
+either half of `@local/inbox/triage` is caught. `afkd doctor` resolves the name against your
 plugin's `skills` directory and probes whatever the skill's own `requires-executables`
 frontmatter declares.
 
 ## The trigger protocol
 
 A trigger plugin is **one long-lived child per arming**, spoken to in newline-delimited
-JSON on its stdin and stdout. Three calls every plugin answers, plus five optional ones it
-may opt into (see *Optional calls* below), and afkd always speaks first:
+JSON on its stdin and stdout. Three calls every plugin answers, a `call` for each
+[action](#plugin-actions) a hook calls, plus five optional ones it may opt into (see
+*Optional calls* below), and afkd always speaks first:
 
 <!-- example: trigger-transcript -->
 ```text
-→ {"call":"hello","proto":1,"kind":"inbox","service":"inbox","roster":["inbox"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","poll_interval":"5s"}}
-← {"ok":true,"proto":1}
+→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","poll_interval":"5s"}}
+← {"ok":true,"proto":2}
 
 → {"call":"poll"}
 ← {"fire":false}
@@ -628,12 +563,22 @@ may opt into (see *Optional calls* below), and afkd always speaks first:
 
 → {"call":"finish","id":"ENG-421","key":"inbox:ENG-421.md","outcome":"clean","facts":{"signal":"proceed","reason":null,"duration_ms":3,"cost":0.0,"turns":null,"tokens":null,"run_name":"260916-210413-unit-ENG-421-1"}}
 ← {"ok":true}
+
+→ {"call":"call","action":"archive","args":{"item":{"id":"ENG-421","key":"inbox:ENG-421.md"}}}
+← {"ok":true}
+
+→ {"call":"call","action":"note","args":{"text":"ENG-421 handled in 260916-210413-unit-ENG-421-1","labels":["triaged"]}}
+← {"ok":true}
 ```
 
+The last two are the service's `on_done` hook calling the plugin's two actions, each one
+`call` on the same child ([plugin actions](#plugin-actions)).
+
 - **`hello`** is sent once, when the service arms. It carries the protocol version you
-  must agree with and the operator's whole settings block, lowered to JSON. Answer
-  `{"ok":true,"proto":1}`; anything else ends the service. The reply may also list the
-  optional calls you answer, as `"calls":[…]`.
+  must agree with and every setting the operator's service gave your kind, a scalar as a
+  string (`"poll_interval":"5s"`). Answer `{"ok":true,"proto":2}`; anything else ends the
+  service. The reply may also list the optional calls you answer, as `"calls":[…]`, and
+  supply your [`[[value]]`s](#the-tables) by name, as `"values":{…}`.
 
   It also says who is asking, for a plugin that parks or claims work others can see.
   `service` is the configured service, and the name to mark a parked item with: a pool
@@ -705,10 +650,11 @@ exists to contain it. So there is no way to do it: you return `files`, afkd writ
 
 ### Three settings afkd reads itself
 
-`poll_interval`, `max_attempts` and `follow_comments` are read by afkd out of your kind's
-block, because the cadence, the attempt bound and the mid-run watch are the spine's. You
-still have to **declare** them in `settings` — otherwise an operator cannot write them at
-all — and they also cross in `hello`, which costs nothing and tells you your own cadence.
+`poll_interval`, `max_attempts` and `follow_comments` are read by afkd out of the service
+of any kind that `claims`, because the cadence, the attempt bound and the mid-run watch
+are the spine's. Your manifest does **not** declare them, and an operator may write them
+all the same. They also cross in `hello`, which costs nothing and tells you your own
+cadence.
 
 `follow_comments` is how often a running unit's comments are re-read (a duration, or a
 range like `30s..90s`). Absent, there is no watch. It only takes effect if you also list
@@ -734,7 +680,7 @@ this whole wire. `turns` and `tokens` are the reason that matters: an unconfirme
 ### A complete trigger plugin
 
 This is the whole thing — every `*.md` dropped in a watched directory becomes one run, and
-is renamed once its run ends cleanly.
+is archived by the service's `on_done`.
 
 <!-- example: trigger-plugin -->
 ```python
@@ -752,7 +698,7 @@ for line in sys.stdin:
     call = request["call"]
     if call == "hello":
         watched = pathlib.Path(request["settings"]["dir"]).expanduser()
-        reply({"ok": True, "proto": 1})
+        reply({"ok": True, "proto": 2})
     elif call == "poll":
         items = sorted(p for p in watched.glob("*.md") if not p.name.startswith("."))
         if not items:
@@ -767,26 +713,50 @@ for line in sys.stdin:
         }})
     elif call == "finish":
         print(f"{request['id']} ended {request['outcome']}", file=sys.stderr)
-        if request["outcome"] == "clean":
-            item = watched / request["key"].split(":", 1)[1]
-            item.rename(item.with_suffix(".md.done"))
         reply({"ok": True})
+    elif call == "call":
+        action, args = request["action"], request["args"]
+        if action == "archive":
+            item = watched / args["item"]["key"].split(":", 1)[1]
+            if not item.exists():
+                reply({"ok": False, "error": "no such item"})
+                continue
+            item.rename(item.with_suffix(".md.done"))
+            reply({"ok": True})
+        elif action == "note":
+            with open(watched / "notes.log", "a") as log:
+                log.write(f"{args['text']} {args.get('labels', [])}\n")
+            reply({"ok": True})
+        else:
+            reply({"ok": False, "error": f"this plugin declares no `{action}`"})
 ```
 
-Save it beside the manifest as `afkd-inbox`, make it executable, and the operator's config
-is an ordinary service:
+Save it beside the manifest as `afkd-inbox` under `plugins/@local/inbox/`, make it
+executable, and the operator's config is an ordinary service that imports it:
 
 <!-- example: trigger-config -->
 ```conf
-service inbox {
-  work_dir "@{env:HOME}/inbox"
-  trigger inbox {
-    dir "@{env:HOME}/inbox/queue"
-    poll_interval 5s
+package main
+
+import "@local/inbox"
+
+intake :: service(inbox) {
+  work_dir      "#{env.HOME}/inbox"
+  dir           "#{env.HOME}/inbox/queue"
+  poll_interval 5s
+
+  on_run(run, item) {
+    $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM
   }
-  run { run_cmd "cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM" }
+  on_done(run, item, outcome) {
+    inbox.archive(item)
+    inbox.note("#{item.id} handled in #{run.id}", labels=["triaged"])
+  }
 }
 ```
+
+The service is named `intake`, not `inbox`: a file's top-level names and the plugins it
+imports share one namespace, so a service may not take the leaf it imports.
 
 ### Optional calls
 
@@ -795,12 +765,13 @@ spine than a work source does: releasing a claim a crash left behind, keeping a 
 claim alive, hearing a human who comments mid-run, marking a failed attempt, parking a unit
 that needs an answer. Each is one optional call. List the ones you answer in your `hello`
 reply, and afkd sends those and **only** those; a plugin that lists none is asked exactly
-`hello`, `poll` and `finish`, byte for byte.
+`hello`, `poll` and `finish`, byte for byte — and a `call` for each action its services'
+hooks make.
 
 <!-- example: trigger-calls-transcript -->
 ```text
-→ {"call":"hello","proto":1,"kind":"inbox","service":"inbox","roster":["inbox"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","follow_comments":"30s"}}
-← {"ok":true,"proto":1,"calls":["release","renew","comments","attempt_failed","classify"]}
+→ {"call":"hello","proto":2,"kind":"inbox","service":"intake","roster":["intake"],"owner":"afkd-4242","settings":{"dir":"/home/you/inbox/queue","follow_comments":"30s"}}
+← {"ok":true,"proto":2,"calls":["release","renew","comments","attempt_failed","classify"]}
 
 → {"call":"release","key":"inbox:ENG-417.md"}
 ← {"released":true}
@@ -814,7 +785,7 @@ reply, and afkd sends those and **only** those; a plugin that lists none is aske
 → {"call":"comments","key":"inbox:ENG-421.md"}
 ← {"comments":[{"id":"c-101","author":"u-ana","author_name":"Ana","body":"Please ship it today.","at":"2026-09-25T09:58:00Z"},{"id":"c-102","author":"u-kenji","author_name":"健二","body":"Use the staging box, not prod.","at":"2026-09-25T12:04:12+02:00"}]}
 
-→ {"call":"classify","key":"inbox:ENG-421.md","scratch":"/home/you/.local/state/afkd/runs/inbox/260925-100400-unit-ENG-421-1","outcome":"clean"}
+→ {"call":"classify","key":"inbox:ENG-421.md","scratch":"/home/you/.local/state/afkd/runs/intake/260925-100400-unit-ENG-421-1","outcome":"clean"}
 ← {"outcome":"park"}
 
 → {"call":"attempt_failed","key":"inbox:ENG-421.md","n":1,"max":2,"reason":"run_cmd `make test` failed: 2"}
@@ -851,39 +822,19 @@ reply, and afkd sends those and **only** those; a plugin that lists none is aske
 - **Credentials travel in `env`.** A skill that needs your tracker's token gets it from the
   unit's `env`, like any other per-unit binding.
 
-### Hook actions: the call request
-
-A proto 2 trigger plugin answers one more request, which it does not list at `hello`: each
-plugin action a service's slot calls is one `call`, sent while the slot runs.
-
-```text
-→ {"call":"call","action":"move_to","args":{"card":{"id":"42","key":"kanban:42"},"list":"Review","at":"top"}}
-← {"ok":true}
-← {"ok":false,"error":"no such list"}
-```
-
-- **`action` is the manifest's own name**, never the name a config file imported the
-  plugin as.
-- **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
-  positionals in declaration order, named ones by name, an absent parameter its default or
-  left out. A string or enum word is a JSON string, an `int` a number, a `bool` a bool, a
-  `duration` whole milliseconds, a `list` an array and a `map` an object.
-- **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
-  the unit your `poll` returned. The request has no `key` of its own, so act on the handle
-  in `args` — a hook may pass another item than the one its run claimed.
-- **Your reply is the call's `afkd.Result`**: `ok`, and your `error`, or `the plugin
-  refused the action` when you send none. afkd never retries a hook action; your
-  implementation owns its retries.
-
 ## The worker protocol
 
 A worker plugin is **one child per task**: afkd writes one request line to its stdin,
 reads one outcome envelope from its stdout, and closes.
 
+The runtime for a proto 2 worker kind is on its way ("feat(app): run proto 2 worker
+kinds"): until it lands, a service that sends to one is refused as an unknown worker kind,
+this section's examples are not run, and its wire may still change.
+
 <!-- example: worker-transcript -->
 ```text
-→ {"call":"run","proto":1,"task":{"agent_name":"reviewer","worker_kind":"echoer","prompt":"review the デプロイ notes","working_dir":"/home/you/repo","run_token":"260916-210457","extra_env":{"AFKD_SCRATCH_DIR":"/home/you/.local/state/afkd/runs/nightly/260916-210457"},"granted_dirs":[],"scratch_dir":"/home/you/.local/state/afkd/runs/nightly/260916-210457","read_only_carveouts":[],"skill_staging_dir":null,"thread":null,"service_name":"nightly"},"settings":{"model":"fast"}}
-← {"outcome":"finished","proto":1,"turns":1,"cost":0.0,"tokens":0}
+→ {"call":"run","proto":2,"task":{"agent_name":"reviewer","worker_kind":"echoer","prompt":"review the デプロイ notes","working_dir":"/home/you/repo","run_token":"260916-210457","extra_env":{"AFKD_SCRATCH_DIR":"/home/you/.local/state/afkd/runs/nightly/260916-210457"},"granted_dirs":[],"scratch_dir":"/home/you/.local/state/afkd/runs/nightly/260916-210457","read_only_carveouts":[],"skill_staging_dir":null,"thread":null,"service_name":"nightly"},"settings":{"model":"fast"}}
+← {"outcome":"finished","proto":2,"turns":1,"cost":0.0,"tokens":0}
 ```
 
 Twelve task fields cross:
@@ -939,222 +890,144 @@ done = subprocess.run(
     env={**task["extra_env"], "PATH": "/usr/bin:/bin"}, capture_output=True,
 )
 outcome = "finished" if done.returncode == 0 else "unfinished"
-print(json.dumps({"outcome": outcome, "proto": 1, "turns": 1, "cost": 0.0, "tokens": 0}))
+print(json.dumps({"outcome": outcome, "proto": 2, "turns": 1, "cost": 0.0, "tokens": 0}))
 ```
+
+The operator's config imports it and names its kind as an agent's:
 
 <!-- example: worker-config -->
-```conf
-agent reviewer {
-  worker echoer { model "fast" }
-}
-service nightly {
-  work_dir "@{env:HOME}/repo"
-  trigger interval { every 1h }
-  run { run_agent reviewer { prompt "review the デプロイ notes" } }
-}
-```
-
-## The command protocol
-
-A trigger notices work and a worker answers it. A **command** is the third thing a
-provider can supply: a verb an operator places in a service body themselves, wherever they
-want it — post a comment, move a card, set a label — instead of it happening only as a
-side effect of your trigger's lifecycle.
-
-The operator reaches it through `run_plugin`, which is **afkd's** keyword, not yours:
-
-```
-run_plugin <plugin> <verb> { … }
-```
-
-That matters, and it is the whole reason a plugin does not get a keyword of its own: the
-config language's shape must not depend on what is installed. `run_plugin` is always known
-to the parser, so a file naming a plugin this host has not installed **parses** here
-exactly as it does where it is installed, and is refused at *load* — with a did-you-mean
-over the installed names, or over the verbs your manifest declares.
-
-### Declaring a verb
-
-Each `[[command]]` table declares one verb and the vocabulary of the prop bag it takes:
-
-| Key | What it is |
-|---|---|
-| `verb` | the word a config writes — `run_plugin inbox comment` |
-| `settings` | every setting the bag may carry |
-| `required` | the settings the bag must carry |
-| `repeatable` | the settings that may be written more than once |
-| `[[command.block]]` | the vocabulary of one **nested** block, named by a dotted `path` |
-
-The four read exactly as [a kind's](#a-kinds-declaration) do, by the same code: an
-undeclared key is refused at load naming the verb and the line, a misspelling earns the
-nearest name out of `settings`, a `repeatable` key crosses as an array at any count and at
-any depth, and a missing `required` key is reported at the bag's own opening brace.
-
-There is deliberately no `durations` and no `requires`. A bag is lowered to one call and
-never compared across a reload, and the host tools your program needs are already probed
-through the kind that declares them.
-
-Only a `provider` may declare `[[command]]`. A companion is already a control-socket
-client with a surface of its own, and a conf pack runs nothing.
-
-Two tables for one verb refuse the manifest. Two *plugins* declaring the same verb do not:
-the plugin name is half of the reference, so `run_plugin inbox comment` and
-`run_plugin linear comment` are two different commands — and a verb spelled like an afkd
-step keyword is fine for the same reason.
-
-A provider declaring two verbs — one that takes arguments, one bare:
-
-<!-- example: command-manifest -->
-```toml
-name = "tracker"
-version = "0.1.0"
-proto = 1
-shape = "provider"
-source = "https://github.com/example/afkd-tracker"
-exec = "afkd-tracker"
-
-[[command]]
-verb = "comment"
-settings = ["text", "label"]
-required = ["text"]
-repeatable = ["label"]
-
-[[command]]
-verb = "is_stale"
-```
-
-One plugin may declare commands beside a `[[trigger]]` or a `[[worker]]`; it is then one
-executable serving several protocols, which it tells apart by the request's `call` field.
-
-### The call
-
-One child per invocation, the worker's lifetime rather than the trigger's:
-
-<!-- example: command-transcript -->
 ```text
-→ {"call":"hello","proto":1,"verb":"is_stale"}
-← {"ok":true,"proto":1}
+package main
 
-→ {"call":"command","verb":"is_stale","args":{}}
-← {"ok":false,"reason":"the item was updated 2 minutes ago"}
+import "@local/echoer"
 
-→ {"call":"hello","proto":1,"verb":"comment"}
-← {"ok":true,"proto":1}
+reviewer :: agent(echoer) {
+  model "fast"
+}
 
-→ {"call":"command","verb":"comment","args":{"text":"handled by afkd in 260916-210457","label":["triaged"]}}
-← {"ok":true}
-```
+nightly :: service(interval) {
+  work_dir "#{env.HOME}/repo"
+  every    1h
 
-Two invocations, two children — the second `hello` is a new process, not a second call on
-the first. `hello` is where `proto` is gated, which is why the `command` reply carries no
-version field; the `verb` rides along so a plugin serving several knows which one it is
-about to be asked for.
-
-`args` is your bag, lowered by the vocabulary *this verb* declared — the same
-`KEY value? block?` → JSON mapping a worker's `settings` gets, so `label`, declared
-`repeatable`, is an array even though the operator wrote it once, and a bagless call sends
-`{}` rather than `null`.
-
-Answer `{"ok":true}` when the verb did what it says. Answer `{"ok":false,"reason":"…"}`
-when it did not, and say why: that `reason` is the sentence the operator reads in the
-service log, verbatim.
-
-### As a step, and as a guard
-
-`run_plugin` is a **command step** (like `run_cmd`, `is_file`, `delete_dir`), so it is
-fallible and may stand as an `if` guard:
-
-<!-- example: command-config -->
-```conf
-service triage {
-  work_dir "@{env:HOME}/repo"
-  trigger interval { every 1h }
-  run {
-    if not run_plugin tracker is_stale {
-      run_plugin tracker comment {
-        text "handled by afkd in @{run:name}"
-        label "triaged"
-      }
-    }
+  on_run(run) {
+    reviewer <- "review the デプロイ notes"
   }
 }
 ```
 
-The two positions differ in exactly one way, and it is not a rule `run_plugin` invents:
+That config is not run yet, for the reason at the top of this section.
 
-- **As a step**, an `{"ok":false,…}` **faults** the step — a command that did not happen is
-  not a step that succeeded — and the run stops there with your `reason`.
-- **As a guard leaf**, the same reply is simply **false**, and faults nothing. That is the
-  collapse every command guard already has: a `delete_file` that fails reads false too.
+## Plugin actions
 
-A guard leaf inside `not`, `&&`, `||` or parens may **not** take a prop bag — inside an
-expression a `{` only ever opens the `if` body, so the bag would be unreadable. A bagless
-verb like `is_stale` above is legal anywhere; a bag is legal in a body, and on a leaf that
-is the whole condition (`if run_plugin inbox is_stale { fresh true } { … }`).
+A trigger notices work and a worker answers it. An **action** is the third thing a
+provider can supply: a verb a service's own code calls — archive an item, post a note,
+move a card — declared as an [`[[action]]`](#the-tables) and called under the leaf a file
+imports your plugin as: `inbox.archive(item)`.
 
-### A complete command plugin
+An action returns an `afkd.Result`. Your plugin does the work, with its own API and its
+own credentials, and afkd never retries it: your implementation owns its retries.
 
-The shape, serving both verbs off one `call` switch — greet, then answer yes or no, and
-say why when the answer is no.
+The config language's shape does not depend on what is installed. An action call is an
+ordinary call, so a file naming a plugin this host has not installed **parses** here
+exactly as it does where it is installed, and is refused at *load*, as is an action of a
+plugin the file does not import. A declared action's arguments are checked against its
+`[[action.param]]`s at load too; a name your manifest does not declare is refused when the
+call runs, naming the plugin and the name.
 
-<!-- example: command-plugin -->
-```python
-#!/usr/bin/env python3
-"""An afkd command plugin: greet once, then run one verb and report whether it worked."""
-import json, sys
+### Calling one from a hook
 
-def reply(frame):
-    print(json.dumps(frame), flush=True)
+Today an action runs in the hooks of a service of your plugin's own trigger kind: the
+slots your kind declares `when = "pre"` the run, like `on_claim`, or `"post"` it, like
+`on_done`, `on_park` and `on_fail`. The [trigger config](#a-complete-trigger-plugin) above
+is the example: its `on_done` archives the item it was passed and leaves a note. A call
+from `on_run`, or from a service of another kind, passes `afkd validate` but faults the
+run.
 
-for line in sys.stdin:
-    request = json.loads(line)
-    if request["call"] == "hello":
-        reply({"ok": True, "proto": 1})
-    elif request["call"] == "command":
-        verb, args = request["verb"], request["args"]
-        print(f"running {verb}", file=sys.stderr)
-        if verb == "comment":
-            with open("comments.log", "a") as log:
-                log.write(f"{args['text']} {args.get('label', [])}\n")
-            reply({"ok": True})
-        elif verb == "is_stale":
-            reply({"ok": False, "reason": "the item was updated 2 minutes ago"})
-        else:
-            reply({"ok": False, "reason": f"this plugin declares no `{verb}`"})
+What a failure does is the language's rule for any fallible call
+([lang-v2 §7.9](lang-v2.md), §13.8), not one actions invent:
+
+- **A refused action is a false `afkd.Result`**, not a fault. Code that reads it — `if
+  inbox.archive(item).ok { … }` — carries on either way; a call left as a statement fails
+  its hook.
+- **A failing `on_claim`** releases the claim and fails the run: `on_run` never starts.
+- **A failing post-run hook** is logged, and never changes the run's outcome.
+
+The action runs in your trigger child, which is **unconfined** whatever sandbox the hook's
+own statements run under: it is the plugin that arms your service, not a step.
+
+### The call request
+
+Each action a hook calls is one `call` request to that child, sent while the hook runs.
+You do not list it at `hello`: every proto 2 trigger plugin answers it.
+
+```text
+→ {"call":"call","action":"archive","args":{"item":{"id":"ENG-421","key":"inbox:ENG-421.md"}}}
+← {"ok":true}
+
+→ {"call":"call","action":"archive","args":{"item":{"id":"ENG-417","key":"inbox:ENG-417.md"}}}
+← {"ok":false,"error":"no such item"}
+
+→ {"call":"call","action":"note","args":{"text":"ENG-421 handled in 260916-210413-unit-ENG-421-1","labels":["triaged"]}}
+← {"ok":true}
 ```
 
-Note what `is_stale` does: answering `{"ok":false,…}` from a **guard leaf** is a false
-condition, so the `if not …` above proceeds — nothing faults, and the `reason` is a
-diagnostic rather than an error. The same reply from `comment`, which is a **statement**,
-would fault the run with that sentence.
+- **`action` is the manifest's own name**, never the name a config file imported the
+  plugin as.
+- **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
+  positionals in declaration order, named ones by name, an absent parameter its default or
+  left out. A string or enum word is a JSON string, an `int` a number, a `bool` a bool, a
+  `duration` whole milliseconds, a `list` an array and a `map` an object — so `labels`,
+  written `labels=["triaged"]`, is an array.
+- **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
+  the unit your `poll` returned. The request has no `key` of its own, so act on the handle
+  in `args` — a hook may pass another item than the one its run claimed.
+- **Your reply is the call's `afkd.Result`**: `ok`, and your `error`, or `the plugin
+  refused the action` when you send none.
 
-### The child is confined, and always ended
+### From any slot
 
-The spawn goes through afkd's one chokepoint with the **step's own** sandbox stack, so a
-`run_plugin` inside an `in_sandbox` body is confined exactly as the `run_cmd` beside it is,
-and fails closed on a host with no backend. That is the one place a command child differs
-from a trigger child, which runs unconfined: a step has a stack, an arming does not.
+An action is not tied to hooks by design: a service of any kind may call one from any of
+its slots, `on_run` included — here a nightly digest with no item to act on:
 
-Every path ends the child — a clean answer, a refusal, a malformed reply, a crash and a
-missed deadline alike — so a plugin that answers and leaves a background process running
-does not accumulate one per fire. A call that does not answer within 60s faults the step.
+<!-- example: command-config -->
+```text
+package main
+
+import "@local/inbox"
+
+digest :: service(interval) {
+  every 1h
+
+  on_run(run) {
+    inbox.note("digest ran in #{run.id}", labels=["digest"])
+  }
+}
+```
+
+The runtime for calling an action from any slot is on its way ("feat(app): plugin actions
+from any slot"); until it lands, that service validates and faults its run.
 
 ## Failure and version skew
 
 **stdout is protocol; stderr is yours.** Anything you print to stderr is streamed into the
-service log — a trigger plugin's and a command's under a `[<plugin>:err]` tag, a worker's
-under the `[<agent>:err]` tag that agent's output already carries — so
+service log — a trigger plugin's under a `[<install name>:err]` tag, `[@local/inbox:err]`,
+a worker's under the `[<agent>:err]` tag that agent's output already carries — so
 `print(…, file=sys.stderr)`
 is how you debug a plugin in place. Anything you print to stdout that is not a reply is a
 malformed reply.
 
-| What happens | Trigger plugin | Worker plugin | Command |
-|---|---|---|---|
-| the executable will not spawn | the service is **faulted**, naming the kind and the plugin | the step fails, naming the kind and the plugin | the step faults, naming the verb and the plugin |
-| the child dies mid-exchange | faulted, with the exit status or signal | the step fails: "exited with status N without writing an outcome envelope" | the step faults, with the exit status or signal |
-| a reply is not valid JSON, or breaks a bound | faulted, quoting the problem | the step fails: "it wrote a malformed outcome envelope" | the step faults, quoting the problem |
-| a call does not answer in 60s | counted as a failed fire; the child is restarted on the next beat, backing off to 10 minutes | not applicable — the agent's own `timeout` bounds the run | the step faults |
-| an outcome tag afkd does not know | not applicable | the step fails, quoting the tag | not applicable — the reply is a boolean |
+| What happens | Trigger plugin | Worker plugin |
+|---|---|---|
+| the executable will not spawn | the service is **faulted**, naming the kind and the plugin | the step fails, naming the kind and the plugin |
+| the child dies mid-exchange | faulted, with the exit status or signal | the step fails: "exited with status N without writing an outcome envelope" |
+| a reply is not valid JSON, or breaks a bound | faulted, quoting the problem | the step fails: "it wrote a malformed outcome envelope" |
+| a call does not answer in 60s | counted as a failed fire; the child is restarted on the next beat, backing off to 10 minutes | not applicable — the agent's own `timeout` bounds the run |
+| an outcome tag afkd does not know | not applicable | the step fails, quoting the tag |
+
+A hook's action rides the trigger child, so its `call` is a trigger call like any other: a
+missed reply or a broken one does to the child what the column says, and the hook is
+handed a false result naming the kind and the plugin. Your `{"ok":false}` is not a fault
+at all — it is the action's result, handed to the hook as it is.
 
 Every trigger failure **but a missed reply** is **terminal and latched**: the service
 lands crashed with a sentence naming the kind and the plugin — never a quiet "nothing to
@@ -1164,11 +1037,11 @@ broken plugin, so it restarts the child instead (the row above), and the service
 armed. That holds for the optional calls too: a `{"ok":false}` is only diagnosed, a broken
 reply to any call is the same latched fault, and a late one is a miss.
 
-**Version skew is checked once, at the right moment.** This afkd speaks plugin protocols 1
-and 2, and a manifest whose `proto` is neither is refused **at discovery**, so a skewed
-plugin is never spawned at all. `hello` and the outcome envelope carry the manifest's own
-`proto` again, and your program answers with that same number, as a second gate for a
-plugin that was installed and then replaced. A `proto` that is absent is a malformed
+**Version skew is checked once, at the right moment.** A manifest whose `proto` this afkd
+does not speak is refused **at discovery**, so a skewed plugin is never spawned at all.
+`hello` and the outcome envelope carry the manifest's own `proto` again, and your program
+answers with that same number, as a second gate for a plugin that was installed and then
+replaced. A `proto` that is absent is a malformed
 reply, and a `proto` that differs is the distinct skew sentence — two faults, not one.
 
 Within one `proto`, the wire is **additive**: unknown fields on a known message are
@@ -1182,30 +1055,18 @@ A companion extends nothing. It is a client: the daemon starts it beside itself,
 which control socket to attach to, and from there it speaks the same protocol `afkd top`
 and the scripted verbs speak.
 
-**Under a v1 config, installing your companion does not run it — the operator naming it
-in their config does.** That is the whole arrangement, and it is worth the one extra line
-of `.conf`: the daemon executes your program, so it may only ever do so because the config
-it already trusts says to.
-
-```conf
-plugin webui {
-  port 8770
-}
-```
-
-**Under a [v2 config](lang-v2.md), installing is the opt-in** (§16.1): every installed
-companion runs, and there is no block to write. The boundary is the config directory the
-operator installed you into, and your settings sit beside your install directory in
+**Installing is the opt-in** ([lang-v2 §16.1](lang-v2.md)): every installed companion
+runs, and there is no block to write. The boundary is the config directory the operator
+installed you into, and your settings sit beside your install directory in
 `plugins/@scope/name.afkd`, checked against your typed `[config]` at load (§16.4). With no
 file you run on your defaults; a missing required setting refuses the config, naming it.
 An unscoped install is `@local/<name>`, so its file is `plugins/@local/<name>.afkd`:
 
-```text
-// ~/.config/afkd/plugins/@acme/webui.afkd
-port    8771
-refresh 1m
-allow   [ "10.0.0.1", "::1" ]
-token   env.WEBUI_TOKEN
+<!-- validate: companion -->
+```conf
+// ~/.config/afkd/plugins/@examples/web_ui.afkd
+port      8771
+log_lines 500
 ```
 
 ### Phase 0: the daemon greets you
@@ -1215,36 +1076,25 @@ piped, and sends **one line**, in the same framing the trigger and worker protoc
 (newline-delimited JSON, 64 KiB cap, unknown fields ignored, `proto` compared by equality):
 
 ```text
-→ {"call":"hello","proto":1,"name":"webui",
+→ {"call":"hello","proto":2,"name":"@examples/web_ui",
    "socket":"/home/you/.local/state/afkd/sock",
-   "settings":{"port":"8770"}}
-← {"ok":true,"proto":1}
-```
-
-Under a v2 config, `name` is your install name and `settings` is your file **typed** by
-your manifest's `[config]`, the same table a proto 2 action's arguments cross by: a string
-or an enum word is a string, an int a number, a bool a bool, a duration its whole
-milliseconds, a list an array and a map an object. afkd fills in the default of every
-setting the file leaves out, and a setting with no default that the file leaves out is
-absent. A companion that declares no `[config]` gets `{}`:
-
-```text
-→ {"call":"hello","proto":2,"name":"@acme/webui",
-   "socket":"/home/you/.local/state/afkd/sock",
-   "settings":{"port":8771,"refresh":60000,"allow":["10.0.0.1","::1"],
-               "theme":"dark","token":"…"}}
+   "settings":{"port":8771,"log_lines":500}}
 ← {"ok":true,"proto":2}
 ```
 
+`name` is your install name, so one program installed twice can tell which it is running
+as. `settings` is your file **typed** by your manifest's `[config]`, the same table a
+proto 2 action's arguments cross by: a string or an enum word is a string, an int a
+number, a bool a bool, a duration its whole milliseconds, a list an array and a map an
+object. afkd fills in the default of every setting the file leaves out, and a setting with
+no default that the file leaves out is absent. A companion that declares no `[config]`
+gets `{}`.
+
 `socket` is the path the daemon **actually bound** — take it, do not re-derive it, or a
-daemon under `AFKD_HOME=/var/lib/afkd` will hand you the wrong answer. `settings` is your
-block's tree lowered exactly the way a provider's settings are (a nested block is an
-object, and a `repeatable` key is an array at any count **at any depth** — judged against
-the `[[config.block]]` you declared for that level). `name` is your own name, so one program
-installed twice can tell which block it is running for.
+daemon under `AFKD_HOME=/var/lib/afkd` will hand you the wrong answer.
 
 Then afkd says nothing more on that pipe, ever: **your work is on the socket**. Answer
-`{"ok":true,"proto":1}` within 60 s. A `proto` you do not speak, a malformed line, a
+`{"ok":true,"proto":2}` within 60 s. A `proto` you do not speak, a malformed line, a
 closed stdout, `ok:false` or silence past the deadline is a start failure, your process
 group is ended, and the ladder below runs.
 
@@ -1257,8 +1107,8 @@ stdout or stderr is pumped into the daemon log under `companion <name>: out` / `
 |---|---|
 | your child exits, for any reason | restarts it after 1 s, doubling to a 60 s ceiling; the backoff resets once you have stayed up 60 s |
 | it keeps failing | **parks** you after five consecutive failures with no 60 s of uptime between them, with one daemon-log line naming you and the count. A reload re-arms you |
-| the operator changes your block, or your `plugins/@scope/name.afkd` under a v2 config | restarts you, and only you. Settings are compared **by value** — through your manifest's `durations` list for a block, as typed values for a v2 file — so `refresh 1m` rewritten `refresh 60s`, or a comment added, does **not** bounce you |
-| the block is removed, or added; under a v2 config, you are uninstalled or installed | stops you, or starts one |
+| the operator changes your `plugins/@scope/name.afkd` | restarts you, and only you. Settings are compared **by value**, as typed values, so a duration rewritten `1m` to `60s`, or a comment added, does **not** bounce you |
+| you are uninstalled, or installed | stops you, or starts one |
 | the daemon shuts down | **closes your stdin.** EOF is your signal: close your listener and your streams. Five seconds later your process group is ended |
 | the daemon's socket never bound | you are not started at all, and the daemon log says so by name — there would be nothing for you to attach to |
 
@@ -1316,17 +1166,18 @@ rather than refused.
 
 <!-- example: control-transcript -->
 ```text
-← {"type":"meta","meta":"snapshot","services":[{"name":"nightly","state":"armed","trigger_label":"Every 1h","trigger_detail":"interval · every 1h","confined":false,"busy_ms":0,"group":"","icon":"🔹","queue":"","next_ms":3596940}],"uptime_ms":3060}
-→ {"type": "command", "command": "run", "service": "nightly"}
-← {"type":"meta","meta":"host_load","cpu_pct":2,"mem_used":1480065024,"mem_total":32964694016,"rx_bps":49368,"tx_bps":1125514}
-← {"type":"event","event":"run_started","service":"nightly"}
-← {"type":"trace","service":"nightly","event":{"op":"opened","node":{"id":1,"kind":"agent","label":"reviewer","detail":"prompt=review the デプロイ notes..."},"at":{"year":2026,"month":9,"day":16,"hour":21,"minute":10,"second":28,"millis":314}}}
-← {"type":"event","event":"step_entered","service":"nightly","breadcrumb":"▶ reviewer"}
-← {"type":"log","service":"nightly","stream":"stderr","line":"[nightly] [reviewer:err] running reviewer in /home/you/repo"}
-← {"type":"event","event":"agent_finished","service":"nightly","turns":1,"tokens":0,"cost":0.0}
-← {"type":"trace","service":"nightly","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":31,"turns":1,"tokens":0}}
-← {"type":"event","event":"run_ok","service":"nightly","elapsed_ms":32}
+← {"type":"meta","meta":"snapshot","services":[{"name":"intake","state":"armed","trigger_label":"@local/inbox.inbox","trigger_detail":"@local/inbox.inbox","confined":false,"busy_ms":0,"group":"","icon":"🔹","queue":"","next_ms":3598364}],"uptime_ms":1656}
+→ {"type": "command", "command": "run", "service": "intake"}
+← {"type":"meta","meta":"host_load","cpu_pct":1,"mem_used":1811746816,"mem_total":34359738368,"rx_bps":6634,"tx_bps":49652}
+← {"type":"event","event":"run_started","service":"intake"}
+← {"type":"trace","service":"intake","event":{"op":"opened","node":{"id":1,"kind":"cmd","label":"cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM","detail":""},"at":{"year":2026,"month":9,"day":30,"hour":17,"minute":24,"second":16,"millis":698}}}
+← {"type":"log","service":"intake","stream":"stderr","line":"[intake] [OK] run_cmd: cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM (exit 0, 1ms)"}
+← {"type":"trace","service":"intake","event":{"op":"closed","id":1,"status":"ok","elapsed_ms":1}}
+← {"type":"event","event":"run_ok","service":"intake","elapsed_ms":2}
 ```
+
+A plugin kind has no display name of its own, so its services' `trigger_label` is the kind
+as afkd registered it: the install name, a dot, the kind.
 
 The same skew posture holds here: unknown `type`, `event`, `command` and `meta` tags
 decode to a catch-all and are ignored rather than breaking the connection, unknown fields
@@ -1375,21 +1226,25 @@ for line in wire:
             break
 ```
 
-Run against the daemon supervising the `nightly` service above, that prints:
+Run against the daemon supervising the `intake` service above, with an item waiting in its
+queue, that prints:
 
 <!-- example: companion-output -->
 ```text
 welcome: afkd 0.2.95, proto 1, auth none
-snapshot: nightly is armed (Every 1h)
-event: run_started nightly
-event: step_entered nightly
-event: agent_finished nightly
-event: run_ok nightly
+snapshot: intake is armed (@local/inbox.inbox)
+event: service_next_run intake
+event: service_checking intake
+event: run_started intake
+event: run_ok intake
 ```
+
+A forced run of a trigger plugin's service polls it off-cadence first, which is the
+`service_checking` line: the run is the item that poll handed over.
 
 That client demonstrates the wire; it is not a plugin. A companion of exactly this shape
 ships in the repo: [`examples/plugins/@examples/web_ui/`](../examples/plugins/@examples/web_ui/)
-installs with `afkd install`, reads its port out of its own `plugin` block, and serves the
+installs with `afkd install`, reads its port out of its settings file, and serves the
 service list as a page you can run from.
 
 The plugins afkd provides are published from
@@ -1432,8 +1287,8 @@ Two consequences for how you version:
   that holds it. An operator has to stop using your kind before they can move it.
 
 For a `companion`, `install` places your tree and **nothing else** — there is no
-`afkd-<name>` command, and afkd never writes into `~/.local/bin`. The operator adds a
-`plugin <name> { … }` block and the daemon runs you from the next start or reload. A
+`afkd-<name>` command, and afkd never writes into `~/.local/bin`. Every installed
+companion runs, so the daemon runs you from its next start or reload. A
 git-style `afkd web` subcommand is deliberately not available either: afkd's first bare
 word is a config path, so `afkd web` would mean "supervise the file named web".
 
@@ -1506,6 +1361,8 @@ uninstall and install by name again.
 ## See also
 
 - [Configuration](configuration.md#a-kind-can-come-from-a-plugin) — the operator's side:
-  writing the block that names your kind, and splicing a conf pack's fragments.
+  importing your plugin and writing the service that names your kind.
+- [Config language v2](lang-v2.md) — the spec: imports and leaf names (§16), slots (§12.6),
+  hooks (§13.8) and failure (§7.9).
 - [CLI](cli.md#afkd-plugins--what-is-installed) — the four verbs as an operator runs them.
 - [Concepts](concepts.md) — service, trigger, run, step, agent, sandbox, daemon.

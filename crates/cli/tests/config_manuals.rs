@@ -5,8 +5,8 @@
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` fences are real config, so
-//! `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md` and
-//! `docs/glossary.md` join the two manuals — the key-inventory pair
+//! `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
+//! `docs/glossary.md` and `docs/plugins.md` join the two manuals — the key-inventory pair
 //! (2, 3) over [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
 //!
 //! 1. **Every ```` ```conf ```` block in [`SNIPPET_PAGES`] is config language v2 that
@@ -39,9 +39,6 @@
 //! 4. **No secrets, and no stray `~`-paths.** `llms.txt` only — it is the file an
 //!    LLM is handed wholesale.
 //!
-//! `docs/plugins.md` is not in [`SNIPPET_PAGES`] while its fences are still the plugin
-//! guide's own examples: `e2e_plugin_docs.rs` runs the executed ones on a live daemon.
-//!
 //! A fifth property covers the **CLI** manuals — `docs/cli.md` and the
 //! `docs/getting-started.md` / `docs/concepts.md` pages that invoke commands in passing
 //! ([`CLI_PAGES`]): every command word and every option they name is one the **real
@@ -70,7 +67,7 @@ use std::time::Duration;
 
 use afkd_lang::schema::{self, ValueType};
 use common::{
-    config_dir, daemon_afkd, dir_with_config, run_subcommand, run_subcommand_args,
+    config_dir, daemon_afkd, dir_with_config, doc_example, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE,
 };
 
@@ -118,6 +115,12 @@ const CONCEPTS_MD: &str = include_str!(concat!(
 const GLOSSARY_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/glossary.md"
+));
+
+/// The plugin authoring guide, whose operator-side fences import the guide's own plugin.
+const PLUGINS_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/plugins.md"
 ));
 
 /// The published pages that put words in an operator's shell. Every command word and
@@ -252,6 +255,10 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("docs/getting-started.md", GETTING_STARTED_MD, 0),
     // Likewise: none today, any it grows is validated.
     ("docs/glossary.md", GLOSSARY_MD, 0),
+    // The trigger service that imports the guide's own `inbox`, the agent naming its
+    // skill, and the companion's settings file. Its worker and any-slot examples are
+    // `text` until their runtime lands; `e2e_plugin_docs.rs` runs the rest live.
+    ("docs/plugins.md", PLUGINS_MD, 3),
 ];
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
@@ -541,9 +548,13 @@ const WEB_UI_MANIFEST: &str = include_str!(concat!(
 const WEB_UI: &str = "@examples/web_ui";
 
 /// Install the plugins the manuals' fences import or configure under `home`: the tracker
-/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], and the [`WEB_UI`] companion.
+/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], the [`WEB_UI`] companion, and the
+/// plugin guide's own `@local/inbox` with the `triage` skill its skills fence names.
 /// Nothing is executed — `validate` reads a manifest and never runs the plugin — so no
-/// executable is planted beside either.
+/// executable is planted beside any of them.
+///
+/// The inbox manifest is **lifted** from the guide's `trigger-manifest` fence rather than
+/// retyped, so a setting or action renamed in one fence and not the other reddens here.
 fn seed_v2_plugins(home: &Path) {
     let leaf = TRACKER_LEAF.concat();
     let plugins = config_dir(home).join("plugins");
@@ -553,11 +564,22 @@ fn seed_v2_plugins(home: &Path) {
             format!("name = \"@afkd/{leaf}\"\nexec = \"afkd-{leaf}\"\n{TRACKER_MANIFEST}"),
         ),
         (WEB_UI.to_string(), WEB_UI_MANIFEST.to_string()),
+        (
+            "@local/inbox".to_string(),
+            doc_example(PLUGINS_MD, "trigger-manifest"),
+        ),
     ] {
         let dir = plugins.join(&install);
         std::fs::create_dir_all(&dir).expect("mk the plugin's dir");
         std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("write the manifest");
     }
+    let skill = plugins.join("@local/inbox/skills/triage");
+    std::fs::create_dir_all(&skill).expect("mk the plugin's skill dir");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: triage\ndescription: Sort one inbox item.\n---\n",
+    )
+    .expect("write the skill");
 }
 
 /// Every word the language recognizes as a key, a keyword or a kind, grouped by where it

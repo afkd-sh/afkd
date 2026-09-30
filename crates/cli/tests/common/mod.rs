@@ -1282,12 +1282,13 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
     plugins_root(home).join(name).join("afkd-plugin.toml")
 }
 
-/// Place a **poller** trigger plugin, `inbox`, under `home`'s plugins root: the guide's
-/// `trigger-plugin` (docs/plugins.md) with a slowed, never-draining poll, so a `◎ Checking`
-/// window is watchable and a pool always has work.
+/// Place a **poller** trigger plugin, `inbox`, under `home`'s plugins root: a proto 1 cousin
+/// of the guide's `trigger-plugin` (docs/plugins.md) with a slowed, never-draining poll, so
+/// a `◎ Checking` window is watchable and a pool always has work.
 ///
 /// Its `trigger inbox { dir "…" }` watches `dir` for `*.md`; an empty `dir` answers every
-/// poll with no work. Two changes from the guide, both for the tests that drive it:
+/// poll with no work. Beside its proto, two changes from the guide, both for the tests that
+/// drive it:
 /// - `poll` sleeps `poll_delay` before it looks — what a real tracker's list call costs —
 ///   so the check a beat takes is a dwell rather than a sub-frame blink;
 /// - `finish` moves nothing, and each unit's `key` is unique per poll, so an item keeps

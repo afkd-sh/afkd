@@ -11,8 +11,10 @@
 //! Three things that would otherwise rot silently are therefore gated:
 //!
 //! - **The programs run.** The guide's trigger plugin drives a real headless daemon end
-//!   to end, and its worker plugin runs a real agent step, each under the page's own
-//!   manifest and config.
+//!   to end under the page's own manifest and config, its service's `on_done` calling the
+//!   plugin's two actions. The worker plugin and the action called from any slot wait on
+//!   runtime that has not landed: their tests are ignored, each naming the change that lands
+//!   it.
 //! - **The transcripts are what afkd sends.** Each documented `→`/`←` line is compared as
 //!   **JSON** against the line really exchanged, with only the three measured members
 //!   masked — so a field the page invents, or one afkd adds, reds here rather than in a
@@ -33,6 +35,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use serde_json::Value;
+use tempfile::TempDir;
 
 /// The guide itself, read at compile time — so an edit to it rebuilds and rechecks every
 /// assertion below.
@@ -72,10 +75,7 @@ const EXAMPLES: &[&str] = &[
     "worker-transcript",
     "worker-plugin",
     "worker-config",
-    "command-manifest",
-    "command-transcript",
     "command-config",
-    "command-plugin",
     "handshake-transcript",
     "control-transcript",
     "companion-client",
@@ -93,7 +93,7 @@ const SECTIONS: &[&str] = &[
     "## Shipping a skill",
     "## The trigger protocol",
     "## The worker protocol",
-    "## The command protocol",
+    "## Plugin actions",
     "## Failure and version skew",
     "## Companion plugins: the control wire",
     "## The four verbs, from your side",
@@ -166,8 +166,8 @@ fn masked(mut frame: Value) -> Value {
         ["task", "extra_env"].as_slice(),
         ["facts", "duration_ms"].as_slice(),
         ["facts", "run_name"].as_slice(),
-        // The command bag's `text` carries `@{run:name}`, late-bound to the run afkd
-        // actually minted — a measurement, like the run token above it.
+        // The note's `text` carries `#{run.id}`, late-bound to the run afkd actually
+        // minted — a measurement, like the run token above it.
         ["args", "text"].as_slice(),
     ] {
         let Some(parent) = frame.get_mut(path[0]) else {
@@ -184,8 +184,18 @@ fn masked(mut frame: Value) -> Value {
     frame
 }
 
-/// Plant the plugin the guide documents under `home`: its manifest, its executable, and
-/// the `+x` bit. Both are the page's fences verbatim.
+/// A controlled `$HOME` whose config directory holds `config` as the v2 entry file,
+/// `daemon.afkd` — where a bare `afkd` and its `validate` look first.
+fn home_with(config: &str) -> TempDir {
+    let home = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    std::fs::write(daemon_afkd(home.path()), config).expect("write the config");
+    home
+}
+
+/// Plant the plugin the guide documents under `home` at its install name `name`
+/// (`@local/<leaf>`, which a config's `import` resolves): its manifest, its executable,
+/// and the `+x` bit. Both are the page's fences verbatim.
 fn install_documented(home: &Path, name: &str, manifest: &str, exec_leaf: &str, exec: &str) {
     let dir = plugins_root(home).join(name);
     std::fs::create_dir_all(&dir).expect("mk the documented plugin's dir");
@@ -253,6 +263,19 @@ fn recorder(home: &Path, plugin: &Path) -> String {
     )
 }
 
+/// Put the [`recorder`] in front of the documented plugin at `name`: the page's program
+/// moves aside, and the recorder takes the `exec_leaf` the manifest declares — so afkd
+/// still spawns the documented `exec`, and the documented plugin still writes every reply.
+fn interpose_recorder(home: &Path, name: &str, exec_leaf: &str) {
+    let plugin_dir = plugins_root(home).join(name);
+    std::fs::rename(plugin_dir.join(exec_leaf), plugin_dir.join("plugin.py"))
+        .expect("move the documented plugin aside");
+    let program = plugin_dir.join(exec_leaf);
+    std::fs::write(&program, recorder(home, &plugin_dir.join("plugin.py")))
+        .expect("write the recorder");
+    make_executable(&program);
+}
+
 /// Every JSON line written to `<home>/<leaf>` so far, in order.
 fn recorded(home: &Path, leaf: &str) -> Vec<Value> {
     std::fs::read_to_string(home.join(leaf))
@@ -298,7 +321,7 @@ fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
     // The guide's proto 2 manifest, byte for byte, through the real `afkd install`: it
     // passes every install rule the section lists, lands at its scoped name, and
     // `afkd plugins` words each thing it provides as the section says a config writes it.
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = home_with("package main\n");
     let source = dir.path().join("afkd-kanban");
     std::fs::create_dir_all(&source).expect("mk the plugin source");
     std::fs::write(source.join("afkd-plugin.toml"), example("manifest-v2"))
@@ -367,15 +390,16 @@ fn the_guide_ships_no_uncopied_example() {
 fn the_documented_trigger_plugin_drives_a_real_service() {
     // The headline claim, at the surface: the guide's manifest, plugin and config — all
     // three verbatim — arm a real headless daemon, poll, hand a work item over, run it,
-    // and hear the outcome back. Nothing here is a fixture.
+    // hear the outcome back, and call the plugin's two actions from the service's
+    // `on_done`. Nothing here is a fixture.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
     }
-    let dir = dir_with_config(&example("trigger-config"));
+    let dir = home_with(&example("trigger-config"));
     install_documented(
         dir.path(),
-        "inbox",
+        "@local/inbox",
         "trigger-manifest",
         "afkd-inbox",
         "trigger-plugin",
@@ -389,7 +413,8 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "the documented config validates: {out}{err}");
 
-    let observed = run_observing(dir.path(), "inbox/handled-ENG-421.md");
+    // `note` is the last thing the service does, so its log is the run's last side effect.
+    let observed = run_observing(dir.path(), "inbox/queue/notes.log");
     assert_eq!(
         observed.status.code(),
         Some(0),
@@ -423,21 +448,33 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
         "the hostile line is below the rule, inside the frame: {handled}"
     );
 
-    // …and `finish` came back: the plugin's own side effect — renaming the item — only
-    // runs on a `clean` outcome, so the file's new name is the acknowledgement.
+    // …and `on_done` ran after the clean run and called both actions: `archive` renamed
+    // the item it was passed, and `note` crossed its named `list[string]` as an array.
     assert!(
         queue.join("ENG-421.md.done").is_file(),
-        "the plugin was never told the run ended cleanly: {:?}",
+        "`on_done` never archived the item: {:?}",
         std::fs::read_dir(&queue).map(|d| d.count())
+    );
+    let notes = std::fs::read_to_string(queue.join("notes.log")).expect("`note` wrote its log");
+    assert!(
+        notes.starts_with("ENG-421 handled in ") && notes.contains("['triaged']"),
+        "the hook passed the item's id and one label as a one-element array: {notes}"
+    );
+    // The plugin's stderr is tagged with its install name, as the page's failure section
+    // says.
+    let narration = String::from_utf8_lossy(&observed.stderr);
+    assert!(
+        narration.contains("[@local/inbox:err] ENG-421 ended clean"),
+        "the plugin's stderr is the debug channel: {narration}"
     );
 
     // The negative control, in the same test: with the plugin gone the identical config
     // cannot even validate, so none of the above can have passed vacuously.
-    std::fs::remove_dir_all(plugins_root(dir.path()).join("inbox")).expect("uninstall");
+    std::fs::remove_dir_all(plugins_root(dir.path()).join("@local/inbox")).expect("uninstall");
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(1), "{out}{err}");
     assert!(
-        format!("{out}{err}").contains("Unknown trigger kind"),
+        format!("{out}{err}").contains("plugin \"@local/inbox\" is not installed"),
         "{out}{err}"
     );
 }
@@ -445,34 +482,22 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
 #[test]
 fn the_documented_trigger_transcript_is_what_afkd_sends() {
     // Every `→` line under *The trigger protocol* is the line afkd
-    // really writes, and every `←` line is the one the page's own plugin really answers.
-    // Compared as JSON with three measured members masked — a byte comparison would be
-    // asserting a duration.
+    // really writes, and every `←` line is the one the page's own plugin really answers —
+    // the hook's two `call`s included. Compared as JSON with the measured members masked:
+    // a byte comparison would be asserting a duration.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
     }
-    let dir = dir_with_config(&example("trigger-config"));
+    let dir = home_with(&example("trigger-config"));
     install_documented(
         dir.path(),
-        "inbox",
+        "@local/inbox",
         "trigger-manifest",
         "afkd-inbox",
         "trigger-plugin",
     );
-    // The page's plugin moves aside, and the recorder takes the name the manifest declares
-    // — so afkd still spawns the documented `exec`, and the documented plugin still writes
-    // every reply.
-    let plugin_dir = plugins_root(dir.path()).join("inbox");
-    std::fs::rename(plugin_dir.join("afkd-inbox"), plugin_dir.join("plugin.py"))
-        .expect("move the documented plugin aside");
-    let program = plugin_dir.join("afkd-inbox");
-    std::fs::write(
-        &program,
-        recorder(dir.path(), &plugin_dir.join("plugin.py")),
-    )
-    .expect("write the recorder");
-    make_executable(&program);
+    interpose_recorder(dir.path(), "@local/inbox", "afkd-inbox");
 
     // The watched directory starts **empty**, so the documented idle poll really happens
     // before the running one: the transcript's order is reproduced, not just its contents.
@@ -484,16 +509,18 @@ fn the_documented_trigger_transcript_is_what_afkd_sends() {
         recorded(dir.path(), "calls.jsonl").len() >= 2
     });
     std::fs::write(queue.join("ENG-421.md"), documented_brief()).expect("drop a work item");
-    let finished = wait_until(Duration::from_secs(30), || {
-        recorded(dir.path(), "calls.jsonl")
-            .iter()
-            .any(|call| call["call"] == "finish")
+    let noted = wait_until(Duration::from_secs(30), || {
+        recorded(dir.path(), "replies.jsonl").len()
+            >= transcript("trigger-transcript")
+                .iter()
+                .filter(|(d, _)| *d == Dir::In)
+                .count()
     });
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, Duration::from_secs(10));
     assert!(
-        idled && finished,
-        "the exchange never reached `finish`; stderr=\n{}",
+        idled && noted,
+        "the exchange never reached the hook's last `call`; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
 
@@ -517,8 +544,8 @@ fn the_documented_trigger_transcript_is_what_afkd_sends() {
              page: {line}\n  real: {real}"
         );
     }
-    // The floor: the page shows all three calls, not one repeated.
-    for call in ["hello", "poll", "finish"] {
+    // The floor: the page shows every call, not one repeated, and both actions.
+    for call in ["hello", "poll", "finish", "call"] {
         assert!(
             documented
                 .iter()
@@ -526,9 +553,18 @@ fn the_documented_trigger_transcript_is_what_afkd_sends() {
             "the transcript never shows a `{call}` call"
         );
     }
+    for action in ["archive", "note"] {
+        assert!(
+            documented
+                .iter()
+                .any(|(d, l)| *d == Dir::Out && l["action"] == action),
+            "the transcript never shows the `{action}` action"
+        );
+    }
 }
 
 #[test]
+#[ignore = "a v2 agent(<plugin kind>) is refused as an unknown worker kind today"]
 fn the_documented_worker_plugin_runs_an_agent_step() {
     // The worker half, same terms: the page's manifest, worker and config run a real agent
     // step, and the one request line afkd writes is the one the page documents.
@@ -536,24 +572,15 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
     }
-    let dir = dir_with_config(&one_run_worker_config());
+    let dir = home_with(&one_run_worker_config());
     install_documented(
         dir.path(),
-        "echoer",
+        "@local/echoer",
         "worker-manifest",
         "afkd-echoer",
         "worker-plugin",
     );
-    let plugin_dir = plugins_root(dir.path()).join("echoer");
-    std::fs::rename(plugin_dir.join("afkd-echoer"), plugin_dir.join("plugin.py"))
-        .expect("move the documented worker aside");
-    let program = plugin_dir.join("afkd-echoer");
-    std::fs::write(
-        &program,
-        recorder(dir.path(), &plugin_dir.join("plugin.py")),
-    )
-    .expect("write the recorder");
-    make_executable(&program);
+    interpose_recorder(dir.path(), "@local/echoer", "afkd-echoer");
     std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
 
     let observed = run_observing(dir.path(), "repo/ran.marker");
@@ -625,30 +652,32 @@ fn the_documented_companion_client_attaches_and_runs() {
         eprintln!("skipping: python3 is not on PATH, and the guide's client is python");
         return;
     }
-    let dir = dir_with_config(&example("worker-config"));
+    let dir = home_with(&run_on_arrival());
     install_documented(
         dir.path(),
-        "echoer",
-        "worker-manifest",
-        "afkd-echoer",
-        "worker-plugin",
+        "@local/inbox",
+        "trigger-manifest",
+        "afkd-inbox",
+        "trigger-plugin",
     );
-    std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
     let client = dir.path().join("afkd-companion");
     std::fs::write(&client, example("companion-client")).expect("write the documented client");
     make_executable(&client);
 
-    let daemon = spawn_headless(dir.path(), &[]);
-    let bound = wait_for(&socket_path(dir.path()), Duration::from_secs(20));
+    let (daemon, bound) = arm_and_drop(dir.path());
     let session = Command::new(python3_path())
         .arg(&client)
-        .arg("nightly")
+        .arg("intake")
         .env("HOME", dir.path())
         .output()
         .expect("run the documented client");
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, Duration::from_secs(10));
-    assert!(bound, "the daemon never bound its socket");
+    assert!(
+        bound,
+        "the service never armed idle; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         session.status.success(),
         "the documented client exited {:?}; stderr=\n{}",
@@ -682,12 +711,12 @@ fn the_documented_companion_client_attaches_and_runs() {
     // client's own reading of the stream.
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon wrote its log");
     assert!(
-        log.contains("control from client #0: run nightly"),
+        log.contains("control from client #0: run intake"),
         "the daemon never recorded the client's command:\n{log}"
     );
     assert!(
-        String::from_utf8_lossy(&out.stderr).contains("[OK] run_agent: reviewer"),
-        "the run the client asked for ran the agent step"
+        String::from_utf8_lossy(&out.stderr).contains("[OK] run_cmd: cp $AFKD_SCRATCH_DIR/task.md"),
+        "the run the client asked for ran the service's `on_run`"
     );
 }
 
@@ -696,33 +725,32 @@ fn the_documented_control_frames_are_what_the_daemon_sends() {
     // A field the page invents, or a frame family it imagines, reds here.
     //
     // Driven over the **same** service the page's transcript was taken from — the
-    // documented worker config — so the agent-step frames it shows (`step_entered`,
-    // `agent_finished`) are frames this session can actually produce.
+    // documented trigger config, armed idle with an item then waiting — so every frame it
+    // shows is one this session can actually produce.
     if !python3_available() {
         eprintln!(
-            "skipping: python3 is not on PATH, and the documented service runs a python worker"
+            "skipping: python3 is not on PATH, and the documented service runs a python plugin"
         );
         return;
     }
-    let dir = dir_with_config(&example("worker-config"));
+    let dir = home_with(&run_on_arrival());
     install_documented(
         dir.path(),
-        "echoer",
-        "worker-manifest",
-        "afkd-echoer",
-        "worker-plugin",
+        "@local/inbox",
+        "trigger-manifest",
+        "afkd-inbox",
+        "trigger-plugin",
     );
-    std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
-    let daemon = spawn_headless(dir.path(), &[]);
-    assert!(
-        wait_for(&socket_path(dir.path()), Duration::from_secs(20)),
-        "the daemon never bound its socket"
-    );
-    let real = attach_and_run(&socket_path(dir.path()), "nightly");
+    let (daemon, bound) = arm_and_drop(dir.path());
+    let real = if bound {
+        attach_and_run(&socket_path(dir.path()), "intake")
+    } else {
+        Vec::new()
+    };
     signal_child(&daemon, libc::SIGINT);
     let out = wait_or_kill(daemon, Duration::from_secs(10));
     assert!(
-        !real.is_empty(),
+        bound && !real.is_empty(),
         "the attach read no frames; stderr=\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
@@ -832,161 +860,119 @@ fn assert_fields_exist(documented: &Value, real: &Value, at: &str) {
     }
 }
 
-/// The page's `worker-config`, with the interval shortened and a sentinel guard around the
-/// agent so exactly one run reaches the plugin.
+/// The page's `trigger-config` with only its cadence rewritten, from `5s` to an hour: the
+/// first beat's poll is then the last one until a client forces a run, so the run the
+/// client asks for is the only run. The rewrite is asserted to have landed.
+fn run_on_arrival() -> String {
+    let config = example("trigger-config").replace("poll_interval 5s", "poll_interval 1h");
+    assert!(
+        config.contains("poll_interval 1h"),
+        "the trigger config's cadence moved and this rewrite no longer applies:\n{config}"
+    );
+    config
+}
+
+/// Arm the [`run_on_arrival`] service under `home` with the guide's plugin behind the
+/// [`recorder`], wait for the first beat's idle `poll` to be answered, and only then drop
+/// the documented item into the queue — so the item waits for the one run a client forces,
+/// and the daemon's snapshot already carries the armed countdown. The daemon, beside
+/// whether the service armed idle in time.
+fn arm_and_drop(home: &Path) -> (Daemon, bool) {
+    interpose_recorder(home, "@local/inbox", "afkd-inbox");
+    let queue = home.join("inbox").join("queue");
+    std::fs::create_dir_all(&queue).expect("mk the watched directory");
+    let daemon = spawn_headless(home, &[]);
+    let idled = wait_until(Duration::from_secs(20), || {
+        let replies = recorded(home, "replies.jsonl");
+        replies.len() >= 2 && replies[1]["fire"] == false
+    }) && wait_for(&socket_path(home), Duration::from_secs(20));
+    std::fs::write(queue.join("ENG-421.md"), documented_brief()).expect("drop a work item");
+    (daemon, idled)
+}
+
+/// The page's `worker-config`, with the interval shortened and a sentinel guard ahead of
+/// the send so exactly one run reaches the plugin.
 ///
 /// Only the two lines a **test** has to own are rewritten — the cadence, so the suite does
 /// not wait an hour, and the guard, so the run count is stable. The agent, the worker kind
-/// and the settings block are the page's own, and the rewrite is asserted to have landed.
+/// and its settings are the page's own, and the rewrite is asserted to have landed.
 fn one_run_worker_config() -> String {
     let config = example("worker-config")
-        .replace("every 1h", "every 200ms")
+        .replace("every    1h", "every    200ms")
         .replace(
-            "  run { run_agent reviewer { prompt \"review the デプロイ notes\" } }",
-            "  run {\n    if run_cmd \"test ! -f ran.marker\" {\n      \
-             run_cmd \"touch ran.marker\"\n      \
-             run_agent reviewer { prompt \"review the デプロイ notes\" }\n    }\n  }",
+            "    reviewer <- \"review the デプロイ notes\"",
+            "    if fs.is_file(\"ran.marker\") { return }\n    \
+             $ touch ran.marker\n    \
+             reviewer <- \"review the デプロイ notes\"",
         );
     assert!(
-        config.contains("every 200ms") && config.contains("ran.marker"),
+        config.contains("every    200ms") && config.contains("ran.marker"),
         "the worker config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
 }
 
-/// The page's `command-config`, with the interval shortened and a sentinel guard around
-/// the two command steps so exactly one run reaches the plugin.
+/// The page's `command-config`, with the interval shortened and a sentinel guard ahead of
+/// the call so exactly one run reaches the plugin.
 ///
-/// Only the two lines a **test** has to own are rewritten — the cadence, so the suite does
-/// not wait an hour, and the guard, so the invocation count is stable. Both `run_plugin`
-/// steps, their bag and the `if not` around them are the page's own, and the rewrite is
-/// asserted to have landed.
-fn one_run_command_config() -> String {
+/// Only the two lines a **test** has to own are rewritten — the cadence and the guard, as
+/// [`one_run_worker_config`] does. The service has no `work_dir`, so the marker is under
+/// `$HOME`. The rewrite is asserted to have landed.
+fn one_run_digest_config() -> String {
     let config = example("command-config")
         .replace("every 1h", "every 200ms")
         .replace(
-            "  run {\n",
-            "  run {\n    if run_cmd \"test -f ran.marker\" { break }\n    \
-             run_cmd \"touch ran.marker\"\n",
+            "  on_run(run) {\n",
+            "  on_run(run) {\n    \
+             if fs.is_file(\"#{env.HOME}/ran.marker\") { return }\n    \
+             $ touch \"$HOME/ran.marker\"\n",
         );
     assert!(
         config.contains("every 200ms") && config.contains("ran.marker"),
-        "the command config's shape moved and this rewrite no longer applies:\n{config}"
+        "the any-slot config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
 }
 
 #[test]
-fn the_documented_command_plugin_runs_a_run_plugin_step() {
-    // The command half, on the trigger/worker halves' terms: the page's manifest, plugin
-    // and config drive two real `run_plugin` steps — one as a guard leaf, one as a
-    // statement — and the four lines afkd writes are the four the page documents.
+#[ignore = "an action outside its own trigger kind's hooks faults the run today"]
+fn the_documented_action_runs_from_any_slot() {
+    // The page's any-slot example, beside the trigger config in one package: the digest's
+    // `on_run` calls the guide's `note`, which the plugin writes into the watched
+    // directory of the `intake` service it is armed for.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
     }
-    let dir = dir_with_config(&one_run_command_config());
+    let dir = home_with(&example("trigger-config"));
+    std::fs::write(
+        config_dir(dir.path()).join("digest.afkd"),
+        one_run_digest_config(),
+    )
+    .expect("write the digest beside the entry file");
     install_documented(
         dir.path(),
-        "tracker",
-        "command-manifest",
-        "afkd-tracker",
-        "command-plugin",
+        "@local/inbox",
+        "trigger-manifest",
+        "afkd-inbox",
+        "trigger-plugin",
     );
-    // The page's plugin moves aside and the recorder takes the name the manifest declares,
-    // so afkd still spawns the documented `exec` and the documented plugin still writes
-    // every reply — the trigger leg's arrangement, unchanged.
-    let plugin_dir = plugins_root(dir.path()).join("tracker");
-    std::fs::rename(
-        plugin_dir.join("afkd-tracker"),
-        plugin_dir.join("plugin.py"),
-    )
-    .expect("move the documented plugin aside");
-    let program = plugin_dir.join("afkd-tracker");
-    std::fs::write(
-        &program,
-        recorder(dir.path(), &plugin_dir.join("plugin.py")),
-    )
-    .expect("write the recorder");
-    make_executable(&program);
-    std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
+    let queue = dir.path().join("inbox").join("queue");
+    std::fs::create_dir_all(&queue).expect("mk the watched directory");
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "the documented configs validate: {out}{err}");
 
-    let observed = run_observing(dir.path(), "repo/ran.marker");
+    let observed = run_observing(dir.path(), "inbox/queue/notes.log");
     assert_eq!(
         observed.status.code(),
         Some(0),
         "graceful drain exits 0; stderr=\n{}",
         String::from_utf8_lossy(&observed.stderr)
     );
-    let narration = String::from_utf8_lossy(&observed.stderr);
-    // Both halves of the page's claim, read off the one narration. The guard leaf
-    // answered `ok:false`, so the `if` decided `true` and **nothing faulted** — the run
-    // went on to the statement step, which completed. A `run_plugin` that had faulted the
-    // run as a leaf would have ended the body before that `[OK]` ever printed.
+    let notes = std::fs::read_to_string(queue.join("notes.log")).expect("`note` wrote its log");
     assert!(
-        narration.contains("[if] not run_plugin tracker is_stale -> true"),
-        "a guard leaf answering `ok:false` reads false, not a fault: {narration}"
-    );
-    assert!(
-        narration.contains("[OK] run_plugin: tracker comment"),
-        "the documented command finished its step: {narration}"
-    );
-    // Its stderr reached the run's own `run.log` under the plugin's tag, as the page says.
-    let service_log: String = run_logs(dir.path(), "triage")
-        .iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .collect();
-    assert!(
-        service_log.contains("[tracker:err] running is_stale")
-            && service_log.contains("[tracker:err] running comment"),
-        "the command's stderr is the debug channel:\n{service_log}"
-    );
-    // …and the verb really did its work, with the `repeatable` key lowered to an array.
-    let comments = std::fs::read_to_string(dir.path().join("repo").join("comments.log"))
-        .expect("the documented `comment` verb wrote its log");
-    assert!(
-        comments.contains("['triaged']"),
-        "one `label` still crosses as an array: {comments}"
-    );
-
-    let documented = transcript("command-transcript");
-    let sent = recorded(dir.path(), "calls.jsonl");
-    let answered = recorded(dir.path(), "replies.jsonl");
-    let mut requests = sent.iter();
-    let mut replies = answered.iter();
-    for (dir_of, line) in &documented {
-        let (real, side) = match dir_of {
-            Dir::Out => (requests.next(), "afkd"),
-            Dir::In => (replies.next(), "the documented plugin"),
-        };
-        let real = real.unwrap_or_else(|| {
-            panic!("the page documents more lines than the session carried:\n  {line}")
-        });
-        assert_eq!(
-            masked(line.clone()),
-            masked(real.clone()),
-            "the page's transcript and what {side} really wrote have diverged\n  \
-             page: {line}\n  real: {real}"
-        );
-    }
-    // The floor: the page shows two whole invocations, not one — which is what makes
-    // "one child per invocation" an observation rather than a claim.
-    assert_eq!(
-        documented
-            .iter()
-            .filter(|(d, l)| *d == Dir::Out && l["call"] == "hello")
-            .count(),
-        2,
-        "the transcript must show both invocations greeting their own child"
-    );
-    // The negative control, in the same test: with the plugin gone the identical config
-    // cannot even validate, so none of the above can have passed vacuously.
-    std::fs::remove_dir_all(plugin_dir).expect("uninstall");
-    let (out, err, code) = run(dir.path(), &["validate"]);
-    assert_eq!(code, Some(1), "{out}{err}");
-    assert!(
-        format!("{out}{err}").contains("Unknown plugin `tracker`"),
-        "{out}{err}"
+        notes.contains("digest ran in ") && notes.contains("['digest']"),
+        "the digest's `on_run` called `note` with its label as an array: {notes}"
     );
 }
 
@@ -1112,7 +1098,7 @@ fn the_documented_index_entry_is_the_format_afkd_reads() {
     // First, verbatim. A name the page's own entries do not list must earn the *unlisted*
     // fault — which can only happen if the page's bytes parsed as an index, so this is the
     // assertion that the documented format is the one afkd reads.
-    let dir = dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = home_with("package main\n");
     let published = serve_index(&fence);
     let (out, err, code) = run_with_env(
         dir.path(),

@@ -5202,7 +5202,9 @@ durations = ["poll_interval", "follow_comments"]
     fn the_documented_calls_transcript_is_what_afkd_sends() {
         // Its `←` lines are the fixture's answers, and each `→` line must equal — as JSON,
         // with only the host's own members masked — the first request afkd really sent for
-        // that call, so a field the page invents or one afkd adds reds here.
+        // that call, so a field the page invents or one afkd adds reds here. The guide
+        // teaches proto 2, so the plugin is the proto 2 `@acme/kanban`: its `hello`
+        // carries the `proto` the page shows.
         let exchanges = documented_exchanges("trigger-calls-transcript");
         let documented: Vec<&str> = exchanges
             .iter()
@@ -5254,8 +5256,9 @@ durations = ["poll_interval", "follow_comments"]
             reply("classify"),
             reply("release"),
         );
-        let plugin = Plugin::by_call(
+        let plugin = Plugin::kanban(
             &[],
+            serde_json::json!({}),
             &[
                 ("hello", &[&reply("hello")]),
                 ("poll", &[&poll, IDLE]),
@@ -5264,7 +5267,6 @@ durations = ["poll_interval", "follow_comments"]
                 ("classify", &[&classify]),
                 ("release", &[&release]),
             ],
-            "",
         );
         let journal = Arc::new(RecordingJournal::default());
         let leftover = request("release")["key"]
@@ -5299,13 +5301,13 @@ durations = ["poll_interval", "follow_comments"]
         // afkd's verdict ever sees marked: the same documented replies, `attempt_failed`
         // alone listed, and the attempt faulting with the documented reason.
         let marked = request("attempt_failed");
-        let b = Plugin::by_call(
+        let b = Plugin::kanban(
             &["attempt_failed"],
+            serde_json::json!({}),
             &[
                 ("poll", &[&poll, IDLE]),
                 ("attempt_failed", &[&reply("attempt_failed")]),
             ],
-            "",
         );
         let mut settings = credentials();
         settings.push(scalar(
