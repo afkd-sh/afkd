@@ -54,40 +54,41 @@ two drop-ins — neither is a lesson).
 
 ## What a config looks like
 
-An agent definition and a service that calls it. Every Monday at 06:00 the service
-hands a fresh worktree to an agent that bumps each dependency — reading its migration
-guide and migrating the code — then re-runs the tests and opens a pull request once
-they pass; a week with nothing to bump ends quietly:
+An agent definition, a proc that sends to it, and a service that calls the proc. Every
+Monday at 06:00 the service hands a fresh worktree to an agent that bumps each
+dependency — reading its migration guide and migrating the code — then re-runs the
+tests and opens a pull request once they pass; a week with nothing to bump ends quietly:
 
 ```conf
-agent upgrader {
-  worker { permission_mode auto }
+package main
+
+upgrader :: agent(claude) {
+  permission_mode auto
 }
 
-workflow bump {
-  run_agent upgrader { prompt """
-    Bump each dependency: read its
-    migration guide, then migrate.
-    """ }
-  # no changes: the run ends here
-  if run_cmd "git commit -am deps" {
-    # don't take the agent's word
-    run_cmd "cargo test"
-    run_cmd "git push origin HEAD"
-    run_cmd "gh pr create --fill"
+bump :: proc() {
+  with git.worktree("origin/main") {
+    upgrader <- `
+      Bump each dependency: read its
+      migration guide, then migrate.
+    `
+    // no changes: the run ends here
+    r := sh("git commit -am deps")
+    if !r.ok { return }
+    // don't take the agent's word
+    $ cargo test
+    $ git push origin HEAD
+    $ gh pr create --fill
   }
 }
 
-service weekly_bump {
+weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
-  trigger daily {
-    at "06:00"; days mon
-  }
-  run {
-    run_cmd "git fetch"
-    in_worktree origin/main {
-      run_workflow bump
-    }
+  at       [ "06:00" ]
+  days     [ mon ]
+  on_run() {
+    git.fetch("origin", "main")
+    bump()
   }
 }
 ```
@@ -115,11 +116,20 @@ config arms one service, deliberately inert — it works in `/tmp`, writes no fi
 needs no credentials and cannot fail:
 
 ```conf
-service welcome {
+package main
+
+welcome :: service(interval) {
+  every 1h
+
   work_dir "/tmp"
-  init       { run_cmd "echo 'afkd is installed and running.'" }
-  trigger interval { every 1h }
-  run { run_cmd "echo 'afkd heartbeat: still running.'" }
+
+  on_start() {
+    $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afkd) to define your own agents and services - see the commented examples in that file.'
+  }
+
+  on_run() {
+    $ echo 'afkd heartbeat: still running (default welcome service).'
+  }
 }
 ```
 

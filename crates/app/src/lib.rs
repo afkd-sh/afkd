@@ -3688,13 +3688,11 @@ mod tests {
     /// exactly one genuine violation. Every one of the six shapes appears exactly
     /// once, so the fixture also pins the tally.
     ///
-    /// The same text, byte-for-byte, is the fixture of
-    /// `every_conf_snippet_defines_a_name_before_it_uses_it`'s sibling assertion in
-    /// `crates/cli/tests/config_manuals.rs`. The two scanners are deliberate copies
-    /// (no shared test util, and neither crate should depend on the other's test
-    /// tree), so this fixture is what keeps them honest: both must report the same
-    /// single violation at the same lines and the same one-of-each tally, and a copy
-    /// that drifts reds on its own side.
+    /// `crates/cli/tests/config_manuals.rs` holds this guard's sibling for `llms.txt`,
+    /// which is config language v2 now: its scanner reads v2's one declaration form and
+    /// has a v2 fixture of its own, while this one stays v1 until `examples/` converts.
+    /// The two scanners were deliberate copies (no shared test util, and neither crate
+    /// depends on the other's test tree), so each fixture keeps its own scanner honest.
     const DEFINE_BEFORE_USE_FIXTURE: &str = r#"# Adversarial fixture for the define-before-use scan.
 
 agent scribe {
@@ -4989,12 +4987,14 @@ service ingest {
     }
 
     #[test]
-    fn docs_triggers_section_covers_every_registered_kind() {
-        // The trigger reference must document exactly the registered kind set: no
-        // missing kind (a born-incomplete reference) and no stale or renamed one.
-        // Slice the `## Triggers` section and compare its `### \`<kind>\`` headings
-        // against the registry's `trigger_kinds()` (the same manifest-relative path
-        // reaches the doc as `bootstrap`'s skill-parity test reaches `../../skills`).
+    fn docs_triggers_section_covers_every_v2_trigger_kind() {
+        // The trigger reference must document exactly the compiled-in kind set of the
+        // language it describes: no missing kind (a born-incomplete reference) and no
+        // stale or renamed one. Slice the `## Triggers` section and compare its
+        // `### \`<kind>\`` headings against config language v2's
+        // `afkd_lang::schema::TRIGGER_KINDS` — `manual`, where the v1 registry still says
+        // `none` (the same manifest-relative path reaches the doc as `bootstrap`'s
+        // skill-parity test reaches `../../skills`).
         let doc = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../docs/configuration.md"
@@ -5018,8 +5018,7 @@ service ingest {
             .filter_map(|l| l.split('`').next())
             .collect();
 
-        let providers = ProviderRegistry::builtin();
-        let kinds = providers.trigger_kinds();
+        let kinds = afkd_lang::schema::TRIGGER_KINDS;
         for kind in &kinds {
             assert!(
                 documented.contains(kind),
@@ -5027,12 +5026,12 @@ service ingest {
                  reference; documented: {documented:?}"
             );
         }
-        // ...and no heading for a kind the registry does not know (a stale/renamed one).
+        // ...and no heading for a kind the language does not have (a stale/renamed one).
         for got in &documented {
             assert!(
                 kinds.contains(got),
-                "Triggers reference has a `### \\`{got}\\`` heading for an unregistered \
-                 kind; registered: {kinds:?}"
+                "Triggers reference has a `### \\`{got}\\`` heading for a kind the \
+                 language does not compile in; compiled in: {kinds:?}"
             );
         }
     }

@@ -22,8 +22,10 @@ termcolor.workspace = true
 unicode-width = "0.2"
 
 [dev-dependencies]
+afkd-config.workspace = true
 afkd-engine.workspace = true
 afkd-forge.workspace = true
+afkd-lang.workspace = true
 afkd-tui.workspace = true
 assert_cmd = "2"
 libc = "0.2"

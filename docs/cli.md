@@ -768,7 +768,7 @@ so its manifest declares no kinds, no executable and no build line, and one that
 any of the three is refused naming the contradiction. Nothing is compiled and nothing is
 spawned; the fragments are placed under the plugin's own directory and that is the end of
 it. **afkd does not touch your config**: you splice them in yourself with one relative
-`include`, which [configuration](configuration.md#a-pack-of-fragments-you-installed)
+`include`, which [configuration](configuration.md#conf-packs)
 spells out.
 
 **Installing is host-local, and there is no remote install.** A target refuses, naming
@@ -1048,7 +1048,7 @@ afkd splits its files across two XDG base directories:
 
 The run corpus is transcript history, which is what the XDG spec files under
 state. To put it on another disk on its own, point
-[`runs_dir`](configuration.md#top-level-shape) at one.
+[`runs_dir`](configuration.md#daemon-and-client) at one.
 
 Setting **`$AFKD_HOME`** to an absolute path collapses both families into that one
 directory, used verbatim — it names afkd's own directory, not a `$HOME` stand-in —

@@ -1,42 +1,45 @@
 //! The config-manual contract: afkd's **two** full-length config manuals —
-//! `llms.txt` at the repo root and `docs/configuration.md` — stay true to the parser
+//! `llms.txt` at the repo root and `docs/configuration.md` — stay true to the language
 //! they document, and therefore to each other.
 //!
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
 //! over [`SNIPPET_PAGES`] — every published page whose `conf` fences are real config, so
-//! `README.md`, `docs/concepts.md` and `docs/plugins.md` join the two manuals — the
-//! key-inventory pair
+//! `README.md` and `docs/concepts.md` join the two manuals — the key-inventory pair
 //! (2, 3) over [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
 //!
-//! 1. **Every ```` ```conf ```` block in [`SNIPPET_PAGES`] is a config that `afkd
-//!    validate` accepts**, and each block declares its own shape in-band. A fence with
-//!    no comment above it is a **complete** config, validated byte-for-byte. A partial
-//!    one carries `<!-- validate: <shape> -->` on the line immediately above the fence —
-//!    invisible in the rendered page, never part of the fence info string — and the
-//!    harness [`wrapped`] names supplies the frame around it, so the manual's per-kind
-//!    reference blocks keep reading as a reference instead of growing a
-//!    `service … { … }` around every trigger. That frame also brings the
-//!    [`frame_definitions`] the fragment references — a `run_agent`/`run_workflow`/
-//!    `in_sandbox` name resolves at load, and a fragment is not the place its
-//!    definition would live. A complete fence gets none. [`Shape::Sketch`] is the one shape that is
-//!    skipped (grammar metasyntax, which no wrapper makes loadable), capped at
-//!    [`MAX_SKETCH_BLOCKS`] so it cannot become where unvalidated snippets accumulate.
-//!    An unknown directive, an orphaned one, and an unbalanced `each` alternative are
-//!    all hard failures rather than silent skips. Blocks fenced as ```` ```text ```` are
-//!    shell transcripts and wire samples, and are deliberately not validated. The *real
-//!    binary* is the oracle rather than `afkd_app::validate`, because the two disagree:
-//!    the in-process `load` accepts a service with no `run` block, which the CLI's
-//!    collecting path rejects — and that is exactly the mistake a doc snippet could
-//!    make.
-//! 2. **Every key the parser accepts is documented** ([`KEY_INVENTORY`] → each
+//! 1. **Every ```` ```conf ```` block in [`SNIPPET_PAGES`] is config language v2 that
+//!    `afkd validate` accepts**, and each block declares its own shape in-band. A fence
+//!    with no comment above it is a **complete** file, validated byte-for-byte as the
+//!    entry file `daemon.afkd`, so it carries its own `package main` and imports. A
+//!    partial one carries `<!-- validate: <shape> -->` on the line immediately above the
+//!    fence — invisible in the rendered page, never part of the fence info string — and
+//!    [`wrapped`] supplies the frame around it: a `decl` fence is top-level declarations
+//!    written without the `package` line, as the spec's own examples are, and a `steps`
+//!    fence is the statements of one slot. That frame also brings the
+//!    [`frame_definitions`] the fragment references — an agent it sends to, a sandbox, a
+//!    lane or a service it names — so a reference fragment resolves at load without
+//!    growing definitions it is not about. A complete fence gets none. Three shapes are
+//!    whole files rather than fragments: `file PATH` fences form one package tree, entry
+//!    file first ([`validation_units`]); a `companion` fence is a plugin's config file;
+//!    and a `top` fence is the client's `top.afkd`, which `afkd validate` never reads, so
+//!    it is read here the way `afkd top` reads it. An unknown directive, an orphaned one,
+//!    a `file` fence outside a tree, a path a tree cannot hold, and an unbalanced `each`
+//!    alternative are all hard failures rather than silent skips. Blocks fenced as
+//!    ```` ```text ```` are grammar sketches, shell transcripts and wire samples, and are
+//!    deliberately not validated. The *real binary* is the oracle rather than an
+//!    in-process load, because it is what an operator runs.
+//! 2. **Every key the language accepts is documented** ([`inventory_rows`] → each
 //!    manual). A key documented in one manual and missing from the other is red.
-//! 3. **Every key a manual names exists in the parser** (each manual →
-//!    [`KEY_INVENTORY`] ∪ [`NON_KEY_TOKENS`]). This closes the universe: an
-//!    invented key cannot reach a *table* — where no snippet would catch it —
-//!    without someone deliberately allowlisting it here.
+//! 3. **Every key a manual names exists in the language** (each manual →
+//!    [`inventory_rows`] ∪ [`language_words`] ∪ [`NON_KEY_TOKENS`]). This closes the
+//!    universe: an invented key cannot reach a *table* — where no snippet would catch it
+//!    — without someone deliberately allowlisting it here.
 //! 4. **No secrets, and no stray `~`-paths.** `llms.txt` only — it is the file an
 //!    LLM is handed wholesale.
+//!
+//! `docs/plugins.md` is not in [`SNIPPET_PAGES`] while its fences are still the plugin
+//! guide's own examples: `e2e_plugin_docs.rs` runs the executed ones on a live daemon.
 //!
 //! A fifth property covers the **CLI** manuals — `docs/cli.md` and the
 //! `docs/getting-started.md` / `docs/concepts.md` pages that invoke commands in passing
@@ -46,27 +49,26 @@
 //! re-reading of `args.rs`.
 //!
 //! A sixth is house style rather than correctness: **every ```` ```conf ```` fence in
-//! `llms.txt` defines a name above its first use**, the same define-before-use order
-//! `examples/` is held to by `every_shipped_example_defines_a_name_before_it_uses_it`.
-//! The DSL resolves agent/workflow/sandbox/service names after the whole include walk, so
-//! either order loads; but `llms.txt` is served verbatim at <https://afkd.sh/llms.txt>, so
-//! a fence that calls a name defined further down is what a reader — and a model — meets
-//! first.
+//! `llms.txt` defines a name above its first use**. Top-level names are order-independent
+//! within a package, so either order loads; but `llms.txt` is served verbatim at
+//! <https://afkd.sh/llms.txt>, so a fence that calls a name defined further down is what a
+//! reader — and a model — meets first.
 //!
-//! [`KEY_INVENTORY`] is a hand-mirrored list, not a live one: the key sets are
-//! private consts in five crates, and exporting them all for a docs test would be
-//! an invasive cross-crate API change. Each row names the file and const it
-//! mirrors — the convention `crates/app/tests/config_corpus.rs` already uses for
-//! `REGISTERED_TRIGGER_KINDS`.
+//! The inventory is read **live** off the v2 schemas in `afkd_lang::schema`, so a key a
+//! schema gains reddens here until both manuals name it. What the schemas do not hold is
+//! listed by hand, each row naming its source: the §2.5 reserved words, each held to
+//! `afkd_lang::is_reserved_word` so a stale row reddens; the primitive type words; and the
+//! keymap's scopes and actions, which `keymap.rs` keeps private.
 
 mod common;
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use afkd_lang::schema::{self, ValueType};
 use common::{
-    config_dir, dir_with_config, doc_example, run_subcommand, run_subcommand_args,
+    config_dir, daemon_afkd, dir_with_config, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE,
 };
 
@@ -104,14 +106,6 @@ const GETTING_STARTED_MD: &str = include_str!(concat!(
     "/../../docs/getting-started.md"
 ));
 
-/// The plugin authoring guide, whose ```` ```conf ```` fences name kinds a **plugin**
-/// provides rather than a compiled-in one — which is why its [`SNIPPET_PAGES`] row carries
-/// a seed.
-const PLUGINS_MD: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../docs/plugins.md"
-));
-
 /// The concepts page, which names commands in passing while explaining the pieces.
 const CONCEPTS_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -132,16 +126,18 @@ const CLI_PAGES: &[(&str, &str)] = &[
 const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// The only `~`-anchored paths the manual may name — one per family it has to reach
-/// (ADR-0075 as corrected). The main config and the operator's own second config are
-/// **config**-family files, hand-edited and `include`-d beside each other; the codex
-/// session map and the run corpus are afkd-rewritten **state**.
+/// (ADR-0075 as corrected). The entry file, the client file, the plugins root and the
+/// user skills tier are **config**-family files, hand-edited beside each other; the codex
+/// session map, the daemon log and the due record are afkd-rewritten **state**.
 const ALLOWED_HOME_PATHS: &[&str] = &[
-    // Config family: the main config, the operator's own second config `include`-d beside
-    // it, the user skills tier, and the directory itself (the layout table names it).
+    // Config family: the directory itself (the layout table and a tree listing name it),
+    // the entry file, the client file, the plugins root a companion's config file sits in,
+    // and the user skills tier.
     "~/.config/afkd",
-    "~/.config/afkd/afkd.conf",
+    "~/.config/afkd/",
     "~/.config/afkd/daemon.afkd",
-    "~/.config/afkd/selfdev.conf",
+    "~/.config/afkd/top.afkd",
+    "~/.config/afkd/plugins/",
     "~/.config/afkd/skills",
     // State family: the directory — the run corpus's parent too, since the data family is
     // retired (ADR-0075 corrected) — and the three leaves the manual names by hand.
@@ -226,478 +222,615 @@ const RETIRED_LEAF_DENIERS: &[&str] = &[
     "crates/cli/tests/e2e_top.rs",
 ];
 
-const MIN_CONF_SNIPPETS: usize = 12;
+/// The `conf` blocks `llms.txt` carries — the per-construct ones and the four worked
+/// examples — so the snippet test cannot pass vacuously against a file that lost some.
+const MIN_CONF_SNIPPETS: usize = 23;
 
-/// Every published page whose ```` ```conf ```` fences are real config, with the floor each
-/// must keep so a page that loses its examples reds instead of passing on an empty set, and
-/// the [`Seed`] its fences need under the temp `$HOME` first.
-const SNIPPET_PAGES: &[(&str, &str, usize, Option<Seed>)] = &[
-    ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS, None),
-    // Its `plugin` fence names an installed companion and its `run_plugin` fences a
-    // provider's command verbs, so — like the plugin guide's two rows — the page needs
-    // both planted before the binary can read it.
-    (
-        "docs/configuration.md",
-        CONFIGURATION_MD,
-        43,
-        Some(seed_configuration_plugins),
-    ),
+/// Every published page whose ```` ```conf ```` fences are real config, with the floor
+/// each must keep so a page that loses its examples reds instead of passing on an empty
+/// set. Every fence is checked with [`seed_v2_plugins`]' plugins installed.
+const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
+    ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
+    ("docs/configuration.md", CONFIGURATION_MD, 45),
     // The front door keeps exactly two: the config example a stranger reads first, and the
-    // `welcome` service the first run seeds. The worked examples it used to hold belong to
+    // `welcome` service the first run seeds. The worked examples belong to
     // `docs/configuration.md` and `examples/gallery/`, which is where the README sends a
     // reader who wants more than a shape.
-    ("README.md", README, 2, None),
-    ("docs/concepts.md", CONCEPTS_MD, 3, None),
-    // Four: the service that names the guide's trigger kind, the agent that names its
-    // worker kind, the `plugin` block that names its companion, and the service whose
-    // body invokes the guide's own `[[command]]` verbs. All but the third resolve against
-    // the guide's **own** manifest examples; the third names the same `webui` the
-    // configuration manual's fence uses — all planted first.
-    (
-        "docs/plugins.md",
-        PLUGINS_MD,
-        4,
-        Some(seed_documented_plugins),
-    ),
+    ("README.md", README, 2),
+    ("docs/concepts.md", CONCEPTS_MD, 4),
 ];
 
-/// What a page's ```` ```conf ```` fences need in the temp `$HOME` before the binary can
-/// read them, run once per snippet against the home `validate` is about to be pointed at.
-/// `None` for a page whose config stands on the compiled-in vocabulary alone — which is
-/// every page but the plugin guide.
-type Seed = fn(&std::path::Path);
+/// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
+/// the `file` path that opens a package tree.
+const ENTRY_FILE: &str = "daemon.afkd";
 
-/// Plant the plugin guide's own manifest examples under `home`, so a fence naming
-/// `trigger inbox` or `worker echoer` resolves exactly as it does for the reader who
-/// installed those plugins.
-///
-/// The manifests are **lifted from the page**, not written here: that is what makes the
-/// snippet gate check the guide's config fences against the guide's own manifests, so a
-/// setting renamed in one and not the other reds. Nothing is executed — discovery reads a
-/// manifest and never runs the plugin — so no executable is planted beside them.
-fn seed_documented_plugins(home: &std::path::Path) {
-    // …and the companion its own `plugin` fence configures, which is the *same* `webui` the
-    // configuration manual's fence names, so one table serves both pages.
-    seed_companion_plugin(home);
-    for (name, example) in [
-        ("inbox", "trigger-manifest"),
-        ("echoer", "worker-manifest"),
-        // …and the provider whose `[[command]]` verbs the guide's own `run_plugin` fence
-        // invokes, which the configuration manual's fences name too.
-        ("tracker", "command-manifest"),
+/// The tracker plugin the manuals' tracker fences import, as its leaf's two halves:
+/// `no_tracker_names.rs` walks this file too, and a test here must not spell the name.
+const TRACKER_LEAF: [&str; 2] = ["tre", "llo"];
+
+/// The manifest the manuals' tracker fences are checked against: a transcription of the
+/// real `@afkd/<leaf>` manifest at version 0.3.0, from the `afkd-plugins` repository, which
+/// CI does not check out — so a drift from it shows here as a version to re-copy. Its
+/// `name` and `exec` lines are written by [`seed_v2_plugins`] from [`TRACKER_LEAF`].
+const TRACKER_MANIFEST: &str = r#"version = "0.3.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/afkd-sh/afkd-plugins"
+build = "cargo build --release --locked"
+
+[[handle]]
+name = "Card"
+
+  [[handle.field]]
+  name = "title"
+  type = "string"
+
+  [[handle.field]]
+  name = "url"
+  type = "string"
+
+  [[handle.field]]
+  name = "labels"
+  type = "list[string]"
+
+[[kind]]
+name = "card"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "board"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "base_url"
+  type = "string"
+
+  [[kind.setting]]
+  name = "api_key"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "token"
+  type = "string"
+  required = true
+
+  [[kind.setting]]
+  name = "pick_from"
+  type = "string"
+
+  [[kind.setting]]
+  name = "require_member"
+  type = "string"
+
+  [[kind.setting]]
+  name = "require_label"
+  type = "string"
+
+  [[kind.setting]]
+  name = "without_label"
+  type = "list[string]"
+
+  [[kind.setting]]
+  name = "discuss_with"
+  type = "list[string]"
+
+  [[kind.setting]]
+  name = "min_age"
+  type = "duration"
+
+  [[kind.setting]]
+  name = "follow_comments"
+  type = "duration"
+  jitter = true
+
+  [[kind.setting]]
+  name = "max_attempts"
+  type = "int"
+  default = 1
+
+  [[kind.setting]]
+  name = "poll_interval"
+  type = "duration"
+  jitter = true
+  default = "30s"
+
+  [[kind.slot]]
+  name = "on_run"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+  [[kind.slot]]
+  name = "on_claim"
+  when = "pre"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+  [[kind.slot]]
+  name = "on_done"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+  [[kind.slot]]
+  name = "on_fail"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+  [[kind.slot]]
+  name = "on_park"
+  when = "post"
+
+    [[kind.slot.param]]
+    name = "run"
+    type = "afkd.Run"
+
+    [[kind.slot.param]]
+    name = "card"
+    type = "Card"
+
+    [[kind.slot.param]]
+    name = "outcome"
+    type = "afkd.Outcome"
+
+[[action]]
+name = "mark_complete"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+[[action]]
+name = "archive"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+[[action]]
+name = "move_to"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "list"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "at"
+  type = "enum"
+  values = ["top", "bottom"]
+  named_only = true
+  default = "top"
+
+[[action]]
+name = "add_label"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "label"
+  type = "string"
+  required = true
+
+[[action]]
+name = "remove_label"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "label"
+  type = "string"
+  required = true
+
+[[action]]
+name = "add_member"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "member"
+  type = "string"
+  required = true
+
+[[action]]
+name = "remove_member"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "member"
+  type = "string"
+  required = true
+
+[[action]]
+name = "comment"
+
+  [[action.param]]
+  name = "card"
+  type = "Card"
+  required = true
+
+  [[action.param]]
+  name = "text"
+  type = "string"
+  required = true
+
+[[value]]
+name = "me"
+type = "string"
+"#;
+
+/// The companion the manuals' `companion` fences configure: the repo's own example
+/// plugin's manifest, read rather than retyped, so a setting the example renames reddens
+/// the fence that still writes the old one.
+const WEB_UI_MANIFEST: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/plugins/@examples/web_ui/afkd-plugin.toml"
+));
+
+/// The companion's install name, whose config file a `companion` fence is.
+const WEB_UI: &str = "@examples/web_ui";
+
+/// Install the plugins the manuals' fences import or configure under `home`: the tracker
+/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], and the [`WEB_UI`] companion.
+/// Nothing is executed — `validate` reads a manifest and never runs the plugin — so no
+/// executable is planted beside either.
+fn seed_v2_plugins(home: &Path) {
+    let leaf = TRACKER_LEAF.concat();
+    let plugins = config_dir(home).join("plugins");
+    for (install, manifest) in [
+        (
+            format!("@afkd/{leaf}"),
+            format!("name = \"@afkd/{leaf}\"\nexec = \"afkd-{leaf}\"\n{TRACKER_MANIFEST}"),
+        ),
+        (WEB_UI.to_string(), WEB_UI_MANIFEST.to_string()),
     ] {
-        let dir = config_dir(home).join("plugins").join(name);
-        std::fs::create_dir_all(&dir).expect("mk the documented plugin's dir");
-        std::fs::write(
-            dir.join("afkd-plugin.toml"),
-            doc_example(PLUGINS_MD, example),
-        )
-        .expect("write the documented manifest");
+        let dir = plugins.join(&install);
+        std::fs::create_dir_all(&dir).expect("mk the plugin's dir");
+        std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("write the manifest");
     }
-    // …and the skill `inbox` ships, which the guide's own "Shipping a skill" fence names
-    // as `skills inbox/triage` (ADR-0082 amendment). Planted so the documented example
-    // validates with **no** note at all: without it the fence would earn the
-    // unbundled-skill warning the page tells the reader it does not.
-    let triage = config_dir(home).join("plugins/inbox/skills/triage");
-    std::fs::create_dir_all(&triage).expect("mk the documented skill's dir");
-    std::fs::write(
-        triage.join("SKILL.md"),
-        "---\nname: triage\ndescription: Sort an inbox item onto the right queue.\n---\n",
-    )
-    .expect("write the documented SKILL.md");
 }
 
-/// Plant what the configuration manual's own ```` ```conf ```` fences name: the `webui`
-/// companion its `plugin` fence configures, the `tracker` provider whose command verbs
-/// its two `run_plugin` fences invoke, and the `inbox` trigger whose `on_done` block its
-/// `moment` fences are wrapped in.
+/// Every word the language recognizes as a key, a keyword or a kind, grouped by where it
+/// is read from. **Every** manual in [`MANUALS`] must name every one of them in a backtick
+/// span.
 ///
-/// Both manifests are **lifted from the plugin guide**, exactly as
-/// [`seed_documented_plugins`] lifts them: the two pages then share one declaration,
-/// so a verb renamed in the guide and not in the manual — or a bag key the manual writes
-/// that the guide never declared — reds here rather than drifting.
-fn seed_configuration_plugins(home: &std::path::Path) {
-    seed_companion_plugin(home);
-    for (name, example) in [
-        ("tracker", "command-manifest"),
-        ("inbox", "trigger-manifest"),
+/// Most rows are read live off the v2 schemas, so the inventory moves with them. Rows are a
+/// **union**, so a word that is a key in two places (`timeout`, `sandbox`, `at`) is one
+/// requirement, and a word that is both a key and a value (`host`, `none`) is harmless.
+/// The hand rows name their source; the §2.5 ones are held to `is_reserved_word` here, so a
+/// word the language stops reserving reddens its row rather than lingering in it.
+fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
+    let names = |schema: &schema::Schema| -> BTreeSet<String> {
+        schema.names().into_iter().map(str::to_string).collect()
+    };
+    let words = |words: &[&str]| -> BTreeSet<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    };
+    let mut rows = vec![
+        ("schema::queue()".to_string(), names(&schema::queue())),
+        ("schema::sandbox()".to_string(), names(&schema::sandbox())),
+    ];
+    for kind in schema::AGENT_KINDS {
+        let agent = schema::agent(kind).expect("a compiled-in agent kind has a schema");
+        rows.push((format!("schema::agent({kind:?})"), names(&agent)));
+    }
+    rows.push((
+        "schema::service_reserved()".to_string(),
+        names(&schema::service_reserved()),
+    ));
+    for kind in schema::TRIGGER_KINDS {
+        let trigger = schema::trigger(kind).expect("a compiled-in trigger kind has a schema");
+        rows.push((
+            format!("schema::trigger({kind:?})"),
+            names(&trigger.settings),
+        ));
+    }
+    rows.extend([
+        (
+            "schema::claim_common()".to_string(),
+            names(&schema::claim_common()),
+        ),
+        ("schema::daemon()".to_string(), names(&schema::daemon())),
+        ("schema::top()".to_string(), names(&schema::top())),
+        (
+            "schema::TRIGGER_KINDS".to_string(),
+            words(&schema::TRIGGER_KINDS),
+        ),
+        (
+            "schema::AGENT_KINDS".to_string(),
+            words(&schema::AGENT_KINDS),
+        ),
+        (
+            "lexer::Keyword::ALL".to_string(),
+            afkd_lang::Keyword::ALL
+                .iter()
+                .map(|keyword| keyword.as_str().to_string())
+                .collect(),
+        ),
+    ]);
+
+    // lang-v2 §2.5's reserved words the keyword table does not hold.
+    for (source, reserved) in [
+        (
+            "lang-v2 §2.5: definition kinds",
+            &["agent", "sandbox", "queue", "service", "daemon"][..],
+        ),
+        (
+            "lang-v2 §2.5: std namespaces",
+            &["fs", "daemon", "git", "env"],
+        ),
+        ("lang-v2 §2.5: built-in types", &["afkd"]),
+        (
+            "lang-v2 §2.5: prelude",
+            &["sh", "sleep", "sandbox", "len", "delete_key"],
+        ),
     ] {
-        let dir = config_dir(home).join("plugins").join(name);
-        std::fs::create_dir_all(&dir).expect("mk the documented provider's dir");
-        std::fs::write(
-            dir.join("afkd-plugin.toml"),
-            doc_example(PLUGINS_MD, example),
-        )
-        .expect("write the documented provider's manifest");
+        for word in reserved {
+            assert!(
+                afkd_lang::is_reserved_word(word),
+                "`{word}` ({source}) is no longer a reserved word — drop it from the row"
+            );
+        }
+        rows.push((source.to_string(), words(reserved)));
     }
+    rows.extend([
+        // lang-v2 §5.1: the primitive type words, which a type position reads bare.
+        (
+            "lang-v2 §5.1: primitive types".to_string(),
+            words(&["int", "bool", "string", "duration", "list", "map"]),
+        ),
+        // `crates/config/src/keymap.rs` — the scope block names a `keys { … }` body resolves
+        // (`scope_from_dsl`) plus the two `output` sub-blocks (`sub_scope_from_dsl`). An
+        // unrecognized one is a load error, so these are an allowlist exactly like a
+        // schema's keys are. `keymap.rs` keeps them private, and lang-v2 §17.2 leaves them
+        // unchanged.
+        (
+            "keymap.rs: keys-block scopes".to_string(),
+            words(&[
+                "global", "overview", "queues", "output", "tree", "log", "info", "confirm",
+            ]),
+        ),
+        // `crates/config/src/keymap.rs` `DEFAULT_KEYS` — the legal action names, deduped
+        // across scopes. The chord *values* (`esc`, `g`, `ctrl-u`) are not keys and live in
+        // `NON_KEY_TOKENS`.
+        (
+            "keymap.rs: DEFAULT_KEYS action names".to_string(),
+            words(&[
+                "quit",
+                "reload",
+                "help",
+                "service_start",
+                "service_stop",
+                "service_run",
+                "service_restart",
+                "service_peek",
+                "show_output",
+                "show_info",
+                "group_collapse",
+                "group_expand",
+                "group_collapse_all",
+                "group_expand_all",
+                "view",
+                "up",
+                "down",
+                "first",
+                "last",
+                "filter",
+                "filter_clear",
+                "filter_busy",
+                "queue_widen",
+                "queue_narrow",
+                "narrow",
+                "widen",
+                "focus_next",
+                "scope",
+                "back",
+                "toggle",
+                "collapse",
+                "expand",
+                "follow",
+                "follow_frontier",
+                "expand_all",
+                "collapse_all",
+                "half_up",
+                "half_down",
+                "page_up",
+                "page_down",
+                "top",
+                "bottom",
+                "accept",
+                "cancel",
+            ]),
+        ),
+    ]);
+    rows
 }
 
-/// Plant the `webui` companion the configuration manual's `plugin` fence configures.
-///
-/// Written here rather than lifted off the page: `docs/plugins.md`'s manifest examples are
-/// the marked ones, and its `[config]` example is deliberately unmarked (the guide's marker
-/// list is pinned in `e2e_plugin_docs.rs`). The `[config]` vocabulary below is the manual's
-/// own contract with itself — a key the fence writes and this table does not declare is the
-/// unknown-setting fault, so the two cannot drift apart silently.
-fn seed_companion_plugin(home: &std::path::Path) {
-    let dir = config_dir(home).join("plugins").join("webui");
-    std::fs::create_dir_all(&dir).expect("mk the companion's dir");
-    std::fs::write(
-        dir.join("afkd-plugin.toml"),
-        "name = \"webui\"\n\
-         version = \"0.1.0\"\n\
-         proto = 1\n\
-         shape = \"companion\"\n\
-         source = \"https://github.com/example/afkd-webui\"\n\
-         exec = \"webui\"\n\
-         \n\
-         [config]\n\
-         settings = [\"port\", \"log_lines\", \"refresh\"]\n\
-         required = [\"port\"]\n\
-         durations = [\"refresh\"]\n",
-    )
-    .expect("write the companion's manifest");
+/// The words a manual may name without an allowlist entry, and need not: every bare enum
+/// word the live schemas accept as a value (`effort high`, `network none`, a monthly `day`
+/// token — sixty-odd of those in prose would be noise, not a reference), the fields every
+/// handle carries, the parameters the compiled-in kinds pass their slots (`run`,
+/// `changes`, `request`, `outcome`), and the case everything but a type or a constant is
+/// written in. All read live, so a renamed word reddens the manual that kept the old one.
+fn language_words() -> BTreeSet<String> {
+    fn walk(ty: &ValueType, into: &mut BTreeSet<String>) {
+        match ty {
+            ValueType::Enum(words) => into.extend(words.iter().cloned()),
+            ValueType::Or(base, words) => {
+                into.extend(words.iter().cloned());
+                walk(base, into);
+            }
+            ValueType::List(item) | ValueType::Map(item, _) | ValueType::Tree(item) => {
+                walk(item, into)
+            }
+            _ => {}
+        }
+    }
+    let mut schemas = vec![
+        schema::queue(),
+        schema::sandbox(),
+        schema::service_reserved(),
+        schema::claim_common(),
+        schema::daemon(),
+        schema::top(),
+    ];
+    schemas.extend(
+        schema::AGENT_KINDS
+            .iter()
+            .filter_map(|kind| schema::agent(kind)),
+    );
+    schemas.extend(
+        schema::TRIGGER_KINDS
+            .iter()
+            .filter_map(|kind| schema::trigger(kind))
+            .map(|kind| kind.settings),
+    );
+    let mut words = BTreeSet::new();
+    for schema in &schemas {
+        for key in &schema.keys {
+            walk(&key.ty, &mut words);
+        }
+    }
+    words.extend(schema::HANDLE_CORE.iter().map(|field| field.to_string()));
+    let slot_params = schema::TRIGGER_KINDS
+        .iter()
+        .filter_map(|kind| schema::trigger(kind))
+        .flat_map(|kind| kind.on_run)
+        .chain(schema::hook_params(schema::Timing::PostRun, None));
+    words.extend(slot_params.map(|param| param.name));
+    words.insert(afkd_lang::Case::Lower.label().to_string());
+    words
 }
-
-/// The number of [`Shape::Sketch`] blocks the whole corpus may carry — the two grammar
-/// productions in `docs/configuration.md` (`map NAME { <key> <atom>… }` and
-/// `foreach k v… in NAME { <body> }`) and nothing else. A cap rather than a per-page
-/// count, so adding a third unvalidated block anywhere is an explicit edit here.
-const MAX_SKETCH_BLOCKS: usize = 2;
-
-/// Every word the parser recognizes as a key, a step keyword, or a registered
-/// kind, grouped by the source const each row mirrors. **Every** manual in
-/// [`MANUALS`] must name every one of them in a backtick span.
-///
-/// Rows are a **union**, so a word that is a key in two places (`timeout`,
-/// `sandbox`, `at`) needs only one entry to satisfy the doc, and a word that is
-/// both a key and a value (`host`, `none`) is harmless.
-const KEY_INVENTORY: &[(&str, &[&str])] = &[
-    // `crates/config/src/grammar.rs` — the top-level dispatch in `parse_item`.
-    (
-        "grammar.rs: top-level items",
-        &[
-            "service", "agent", "workflow", "sandbox", "queue", "include", "const", "map",
-            "foreach", "bind", "top", "keys", "runs_dir", "plugin",
-        ],
-    ),
-    // `crates/config/src/grammar.rs` `QUEUE_KEYS` — the service `queue NAME { … }`
-    // reference bag.
-    ("grammar.rs: QUEUE_KEYS", &["priority"]),
-    // `crates/config/src/grammar.rs` `QUEUE_DEF_KEYS` — the top-level `queue NAME { … }`
-    // declaration bag.
-    ("grammar.rs: QUEUE_DEF_KEYS", &["parallelism"]),
-    // `crates/config/src/grammar.rs` `SERVICE_KEYS`.
-    (
-        "grammar.rs: SERVICE_KEYS",
-        &[
-            "work_dir",
-            "trigger",
-            "run",
-            "init",
-            "cleanup",
-            "env",
-            "autostart",
-            "persist_runs",
-            "stop_on_error",
-            "sandbox",
-            "queue",
-            "instances",
-            "icon",
-            "description",
-        ],
-    ),
-    // `crates/config/src/grammar.rs` `AGENT_KEYS`, and `skills`, which the grammar
-    // lifts out of the `worker` block into a typed core field.
-    ("grammar.rs: AGENT_KEYS", &["timeout", "worker", "skills"]),
-    // `crates/config/src/grammar.rs` `AGENT_OVERRIDE_KEYS`.
-    (
-        "grammar.rs: AGENT_OVERRIDE_KEYS",
-        &["prompt", "prompt_file", "timeout", "worker"],
-    ),
-    // `crates/config/src/grammar.rs` — the step dispatch in `parse_step` /
-    // `parse_command_like`, plus the two words the guard grammar recognizes
-    // positionally (`else`, `not`).
-    (
-        "grammar.rs: step keywords",
-        &[
-            "run_cmd",
-            "run_plugin",
-            "run_agent",
-            "run_workflow",
-            "create_dir",
-            "delete_dir",
-            "delete_file",
-            "path_exists",
-            "is_file",
-            "is_dir",
-            "if",
-            "else",
-            "not",
-            "times",
-            "break",
-            "fail",
-            "sleep",
-            "in_worktree",
-            "in_sandbox",
-            "in_parallel",
-            "in_env",
-            "afkd_start",
-            "afkd_stop",
-            "afkd_restart",
-            "afkd_trigger",
-            "afkd_quit",
-            "afkd_reload",
-            "afkd_queue",
-        ],
-    ),
-    // `crates/config/src/grammar.rs` `RUN_CMD_KEYS` / `LIFECYCLE_KEYS` and the
-    // boolean prop-bag key sets of the filesystem verbs (`DELETE_FILE_KEYS`,
-    // `DELETE_DIR_KEYS`, `CREATE_DIR_KEYS`). The `path_exists`/`is_file`/`is_dir`
-    // predicates declare no props (`PREDICATE_KEYS`).
-    (
-        "grammar.rs: step prop bags",
-        &[
-            "timeout",
-            "detached",
-            "wait",
-            "force",
-            "recurse",
-            "create_parents",
-        ],
-    ),
-    // `crates/app/src/factories.rs` `ProviderRegistry::builtin` — all **fourteen**
-    // registered trigger kinds. NOT `config_corpus.rs`'s `REGISTERED_TRIGGER_KINDS`,
-    // which is a 7-element list scoped to that corpus's fixtures; the registry is
-    // the source of truth here.
-    (
-        "factories.rs: registered trigger kinds",
-        &[
-            "interval", "daily", "hourly", "monthly", "fswatch", "webhook", "none",
-        ],
-    ),
-    // `crates/config/src/triggers.rs` `WEBHOOK_KEYS` (ADR-0055).
-    ("triggers.rs: WEBHOOK_KEYS", &["id", "listen"]),
-    // `crates/app/src/factories.rs` `ProviderRegistry::builtin` — the registered
-    // worker kinds (`afkd_claude::WORKER_KIND`, `afkd_codex::WORKER_KIND`).
-    (
-        "factories.rs: registered worker kinds",
-        &["claude", "codex"],
-    ),
-    // `crates/config/src/triggers.rs` `DAILY_KEYS` / `HOURLY_KEYS` / `MONTHLY_KEYS`
-    // / `FSWATCH_KEYS` / `INTERVAL_KEYS`. `NONE_KEYS` is empty. `catch_up` is the one
-    // key all four *time* kinds share. `first`/`last` are also `monthly` `day` values
-    // (`ORDINAL_TOKENS`), not only keymap action names.
-    (
-        "triggers.rs: core trigger keys",
-        &[
-            "at", "days", "timezone", "between", "day", "paths", "events", "glob", "ignore",
-            "debounce", "every", "catch_up",
-        ],
-    ),
-    // `crates/app/src/plugintrigger.rs` — the three settings afkd reads out of a plugin
-    // trigger block itself (`POLL_INTERVAL_KEY`, `MAX_ATTEMPTS_KEY`,
-    // `FOLLOW_COMMENTS_KEY`) rather than leaving to the plugin.
-    (
-        "plugintrigger.rs: the spine keys afkd reads from a plugin trigger block",
-        &["poll_interval", "max_attempts", "follow_comments"],
-    ),
-    // `crates/claude/src/settings.rs` `ALLOWED_KEYS`.
-    (
-        "claude/settings.rs: ALLOWED_KEYS",
-        &[
-            "model",
-            "effort",
-            "permission_mode",
-            "tools",
-            "allowed_tools",
-            "disallowed_tools",
-            "session",
-        ],
-    ),
-    // `crates/codex/src/settings.rs` `ALLOWED_KEYS`. A subset of claude's above, and
-    // deliberately so: codex has no per-tool rule grammar and no permission-mode
-    // concept, so naming one of those keys on a codex agent is an unknown setting.
-    (
-        "codex/settings.rs: ALLOWED_KEYS",
-        &["model", "effort", "session"],
-    ),
-    // `crates/sandbox/src/lib.rs` `ALLOWED_KEYS`.
-    (
-        "sandbox/lib.rs: ALLOWED_KEYS",
-        &["network", "read_only", "read_write"],
-    ),
-    // `crates/config/src/keymap.rs` — the scope block names a `keys { … }` body
-    // resolves (`scope_from_dsl`) plus the two `output` sub-blocks
-    // (`sub_scope_from_dsl`). An unrecognized one is `ConfigError::KeyUnknownScope`,
-    // so these are a parser-enforced allowlist exactly like `SERVICE_KEYS` is.
-    (
-        "keymap.rs: keys-block scopes",
-        &[
-            "global", "overview", "queues", "output", "tree", "log", "info", "confirm",
-        ],
-    ),
-    // `crates/config/src/keymap.rs` `DEFAULT_KEYS` — the legal action names, deduped
-    // across scopes (`up`/`down`/`first`/`follow`/`back`/`top`/`bottom`/`toggle` and
-    // friends repeat). An action not in the table for its scope is
-    // `ConfigError::KeyUnknownAction`. The chord *values* (`esc`, `g`, `ctrl-u`) are
-    // not keys and live in `NON_KEY_TOKENS`.
-    (
-        "keymap.rs: DEFAULT_KEYS action names",
-        &[
-            "quit",
-            "reload",
-            "help",
-            "service_start",
-            "service_stop",
-            "service_run",
-            "service_restart",
-            "service_peek",
-            "show_output",
-            "show_info",
-            "group_collapse",
-            "group_expand",
-            "group_collapse_all",
-            "group_expand_all",
-            "view",
-            "up",
-            "down",
-            "first",
-            "last",
-            "filter",
-            "filter_clear",
-            "filter_busy",
-            "queue_widen",
-            "queue_narrow",
-            "narrow",
-            "widen",
-            "focus_next",
-            "scope",
-            "back",
-            "toggle",
-            "collapse",
-            "expand",
-            "follow",
-            "follow_frontier",
-            "expand_all",
-            "collapse_all",
-            "half_up",
-            "half_down",
-            "page_up",
-            "page_down",
-            "top",
-            "bottom",
-            "accept",
-            "cancel",
-        ],
-    ),
-];
 
 /// Every backticked lowercase-identifier token in either manual's prose that is
-/// legitimately **not** a parser key. The list is shared, so an entry earned by one
-/// manual is allowlisted in both; the doc→parser test is only as strong as this list
-/// is small, so each entry is deliberate and names the line that justifies it.
+/// legitimately **not** a key and that [`language_words`] cannot read live. The list is
+/// shared, so an entry earned by one manual is allowlisted in both; the doc→language test
+/// is only as strong as this list is small, so each group is deliberate and names what
+/// justifies it. An example name — a service, a lane, a package — never belongs here: the
+/// prose names it inside a longer span (`develop.0`, `shared.heavy`) instead.
 ///
-/// Note `none` is absent: it is already in [`KEY_INVENTORY`] (a trigger kind), and
-/// membership is tested against the union.
+/// Note `none` is absent: it is already a schema enum word, and membership is tested
+/// against the union.
 const NON_KEY_TOKENS: &[&str] = &[
-    // Boolean literals (`crates/config/src/settings.rs` `parse_bool`).
-    "yes",
-    "true",
-    "on",
-    "no",
-    "false",
-    "off", // Sandbox `network` values (`crates/sandbox/src/lib.rs`); `none` above.
-    "loopback",
-    "host", // `effort` values (`crates/claude/src/settings.rs` and
-    // `crates/codex/src/settings.rs`, whose `EFFORTS` add `minimal` and drop `max`).
-    "minimal",
-    "low",
-    "medium",
-    "high",
-    // …and, for `low`/`high`, the `queue NAME { priority … }` levels too
-    // (`crates/config/src/model.rs` `QueuePriority`), which is the whole reason
-    // `normal` — a level and nothing else — is on this list.
-    "normal",
-    "xhigh",
-    "max",
-    // `permission_mode` values that lex as lowercase identifiers
-    // (`PERMISSION_MODES`); `acceptEdits`/`bypassPermissions`/`dontAsk` carry
-    // capitals and never match the token regex.
-    "auto",
-    "default",
-    "manual",
-    "plan", // `model` values (`crates/claude/src/settings.rs` `KNOWN_MODELS`).
-    "opus",
-    "sonnet",
-    "haiku",
-    "fable",
-    "opusplan", // Reserved operands and enum-ish values.
-    "self",     // `add_member` / `require_member` / a lifecycle verb's target
-    "anyone",   // `discuss_with`'s reserved sole operand: any author but afkd
-    "top",      // also a `move_to` `at` value, beside the top-level block
-    // `watch` `events` values (`crates/config/src/triggers.rs` `EVENT_TOKENS`).
-    "create",
-    "modify",
-    "delete",
-    // `days` values (`crates/config/src/triggers.rs` `WEEKDAY_TOKENS`).
-    "mon",
-    "tue",
-    "wed",
-    "thu",
-    "fri",
-    "sat",
-    "sun",
-    // The `monthly`-only class word a `day` ordinal token's weekday half also accepts
-    // (`crates/config/src/triggers.rs` `DAY_CLASS_TOKENS`) — a value, not a key, and
-    // deliberately not part of `days`' vocabulary above.
-    "weekday",
-    // The ordinal half of a `monthly` `day` ordinal-weekday token
-    // (`crates/config/src/triggers.rs` `ORDINAL_TOKENS`); `first` and `last` are in the
-    // inventory as keymap action names.
+    // The fields of the built-in types (lang-v2 §5.10; `crates/lang/src/types.rs`
+    // `PROCESS_RESULT_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply fields), which
+    // the lang crate keeps private. `id`, `duration` and `session` need no row: they are a
+    // handle's field, a primitive type and an agent key.
+    "ok",
+    "code",
+    "stdout",
+    "stderr",
+    "error",
+    "scratch_dir",
+    "method",
+    "path",
+    "body",
+    "headers",
+    "text",
+    "cost",
+    "turns",
+    "name",
+    // Parameter names of the std signatures the manuals tabulate (lang-v2 §14, private to
+    // `crates/lang/src/stdlib.rs`), named alone where the prose explains one.
+    "cmd",
+    "cwd",
+    "detached",
+    "wait",
+    "force",
+    "recursive", // also the `fswatch` key that does not exist — depth is the glob's job
+    "commit",
+    "into",
+    "rev",
+    // A tracker plugin's hooks, declared by its manifest rather than by afkd's schemas.
+    // `on_fail` needs no row: it is also a `keep_runs` value.
+    "on_claim",
+    "on_done",
+    "on_park",
+    // `main`, the entry file's package (lang-v2 §3.2), and `as`, the contextual word of a
+    // plugin import's rename (§16.2), which the lexer does not reserve.
+    "main",
+    "as",
+    // The ordinal half of a `monthly` day token and its class word (lang-v2 §13.4); the
+    // composed tokens (`first_mon`, `last_weekday`) are schema words, and `first` and
+    // `last` are keymap actions.
     "second",
     "third",
     "fourth",
     "fifth",
-    // Duration units (`crates/config/src/cursor.rs` `parse_duration`).
+    "weekday",
+    // Deliberately-named **non**-constructs, written in code voice to say they do not
+    // exist: there is no `null` and no `while`, and v1's `yes`/`on` booleans are errors.
+    "null",
+    "while",
+    "yes",
+    "on",
+    // Metasyntax: the range bound in `for i in a..<b`.
+    "a",
+    // Duration units (`crates/lang/src/lexer.rs` `DurationUnit`); `h` and `s` are stock
+    // chord letters too.
     "ms",
     "s",
     "m",
-    "h", // The CLI surface.
-    "afkd",
-    "validate",
-    "doctor",
-    "status", // `afkd status` — a read-only diagnostic subcommand
-    "trace",  // `afkd trace <svc>/<run>` — offline run-tree read-back (ADR-0068)
-    // `afkd plugins` — the listing verb, and the `plugins` leaf under the config
-    // directory it lists (ADR-0082). Neither is a parser key: the DSL never names the
-    // directory, and a plugin-provided kind is spelled by its own word.
-    "plugins",
-    // The two plugin **shape** words a `plugin` block's prose has to name (ADR-0082 §1):
-    // which shape the block configures, and which shape it may never name because that
-    // one's settings go in the `trigger`/`worker` block instead. The DSL names a shape
-    // nowhere — a shape is a manifest value, not a parser key. `conf-pack`, the third,
-    // needs no row: `is_lower_ident` rejects its `-`.
-    "companion",
-    "provider",
-    // `--log-format` values (`crates/cli/src/args.rs`); `json` never lexes as a
-    // lowercase span in the prose, `console` does.
-    "console",
-    // `top`/`bind` block keys read by the daemon/client wiring, not config-core
-    // parser keys (`crates/app/src/host.rs`, ADR-0060); `listen` is a real webhook
-    // key and lives in the inventory instead. `color` is the client-side palette
-    // depth (`crates/app/src/top.rs::parse_palette`), and `ansi`/`truecolor` are two
-    // of its three **values** — `auto` is already above, as a `permission_mode` one.
-    "endpoint",
-    "password",
-    "color",
-    "ansi",
-    "truecolor",
-    // Binding **values**, not keys: the named-key vocabulary a `keys { … }` chord may
-    // use (`crates/config/src/keymap.rs` `NamedKey::from_token`) plus the stock chord
-    // letters the keybinding tables print. `up`/`down` are absent — they are also
-    // action names, so the inventory carries them. A `ctrl-u`/`--log-format` spelling
-    // never reaches the token scan: `is_lower_ident` rejects a `-`.
+    "h",
+    // Named keys a `keys` chord may use (`crates/config/src/keymap.rs`
+    // `NamedKey::from_token`); `up`/`down` are also action names, so the inventory carries
+    // them. A `ctrl-u` spelling never reaches the token scan: `is_lower_ident` rejects a `-`.
     "enter",
     "space",
     "esc",
@@ -707,93 +840,45 @@ const NON_KEY_TOKENS: &[&str] = &[
     "backspace",
     "left",
     "right",
-    // Stock chord letters. `s`/`m`/`h` are above as duration units, `n`/`k` below as
-    // metasyntax.
+    // Stock chord letters the prose names; `s`/`h` are above as duration units.
     "t",
     "r",
     "x",
     "o",
-    "q",
     "i",
-    "j",
+    "k",
     "l",
-    "g",
-    "z",
-    "f",
-    "v",
-    "y",
-    // The clarification gate's scratch marker FILE (`afkd_forge::PARK_FILE`), named
-    // in both manuals beside the `on_park` key it is not.
-    "park",
-    // A tracker plugin's lifecycle moments and the one action both manuals name, declared
-    // by the plugin's manifest rather than by afkd's parser.
-    "on_claim",
-    "on_done",
-    "on_fail",
-    "comment",
-    // The one bundled skill (`skills/telegram`), named where the manuals explain skill
-    // resolution.
-    "telegram",
-    "empty", // the placeholder a peeked service with no captured activity shows
-    // Markdown fence info strings the doc talks about.
+    // The CLI surface: the two checking commands, and the `--log-format` default.
+    "validate",
+    "doctor",
+    "console",
+    // The plugin shape word the companion file is named for (ADR-0082 §1); `conf-pack`, the
+    // third, needs no row, since `is_lower_ident` rejects its `-`.
+    "companion",
+    // Markdown fence info strings `llms.txt` explains.
     "conf",
-    "text", // Metasyntax: `times <n>` and a `foreach k v…` loop variable.
-    "n",
-    "k", // External vocabulary the prose quotes.
-    "mkdir",
-    "rmdir",
+    // Service state words `afkd top` / `afkd status` print, and the peek's placeholder.
+    "queued",
+    "checking",
+    "empty",
+    // The one bundled skill (`skills/telegram`), named where the manuals explain skills.
+    "telegram",
+    // External vocabulary the prose quotes: the sandbox backend, and what a pid namespace
+    // closes (`setsid`, `ps`), what `exec` keeps, and what `fs.remove_dir` is by default.
     "bwrap",
+    "setsid",
+    "ps",
     "exec",
-    "setsid", // the escape a sandbox's pid namespace closes, named in both manuals
-    "ps",     // ditto — "sees only its own processes in `ps`/`/proc`"
-    // Deliberately-named **non**-keys: written in code voice precisely to say they
-    // do not exist. `docs/configuration.md` uses the same device for `recursive`.
-    "recursive",  // `watch` has no such key — depth is the `glob`'s job
-    "steps",      // removed service key (ADR-0012 §3)
-    "root",       // removed service-key alias of `work_dir` (ADR-0069)
-    "on_trigger", // removed service-key alias of `run` (ADR-0069)
-    "from",       // `in_worktree` takes a bare revision, not `from <rev>`
-    // --- Earned by `docs/configuration.md`: its example names and code-voice
-    // non-keys. Grouped as above, each with the line that justifies it.
-    //
-    // Example names in its snippets and prose — namespaces, services, queues.
-    "foo",       // `:140`
-    "ns",        // `:141`
-    "blog_pr",   // `:319`
-    "ops",       // `:348`, `:1325`, `:1367`
-    "a",         // `:351`
-    "b",         // `:351`
-    "workerbot", // `:704`
-    "vite",      // `:1142`
-    // The `@{run:…}` interpolation fields — the four valid ones (`:307-308`), read
-    // by the vendor layer, not names the config parser accepts.
-    "duration",
-    "cost",
-    "turns",
-    "name",
-    // Grammar metasyntax written in code voice: `foreach k v… in NAME { body }`
-    // (`:202-203`) — positional words, not keys.
-    "body",
-    "in",
-    // Service state words `afkd top` / `afkd status` print.
-    "stopped",  // `:597`
-    "stop",     // `:1348` — the operator verb, spelled as the daemon narrates it
-    "queued",   // `:1355`
-    "checking", // `:1406` — the poller's pre-run board check
-    // More deliberately-named **non**-keys, same device as `recursive` above.
-    "group",      // `:872` — "there is no `group`/org key" (retired by ADR-0072)
-    "worktree",   // `:1037` — there is no bare `worktree` step, only `in_worktree`
-    "first_mon",  // `:482` — a rejected `monthly` `day` spelling
-    "commenting", // `:1478` — a skill sub-name that does not exist
+    "rmdir",
 ];
 
 /// Strip fenced code blocks, returning the surviving prose lines as
 /// `(1-based line number, text)`.
 ///
-/// The doc→parser claim is about **prose and tables** — that is where an
+/// The doc→language claim is about **prose and tables** — that is where an
 /// unvalidated key hides, since `every_conf_snippet_passes_afkd_validate` already
 /// proves every identifier *inside* a snippet. Stripping first also keeps the fence
-/// info strings and every quoted shell word in a `run_cmd` out of the token scan.
+/// info strings and every shell word on a `$` line out of the token scan.
 fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
     let mut out = Vec::new();
     let mut in_fence = false;
@@ -811,59 +896,45 @@ fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
 
 /// What a doc ```` ```conf ```` fence holds, declared in-band by the
 /// `<!-- validate: … -->` line immediately above it. A fence with no such line is
-/// [`Shape::Complete`] — the default is "this is a config a reader can copy".
-///
-/// [`Shape::Run`] and [`Shape::Lifecycle`] are two names rather than one conditional
-/// harness on purpose: a service that already brings its own `run` must not be handed a
-/// second, and a directive saying which half the block brings is legible in the diff
-/// where a "does the block contain `run {`?" sniff would not be.
+/// [`Shape::Complete`] — the default is "this is a file a reader can copy".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Shape {
-    /// A whole config, validated exactly as written.
+    /// A whole entry file, validated exactly as written.
     Complete,
-    /// One `trigger <kind> { … }`.
-    Trigger,
-    /// A `run { … }` block.
-    Run,
-    /// The steps of a run body, without the `run { … }` around them.
+    /// Top-level declarations written without their `package` line, as the spec's own
+    /// examples are.
+    Decl,
+    /// The statements of one slot, without the service around them.
     Steps,
-    /// `init` / `cleanup` / `env` members of a service that brings no `run`.
-    Lifecycle,
-    /// Agent members (`worker { … }`, `skills`, …).
-    Agent,
-    /// An `on_done`-style lifecycle moment, which needs a plugin trigger that declares
-    /// it under it.
-    Moment,
-    /// Grammar metasyntax (`<key>`, `…`) — no wrapper makes it a config, so it is
-    /// skipped. Capped by [`MAX_SKETCH_BLOCKS`].
-    Sketch,
+    /// One file of a package tree, at the path its directive names.
+    File,
+    /// A companion plugin's config file (lang-v2 §16.4).
+    Companion,
+    /// The client file `top.afkd` (lang-v2 §17.2).
+    Top,
 }
 
 /// Every [`Shape`], including the unspellable [`Shape::Complete`] — the list
-/// [`every_snippet_harness_denies_an_unknown_step`] walks, so a new harness cannot ship
+/// [`every_snippet_harness_denies_an_unknown_step`] walks, so a new shape cannot ship
 /// without its denial proof. [`the_shape_vocabulary_is_complete`] keeps it in step with
 /// [`NAMED_SHAPES`].
 const ALL_SHAPES: &[Shape] = &[
     Shape::Complete,
-    Shape::Trigger,
-    Shape::Run,
+    Shape::Decl,
     Shape::Steps,
-    Shape::Lifecycle,
-    Shape::Agent,
-    Shape::Moment,
-    Shape::Sketch,
+    Shape::File,
+    Shape::Companion,
+    Shape::Top,
 ];
 
 /// Every [`Shape`] a directive can name, in the order the doc table lists them. The
 /// spellings double as the "known:" list in the unknown-directive message.
 const NAMED_SHAPES: &[(&str, Shape)] = &[
-    ("trigger", Shape::Trigger),
-    ("run", Shape::Run),
+    ("decl", Shape::Decl),
     ("steps", Shape::Steps),
-    ("lifecycle", Shape::Lifecycle),
-    ("agent", Shape::Agent),
-    ("moment", Shape::Moment),
-    ("sketch", Shape::Sketch),
+    ("file", Shape::File),
+    ("companion", Shape::Companion),
+    ("top", Shape::Top),
 ];
 
 impl Shape {
@@ -877,30 +948,47 @@ impl Shape {
             .map(|(_, shape)| *shape)
     }
 
-    /// A body for this shape carrying an **unknown step**, shaped to land in the slot the
-    /// harness opens — the denial probe [`every_snippet_harness_denies_an_unknown_step`]
-    /// feeds it. `None` for [`Shape::Sketch`], which is never validated.
+    /// A unit of this shape carrying an **unknown name** where the shape puts its code —
+    /// the denial probe [`every_snippet_harness_denies_an_unknown_step`] checks.
     ///
-    /// Slot-shaped rather than a bare `frobnicate`: a bare word makes the `trigger` and
-    /// `lifecycle` wrappers fail on *juxtaposition* ("Two statements share a line"), which
-    /// would prove the wrapper trips over itself rather than that the block reached the
-    /// parser.
-    fn denial_body(self) -> Option<&'static str> {
+    /// Slot-shaped rather than a bare `frobnicate`: a bare word is a parse error about the
+    /// frame, which would prove the harness trips over itself rather than that the block
+    /// reached the checker.
+    fn denial_unit(self) -> Unit {
+        let fence = |body: &str, path: Option<&str>| Snippet {
+            line: 1,
+            body: body.to_string(),
+            shape: self,
+            each: false,
+            path: path.map(str::to_string),
+        };
         match self {
-            Shape::Complete => Some("service doc { trigger none run { frobnicate } }"),
-            Shape::Trigger => Some("trigger frobnicate { }"),
-            Shape::Run => Some("run { frobnicate }"),
-            Shape::Steps => Some("frobnicate"),
-            Shape::Lifecycle => Some("init { frobnicate }"),
-            Shape::Agent => Some("worker claude { frobnicate yes }"),
-            Shape::Moment => Some("on_done { frobnicate }"),
-            Shape::Sketch => None,
+            Shape::Complete => Unit::Fence(fence(
+                "package main\n\ndoc :: service(manual) {\n  on_run() {\n    frobnicate()\n  }\n}\n",
+                None,
+            )),
+            Shape::Decl => Unit::Fence(fence(
+                "doc :: service(manual) {\n  frobnicate true\n  on_run() { }\n}\n",
+                None,
+            )),
+            Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
+            Shape::File => Unit::Tree(vec![
+                fence("package main\n\nimport \"tools\"\n", Some(ENTRY_FILE)),
+                fence(
+                    "package tools\n\nnightly :: service(manual) {\n  on_run() {\n    \
+                     frobnicate()\n  }\n}\n",
+                    Some("tools/tools.afkd"),
+                ),
+            ]),
+            Shape::Companion => Unit::Fence(fence("port 8080\nfrobnicate 3\n", None)),
+            Shape::Top => Unit::Fence(fence("color truecolor\nfrobnicate 3\n", None)),
         }
     }
 }
 
 /// One extracted ```` ```conf ```` block: where it sits, what it holds, and whether its
 /// lines are mutually-exclusive alternatives.
+#[derive(Clone, Debug)]
 struct Snippet {
     /// 1-based line of the block's **own** opening fence — the only line a failure
     /// message may name, since the harness shifts every line inside the wrapper.
@@ -911,6 +999,17 @@ struct Snippet {
     /// The `each` modifier: every non-blank line is a separate alternative, wrapped and
     /// validated on its own, because they cannot coexist in one config.
     each: bool,
+    /// Where a [`Shape::File`] fence sits in its package tree, relative to the config
+    /// directory; `None` for every other shape.
+    path: Option<String>,
+}
+
+/// What one `<!-- validate: … -->` line declares about the fence below it.
+#[derive(Debug, PartialEq, Eq)]
+struct Directive {
+    shape: Shape,
+    each: bool,
+    path: Option<String>,
 }
 
 /// The opening of a validate directive; the rest of the line is parsed by
@@ -921,39 +1020,45 @@ const DIRECTIVE_OPEN: &str = "<!-- validate:";
 /// Extract every ```` ```conf ```` block from `page`, with the shape declared above it.
 /// The info string must be exactly `conf`, so ```` ```text ```` sketches are skipped.
 ///
-/// Fallible rather than panicking: the three structural rejections (an unknown directive,
-/// an orphaned one, an unclosed fence) are then *provable* in a unit test instead of
-/// needing `catch_unwind`.
+/// Fallible rather than panicking: the structural rejections (an unknown directive, an
+/// orphaned one, an unclosed fence) are then *provable* in a unit test instead of needing
+/// `catch_unwind`.
 fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
     let mut out = Vec::new();
-    let mut open: Option<(usize, Shape, bool, Vec<&str>)> = None;
-    // A directive line waiting for the fence it describes, as `(line, shape, each)`.
-    let mut pending: Option<(usize, Shape, bool)> = None;
+    let mut open: Option<(usize, Directive, Vec<&str>)> = None;
+    // A directive line waiting for the fence it describes, as `(line, directive)`.
+    let mut pending: Option<(usize, Directive)> = None;
     for (idx, line) in doc.lines().enumerate() {
         let trimmed = line.trim_end();
         match &mut open {
             None => {
                 if trimmed == "```conf" {
-                    let (shape, each) = pending
-                        .take()
-                        .map_or((Shape::Complete, false), |(_, s, e)| (s, e));
-                    open = Some((idx + 1, shape, each, Vec::new()));
-                } else if let Some((at, _, _)) = pending {
+                    let directive = pending.take().map_or(
+                        Directive {
+                            shape: Shape::Complete,
+                            each: false,
+                            path: None,
+                        },
+                        |(_, directive)| directive,
+                    );
+                    open = Some((idx + 1, directive, Vec::new()));
+                } else if let Some((at, _)) = pending {
                     return Err(orphan_directive(page, at));
                 } else if trimmed.trim_start().starts_with(DIRECTIVE_OPEN) {
-                    let (shape, each) = parse_directive(page, idx + 1, trimmed.trim_start())?;
-                    pending = Some((idx + 1, shape, each));
+                    let directive = parse_directive(page, idx + 1, trimmed.trim_start())?;
+                    pending = Some((idx + 1, directive));
                 }
             }
-            Some((start, shape, each, body)) => {
+            Some((start, directive, body)) => {
                 if trimmed == "```" {
                     let mut text = body.join("\n");
                     text.push('\n');
                     out.push(Snippet {
                         line: *start,
                         body: text,
-                        shape: *shape,
-                        each: *each,
+                        shape: directive.shape,
+                        each: directive.each,
+                        path: directive.path.take(),
                     });
                     open = None;
                 } else {
@@ -967,7 +1072,7 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
             "{page} has an unclosed ```conf fence opened at :{start}"
         ));
     }
-    if let Some((at, _, _)) = pending {
+    if let Some((at, _)) = pending {
         return Err(orphan_directive(page, at));
     }
     Ok(out)
@@ -983,15 +1088,15 @@ fn orphan_directive(page: &str, at: usize) -> String {
     )
 }
 
-/// Parse one directive line (already trimmed of leading whitespace) into
-/// `(shape, each)`. The grammar is `<!-- validate: SHAPE -->`, `<!-- validate: SHAPE each
-/// -->`, or `<!-- validate: each -->` (a complete config written as alternatives).
-fn parse_directive(page: &str, at: usize, line: &str) -> Result<(Shape, bool), String> {
+/// Parse one directive line (already trimmed of leading whitespace). The grammar is
+/// `<!-- validate: SHAPE -->`, `<!-- validate: SHAPE each -->`, `<!-- validate: each -->`
+/// (a complete file written as alternatives), or `<!-- validate: file PATH -->`.
+fn parse_directive(page: &str, at: usize, line: &str) -> Result<Directive, String> {
     let malformed = |detail: &str| {
         format!(
             "{page}:{at}: malformed validate directive ({detail}) — write `{DIRECTIVE_OPEN} \
              <shape> [each] -->`, where <shape> is one of {}, or `{DIRECTIVE_OPEN} each -->` \
-             for alternatives of a complete config:\n{line}",
+             for alternatives of a complete file:\n{line}",
             known_shapes()
         )
     };
@@ -1000,6 +1105,27 @@ fn parse_directive(page: &str, at: usize, line: &str) -> Result<(Shape, bool), S
         .and_then(|rest| rest.strip_suffix("-->"))
         .ok_or_else(|| malformed("the line does not close with `-->`"))?;
     let mut words: Vec<&str> = body.split_whitespace().collect();
+    if words.first() == Some(&"file") {
+        return match words[1..] {
+            [] => Err(malformed("`file` names no path")),
+            [path] => match tree_path_fault(path) {
+                Some(why) => Err(format!(
+                    "{page}:{at}: `file {path}` is not a path in the config tree ({why}) — \
+                     write a relative path ending in `.afkd`"
+                )),
+                None => Ok(Directive {
+                    shape: Shape::File,
+                    each: false,
+                    path: Some(path.to_string()),
+                }),
+            },
+            [_, "each"] => Err(format!(
+                "{page}:{at}: `each` does not combine with `file` — a tree's file is one \
+                 file, so drop `each`"
+            )),
+            _ => Err(malformed("more words than `file PATH`")),
+        };
+    }
     let each = words.last() == Some(&"each");
     if each {
         words.pop();
@@ -1016,21 +1142,93 @@ fn parse_directive(page: &str, at: usize, line: &str) -> Result<(Shape, bool), S
         })?,
         _ => return Err(malformed("more words than `<shape> [each]`")),
     };
-    if shape == Shape::Sketch && each {
+    if each && matches!(shape, Shape::Companion | Shape::Top) {
         return Err(format!(
-            "{page}:{at}: `sketch` is skipped, so `each` would split nothing — drop one of them"
+            "{page}:{at}: a `{}` fence is one whole file, so `each` would split it into \
+             fragments — drop `each`",
+            words[0]
         ));
     }
-    Ok((shape, each))
+    Ok(Directive {
+        shape,
+        each,
+        path: None,
+    })
+}
+
+/// Why `path` cannot name a file of a package tree, or `None` when it can: it must be
+/// relative to the config directory, stay inside it, and end in `.afkd` (lang-v2 §2.1).
+fn tree_path_fault(path: &str) -> Option<&'static str> {
+    if path.starts_with('/') {
+        Some("it is absolute")
+    } else if !path.ends_with(".afkd") {
+        Some("it does not end in `.afkd`")
+    } else if path.split('/').any(|segment| segment == "..") {
+        Some("it climbs out with `..`")
+    } else if path.split('/').any(str::is_empty) {
+        Some("it has an empty segment")
+    } else {
+        None
+    }
 }
 
 /// The directive vocabulary, for an error message.
 fn known_shapes() -> String {
     NAMED_SHAPES
         .iter()
-        .map(|(name, _)| format!("`{name}`"))
+        .map(|(name, shape)| match shape {
+            Shape::File => format!("`{name} PATH`"),
+            _ => format!("`{name}`"),
+        })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// What is validated together: one fence alone, or every file of one package tree.
+#[derive(Debug)]
+enum Unit {
+    Fence(Snippet),
+    /// The files of one tree, its entry file first.
+    Tree(Vec<Snippet>),
+}
+
+/// Group a page's fences into what is validated together: each fence on its own, except
+/// that a `file daemon.afkd` fence opens a package tree the `file` fences after it join —
+/// until the next `conf` fence that is not a `file` one, or the next `file daemon.afkd`.
+/// Prose and `text` fences may sit between a tree's files, which is how a manual shows
+/// the layout of the tree it is building.
+///
+/// A `file` fence that joins no tree and a path a tree already holds are hard failures:
+/// either would otherwise validate a tree other than the one the page shows.
+fn validation_units(page: &str, snippets: Vec<Snippet>) -> Result<Vec<Unit>, String> {
+    let mut units = Vec::new();
+    for snippet in snippets {
+        let Some(path) = snippet.path.clone() else {
+            units.push(Unit::Fence(snippet));
+            continue;
+        };
+        if path == ENTRY_FILE {
+            units.push(Unit::Tree(vec![snippet]));
+            continue;
+        }
+        let Some(Unit::Tree(files)) = units.last_mut() else {
+            return Err(format!(
+                "{page}:{}: a `file {path}` fence joins the package tree a `file \
+                 {ENTRY_FILE}` fence opens — this one follows none, so it would validate \
+                 on its own",
+                snippet.line
+            ));
+        };
+        if files.iter().any(|file| file.path.as_deref() == Some(&path)) {
+            return Err(format!(
+                "{page}:{}: `file {path}` is already in the tree the fence at :{} opens — \
+                 one tree holds one file per path",
+                snippet.line, files[0].line
+            ));
+        }
+        files.push(snippet);
+    }
+    Ok(units)
 }
 
 /// The alternatives inside a fence marked `each`, as `(0-based offset within the body,
@@ -1078,55 +1276,359 @@ fn braces_balance(line: &str) -> bool {
     depth == 0
 }
 
-/// The top-level definitions a **partial** block's frame must bring: one minimal
-/// `agent`/`workflow`/`sandbox` per name the block references by a step that resolves
-/// at load (`validate::resolve_step_refs`), deduplicated in first-seen order.
+/// One code token of a fence, as the two scanners below read it: an identifier or a
+/// punctuation mark, with its 1-based line within the body and its byte column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Token<'a> {
+    line: usize,
+    column: usize,
+    text: &'a str,
+}
+
+impl Token<'_> {
+    fn is_ident(&self) -> bool {
+        self.text
+            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+    }
+}
+
+/// The punctuation marks longer than one character, longest first, so `::` is never read
+/// as two `:` and `==` never as two `=`.
+const MULTI_CHAR_MARKS: &[&str] = &[
+    "..<", "::", ":=", "<-", "->", "==", "!=", "<=", ">=", "+=", "-=", "??", "&&", "||",
+];
+
+/// The code of `source` as tokens: what a reader meets as the language rather than as
+/// text. Left out are comments (`//` to end of line, and `/* */`, nesting, across lines),
+/// the contents of `"…"` strings and backtick-fenced strings, the raw rest of a `$` line
+/// (and its `\` continuations), a `#!` first line, and numbers and durations. Each
+/// `#{…}` interpolation inside a string or a `$` line **is** code and is read as such,
+/// while `##{` stays text (lang-v2 §2.2, §2.6, §7.11).
+///
+/// Identifiers are ASCII (lang-v2 §2.4), so a non-ASCII character is punctuation here and
+/// never starts a name.
+fn code_tokens(source: &str) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut comment_depth = 0;
+    let mut fence: Option<usize> = None;
+    let mut shell_continues = false;
+    for (idx, text) in source.lines().enumerate() {
+        let line = idx + 1;
+        if let Some(width) = fence {
+            let closer = text.trim();
+            if closer.len() == width && closer.bytes().all(|b| b == b'`') {
+                fence = None;
+            } else {
+                interpolations(text, line, 0, &mut tokens);
+            }
+            continue;
+        }
+        if shell_continues || (comment_depth == 0 && text.trim_start().starts_with('$')) {
+            interpolations(text, line, 0, &mut tokens);
+            shell_continues = text.trim_end().ends_with('\\');
+            continue;
+        }
+        if idx == 0 && text.starts_with("#!") {
+            continue;
+        }
+        fence = code_segment(text, line, 0, &mut comment_depth, &mut tokens);
+    }
+    tokens
+}
+
+/// Tokenize one line's worth of code, `text` sitting at byte `offset` of line `line`,
+/// carrying the block-comment depth across lines. Returns the width of a backtick fence
+/// the line opens, if it opens one.
+fn code_segment<'a>(
+    text: &'a str,
+    line: usize,
+    offset: usize,
+    comment_depth: &mut usize,
+    tokens: &mut Vec<Token<'a>>,
+) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        if *comment_depth > 0 {
+            if rest.starts_with("/*") {
+                *comment_depth += 1;
+                at += 2;
+            } else if rest.starts_with("*/") {
+                *comment_depth -= 1;
+                at += 2;
+            } else {
+                at += rest.chars().next().map_or(1, char::len_utf8);
+            }
+            continue;
+        }
+        if rest.starts_with("//") {
+            break;
+        }
+        if rest.starts_with("/*") {
+            *comment_depth += 1;
+            at += 2;
+            continue;
+        }
+        let c = rest.chars().next().expect("rest is not empty");
+        if c == '`' {
+            let width = rest.bytes().take_while(|&b| b == b'`').count();
+            return Some(width);
+        }
+        if c == '"' {
+            at += 1 + string_body(&text[at + 1..], line, offset + at + 1, tokens);
+            continue;
+        }
+        if c.is_whitespace() {
+            at += c.len_utf8();
+            continue;
+        }
+        if c.is_ascii_alphanumeric() || c == '_' {
+            let len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
+            // A number or a duration (`3`, `1_000`, `30s`) names nothing.
+            if !bytes[at].is_ascii_digit() {
+                tokens.push(Token {
+                    line,
+                    column: offset + at,
+                    text: &rest[..len],
+                });
+            }
+            at += len;
+            continue;
+        }
+        let len = MULTI_CHAR_MARKS
+            .iter()
+            .find(|mark| rest.starts_with(**mark))
+            .map_or(c.len_utf8(), |mark| mark.len());
+        tokens.push(Token {
+            line,
+            column: offset + at,
+            text: &rest[..len],
+        });
+        at += len;
+    }
+    None
+}
+
+/// Skip one `"…"` string's body — `text` starts just after its opening quote — reading
+/// each `#{…}` inside it as code. Returns how many bytes the body and its closing quote
+/// take; an unclosed string runs to the end of the line.
+fn string_body<'a>(
+    text: &'a str,
+    line: usize,
+    offset: usize,
+    tokens: &mut Vec<Token<'a>>,
+) -> usize {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 2,
+            b'"' => {
+                interpolations(&text[..at], line, offset, tokens);
+                return at + 1;
+            }
+            _ => at += 1,
+        }
+    }
+    interpolations(text, line, offset, tokens);
+    text.len()
+}
+
+/// Read every `#{…}` in `text` — string content or a `$` line's raw rest, at byte `offset`
+/// of line `line` — as code, skipping the literal `##{`. An interpolation runs to the `}`
+/// that balances its `{`.
+fn interpolations<'a>(text: &'a str, line: usize, offset: usize, tokens: &mut Vec<Token<'a>>) {
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while let Some(found) = text[at..].find("#{") {
+        let open = at + found;
+        if open > 0 && bytes[open - 1] == b'#' {
+            at = open + 2;
+            continue;
+        }
+        let start = open + 2;
+        let mut depth = 1;
+        let mut end = start;
+        while end < bytes.len() {
+            match bytes[end] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        break;
+                    }
+                }
+                _ => {}
+            }
+            end += 1;
+        }
+        code_segment(&text[start..end], line, offset + start, &mut 0, tokens);
+        at = (end + 1).min(text.len());
+    }
+}
+
+/// The index of the token that closes the bracket opened at `open`, if any.
+fn closing_bracket(tokens: &[Token<'_>], open: usize) -> Option<usize> {
+    let mut depth = 0;
+    for (index, token) in tokens.iter().enumerate().skip(open) {
+        match token.text {
+            "[" => depth += 1,
+            "]" => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Every top-level name `tokens` declare, with the line it is first declared on: a
+/// flush-left `name ::`, or a templated `name[…] ::` at any indent, since a template's
+/// declarations sit inside its `for` (lang-v2 §4, §4.4).
+fn declarations<'a>(tokens: &[Token<'a>]) -> BTreeMap<&'a str, usize> {
+    let mut declared = BTreeMap::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if !token.is_ident() {
+            continue;
+        }
+        let next = tokens.get(index + 1).map(|t| t.text);
+        let declares = match next {
+            Some("::") => token.column == 0,
+            Some("[") => closing_bracket(tokens, index + 1)
+                .and_then(|close| tokens.get(close + 1))
+                .is_some_and(|after| after.text == "::"),
+            _ => false,
+        };
+        if declares {
+            declared.entry(token.text).or_insert(token.line);
+        }
+    }
+    declared
+}
+
+/// Whether the identifier at `index` is a **use** of the name it spells rather than a
+/// field, a key or a parameter name that happens to share its spelling: not after a `.`
+/// (a field, or a member of a namespace), not before a single `:` (a map key or a struct
+/// field; `::` declares), and not before a single `=` (a named argument; `==` compares).
+fn is_use(tokens: &[Token<'_>], index: usize) -> bool {
+    let before = index.checked_sub(1).map(|i| tokens[i].text);
+    let after = tokens.get(index + 1).map(|t| t.text);
+    tokens[index].is_ident() && before != Some(".") && !matches!(after, Some(":" | "="))
+}
+
+/// The names `tokens` bind in code rather than declare: a parameter (`a: afkd.Agent`), a
+/// local (`r := …`) and a loop variable (`for i, v in …`). A partial block that sends to a
+/// parameter has an agent already, and one the frame declared too would clash with it.
+fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
+    let mut bound = BTreeSet::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let next = tokens.get(index + 1).map(|t| t.text);
+        if token.is_ident() && matches!(next, Some(":" | ":=")) {
+            bound.insert(token.text);
+        }
+        if token.text == "for" {
+            bound.extend(
+                tokens[index + 1..]
+                    .iter()
+                    .take_while(|t| t.text != "in")
+                    .filter(|t| t.is_ident())
+                    .map(|t| t.text),
+            );
+        }
+    }
+    bound
+}
+
+/// The definitions a **partial** block's frame must bring: one minimal definition per name
+/// the block uses as an agent it sends to, a sandbox it enters or sets, a lane it joins or
+/// resizes, or a service it starts, stops, restarts or runs — deduplicated in first-seen
+/// order, and never for a name the block declares or [`bound_names`] binds itself.
 ///
 /// A partial fence is explicitly a fragment — the harness already synthesizes the
-/// `service doc { … }` around it — so the definitions that frame would have to carry
-/// come with it.
+/// `package` line and the service around it — so the definitions that frame would have to
+/// carry come with it. A proc is never synthesized, since its signature cannot be guessed:
+/// a fence that calls one declares it.
 ///
-/// The other [`RefShape`]s are deliberately excluded: the service `sandbox` property,
-/// `queue`, and the `afkd_*` verbs already faulted at load *before* this, so any fence
-/// carrying one already defines what it names.
-///
-/// Names come from [`references`], which reads whitespace-delimited tokens — so a
-/// quoted name carrying a space is out of its reach, exactly as it is for the
-/// define-before-use guard that helper was written for. No fence writes one; if one
-/// ever does, the frame's mismatched definition surfaces as an unknown-name failure
-/// printing the validated text, not as a silent pass.
+/// Names come from [`code_tokens`], so a prompt, a comment or a `$` line that mentions
+/// `sandbox(x)` frames nothing.
 fn frame_definitions(block: &str) -> String {
+    let tokens = code_tokens(block);
+    let declared = declarations(&tokens);
+    let bound = bound_names(&tokens);
+    let text = |index: usize| tokens.get(index).map_or("", |t| t.text);
+    // A plain name: a qualified or indexed one (`shared.develop`, `hooks[name]`) is
+    // defined where its package or template is.
+    let plain = |index: usize| {
+        tokens.get(index).is_some_and(Token::is_ident) && !matches!(text(index + 1), "." | "[")
+    };
     let mut seen: Vec<&str> = Vec::new();
     let mut out = String::new();
-    for (_, code) in config_code_lines(block) {
-        for (shape, name) in references(code) {
-            let definition = match shape {
-                RefShape::RunAgent => format!("agent {name:?} {{ worker claude {{ }} }}\n"),
-                RefShape::RunWorkflow => format!("workflow {name:?} {{ run_cmd \"true\" }}\n"),
-                RefShape::InSandbox => format!("sandbox {name:?} {{ network none }}\n"),
-                RefShape::SandboxProperty | RefShape::ServiceControl | RefShape::QueueProperty => {
-                    continue
-                }
-            };
-            if !seen.contains(&name) {
-                seen.push(name);
-                out.push_str(&definition);
+    for (index, token) in tokens.iter().enumerate() {
+        if !token.is_ident() || text(index.wrapping_sub(1)) == "." {
+            continue;
+        }
+        // A setting line is its key and one name, alone on the line.
+        let setting = || {
+            index
+                .checked_sub(1)
+                .is_none_or(|i| tokens[i].line < token.line)
+                && tokens.get(index + 1).is_some_and(|t| t.line == token.line)
+                && tokens.get(index + 2).is_none_or(|t| t.line > token.line)
+        };
+        let (name, definition) = match (token.text, text(index + 1)) {
+            (name, "<-") => (name, format!("{name} :: agent(claude) {{ }}\n")),
+            ("sandbox", "(") if plain(index + 2) => {
+                let name = text(index + 2);
+                (name, format!("{name} :: sandbox {{ network none }}\n"))
             }
+            ("sandbox", name) if setting() && plain(index + 1) => {
+                (name, format!("{name} :: sandbox {{ network none }}\n"))
+            }
+            ("queue", name) if setting() && plain(index + 1) => {
+                (name, format!("{name} :: queue\n"))
+            }
+            ("daemon", ".") if text(index + 3) == "(" && plain(index + 4) => {
+                let name = text(index + 4);
+                match text(index + 2) {
+                    "set_slots" | "reset_slots" => (name, format!("{name} :: queue\n")),
+                    "start" | "stop" | "restart" | "run" if name != "self" => (
+                        name,
+                        format!("{name} :: service(manual) {{\n  on_run() {{ }}\n}}\n"),
+                    ),
+                    _ => continue,
+                }
+            }
+            _ => continue,
+        };
+        if !declared.contains_key(name) && !bound.contains(name) && !seen.contains(&name) {
+            seen.push(name);
+            out.push_str(&definition);
         }
     }
     out
 }
 
-/// The exact text handed to `afkd validate` for a block of this `shape`: the block
-/// itself when it is complete, otherwise the minimal frame that makes it loadable —
-/// the wrapper construct plus the [`frame_definitions`] the fragment references.
+/// The exact text handed to `afkd validate` for a fence of this `shape`: the block itself
+/// when it is complete, otherwise the `package main` line, the [`frame_definitions`] the
+/// fragment references, and — for a `steps` block — the service whose `on_run(run)` slot
+/// holds it.
 ///
-/// Every wrapper statement sits on its own line, so a one-line block never ends up
-/// sharing a line with one — which the parser would reject as juxtaposition, a failure
-/// about the harness rather than about the snippet.
+/// Every frame line sits on its own line, so a one-line block never ends up sharing a line
+/// with one — which the parser would reject for a missing `;`, a failure about the harness
+/// rather than about the snippet.
 fn wrapped(shape: Shape, block: &str) -> String {
     let body = block.trim_end_matches('\n');
-    let defs = frame_definitions(block);
+    let frame = || match frame_definitions(block) {
+        defs if defs.is_empty() => defs,
+        defs => format!("{defs}\n"),
+    };
     match shape {
         Shape::Complete => {
             let mut text = block.to_string();
@@ -1135,28 +1637,14 @@ fn wrapped(shape: Shape, block: &str) -> String {
             }
             text
         }
-        Shape::Trigger => {
-            format!("{defs}service doc {{\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n")
-        }
-        Shape::Run => format!("{defs}service doc {{\n  trigger none\n{body}\n}}\n"),
-        Shape::Steps => {
-            format!("{defs}service doc {{\n  trigger none\n  run {{\n{body}\n  }}\n}}\n")
-        }
-        Shape::Lifecycle => {
-            format!(
-                "{defs}service doc {{\n  trigger none\n{body}\n  run {{ run_cmd \"true\" }}\n}}\n"
-            )
-        }
-        Shape::Agent => format!("{defs}agent doc {{\n{body}\n}}\n"),
-        // A moment needs a trigger that declares it behind it, so the block goes *inside*
-        // a minimal block of the plugin guide's `inbox` kind (whose manifest declares an
-        // `on_done` block; the page's seed plants it), which in turn sits in the `Trigger`
-        // frame.
-        Shape::Moment => format!(
-            "{defs}service doc {{\n  trigger inbox {{\n    dir \"/tmp/inbox\"\n{body}\n  }}\n  \
-             run {{ run_cmd \"true\" }}\n}}\n"
+        Shape::Decl => format!("package main\n\n{}{body}\n", frame()),
+        Shape::Steps => format!(
+            "package main\n\n{}doc :: service(manual) {{\n  on_run(run) {{\n{body}\n  }}\n}}\n",
+            frame()
         ),
-        Shape::Sketch => unreachable!("a sketch is skipped, never wrapped"),
+        Shape::File | Shape::Companion | Shape::Top => {
+            unreachable!("a {shape:?} fence is checked as the file it is, never wrapped")
+        }
     }
 }
 
@@ -1173,39 +1661,131 @@ fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str
     )
 }
 
-/// Seed `text` as a controlled `$HOME`'s default config and require `afkd validate` to
-/// exit 0. Warnings are tolerated — exit 0 is the criterion, the same rule `llms.txt`
-/// already ran under.
-///
-/// An empty `conf.d/` is created beside the seeded config because `include` resolves
-/// relative to the including file's directory: without it `include "conf.d/*.conf"` is a
-/// hard "Included file not found", with it a clean exit 0 plus a "No file matches"
-/// warning. Uniform across every snippet rather than special-cased for the one that needs
-/// it.
-fn validate_snippet(at: &str, shape: Shape, block: &str, text: &str, seed: Option<Seed>) {
-    let dir = dir_with_config(text);
-    std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
-    if let Some(seed) = seed {
-        seed(dir.path());
+/// Write `files` (config-dir-relative path, text) under a fresh `$HOME` with
+/// [`seed_v2_plugins`]' plugins installed, and run `afkd validate` there: whether it exited
+/// 0, and everything it printed. Exit 0 is the criterion; warnings are tolerated.
+fn validate_files(files: &[(&str, &str)]) -> (bool, String) {
+    let home = tempfile::TempDir::new().expect("tempdir");
+    seed_v2_plugins(home.path());
+    for (path, text) in files {
+        let path = config_dir(home.path()).join(path);
+        std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the file's dir");
+        std::fs::write(&path, text).expect("write the file");
     }
-    let out = run_subcommand(dir.path(), "validate");
+    assert!(
+        daemon_afkd(home.path()).is_file(),
+        "every check writes the entry file, or `validate` would load nothing"
+    );
+    let out = run_subcommand(home.path(), "validate");
     let combined = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        snippet_failure(at, shape, block, text, &combined)
-    );
+    (out.status.code() == Some(0), combined)
 }
 
-/// Every single-backtick span interior on `line`, e.g. `` `run_cmd "<cmd>"` `` → `run_cmd
-/// "<cmd>"`. Splitting on backticks makes the odd-indexed pieces the span interiors; a
-/// line with an unbalanced backtick yields a trailing piece that is not a span, which
-/// every caller's own shape test rejects anyway.
+/// Read `text` as a `top.afkd` with `afkd_config::load_top` — what `afkd top` reads, since
+/// `afkd validate` never reads the client file — answering every `env.NAME` with the
+/// placeholder. A `color` that would be set aside is a failure too: a manual's fence must
+/// not need the fallback.
+fn read_top(text: &str) -> Result<(), String> {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let path = dir.path().join("top.afkd");
+    std::fs::write(&path, text).expect("write top.afkd");
+    match afkd_config::load_top(&path, &|_| Some(PLACEHOLDER.to_string())) {
+        Ok(top) => top.color_fault.map_or(Ok(()), Err),
+        Err(findings) => Err(findings
+            .iter()
+            .map(|finding| finding.error.to_string())
+            .collect::<Vec<_>>()
+            .join("\n")),
+    }
+}
+
+/// Check one fence of `shape` as its shape says: `Ok`, or the failure message naming `at`.
+fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
+    let (text, verdict) = match shape {
+        Shape::Complete | Shape::Decl | Shape::Steps => {
+            let text = wrapped(shape, block);
+            let (ok, output) = validate_files(&[(ENTRY_FILE, &text)]);
+            (text, ok.then_some(()).ok_or(output))
+        }
+        Shape::Companion => {
+            let path = format!("plugins/{WEB_UI}.afkd");
+            let (ok, output) = validate_files(&[(ENTRY_FILE, "package main\n"), (&path, block)]);
+            (block.to_string(), ok.then_some(()).ok_or(output))
+        }
+        Shape::Top => (block.to_string(), read_top(block)),
+        Shape::File => unreachable!("a `file` fence is checked with its tree"),
+    };
+    verdict.map_err(|output| snippet_failure(at, shape, block, &text, &output))
+}
+
+/// Check one package tree: every file written at its path, then one `afkd validate`. A
+/// failure names the page and line of the tree's first fence and prints every file.
+fn check_tree(page: &str, files: &[Snippet]) -> Result<(), String> {
+    let written: Vec<(&str, &str)> = files
+        .iter()
+        .map(|file| {
+            (
+                file.path.as_deref().expect("a tree file has a path"),
+                file.body.as_str(),
+            )
+        })
+        .collect();
+    let (ok, output) = validate_files(&written);
+    if ok {
+        return Ok(());
+    }
+    let shown: String = files
+        .iter()
+        .map(|file| {
+            format!(
+                "--- {} (the fence at :{}) ---\n{}",
+                file.path.as_deref().unwrap_or_default(),
+                file.line,
+                file.body
+            )
+        })
+        .collect();
+    Err(format!(
+        "{page}:{}: this package tree does not validate.\n{shown}--- afkd validate ---\n{output}",
+        files[0].line
+    ))
+}
+
+/// Check one [`Unit`] of `page`: a tree as one load, an `each` fence one alternative at a
+/// time, anything else as its shape says.
+fn check_unit(page: &str, unit: &Unit) -> Result<(), String> {
+    let snippet = match unit {
+        Unit::Tree(files) => return check_tree(page, files),
+        Unit::Fence(snippet) => snippet,
+    };
+    if !snippet.each {
+        return check_fence(
+            &format!("{page}:{}", snippet.line),
+            snippet.shape,
+            &snippet.body,
+        );
+    }
+    let alternatives = each_alternatives(&snippet.body)
+        .map_err(|err| format!("{page}:{}: {err}", snippet.line))?;
+    for (offset, alternative) in alternatives {
+        let at = format!(
+            "{page}:{} (one alternative of the `each` fence at :{})",
+            snippet.line + offset + 1,
+            snippet.line
+        );
+        check_fence(&at, snippet.shape, &alternative)?;
+    }
+    Ok(())
+}
+
+/// Every single-backtick span interior on `line`, e.g. `` `sh("<cmd>")` `` → `sh("<cmd>")`.
+/// Splitting on backticks makes the odd-indexed pieces the span interiors; a line with an
+/// unbalanced backtick yields a trailing piece that is not a span, which every caller's own
+/// shape test rejects anyway.
 fn inline_code_spans(line: &str) -> Vec<&str> {
     line.split('`')
         .enumerate()
@@ -1214,8 +1794,8 @@ fn inline_code_spans(line: &str) -> Vec<&str> {
 }
 
 /// Every single-backtick span in `line` whose whole content is a lowercase
-/// identifier, e.g. `` `work_dir` `` — the shape a parser key is written in.
-/// A span with a space, a quote, or a placeholder (`` `run_cmd "<cmd>"` ``) is not
+/// identifier, e.g. `` `work_dir` `` — the shape a key is written in.
+/// A span with a space, a quote, or a placeholder (`` `sh("<cmd>")` ``) is not
 /// a key claim and is skipped.
 fn inline_code_tokens(line: &str) -> Vec<String> {
     inline_code_spans(line)
@@ -1235,11 +1815,11 @@ fn is_lower_ident(s: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-/// The union of every [`KEY_INVENTORY`] row.
-fn inventory() -> BTreeSet<&'static str> {
-    KEY_INVENTORY
-        .iter()
-        .flat_map(|(_, keys)| keys.iter().copied())
+/// The union of every [`inventory_rows`] row: what both manuals must name.
+fn inventory() -> BTreeSet<String> {
+    inventory_rows()
+        .into_iter()
+        .flat_map(|(_, keys)| keys)
         .collect()
 }
 
@@ -1429,11 +2009,12 @@ fn every_afkd_sh_address_in_llms_txt_is_a_published_route() {
 #[test]
 fn every_conf_snippet_passes_afkd_validate() {
     // The real binary is the oracle, over every published page rather than
-    // `llms.txt` alone: each snippet is seeded as a controlled `$HOME`'s default config —
-    // bare when it carries no directive, inside the named harness when it does — and
-    // validated on its own.
-    let mut sketches: Vec<String> = Vec::new();
-    for (page, doc, floor, seed) in SNIPPET_PAGES {
+    // `llms.txt` alone: each fence is written into a controlled `$HOME` with the manuals'
+    // plugins installed — as the entry file when it is complete, inside its frame when it
+    // is partial, at its path when it is one file of a tree — and validated on its own.
+    // Every failure is collected, so one run names every broken fence.
+    let mut failures = Vec::new();
+    for (page, doc, floor) in SNIPPET_PAGES {
         let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
         assert!(
             snippets.len() >= *floor,
@@ -1441,245 +2022,71 @@ fn every_conf_snippet_passes_afkd_validate() {
              this test cannot pass vacuously against a page that lost its examples",
             snippets.len()
         );
-        for snippet in snippets {
-            if snippet.shape == Shape::Sketch {
-                sketches.push(format!("{page}:{}", snippet.line));
-                continue;
-            }
-            if snippet.each {
-                let alternatives = each_alternatives(&snippet.body)
-                    .unwrap_or_else(|err| panic!("{page}:{}: {err}", snippet.line));
-                for (offset, alternative) in alternatives {
-                    let at = format!(
-                        "{page}:{} (one alternative of the `each` fence at :{})",
-                        snippet.line + offset + 1,
-                        snippet.line
-                    );
-                    let text = wrapped(snippet.shape, &alternative);
-                    validate_snippet(&at, snippet.shape, &alternative, &text, *seed);
-                }
-            } else {
-                let at = format!("{page}:{}", snippet.line);
-                let text = wrapped(snippet.shape, &snippet.body);
-                validate_snippet(&at, snippet.shape, &snippet.body, &text, *seed);
+        for unit in validation_units(page, snippets).unwrap_or_else(|err| panic!("{err}")) {
+            if let Err(failure) = check_unit(page, &unit) {
+                failures.push(failure);
             }
         }
     }
-    // …and `sketch` stays the two grammar productions it was granted for, corpus-wide.
     assert!(
-        sketches.len() <= MAX_SKETCH_BLOCKS,
-        "{} blocks are marked `sketch`, over the cap of {MAX_SKETCH_BLOCKS} — an unvalidated \
-         doc snippet is an explicit decision, so raise the cap on purpose or give the block a \
-         harness:\n  {}",
-        sketches.len(),
-        sketches.join("\n  ")
+        failures.is_empty(),
+        "{} `conf` fence(s) do not validate:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
     );
-}
-
-/// The six reference shapes the define-before-use guard recognizes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum RefShape {
-    RunAgent,
-    RunWorkflow,
-    InSandbox,
-    /// The whole-service `sandbox NAME` **property** — an indented two-token line, as
-    /// opposed to the flush-left `sandbox NAME { … }` definition.
-    SandboxProperty,
-    /// `afkd_stop`/`afkd_start`/`afkd_restart`/`afkd_trigger NAME`.
-    ServiceControl,
-    /// The whole-service `queue NAME { priority … }?` **property** — indented, as opposed
-    /// to the flush-left bodyless `queue NAME` declaration.
-    QueueProperty,
-}
-
-impl RefShape {
-    const ALL: &'static [RefShape] = &[
-        RefShape::RunAgent,
-        RefShape::RunWorkflow,
-        RefShape::InSandbox,
-        RefShape::SandboxProperty,
-        RefShape::ServiceControl,
-        RefShape::QueueProperty,
-    ];
-}
-
-/// Cut `line` at the first `#` that is not inside a `"…"` string, so a trailing comment
-/// never reads as config — a fence that *explains* `in_sandbox` in a comment must not
-/// register a reference to it.
-fn strip_comment(line: &str) -> &str {
-    let mut in_string = false;
-    for (index, ch) in line.char_indices() {
-        match ch {
-            '"' => in_string = !in_string,
-            '#' if !in_string => return &line[..index],
-            _ => {}
-        }
-    }
-    line
-}
-
-/// The config text of `source` as `(1-based line number, code)` pairs: comments stripped,
-/// and every line of a `"""…"""` block string dropped entirely — an agent prompt is prose
-/// and must never be mistaken for config. A line whose `"""` count is **odd** opens or
-/// closes such a block and contributes nothing; a single-line `prompt """…"""` has an even
-/// count and is scanned, which is harmless and far cheaper than a character-level
-/// block-string scanner.
-fn config_code_lines(source: &str) -> Vec<(usize, &str)> {
-    let mut inside_block_string = false;
-    let mut code = Vec::new();
-    for (index, line) in source.lines().enumerate() {
-        if line.matches("\"\"\"").count() % 2 == 1 {
-            inside_block_string = !inside_block_string;
-            continue;
-        }
-        if !inside_block_string {
-            code.push((index + 1, strip_comment(line)));
-        }
-    }
-    code
-}
-
-/// The name a flush-left `agent|workflow|sandbox|service NAME {` — or
-/// `queue NAME [{ … }]` — line defines, if the line is one. Flush-left is exactly what
-/// separates the `sandbox repo-only { … }` **definition** from the indented whole-service
-/// `sandbox repo-only` **property**, and the same for `queue`.
-fn definition(code: &str) -> Option<&str> {
-    if code.starts_with(char::is_whitespace) {
-        return None;
-    }
-    let mut tokens = code.split_whitespace();
-    let kind = tokens.next()?;
-    // The one definition kind whose block is **optional**: `queue NAME` on its own line,
-    // or `queue NAME { parallelism N }`. The brace-requiring path below would return
-    // `None` for the bodyless spelling.
-    if kind == "queue" {
-        let name = tokens.next()?;
-        let (name, glued) = match name.split_once('{') {
-            Some((name, _)) => (name, true),
-            None => (name, false),
-        };
-        if name.is_empty() {
-            return None;
-        }
-        return (glued || matches!(tokens.next(), None | Some("{"))).then_some(name);
-    }
-    if !matches!(kind, "agent" | "workflow" | "sandbox" | "service") {
-        return None;
-    }
-    let name = tokens.next()?;
-    match name.strip_suffix('{') {
-        // `agent coder{` — the brace glued to the name.
-        Some(name) => (!name.is_empty()).then_some(name),
-        None => (tokens.next() == Some("{")).then_some(name),
-    }
-}
-
-/// Every name `code` references, with the shape it was written in.
-fn references(code: &str) -> Vec<(RefShape, &str)> {
-    let tokens: Vec<&str> = code.split_whitespace().collect();
-    // The whole-service property: an indented line whose only tokens are `sandbox` and the
-    // policy name. `split_whitespace` absorbs a run of spaces between the two.
-    if code.starts_with(char::is_whitespace) && tokens.len() == 2 && tokens[0] == "sandbox" {
-        return vec![(RefShape::SandboxProperty, tokens[1])];
-    }
-    // The whole-service `queue NAME` property: an indented line whose FIRST token is
-    // `queue`, with the lane name second. Unlike `sandbox`, the line may carry an
-    // optional same-line `{ priority … }` bag, so the token count is not pinned — the
-    // name is simply the second token, brace-trimmed.
-    if code.starts_with(char::is_whitespace) && tokens.first() == Some(&"queue") {
-        if let Some(name) = tokens.get(1).map(|t| t.trim_matches(['{', '}'])) {
-            if !name.is_empty() {
-                return vec![(RefShape::QueueProperty, name)];
-            }
-        }
-    }
-    let mut found = Vec::new();
-    for pair in tokens.windows(2) {
-        let shape = match pair[0] {
-            "run_agent" => RefShape::RunAgent,
-            "run_workflow" => RefShape::RunWorkflow,
-            "in_sandbox" => RefShape::InSandbox,
-            "afkd_stop" | "afkd_start" | "afkd_restart" | "afkd_trigger" => {
-                RefShape::ServiceControl
-            }
-            _ => continue,
-        };
-        // `run_agent coder {` and `run { run_workflow ship_task }` both put the brace in
-        // its own token, but trim either side defensively — a name can carry neither.
-        let name = pair[1].trim_matches(['{', '}']);
-        // `afkd_stop self` names the running service, not a declaration.
-        if !name.is_empty() && name != "self" {
-            found.push((shape, name));
-        }
-    }
-    found
 }
 
 /// What [`scan_define_before_use`] found in one fence body.
 #[derive(Default)]
 struct DefineBeforeUse {
-    /// One `(reference line, name, definition line)` per reference that names something
-    /// declared *lower* in the same body.
+    /// One `(use line, name, declaration line)` per use of a name declared *lower* in the
+    /// same body.
     violations: Vec<(usize, String, usize)>,
-    /// How many references of each shape resolved to a name this body defines, in
-    /// [`RefShape::ALL`] order.
-    resolved: Vec<(RefShape, usize)>,
+    /// How many uses resolved to a name this body declares.
+    resolved: usize,
 }
 
-/// Scan one fence body for references that precede their definition. Lines are 1-based
+/// Scan one fence body for uses that precede their declaration. Lines are 1-based
 /// **within the body**, so the caller adds the fence's own line to report a file line (a
 /// body's first line is the opening fence + 1).
 ///
-/// A reference to a name the body does not define is ignored: a fence is read on its own,
-/// and a name it never shows is illustrative rather than out of order.
+/// v2 has one declaration form (`name :: …`) and a bare word is always a name (lang-v2
+/// §1.1), so a use is any [`code_tokens`] identifier spelling a declared name, on any line
+/// but its declaration's, that [`is_use`] reads as one. A name the body does not declare is
+/// ignored: a fence is read on its own, and a name it never shows is illustrative rather
+/// than out of order.
 fn scan_define_before_use(source: &str) -> DefineBeforeUse {
-    let code = config_code_lines(source);
-
-    // Keep the FIRST line a name is defined at; a definition line can never also match a
-    // reference shape, so the two passes need no interlock.
-    let mut defined: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for &(line, text) in &code {
-        if let Some(name) = definition(text) {
-            defined.entry(name).or_insert(line);
+    let tokens = code_tokens(source);
+    let declared = declarations(&tokens);
+    let mut found = DefineBeforeUse::default();
+    for (index, token) in tokens.iter().enumerate() {
+        let Some(&line) = declared.get(token.text) else {
+            continue;
+        };
+        if token.line == line || !is_use(&tokens, index) {
+            continue;
         }
-    }
-
-    let mut found = DefineBeforeUse {
-        resolved: RefShape::ALL.iter().map(|&shape| (shape, 0)).collect(),
-        ..Default::default()
-    };
-    for &(line, text) in &code {
-        for (shape, name) in references(text) {
-            let Some(&declared) = defined.get(name) else {
-                continue;
-            };
-            let tally = found
-                .resolved
-                .iter_mut()
-                .find(|(s, _)| *s == shape)
-                .expect("every shape is tallied");
-            tally.1 += 1;
-            if declared > line {
-                found.violations.push((line, name.to_string(), declared));
-            }
+        found.resolved += 1;
+        if line > token.line {
+            found
+                .violations
+                .push((token.line, token.text.to_string(), line));
         }
     }
     found
 }
 
-/// How many same-fence references `llms.txt` must resolve for this guard to mean anything.
-/// Ten today; the floor sits below that rather than at one-of-each shape because several
-/// shapes appear exactly once in the fences, and a routine doc edit should not red the
-/// guard — the corpus guard in `crates/app/src/lib.rs` carries the per-shape floor.
+/// How many same-fence uses `llms.txt` must resolve for this guard to mean anything. The
+/// floor sits well below the real count, so a routine doc edit does not red the guard, and
+/// well above zero, so a scanner gone blind does.
 const MIN_RESOLVED_SNIPPET_REFS: usize = 8;
 
 #[test]
 fn every_conf_snippet_defines_a_name_before_it_uses_it() {
-    // The sibling of `every_shipped_example_defines_a_name_before_it_uses_it`: `llms.txt`
-    // is served verbatim at afkd.sh/llms.txt, so a fence that calls a name defined further
-    // down is what a model ingests. Scoped per fence — a name defined in one is invisible
-    // to another — and on source text, because the whole point is what a reader meets
-    // first.
+    // `llms.txt` is served verbatim at afkd.sh/llms.txt, so a fence that uses a name
+    // declared further down is what a model ingests. Scoped per fence — a name declared in
+    // one is invisible to another — and on source text, because the whole point is what a
+    // reader meets first.
     let snippets = conf_snippets("llms.txt", LLMS_TXT).unwrap_or_else(|err| panic!("{err}"));
     let mut violations = Vec::new();
     let mut resolved = 0;
@@ -1687,102 +2094,110 @@ fn every_conf_snippet_defines_a_name_before_it_uses_it() {
         let found = scan_define_before_use(&snippet.body);
         for (line, name, declared) in found.violations {
             violations.push(format!(
-                "  llms.txt:{} uses `{name}`, defined below at :{} (the `conf` fence at :{})",
+                "  llms.txt:{} uses `{name}`, declared below at :{} (the `conf` fence at :{})",
                 snippet.line + line,
                 snippet.line + declared,
                 snippet.line
             ));
         }
-        resolved += found.resolved.iter().map(|(_, count)| count).sum::<usize>();
+        resolved += found.resolved;
     }
 
     assert!(
         violations.is_empty(),
-        "every `conf` fence must define a name above its first use; move the definition \
+        "every `conf` fence must declare a name above its first use; move the declaration \
          up:\n{}",
         violations.join("\n")
     );
     assert!(
         resolved >= MIN_RESOLVED_SNIPPET_REFS,
-        "the scan resolved only {resolved} same-fence references across {} fences, under the \
+        "the scan resolved only {resolved} same-fence uses across {} fences, under the \
          floor of {MIN_RESOLVED_SNIPPET_REFS} — the matcher has gone blind, so this test is \
          passing over nothing",
         snippets.len()
     );
 }
 
-/// A config written to break the define-before-use scanner: a comment that *names* two
-/// reference shapes, a multi-line `"""` prompt that does the same, a unicode path carrying
-/// a `#` inside its string, the two-space `sandbox  NAME` property the sandbox gallery
-/// really writes, a `queue NAME { … }` reference whose same-line bag must not read as the
-/// name, an `afkd_stop self` (which names no declaration), a `run_agent` borrowed from an
-/// `include`, and exactly one genuine violation. Every one of the six shapes appears
-/// exactly once, so the fixture also pins the tally.
-///
-/// The same text, byte-for-byte, is the fixture of
-/// `crates/app/src/lib.rs`'s `DEFINE_BEFORE_USE_FIXTURE`. The two scanners are deliberate
-/// copies (no shared test util, and neither crate should depend on the other's test tree),
-/// so this fixture is what keeps them honest: both must report the same single violation
-/// at the same lines and the same one-of-each tally, and a copy that drifts reds on its
-/// own side.
-const DEFINE_BEFORE_USE_FIXTURE: &str = r#"# Adversarial fixture for the define-before-use scan.
+/// A config written to break the define-before-use scanner: a comment naming two names
+/// declared below, a backtick prompt doing the same, a string carrying `//` and `#`, a `$`
+/// line whose shell words spell a later name beside one whose `#{REPO}` is a real use, a
+/// map key and a struct field spelled like a later lane, a named argument spelled like a
+/// later proc, a `self`, unicode in strings, comments and shell words (names are ASCII,
+/// lang-v2 §2.4), and exactly one genuine violation.
+const DEFINE_BEFORE_USE_FIXTURE: &str = r##"// Adversarial fixture for the define-before-use scan. A comment that names
+// api_server and nightwatch, both declared below, is not a use of either.
+package main
 
-agent scribe {
-  worker claude { model opus }
+REPO  :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
+SLOTS :: { heavy: 2 }                // a map key spelled like the lane below
+
+Target :: struct {
+  heavy: string,                     // …and a struct field spelled like it
+  path:  string,
 }
 
-sandbox repo-only {
+scribe :: agent(claude) {
+  model "opus"
+}
+
+repo_only :: sandbox {
   network    none
-  read_write "/srv/données/#cache"   # a `#` inside the string, then a real comment
+  read_write [ REPO ]
 }
 
-workflow ship_task {
-  in_sandbox repo-only {
-    run_agent scribe {
-      prompt """
-        Prose, never config: do not run_agent nightwatch or in_sandbox scratch-only here,
-        even though both are declared further down. Wide, and unicode — 世界 ✓.
-      """
-    }
-    # `planner` comes from an include, so the scan has nothing to order it against.
-    run_agent planner { prompt """Plan the work; write no code yet.""" }
+heavy :: queue { slots 2 }
+
+ship_task :: proc(run: afkd.Run) {
+  with sandbox(repo_only) {
+    scribe <- `
+      Prose, never config: do not send to nightwatch or enter
+      sandbox(scratch_only) here, though both are declared below.
+      Wide, and unicode: 世界 ✓. Write to #{run.scratch_dir}/plan.md.
+      `
   }
+  // The shell's words spell a later name; the interpolation is a use.
+  $ cp nightwatch.log #{REPO}/媒体/
 }
 
-service watchdog {
+watchdog :: service(interval) {
+  every    10m
   work_dir "/srv/web"
-  sandbox  repo-only   # sugar: wraps each body in in_sandbox repo-only, not in_sandbox scratch-only
-  trigger interval { every 10m }
-  run {
-    run_workflow ship_task
-    afkd_stop    self               # `self` is the running service, not a declaration
-    afkd_restart api_server         # …but this one is declared BELOW: the violation
+  sandbox  repo_only
+  queue    heavy
+
+  on_run(run) {
+    ship_task(run)
+    dest := Target{ heavy: "媒体", path: REPO }
+    $ echo #{dest.path}
+    daemon.stop(self)
+    daemon.restart(api_server)       // …but this one is declared BELOW: the violation
+  }
+  on_stop() {
+    fs.remove_dir("/srv/web/cache", recursive=true, force=true)
   }
 }
 
-service api_server {
-  trigger interval { every 30s }
-  run { run_cmd "curl -fsS http://localhost:8080/health" }
+api_server :: service(interval) {
+  every 30s
+  on_run() {
+    $ curl -fsS http://localhost:8080/health
+  }
 }
 
-agent nightwatch {
-  worker claude { model sonnet }
+nightwatch :: agent(claude) {
+  model "sonnet"
 }
 
-sandbox scratch-only {
+scratch_only :: sandbox {
   network    none
-  read_write "/tmp/scratch"
+  read_write [ "/tmp/scratch" ]
 }
 
-queue 媒体-heavy
-
-service ingest {
-  work_dir "/srv/média"
-  queue    媒体-heavy { priority high }   # a run of spaces, then the same-line bag
-  trigger interval { every 5m }
-  run { run_cmd "./ingest.sh" }
+// A proc spelled like the named argument above, which is not a use of it.
+recursive :: proc() {
+  $ echo 再帰
 }
-"#;
+"##;
 
 #[test]
 fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence() {
@@ -1794,173 +2209,142 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
     assert_eq!(
         found.violations,
-        [(32, "api_server".to_string(), 36)],
-        "exactly one violation, named with both line numbers: `afkd_restart api_server` at \
-         :32 against `service api_server` at :36. Anything else means the comment on :27 or \
-         the `\"\"\"` prompt on :15-18 leaked into the scan, or the include-borrowed \
-         `run_agent planner` on :21 resolved."
+        [(47, "api_server".to_string(), 54)],
+        "exactly one violation, named with both line numbers: `daemon.restart(api_server)` \
+         at :47 against `api_server ::` at :54. Anything else means the comment on :1-2, the \
+         prompt on :27-29, the `$` line on :33, the map key on :6, the struct field on :9 or \
+         the named argument on :50 leaked into the scan."
     );
-
-    // One of each shape, so no arm is silently dead — and `planner` (line 21,
-    // include-borrowed) and `self` are both absent from the tally.
-    assert_eq!(
-        found.resolved,
-        [
-            (RefShape::RunAgent, 1),
-            (RefShape::RunWorkflow, 1),
-            (RefShape::InSandbox, 1),
-            (RefShape::SandboxProperty, 1),
-            (RefShape::ServiceControl, 1),
-            (RefShape::QueueProperty, 1),
-        ]
-    );
+    // REPO ×3 (the sandbox list, the `$` line's `#{REPO}`, the struct literal), Target,
+    // scribe, repo_only ×2, heavy, ship_task and api_server: ten uses, and none of the
+    // spellings above among them.
+    assert_eq!(found.resolved, 10);
 
     // The fixture is a real config, not a lookalike: the same binary that validates every
     // fence accepts it, so the scan reads what afkd would load.
-    let text = DEFINE_BEFORE_USE_FIXTURE.replace("run_agent planner", "run_agent scribe");
-    let dir = dir_with_config(&text);
-    let out = run_subcommand(dir.path(), "validate");
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "the fixture must be a config afkd validates:\n{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    let (ok, output) = validate_files(&[(ENTRY_FILE, DEFINE_BEFORE_USE_FIXTURE)]);
+    assert!(ok, "the fixture must be a config afkd validates:\n{output}");
 }
 
 #[test]
 fn every_snippet_harness_denies_an_unknown_step() {
-    // Feed each one a body carrying an unknown step and require a non-zero exit that
-    // **names** the step — so the denial is about the block's own content, not the
-    // wrapper tripping over itself.
+    // Feed each shape a unit carrying an unknown name and require a failure that
+    // **names** it — so the denial is about the block's own content, not the frame
+    // tripping over itself.
     for shape in ALL_SHAPES {
-        let Some(block) = shape.denial_body() else {
-            continue; // `sketch` is never validated
+        let unit = shape.denial_unit();
+        let Err(failure) = check_unit("denial.md", &unit) else {
+            panic!("the {shape:?} harness accepted an unknown name — it is not reaching the checker:\n{unit:?}");
         };
-        let text = wrapped(*shape, block);
-        let dir = dir_with_config(&text);
-        std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
-        // A moment's wrapper names the plugin kind its page seeds, so the probe plants it too.
-        if matches!(shape, Shape::Moment) {
-            seed_configuration_plugins(dir.path());
-        }
-        let out = run_subcommand(dir.path(), "validate");
-        let combined = format!(
-            "{}{}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_ne!(
-            out.status.code(),
-            Some(0),
-            "the {shape:?} harness accepted an unknown step — it is not reaching the \
-             parser:\n--- validated ---\n{text}--- afkd validate ---\n{combined}"
-        );
         assert!(
-            combined.contains("frobnicate"),
-            "the {shape:?} harness denied for its own reasons, not the block's:\n{combined}"
+            failure.contains("frobnicate"),
+            "the {shape:?} harness denied for its own reasons, not the block's:\n{failure}"
         );
     }
 }
 
 #[test]
 fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
-    // A step reference resolves at load, so a **partial** fence's frame brings the
-    // definitions the fragment names — otherwise every reference-carrying reference
-    // block would have to grow a definition it is not about. Both halves in one test,
-    // so the synthesis cannot silently widen to the fences meant to stand alone.
-    // Realistic body: multi-line, one reference of each resolving kind, a multi-line
-    // block prompt (which the scanner must not read as config), a non-ASCII name, a
-    // name that is also a *word* in a comment, and a repeat of a name already framed.
-    let partial = "run_agent reviewer {\n  prompt \"\"\"Review the diff.\n  \
-                   Then in_sandbox nothing — this is prose.\n  \"\"\"\n  \
-                   worker { effort max }\n}\n\
-                   run_workflow 後処理            # the cleanup pass\n\
-                   in_sandbox repo_only { run_cmd \"cargo test\" }\n\
-                   run_agent reviewer { prompt \"again\" }\n";
+    // A reference resolves at load, so a **partial** fence's frame brings the definitions
+    // the fragment names — otherwise every reference block would have to grow a definition
+    // it is not about. A **complete** fence gets none: it is a file a reader copies, so an
+    // undefined name there is its own bug. Both halves in one test, so the synthesis cannot
+    // silently widen to the fences meant to stand alone. Realistic body: multi-line, one
+    // use of each framed kind, a backtick prompt and a comment and a `$` line that name
+    // other things (which the scanner must not read as code), unicode in the text, a
+    // qualified name (defined by its own package), and a repeat of a name already framed.
+    let partial = "reviewer <- `\n  Review the diff — 差分を確認して.\n  Then enter \
+                   sandbox(nothing): this is prose.\n  `\n\
+                   // daemon.run(ghost) in a comment frames nothing\n\
+                   with sandbox(repo_only) {\n  $ cargo test -- sandbox(nothing)\n}\n\
+                   daemon.set_slots(heavy, 1)\n\
+                   daemon.run(cleanup_pass)\n\
+                   daemon.stop(self)\n\
+                   daemon.run(shared.nightly)\n\
+                   reply := reviewer <- \"again, #{run.id}\"\n\
+                   if !reply.ok { fail \"no review\" }\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
-    // prompt's prose never became a `sandbox nothing`.
+    // prompt's, the comment's and the command's prose never became a definition.
     let defined: Vec<&str> = text
         .lines()
-        .filter(|l| definition(l).is_some())
-        .map(|l| l.trim())
+        .filter(|l| !l.starts_with(' ') && l.contains(" :: "))
         .collect();
     assert_eq!(
         defined,
         [
-            "agent \"reviewer\" { worker claude { } }",
-            "workflow \"後処理\" { run_cmd \"true\" }",
-            "sandbox \"repo_only\" { network none }",
-            // …then the wrapper the frame already synthesized.
-            "service doc {",
+            "reviewer :: agent(claude) { }",
+            "repo_only :: sandbox { network none }",
+            "heavy :: queue",
+            "cleanup_pass :: service(manual) {",
+            // …then the service the frame holds the steps in.
+            "doc :: service(manual) {",
         ],
+        "{text}"
     );
-    let dir = dir_with_config(&text);
-    std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
-    let out = run_subcommand(dir.path(), "validate");
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        out.status.code(),
-        Some(0),
+    // A send to a parameter, a local or a loop variable frames nothing: the fence already
+    // has that agent, and a second one of the same name would clash with it.
+    let bound = "ask :: proc(a: afkd.Agent, prompt: string) -> string {\n  r := a <- prompt\n  \
+                 for b in [ a ] {\n    b <- r.text\n  }\n  return r.text\n}\n";
+    assert_eq!(frame_definitions(bound), "");
+
+    // The qualified name is not framed, so this half validates without it.
+    let local = text.replace("daemon.run(shared.nightly)\n", "");
+    let (ok, output) = validate_files(&[(ENTRY_FILE, &local)]);
+    assert!(
+        ok,
         "the partial frame must define what the fragment references:\n--- validated \
-         ---\n{text}--- afkd validate ---\n{combined}"
+         ---\n{local}--- afkd validate ---\n{output}"
     );
 
-    // The same references inside a complete fence get nothing — the fence stands alone.
-    let complete = "service doc {\n  trigger none\n  run { run_agent ghost { prompt \"p\" } }\n}\n";
+    // The same kind of reference inside a complete fence gets nothing — the fence stands
+    // alone.
+    let complete = "package main\n\ndoc :: service(manual) {\n  on_run() {\n    ghost <- \"p\"\n  \
+                    }\n}\n";
     let text = wrapped(Shape::Complete, complete);
     assert_eq!(
         text, complete,
         "a complete fence is validated byte-for-byte"
     );
-    let dir = dir_with_config(&text);
-    std::fs::create_dir_all(config_dir(dir.path()).join("conf.d")).expect("mk the conf.d dir");
-    let out = run_subcommand(dir.path(), "validate");
-    let combined = format!(
-        "{}{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_ne!(out.status.code(), Some(0), "{combined}");
-    assert!(combined.contains("ghost"), "{combined}");
+    let (ok, output) = validate_files(&[(ENTRY_FILE, &text)]);
+    assert!(!ok, "{output}");
+    assert!(output.contains("ghost"), "{output}");
 }
 
-/// A page whose fences exercise what a real manual throws at the scanner: a complete
-/// config that is multi-line, unicode-bearing, over-wide and blank-line-carrying; an
-/// `each` fence of mutually-exclusive alternatives; a `sketch` of grammar metasyntax; and
-/// an empty fence. Deliberately not `foo`/`bar` one-liners — those only re-encode the
-/// blind spot the scanner already has.
+/// A page whose fences exercise what a real manual throws at the scanner: a complete file
+/// that is multi-line, unicode-bearing, over-wide and blank-line-carrying; a `text` sketch,
+/// which is not a `conf` fence at all; a `decl each` fence of mutually-exclusive
+/// alternatives; and an empty fence. Deliberately not `foo`/`bar` one-liners — those only
+/// re-encode the blind spot the scanner already has.
 const SYNTHETIC_PAGE: &str = r#"# A synthetic manual
 
-Prose above the fence, mentioning `trigger` so a token scan has something to chew.
+Prose above the fence, mentioning `service` so a token scan has something to chew.
 
 ```conf
-# a complete config — unicode, a wide line, and a blank line in the middle
-const GREETING "héllo — 世界 ✓"
-service ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns {
-  trigger interval { every 1h }
+// a complete file: unicode, a wide line, and a blank line in the middle
+package main
 
-  run { run_cmd "echo @{GREETING}" }
+GREETING :: "héllo — 世界 ✓"
+
+ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ echo #{GREETING}
+  }
 }
 ```
 
-More prose.
+A grammar sketch is `text`, never validated:
 
-<!-- validate: trigger each -->
-```conf
-trigger interval { every 24h; catch_up yes }
-trigger daily    { at "02:00"; catch_up yes }
+```text
+name :: service(<kind>) { <settings and slots> }
 ```
 
-<!-- validate: sketch -->
+<!-- validate: decl each -->
 ```conf
-map NAME { <key> <atom>… }
+nightly :: service(interval) { every 24h; catch_up true; on_run() { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run() { } }
 ```
 
 ```conf
@@ -1970,7 +2354,7 @@ map NAME { <key> <atom>… }
 /// A one-fence page carrying `directive` immediately above the fence — the fixture the
 /// directive-grammar cases vary.
 fn page_with_directive(directive: &str) -> String {
-    format!("Prose.\n\n{directive}\n```conf\ntrigger interval {{ every 1h }}\n```\n")
+    format!("Prose.\n\n{directive}\n```conf\nheavy :: queue {{ slots 2 }}\n```\n")
 }
 
 #[test]
@@ -1978,7 +2362,8 @@ fn the_shape_vocabulary_is_complete() {
     // `ALL_SHAPES` is hand-listed, so it has to stay in step with the enum it mirrors:
     // every spellable shape is in it, `Complete` (which no directive names) is too, and
     // nothing is listed twice. Without this the denial proof could silently stop covering
-    // a harness.
+    // a harness. The directive words themselves are pinned, so the manuals' in-band
+    // vocabulary cannot drift from what this file documents.
     for (name, shape) in NAMED_SHAPES {
         assert!(
             ALL_SHAPES.contains(shape),
@@ -1993,22 +2378,36 @@ fn the_shape_vocabulary_is_complete() {
         ALL_SHAPES.len(),
         "ALL_SHAPES repeats a shape"
     );
+    assert_eq!(
+        NAMED_SHAPES
+            .iter()
+            .map(|(name, _)| *name)
+            .collect::<Vec<_>>(),
+        ["decl", "steps", "file", "companion", "top"]
+    );
+    assert_eq!(
+        known_shapes(),
+        "`decl`, `steps`, `file PATH`, `companion`, `top`"
+    );
 }
 
 #[test]
 fn a_conf_fence_with_no_directive_is_validated_as_written() {
-    // Absence of a directive means "complete config", and the harness
+    // Absence of a directive means "complete file", and the harness
     // hands such a block to the binary byte-for-byte — no reindent, no frame, nothing
     // that could make a broken snippet pass or a working one fail.
     let snippets = conf_snippets("synthetic.md", SYNTHETIC_PAGE).expect("the page scans");
     assert_eq!(
         snippets.len(),
-        4,
-        "four fences: complete, each, sketch, empty"
+        3,
+        "three `conf` fences — complete, each, empty; the `text` sketch is not one"
     );
 
     let complete = &snippets[0];
-    assert_eq!((complete.shape, complete.each), (Shape::Complete, false));
+    assert_eq!(
+        (complete.shape, complete.each, complete.path.as_deref()),
+        (Shape::Complete, false, None)
+    );
     assert_eq!(complete.line, 5);
     assert!(
         complete.body.contains("héllo — 世界 ✓") && complete.body.contains("\n\n"),
@@ -2020,27 +2419,25 @@ fn a_conf_fence_with_no_directive_is_validated_as_written() {
         complete.body,
         "an undirected block is validated exactly as written"
     );
+    check_unit("synthetic.md", &Unit::Fence(complete.clone()))
+        .unwrap_or_else(|failure| panic!("{failure}"));
 
-    // The directives above the other fences are read, and never leak into a body.
-    assert_eq!(
-        (snippets[1].shape, snippets[1].each),
-        (Shape::Trigger, true)
-    );
-    assert_eq!(
-        (snippets[2].shape, snippets[2].each),
-        (Shape::Sketch, false)
-    );
+    // The directive above the next fence is read, and never leaks into a body.
+    assert_eq!((snippets[1].shape, snippets[1].each), (Shape::Decl, true));
     assert!(
-        !snippets[1].body.contains(DIRECTIVE_OPEN) && snippets[1].body.starts_with("trigger "),
+        !snippets[1].body.contains(DIRECTIVE_OPEN) && snippets[1].body.starts_with("nightly "),
         "{:?}",
         snippets[1].body
     );
+    check_unit("synthetic.md", &Unit::Fence(snippets[1].clone()))
+        .unwrap_or_else(|failure| panic!("{failure}"));
     // An empty fence is still a block, and still `Complete` — it is validated, not
     // skipped, so a fence that lost its contents cannot hide.
     assert_eq!(
-        (snippets[3].shape, snippets[3].body.as_str()),
+        (snippets[2].shape, snippets[2].body.as_str()),
         (Shape::Complete, "\n")
     );
+    assert!(check_unit("synthetic.md", &Unit::Fence(snippets[2].clone())).is_err());
 }
 
 #[test]
@@ -2053,11 +2450,20 @@ fn an_unknown_validate_directive_is_a_hard_failure() {
             "<!-- validate: frobnicate -->",
             "unknown validate directive",
         ),
-        ("<!-- validate: sketch each -->", "`sketch` is skipped"),
+        // The v1 shapes are gone with v1.
+        ("<!-- validate: sketch -->", "unknown validate directive"),
+        ("<!-- validate: trigger -->", "unknown validate directive"),
         ("<!-- validate: -->", "no shape and no `each`"),
-        ("<!-- validate: trigger", "does not close with `-->`"),
-        ("<!-- validate: each trigger -->", "more words than"),
-        ("<!-- validate: trigger run each -->", "more words than"),
+        ("<!-- validate: decl", "does not close with `-->`"),
+        ("<!-- validate: each decl -->", "more words than"),
+        ("<!-- validate: decl steps each -->", "more words than"),
+        ("<!-- validate: file -->", "`file` names no path"),
+        (
+            "<!-- validate: file a.afkd b.afkd -->",
+            "more words than `file PATH`",
+        ),
+        ("<!-- validate: top each -->", "one whole file"),
+        ("<!-- validate: companion each -->", "one whole file"),
     ] {
         let Err(err) = conf_snippets("synthetic.md", &page_with_directive(directive)) else {
             panic!("{directive} must be rejected, not read as prose");
@@ -2067,15 +2473,33 @@ fn an_unknown_validate_directive_is_a_hard_failure() {
             "{directive} was rejected with the wrong message: {err}"
         );
     }
-    // …and the three legal spellings are accepted, so the rejection is not blanket.
+    // …and the legal spellings are accepted, so the rejection is not blanket.
     for (directive, want) in [
-        ("<!-- validate: trigger -->", (Shape::Trigger, false)),
-        ("<!-- validate: trigger each -->", (Shape::Trigger, true)),
-        ("<!-- validate: each -->", (Shape::Complete, true)),
+        ("<!-- validate: decl -->", (Shape::Decl, false, None)),
+        ("<!-- validate: decl each -->", (Shape::Decl, true, None)),
+        ("<!-- validate: steps -->", (Shape::Steps, false, None)),
+        ("<!-- validate: each -->", (Shape::Complete, true, None)),
+        (
+            "<!-- validate: companion -->",
+            (Shape::Companion, false, None),
+        ),
+        ("<!-- validate: top -->", (Shape::Top, false, None)),
+        (
+            "<!-- validate: file selfdev/pipeline.afkd -->",
+            (Shape::File, false, Some("selfdev/pipeline.afkd")),
+        ),
     ] {
         let snippets =
             conf_snippets("synthetic.md", &page_with_directive(directive)).expect("legal");
-        assert_eq!((snippets[0].shape, snippets[0].each), want, "{directive}");
+        assert_eq!(
+            (
+                snippets[0].shape,
+                snippets[0].each,
+                snippets[0].path.as_deref()
+            ),
+            want,
+            "{directive}"
+        );
     }
 }
 
@@ -2084,19 +2508,19 @@ fn a_validate_directive_not_above_a_conf_fence_is_a_hard_failure() {
     // A mistyped fence must not leave a directive silently governing
     // nothing. Anything but a ```conf fence on the very next line is an orphan — prose, a
     // blank line, a differently-fenced block, a second directive, or end of file.
-    let fence = "```conf\ntrigger interval { every 1h }\n```\n";
+    let fence = "```conf\nheavy :: queue { slots 2 }\n```\n";
     for (tail, case) in [
         ("Prose in between.\n<FENCE>", "prose"),
         ("\n<FENCE>", "a blank line"),
         (
-            "```text\ntrigger <kind> { … }\n```\n<FENCE>",
+            "```text\nname :: queue { slots <n> }\n```\n<FENCE>",
             "a text fence",
         ),
-        ("<!-- validate: run -->\n<FENCE>", "a second directive"),
+        ("<!-- validate: steps -->\n<FENCE>", "a second directive"),
         ("", "end of file"),
     ] {
         let page = format!(
-            "Prose.\n\n<!-- validate: trigger -->\n{}",
+            "Prose.\n\n<!-- validate: decl -->\n{}",
             tail.replace("<FENCE>", fence)
         );
         let Err(err) = conf_snippets("synthetic.md", &page) else {
@@ -2109,12 +2533,132 @@ fn a_validate_directive_not_above_a_conf_fence_is_a_hard_failure() {
     }
 }
 
+/// A page that builds a package tree the way a manual does: the entry file, a `text`
+/// sketch of the layout and a line of prose between its files, then a second tree.
+const TREE_PAGE: &str = r#"Prose.
+
+<!-- validate: file daemon.afkd -->
+```conf
+package main
+
+import "tools"
+```
+
+The `tools` package is a directory of its own:
+
+```text
+~/.config/afkd/tools/tools.afkd   package tools
+```
+
+<!-- validate: file tools/tools.afkd -->
+```conf
+package tools
+
+// ツール: a nightly job in its own package.
+nightly :: service(interval) {
+  every 24h
+  on_run() {
+    $ echo tools ran
+  }
+}
+```
+
+<!-- validate: file daemon.afkd -->
+```conf
+package main
+```
+"#;
+
+#[test]
+fn file_fences_form_one_tree_and_orphans_fail() {
+    // Decision 5 of the v2 port: a tree is several fences validated as one load, so which
+    // fences make a tree has to be exact — a file that silently joined the wrong tree, or
+    // none, would validate a config the page never shows.
+    let snippets = conf_snippets("tree.md", TREE_PAGE).expect("the page scans");
+    let units = validation_units("tree.md", snippets).expect("the page groups");
+    let shape: Vec<Vec<(usize, &str)>> = units
+        .iter()
+        .map(|unit| match unit {
+            Unit::Tree(files) => files
+                .iter()
+                .map(|file| (file.line, file.path.as_deref().unwrap_or_default()))
+                .collect(),
+            Unit::Fence(snippet) => panic!("a lone fence at :{}", snippet.line),
+        })
+        .collect();
+    assert_eq!(
+        shape,
+        [
+            vec![(4, "daemon.afkd"), (17, "tools/tools.afkd")],
+            vec![(30, "daemon.afkd")],
+        ]
+    );
+    // The first tree is a real config: the entry file imports the package its sibling
+    // fence declares.
+    check_unit("tree.md", &units[0]).unwrap_or_else(|failure| panic!("{failure}"));
+
+    // A `file` fence that joins no tree: before any tree, and after a lone fence closed the
+    // tree it would have joined. Lines 1-4 are an entry file, 6-8 a lone fence.
+    let entry = "<!-- validate: file daemon.afkd -->\n```conf\npackage main\n```\n";
+    let tools = "<!-- validate: file tools/tools.afkd -->\n```conf\npackage tools\n```\n";
+    for (page, line) in [
+        (format!("Prose.\n\n{tools}"), 4),
+        (
+            format!("{entry}\n```conf\npackage main\n```\n\n{tools}"),
+            11,
+        ),
+    ] {
+        let snippets = conf_snippets("tree.md", &page).expect("the page scans");
+        let Err(err) = validation_units("tree.md", snippets) else {
+            panic!("an orphaned `file` fence must be rejected:\n{page}");
+        };
+        assert!(
+            err.contains(&format!("tree.md:{line}:")) && err.contains("follows none"),
+            "{err}"
+        );
+    }
+
+    // A path the tree already holds.
+    let twice = format!("{entry}\n{tools}\n{tools}");
+    let snippets = conf_snippets("tree.md", &twice).expect("the page scans");
+    let Err(err) = validation_units("tree.md", snippets) else {
+        panic!("a repeated path must be rejected:\n{twice}");
+    };
+    assert!(
+        err.contains("tree.md:12:") && err.contains("already in the tree the fence at :2"),
+        "{err}"
+    );
+
+    // A path no tree can hold, and `file` with `each`.
+    for (directive, needle) in [
+        ("<!-- validate: file ../x.afkd -->", "climbs out"),
+        ("<!-- validate: file /etc/afkd/x.afkd -->", "absolute"),
+        (
+            "<!-- validate: file tools/notes.conf -->",
+            "does not end in `.afkd`",
+        ),
+        ("<!-- validate: file tools//x.afkd -->", "empty segment"),
+        (
+            "<!-- validate: file x.afkd each -->",
+            "`each` does not combine with `file`",
+        ),
+    ] {
+        let Err(err) = conf_snippets("tree.md", &page_with_directive(directive)) else {
+            panic!("{directive} must be rejected");
+        };
+        assert!(
+            err.contains("tree.md:3") && err.contains(needle),
+            "{directive}: {err}"
+        );
+    }
+}
+
 #[test]
 fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
     // `each` splits on lines, which is sound only while every alternative is one
     // line — so a fence whose lines are halves of a multi-line alternative fails rather
     // than being split into fragments the binary would reject for the wrong reason.
-    let split = "service a {\n  trigger none run { run_cmd \"true\" }\n}\n";
+    let split = "nightly :: service(interval) {\n  every 1h; on_run() { }\n}\n";
     let Err(err) = each_alternatives(split) else {
         panic!("a multi-line alternative must be rejected, not split into fragments");
     };
@@ -2124,7 +2668,7 @@ fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
     );
 
     // …and the real corpus's `each` fences do split, into the alternatives they mean:
-    // the four `catch_up` spellings and the two ways to write `trigger none`.
+    // one `catch_up` service per time kind.
     let counts: Vec<usize> = conf_snippets("docs/configuration.md", CONFIGURATION_MD)
         .expect("the manual scans")
         .iter()
@@ -2137,9 +2681,8 @@ fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
         .collect();
     assert_eq!(
         counts,
-        vec![4, 2],
-        "the manual's `each` fences are the four `catch_up` one-liners and the two \
-         `trigger none` spellings"
+        vec![4],
+        "the manual's one `each` fence is the four `catch_up` one-liners"
     );
 }
 
@@ -2148,47 +2691,60 @@ fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
     // The failure message is the only place a reader learns *which* block broke and
     // *what* the binary actually saw — and it appears only when something is already
     // failing, so it is built as a pure formatter and asserted here rather than hoped for.
-    let block = "trigger interval { every 24h; catch_up yes }\n";
-    let text = wrapped(Shape::Trigger, block);
+    let block = "nightly :: service(interval) { every 24h; catch_up yes; on_run() { } }\n";
+    let text = wrapped(Shape::Decl, block);
     let message = snippet_failure(
         "docs/configuration.md:649",
-        Shape::Trigger,
+        Shape::Decl,
         block,
         &text,
-        "✗ afkd.conf:1  something went wrong\n",
+        "daemon.afkd:3:54: error: `yes` is not a bool\n",
     );
     assert!(
         message.contains("docs/configuration.md:649"),
         "the message names the block's own fence line: {message}"
     );
     assert!(
-        !message.contains("afkd.conf:649"),
+        !message.contains("daemon.afkd:649"),
         "and never the wrapped line the harness shifts: {message}"
     );
-    assert!(message.contains("Trigger"), "{message}");
+    assert!(message.contains("Decl"), "{message}");
     assert!(message.contains(block), "the raw block is shown: {message}");
     assert!(
-        message.contains(&text) && text.contains("service doc {"),
+        message.contains(&text) && text.starts_with("package main\n"),
         "the exact text handed to the binary is shown: {message}"
     );
-    assert!(message.contains("something went wrong"), "{message}");
+    assert!(message.contains("is not a bool"), "{message}");
+    // …and the real binary says so about that block, naming the word.
+    let Err(failure) = check_fence("docs/configuration.md:649", Shape::Decl, block) else {
+        panic!("`catch_up yes` is v1 spelling, which v2 refuses");
+    };
+    assert!(failure.contains("yes"), "{failure}");
 }
 
 #[test]
 fn every_parser_key_is_documented() {
-    // A backtick span, not a bare substring: weak names (`run`, `env`, `at`) would
+    // A backtick span, not a bare substring: weak names (`env`, `at`, `day`) would
     // otherwise be satisfied by prose accident, and the point is to force the author
     // to actually list the key. Both manuals accumulate into one `missing`, so a
     // single run reports every gap in both.
+    let rows = inventory_rows();
+    let all: BTreeSet<&String> = rows.iter().flat_map(|(_, keys)| keys).collect();
+    for live in ["slots", "keep_runs", "secret", "on_run", "poll_interval"] {
+        assert!(
+            all.contains(&live.to_string()),
+            "the inventory lost `{live}` — it is no longer reading the v2 schemas"
+        );
+    }
     let mut missing: Vec<String> = Vec::new();
     for (name, text) in MANUALS {
         let documented: BTreeSet<String> = prose_lines(text)
             .into_iter()
             .flat_map(|(_, line)| inline_code_tokens(line))
             .collect();
-        for (source, keys) in KEY_INVENTORY {
-            for key in *keys {
-                if !documented.contains(*key) {
+        for (source, keys) in &rows {
+            for key in keys {
+                if !documented.contains(key) {
                     missing.push(format!("{name}: `{key}` ({source})"));
                 }
             }
@@ -2205,14 +2761,15 @@ fn every_parser_key_is_documented() {
 #[test]
 fn every_documented_key_exists_in_the_parser() {
     // Closes the universe over each doc: this is the test that catches a key living
-    // only in a table (`auto_start` for `autostart`, forge `remove_label` for
-    // `label_remove`), which no snippet contains and the inventory cannot see.
-    let known = inventory();
+    // only in a table (`auto_start` for `autostart`, a v1 `persist_runs` left behind),
+    // which no snippet contains and the inventory cannot see.
+    let mut known = inventory();
+    known.extend(language_words());
     let mut strays: Vec<String> = Vec::new();
     for (name, doc) in MANUALS {
         for (line, text) in prose_lines(doc) {
             for tok in inline_code_tokens(text) {
-                if !known.contains(tok.as_str()) && !NON_KEY_TOKENS.contains(&tok.as_str()) {
+                if !known.contains(&tok) && !NON_KEY_TOKENS.contains(&tok.as_str()) {
                     strays.push(format!("{name}:{line}: `{tok}`"));
                 }
             }
@@ -2220,11 +2777,109 @@ fn every_documented_key_exists_in_the_parser() {
     }
     assert!(
         strays.is_empty(),
-        "a manual backticks a lowercase token that is neither a parser key nor an \
+        "a manual backticks a lowercase token that is neither a key nor an \
          allowlisted non-key. Either it is a typo, or add it to NON_KEY_TOKENS on \
          purpose:\n  {}",
         strays.join("\n  ")
     );
+}
+
+/// The v1 spellings no line of either manual may carry, prose included: the retired step
+/// and the retired interpolation have no v2 meaning at all.
+const V1_ANYWHERE: &[&str] = &["run_cmd", "@{"];
+
+/// The v1 keywords no manual may write **as code** — in a `conf` fence or a backtick span.
+/// They are ordinary English words too ("include", "workflow"), which prose may still use.
+const V1_CODE_WORDS: &[&str] = &["workflow", "include", "const"];
+
+/// Every v1 spelling `doc` carries, as `(1-based line, needle)`: a [`V1_ANYWHERE`] needle
+/// on any line, and a [`V1_CODE_WORDS`] word, whole, on a `conf` fence line or inside a
+/// prose backtick span.
+fn v1_spellings(doc: &str) -> Vec<(usize, &'static str)> {
+    let whole_word = |text: &str, word: &str| {
+        text.match_indices(word).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + word.len()..].chars().next();
+            let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            !joins(before) && !joins(after)
+        })
+    };
+    let mut hits = Vec::new();
+    let mut fence: Option<&str> = None;
+    for (idx, line) in doc.lines().enumerate() {
+        let trimmed = line.trim();
+        hits.extend(
+            V1_ANYWHERE
+                .iter()
+                .filter(|needle| line.contains(**needle))
+                .map(|needle| (idx + 1, *needle)),
+        );
+        if let Some(info) = trimmed.strip_prefix("```") {
+            fence = match fence {
+                Some(_) => None,
+                None => Some(info),
+            };
+            continue;
+        }
+        let code: Vec<&str> = match fence {
+            Some("conf") => vec![line],
+            Some(_) => Vec::new(),
+            None => inline_code_spans(line),
+        };
+        for word in V1_CODE_WORDS {
+            if code.iter().any(|text| whole_word(text, word)) {
+                hits.push((idx + 1, *word));
+            }
+        }
+    }
+    hits
+}
+
+#[test]
+fn neither_manual_spells_v1_syntax() {
+    // The snippet gate already refuses a v1 fence the binary would not load, but prose
+    // and tables are not loaded, so a v1 step or keyword left in a sentence would teach a
+    // reader — and a model — the language that no longer exists.
+    let mut offenders = Vec::new();
+    for (name, doc) in MANUALS {
+        for (line, needle) in v1_spellings(doc) {
+            offenders.push(format!("{name}:{line}: `{needle}`"));
+        }
+        // …and every complete fence is a whole v2 file, which opens with its package.
+        for snippet in conf_snippets(name, doc).unwrap_or_else(|err| panic!("{err}")) {
+            let whole = matches!(snippet.shape, Shape::Complete | Shape::File);
+            if whole && !snippet.body.lines().any(is_package_line) {
+                offenders.push(format!(
+                    "{name}:{}: a complete `conf` fence has no `package` line",
+                    snippet.line
+                ));
+            }
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a manual still spells config language v1:\n  {}",
+        offenders.join("\n  ")
+    );
+
+    // Non-vacuity: the scanner finds each needle where it may not be, and leaves the
+    // English words alone where they may.
+    let sample = "Steps once were `run_cmd \"make\"`.\n\
+                  Interpolation was \"@{REPO}\".\n\
+                  Prose may include a workflow, and a constant.\n\
+                  An `include \"x.conf\"` span is code.\n\
+                  ```conf\n\
+                  const REPO \"/srv\"\n\
+                  ```\n\
+                  ```text\n\
+                  workflow w { }\n\
+                  ```\n";
+    assert_eq!(
+        v1_spellings(sample),
+        [(1, "run_cmd"), (2, "@{"), (4, "include"), (6, "const"),]
+    );
+    let conf_workflow = "```conf\nworkflow w { }\n```\n";
+    assert_eq!(v1_spellings(conf_workflow), [(2, "workflow")]);
 }
 
 #[test]
@@ -2858,7 +3513,7 @@ fn the_readme_reprints_the_install_lines_the_first_config_and_the_dashboard_fram
         ),
         (
             "conf",
-            "service weekly_bump",
+            "weekly_bump :: service",
             "docs/concepts.md",
             CONCEPTS_MD,
         ),
@@ -3688,26 +4343,21 @@ fn the_packaged_unit_names_afkd_home_and_still_needs_home_for_codex() {
 #[test]
 fn the_conf_pack_shape_is_documented_in_the_config_and_cli_manuals() {
     // The third plugin shape is the one an operator cannot discover by running anything:
-    // installing a pack places fragments and stops, and the `include` that makes them do
-    // something is theirs to write. So the two pages that have to carry it are held here.
+    // installing a pack places its package and stops, and the `import` that loads it is
+    // theirs to write. So the two pages that have to carry it are held here.
     //
-    // `docs/configuration.md` owns the include path — in a `text` fence, deliberately not
-    // a `conf` one, since property 1 validates every `conf` fence under a controlled $HOME
-    // where no such plugin exists.
-    let include_fence = fenced_block_containing(CONFIGURATION_MD, "text", "plugins/")
-        .expect("docs/configuration.md shows no `text` fence naming a plugins path");
+    // `docs/configuration.md` owns the layout — in a `text` fence, deliberately not a
+    // `conf` one, since it is a directory listing rather than a file.
+    let layout = fenced_block_containing(CONFIGURATION_MD, "text", "conf-pack")
+        .expect("docs/configuration.md shows no `text` fence of a conf pack's layout");
     assert!(
-        include_fence.contains("include \"plugins/"),
-        "the include an operator has to write is not spelled out: {include_fence}"
-    );
-    assert!(
-        include_fence.contains("*.conf"),
-        "the documented target is the `*.conf` pattern: {include_fence}"
+        layout.contains("plugins/@"),
+        "the layout does not show where the pack is installed: {layout}"
     );
     for claim in [
         "conf pack",
-        // Relative, which is what makes it read the same under either anchor.
-        "$AFKD_HOME",
+        // A pack is imported by its install name, never by a path.
+        "import \"@",
         // And the refusal to edit the operator's own file.
         "afkd never writes that line for you",
     ] {

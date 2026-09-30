@@ -21,10 +21,16 @@ Everything else in the config hangs off a service, or is shared between several.
 A config with no service loads fine and supervises nothing.
 
 ```conf
-service nightly_report {
+package main
+
+nightly_report :: service(daily) {
+  at [ "02:00" ]
+
   work_dir "/srv/reports"
-  trigger daily { at "02:00" }
-  run { run_cmd "./build-report.sh" }
+
+  on_run() {
+    $ ./build-report.sh
+  }
 }
 ```
 
@@ -40,7 +46,7 @@ a named lane *shared between* services, so at most the lane's declared `parallel
 fires — one, unless the declaration says otherwise — run on it at a time, and none at all
 at `parallelism 0`, which holds the lane.
 
-→ [Service block](configuration.md#service-block)
+→ [Services](configuration.md#services)
 
 ---
 
@@ -105,7 +111,7 @@ Steps nest, and a run is therefore a tree rather than a list. That is exactly wh
 └─ ⚙︎ touch done.marker                                                               0 ln    0.0s  ✓︎
 ```
 
-→ [Workflow steps](configuration.md#workflow-steps)
+→ [Statements](configuration.md#statements)
 
 ---
 
@@ -118,13 +124,16 @@ step.
 A **worker** is the mechanism that turns that persona plus a prompt into a real
 subprocess — today `claude` or `codex`. The split matters because the config layer
 is **vendor-blind**: it stores a worker's settings as plain values and never
-interprets them, so the vocabulary of a vendor lives entirely behind the
-`worker <kind> { … }` block. Swapping the vendor does not change the language.
+interprets them, so the vocabulary of a vendor lives entirely in the settings of an
+`agent(<kind>) { … }` block. Swapping the vendor does not change the language.
 
 ```conf
-agent reviewer {
+package main
+
+reviewer :: agent(claude) {
   timeout 15m
-  worker claude { model opus; effort high }
+  model   "opus"
+  effort  high
 }
 ```
 
@@ -132,14 +141,14 @@ An agent can be given **skills** — small, named bundles of instructions and he
 scripts that get mounted into its context. Run `afkd unpack-skills` to copy the
 bundled set into your config directory and read them.
 
-→ [Agents and workers](configuration.md#agents-and-workers)
+→ [Agents](configuration.md#agents)
 
 ---
 
 ## Sandbox — the box the agent stays in
 
 A **sandbox** is a named confinement policy: what is readable, what is writable,
-whether the network is on. Attaching it to a region — `in_sandbox repo_only { … }`
+whether the network is on. Attaching it to a region — `with sandbox(repo_only) { … }`
 — confines *every* command inside that region, not just the agent's own.
 
 Confinement is **fail-closed by construction**. If a policy needs a confinement
@@ -148,15 +157,17 @@ unconfined; that is what `afkd doctor` is checking when it prints a
 `sandbox <name>` row. Every restriction you attach is a ceiling, never a loophole.
 
 ```conf
-sandbox repo_only {
+package main
+
+repo_only :: sandbox {
   network    none
-  read_only  "/usr" "/etc"
-  read_write "/srv/project" "@{run:scratch_dir}"
+  read_only  [ "/usr/", "/etc/" ]
+  read_write [ "/srv/project" ]
 }
 ```
 
-The run's own scratch directory is in the write set on purpose: without it a step
-that writes there fails, and `afkd validate` warns about exactly that.
+The run's own scratch directory is not listed: every sandbox binds it read-write on its
+own, so a step can always write its run's artifacts there.
 
 → [Sandboxes](configuration.md#sandboxes)
 
@@ -179,7 +190,7 @@ This split is why the dashboard can be closed and reopened without interrupting
 work, and why a run that fired while nothing was watching is still there when you
 attach.
 
-→ [Daemon and client](configuration.md#daemon-and-client-bind-and-top)
+→ [Daemon and client](configuration.md#daemon-and-client)
 
 ---
 
@@ -190,38 +201,39 @@ service's workflow. The run executes **steps** in a tree, some of which invoke a
 **agent** through a **worker**, possibly inside a **sandbox**. The **daemon**
 supervises all of it and narrates every step; a **client** watches.
 
-Here is all of that in one config — a **service**, the **trigger** that fires it, the
-**run** of **steps** that follows, and the **agent** one of those steps calls:
+Here is all of that in one config: a **service**, the **trigger** that runs it, the
+**proc** its **run** calls, and the **agent** that proc sends to:
 
 ```conf
-agent upgrader {
-  worker { permission_mode auto }
+package main
+
+upgrader :: agent(claude) {
+  permission_mode auto
 }
 
-workflow bump {
-  run_agent upgrader { prompt """
-    Bump each dependency: read its
-    migration guide, then migrate.
-    """ }
-  # no changes: the run ends here
-  if run_cmd "git commit -am deps" {
-    # don't take the agent's word
-    run_cmd "cargo test"
-    run_cmd "git push origin HEAD"
-    run_cmd "gh pr create --fill"
+bump :: proc() {
+  with git.worktree("origin/main") {
+    upgrader <- `
+      Bump each dependency: read its
+      migration guide, then migrate.
+    `
+    // no changes: the run ends here
+    r := sh("git commit -am deps")
+    if !r.ok { return }
+    // don't take the agent's word
+    $ cargo test
+    $ git push origin HEAD
+    $ gh pr create --fill
   }
 }
 
-service weekly_bump {
+weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
-  trigger daily {
-    at "06:00"; days mon
-  }
-  run {
-    run_cmd "git fetch"
-    in_worktree origin/main {
-      run_workflow bump
-    }
+  at       [ "06:00" ]
+  days     [ mon ]
+  on_run() {
+    git.fetch("origin", "main")
+    bump()
   }
 }
 ```
