@@ -3,119 +3,203 @@
   "name": "afkd",
   "scopeName": "source.afkd",
   "patterns": [
-    { "include": "#comment" },
-    { "include": "#definition" },
-    { "include": "#directive" },
-    { "include": "#trigger" },
-    { "include": "#worker" },
-    { "include": "#control" },
-    { "include": "#step" },
-    { "include": "#property" },
-    { "include": "#triple-string" },
+    { "include": "#shebang" },
+    { "include": "#block-comment" },
+    { "include": "#line-comment" },
+    { "include": "#shell-line" },
+    { "include": "#backtick-string" },
     { "include": "#string" },
+    { "include": "#plugin-import" },
+    { "include": "#declaration" },
+    { "include": "#kind-argument" },
+    { "include": "#namespace" },
+    { "include": "#prelude" },
+    { "include": "#definition-kind" },
+    { "include": "#keyword-control" },
+    { "include": "#keyword-other" },
+    { "include": "#self" },
+    { "include": "#boolean" },
+    { "include": "#operator" },
     { "include": "#duration" },
     { "include": "#number" },
-    { "include": "#constant" }
+    { "include": "#constant-name" },
+    { "include": "#type-name" }
   ],
   "repository": {
-    "comment": {
-      "match": "#.*$",
-      "name": "comment.line.number-sign.afkd"
+    "shebang": {
+      "match": "\\A#!.*$",
+      "name": "comment.line.shebang.afkd"
     },
 
-    "definition": {
-      "match": "\\b(workflow|service|agent|sandbox|queue|map)\\s+([A-Za-z_][\\w-]*)",
-      "captures": {
-        "1": { "name": "storage.type.afkd" },
-        "2": { "name": "entity.name.type.afkd" }
-      }
+    "block-comment": {
+      "name": "comment.block.afkd",
+      "begin": "/\\*",
+      "end": "\\*/",
+      "patterns": [{ "include": "#block-comment" }]
     },
 
-    "directive": {
-      "match": "^\\s*(include|const|runs_dir|foreach|bind|top|keys|plugin)\\b",
-      "captures": {
-        "1": { "name": "keyword.other.directive.afkd" }
-      }
+    "line-comment": {
+      "match": "//.*$",
+      "name": "comment.line.double-slash.afkd"
     },
 
-    "trigger": {
-      "match": "^\\s*(trigger)\\s+(interval|daily|hourly|monthly|fswatch|webhook|none)\\b",
-      "captures": {
-        "1": { "name": "keyword.other.afkd" },
-        "2": { "name": "support.class.trigger.afkd" }
-      }
+    "shell-line": {
+      "comment": "The raw rest of the line is one scope rather than an embedded source.shell: a shell grammar's own comments and quotes would swallow #{...}, which afkd interpolates even inside shell quotes, and it would only resolve where the highlighter happens to have loaded sh. A $ opens a command only at the start of a line.",
+      "begin": "^\\s*(\\$)(?=\\s|$)",
+      "end": "(?<!\\\\)(?=\\n)",
+      "beginCaptures": { "1": { "name": "keyword.operator.afkd" } },
+      "contentName": "meta.embedded.line.shell.afkd",
+      "patterns": [{ "include": "#escape-interp" }, { "include": "#interpolation" }]
     },
 
-    "worker": {
-      "match": "^\\s*(worker)\\s+(claude|codex)\\b",
-      "captures": {
-        "1": { "name": "keyword.other.afkd" },
-        "2": { "name": "support.class.worker.afkd" }
-      }
-    },
-
-    "control": {
-      "match": "\\b(if|else|not|times|foreach|in|break|fail|sleep|in_worktree|in_sandbox|in_parallel|in_env)\\b",
-      "name": "keyword.control.afkd"
-    },
-
-    "step": {
-      "match": "\\b(run_agent|run_workflow|run_cmd|run_plugin|path_exists|is_file|is_dir|delete_file|delete_dir|create_dir|afkd_quit|afkd_reload|afkd_queue|afkd_start|afkd_stop|afkd_restart|afkd_trigger)\\b",
-      "name": "support.function.afkd"
-    },
-
-    "property": {
-      "match": "^\\s*(work_dir|trigger|run|init|cleanup|env|autostart|persist_runs|stop_on_error|sandbox|queue|instances|icon|description|prompt|prompt_file|timeout|worker|model|effort|permission_mode|session|skills|tools|allowed_tools|disallowed_tools|network|read_only|read_write|detached|force|recurse|create_parents|wait|priority|parallelism|at|day|every|catch_up|days|timezone|between|paths|events|glob|ignore|debounce|id|listen)\\b",
-      "captures": {
-        "1": { "name": "variable.other.property.afkd" }
-      }
-    },
-
-    "triple-string": {
-      "name": "string.quoted.triple.afkd",
-      "begin": "\"\"\"",
-      "end": "\"\"\"",
-      "patterns": [{ "include": "#interpolation" }]
+    "backtick-string": {
+      "comment": "An opener must end its line, so a one-line backtick string (an error in the language) is not detected and paints as ink.",
+      "name": "string.quoted.other.backtick.afkd",
+      "begin": "(?<!`)(`+)[ \\t]*$",
+      "end": "^[ \\t]*\\1[ \\t]*$",
+      "patterns": [{ "include": "#escape-interp" }, { "include": "#interpolation" }]
     },
 
     "string": {
       "name": "string.quoted.double.afkd",
       "begin": "\"",
-      "end": "\"",
+      "end": "\"|$",
       "patterns": [
-        { "match": "\\\\.", "name": "constant.character.escape.afkd" },
+        { "include": "#escape" },
+        { "include": "#escape-interp" },
         { "include": "#interpolation" }
       ]
     },
 
+    "escape": {
+      "match": "\\\\[\"\\\\nt]",
+      "name": "constant.character.escape.afkd"
+    },
+
+    "escape-interp": {
+      "match": "##\\{",
+      "name": "constant.character.escape.afkd"
+    },
+
     "interpolation": {
       "name": "meta.interpolation.afkd",
-      "begin": "@\\{",
+      "begin": "#\\{",
       "end": "\\}",
-      "beginCaptures": { "0": { "name": "punctuation.definition.template-expression.begin.afkd" } },
-      "endCaptures": { "0": { "name": "punctuation.definition.template-expression.end.afkd" } },
+      "beginCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.begin.afkd" }
+      },
+      "endCaptures": {
+        "0": { "name": "punctuation.definition.template-expression.end.afkd" }
+      },
+      "patterns": [{ "include": "#string" }, { "include": "#interpolation-braces" }]
+    },
+
+    "interpolation-braces": {
+      "begin": "\\{",
+      "end": "\\}",
+      "patterns": [{ "include": "#string" }, { "include": "#interpolation-braces" }]
+    },
+
+    "plugin-import": {
+      "match": "\\b(import)\\s+(\"@[^\"]*\")",
+      "captures": {
+        "1": { "name": "keyword.other.afkd" },
+        "2": { "name": "entity.name.namespace.plugin.afkd" }
+      }
+    },
+
+    "declaration": {
+      "match": "^\\s*([A-Za-z_]\\w*)\\s*(\\[[^\\]]*\\])?\\s*(::)",
+      "captures": {
+        "1": { "name": "entity.name.declaration.afkd" },
+        "3": { "name": "keyword.operator.afkd" }
+      }
+    },
+
+    "kind-argument": {
+      "comment": "The compiled-in kinds are listed so the app crate's vocabulary test holds them to the schema; any other dotted word in the parentheses is a plugin kind.",
+      "begin": "\\b(service|agent)\\s*(\\()",
+      "end": "\\)",
+      "beginCaptures": { "1": { "name": "storage.type.afkd" } },
       "patterns": [
         {
-          "match": "\\b(env|run)\\s*:",
-          "captures": { "1": { "name": "support.type.namespace.afkd" } }
+          "match": "\\b(interval|daily|hourly|monthly|fswatch|webhook|manual|claude|codex)\\b",
+          "name": "support.class.kind.afkd"
         },
-        { "match": "[A-Za-z_][\\w-]*", "name": "variable.other.interpolation.afkd" }
+        {
+          "match": "[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*",
+          "name": "support.class.kind.afkd"
+        }
       ]
     },
 
+    "namespace": {
+      "comment": "Painted by the word and the next character only, so a struct field or a package proc that reuses one of these words is not told apart.",
+      "patterns": [
+        { "match": "\\b(fs|git|env|afkd)\\b", "name": "support.type.namespace.afkd" },
+        { "match": "\\b(daemon)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
+      ]
+    },
+
+    "prelude": {
+      "comment": "Painted by the word and the next character only, so a dotted pkg.len call is painted as the prelude function.",
+      "patterns": [
+        { "match": "\\b(sh|sleep|len|delete_key)\\b", "name": "support.function.afkd" },
+        { "match": "\\b(sandbox)(?=\\s*\\()", "name": "support.function.afkd" }
+      ]
+    },
+
+    "definition-kind": {
+      "comment": "Painted by the word only, so a settings key or struct field spelled like a definition kind paints as one.",
+      "match": "\\b(agent|sandbox|queue|service|daemon)\\b",
+      "name": "storage.type.afkd"
+    },
+
+    "keyword-control": {
+      "match": "\\b(if|else|for|in|return|break|fail|with|parallel)\\b",
+      "name": "keyword.control.afkd"
+    },
+
+    "keyword-other": {
+      "match": "\\b(package|import|proc|struct|to)\\b",
+      "name": "keyword.other.afkd"
+    },
+
+    "self": {
+      "match": "\\b(self)\\b",
+      "name": "variable.language.self.afkd"
+    },
+
+    "boolean": {
+      "match": "\\b(true|false)\\b",
+      "name": "constant.language.afkd"
+    },
+
+    "operator": {
+      "match": "::|:=|<-|\\?\\?|->",
+      "name": "keyword.operator.afkd"
+    },
+
     "duration": {
-      "match": "\\b[0-9]+(ms|s|m|h|d)\\b",
+      "match": "\\b\\d(?:_?\\d)*(ms|s|m|h)\\b",
       "name": "constant.numeric.duration.afkd"
     },
 
     "number": {
-      "match": "\\b[0-9]+\\b",
+      "match": "\\b\\d(?:_?\\d)*\\b",
       "name": "constant.numeric.afkd"
     },
 
-    "constant": {
-      "match": "\\b(true|false)\\b",
-      "name": "constant.language.afkd"
+    "constant-name": {
+      "comment": "By case only, so a one-word capital like X1 reads as a constant.",
+      "match": "\\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*\\b",
+      "name": "variable.other.constant.afkd"
+    },
+
+    "type-name": {
+      "comment": "By case only: any Ada_Case word is a type, wherever it stands.",
+      "match": "\\b[A-Z][a-z0-9]+(?:_[A-Z][a-z0-9]*)*\\b",
+      "name": "entity.name.type.afkd"
     }
   }
 }

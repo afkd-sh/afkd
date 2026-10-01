@@ -1,32 +1,32 @@
 # afkd config — VS Code syntax highlighting
 
-TextMate grammar for the afkd configuration DSL (`workflow` / `service` / `agent` /
-`sandbox` blocks, `run_agent` steps, triggers, `@{env:…}` / `@{run:…}` refs,
-`"""…"""` prompts). No language server or compiler — pure regex→scope highlighting.
+TextMate grammar for the afkd config language, v2 (`docs/lang-v2.md`). No language server
+or compiler — pure regex→scope highlighting, by syntax and case only: a grammar cannot
+know whether `foo.bar` is a package proc or a local's field.
+
+It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords, definition
+kinds, std namespaces, `afkd`, the prelude), the kind in `service(kind)` / `agent(kind)`
+(a plugin's dotted kind included), names by their case (`Ada_Case` types,
+`UPPER_SNAKE` constants, the name before `::`), integers, durations, `true`/`false`,
+`"..."` strings and N-backtick multi-line strings with `#{...}` interpolation (`##{` stays
+literal), `$` command lines and their `\` continuations, the operators `::` `:=` `<-` `??`
+`->`, and plugin imports `"@scope/name"`. Setting keys and slot names are not painted: a
+key is a bare lower-case word like any call or local.
 
 ## Files
 
 | File | Role |
 | --- | --- |
 | `package.json` | Declares the `afkd` language + grammar contribution and file associations. |
-| `language-configuration.json` | Comment (`#`) and bracket/quote editor behavior. |
-| `afkd.tmLanguage.json` | The grammar (keyword, string, number, interpolation scopes). |
+| `language-configuration.json` | Comments (`//`, `/* */`) and bracket/quote editor behavior. |
+| `afkd.tmLanguage.json` | The grammar. A rule the spec's lexer outruns says so in its `comment`. |
 
 ## File association
 
-Bound to the DSL's real filenames — `afkd.conf`, `agents.conf` — plus `*.afkd.conf`
-and `*.afkd`, and every `*.conf` under an `afkd/` or `.afkd/` directory
-(`**/afkd/*.conf` claims the whole live `~/.config/afkd/` set, fragments included, not
-just the root; `**/.afkd/*.conf` keeps ADR-0019's project-relative namespace). It
-deliberately does **not** claim all `*.conf`, which is shared with many unrelated
-formats.
-
-A config outside those paths — a copy in a repo, or a file in `/tmp` — is still
-matched by `firstLine` (`^#!.*\bafkd\b`) if it opens with a `#!/usr/bin/env afkd`
-shebang; `#` is a comment to the parser, so the shebang is invisible to the DSL. For
-a one-off file with neither a matching path nor a shebang, set the language manually
-via the VS Code status-bar language picker (bottom right), or add a
-`"files.associations"` entry in your workspace settings.
+Bound to the language's extension, `*.afkd`, and to a first line that is a `#!…afkd`
+shebang (`^#!.*\bafkd\b`), which the language allows on line 1 only. For a one-off file
+with neither, set the language manually via the VS Code status-bar language picker
+(bottom right), or add a `"files.associations"` entry in your workspace settings.
 
 ## Install
 
@@ -53,17 +53,10 @@ After editing the grammar, force a rebuild:
 ./tools/vscode --build   # npx @vscode/vsce package, then install
 ```
 
-## Known conflict: extensions that grab `.conf`
-
-Some extensions (e.g. `xshrim.txt-syntax`) force every `.conf` file to their own
-language on open, which overrides this one — the afkd colors flash in, then revert.
-If highlighting won't stick, check for such an extension and drop `.conf` from its
-association list (for txt-syntax: remove `.conf` from `txtsyntax.associations` in
-settings), or disable it.
-
 ## Extending the grammar
 
-The vocabulary mirrors the parser's token sets in
-[`crates/config/src/grammar.rs`](../../crates/config/src/grammar.rs) — when a keyword
-is added there (a new step, service key, or trigger kind), add it to the matching
-pattern in `afkd.tmLanguage.json`.
+The vocabulary mirrors the language's own tables: §2.5's reserved words
+(`afkd_lang::reserved_words()`) and the compiled-in kinds (`afkd_lang::schema::AGENT_KINDS`,
+`TRIGGER_KINDS`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` diffs them
+against the grammar's literal words both ways, so a reserved word or kind added to the
+language goes red until a rule in `afkd.tmLanguage.json` paints it.

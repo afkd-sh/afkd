@@ -6,7 +6,7 @@ set -eu
 # Override the editor CLI with $CODE (e.g. CODE=codium ./tools/vscode).
 
 dir="$(cd "$(dirname "$0")/vscode-afkd" && pwd)"
-vsix="$dir/afkd-0.0.1.vsix"
+vsix="$dir/afkd-0.1.0.vsix"
 code_cli="${CODE:-code}"
 
 command -v "$code_cli" >/dev/null || { echo "no '$code_cli' on PATH; set \$CODE to your editor CLI" >&2; exit 1; }

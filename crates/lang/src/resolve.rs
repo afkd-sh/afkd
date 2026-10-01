@@ -2038,6 +2038,11 @@ pub fn is_reserved_word(name: &str) -> bool {
     RESERVED.contains(&name)
 }
 
+/// §2.5's reserved words, in the spec's order.
+pub fn reserved_words() -> &'static [&'static str] {
+    &RESERVED
+}
+
 /// The qualified identity of `name` in package `pkg` (§3.6).
 pub(crate) fn identity(pkg: &str, name: &str) -> String {
     if pkg == MAIN {

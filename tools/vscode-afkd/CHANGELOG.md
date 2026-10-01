@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0
+
+- A new grammar for the v2 config language, written from `docs/lang-v2.md` §2: `//` and
+  nesting `/* */` comments, the §2.5 reserved words, `service(kind)` / `agent(kind)`
+  kinds, names by case, durations, N-backtick multi-line strings, `#{...}` interpolation
+  and `##{`, `$` command lines, the `::` `:=` `<-` `??` `->` operators and `"@scope/name"`
+  plugin imports. The v1 rules (`#` comments, `@{...}`, `"""` strings, steps, directives
+  and settings keys) are gone.
+- Claims `*.afkd` files and `#!…afkd` first lines; the `.conf` file names and patterns
+  are dropped.
+- The editor's comment toggle writes `//` and `/* */`.
+
 ## 0.0.1
 
 - Initial release: TextMate syntax highlighting for the afkd configuration DSL.

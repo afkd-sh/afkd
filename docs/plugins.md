@@ -227,14 +227,15 @@ A companion is a `provider`'s header with `shape = "companion"` and no kind tabl
 `exec` is what the **daemon runs** once it is installed — nothing is placed on the
 operator's `PATH`. It declares the settings its config file may carry as
 `[[config.setting]]` tables, each typed exactly as [a kind's setting](#the-tables) is. This
-is the repo's own [`@examples/web_ui`](../examples/plugins/@examples/web_ui/):
+is the repo's own [`@examples/web_ui`](../examples/plugins/@examples/web_ui/), with a
+stand-in `source`:
 
 ```toml
 name = "@examples/web_ui"
 version = "0.2.0"
 proto = 2
 shape = "companion"
-source = "https://github.com/afkd-sh/afkd"
+source = "https://github.com/example/afkd-web-ui"
 exec = "web_ui"
 
 [[config.setting]]

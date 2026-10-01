@@ -94,8 +94,8 @@ pub use package::{
 };
 pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
 pub use resolve::{
-    is_reserved_word, resolve, Declared, FileScope, ImportedPlugin, PackageNames, ResolveOptions,
-    Resolved, TopName,
+    is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,
+    ResolveOptions, Resolved, TopName,
 };
 pub use schema::{
     check_top, top_settings, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
