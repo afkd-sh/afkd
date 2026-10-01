@@ -578,9 +578,7 @@ fn update_of_a_name_that_is_not_installed_is_a_named_failure() {
 // These legs wait on "fix(app): plugin verbs under a v2 config - update/uninstall refuse a
 // plugin the config uses, install stops pointing a companion at a plugin block": today the
 // in-use check reads only proto 1 kind declarations and v1 `include`s, so under a v2 config
-// nothing ever holds a plugin. A worker-kind holder (an `agent(linear.bot)` reached through
-// a proc) also waits on "feat(app): run proto 2 worker kinds", which is why no leg drives
-// one yet.
+// nothing ever holds a plugin.
 
 /// A config that holds `@local/linear`: `cards` runs on its trigger kind, inside a sandbox,
 /// through a proc — a realistic whole rather than a bare `service(linear)` line.

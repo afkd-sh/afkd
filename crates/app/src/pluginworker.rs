@@ -12,6 +12,25 @@
 //! ← {"outcome":"finished","proto":1,"turns":3,"cost":0.125,"tokens":45012}
 //! ```
 //!
+//! **Proto 2** (lang-v2 §9.3) keeps that exchange and adds to it, nothing else:
+//!
+//! - the request's `settings` are the agent's own keys typed as an action's arguments
+//!   are, each manifest default filled in, and afkd's common agent keys (`timeout`,
+//!   `skills`, `session`) never cross; `task.worker_kind` is the kind as the manifest
+//!   names it, never afkd's `<install>.<kind>` routing key;
+//! - a `finished` envelope may carry `text`, the reply's `text`, and `fields`, an object
+//!   holding the manifest's `[[kind.reply]]` fields. Each declared field is read as its
+//!   declared type: one left out reads as its type's zero, one of the wrong type is a
+//!   malformed envelope, and an undeclared member is ignored.
+//!
+//! ```text
+//! ← {"outcome":"finished","proto":2,"text":"LGTM","fields":{"score":4}}
+//! ```
+//!
+//! A reply's `ok`, `duration` and `error` stay afkd's, as they are for the compiled-in
+//! kinds: `ok` is "it finished", `duration` the span afkd measured, and `error` afkd's own
+//! words for why it did not.
+//!
 //! **What stays afkd's, and never moves into the plugin:**
 //!
 //! - *The timeout.* Core-guaranteed by ADR-0006 OQ1 and enforced by the engine:
@@ -52,8 +71,11 @@ use serde::{Deserialize, Serialize};
 use afkd_config::{SettingsTree, SettingsValue};
 use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
+use afkd_lang::schema::ValueType;
+use afkd_lang::Value;
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
+use crate::pluginaction;
 use crate::plugins::{self, PluginKind};
 use crate::proto::MAX_LINE;
 
@@ -70,11 +92,14 @@ pub(crate) struct PluginWorker {
     /// The plugin providing this kind — named in every sentence this worker composes, so
     /// an operator knows which directory to open.
     plugin: String,
-    /// The worker kind as the config writes it.
+    /// The worker kind as the manifest names it — what the request's `worker_kind` says.
     kind: String,
     /// The plugin protocol its manifest declares, which the request and the envelope
     /// speak.
     proto: u32,
+    /// The reply fields beyond the core ones a proto 2 manifest declares for the kind, by
+    /// name; empty for proto 1, whose envelope carries none.
+    reply: BTreeMap<String, ValueType>,
     /// The program to spawn, already resolved against the plugin's directory.
     exec: PathBuf,
     /// Each agent's validated settings block, lowered to JSON once at construction so a
@@ -91,10 +116,17 @@ impl PluginWorker {
         settings: BTreeMap<String, serde_json::Value>,
         process_groups: Arc<ChildProcessGroups>,
     ) -> Self {
+        let reply = decl
+            .schema
+            .as_ref()
+            .and_then(|schema| schema.workers.get(&decl.kind))
+            .map(|kind| kind.reply.clone())
+            .unwrap_or_default();
         Self {
             plugin: decl.plugin.clone(),
             kind: decl.kind.clone(),
             proto: decl.proto,
+            reply,
             exec: decl.exec.clone(),
             settings,
             process_groups,
@@ -113,6 +145,59 @@ impl PluginWorker {
             "worker kind `{}` is provided by plugin `{}`: {problem}",
             self.kind, self.plugin
         ))
+    }
+
+    /// The declared reply fields of a `finished` envelope's `fields`, each read as its
+    /// declared type: absent is its type's zero, the wrong type a fault naming it, and a
+    /// member the manifest does not declare is ignored (§6's tolerance rule).
+    fn reply_fields(
+        &self,
+        reported: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<BTreeMap<String, Value>, WorkerError> {
+        let mut fields = BTreeMap::new();
+        for (name, ty) in &self.reply {
+            let value = match reported.get(name) {
+                None => blank(ty),
+                Some(json) => pluginaction::from_json(json, ty).ok_or_else(|| {
+                    self.fault(format!(
+                        "it wrote a malformed outcome envelope: it reported reply field \
+                         `{name}` as {}, and its manifest declares it {}",
+                        clipped(json),
+                        pluginaction::spelled(ty)
+                    ))
+                })?,
+            };
+            fields.insert(name.clone(), value);
+        }
+        Ok(fields)
+    }
+}
+
+/// What a reply field of type `ty` reads when it was not reported: its type's zero, as a
+/// compiled-in reply's unreported `session` is `""` and its `turns` 0.
+///
+/// A reply field is a scalar, a list or a map (the manifest refuses an `enum`), so the
+/// last arm is unreachable and only keeps this total.
+fn blank(ty: &ValueType) -> Value {
+    match ty {
+        ValueType::Int { .. } => Value::Int(0),
+        ValueType::Bool => Value::Bool(false),
+        ValueType::Duration => Value::Duration(0),
+        ValueType::List(_) => Value::List(Vec::new()),
+        ValueType::Map(..) => Value::Map(BTreeMap::new()),
+        ValueType::Or(base, _) => blank(base),
+        _ => Value::Str(String::new()),
+    }
+}
+
+/// `json` as a fault quotes it, cut to a line an operator can read: a plugin may report
+/// a whole document where a number belongs.
+fn clipped(json: &serde_json::Value) -> String {
+    const MAX: usize = 60;
+    let text = json.to_string();
+    match text.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text,
     }
 }
 
@@ -199,7 +284,7 @@ impl Worker for PluginWorker {
             let request = crate::proto::to_line(&RunRequest {
                 call: CALL,
                 proto: self.proto,
-                task: TaskEnvelope::of(task),
+                task: TaskEnvelope::of(task, &self.kind),
                 // An agent with no settings sends `{}`, never `null`: a plugin reading
                 // `settings["model"]` gets a miss rather than a type error.
                 settings: self.settings.get(&task.agent_name).unwrap_or(&empty),
@@ -234,14 +319,18 @@ impl Worker for PluginWorker {
             // The three metadata fields are `Some` only when the envelope confirmed them
             // — the envelope-verification rule `RunOutcome::Finished`'s own doc states, so
             // a plugin that reports no cost shows no cost rather than zero. The
-            // protocol carries no final text and no conversation id, so a plugin kind's
-            // reply (`<leaf>.Reply`) reads both empty.
+            // protocol carries no conversation id, so a plugin kind's reply reads its
+            // `session` empty; proto 1 carries no final text either.
             "finished" => Ok(RunOutcome::Finished {
                 turns: envelope.turns,
                 cost: envelope.cost,
                 tokens: envelope.tokens,
-                text: String::new(),
+                text: match self.proto {
+                    plugins::PROTO_V1 => String::new(),
+                    _ => envelope.text,
+                },
                 session: None,
+                fields: self.reply_fields(&envelope.fields)?,
             }),
             "unfinished" => Ok(RunOutcome::Unfinished),
             "no_reply" => Ok(RunOutcome::NoReply),
@@ -251,6 +340,13 @@ impl Worker for PluginWorker {
             // success would be the one reading nobody can recover from.
             unknown => Err(self.fault(format!("it reported an unknown outcome `{unknown}`"))),
         }
+    }
+
+    fn blank_reply_fields(&self, _worker_kind: &str) -> BTreeMap<String, Value> {
+        self.reply
+            .iter()
+            .map(|(name, ty)| (name.clone(), blank(ty)))
+            .collect()
     }
 }
 
@@ -324,11 +420,14 @@ struct TaskEnvelope<'a> {
 }
 
 impl<'a> TaskEnvelope<'a> {
-    fn of(task: &'a WorkerTask) -> Self {
+    /// The crossing fields of `task`, run by worker kind `kind` as its manifest names it:
+    /// the task's own `worker_kind` is afkd's routing key, `<install>.<kind>` for proto 2,
+    /// which is no name of the plugin's (for proto 1 the two are the same).
+    fn of(task: &'a WorkerTask, kind: &'a str) -> Self {
         let path = |p: &std::path::Path| p.to_string_lossy().into_owned();
         Self {
             agent_name: &task.agent_name,
-            worker_kind: &task.worker_kind,
+            worker_kind: kind,
             prompt: &task.prompt,
             working_dir: path(&task.working_dir),
             run_token: &task.run_token,
@@ -367,6 +466,13 @@ struct OutcomeEnvelope {
     /// The total tokens consumed, when the plugin reported it.
     #[serde(default)]
     tokens: Option<u64>,
+    /// Proto 2: the agent's final message — the reply's `text`; empty when left out.
+    #[serde(default)]
+    text: String,
+    /// Proto 2: the manifest-declared reply fields, read by
+    /// [`PluginWorker::reply_fields`].
+    #[serde(default)]
+    fields: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Lower one agent's validated settings block to the JSON object that crosses the wire.
@@ -601,6 +707,7 @@ repeatable = ["attempt"]
                 tokens: Some(45012),
                 text: String::new(),
                 session: None,
+                fields: BTreeMap::new(),
             }
         );
     }
@@ -638,6 +745,7 @@ repeatable = ["attempt"]
                 tokens: Some(45012),
                 text: String::new(),
                 session: None,
+                fields: BTreeMap::new(),
             },
             "the one reported field is kept and the two absent ones stay absent"
         );
@@ -1081,6 +1189,7 @@ repeatable = ["attempt"]
                 tokens: None,
                 text: String::new(),
                 session: None,
+                fields: BTreeMap::new(),
             }
         );
     }
@@ -1324,6 +1433,284 @@ repeatable = ["attempt"]
             serde_json::from_str(&std::fs::read_to_string(&seen).expect("captured"))
                 .expect("valid JSON");
         assert_eq!(request["settings"], serde_json::json!({"model": "fast"}));
+    }
+
+    /// A proto 2 manifest whose main kind `echoer` is a worker replying six fields beyond
+    /// the core ones, one of each type a reply field may take.
+    const MANIFEST_V2: &str = r#"
+name = "@test/echoer"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-echoer"
+exec = "bot"
+
+[[kind]]
+name = "echoer"
+role = "worker"
+main = true
+
+  [[kind.setting]]
+  name = "model"
+  type = "string"
+
+  [[kind.reply]]
+  name = "verdict"
+  type = "string"
+
+  [[kind.reply]]
+  name = "score"
+  type = "int"
+
+  [[kind.reply]]
+  name = "blocking"
+  type = "bool"
+
+  [[kind.reply]]
+  name = "spent"
+  type = "duration"
+
+  [[kind.reply]]
+  name = "tags"
+  type = "list[string]"
+
+  [[kind.reply]]
+  name = "lines"
+  type = "map[int]"
+"#;
+
+    /// [`MANIFEST_V2`] installed as `@test/echoer` under `root`, `body` its executable, and
+    /// its worker kind as the registry holds it — by `<install>.<kind>`.
+    fn v2_plugin_dir(root: &std::path::Path, body: &str) -> PluginKind {
+        let dir = root.join("@test").join("echoer");
+        std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+        std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), MANIFEST_V2).expect("manifest");
+        let exec = dir.join("bot");
+        std::fs::write(&exec, body).expect("write the plugin executable");
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let builtin = crate::factories::ProviderRegistry::builtin();
+        let (plugins, faults) = Plugins::load_from(
+            root,
+            Builtins {
+                triggers: &builtin.trigger_kinds(),
+                workers: &builtin.worker_kinds(),
+            },
+        );
+        assert!(faults.is_empty(), "fixture manifest is broken: {faults:?}");
+        plugins
+            .worker("@test/echoer.echoer")
+            .expect("the manifest declares it")
+            .clone()
+    }
+
+    /// The adversarial task, routed as a proto 2 agent's is.
+    fn v2_task(root: &std::path::Path) -> WorkerTask {
+        let mut task = adversarial_task(root);
+        task.worker_kind = "@test/echoer.echoer".to_string();
+        task
+    }
+
+    /// Every declared reply field of [`MANIFEST_V2`] at `fields`' value, or its zero.
+    fn v2_fields(fields: &[(&str, Value)]) -> BTreeMap<String, Value> {
+        let mut all = BTreeMap::from([
+            ("verdict".to_string(), Value::Str(String::new())),
+            ("score".to_string(), Value::Int(0)),
+            ("blocking".to_string(), Value::Bool(false)),
+            ("spent".to_string(), Value::Duration(0)),
+            ("tags".to_string(), Value::List(Vec::new())),
+            ("lines".to_string(), Value::Map(BTreeMap::new())),
+        ]);
+        for (name, value) in fields {
+            all.insert(name.to_string(), value.clone());
+        }
+        all
+    }
+
+    #[test]
+    fn a_proto_2_finished_envelope_carries_its_text_and_typed_reply_fields() {
+        // The reply half of the proto 2 wire: `text` verbatim — multi-line, wide glyphs,
+        // quotes — and each declared field typed as the manifest declares it, a duration
+        // as its milliseconds and a map with a wide-glyph key; the two left out read as
+        // their zero, and an undeclared member is ignored rather than refused.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let decl = v2_plugin_dir(
+            tmp.path(),
+            &answering(
+                r#"{"outcome":"finished","proto":2,"turns":2,"text":"LGTM — デプロイ ok\n  \"quoted\" second line","fields":{"verdict":"approve","score":-4,"spent":90000,"tags":["ünï","日本"],"lines":{"src/デプロイ.rs":12},"extra":{"nested":true}}}"#,
+            ),
+        );
+        assert_eq!(
+            worker(&decl)
+                .run(&v2_task(tmp.path()))
+                .expect("the plugin answers"),
+            RunOutcome::Finished {
+                turns: Some(2),
+                cost: None,
+                tokens: None,
+                text: "LGTM — デプロイ ok\n  \"quoted\" second line".to_string(),
+                session: None,
+                fields: v2_fields(&[
+                    ("verdict", Value::Str("approve".into())),
+                    ("score", Value::Int(-4)),
+                    ("spent", Value::Duration(90_000)),
+                    (
+                        "tags",
+                        Value::List(vec![Value::Str("ünï".into()), Value::Str("日本".into())]),
+                    ),
+                    (
+                        "lines",
+                        Value::Map(BTreeMap::from([(
+                            "src/デプロイ.rs".to_string(),
+                            Value::Int(12),
+                        )])),
+                    ),
+                ]),
+            }
+        );
+
+        // The floor: a bare envelope is every declared field at its zero and no text.
+        let bare = tempfile::tempdir().expect("tempdir");
+        let decl = v2_plugin_dir(
+            bare.path(),
+            &answering(r#"{"outcome":"finished","proto":2}"#),
+        );
+        assert_eq!(
+            worker(&decl)
+                .run(&v2_task(bare.path()))
+                .expect("the plugin answers"),
+            RunOutcome::Finished {
+                turns: None,
+                cost: None,
+                tokens: None,
+                text: String::new(),
+                session: None,
+                fields: v2_fields(&[]),
+            }
+        );
+    }
+
+    #[test]
+    fn a_proto_1_envelope_carries_no_text_and_no_fields() {
+        // Proto 2 adds to the wire; it does not reach back into proto 1, where `text` and
+        // `fields` are unknown members the tolerance rule ignores.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let decl = plugin_dir(
+            tmp.path(),
+            &answering(r#"{"outcome":"finished","proto":1,"text":"hello","fields":{"score":4}}"#),
+        );
+        assert_eq!(
+            worker(&decl)
+                .run(&adversarial_task(tmp.path()))
+                .expect("the plugin answers"),
+            RunOutcome::finished()
+        );
+    }
+
+    #[test]
+    fn a_reply_field_of_the_wrong_type_is_a_malformed_envelope_naming_it() {
+        // Never a silent coercion: a string where an int belongs, a fraction, an int out
+        // of an int's range, a list holding a non-string, a negative duration, a bool
+        // spelled as text — and a whole document where a number belongs, which the fault
+        // quotes cut short.
+        let long = "x".repeat(500);
+        let cases = [
+            ("score", r#""4""#.to_string(), "int"),
+            ("score", "4.5".to_string(), "int"),
+            ("score", "18446744073709551615".to_string(), "int"),
+            ("tags", r#"["ok",3]"#.to_string(), "list[string]"),
+            ("spent", "-1".to_string(), "duration"),
+            ("blocking", r#""true""#.to_string(), "bool"),
+            ("score", format!(r#"{{"pad":"{long}"}}"#), "int"),
+        ];
+        for (at, (field, json, declared)) in cases.into_iter().enumerate() {
+            let root = tempfile::tempdir().expect("tempdir");
+            let decl = v2_plugin_dir(
+                root.path(),
+                &answering(&format!(
+                    r#"{{"outcome":"finished","proto":2,"text":"fine","fields":{{"{field}":{json}}}}}"#
+                )),
+            );
+            match worker(&decl).run(&v2_task(root.path())) {
+                Err(WorkerError::Unavailable(sentence)) => {
+                    assert!(
+                        sentence.starts_with(
+                            "worker kind `echoer` is provided by plugin `@test/echoer`: \
+                             it wrote a malformed outcome envelope: "
+                        ),
+                        "case {at}: {sentence}"
+                    );
+                    assert!(
+                        sentence.contains(&format!("reply field `{field}`"))
+                            && sentence.ends_with(&format!("its manifest declares it {declared}")),
+                        "case {at} names the field and its type: {sentence}"
+                    );
+                    assert!(
+                        sentence.chars().count() < 260,
+                        "case {at} quotes a clipped value: {sentence}"
+                    );
+                }
+                other => panic!("case {at} must be a malformed envelope, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn text_and_fields_beside_an_outcome_that_did_not_finish_are_not_read() {
+        // A reply's text and fields are a finished run's: beside `unfinished` they are not
+        // even read, so a field of the wrong type there is no fault.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let decl = v2_plugin_dir(
+            tmp.path(),
+            &answering(
+                r#"{"outcome":"unfinished","proto":2,"text":"partial","fields":{"score":"x"}}"#,
+            ),
+        );
+        assert_eq!(
+            worker(&decl)
+                .run(&v2_task(tmp.path()))
+                .expect("the plugin answers"),
+            RunOutcome::Unfinished
+        );
+    }
+
+    #[test]
+    fn a_proto_2_request_names_the_kind_as_its_manifest_does() {
+        // afkd routes a proto 2 kind as `<install>.<kind>`, which is no name of the
+        // plugin's: the request carries the manifest's own `echoer`, as an action's `call`
+        // carries the action's own name.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let seen = tmp.path().join("request.json");
+        let decl = v2_plugin_dir(
+            tmp.path(),
+            &format!(
+                "#!/bin/sh\nhead -n 1 > '{}'\nprintf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2}}'\n",
+                seen.display()
+            ),
+        );
+        worker(&decl)
+            .run(&v2_task(tmp.path()))
+            .expect("the plugin answers");
+        let request: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&seen).expect("captured"))
+                .expect("valid JSON");
+        assert_eq!(request["proto"], 2);
+        assert_eq!(request["task"]["worker_kind"], "echoer");
+    }
+
+    #[test]
+    fn a_send_that_did_not_finish_reads_every_declared_field_at_its_zero() {
+        // What the engine reads for a failed send's extra fields: every one the manifest
+        // declares, at its type's zero — and nothing for a proto 1 kind, which declares
+        // none.
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let decl = v2_plugin_dir(tmp.path(), &answering("{}"));
+        assert_eq!(
+            worker(&decl).blank_reply_fields("@test/echoer.echoer"),
+            v2_fields(&[])
+        );
+        let v1 = tempfile::tempdir().expect("tempdir");
+        let decl = plugin_dir(v1.path(), &answering("{}"));
+        assert!(worker(&decl).blank_reply_fields("linear-bot").is_empty());
     }
 
     /// One `KEY value? block?` settings statement, at line 0.

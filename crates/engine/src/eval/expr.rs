@@ -125,15 +125,26 @@ impl Evaluator<'_, '_> {
                     "duration" => Val::Duration(result.duration_ms),
                     _ => return Err(frame.fault(format!("a call's result has no field {name}"))),
                 },
-                Val::Reply(reply) => match name.as_str() {
+                Val::Reply(mut reply) => match name.as_str() {
                     "ok" => Val::Bool(reply.ok),
                     "text" => Val::Str(reply.text),
                     "duration" => Val::Duration(reply.duration_ms),
                     "error" => Val::Str(reply.error),
-                    "cost" => Val::Str(reply.cost),
-                    "turns" => Val::Int(reply.turns),
-                    "session" => Val::Str(reply.session),
-                    _ => return Err(frame.fault(format!("an agent's reply has no field {name}"))),
+                    // A plugin kind's own field before the compiled-in kinds' extras, so
+                    // a manifest's `turns` is the plugin's and not afkd's zero.
+                    _ => match reply.fields.remove(name) {
+                        Some(value) => value,
+                        None => match name.as_str() {
+                            "cost" => Val::Str(reply.cost),
+                            "turns" => Val::Int(reply.turns),
+                            "session" => Val::Str(reply.session),
+                            _ => {
+                                return Err(
+                                    frame.fault(format!("an agent's reply has no field {name}"))
+                                )
+                            }
+                        },
+                    },
                 },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
                 other => {

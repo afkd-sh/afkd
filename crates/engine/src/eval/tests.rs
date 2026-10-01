@@ -44,7 +44,7 @@ use crate::testutil::{
     RecordingWorker, Tick,
 };
 use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, TraceSink};
-use crate::worker::RunOutcome;
+use crate::worker::{RunOutcome, WorkerError};
 
 use super::frame::Frame;
 use super::value::shell_quote;
@@ -53,7 +53,8 @@ use super::{Evaluator, Fault, Seams};
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
 /// pre-run hook `on_claim` and post-run hooks `on_done` and `on_fail`, each passed the run
-/// and the card, and the post-run ones the outcome too.
+/// and the card, and the post-run ones the outcome too. Its worker kind `scorer` replies
+/// four fields beyond the core ones, one of them a `turns` of its own.
 struct Kanban(PluginSchema);
 
 impl Kanban {
@@ -75,10 +76,31 @@ impl Kanban {
             claims: true,
             ..KindSchema::default()
         };
+        let scorer = KindSchema {
+            reply: BTreeMap::from([
+                ("verdict".into(), ValueType::string()),
+                (
+                    "score".into(),
+                    ValueType::Int {
+                        min: i64::MIN,
+                        max: i64::MAX,
+                    },
+                ),
+                (
+                    "turns".into(),
+                    ValueType::Int {
+                        min: i64::MIN,
+                        max: i64::MAX,
+                    },
+                ),
+                ("tags".into(), ValueType::list(ValueType::string())),
+            ]),
+            ..KindSchema::default()
+        };
         Self(PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card)]),
-            workers: BTreeMap::new(),
+            workers: BTreeMap::from([("scorer".into(), scorer)]),
             ..PluginSchema::default()
         })
     }
@@ -2128,6 +2150,7 @@ fn finished(
         tokens: None,
         text: text.to_string(),
         session: session.map(str::to_string),
+        fields: BTreeMap::new(),
     }
 }
 
@@ -2411,6 +2434,7 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
         tokens: Some(1000),
         text: String::new(),
         session: None,
+        fields: BTreeMap::new(),
     });
     h.worker.push(RunOutcome::Finished {
         turns: Some(1),
@@ -2418,6 +2442,7 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
         tokens: Some(24_885),
         text: String::new(),
         session: None,
+        fields: BTreeMap::new(),
     });
     let facts = h.facts(&h.ctx());
     assert_eq!(facts.outcome, Signal::Proceed);
@@ -2486,6 +2511,117 @@ fn reply_cost_and_turns_read_as_the_runs_cost_and_turns() {
         let v1 = run_ref::substitute("echo '@{run:cost}' '@{run:turns}'", &facts);
         assert_eq!(h.commands.seen(), [v1], "{cost:?} {turns:?}");
     }
+}
+
+/// `site` running `body` beside a `@test/kanban` scorer agent.
+fn scorer_program(body: &str) -> String {
+    service(
+        body,
+        "\nscorer :: agent(kanban.scorer) {\n  timeout 5m\n}\n",
+    )
+    .replacen(
+        "package main\n",
+        "package main\n\nimport \"@test/kanban\"\n",
+        1,
+    )
+}
+
+/// `@test/kanban`'s scorer fields as a send that did not finish reads them.
+fn scorer_blanks() -> BTreeMap<String, Value> {
+    BTreeMap::from([
+        ("verdict".into(), Value::Str(String::new())),
+        ("score".into(), Value::Int(0)),
+        ("turns".into(), Value::Int(0)),
+        ("tags".into(), Value::List(Vec::new())),
+    ])
+}
+
+/// A plugin kind's reply reads the fields its manifest declares as the plugin reported
+/// them, a `turns` of its own over afkd's, beside its `text` and the compiled-in extras.
+#[test]
+fn a_plugin_replys_declared_fields_read_as_reported() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        &scorer_program(
+            "r := scorer <- \"score it\"\n$ echo #{r.text} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)} #{r.tags[1]} #{r.cost}",
+        ),
+    )]);
+    h.worker.push(RunOutcome::Finished {
+        turns: Some(9),
+        cost: None,
+        tokens: None,
+        text: "LGTM — デプロイ ok\nsecond line".into(),
+        session: None,
+        fields: BTreeMap::from([
+            ("verdict".into(), Value::Str("approve ✓".into())),
+            ("score".into(), Value::Int(-4)),
+            ("turns".into(), Value::Int(3)),
+            (
+                "tags".into(),
+                Value::List(vec![Value::Str("ünï".into()), Value::Str("日本".into())]),
+            ),
+        ]),
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.worker.tasks()[0].worker_kind, "@test/kanban.scorer");
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'LGTM — デプロイ ok\nsecond line' 'approve ✓' '-4' '3' '2' '日本' '$0.00'"]
+    );
+}
+
+/// A plugin kind's send that did not finish reads every declared field at its type's
+/// zero, as its core fields read empty: no reply, a worker fault, the deadline.
+#[test]
+fn a_plugin_reply_that_did_not_finish_reads_its_declared_fields_at_zero() {
+    let program = scorer_program(
+        "r := scorer <- \"score it\"\n$ echo #{r.ok} #{r.error} #{r.verdict} #{r.score} #{r.turns} #{len(r.tags)}",
+    );
+    let ends: [(Result<RunOutcome, WorkerError>, &str); 3] = [
+        (Ok(RunOutcome::NoReply), "no reply"),
+        (
+            Err(WorkerError::Unavailable(
+                "it wrote a malformed outcome envelope".into(),
+            )),
+            "it wrote a malformed outcome envelope",
+        ),
+        (Ok(RunOutcome::CutShort), "timed out after 5m"),
+    ];
+    for (end, error) in ends {
+        let h = Harness::files(&[("daemon.afkd", &program)]);
+        h.worker
+            .set_blank_reply_fields("@test/kanban.scorer", scorer_blanks());
+        match end {
+            Ok(outcome) => h.worker.push(outcome),
+            Err(fault) => h.worker.push_error(fault),
+        }
+        assert_eq!(h.run(), Signal::Proceed, "{error}");
+        assert_eq!(
+            h.commands.seen(),
+            [format!("echo 'false' '{error}' '' '0' '0' '0'")]
+        );
+    }
+}
+
+/// A field the plugin's manifest does not declare is no field of its reply: it faults
+/// at run time as a compiled-in reply's unknown field does.
+#[test]
+fn a_plugin_reply_has_no_undeclared_field() {
+    let program = scorer_program("r := scorer <- \"score it\"\n$ echo #{r.verdikt}");
+    let h = Harness::files(&[("daemon.afkd", &program)]);
+    h.worker.push(RunOutcome::Finished {
+        turns: None,
+        cost: None,
+        tokens: None,
+        text: String::new(),
+        session: None,
+        fields: scorer_blanks(),
+    });
+    assert_eq!(
+        h.run(),
+        h.fault("r.verdikt", "an agent's reply has no field verdikt")
+    );
+    assert!(h.commands.seen().is_empty());
 }
 
 // --- §14 std functions -----------------------------------------------------------------

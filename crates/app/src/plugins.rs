@@ -475,20 +475,22 @@ impl PluginKind {
         }
     }
 
-    /// Trigger kind `kind` of proto 2 plugin `name`, read off its typed `schema`: every
-    /// key afkd checks it against (§13.8's claim keys included) but its hook slots, which
-    /// are code rather than settings, a `list` key repeatable and a `duration` one a
-    /// duration. It declares no nested block and no host requirement, and a v2 config's
-    /// checker has already typed its block.
-    fn v2_trigger(
+    /// Trigger kind — or, when `worker`, worker kind — `kind` of proto 2 plugin `name`,
+    /// read off its typed `schema`: every key afkd checks it against (§13.8's claim keys or
+    /// §9.1's common agent keys included) but its hook slots, which are code rather than
+    /// settings, a `list` key repeatable and a `duration` one a duration. It declares no
+    /// nested block and no host requirement, and a v2 config's checker has already typed
+    /// its block.
+    fn v2_kind(
         name: &str,
         kind: &str,
         exec: &Path,
         decl: &afkd_lang::schema::KindSchema,
         schema: &Arc<afkd_lang::PluginSchema>,
+        worker: bool,
     ) -> Self {
         use afkd_lang::ValueType;
-        let checked = afkd_lang::schema::plugin_kind(decl, false);
+        let checked = afkd_lang::schema::plugin_kind(decl, worker);
         let keys: Vec<_> = checked
             .settings
             .keys
@@ -571,6 +573,9 @@ pub(crate) struct Plugins {
     /// v1 config is checked against) they are not part of.
     v2_triggers: BTreeMap<String, PluginKind>,
     workers: BTreeMap<String, PluginKind>,
+    /// The proto 2 plugins' worker kinds, keyed `<install>.<kind>` — `v2_triggers`' twin,
+    /// apart from `workers` for the same reason.
+    v2_workers: BTreeMap<String, PluginKind>,
     /// The commands the installed providers supply (ADR-0082, amending §3), keyed
     /// `(plugin, verb)`. A **tuple** key rather than a joined string: a scoped plugin
     /// name already contains `/`, so any separator would be ambiguous — and unlike a
@@ -892,9 +897,9 @@ impl Plugins {
     /// the rules every manifest shares: its typed tables read by [`manifest_v2::read`].
     ///
     /// A v2 config's checker reaches its kinds through [`Self::lang_schemas`], in the
-    /// plugin's own namespace, and a provider's trigger kinds are registered under
-    /// `<install>.<kind>` for the lowered service to run — so there is no cross-plugin kind
-    /// collision to refuse, and two plugins may share a leaf.
+    /// plugin's own namespace, and a provider's trigger and worker kinds are registered
+    /// under `<install>.<kind>` for the lowered service and agent to run — so there is no
+    /// cross-plugin kind collision to refuse, and two plugins may share a leaf.
     fn load_v2(
         &mut self,
         dir: &Path,
@@ -932,7 +937,13 @@ impl Plugins {
             for (kind, decl) in &schema.triggers {
                 self.v2_triggers.insert(
                     format!("{install}.{kind}"),
-                    PluginKind::v2_trigger(name, kind, exec, decl, &schema),
+                    PluginKind::v2_kind(name, kind, exec, decl, &schema, false),
+                );
+            }
+            for (kind, decl) in &schema.workers {
+                self.v2_workers.insert(
+                    format!("{install}.{kind}"),
+                    PluginKind::v2_kind(name, kind, exec, decl, &schema, true),
                 );
             }
         }
@@ -1073,9 +1084,10 @@ impl Plugins {
             .or_else(|| self.v2_triggers.get(kind))
     }
 
-    /// The plugin-provided worker kind `kind`, if one provides it.
+    /// The plugin-provided worker kind `kind`, if one provides it: a proto 1 kind by its
+    /// name, a proto 2 one as `<install>.<kind>`.
     pub(crate) fn worker(&self, kind: &str) -> Option<&PluginKind> {
-        self.workers.get(kind)
+        self.workers.get(kind).or_else(|| self.v2_workers.get(kind))
     }
 
     /// The command `verb` plugin `name` supplies, if it declares one (ADR-0082,
@@ -2097,7 +2109,7 @@ durations = ["refresh"]
     }
 
     #[test]
-    fn a_proto_2_provider_is_discovered_with_its_schema_and_registers_its_triggers_by_install() {
+    fn a_proto_2_provider_is_discovered_with_its_schema_and_registers_its_kinds_by_install() {
         let tmp = tempfile::tempdir().expect("tempdir");
         plant(
             tmp.path(),
@@ -2126,7 +2138,8 @@ durations = ["refresh"]
             .expect("a proto 2 manifest has a schema");
         assert_eq!(schema.main.as_deref(), Some("card"));
         // Its kinds live in its own namespace, never in the v1 registry: a trigger kind is
-        // reached as the `<install>.<kind>` a lowered v2 service names, never bare.
+        // reached as the `<install>.<kind>` a lowered v2 service names, a worker kind as the
+        // one a lowered v2 agent names, never bare.
         assert!(plugins.trigger("card").is_none() && plugins.worker("fast").is_none());
         assert_eq!(
             plugins.trigger_kinds().count(),
@@ -2158,6 +2171,30 @@ durations = ["refresh"]
         assert!(
             plugins.trigger("@acme/kanban.fast").is_none(),
             "a worker is no trigger"
+        );
+
+        assert_eq!(
+            plugins.worker_kinds().count(),
+            0,
+            "nothing in the v1 listing"
+        );
+        let fast = plugins
+            .worker("@acme/kanban.fast")
+            .expect("the worker kind, by install");
+        assert_eq!(
+            (fast.plugin.as_str(), fast.kind.as_str(), fast.proto),
+            ("@acme/kanban", "fast", PROTO_V2)
+        );
+        assert_eq!(fast.exec, tmp.path().join("@acme/kanban/afkd-kanban"));
+        assert_eq!(fast.schema.as_deref(), Some(schema));
+        // Its own key and afkd's common agent keys, as the checker judges its block.
+        let allowed = fast.root().allowed();
+        for key in ["tier", "timeout", "skills", "session"] {
+            assert!(allowed.contains(&key), "{key} in {allowed:?}");
+        }
+        assert!(
+            plugins.worker("@acme/kanban.card").is_none(),
+            "a trigger is no worker"
         );
     }
 

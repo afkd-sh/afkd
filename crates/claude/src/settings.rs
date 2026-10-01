@@ -255,6 +255,7 @@ mod tests {
             // the provider never reads it, so it stays empty in these settings tests.
             skills: Vec::new(),
             settings: SettingsTree::from_entries(entries),
+            plugin_settings: Vec::new(),
         }
     }
 

@@ -3195,6 +3195,7 @@ mod surface {
             timeout,
             skills,
             settings,
+            plugin_settings,
         } = ag;
         vec![
             excused(
@@ -3215,6 +3216,12 @@ mod surface {
                 &[ops::SKILL_ADDED, ops::SKILL_REMOVED, ops::SKILL_REORDERED],
             ),
             by(settings, &[ops::AGENT_SETTING]),
+            excused(
+                plugin_settings,
+                "a v2 plugin agent's typed settings: no v1 config spells a plugin agent, so \
+                 the generator — which renders v1 — never fills one. Lowering writes the \
+                 same keys into `settings` too, so an edit to one is drift through it",
+            ),
         ]
     }
 

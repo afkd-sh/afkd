@@ -734,14 +734,17 @@ pub(crate) enum AgentEnd {
     },
 }
 
-/// A v2 send ([`Interpreter::send`]): how its agent ended, the send's span, and the
-/// usage its envelope reported.
+/// A v2 send ([`Interpreter::send`]): how its agent ended, the send's span, the usage
+/// its envelope reported, and what its kind's extra reply fields read if it did not
+/// finish.
 pub(crate) struct Sent {
     pub(crate) end: AgentEnd,
     pub(crate) elapsed: Duration,
     pub(crate) cost: f64,
     pub(crate) turns: Option<u32>,
     pub(crate) tokens: Option<u64>,
+    /// [`Worker::blank_reply_fields`] of the agent's kind; empty for an unknown agent.
+    pub(crate) blank_fields: BTreeMap<String, afkd_lang::Value>,
 }
 
 /// Whether the service `name` a lifecycle action addresses — as a family base when
@@ -1025,12 +1028,19 @@ impl<'a> Interpreter<'a> {
             end = ended;
             flow
         });
+        let blank_fields = self
+            .agents
+            .iter()
+            .find(|a| a.name == agent)
+            .map(|a| self.worker.blank_reply_fields(&a.worker_kind))
+            .unwrap_or_default();
         Sent {
             end,
             elapsed,
             cost: flow.cost,
             turns: flow.turns,
             tokens: flow.tokens,
+            blank_fields,
         }
     }
 
@@ -2644,6 +2654,7 @@ mod tests {
             timeout: Duration::from_millis(20),
             skills: Vec::new(),
             settings: Default::default(),
+            plugin_settings: Vec::new(),
         }];
         let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
         let skill_prep = SkillPrep::default();
@@ -2704,6 +2715,7 @@ mod tests {
             timeout: Duration::from_secs(3600),
             skills: vec!["code/review".into()],
             settings: Default::default(),
+            plugin_settings: Vec::new(),
         }];
         let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
         // The wiring's skill-prep config: one root, the test-worker kind's opaque
@@ -5806,6 +5818,7 @@ mod tests {
             tokens: None,
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         p.worker.push(RunOutcome::Finished {
             turns: Some(1),
@@ -5813,6 +5826,7 @@ mod tests {
             tokens: None,
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         p.workflows.push(Workflow {
             name: "build".into(),
@@ -5854,6 +5868,7 @@ mod tests {
             tokens: Some(100),
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         p.worker.push(RunOutcome::Finished {
             turns: Some(3),
@@ -5861,6 +5876,7 @@ mod tests {
             tokens: Some(250),
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         let facts = p.interp().run_collecting(
             &[
@@ -5889,6 +5905,7 @@ mod tests {
             tokens: Some(500),
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         p.worker.push(RunOutcome::Finished {
             turns: None,
@@ -5896,6 +5913,7 @@ mod tests {
             tokens: None,
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         let facts = p.interp().run_collecting(
             &[
@@ -5923,6 +5941,7 @@ mod tests {
             tokens: Some(42),
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         // The second agent does not finish ⇒ the body faults before a third runs.
         p.worker.push(RunOutcome::Unfinished);
@@ -6047,6 +6066,7 @@ mod tests {
             tokens: None,
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         let joined = p.narrated(&[run_agent("coder", Prompt::Empty)]).join("\n");
         assert!(joined.contains("[RUN] run_agent: coder"), "{joined}");
@@ -6069,6 +6089,7 @@ mod tests {
                     tokens: Some(1234),
                     text: String::new(),
                     session: None,
+                    fields: BTreeMap::new(),
                 },
                 "(3 turns, 0ms, 1234 tok, $0.05)",
             ),
@@ -6079,6 +6100,7 @@ mod tests {
                     tokens: None,
                     text: String::new(),
                     session: None,
+                    fields: BTreeMap::new(),
                 },
                 "(3 turns, 0ms, $0.05)",
             ),
@@ -6089,6 +6111,7 @@ mod tests {
                     tokens: None,
                     text: String::new(),
                     session: None,
+                    fields: BTreeMap::new(),
                 },
                 "(3 turns, 0ms)",
             ),
@@ -6099,6 +6122,7 @@ mod tests {
                     tokens: None,
                     text: String::new(),
                     session: None,
+                    fields: BTreeMap::new(),
                 },
                 "(0ms)",
             ),
@@ -6214,6 +6238,7 @@ mod tests {
             timeout: Duration::from_millis(20),
             skills: Vec::new(),
             settings: Default::default(),
+            plugin_settings: Vec::new(),
         }];
         let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
         let skill_prep = SkillPrep::default();

@@ -57,6 +57,9 @@ pub(crate) struct Reply {
     pub(crate) turns: i64,
     /// The conversation id; empty on a cold start.
     pub(crate) session: String,
+    /// A plugin kind's fields beyond the core ones, as its manifest types them; empty
+    /// for a compiled-in kind.
+    pub(crate) fields: BTreeMap<String, Val>,
 }
 
 impl Val {

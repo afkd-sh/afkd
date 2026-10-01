@@ -14,6 +14,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use afkd_lang::Value;
 use thiserror::Error;
 
 use crate::inbox::Inbox;
@@ -321,6 +322,9 @@ pub enum RunOutcome {
         /// The id of the conversation the run resumed or created under the agent's
         /// `session` key; `None` on a cold start.
         session: Option<String>,
+        /// A plugin kind's reply fields beyond the core ones, typed by its manifest;
+        /// empty for a compiled-in kind.
+        fields: BTreeMap<String, Value>,
     },
     /// The run stopped short of completion under a provider-specific bound
     /// (e.g. a turn or budget limit) without faulting.
@@ -341,7 +345,7 @@ pub enum RunOutcome {
 
 impl RunOutcome {
     /// A metadata-agnostic [`RunOutcome::Finished`] (no turns, no cost, no tokens, no
-    /// text, no session) — the value the many call sites that only care *that* a run
+    /// text, no session, no reply fields) — the value the many call sites that only care *that* a run
     /// finished (mocks, tests, the classify-success arm before it reads the envelope)
     /// construct, so they need not spell the empty fields.
     pub fn finished() -> Self {
@@ -351,6 +355,7 @@ impl RunOutcome {
             tokens: None,
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         }
     }
 }
@@ -385,6 +390,15 @@ pub enum WorkerError {
 pub trait Worker {
     /// Run one unit of work.
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError>;
+
+    /// The value each extra reply field of `worker_kind` reads on a send that did not
+    /// finish — every field a [`RunOutcome::Finished`] of that kind carries, at its
+    /// type's zero, as a failed reply's core fields are. Empty for a kind with none,
+    /// which is every compiled-in kind.
+    fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, Value> {
+        let _ = worker_kind;
+        BTreeMap::new()
+    }
 }
 
 /// A worker that replays scripted outcomes, for tests and for driving the

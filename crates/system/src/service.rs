@@ -859,6 +859,7 @@ mod tests {
             timeout: Duration::from_secs(3600),
             skills: Vec::new(),
             settings: SettingsTree::default(),
+            plugin_settings: Vec::new(),
         }
     }
 
@@ -1886,6 +1887,7 @@ mod tests {
             tokens: Some(100),
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         mock.push(RunOutcome::Finished {
             turns: Some(3),
@@ -1893,6 +1895,7 @@ mod tests {
             tokens: Some(250),
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         });
         let agent_step = |prompt: &str| Step::RunAgent {
             name: "planner".into(),

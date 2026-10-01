@@ -902,21 +902,25 @@ pub(crate) fn companion_specs(providers: &ProviderRegistry, config: &Config) -> 
             exec: decl.exec.clone(),
             dir: installed.dir.clone(),
             proto: decl.proto,
-            settings: companion_settings(schema, &companion.settings),
+            settings: typed_settings(schema, &companion.settings),
         })
     });
     blocks.chain(installed).collect()
 }
 
-/// A v2 companion's `hello` settings (lang-v2 §16.4): what its file sets, typed by its
-/// manifest's `[config]` schema as a proto 2 action's arguments are, and the schema's
-/// default for each key it leaves out. A key with neither is omitted, and a companion with
-/// no schema gets `{}` — its file, if any, was warned about and ignored.
+/// A proto 2 plugin's settings as JSON: what is `written`, typed by `schema` as a proto 2
+/// action's arguments are, and the schema's default for each key it leaves out. A key with
+/// neither is omitted, and so is a written key the schema does not hold; no schema gives
+/// `{}`.
+///
+/// Two callers: a v2 companion's `hello` settings (lang-v2 §16.4), by its manifest's
+/// `[config]` schema — a companion with none had its file warned about and ignored — and
+/// a v2 plugin agent's `run` settings (§9.1), by its kind's own keys.
 ///
 /// A written value that does not fit its key is omitted too, never a panic: the checker
-/// typed every value against the same schema and refused a jitter in a settings file, so
-/// that arm is unreachable.
-fn companion_settings(
+/// typed every value against the same schema and refused a jitter in a settings file or
+/// an agent block, so that arm is unreachable.
+fn typed_settings(
     schema: Option<&afkd_lang::schema::Schema>,
     written: &[(String, afkd_lang::ir::SettingValue)],
 ) -> serde_json::Value {
@@ -1030,6 +1034,13 @@ impl Worker for WorkerRouter {
             // (an unknown one is a ConfigError before any run). Defensive only.
             None => Ok(RunOutcome::NoReply),
         }
+    }
+
+    fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, afkd_lang::Value> {
+        self.workers
+            .get(worker_kind)
+            .map(|worker| worker.blank_reply_fields(worker_kind))
+            .unwrap_or_default()
     }
 }
 
@@ -1481,6 +1492,23 @@ fn invalid_setting(kind: &str, err: SettingsError) -> ConfigError {
     }
 }
 
+/// The keys a proto 2 worker kind's agent sends its plugin: the manifest's own, less any
+/// afkd's common agent keys shadow (§9.1) — `timeout`, `skills` and `session` are afkd's,
+/// and never cross. `None` for a proto 1 kind, whose block is a vocabulary rather than
+/// typed values.
+fn v2_agent_schema(decl: &PluginKind) -> Option<afkd_lang::schema::Schema> {
+    let kind = decl.schema.as_ref()?.workers.get(&decl.kind)?;
+    let afkd = afkd_lang::schema::worker_common();
+    Some(afkd_lang::schema::Schema::new(
+        kind.settings
+            .keys
+            .iter()
+            .filter(|key| afkd.key(&key.name).is_none())
+            .cloned()
+            .collect(),
+    ))
+}
+
 /// Build the worker router: group the agents by kind, validate+construct each
 /// kind's provider, and dispatch by kind. An unknown kind is a configuration
 /// error.
@@ -1528,18 +1556,24 @@ pub(crate) fn build_worker_router(
             // A plugin-provided kind: every agent's settings are validated against the
             // manifest (the same fault shape a built-in raises) and then **lowered** for
             // the wire, so a declared vocabulary the operator wrote reaches the plugin
-            // rather than being validated and discarded. The manifest's own host
-            // requirements join the config-wide list exactly as a factory's do — read as
-            // declared data, never asked of a running plugin. It raises no warnings: a
-            // manifest declares a vocabulary, not a model catalogue.
+            // rather than being validated and discarded. A proto 2 kind's block was typed
+            // by the checker instead, so it is lowered from those typed values as a v2
+            // companion's file is. The manifest's own host requirements join the
+            // config-wide list exactly as a factory's do — read as declared data, never
+            // asked of a running plugin. It raises no warnings: a manifest declares a
+            // vocabulary, not a model catalogue.
             WorkerProvision::Plugin(decl) => {
+                let own = v2_agent_schema(decl);
                 let mut settings = BTreeMap::new();
                 for agent in &group {
-                    validate_plugin_settings(decl, &agent.settings, &kind)?;
-                    settings.insert(
-                        agent.name.clone(),
-                        pluginworker::settings_json(decl, &agent.settings),
-                    );
+                    let json = match &own {
+                        Some(own) => typed_settings(Some(own), &agent.plugin_settings),
+                        None => {
+                            validate_plugin_settings(decl, &agent.settings, &kind)?;
+                            pluginworker::settings_json(decl, &agent.settings)
+                        }
+                    };
+                    settings.insert(agent.name.clone(), json);
                 }
                 (
                     Box::new(PluginWorker::new(
@@ -1583,6 +1617,7 @@ mod tests {
             timeout: Duration::from_secs(1),
             skills: Vec::new(),
             settings: SettingsTree::default(),
+            plugin_settings: Vec::new(),
         }
     }
 
@@ -2663,6 +2698,122 @@ mod tests {
             Err(other) => panic!("expected UnknownKind, got {other:?}"),
             Ok(_) => panic!("an unknown worker kind must be refused"),
         }
+    }
+
+    #[test]
+    fn build_worker_router_runs_a_v2_plugin_agent_with_typed_settings() {
+        // A proto 2 worker kind is routed by `<install>.<kind>`, as the lowered agent names
+        // it, and its agent's settings reach the plugin typed as the manifest declares them:
+        // an enum as its word, an int and a bool as themselves, a duration as milliseconds,
+        // a list and a map, a wide-glyph string; an unwritten key its default, an unwritten
+        // one with none left out. The manifest's own `timeout` and `session` are shadowed by
+        // afkd's common agent keys, so neither crosses — not even the `session` the agent
+        // wrote, which is afkd's.
+        use afkd_lang::Value;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let dir = tmp.path().join("@acme/echoer");
+        std::fs::create_dir_all(&dir).expect("plugin dir");
+        let setting = |name: &str, ty: &str| format!("[[kind.setting]]\nname = \"{name}\"\n{ty}\n");
+        std::fs::write(
+            dir.join("afkd-plugin.toml"),
+            [
+                "name = \"@acme/echoer\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
+                 source = \"/srv/echoer\"\nexec = \"bin/echoer\"\n\
+                 [[kind]]\nname = \"echoer\"\nrole = \"worker\"\nmain = true\n",
+                &setting("model", "type = \"string\""),
+                &setting("tier", "type = \"enum\"\nvalues = [\"small\", \"large\"]"),
+                &setting("max_words", "type = \"int\""),
+                &setting("strict", "type = \"bool\""),
+                &setting("budget", "type = \"duration\"\ndefault = \"30s\""),
+                &setting("allow", "type = \"list[string]\""),
+                &setting("limits", "type = \"map[int]\""),
+                &setting("note", "type = \"string\""),
+                &setting("timeout", "type = \"string\""),
+                &setting("session", "type = \"string\""),
+                "[[kind.reply]]\nname = \"score\"\ntype = \"int\"\n",
+            ]
+            .concat(),
+        )
+        .expect("manifest");
+        std::fs::create_dir_all(dir.join("bin")).expect("bin dir");
+        let seen = tmp.path().join("request.json");
+        let exec = dir.join("bin/echoer");
+        std::fs::write(
+            &exec,
+            format!(
+                "#!/bin/sh\nhead -n 1 > '{}'\n\
+                 printf '%s\\n' '{{\"outcome\":\"finished\",\"proto\":2,\"fields\":{{\"score\":7}}}}'\n",
+                seen.display()
+            ),
+        )
+        .expect("exec");
+        std::fs::set_permissions(&exec, std::os::unix::fs::PermissionsExt::from_mode(0o755))
+            .expect("chmod");
+        let (plugins, faults) = ProviderRegistry::load_plugins_from(tmp.path());
+        assert!(faults.is_empty(), "{faults:?}");
+        let providers = ProviderRegistry::with_plugins(plugins);
+
+        let text = |t: &str| Value::Str(t.into());
+        let reviewer = Agent {
+            plugin_settings: vec![
+                ("model".into(), SettingValue::Value(text("fast — 速い"))),
+                ("tier".into(), SettingValue::Word("large".into())),
+                ("max_words".into(), SettingValue::Value(Value::Int(40))),
+                ("strict".into(), SettingValue::Value(Value::Bool(true))),
+                (
+                    "allow".into(),
+                    SettingValue::Value(Value::List(vec![text("src/**"), text("ドキュメント")])),
+                ),
+                (
+                    "limits".into(),
+                    SettingValue::Value(Value::Map(BTreeMap::from([
+                        ("files".into(), Value::Int(12)),
+                        ("lines".into(), Value::Int(4000)),
+                    ]))),
+                ),
+                ("session".into(), SettingValue::Word("shared".into())),
+            ],
+            ..agent("reviewer", "@acme/echoer.echoer", 4)
+        };
+        let groups = ChildProcessGroups::new();
+        let (router, _reqs, _warns) = build_worker_router(&providers, &[reviewer], &groups)
+            .unwrap_or_else(|e| panic!("a v2 plugin agent routes: {e:?}"));
+
+        let task = WorkerTask::new("reviewer", "@acme/echoer.echoer", "review", tmp.path());
+        assert_eq!(
+            router.run(&task).expect("the plugin answers"),
+            RunOutcome::Finished {
+                turns: None,
+                cost: None,
+                tokens: None,
+                text: String::new(),
+                session: None,
+                fields: BTreeMap::from([("score".into(), Value::Int(7))]),
+            }
+        );
+        let request: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&seen).expect("captured"))
+                .expect("valid JSON");
+        assert_eq!(
+            request["settings"],
+            serde_json::json!({
+                "model": "fast — 速い",
+                "tier": "large",
+                "max_words": 40,
+                "strict": true,
+                // Unwritten, so its default.
+                "budget": 30000,
+                "allow": ["src/**", "ドキュメント"],
+                "limits": {"files": 12, "lines": 4000},
+            })
+        );
+        assert_eq!(request["task"]["worker_kind"], "echoer");
+        // The router answers a failed send's extra fields for the kind it routes.
+        assert_eq!(
+            router.blank_reply_fields("@acme/echoer.echoer"),
+            BTreeMap::from([("score".into(), Value::Int(0))])
+        );
+        assert!(router.blank_reply_fields("claude").is_empty());
     }
 
     #[test]

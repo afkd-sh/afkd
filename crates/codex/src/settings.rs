@@ -133,6 +133,7 @@ mod tests {
             // `skills` is a typed core field (ADR-0017 §3), not a vendor setting.
             skills: Vec::new(),
             settings: SettingsTree::from_entries(entries),
+            plugin_settings: Vec::new(),
         }
     }
 

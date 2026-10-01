@@ -1,8 +1,11 @@
 //! Agent sends (lang-v2 §9.3): `agent <- prompt`, run as the interpreter's own
 //! `run_agent`, its outcome a reply (`afkd.Reply` or a kind's reply type).
 
+use std::collections::BTreeMap;
+
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr};
+use afkd_lang::Value;
 
 use super::frame::Frame;
 use super::value::{dollars, Reply, Val};
@@ -40,6 +43,7 @@ impl Evaluator<'_, '_> {
                         cost,
                         text,
                         session,
+                        fields,
                         ..
                     }),
                 ..
@@ -53,6 +57,7 @@ impl Evaluator<'_, '_> {
                     cost: dollars(cost.unwrap_or(0.0)),
                     turns: i64::from(turns.unwrap_or(0)),
                     session: session.unwrap_or_default(),
+                    fields: vals(&fields),
                 })))
             }
             AgentEnd::Ran {
@@ -74,8 +79,17 @@ impl Evaluator<'_, '_> {
             cost: dollars(0.0),
             turns: 0,
             session: String::new(),
+            fields: vals(&sent.blank_fields),
         })))
     }
+}
+
+/// A kind's extra reply fields as run-time values.
+fn vals(fields: &BTreeMap<String, Value>) -> BTreeMap<String, Val> {
+    fields
+        .iter()
+        .map(|(name, value)| (name.clone(), Val::from_value(value)))
+        .collect()
 }
 
 /// Why a run that did not finish did not, in v1's narration words.

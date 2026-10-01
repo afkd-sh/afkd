@@ -12,9 +12,8 @@
 //! The **trigger protocol** legs at the bottom do run a headless supervisor, because that
 //! is the only place the whole chain is observable: a plugin's main trigger kind handing a
 //! unit over, its service running on it, and the outcome crossing back. The **worker
-//! protocol** legs (ADR-0082 §5) are written in v2 but `#[ignore]`d until "feat(app): run
-//! proto 2 worker kinds" lands: today a v2 `agent(<plugin>.<kind>)` is refused as an unknown
-//! worker kind.
+//! protocol** legs (ADR-0082 §5) do too: a v2 `agent(<plugin>.<kind>)` sent a prompt from a
+//! service, and its reply read back in the slot.
 //!
 //! Each positive assertion carries its own **negative control** in the same test: the
 //! identical config with the plugin directory absent still fails, so a pass can never be
@@ -917,10 +916,7 @@ fn run_and_read(dir: &tempfile::TempDir, needle: &str) -> String {
     log
 }
 
-// The three worker legs below wait on "feat(app): run proto 2 worker kinds".
-
 #[test]
-#[ignore = "a v2 agent(<plugin kind>) is refused as an unknown worker kind today"]
 fn a_plugin_worker_runs_an_agent_step_and_narrates_its_metadata() {
     // The card's first criterion at the surface: a config naming a plugin-provided
     // worker kind validates — and not without the plugin — then runs the agent step
@@ -947,7 +943,7 @@ fn a_plugin_worker_runs_an_agent_step_and_narrates_its_metadata() {
     let (out, err, code) = run(dir.path(), &["validate"]);
     assert_eq!(code, Some(0), "with the plugin installed: {out}{err}");
 
-    // One exchange — the worker card may reshape it.
+    // One exchange: the `run` request in, one outcome envelope out.
     plant_exec(
         dir.path(),
         "#!/bin/sh\n\
@@ -985,7 +981,6 @@ fn a_plugin_worker_runs_an_agent_step_and_narrates_its_metadata() {
 }
 
 #[test]
-#[ignore = "a v2 agent(<plugin kind>) is refused as an unknown worker kind today"]
 fn a_plugin_that_outlives_its_deadline_is_cut_short() {
     // The card's second criterion, "proven by a plugin that deliberately outlives its
     // deadline": the engine's per-agent timeout — not the plugin's cooperation — ends
@@ -1000,7 +995,7 @@ fn a_plugin_that_outlives_its_deadline_is_cut_short() {
     .expect("write config");
     // The pid file is the proof the group died: the plugin records its own pid before
     // sleeping, so the test can assert afterwards that nothing of it survives. It never
-    // answers — the worker card may reshape the wire around it.
+    // answers.
     let pidfile = dir.path().join("plugin.pid");
     plant_exec(
         dir.path(),
@@ -1045,7 +1040,6 @@ fn a_plugin_that_outlives_its_deadline_is_cut_short() {
 }
 
 #[test]
-#[ignore = "a v2 agent(<plugin kind>) is refused as an unknown worker kind today"]
 fn a_broken_plugin_worker_faults_the_step_naming_the_plugin() {
     // The card's third criterion at the surface: a failure shape is an operator-facing
     // fault that names the plugin, in the service log — not a panic, and not a run
@@ -1058,7 +1052,7 @@ fn a_broken_plugin_worker_faults_the_step_naming_the_plugin() {
         plugin_worker_config(dir.path(), "5m"),
     )
     .expect("write config");
-    // No envelope at all — whatever wire the worker card settles on, this breaks it.
+    // No envelope at all.
     plant_exec(
         dir.path(),
         "#!/bin/sh\n\
@@ -1079,14 +1073,158 @@ fn a_broken_plugin_worker_faults_the_step_naming_the_plugin() {
 
     // The sentence itself reaches the operator through `status.json`'s `last_error` —
     // what the dashboard's info view shows as the service's last error, and the only
-    // surface that carries the *reason* rather than the `(no reply)` shape.
+    // surface that carries the *reason* rather than the `(no reply)` shape. The send's
+    // reply goes unused, so its failure fails the run in v2's words (lang-v2 §7.9).
     let status = std::fs::read_to_string(state_dir(dir.path()).join("status.json"))
         .expect("the daemon wrote its status");
     assert!(
-        status.contains("agent 'bot' did not finish its run")
+        status.contains("agent bot did not finish: worker kind `bot`")
             && status.contains("is provided by plugin `@local/linear`")
             && status.contains("without writing an outcome envelope"),
         "the fault names the kind, the plugin and what went wrong:\n{status}"
+    );
+}
+
+/// A proto 2 provider, `@test/echoer`, whose main kind is a **worker**: four typed
+/// settings — one with a default — and three reply fields beyond the core ones.
+const ECHOER: &str = r#"name = "@test/echoer"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://github.com/example/afkd-echoer"
+exec = "afkd-echoer"
+
+[[kind]]
+name = "echoer"
+role = "worker"
+main = true
+
+  [[kind.setting]]
+  name = "model"
+  type = "string"
+
+  [[kind.setting]]
+  name = "max_words"
+  type = "int"
+
+  [[kind.setting]]
+  name = "strict"
+  type = "bool"
+
+  [[kind.setting]]
+  name = "budget"
+  type = "duration"
+  default = "30s"
+
+  [[kind.reply]]
+  name = "verdict"
+  type = "string"
+
+  [[kind.reply]]
+  name = "score"
+  type = "int"
+
+  [[kind.reply]]
+  name = "tags"
+  type = "list[string]"
+"#;
+
+#[test]
+fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
+    let dir = dir_with_config(NEUTRAL);
+    let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
+                 max_words 40\n  strict    true\n}";
+    let config = format!(
+        r#"package main
+
+import "@test/echoer"
+
+{agent}
+
+cards :: service(interval) {{
+  work_dir "{root}"
+  every    200ms
+
+  on_run() {{
+    if sh("test ! -f ran.marker").ok {{
+      $ touch ran.marker
+      r := reviewer <- ``
+        review the デプロイ notes
+          - touched `src/{{a,b}}.rs`
+        ``
+      $ printf '%s|%s|%s|%s' #{{r.text}} #{{r.verdict}} #{{r.score}} #{{len(r.tags)}} > reply.out
+    }}
+  }}
+}}
+"#,
+        root = dir.path().display(),
+    );
+    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
+
+    // The validate leg, with its negative control first: without the plugin the import
+    // fails, and with it the agent and every read of its reply check.
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(1), "without the plugin: {out}{err}");
+    install(dir.path(), "@test/echoer", ECHOER);
+    let (out, err, code) = run(dir.path(), &["validate"]);
+    assert_eq!(code, Some(0), "with the plugin installed: {out}{err}");
+
+    // The plugin keeps its request, then answers once. Written before the daemon starts,
+    // so no exec races the write.
+    let exec = plugins_root(dir.path())
+        .join("@test/echoer")
+        .join("afkd-echoer");
+    std::fs::write(
+        &exec,
+        "#!/bin/sh\nhead -n 1 > request.json\n\
+         printf '%s\\n' '{\"outcome\":\"finished\",\"proto\":2,\
+         \"text\":\"LGTM — デプロイ ok\\nsecond line\",\
+         \"fields\":{\"verdict\":\"approve\",\"score\":4,\"extra\":\"ignored\"}}'\n",
+    )
+    .expect("write the plugin executable");
+    set_executable(&exec);
+
+    let reply = dir.path().join("reply.out");
+    let child = spawn_headless(dir.path(), &[]);
+    let landed = wait_for(&reply, Duration::from_secs(30));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let log: String = run_logs(dir.path(), "cards")
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    assert!(landed, "the slot never wrote its reply:\n{log}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    assert_eq!(
+        std::fs::read_to_string(&reply).expect("read the reply"),
+        "LGTM — デプロイ ok\nsecond line|approve|4|0",
+        "text verbatim, both reported fields typed, the unreported list empty"
+    );
+
+    let request: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("request.json")).expect("the request"),
+    )
+    .expect("the request is one JSON line");
+    assert_eq!(request["call"], "run");
+    assert_eq!(request["proto"], 2);
+    assert_eq!(
+        request["settings"],
+        serde_json::json!({"model": "fast", "max_words": 40, "strict": true, "budget": 30000}),
+        "typed as declared, the default filled in, afkd's `timeout` kept back"
+    );
+    assert_eq!(
+        request["task"]["worker_kind"], "echoer",
+        "the kind as the manifest names it, not afkd's routing key"
+    );
+    assert_eq!(
+        request["task"]["prompt"],
+        "review the デプロイ notes\n  - touched `src/{a,b}.rs`"
     );
 }
 

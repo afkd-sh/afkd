@@ -12,9 +12,9 @@
 //!
 //! - **The programs run.** The guide's trigger plugin drives a real headless daemon end
 //!   to end under the page's own manifest and config, its service's `on_done` calling the
-//!   plugin's two actions. The worker plugin and the action called from any slot wait on
-//!   runtime that has not landed: their tests are ignored, each naming the change that lands
-//!   it.
+//!   plugin's two actions, and the guide's worker plugin answers the page's agent, whose
+//!   reply the service reads. The action called from any slot waits on runtime that has
+//!   not landed: its test is ignored, naming the change that lands it.
 //! - **The transcripts are what afkd sends.** Each documented `→`/`←` line is compared as
 //!   **JSON** against the line really exchanged, with only the three measured members
 //!   masked — so a field the page invents, or one afkd adds, reds here rather than in a
@@ -564,10 +564,10 @@ fn the_documented_trigger_transcript_is_what_afkd_sends() {
 }
 
 #[test]
-#[ignore = "a v2 agent(<plugin kind>) is refused as an unknown worker kind today"]
 fn the_documented_worker_plugin_runs_an_agent_step() {
     // The worker half, same terms: the page's manifest, worker and config run a real agent
-    // step, and the one request line afkd writes is the one the page documents.
+    // step, the one request line afkd writes is the one the page documents, and the reply's
+    // `text` and declared `words` reach the service's own code.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
@@ -583,7 +583,24 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
     interpose_recorder(dir.path(), "@local/echoer", "afkd-echoer");
     std::fs::create_dir_all(dir.path().join("repo")).expect("mk the service's work dir");
 
-    let observed = run_observing(dir.path(), "repo/ran.marker");
+    // The drain waits for the reply's echo, never the guard's marker: a stop lands at the
+    // next statement, so one sent on the marker could end the run before its send.
+    let service_log = || -> String {
+        run_logs(dir.path(), "nightly")
+            .iter()
+            .filter_map(|path| std::fs::read_to_string(path).ok())
+            .collect()
+    };
+    let read = "4 words: review the デプロイ notes";
+    let daemon = spawn_headless(dir.path(), &[]);
+    let echoed = wait_until(Duration::from_secs(30), || service_log().contains(read));
+    signal_child(&daemon, libc::SIGINT);
+    let observed = wait_or_kill(daemon, Duration::from_secs(10));
+    let service_log = service_log();
+    assert!(
+        echoed,
+        "the service never read the reply's words and text:\n{service_log}"
+    );
     assert_eq!(
         observed.status.code(),
         Some(0),
@@ -598,10 +615,6 @@ fn the_documented_worker_plugin_runs_an_agent_step() {
     // Its stderr reached the **service log** under the agent's tag, exactly as the page
     // says — the run's own `run.log`, which is where a plugin author looks, not the
     // console the supervisor narrates to.
-    let service_log: String = run_logs(dir.path(), "nightly")
-        .iter()
-        .filter_map(|path| std::fs::read_to_string(path).ok())
-        .collect();
     assert!(
         service_log.contains("[reviewer:err] running reviewer in"),
         "the worker's stderr is the debug channel:\n{service_log}"
@@ -900,10 +913,10 @@ fn one_run_worker_config() -> String {
     let config = example("worker-config")
         .replace("every    1h", "every    200ms")
         .replace(
-            "    reviewer <- \"review the デプロイ notes\"",
+            "    review := reviewer <- \"review the デプロイ notes\"",
             "    if fs.is_file(\"ran.marker\") { return }\n    \
              $ touch ran.marker\n    \
-             reviewer <- \"review the デプロイ notes\"",
+             review := reviewer <- \"review the デプロイ notes\"",
         );
     assert!(
         config.contains("every    200ms") && config.contains("ran.marker"),

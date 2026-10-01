@@ -500,9 +500,11 @@ impl Lowering {
 
     fn agent(&mut self, agent: &ir::Agent) -> Agent {
         let origin = &agent.origin;
-        let (worker_kind, claude) = match &agent.kind {
-            Kind::Builtin(kind) => (kind.clone(), kind == "claude"),
-            Kind::Plugin { kind, .. } => (kind.clone(), false),
+        // A plugin kind routes as `<install>.<kind>`, exactly as a service's trigger kind
+        // does, so two plugins may share a kind name.
+        let (worker_kind, claude, plugin) = match &agent.kind {
+            Kind::Builtin(kind) => (kind.clone(), kind == "claude", false),
+            Kind::Plugin { install, kind } => (format!("{install}.{kind}"), false, true),
         };
         let mut timeout = DEFAULT_TIMEOUT;
         let mut skills = Vec::new();
@@ -547,6 +549,14 @@ impl Lowering {
             })
         };
         let settings = session_key(settings);
+        let plugin_settings = match plugin {
+            true => others
+                .entries
+                .iter()
+                .map(|setting| (setting.key.clone(), setting.value.clone()))
+                .collect(),
+            false => Vec::new(),
+        };
         Agent {
             name: origin.identity.clone(),
             namespace: namespace(origin),
@@ -555,6 +565,7 @@ impl Lowering {
             timeout,
             skills,
             settings,
+            plugin_settings,
         }
     }
 

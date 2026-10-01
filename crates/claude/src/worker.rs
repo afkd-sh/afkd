@@ -114,6 +114,7 @@ pub fn classify(stdout: &str) -> RunOutcome {
                 tokens,
                 text,
                 session: None,
+                fields: BTreeMap::new(),
             }
         }
         (Some(true), Some(sub)) if is_turn_limit(sub) => RunOutcome::Unfinished,
@@ -413,12 +414,14 @@ fn with_session(outcome: RunOutcome, id: String) -> RunOutcome {
             tokens,
             text,
             session: _,
+            fields,
         } => RunOutcome::Finished {
             turns,
             cost,
             tokens,
             text,
             session: Some(id),
+            fields,
         },
         other => other,
     }
@@ -927,6 +930,7 @@ mod tests {
                 tokens,
                 text,
                 session,
+                ..
             } => {
                 assert_eq!(turns, Some(3));
                 assert_eq!(cost, None);

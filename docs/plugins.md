@@ -206,6 +206,10 @@ main = true
   [[kind.setting]]
   name = "model"
   type = "string"
+
+  [[kind.reply]]
+  name = "words"
+  type = "int"
 ```
 
 A conf pack — no `exec`, no `build`, no kinds; its `.afkd` files are the
@@ -825,16 +829,13 @@ hooks make.
 ## The worker protocol
 
 A worker plugin is **one child per task**: afkd writes one request line to its stdin,
-reads one outcome envelope from its stdout, and closes.
-
-The runtime for a proto 2 worker kind is on its way ("feat(app): run proto 2 worker
-kinds"): until it lands, a service that sends to one is refused as an unknown worker kind,
-this section's examples are not run, and its wire may still change.
+reads one outcome envelope from its stdout, and closes. A send to your kind,
+`reply := reviewer <- prompt`, is one such task, and the envelope becomes `reply`.
 
 <!-- example: worker-transcript -->
 ```text
 → {"call":"run","proto":2,"task":{"agent_name":"reviewer","worker_kind":"echoer","prompt":"review the デプロイ notes","working_dir":"/home/you/repo","run_token":"260916-210457","extra_env":{"AFKD_SCRATCH_DIR":"/home/you/.local/state/afkd/runs/nightly/260916-210457"},"granted_dirs":[],"scratch_dir":"/home/you/.local/state/afkd/runs/nightly/260916-210457","read_only_carveouts":[],"skill_staging_dir":null,"thread":null,"service_name":"nightly"},"settings":{"model":"fast"}}
-← {"outcome":"finished","proto":2,"turns":1,"cost":0.0,"tokens":0}
+← {"outcome":"finished","proto":2,"text":"review the デプロイ notes","fields":{"words":4}}
 ```
 
 Twelve task fields cross:
@@ -842,7 +843,7 @@ Twelve task fields cross:
 | Field | What it is |
 |---|---|
 | `agent_name` | the agent as the config names it |
-| `worker_kind` | your kind, so one executable can serve several |
+| `worker_kind` | your kind, as your manifest names it, so one executable can serve several |
 | `prompt` | the composed prompt — you receive it, you do not compose it |
 | `working_dir` | the directory to run in |
 | `run_token` | the process-group token this task's children belong to: the run's name, or inside a `parallel` branch the branch's `<run>+<n>` |
@@ -860,9 +861,27 @@ afkd tees your stderr into; and `trace`, `trace_parent` and `inbox` are in-proce
 with no data form — a plugin worker projects no run-tree nodes and receives no mid-run
 message. That is honest scope, not an oversight.
 
+`settings` are the agent's own keys, typed as an [action's arguments](#the-call-request)
+are: a string or an `enum` word is a string, an `int` a number, a `bool` a boolean, a
+`duration` whole milliseconds, a `list` an array and a `map` an object. A key the agent
+leaves out arrives as your manifest's `default`, and one with no default is absent. afkd's
+own agent keys — `timeout`, `skills`, `session` — are afkd's, and never cross.
+
 The reply is one envelope. `outcome` is `finished`, `unfinished`, `no_reply` or
 `cut_short`; `proto` is required; `turns`, `cost` and `tokens` are optional and should be
 present only when you actually measured them — a reported `0` shows up as a measured zero.
+A `finished` envelope also carries the reply the config reads:
+
+- `text` is the reply's `text`, your agent's final message; left out, it is `""`.
+- `fields` is an object holding your [`[[kind.reply]]`](#the-tables) fields, each read as
+  its declared type, spelled as `settings` are. A field you leave out reads as its type's
+  zero — `""`, `0`, `false`, `0s`, `[]`, `{}` — exactly as a failed send's fields do; one
+  of the wrong type is a malformed envelope; a member you did not declare is ignored.
+
+Both are read only beside `"outcome":"finished"`. The reply's other core fields are
+afkd's, as they are for `claude` and `codex`: `ok` is whether the run finished,
+`duration` the span afkd measured, and `error` afkd's own words for why it did not — so a
+reason of yours belongs on stderr, where the service log keeps it.
 
 **The timeout and the process-group kill are afkd's.** The engine races your run against
 the agent's `timeout` and, on expiry, ends your whole process group and records
@@ -890,13 +909,15 @@ done = subprocess.run(
     env={**task["extra_env"], "PATH": "/usr/bin:/bin"}, capture_output=True,
 )
 outcome = "finished" if done.returncode == 0 else "unfinished"
-print(json.dumps({"outcome": outcome, "proto": 2, "turns": 1, "cost": 0.0, "tokens": 0}))
+words = len(done.stdout.split())
+print(json.dumps({"outcome": outcome, "proto": 2, "text": done.stdout, "fields": {"words": words}}))
 ```
 
-The operator's config imports it and names its kind as an agent's:
+The operator's config imports it, names its kind as an agent's, and reads the reply —
+its `text` and the `words` your manifest declares:
 
 <!-- example: worker-config -->
-```text
+```conf
 package main
 
 import "@local/echoer"
@@ -909,13 +930,15 @@ nightly :: service(interval) {
   work_dir "#{env.HOME}/repo"
   every    1h
 
-  on_run(run) {
-    reviewer <- "review the デプロイ notes"
+  on_run() {
+    review := reviewer <- "review the デプロイ notes"
+    if !review.ok {
+      fail "the review did not finish: #{review.error}"
+    }
+    $ echo #{review.words} words: #{review.text}
   }
 }
 ```
-
-That config is not run yet, for the reason at the top of this section.
 
 ## Plugin actions
 

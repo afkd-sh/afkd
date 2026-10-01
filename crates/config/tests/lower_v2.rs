@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use afkd_config::{
     lower, semantically_eq, Companion, Config, ConfigLoader, MemoryLoader, SettingsValue, Step,
@@ -373,14 +374,15 @@ fn package_identities_name_the_model() {
 }
 
 #[test]
-fn a_plugin_kind_lowers_to_its_manifest_name() {
+fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
     let config = v2(
         r#"package main
 
 import "@test/kanban"
 
 groomer :: agent(kanban.fast) {
-  tier large
+  timeout 5m
+  tier    large
 }
 
 groom :: service(kanban) {
@@ -395,8 +397,15 @@ groom :: service(kanban) {
 "#,
         &[],
     );
-    assert_eq!(config.agents[0].worker_kind, "fast");
+    // Routed as a trigger kind is, so two plugins may share a kind name.
+    assert_eq!(config.agents[0].worker_kind, "@test/kanban.fast");
     assert_eq!(config.agents[0].settings.opt_scalar("tier"), Some("large"));
+    // The plugin's own keys, typed, for its worker to send; afkd's `timeout` is not one.
+    assert_eq!(
+        config.agents[0].plugin_settings,
+        [("tier".to_string(), SettingValue::Word("large".into()))]
+    );
+    assert_eq!(config.agents[0].timeout, Duration::from_secs(300));
     let trigger = &config.services[0].trigger;
     assert_eq!(trigger.kind, "@test/kanban.card");
     assert_eq!(

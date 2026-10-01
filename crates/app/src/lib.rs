@@ -7968,6 +7968,7 @@ probe_args = ["--version"]
                 tokens: Some(45012),
                 text: String::new(),
                 session: None,
+                fields: std::collections::BTreeMap::new(),
             }
         );
         // The agent's block was validated against the manifest AND delivered, rather than

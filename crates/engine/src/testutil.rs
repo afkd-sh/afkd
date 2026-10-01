@@ -34,7 +34,7 @@
 //! A double that would have to grow a special case to fit one call site stays local
 //! to that site instead, with a comment naming what is special about it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -352,6 +352,9 @@ impl FileSystem for MockFs {
 pub struct RecordingWorker {
     scripted: Mutex<VecDeque<Result<RunOutcome, WorkerError>>>,
     tasks: Mutex<Vec<WorkerTask>>,
+    /// What [`Worker::blank_reply_fields`] answers, by worker kind; a kind absent here
+    /// has none, as every compiled-in kind has none.
+    blank_fields: Mutex<BTreeMap<String, BTreeMap<String, afkd_lang::Value>>>,
 }
 
 impl RecordingWorker {
@@ -375,6 +378,16 @@ impl RecordingWorker {
     pub fn tasks(&self) -> Vec<WorkerTask> {
         lock(&self.tasks).clone()
     }
+
+    /// Give `worker_kind` the extra reply fields `fields`, each at the value a send of it
+    /// that did not finish reads — what a plugin kind's worker declares from its manifest.
+    pub fn set_blank_reply_fields(
+        &self,
+        worker_kind: &str,
+        fields: BTreeMap<String, afkd_lang::Value>,
+    ) {
+        lock(&self.blank_fields).insert(worker_kind.to_string(), fields);
+    }
 }
 
 impl Worker for RecordingWorker {
@@ -383,6 +396,13 @@ impl Worker for RecordingWorker {
         lock(&self.scripted)
             .pop_front()
             .unwrap_or(Err(WorkerError::MockExhausted))
+    }
+
+    fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, afkd_lang::Value> {
+        lock(&self.blank_fields)
+            .get(worker_kind)
+            .cloned()
+            .unwrap_or_default()
     }
 }
 
@@ -2053,6 +2073,7 @@ pub fn agent(name: &str) -> Agent {
         timeout: Dur::from_secs(3600),
         skills: Vec::new(),
         settings: SettingsTree::default(),
+        plugin_settings: Vec::new(),
     }
 }
 

@@ -41,6 +41,10 @@
 //!   when unreported. A failed send has empty `text` and `session`, and an `error` in
 //!   v1's words: `stopped at its turn limit`, `no reply`, `timed out after 20m`, `ended
 //!   with 2 background tasks running`, `unknown agent`, or the worker's own text.
+//!   A plugin kind's reply also reads the fields its manifest declares, typed as
+//!   declared and shadowing a compiled-in `cost`/`turns`/`session` of the same name; a
+//!   failed send reads each at its type's zero, as the worker's
+//!   [`blank_reply_fields`](crate::worker::Worker::blank_reply_fields) gives it.
 //! - **A failure left unused names its call**: `command failed: <cmd> (<error>)` for
 //!   `sh` and `git.fetch`, `agent <identity> did not finish: <error>` for a send, v1's
 //!   own fault text for `fs.*` (`file not found: x`), and `<function>: <error>` for

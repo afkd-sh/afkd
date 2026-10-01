@@ -256,9 +256,10 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // Likewise: none today, any it grows is validated.
     ("docs/glossary.md", GLOSSARY_MD, 0),
     // The trigger service that imports the guide's own `inbox`, the agent naming its
-    // skill, and the companion's settings file. Its worker and any-slot examples are
-    // `text` until their runtime lands; `e2e_plugin_docs.rs` runs the rest live.
-    ("docs/plugins.md", PLUGINS_MD, 3),
+    // skill, the worker config sending to the guide's own `echoer`, and the companion's
+    // settings file. Its any-slot example is `text` until its runtime lands;
+    // `e2e_plugin_docs.rs` runs the rest live.
+    ("docs/plugins.md", PLUGINS_MD, 4),
 ];
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
@@ -548,13 +549,14 @@ const WEB_UI_MANIFEST: &str = include_str!(concat!(
 const WEB_UI: &str = "@examples/web_ui";
 
 /// Install the plugins the manuals' fences import or configure under `home`: the tracker
-/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], the [`WEB_UI`] companion, and the
-/// plugin guide's own `@local/inbox` with the `triage` skill its skills fence names.
-/// Nothing is executed — `validate` reads a manifest and never runs the plugin — so no
-/// executable is planted beside any of them.
+/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], the [`WEB_UI`] companion, the
+/// plugin guide's own `@local/inbox` with the `triage` skill its skills fence names, and
+/// its `@local/echoer` worker. Nothing is executed — `validate` reads a manifest and never
+/// runs the plugin — so no executable is planted beside any of them.
 ///
-/// The inbox manifest is **lifted** from the guide's `trigger-manifest` fence rather than
-/// retyped, so a setting or action renamed in one fence and not the other reddens here.
+/// The inbox and echoer manifests are **lifted** from the guide's `trigger-manifest` and
+/// `worker-manifest` fences rather than retyped, so a setting, action or reply field
+/// renamed in one fence and not the other reddens here.
 fn seed_v2_plugins(home: &Path) {
     let leaf = TRACKER_LEAF.concat();
     let plugins = config_dir(home).join("plugins");
@@ -567,6 +569,10 @@ fn seed_v2_plugins(home: &Path) {
         (
             "@local/inbox".to_string(),
             doc_example(PLUGINS_MD, "trigger-manifest"),
+        ),
+        (
+            "@local/echoer".to_string(),
+            doc_example(PLUGINS_MD, "worker-manifest"),
         ),
     ] {
         let dir = plugins.join(&install);

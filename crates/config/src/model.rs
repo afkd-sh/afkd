@@ -1352,6 +1352,11 @@ pub struct Agent {
     /// and interpreted by the worker provider. Excludes `worker`, `timeout`, and
     /// `skills` (all typed core facts, ADR-0017 §3).
     pub settings: SettingsTree,
+    /// A v2 plugin agent's own settings as the checker typed them, key by key in source
+    /// order, with no line — what its worker sends the plugin as JSON, as a
+    /// [`Companion`]'s settings are. Excludes `timeout` and `skills`; empty for a
+    /// compiled-in kind and every v1 agent.
+    pub plugin_settings: Vec<(String, afkd_lang::ir::SettingValue)>,
 }
 
 impl Agent {
@@ -1384,6 +1389,7 @@ impl Agent {
             timeout,
             skills,
             settings,
+            plugin_settings: self.plugin_settings.clone(),
         }
     }
 }
@@ -1584,6 +1590,7 @@ mod tests {
             timeout: Duration::from_secs(3600),
             skills: vec!["code/review".into(), "git/commit".into()],
             settings: tree(vec![scalar_entry("model", "opus")]),
+            plugin_settings: Vec::new(),
         }
     }
 

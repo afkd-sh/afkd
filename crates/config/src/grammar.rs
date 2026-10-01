@@ -1949,6 +1949,7 @@ impl<'t> Productions<'t> {
             timeout,
             skills,
             settings,
+            plugin_settings: Vec::new(),
         })
     }
 

@@ -106,6 +106,7 @@ pub fn classify(terminal: &str) -> RunOutcome {
             tokens: total_tokens(value.get("usage")),
             text: String::new(),
             session: None,
+            fields: BTreeMap::new(),
         },
         // A failed turn, a run-level error, or a frame the locator should never have
         // handed over: the run produced no usable reply.
@@ -339,6 +340,7 @@ impl Worker for CodexWorker {
                     cost,
                     tokens,
                     text,
+                    fields,
                 },
                 Some(_),
             ) => RunOutcome::Finished {
@@ -347,6 +349,7 @@ impl Worker for CodexWorker {
                 tokens,
                 text,
                 session: collected.thread_id,
+                fields,
             },
             (outcome, _) => outcome,
         })
@@ -552,12 +555,14 @@ impl CodexWorker {
                             tokens,
                             session,
                             text: _,
+                            fields,
                         } => RunOutcome::Finished {
                             turns,
                             cost,
                             tokens,
                             text: crate::stream::final_message(&stdout_str).unwrap_or_default(),
                             session,
+                            fields,
                         },
                         other => other,
                     };
@@ -703,6 +708,7 @@ mod tests {
                 tokens,
                 text,
                 session,
+                ..
             } => {
                 assert_eq!(turns, Some(1), "one exec is one turn");
                 assert_eq!(cost, None, "codex reports no USD figure");

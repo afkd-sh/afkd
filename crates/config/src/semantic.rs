@@ -197,6 +197,8 @@ impl StripSpans for Agent {
             timeout: _,
             skills,
             settings,
+            // Not a span: the typed values as written, with no line, as a companion's.
+            plugin_settings: _,
         } = self;
         *line = 0;
         // Not a span: skill order is not semantic (ADR-0017 §3), so it is sorted out of
