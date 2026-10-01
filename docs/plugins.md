@@ -953,6 +953,16 @@ imports your plugin as: `inbox.archive(item)`.
 An action returns an `afkd.Result`. Your plugin does the work, with its own API and its
 own credentials, and afkd never retries it: your implementation owns its retries.
 
+Owning them means retrying **after** you answer, not inside the call: afkd waits 60 seconds
+for each reply and restarts your child when one is missed. Plan for the service you call
+being out of reach. When it is, take the action for delivery: queue it, answer
+`{"ok":true}`, and retry it in the background, keeping one item's actions in the order
+they arrived. Answer `{"ok":false}` only for a refusal a retry cannot fix, such as a list
+the board does not have. A failed action left as a statement fails the rest of its slot,
+so answering an outage with `{"ok":false}` costs every later action in that `on_fail`
+too. `@afkd/trello` works this way: it retries a write Trello could not take every
+5 seconds, doubling to 5 minutes, for up to an hour, and logs each write it gives up on.
+
 The afkd language's shape does not depend on what is installed. An action call is an
 ordinary call, so a file naming a plugin this host has not installed **parses** here
 exactly as it does where it is installed, and is refused at *load*, as is an action of a
