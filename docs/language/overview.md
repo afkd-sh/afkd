@@ -13,7 +13,10 @@ This page tours the language by example, a feature per section. Every example is
    - [Literals](#literals): [strings and interpolation](#strings-and-interpolation), [backtick strings](#backtick-strings), [integers and durations](#integers-and-durations), [booleans](#booleans), [lists and maps](#lists-and-maps)
    - [Locals and constants](#locals-and-constants): [inference and annotation](#inference-and-annotation), [value semantics](#value-semantics)
    - [Types](#types): [built-in types](#built-in-types), [choice types](#choice-types), [structs](#structs), [absent values](#absent-values), [handle types](#handle-types), [the afkd types](#the-afkd-types)
-2. **Control flow and procs**: `if` and `for`, procs, return values, failures
+2. **Control flow and procs**
+   - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
+   - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values)
+   - [Failures](#failures): [`fail`](#fail), [used and unused failures](#used-and-unused-failures), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**: `$` lines and `sh`, agents and prompts, sandboxes, `with` scopes, `parallel`
 4. **Services and the daemon**: services and triggers, slots, queues, the daemon, plugins
 
@@ -521,3 +524,316 @@ review :: service(manual) {
 ```
 
 Full rules: [the afkd types](../lang-v2.md#510-built-in-types).
+
+## Control flow
+
+Statements run in order, top to bottom, and every condition is a `bool`.
+
+### `if`
+
+Braces are required and parentheses are not. `else` and `else if` go on the same line as the closing `}`.
+
+```afkd
+TARGET :: "staging"
+
+deploy :: service(manual) {
+  on_run() {
+    if TARGET == "production" && fs.is_file("/srv/app/FREEZE") {
+      fail "production is frozen"
+    } else if TARGET == "staging" {
+      $ ./deploy --fast #{TARGET}
+    } else {
+      $ ./deploy #{TARGET}
+    }
+  }
+}
+```
+
+Full rules: [`if`](../lang-v2.md#74-if), [conditions](../lang-v2.md#55-conditions).
+
+### `for`
+
+`for` walks a list, a map or a range. One name binds the item, or a map's value; a second name in front binds the index or the key, and `_` stands in for a name you do not need. Maps run in key order. `a..<b` counts from `a` up to `b - 1`, and it is the only range. There is no `while`, so every loop is bounded.
+
+```afkd
+CHECKS :: [ "build", "clippy", "test" ]
+SITES  :: { blog: "/srv/blog", shop: "/srv/shop" }
+
+nightly :: service(daily) {
+  at [ "02:30" ]
+
+  on_run() {
+    for check in CHECKS {
+      $ cargo #{check}
+    }
+    for i, check in CHECKS {
+      $ echo step #{i + 1} of #{len(CHECKS)}: #{check}
+    }
+    for path in SITES {
+      $ du -sh #{path}
+    }
+    for name, path in SITES {
+      $ tar -czf /backup/#{name}.tar.gz -C #{path} .
+    }
+    for name, _ in SITES {
+      $ echo #{name}
+    }
+    for n in 1..<4 {
+      $ echo pass #{n}
+    }
+    for _ in 0..<3 {
+      sleep(1s)
+    }
+  }
+}
+```
+
+Each `#{...}` on a `$` line becomes exactly one shell argument, so a list item such as `"fmt --check"` would reach cargo as a single word. A command built from data goes through `sh` instead, which inserts values as they are ([`$` commands](../lang-v2.md#711--commands)).
+
+Full rules: [`for`](../lang-v2.md#75-for).
+
+### `break`
+
+`break` leaves the innermost `for` at once.
+
+```afkd
+MIRRORS :: [ "https://a.example", "https://b.example", "https://c.example" ]
+
+fetch :: service(manual) {
+  on_run() {
+    got := false
+    for mirror in MIRRORS {
+      if sh("curl -fsSO #{mirror}/release.tar.gz").ok {
+        got = true
+        break
+      }
+    }
+    if !got {
+      fail "no mirror had the release"
+    }
+    $ tar -xzf release.tar.gz
+  }
+}
+```
+
+Full rules: [`for`](../lang-v2.md#75-for).
+
+### `return`
+
+A bare `return` ends a slot early, and the run succeeds. In a proc that returns nothing, it ends the proc and the caller carries on.
+
+```afkd
+LOGS :: [ "/var/log/app/web.log", "/var/log/app/worker.log" ]
+
+rotate :: proc(path: string) {
+  if !fs.is_file(path) {
+    return
+  }
+  $ mv #{path} #{path}.1
+}
+
+rotate_logs :: service(daily) {
+  at [ "04:00" ]
+
+  on_run() {
+    if fs.is_file("/srv/app/MAINTENANCE") {
+      return
+    }
+    for path in LOGS {
+      rotate(path)
+    }
+  }
+}
+```
+
+Full rules: [`return`](../lang-v2.md#76-return).
+
+## Procs
+
+A proc is a named, typed sequence of statements, declared as `name :: proc(params) -> T { ... }` and called like a function. A proc may not call itself, directly or through others, so every run stays bounded.
+
+### Parameters
+
+Every parameter has a type, a default, or both, and the ones with defaults come after the ones without. A parameter is the proc's own copy: changing it never changes the caller's value.
+
+```afkd
+notify :: proc(channel: string, text: string, urgent := false) {
+  $ ./notify --urgent=#{urgent} #{channel} #{text}
+}
+
+backup :: service(manual) {
+  on_run() {
+    notify("ops", "backup started")
+    if !sh("./backup").ok {
+      notify("ops", "backup failed", true)
+      fail "backup failed"
+    }
+  }
+}
+```
+
+Full rules: [signature](../lang-v2.md#81-signature).
+
+### Named arguments
+
+A `~` before a parameter makes it named-only, so the caller writes `via="slack"`. A named-only parameter may be required, like `~via: string`, or have a default, like `~retries: int = 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
+
+```afkd
+notify :: proc(channel: string, text: string, urgent := false, ~via: string, ~retries: int = 2) {
+  $ ./notify --via #{via} --retries #{retries} --urgent=#{urgent} #{channel} #{text}
+}
+
+release :: service(manual) {
+  on_run() {
+    notify("ops", "release started", via="slack")
+    if !sh("./smoke-test", timeout=10m).ok {
+      notify("ops", "smoke test failed", true, via="pager", retries=5)
+      fail "smoke test failed"
+    }
+  }
+}
+```
+
+Full rules: [signature](../lang-v2.md#81-signature), [calls](../lang-v2.md#66-calls).
+
+### Return values
+
+`-> T` names the type a proc returns, and every path through it ends in `return` or `fail`. A choice type works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
+
+```afkd
+CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
+
+count_failures :: proc(checks: list[string]) -> int {
+  failed := 0
+  for check in checks {
+    if !sh(check, timeout=20m).ok {
+      failed += 1
+    }
+  }
+  return failed
+}
+
+verdict :: proc(failed: int) -> "ship" | "hold" {
+  if failed == 0 {
+    return "ship"
+  }
+  return "hold"
+}
+
+release :: service(manual) {
+  on_run() {
+    failed := count_failures(CHECKS)
+    if verdict(failed) == "hold" {
+      fail "#{failed} of #{len(CHECKS)} checks failed"
+    }
+    $ ./ship
+  }
+}
+```
+
+Full rules: [`return`](../lang-v2.md#76-return), [calling](../lang-v2.md#82-calling).
+
+### Missing values
+
+A proc always returns a value of its type. When the value it looks up may be missing, it gives a fallback with `??`, as in [absent values](#absent-values). `key in map` asks whether a key is there before you read it.
+
+```afkd
+OWNERS :: { blog: "ada", shop: "grace" }
+
+owner_of :: proc(owners: map[string], site: string) -> string {
+  return owners[site] ?? "ops"
+}
+
+page :: service(manual) {
+  on_run() {
+    for site in [ "blog", "docs" ] {
+      if !(site in OWNERS) {
+        $ echo #{site} has no owner, paging ops
+      }
+      $ ./page #{owner_of(OWNERS, site)} #{site}
+    }
+  }
+}
+```
+
+Full rules: [`??`](../lang-v2.md#64-), [absence](../lang-v2.md#57-absence).
+
+## Failures
+
+A run that fails stops where it failed, and the run tree marks it failed.
+
+### `fail`
+
+`fail "reason"` ends the run with that reason, and a bare `fail` uses the reason `failed`. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
+
+```afkd
+REPOS :: [ "/srv/web", "/srv/api" ]
+
+pull :: proc(path: string) {
+  if !fs.is_dir("#{path}/.git") {
+    fail "#{path} is not a git checkout"
+  }
+  $ git -C #{path} pull --ff-only
+}
+
+update :: service(manual) {
+  on_run() {
+    for path in REPOS {
+      pull(path)
+    }
+  }
+}
+```
+
+Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#79-failure-semantics).
+
+### Used and unused failures
+
+A call that can fail returns a result: `sh`, `git.fetch`, the `fs` calls that change the disk, `daemon` calls, plugin actions and sends with `<-`. Whether its failure fails the run depends on whether you use its value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read or assigned, it is yours to handle: `.ok` is `false`, `.error` says why, and the run carries on.
+
+```afkd
+publish :: service(manual) {
+  on_run() {
+    $ cargo build --release
+
+    if !sh("docker stop old-web").ok {
+      $ echo no old container to stop
+    }
+
+    r := sh("cargo test", timeout=20m)
+    if !r.ok {
+      fail "tests failed: #{r.error}"
+    }
+
+    sh("./upload target/release/app")
+  }
+}
+```
+
+`r.error` reads `exit status 101` for a failing test run, or `timed out after 20m`.
+
+Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results](../lang-v2.md#54-results).
+
+### Reading a file
+
+`fs.read` returns a file's text, and a missing or unreadable file fails the run. To handle a missing file yourself, check `fs.is_file` first.
+
+```afkd
+NOTES :: "/srv/app/RELEASE_NOTES.md"
+
+publish :: service(manual) {
+  on_run() {
+    if !fs.is_file(NOTES) {
+      $ ./release
+      return
+    }
+    notes := fs.read(NOTES)
+    if len(notes) == 0 {
+      fail "#{NOTES} is empty"
+    }
+    $ ./release --notes #{notes}
+  }
+}
+```
+
+Full rules: [`fs`](../lang-v2.md#142-fs).

@@ -273,7 +273,7 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("docs/plugins.md", PLUGINS_MD, 5),
     // One `afkd` fence per section of the tour, the package tree's two files among them;
     // the handle-types fence imports the made-up `@acme/kanban`.
-    ("docs/language/overview.md", OVERVIEW_MD, 19),
+    ("docs/language/overview.md", OVERVIEW_MD, 30),
 ];
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
