@@ -22,6 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use afkd_config::DurationSpec;
+use afkd_engine::action::ActionHandle;
 use afkd_engine::claimjournal::ClaimTracker;
 use afkd_engine::clock::{Clock, WaitOutcome};
 use afkd_engine::context::{RunContext, RunToken};
@@ -325,6 +326,13 @@ pub trait ForgeUnits: Send + Sync {
     /// every attempt's and hook's context. The default passes nothing.
     fn unit_payload(&self, _unit: &Self::Unit) -> Option<Payload> {
         None
+    }
+
+    /// The running trigger child its own plugin's actions and values go to (lang-v2
+    /// §16.3), stamped on every attempt's and hook's context. The default serves no
+    /// plugin, so every action an attempt or hook calls gets a child of its own.
+    fn unit_actions(&self) -> ActionHandle {
+        ActionHandle::noop()
     }
 
     /// The files one attempt's scratch directory is minted with, as
@@ -987,7 +995,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// The context anything run for `unit` runs in — an attempt or a hook: the service
     /// root, `scratch`, `token`, the credentials plus the unit's own environment, its
-    /// stable claim (ADR-0067), what its slots are passed, and the run's stop.
+    /// stable claim (ADR-0067), what its slots are passed, the trigger child its plugin's
+    /// actions go to, and the run's stop.
     fn unit_context(
         &self,
         unit: &U::Unit,
@@ -1002,6 +1011,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // `unit_key` unless the vendor's key carries a per-claim component.
         ctx.claim = Some(self.units.unit_claim(unit));
         ctx.payload = self.units.unit_payload(unit);
+        ctx.actions = self.units.unit_actions();
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path does not set it.
         ctx.with_stop(stop.clone())
@@ -1695,6 +1705,16 @@ mod tests {
                 id: unit.number.to_string(),
                 key: self.unit_key(unit),
             }))
+        }
+
+        /// A trigger child serving `@acme/kanban` while hooks run, the trait's default
+        /// otherwise — so the test can tell the stamp from the context default.
+        fn unit_actions(&self) -> ActionHandle {
+            if self.script.hooks.load(Ordering::SeqCst) {
+                ActionHandle::new(Arc::new(KanbanChild))
+            } else {
+                ActionHandle::noop()
+            }
         }
 
         fn unit_env(&self, unit: &ScriptUnit) -> BTreeMap<String, String> {
@@ -2419,6 +2439,72 @@ mod tests {
             journal.in_flight("svc").is_empty(),
             "the finished run clears the entry"
         );
+    }
+
+    /// The trigger child [`ScriptUnits`]' hooked vendor stamps: it serves `@acme/kanban`,
+    /// and answers nothing, because no test here runs code that calls it.
+    struct KanbanChild;
+
+    impl afkd_engine::action::PluginActions for KanbanChild {
+        fn serves(&self, install: &str) -> bool {
+            install == "@acme/kanban"
+        }
+
+        fn call(
+            &self,
+            install: &str,
+            action: &str,
+            _args: Vec<(Option<String>, afkd_lang::Value)>,
+        ) -> Result<afkd_engine::action::ActionEnd, String> {
+            Err(format!("{install}.{action}: not called here"))
+        }
+
+        fn value(&self, install: &str, name: &str) -> Result<afkd_lang::Value, String> {
+            Err(format!("{install}.{name}: not read here"))
+        }
+    }
+
+    #[test]
+    fn every_attempt_and_hook_context_carries_the_units_trigger_child() {
+        // lang-v2 §16.3: an attempt's `on_run` reaches its trigger's plugin over the
+        // running child exactly as a hook does, so both contexts carry the vendor's
+        // handle. Two attempts, so a stamp only on the first is caught.
+        let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
+        let h = Harness::with(
+            Arc::clone(&script),
+            ScriptCfg {
+                max_attempts: 2,
+                ..ScriptCfg::default()
+            },
+        );
+        let runner = ScriptRunner::new([Signal::Fault("cargo test — 失敗".into())]);
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 7),
+            &me(),
+        );
+        let attempts = runner.seen();
+        assert_eq!(attempts.len(), 2);
+        let hooks = lock(&script.hook_contexts).clone();
+        assert_eq!(hooks.len(), 2, "on_claim and the post-run hook");
+        for ctx in attempts.iter().chain(&hooks) {
+            assert!(ctx.actions.serves("@acme/kanban"), "{}", ctx.run_token);
+            assert!(!ctx.actions.serves("@acme/other"), "{}", ctx.run_token);
+        }
+
+        // A vendor that stamps nothing leaves the default, which serves no plugin.
+        let script = Script::shared();
+        script.queue([ScriptUnit::new("acme/widgets", 8)]);
+        let h = Harness::new(Arc::clone(&script));
+        let runner = ScriptRunner::proceeding();
+        h.trigger.run_unit(
+            &runner,
+            &StopToken::new(),
+            &ScriptUnit::new("acme/widgets", 8),
+            &me(),
+        );
+        assert!(!runner.seen()[0].actions.serves("@acme/kanban"));
     }
 
     /// A script whose vendor runs hooks, `before_run` failing with `claim_fault` when

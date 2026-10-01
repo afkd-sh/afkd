@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use afkd_config::{Agent, EnvBinding, Step, Workflow};
+use afkd_engine::action::{NoPluginCalls, PluginCalls};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::command::{NoopPluginCommands, PluginCommandRunner};
 use afkd_engine::context::{RunContext, RunToken, ENV_SCRATCH_DIR};
@@ -162,6 +163,10 @@ pub struct ServiceRunner {
     /// dispatch, so a runner built without it never silently succeeds a step it could
     /// not have run.
     plugin_commands: Arc<dyn PluginCommandRunner + Send + Sync>,
+    /// The seam a plugin action no trigger child serves runs through, one child per call
+    /// (lang-v2 §16.3). Injected by the wiring beside `plugin_commands`, for the same
+    /// reason; the default [`NoPluginCalls`] faults every call.
+    plugin_calls: Arc<dyn PluginCalls + Send + Sync>,
     /// The per-run captured-output payload stamped onto every run's context
     /// (ADR-0027): the service's capturing sink plus its rendered `[name]` prefix, so a
     /// `run_agent` worker streams its child stdout/stderr into the same scrollback the
@@ -277,6 +282,7 @@ impl ServiceRunner {
             service_env,
             skill_prep: SkillPrep::default(),
             plugin_commands: Arc::new(NoopPluginCommands),
+            plugin_calls: Arc::new(NoPluginCalls),
             worker_capture: None,
             narration: None,
             naming_clock: Arc::new(SystemLogClock::new()),
@@ -313,6 +319,14 @@ impl ServiceRunner {
         plugin_commands: Arc<dyn PluginCommandRunner + Send + Sync>,
     ) -> Self {
         self.plugin_commands = plugin_commands;
+        self
+    }
+
+    /// Set the seam a plugin action outside its service's own trigger child runs through
+    /// (lang-v2 §16.3). Injected by the wiring, which knows the installed plugins; left as
+    /// the faulting default otherwise.
+    pub fn with_plugin_calls(mut self, plugin_calls: Arc<dyn PluginCalls + Send + Sync>) -> Self {
+        self.plugin_calls = plugin_calls;
         self
     }
 
@@ -759,6 +773,7 @@ impl StepsRunner for ServiceRunner {
                 &self.sandboxes,
                 &self.skill_prep,
             )
+            .with_plugin_calls(&*self.plugin_calls)
             .run_collecting(&self.on_trigger, &ctx)
         };
         // Stamp the run's own identity: the last component of the dir this run used
@@ -827,6 +842,7 @@ impl StepsRunner for ServiceRunner {
                 &self.sandboxes,
                 &self.skill_prep,
             )
+            .with_plugin_calls(&*self.plugin_calls)
             .run(body, &ctx)
         };
         self.reap_run_dir(&outcome, &run_dir, &base.scratch_dir);

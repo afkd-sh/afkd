@@ -118,8 +118,13 @@ mod plugintrigger;
 // unit-drive spine. Reached only by `factories`, exactly as the worker half is.
 
 mod pluginaction;
-// A trigger hook's plugin actions and values typed against the manifest (lang-v2 §16.3):
-// the binding half of the trigger wire's `call` request. Reached only by `plugintrigger`.
+// Plugin actions and values typed against the manifest (lang-v2 §16.3): the binding half
+// of the `call` request. Reached by `plugintrigger` and `plugincall`, its two wires.
+
+mod plugincall;
+// A plugin action no trigger child serves, run in a child of its own for that one call
+// (lang-v2 §16.3), and the per-call child `plugincommand` shares. Reached by the wiring
+// below, which injects it as the engine's `PluginCalls` seam.
 
 mod plugincommand;
 // The command half of ADR-0082 (amending §3): a `run_plugin` step dispatches to one
@@ -2208,6 +2213,12 @@ fn build_service(
     // engine's. A config that writes no `run_plugin` never reaches it — the adapter
     // spawns nothing until a resolved step actually runs.
     .with_plugin_commands(Arc::new(plugincommand::PluginCommandAdapter::new(
+        providers,
+        Arc::clone(process_groups),
+    )))
+    // …and the seam a plugin action no trigger child serves runs through (lang-v2 §16.3),
+    // for the same reason. It spawns nothing until such a call actually runs.
+    .with_plugin_calls(Arc::new(plugincall::PluginCallAdapter::new(
         providers,
         Arc::clone(process_groups),
     )))

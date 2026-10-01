@@ -44,7 +44,7 @@ use afkd_system::{ChildProcessGroups, LazyFsWatch, SystemClock, SystemWallClock,
 
 use crate::companion::CompanionSpec;
 use crate::pluginaction;
-use crate::plugins::{self, Builtins, InstalledPlugin, PluginKind, Plugins, Shape};
+use crate::plugins::{self, ActionProvider, Builtins, InstalledPlugin, PluginKind, Plugins, Shape};
 use crate::plugintrigger::{PluginSpine, PluginTrigger, PluginUnits};
 use crate::pluginworker::{self, PluginWorker};
 use crate::{
@@ -385,6 +385,12 @@ impl ProviderRegistry {
     /// built over.
     pub(crate) fn plugin_commands(&self) -> &BTreeMap<(String, String), PluginKind> {
         self.plugins.commands()
+    }
+
+    /// Every proto 2 provider that declares actions, keyed by install name — the
+    /// snapshot [`PluginCallAdapter`](crate::plugincall::PluginCallAdapter) is built over.
+    pub(crate) fn plugin_action_providers(&self) -> &BTreeMap<String, ActionProvider> {
+        self.plugins.action_providers()
     }
 
     /// Every verb plugin `name` declares, sorted — the candidate set for a

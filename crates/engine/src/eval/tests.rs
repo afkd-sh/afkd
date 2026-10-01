@@ -18,7 +18,7 @@ use afkd_lang::schema::{
 use afkd_lang::types::Type;
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions, Value};
 
-use crate::action::{ActionEnd, ActionHandle, PluginActions, PostRun};
+use crate::action::{ActionEnd, ActionHandle, PluginActions, PluginCalls, PostRun};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{
     CommandOutcome, CommandRunner, CommandStatus, NoopPluginCommands, ShellEnd, ShellOutcome,
@@ -230,6 +230,9 @@ struct Harness {
     process: MockProcessGroups,
     sandboxes: Vec<(String, SandboxPolicy)>,
     skill_prep: SkillPrep,
+    /// The per-call seam the interpreter is given, when a test wires one; `None` leaves
+    /// the interpreter's faulting default.
+    calls: Option<RecordingCalls>,
 }
 
 impl Harness {
@@ -264,7 +267,14 @@ impl Harness {
             process: MockProcessGroups::new(),
             sandboxes,
             skill_prep: SkillPrep::default(),
+            calls: None,
         }
+    }
+
+    /// This harness with `calls` as the interpreter's per-call plugin seam.
+    fn with_plugin_calls(mut self, calls: RecordingCalls) -> Self {
+        self.calls = Some(calls);
+        self
     }
 
     /// The run's context: `/work`, `/scratch/run1`, service `site`, traced and
@@ -333,7 +343,7 @@ impl Harness {
         commands: &'a (dyn CommandRunner + Sync),
         process: &'a (dyn ProcessGroups + Sync),
     ) -> Interpreter<'a> {
-        Interpreter::new(
+        let interp = Interpreter::new(
             &self.worker,
             commands,
             &NoopPluginCommands,
@@ -346,7 +356,11 @@ impl Harness {
             &self.sandboxes,
             &self.skill_prep,
         )
-        .with_queues(&self.queues)
+        .with_queues(&self.queues);
+        match &self.calls {
+            Some(calls) => interp.with_plugin_calls(calls),
+            None => interp,
+        }
     }
 
     #[track_caller]
@@ -1058,6 +1072,7 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
         fs: &h.fs,
         procs: &h.config.workflows,
         queues: &h.queues,
+        plugin_calls: &crate::action::NoPluginCalls,
     };
     let evaluator = Evaluator {
         seams: &seams,
@@ -3114,13 +3129,15 @@ fn self_passed_to_a_proc_is_the_running_service() {
 /// One call a [`RecordingActions`] was handed: install, action and arguments.
 type ActionCall = (String, String, Vec<(Option<String>, Value)>);
 
-/// A plugin that records each action call and answers it: `refused` actions fail with
-/// their text, `unknown` ones are a fault, the rest are ok; its one value `me` is
-/// `afkd-bot ✓`.
+/// A trigger child that records each action call and answers it: `refused` actions fail
+/// with their text, `frobnicate` is a fault, the rest are ok; its one value `me` is
+/// `afkd-bot ✓`. It serves `@test/kanban` unless built [`serving`](Self::serving)
+/// another plugin.
 #[derive(Default)]
 struct RecordingActions {
     calls: Mutex<Vec<ActionCall>>,
     refused: BTreeMap<String, String>,
+    serving: Option<&'static str>,
 }
 
 impl RecordingActions {
@@ -3131,12 +3148,24 @@ impl RecordingActions {
         })
     }
 
+    /// A trigger child of plugin `install`, so `@test/kanban`'s actions are not its own.
+    fn serving(install: &'static str) -> Arc<Self> {
+        Arc::new(Self {
+            serving: Some(install),
+            ..Self::default()
+        })
+    }
+
     fn calls(&self) -> Vec<ActionCall> {
         self.calls.lock().unwrap().clone()
     }
 }
 
 impl PluginActions for RecordingActions {
+    fn serves(&self, install: &str) -> bool {
+        install == self.serving.unwrap_or("@test/kanban")
+    }
+
     fn call(
         &self,
         install: &str,
@@ -3284,23 +3313,213 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
 }
 
 #[test]
-fn actions_and_values_outside_a_hook_fail_naming_the_rule() {
-    // A context no trigger hook stamped carries the handle that refuses every call.
+fn values_outside_a_triggers_service_fail_naming_the_rule() {
+    // A context no plugin trigger stamped has no child whose `hello` supplied a value,
+    // and a trigger child of another plugin holds none of this one's.
     let h = Harness::files(&[(
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim() {\n    kanban.comment(\"x\")\n  }\n  on_done() {\n    $ echo #{kanban.me}\n  }",
+            "  on_done() {\n    $ echo #{kanban.me}\n  }",
         ),
     )]);
-    let rule = "a plugin's actions and values run only in the trigger hooks of a service its trigger kind runs (lang-v2 §13.8)";
-    assert_eq!(
-        h.run_hook("on_claim", &h.ctx()),
-        h.fault("kanban.comment", &format!("@test/kanban.comment: {rule}"))
-    );
+    let rule = "a plugin's values are read only in a service its trigger kind runs, from its child's hello (lang-v2 §16.3)";
     assert_eq!(
         h.run_hook("on_done", &h.ctx()),
         h.fault("$ echo", &format!("@test/kanban.me: {rule}"))
     );
     assert!(h.commands.seen().is_empty());
+}
+
+/// One call a [`RecordingCalls`] was handed: install, action, arguments, and the working
+/// dir of the context it was called from.
+type PerCall = (String, String, Vec<(Option<String>, Value)>, PathBuf);
+
+/// The per-call seam's double: records each call with its context's working dir and
+/// answers it, `refused` actions failing with their text.
+#[derive(Default)]
+struct RecordingCalls {
+    calls: Mutex<Vec<PerCall>>,
+    refused: BTreeMap<String, String>,
+}
+
+impl RecordingCalls {
+    fn refusing(action: &str, error: &str) -> Self {
+        Self {
+            refused: BTreeMap::from([(action.to_string(), error.to_string())]),
+            ..Self::default()
+        }
+    }
+
+    fn calls(&self) -> Vec<PerCall> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl PluginCalls for RecordingCalls {
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        self.calls.lock().unwrap().push((
+            install.to_string(),
+            action.to_string(),
+            args,
+            ctx.working_dir.clone(),
+        ));
+        let error = self.refused.get(action).cloned().unwrap_or_default();
+        Ok(ActionEnd {
+            ok: error.is_empty(),
+            error,
+            duration: Duration::from_millis(250),
+        })
+    }
+}
+
+impl Harness {
+    /// The calls the wired per-call seam was handed.
+    #[track_caller]
+    fn per_calls(&self) -> Vec<PerCall> {
+        self.calls
+            .as_ref()
+            .expect("a per-call seam is wired")
+            .calls()
+    }
+}
+
+/// `daemon.afkd` importing `@test/kanban`, with proc `ping` calling `kanban.note` and
+/// service `digest`, of no plugin's kind, calling it from `on_run` and then `ping()`.
+const DIGEST: &str = r#"package main
+
+import "@test/kanban"
+
+ping :: proc() {
+  kanban.note("from a proc — プロック ✓\nsecond line `$(id)`", labels=["proc"])
+}
+
+digest :: service(manual) {
+  on_run() {
+    kanban.note("from on_run — 実行 ✓", labels=["on_run"])
+    ping()
+  }
+}
+"#;
+
+#[test]
+fn an_action_outside_its_triggers_service_goes_to_the_per_call_seam() {
+    let h = Harness::files(&[("daemon.afkd", DIGEST)]).with_plugin_calls(RecordingCalls::default());
+    let noop = h.ctx();
+    assert!(!noop.actions.serves("@test/kanban"));
+    assert_eq!(
+        h.run_steps(&h.commands, &h.service("digest").on_trigger, &noop),
+        Signal::Proceed
+    );
+    let text = |t: &str| Value::Str(t.into());
+    let labels = |l: &str| Value::List(vec![text(l)]);
+    assert_eq!(
+        h.per_calls(),
+        [
+            (
+                "@test/kanban".to_string(),
+                "note".to_string(),
+                vec![
+                    (None, text("from on_run — 実行 ✓")),
+                    (Some("labels".into()), labels("on_run")),
+                ],
+                PathBuf::from("/work"),
+            ),
+            (
+                "@test/kanban".to_string(),
+                "note".to_string(),
+                vec![
+                    (None, text("from a proc — プロック ✓\nsecond line `$(id)`")),
+                    (Some("labels".into()), labels("proc")),
+                ],
+                PathBuf::from("/work"),
+            ),
+        ],
+        "each call, the proc's too, carries the calling context to the seam"
+    );
+}
+
+#[test]
+fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        &kanban(
+            "import \"@test/kanban\"",
+            "  on_claim() {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
+        ),
+    )])
+    .with_plugin_calls(RecordingCalls::default());
+
+    // The service's own trigger child serves its plugin: the call goes over it.
+    let own = Arc::new(RecordingActions::default());
+    let ctx = h.ctx().with_actions(ActionHandle::new(own.clone()));
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    assert_eq!(own.calls().len(), 1);
+    assert!(h.per_calls().is_empty(), "{:?}", h.per_calls());
+
+    // A trigger child of another plugin does not: the call gets a child of its own.
+    let other = RecordingActions::serving("@test/other");
+    let ctx = h.ctx().with_actions(ActionHandle::new(other.clone()));
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    assert!(other.calls().is_empty(), "{:?}", other.calls());
+    let calls = h.per_calls();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(
+        (calls[0].0.as_str(), calls[0].1.as_str()),
+        ("@test/kanban", "comment")
+    );
+}
+
+#[test]
+fn a_failed_per_call_action_is_a_result_and_unused_fails_the_run() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        r#"package main
+
+import "@test/kanban"
+
+site :: service(manual) {
+  on_run() {
+    r := kanban.note("read ✓")
+    $ echo #{r.ok} #{r.error} #{r.code}
+    kanban.note("unread ✓")
+    $ echo after
+  }
+}
+"#,
+    )])
+    .with_plugin_calls(RecordingCalls::refusing(
+        "note",
+        "the board is archived — 保管済み",
+    ));
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "kanban.note(\"unread",
+            "@test/kanban.note: the board is archived — 保管済み"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' 'the board is archived — 保管済み' '-1'"]
+    );
+    assert_eq!(h.per_calls().len(), 2);
+}
+
+#[test]
+fn an_action_with_no_per_call_seam_wired_faults_naming_it() {
+    let h = Harness::files(&[("daemon.afkd", DIGEST)]);
+    assert_eq!(
+        h.run_steps(&h.commands, &h.service("digest").on_trigger, &h.ctx()),
+        h.fault(
+            "kanban.note(\"from on_run",
+            "@test/kanban.note: plugin actions are not available here"
+        )
+    );
 }

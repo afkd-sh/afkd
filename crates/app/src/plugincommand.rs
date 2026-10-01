@@ -28,8 +28,8 @@
 //! stack, an arming does not.
 //!
 //! **The child is always ended, on every path.** `ok`, `!ok`, malformed, crashed and
-//! timed-out alike go through the one [`PluginCommandAdapter::end`], which SIGKILLs the
-//! group **by pgid**. Not by token: an `in_parallel` fans its branches under the one
+//! timed-out alike go through the one [`Live::end`], which SIGKILLs the group **by
+//! pgid**. Not by token: an `in_parallel` fans its branches under the one
 //! `ctx.run_token`, so a token-scoped teardown from one step would kill a sibling
 //! branch's agent. The group is still *registered* under the run token, so the run's own
 //! deadline and an operator's force-stop still reach a wedged child.
@@ -37,41 +37,29 @@
 //! **stdout is protocol; stderr is the debug channel** (§6). The child's stderr is teed
 //! into the run's captured output under the `[<plugin>:err]` source tag, exactly as an
 //! in-tree worker's is.
+//!
+//! The child — its spawn, its one-in-one-out calls and its teardown — is
+//! [`plugincall`](crate::plugincall)'s, shared with a plugin action's child for one call.
 
 use std::collections::BTreeMap;
-use std::io::{BufReader, Write};
-use std::sync::{mpsc, Arc};
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use afkd_config::SettingsTree;
 use afkd_engine::command::{PluginCommandOutcome, PluginCommandRunner};
 use afkd_engine::context::RunContext;
-use afkd_engine::log::LogStream;
-use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, Pid, SpawnSpec, SpawnStdio};
+use afkd_system::ChildProcessGroups;
 
 use crate::factories::ProviderRegistry;
+use crate::plugincall::{Live, CALL_DEADLINE};
 use crate::plugins::PluginKind;
-use crate::plugintrigger::{frame_replies, Precall, ReplyLine, OUT_OF_TURN};
 use crate::pluginworker;
-use crate::proto::MAX_LINE;
 
 /// The two calls this protocol makes.
 const HELLO: &str = "hello";
 const COMMAND: &str = "command";
-
-/// How long one call may take before the step gives up on its child — ADR-0082 §7's
-/// per-call deadline, the same minute a trigger's calls get. A field rather than a bare
-/// constant read at the call site, so the hang test injects a short one instead of
-/// sleeping a minute.
-const CALL_DEADLINE: Duration = Duration::from_secs(60);
-
-/// How long [`Live::gone_note`] waits for a child whose stdout just closed to be reaped,
-/// so a crash reports its exit status rather than "it closed its stdout". Short enough
-/// that a child which closed stdout and stayed alive is not waited on meaningfully.
-const REAP_GRACE: Duration = Duration::from_millis(250);
 
 /// Dispatches a `run_plugin NAME VERB { … }` step to the plugin that declares the verb.
 ///
@@ -110,116 +98,6 @@ impl PluginCommandAdapter {
     /// `command` in place of `worker kind`.
     fn fault(name: &str, verb: &str, problem: impl std::fmt::Display) -> PluginCommandOutcome {
         PluginCommandOutcome::Fault(format!("command `{verb}` on plugin `{name}`: {problem}"))
-    }
-
-    /// Spawn the child through the one chokepoint with the step's own stack, and arm its
-    /// two reader threads.
-    fn spawn(&self, decl: &PluginKind, ctx: &RunContext) -> Result<Live, String> {
-        // Field for field the `run_cmd` spec (`system::command`), which is what makes a
-        // `run_plugin` confined exactly as the command step beside it: the working dir,
-        // the worktree backing store as structural grants with its read-only islands, the
-        // run's env, and the run-context map the composer late-binds a
-        // `@{run:scratch_dir}` policy path against. Stdio is duplex — stdin a pipe we
-        // write and MUST close, stdout the reply, stderr the debug channel.
-        let spec = SpawnSpec::new(&decl.exec)
-            .current_dir(&ctx.working_dir)
-            .granted_dirs(ctx.backing_store.read_write.to_vec())
-            .read_only_carveouts(ctx.backing_store.read_only.clone())
-            .envs(ctx.extra_env.clone())
-            .sandbox_context(ctx.run_context_map())
-            .stdio(SpawnStdio::PipedDuplex);
-
-        // The run's own token, so the run deadline and the supervisor's force-abandon
-        // still reach a wedged child; the teardown below is pgid-precise for exactly the
-        // reason this registration is token-wide.
-        let (mut child, pgid) = self
-            .process_groups
-            .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
-            .map_err(|err| {
-                format!(
-                    "its executable {} could not be run: {err}",
-                    decl.exec.display()
-                )
-            })?;
-        let Some(stdin) = child.stdin.take() else {
-            // Unreachable with `PipedDuplex`, but a child with no write half is a child
-            // nothing can ever talk to — ended here rather than left to outlive the run.
-            self.process_groups.kill_pgid_now(pgid);
-            let _ = child.wait();
-            self.process_groups.deregister(pgid);
-            return Err("its stdin could not be opened".to_string());
-        };
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-
-        // Bounded at one, the trigger's rule: a child that writes with no call
-        // outstanding parks its reader instead of growing a buffer.
-        let (tx, replies) = mpsc::sync_channel::<ReplyLine>(1);
-        let framer = thread::spawn(move || {
-            if let Some(out) = stdout {
-                frame_replies(BufReader::new(out), &tx);
-            }
-        });
-        // Teed into the run's captured output under `[<plugin>:err]`, exactly as a plugin
-        // worker's stderr is. `None` headless ⇒ the drain still runs and writes nothing,
-        // which is what keeps the child from wedging on a full stderr pipe.
-        let capture = ctx.captured_output.as_ref().map(|capture| {
-            (
-                Arc::clone(&capture.sink),
-                source_prefix(&capture.prefix, &decl.plugin, LogStream::Stderr),
-            )
-        });
-        let diagnostics = thread::spawn(move || {
-            if let Some(err) = stderr {
-                drain_capturing(
-                    BufReader::new(err),
-                    capture
-                        .as_ref()
-                        .map(|(sink, prefix)| (sink.as_ref(), prefix.as_slice())),
-                    LogStream::Stderr,
-                );
-            }
-        });
-        Ok(Live {
-            stdin,
-            replies,
-            pgid,
-            child,
-            readers: vec![framer, diagnostics],
-        })
-    }
-
-    /// Take the child down — **one** exit path, taken on every outcome.
-    ///
-    /// Close its stdin so a cooperative plugin reads EOF and leaves, SIGKILL the group for
-    /// one that does not, and join both readers. The reap runs on its own thread *beside*
-    /// the kill for the reason [`plugintrigger`](crate::plugintrigger)'s does: an unreaped
-    /// zombie still answers an existence probe.
-    ///
-    /// [`ChildProcessGroups::kill_pgid_now`] rather than the escalation ladder: this child
-    /// has already given its answer, or forfeited it, so there is nothing left to flush —
-    /// and a plugin that ignores SIGINT would otherwise hold the step for seconds.
-    fn end(&self, live: Live) {
-        let Live {
-            stdin,
-            replies,
-            pgid,
-            mut child,
-            readers,
-        } = live;
-        drop(stdin);
-        let reaper = thread::spawn(move || {
-            let _ = child.wait();
-        });
-        self.process_groups.kill_pgid_now(pgid);
-        let _ = reaper.join();
-        // Before the joins: the framer parks on a bounded `send`, and a dropped receiver
-        // is what unblocks it.
-        drop(replies);
-        for reader in readers {
-            let _ = reader.join();
-        }
-        self.process_groups.deregister(pgid);
     }
 
     /// The `hello` handshake then the `command` call, over a live child.
@@ -297,7 +175,7 @@ impl PluginCommandRunner for PluginCommandAdapter {
             // shape rather than panicking a live daemon.
             return Self::fault(name, verb, "no installed plugin declares it");
         };
-        let mut live = match self.spawn(decl, ctx) {
+        let mut live = match Live::spawn(&decl.exec, &decl.plugin, ctx, &self.process_groups) {
             Ok(live) => live,
             Err(problem) => return Self::fault(name, verb, problem),
         };
@@ -305,81 +183,10 @@ impl PluginCommandRunner for PluginCommandAdapter {
         // Unconditional: `ok`, `!ok`, malformed, crashed and timed-out alike. A
         // per-invocation child that outlived its step would accumulate for the life of
         // the daemon.
-        self.end(live);
+        live.end();
         match outcome {
             Ok(outcome) => outcome,
             Err(problem) => Self::fault(name, verb, problem),
-        }
-    }
-}
-
-/// A spawned plugin child: the write half of its wire, the framed lines its reader thread
-/// hands over, and everything teardown needs.
-struct Live {
-    stdin: std::process::ChildStdin,
-    replies: mpsc::Receiver<ReplyLine>,
-    pgid: Pid,
-    child: std::process::Child,
-    /// The stdout framer and the stderr drain, joined at teardown.
-    readers: Vec<JoinHandle<()>>,
-}
-
-impl Live {
-    /// Write one call line and read its reply, strictly one-in-one-out — the trigger's
-    /// rule, unchanged.
-    ///
-    /// A line already waiting is **not** consumed: this child speaks twice and only when
-    /// spoken to, so an unsolicited line means the next reply read would be the previous
-    /// one, and that desync is what ends the call instead.
-    fn call(&mut self, call: &str, line: &str, deadline: Duration) -> Result<String, String> {
-        match Precall::of(self.replies.try_recv()) {
-            Precall::Spoke => return Err(OUT_OF_TURN.to_string()),
-            Precall::Gone => return Err(self.gone_note()),
-            Precall::Clear => {}
-        }
-        // A write error is deliberately NOT raised: a child that exited early gives us
-        // `EPIPE` here, and the reply (or its absence) is the verdict that names what
-        // actually happened.
-        let _ = self.stdin.write_all(line.as_bytes());
-        let _ = self.stdin.write_all(b"\n");
-        let _ = self.stdin.flush();
-        match self.replies.recv_timeout(deadline) {
-            Ok(ReplyLine::Line(reply)) => Ok(reply),
-            Ok(ReplyLine::OverCap) => Err(format!(
-                "it answered `{call}` with a line over {MAX_LINE} bytes"
-            )),
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(format!(
-                "it did not answer `{call}` within {}s",
-                deadline.as_secs_f64()
-            )),
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(self.gone_note()),
-        }
-    }
-
-    /// How a child whose stdout has closed ended — the operator's only clue about a plugin
-    /// that stopped talking.
-    ///
-    /// Polled `try_wait` rather than `wait`: a child that closed its stdout and stayed
-    /// alive must not block the step, but a child that *crashed* has usually not been
-    /// reaped yet at the instant its stdout reaches EOF — so answering on the first
-    /// `Ok(None)` would report "it closed its stdout" for an exit the operator needs the
-    /// status of. [`REAP_GRACE`] bounds the wait; the path is already failing, so it costs
-    /// nothing anyone waits on.
-    fn gone_note(&mut self) -> String {
-        let deadline = Instant::now() + REAP_GRACE;
-        while matches!(self.child.try_wait(), Ok(None)) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        match self.child.try_wait() {
-            Ok(Some(status)) => match status.code() {
-                Some(code) => format!("it exited with status {code}"),
-                None => format!(
-                    "it was killed by signal {}",
-                    std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)
-                ),
-            },
-            Ok(None) => "it closed its stdout without answering".to_string(),
-            Err(err) => format!("it could not be reaped: {err}"),
         }
     }
 }
@@ -426,6 +233,7 @@ struct CommandReply {
 mod tests {
     use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc;
+    use std::thread;
     use std::time::Instant;
 
     use afkd_config::{SettingsEntry, SettingsValue};
@@ -435,6 +243,7 @@ mod tests {
 
     use crate::factories::ProviderRegistry;
     use crate::plugins::Plugins;
+    use crate::plugintrigger::{Precall, ReplyLine};
 
     use super::*;
 

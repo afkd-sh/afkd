@@ -32,7 +32,7 @@
 //! → {"call":"classify","key":"…","scratch":"…","outcome":"clean"}
 //!                                             ← {"outcome":"clean"|"park"|"failed"}
 //!
-//! → {"call":"call","action":"move_to",            (proto 2: a trigger hook's action)
+//! → {"call":"call","action":"move_to",          (proto 2: its service's plugin action)
 //!      "args":{"card":{"id":"ENG-421","key":"linear:ENG-421"},"list":"In Progress","at":"top"}}
 //! ← {"ok":true}                           or {"ok":false,"error":"no such list"}
 //! ```
@@ -66,13 +66,15 @@
 //! **A proto 2 kind's hooks are afkd's to run** (lang-v2 §13.8, ADR-0083). A v2 service
 //! fills its kind's hook slots with code: `on_claim` runs after the claim and before the
 //! first attempt, and `on_done`, `on_park` or `on_fail` — the one the outcome picks — after
-//! the plugin's own `finish`, whatever its verdict. Each plugin action a hook calls is one
-//! `call` request, typed against the manifest ([`crate::pluginaction`]) and named by the
-//! action's own name. The request names no unit: a handle argument is the item it names,
-//! `{"id":…,"key":…}`, so an action acts on the handle the code passed, and never on an
-//! implied claim. `hello`'s `values` are what its plugin values read. A failing `on_claim` fails the run — no attempt, no
-//! `finish` — and gives the claim back with `release`; a failing post-run hook is
-//! diagnosed and changes nothing. afkd retries no hook action.
+//! the plugin's own `finish`, whatever its verdict. Each action of this plugin that an
+//! attempt's `on_run` or a hook calls is one `call` request on this child, typed against
+//! the manifest ([`crate::pluginaction`]) and named by the action's own name (lang-v2
+//! §16.3); another plugin's action gets a child of its own ([`crate::plugincall`]). The
+//! request names no unit: a handle argument is the item it names, `{"id":…,"key":…}`, so
+//! an action acts on the handle the code passed, and never on an implied claim. `hello`'s
+//! `values` are what its plugin values read. A failing `on_claim` fails the run — no
+//! attempt, no `finish` — and gives the claim back with `release`; a failing post-run hook
+//! is diagnosed and changes nothing. afkd retries no action.
 //!
 //! **Every protocol failure but a missed reply is terminal.** A child that will not spawn,
 //! dies, or answers malformed / version-skewed — on any call, optional or not — lands the
@@ -121,6 +123,7 @@ use afkd_forge::drive::{
 use afkd_forge::watch::{ClaimMemory, CommentWatcher, UnitWatcher, WatchSpec, WatchedComment};
 use afkd_system::{pump_to_sink, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
+use crate::pluginaction::CallReply;
 use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
@@ -139,8 +142,8 @@ const COMMENTS: &str = "comments";
 const ATTEMPT_FAILED: &str = "attempt_failed";
 const CLASSIFY: &str = "classify";
 
-/// A trigger hook's plugin action (lang-v2 §13.8): answered by every proto 2 plugin, so
-/// sent without being listed.
+/// A plugin action its service's attempts and hooks call (lang-v2 §16.3): answered by
+/// every proto 2 plugin, so sent without being listed.
 const CALL: &str = "call";
 
 /// How long one call may take before the trigger gives up on its child (ADR-0082 §7).
@@ -599,7 +602,7 @@ struct LiveChild {
 }
 
 /// The sentence a child that spoke with no call outstanding is refused with. Shared with
-/// [`plugincommand`](crate::plugincommand): the one-in-one-out rule is one rule for every
+/// [`plugincall`](crate::plugincall): the one-in-one-out rule is one rule for every
 /// child afkd speaks this protocol to, and so is the sentence that reports breaking it.
 pub(crate) const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
 
@@ -610,8 +613,8 @@ pub(crate) const OUT_OF_TURN: &str = "it wrote a line with no call outstanding";
 /// that is worth pinning directly rather than only through a fixture whose two legal
 /// interleavings both end in a fault.
 ///
-/// Shared with [`plugincommand`](crate::plugincommand), whose per-invocation child obeys
-/// the same rule: one-in-one-out is one rule for every child afkd speaks this protocol
+/// Shared with [`plugincall`](crate::plugincall), whose per-call child — `plugincommand`'s
+/// too — obeys the same rule: one-in-one-out is one rule for every child afkd speaks this protocol
 /// to, and a second copy of it could drift.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Precall {
@@ -1088,30 +1091,20 @@ impl Wire {
         action: &str,
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String> {
-        let declared = self
-            .schema
-            .as_ref()
-            .and_then(|schema| schema.actions.get(action))
-            .ok_or_else(|| {
-                format!(
-                    "{}.{action}: plugin `{}` declares no action {action}",
-                    self.install, self.plugin
-                )
-            })?;
         let request = CallRequest {
             call: CALL,
             action,
-            args: crate::pluginaction::bind(&self.install, action, declared, args)?,
+            args: crate::pluginaction::call_args(
+                &self.install,
+                &self.plugin,
+                self.schema.as_deref(),
+                action,
+                args,
+            )?,
         };
         let started = Instant::now();
         let (ok, error) = match self.exchange::<CallReply>(CALL, &request) {
-            Ok(CallReply { ok: true, .. }) => (true, String::new()),
-            Ok(CallReply { ok: false, error }) => (
-                false,
-                error
-                    .filter(|error| !error.is_empty())
-                    .unwrap_or_else(|| "the plugin refused the action".to_string()),
-            ),
+            Ok(reply) => reply.verdict(),
             Err(problem) => (false, self.fault(problem)),
         };
         Ok(ActionEnd {
@@ -1313,61 +1306,57 @@ impl PluginUnits {
         self.wire.shutdown();
     }
 
-    /// Run hook `body` through `runner`, in the spine's `ctx` for its unit with this
-    /// plugin's actions and values stamped on it: the fault that failed it, if any.
+    /// Run hook `body` through `runner`, in the spine's `ctx` for its unit, which already
+    /// carries this trigger's [`unit_actions`](ForgeUnits::unit_actions): the fault that
+    /// failed it, if any.
     fn run_hook(
         &self,
         body: &[Step],
         runner: &(dyn StepsRunner + Sync),
         ctx: &RunContext,
     ) -> Option<String> {
-        let actions = HookActions {
-            wire: Arc::clone(&self.wire),
-        };
-        let ctx = ctx
-            .clone()
-            .with_actions(ActionHandle::new(Arc::new(actions)));
-        match runner.run_body(&ctx, body) {
+        match runner.run_body(ctx, body) {
             Signal::Fault(reason) => Some(reason),
             Signal::Proceed | Signal::Break => None,
         }
     }
 }
 
-/// The plugin a trigger hook's actions and values go to: this trigger's own. What an
-/// action acts on is its handle argument, not the unit the hook runs for.
-struct HookActions {
+/// The plugin an attempt's and a hook's actions and values go to over the running child:
+/// this trigger's own. Every other plugin's action is not [`served`](PluginActions::serves)
+/// here, so it gets a child of its own. What an action acts on is its handle argument, not
+/// the unit the code runs for.
+struct TriggerActions {
     wire: Arc<Wire>,
 }
 
-impl HookActions {
-    /// Refuse `install.member` of a plugin other than this trigger's: a hook reaches only
-    /// the plugin whose kind it is a slot of.
-    fn own(&self, install: &str, member: &str) -> Result<(), String> {
-        if install == self.wire.install {
-            return Ok(());
-        }
-        Err(format!(
-            "{install}.{member}: this hook is a slot of plugin {}'s trigger, and a hook \
-             reaches only its own trigger's plugin (lang-v2 §13.8)",
-            self.wire.install
-        ))
+impl PluginActions for TriggerActions {
+    fn serves(&self, install: &str) -> bool {
+        install == self.wire.install
     }
-}
 
-impl PluginActions for HookActions {
+    /// Another plugin's action is refused rather than sent down this child. Defensive:
+    /// the evaluator sends an action this handle does not serve to a child of its own.
     fn call(
         &self,
         install: &str,
         action: &str,
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String> {
-        self.own(install, action)?;
+        if !self.serves(install) {
+            return Err(format!(
+                "{install}.{action}: this trigger's child serves only plugin {}",
+                self.wire.install
+            ));
+        }
         self.wire.action(action, args)
     }
 
+    /// Another plugin's value has no `hello` here to come from.
     fn value(&self, install: &str, name: &str) -> Result<Value, String> {
-        self.own(install, name)?;
+        if !self.serves(install) {
+            return Err(afkd_engine::action::value_outside(install, name));
+        }
         self.wire.value(name)
     }
 }
@@ -1573,6 +1562,14 @@ impl ForgeUnits for PluginUnits {
                 key: unit.key.clone(),
             })
         })
+    }
+
+    /// This trigger's child, for its own plugin's actions and values from every attempt
+    /// and hook (lang-v2 §16.3).
+    fn unit_actions(&self) -> ActionHandle {
+        ActionHandle::new(Arc::new(TriggerActions {
+            wire: Arc::clone(&self.wire),
+        }))
     }
 
     /// The plugin's files, as data. The spine's `write_layout` is what puts them on disk
@@ -1979,14 +1976,6 @@ struct CallRequest<'a> {
     call: &'static str,
     action: &'a str,
     args: serde_json::Map<String, serde_json::Value>,
-}
-
-/// The `call` reply: whether the plugin did the action, and why not.
-#[derive(Debug, Deserialize)]
-struct CallReply {
-    ok: bool,
-    #[serde(default)]
-    error: Option<String>,
 }
 
 /// The `poll` reply: whether to run, and the unit to run on if there is one.
@@ -5363,9 +5352,10 @@ durations = ["poll_interval", "follow_comments"]
         Read(&'static str),
     }
 
-    /// A runner standing in for the interpreter: an attempt proceeds, and a hook runs its
-    /// scripted [`Act`]s through the context's plugin actions, failing as the evaluator
-    /// does — on a fault, and on a failed call it leaves unused (§7.9).
+    /// A runner standing in for the interpreter: an attempt and a hook each run their
+    /// scripted [`Act`]s — an attempt's under `attempt` — through the context's plugin
+    /// actions, failing as the evaluator does — on a fault, and on a failed call it leaves
+    /// unused (§7.9).
     #[derive(Default)]
     struct HookRunner {
         acts: BTreeMap<String, Vec<Act>>,
@@ -5373,6 +5363,8 @@ durations = ["poll_interval", "follow_comments"]
         ran: Mutex<Vec<String>>,
         /// Each hook's context, in order.
         contexts: Mutex<Vec<RunContext>>,
+        /// Each attempt's context, in order.
+        attempts: Mutex<Vec<RunContext>>,
         /// Each value a hook read, in order.
         read: Mutex<Vec<Value>>,
     }
@@ -5391,20 +5383,9 @@ durations = ["poll_interval", "follow_comments"]
         fn ran(&self) -> Vec<String> {
             lock(&self.ran).clone()
         }
-    }
 
-    impl StepsRunner for HookRunner {
-        fn run_once(&self, _base: &RunContext) -> Signal {
-            lock(&self.ran).push("attempt".to_string());
-            Signal::Proceed
-        }
-
-        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
-            let [Step::RunCmd { cmd: name, .. }] = body else {
-                return Signal::Fault(format!("not a hook: {body:?}"));
-            };
-            lock(&self.ran).push(name.clone());
-            lock(&self.contexts).push(base.clone());
+        /// Run `name`'s acts in `base`.
+        fn act(&self, name: &str, base: &RunContext) -> Signal {
             for act in self.acts.get(name).into_iter().flatten() {
                 match act {
                     Act::Call(action, args) => {
@@ -5426,6 +5407,23 @@ durations = ["poll_interval", "follow_comments"]
                 }
             }
             Signal::Proceed
+        }
+    }
+
+    impl StepsRunner for HookRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.ran).push("attempt".to_string());
+            lock(&self.attempts).push(base.clone());
+            self.act("attempt", base)
+        }
+
+        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+            let [Step::RunCmd { cmd: name, .. }] = body else {
+                return Signal::Fault(format!("not a hook: {body:?}"));
+            };
+            lock(&self.ran).push(name.clone());
+            lock(&self.contexts).push(base.clone());
+            self.act(name, base)
         }
     }
 
@@ -5551,6 +5549,59 @@ durations = ["poll_interval", "follow_comments"]
     }
 
     #[test]
+    fn an_attempts_action_goes_over_the_running_child_between_poll_and_finish() {
+        // lang-v2 §16.3: `on_run` reaches its trigger's plugin over the same child its
+        // hooks do — one `call`, after the `poll` that handed the unit over and before
+        // its `finish`, with no second `hello`.
+        let plugin = Plugin::kanban(
+            &[],
+            serde_json::json!({"me": "afkd-bot ✓"}),
+            &[("poll", &[&card("kanban:7"), IDLE])],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::hooked(&plugin, &[], &journal);
+        let runner = HookRunner::new(&[(
+            "attempt",
+            vec![
+                Act::Call(
+                    "move_to",
+                    vec![
+                        (None, card_of("kanban:7")),
+                        (
+                            None,
+                            text(
+                                "Review — レビュー ✓
+line two",
+                            ),
+                        ),
+                    ],
+                ),
+                Act::Read("me"),
+            ],
+        )]);
+
+        assert!(run_next(&armed, &runner), "a clean run did work");
+        assert_eq!(runner.ran(), ["attempt"]);
+        assert_eq!(plugin.call_names(), ["hello", "poll", "call", "finish"]);
+        assert_eq!(
+            plugin.call("call"),
+            serde_json::json!({
+                "call": "call",
+                "action": "move_to",
+                "args": {
+                    "card": {"id": "7", "key": "kanban:7"},
+                    "list": "Review — レビュー ✓\nline two",
+                    "at": "top",
+                },
+            })
+        );
+        assert_eq!(lock(&runner.read).clone(), [text("afkd-bot ✓")]);
+        let attempt = lock(&runner.attempts)[0].clone();
+        assert!(attempt.actions.serves("@acme/kanban"));
+        assert!(!attempt.actions.serves("@other/kanban"));
+    }
+
+    #[test]
     fn a_call_request_names_no_unit() {
         // A bare run's hook names the item its code passes, not the run's synthesised unit:
         // the request is the action, its arguments and nothing else.
@@ -5670,17 +5721,20 @@ durations = ["poll_interval", "follow_comments"]
             wire.action("move_to", vec![(Some("colour".into()), text("red"))]),
             Err("@acme/kanban.move_to: has no parameter colour".into())
         );
-        let other = HookActions {
+        let own = TriggerActions {
             wire: Arc::clone(wire),
         };
-        let refused = other
-            .call("@other/kanban", "move_to", vec![(None, text("x"))])
-            .expect_err("another plugin's action");
-        assert!(
-            refused.starts_with(
-                "@other/kanban.move_to: this hook is a slot of plugin @acme/kanban's trigger"
-            ),
-            "{refused}"
+        assert!(own.serves("@acme/kanban") && !own.serves("@other/kanban"));
+        assert_eq!(
+            own.call("@other/kanban", "move_to", vec![(None, text("x"))]),
+            Err(
+                "@other/kanban.move_to: this trigger's child serves only plugin @acme/kanban"
+                    .into()
+            )
+        );
+        assert_eq!(
+            own.value("@other/kanban", "me"),
+            Err(afkd_engine::action::value_outside("@other/kanban", "me"))
         );
         assert!(
             plugin.calls_named("call").is_empty(),

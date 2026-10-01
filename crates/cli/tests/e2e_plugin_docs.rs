@@ -13,8 +13,8 @@
 //! - **The programs run.** The guide's trigger plugin drives a real headless daemon end
 //!   to end under the page's own manifest and config, its service's `on_done` calling the
 //!   plugin's two actions, and the guide's worker plugin answers the page's agent, whose
-//!   reply the service reads. The action called from any slot waits on runtime that has
-//!   not landed: its test is ignored, naming the change that lands it.
+//!   reply the service reads. The page's interval service calls the same plugin's action
+//!   from its `on_run`, in a child afkd starts for that one call.
 //! - **The transcripts are what afkd sends.** Each documented `→`/`←` line is compared as
 //!   **JSON** against the line really exchanged, with only the three measured members
 //!   masked — so a field the page invents, or one afkd adds, reds here rather than in a
@@ -75,6 +75,7 @@ const EXAMPLES: &[&str] = &[
     "worker-transcript",
     "worker-plugin",
     "worker-config",
+    "per-call-transcript",
     "command-config",
     "handshake-transcript",
     "control-transcript",
@@ -929,11 +930,11 @@ fn one_run_worker_config() -> String {
 /// the call so exactly one run reaches the plugin.
 ///
 /// Only the two lines a **test** has to own are rewritten — the cadence and the guard, as
-/// [`one_run_worker_config`] does. The service has no `work_dir`, so the marker is under
-/// `$HOME`. The rewrite is asserted to have landed.
+/// [`one_run_worker_config`] does. The marker is under `$HOME`, out of the watched
+/// directory the service works in. The rewrite is asserted to have landed.
 fn one_run_digest_config() -> String {
     let config = example("command-config")
-        .replace("every 1h", "every 200ms")
+        .replace("every    1h", "every    200ms")
         .replace(
             "  on_run(run) {\n",
             "  on_run(run) {\n    \
@@ -941,18 +942,18 @@ fn one_run_digest_config() -> String {
              $ touch \"$HOME/ran.marker\"\n",
         );
     assert!(
-        config.contains("every 200ms") && config.contains("ran.marker"),
+        config.contains("every    200ms") && config.contains("ran.marker"),
         "the any-slot config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
 }
 
 #[test]
-#[ignore = "an action outside its own trigger kind's hooks faults the run today"]
 fn the_documented_action_runs_from_any_slot() {
     // The page's any-slot example, beside the trigger config in one package: the digest's
-    // `on_run` calls the guide's `note`, which the plugin writes into the watched
-    // directory of the `intake` service it is armed for.
+    // `on_run` calls the guide's `note` in a child started for that one call, which writes
+    // into the digest's `work_dir` — the watched directory of the `intake` service. The
+    // recorder copies the exchange, so the request is compared with the page's transcript.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the guide's plugin is python");
         return;
@@ -970,6 +971,7 @@ fn the_documented_action_runs_from_any_slot() {
         "afkd-inbox",
         "trigger-plugin",
     );
+    interpose_recorder(dir.path(), "@local/inbox", "afkd-inbox");
     let queue = dir.path().join("inbox").join("queue");
     std::fs::create_dir_all(&queue).expect("mk the watched directory");
     let (out, err, code) = run(dir.path(), &["validate"]);
@@ -984,8 +986,36 @@ fn the_documented_action_runs_from_any_slot() {
     );
     let notes = std::fs::read_to_string(queue.join("notes.log")).expect("`note` wrote its log");
     assert!(
-        notes.contains("digest ran in ") && notes.contains("['digest']"),
+        notes.starts_with("digest ran in ") && notes.contains("['digest']"),
         "the digest's `on_run` called `note` with its label as an array: {notes}"
+    );
+
+    // The one `call` afkd sent is the page's, `proto` and all — the per-call shape, since
+    // a trigger child's `call` carries none — and the page's plugin answered it as shown.
+    let documented = transcript("per-call-transcript");
+    let [(Dir::Out, request), (Dir::In, reply)] = documented.as_slice() else {
+        panic!("the per-call transcript is one request and its reply: {documented:?}");
+    };
+    let calls: Vec<Value> = recorded(dir.path(), "calls.jsonl")
+        .into_iter()
+        .filter(|c| c["call"] == "call")
+        .collect();
+    let [sent] = calls.as_slice() else {
+        panic!("one run made one call: {calls:?}");
+    };
+    assert_eq!(masked(sent.clone()), masked(request.clone()));
+    assert_eq!(sent["proto"], 2);
+    assert!(
+        sent["args"]["text"]
+            .as_str()
+            .is_some_and(|text| text.starts_with("digest ran in ")),
+        "{sent}"
+    );
+    let answered = recorded(dir.path(), "replies.jsonl");
+    assert_eq!(
+        answered.iter().filter(|r| *r == reply).count(),
+        1,
+        "the documented reply, once: {answered:?}"
     );
 }
 

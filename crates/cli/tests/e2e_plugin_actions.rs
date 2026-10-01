@@ -1,0 +1,290 @@
+//! End-to-end plugin actions from any slot (lang-v2 §16.3): the real `afkd` binary on a v2
+//! config where an interval service calls a proto 2 plugin's action from its `on_run` and
+//! from a proc, and a service of that plugin's own trigger kind calls it from its `on_run`.
+//!
+//! The plugin, `@test/kanban`, is a shell script that records every request it is sent
+//! beside the pid of the child that received it, the directory it ran in and an env value
+//! it saw. So the record shows which calls went to a child started for that one call —
+//! a pid that received nothing else, no `hello` — and which went to the trigger child,
+//! whose pid also received `hello` and `poll`, and that a per-call child ran in the calling
+//! service's `work_dir` with its `env`.
+
+mod common;
+
+use std::collections::BTreeSet;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::*;
+
+/// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
+/// `card` whose `on_run` is passed one, and one action, `note`, taking a string and a
+/// named-only `list[string]` defaulted to empty.
+const MANIFEST: &str = r#"name = "@test/kanban"
+version = "0.1.0"
+proto = 2
+shape = "provider"
+source = "https://example.com/afkd-kanban"
+exec = "afkd-kanban"
+
+[[handle]]
+name = "Card"
+field = [ { name = "title", type = "string" } ]
+
+[[kind]]
+name = "card"
+role = "trigger"
+main = true
+claims = true
+
+  [[kind.setting]]
+  name = "board"
+  type = "string"
+  required = true
+
+  [[kind.slot]]
+  name = "on_run"
+  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+
+[[action]]
+name = "note"
+
+  [[action.param]]
+  name = "text"
+  type = "string"
+  required = true
+
+  [[action.param]]
+  name = "labels"
+  type = "list[string]"
+  named_only = true
+  default = []
+"#;
+
+/// The env value the interval service passes, which its per-call children must see: wide
+/// glyphs and spaces.
+const PROBE: &str = "probe — 試験 ✓ two words";
+
+/// The plugin's executable. Every request is logged to `calls.jsonl` as
+/// `{"pid":…,"pwd":…,"probe":…,"request":…}`, before it is answered. `hello`, `finish` and
+/// anything else are ok; the first `poll` hands over `kanban:1`, and every later one is
+/// idle; a `call` touches `<label>.marker` for its first label, then is ok.
+fn exec(home: &Path) -> String {
+    let unit = serde_json::json!({"fire": true, "unit": {"id": "1", "key": "kanban:1"}});
+    format!(
+        r#"#!/bin/sh
+dir='{dir}'
+reply() {{ printf '%s\n' "$1"; }}
+while IFS= read -r request; do
+  printf '{{"pid":%s,"pwd":"%s","probe":"%s","request":%s}}\n' "$$" "$(pwd)" "$KANBAN_PROBE" "$request" >> "$dir/calls.jsonl"
+  call=$(printf '%s\n' "$request" | sed -n 's/^{{"call":"\([a-z_]*\)".*/\1/p')
+  case "$call" in
+    poll)
+      if [ -e "$dir/polled" ]; then reply '{{"fire":false}}'; else : > "$dir/polled"; reply '{unit}'; fi ;;
+    call)
+      label=$(printf '%s\n' "$request" | sed -n 's/.*"labels":\["\([a-z_]*\)".*/\1/p')
+      : > "$dir/$label.marker"
+      reply '{{"ok":true}}' ;;
+    hello) reply '{{"ok":true,"proto":2}}' ;;
+    *) reply '{{"ok":true}}' ;;
+  esac
+done
+"#,
+        dir = home.display(),
+    )
+}
+
+/// The v2 config: proc `ping` calls `note`; `digest`, an interval service with a `work_dir`
+/// and an `env`, calls it from its `on_run` and then calls `ping()`, once, behind a
+/// sentinel; `develop`, a service of the plugin's own kind, calls it from its `on_run` for
+/// the card it is handed.
+fn config(home: &Path) -> String {
+    format!(
+        r#"package main
+
+import "@test/kanban"
+
+ping :: proc() {{
+  kanban.note("from a proc — プロック ✓", labels=["proc"])
+}}
+
+digest :: service(interval) {{
+  every    200ms
+  work_dir "{work}"
+  env      {{ KANBAN_PROBE: "{PROBE}" }}
+
+  on_run(run) {{
+    if fs.is_file("{sentinel}") {{ return }}
+    $ touch '{sentinel}'
+    kanban.note("from on_run — #{{run.id}}", labels=["on_run"])
+    ping()
+  }}
+}}
+
+develop :: service(kanban) {{
+  board         "https://kanban.example/b/42/看板"
+  poll_interval 100ms
+  max_attempts  1
+
+  on_run(run, card) {{
+    kanban.note("from the trigger — #{{card.key}}", labels=["trigger"])
+  }}
+}}
+"#,
+        work = work_dir(home).display(),
+        sentinel = home.join("digest.sentinel").display(),
+    )
+}
+
+/// The digest's `work_dir`, its name carrying a space.
+fn work_dir(home: &Path) -> std::path::PathBuf {
+    home.join("digest work")
+}
+
+/// `(stdout, stderr, code)` of one subcommand run under `dir`.
+fn run(dir: &Path, args: &[&str]) -> (String, String, Option<i32>) {
+    let out = run_subcommand_args(dir, args);
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+        out.status.code(),
+    )
+}
+
+/// A home holding `@test/kanban` running [`exec`] and the [`config`].
+fn home() -> tempfile::TempDir {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
+    std::fs::create_dir_all(work_dir(home.path())).expect("mk the work dir");
+    std::fs::write(daemon_afkd(home.path()), config(home.path())).expect("write config");
+    let plugin = plugins_root(home.path()).join("@test").join("kanban");
+    std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
+    std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
+    let exec_path = plugin.join("afkd-kanban");
+    std::fs::write(&exec_path, exec(home.path())).expect("write the plugin");
+    std::fs::set_permissions(&exec_path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    home
+}
+
+/// Every request the plugin logged, decoded, in order.
+fn recorded(home: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(home.join("calls.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("each logged request is one JSON line"))
+        .collect()
+}
+
+#[test]
+fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
+    let home = home();
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = spawn_headless(dir, &[]);
+    let markers = ["on_run", "proc", "trigger"].map(|label| dir.join(format!("{label}.marker")));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !markers.iter().all(|m| m.exists()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    signal_child(&daemon, libc::SIGINT);
+    let out = wait_or_kill(daemon, Duration::from_secs(10));
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        markers.iter().all(|m| m.exists()),
+        "not every call reached the plugin; stderr=\n{said}"
+    );
+
+    let logged = recorded(dir);
+    let calls: Vec<&serde_json::Value> = logged
+        .iter()
+        .filter(|l| l["request"]["call"] == "call")
+        .collect();
+    let label = |l: &serde_json::Value| {
+        l["request"]["args"]["labels"][0]
+            .as_str()
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert_eq!(
+        calls.iter().map(|l| label(l)).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["on_run", "proc", "trigger"].map(String::from)),
+        "one call per slot: {logged:#?}"
+    );
+    assert_eq!(calls.len(), 3, "and only one each: {logged:#?}");
+    let by = |want: &str| {
+        *calls
+            .iter()
+            .find(|l| label(l) == want)
+            .expect("found above")
+    };
+    let requests_of = |pid: &serde_json::Value| -> Vec<&serde_json::Value> {
+        logged
+            .iter()
+            .filter(|l| &l["pid"] == pid)
+            .map(|l| &l["request"])
+            .collect()
+    };
+
+    // The interval service's two calls: each its own child, which was asked that one call
+    // and nothing else — no `hello` — in the digest's `work_dir`, with the digest's `env`.
+    let work = work_dir(dir).to_string_lossy().into_owned();
+    for (want, text) in [
+        ("on_run", "from on_run — "),
+        ("proc", "from a proc — プロック ✓"),
+    ] {
+        let line = by(want);
+        assert_eq!(
+            requests_of(&line["pid"]),
+            [&line["request"]],
+            "`{want}`'s child received only its call: {logged:#?}"
+        );
+        let request = &line["request"];
+        assert_eq!(request["proto"], 2, "{request}");
+        assert_eq!(request["action"], "note");
+        assert_eq!(request["args"]["labels"], serde_json::json!([want]));
+        assert!(
+            request["args"]["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with(text)),
+            "{request}"
+        );
+        assert_eq!(line["pwd"], work.as_str(), "{line}");
+        assert_eq!(line["probe"], PROBE, "{line}");
+    }
+    assert_ne!(
+        by("on_run")["pid"],
+        by("proc")["pid"],
+        "one child per call, nothing pooled"
+    );
+
+    // The trigger service's call: over the child that was greeted and polled, in the
+    // trigger wire's own shape, which carries no `proto`.
+    let trigger = by("trigger");
+    let calls_of_trigger: Vec<&str> = requests_of(&trigger["pid"])
+        .iter()
+        .filter_map(|r| r["call"].as_str())
+        .collect();
+    assert!(
+        calls_of_trigger.starts_with(&["hello", "poll"]) && calls_of_trigger.contains(&"call"),
+        "{calls_of_trigger:?}"
+    );
+    let request = &trigger["request"];
+    assert!(request.get("proto").is_none(), "{request}");
+    assert_eq!(
+        request["args"],
+        serde_json::json!({"text": "from the trigger — kanban:1", "labels": ["trigger"]})
+    );
+
+    // The negative control: with the plugin gone the same config cannot even validate, so
+    // none of the above passed on calls that were never plugin actions.
+    std::fs::remove_dir_all(plugins_root(dir).join("@test")).expect("uninstall");
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(1), "{out}{err}");
+    assert!(
+        format!("{out}{err}").contains("not installed"),
+        "{out}{err}"
+    );
+}

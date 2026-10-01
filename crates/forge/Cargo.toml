@@ -17,4 +17,5 @@ serde_json = "1"
 
 [dev-dependencies]
 afkd-engine = { workspace = true, features = ["testutil"] }
+afkd-lang.workspace = true
 tempfile = "3"

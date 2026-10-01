@@ -551,7 +551,7 @@ frontmatter declares.
 
 A trigger plugin is **one long-lived child per arming**, spoken to in newline-delimited
 JSON on its stdin and stdout. Three calls every plugin answers, a `call` for each
-[action](#plugin-actions) a hook calls, plus five optional ones it may opt into (see
+[action](#plugin-actions) its service calls, plus five optional ones it may opt into (see
 *Optional calls* below), and afkd always speaks first:
 
 <!-- example: trigger-transcript -->
@@ -719,16 +719,18 @@ for line in sys.stdin:
         print(f"{request['id']} ended {request['outcome']}", file=sys.stderr)
         reply({"ok": True})
     elif call == "call":
+        # A child started for one call has had no `hello`: it runs in the service's work_dir.
+        base = watched or pathlib.Path.cwd()
         action, args = request["action"], request["args"]
         if action == "archive":
-            item = watched / args["item"]["key"].split(":", 1)[1]
+            item = base / args["item"]["key"].split(":", 1)[1]
             if not item.exists():
                 reply({"ok": False, "error": "no such item"})
                 continue
             item.rename(item.with_suffix(".md.done"))
             reply({"ok": True})
         elif action == "note":
-            with open(watched / "notes.log", "a") as log:
+            with open(base / "notes.log", "a") as log:
                 log.write(f"{args['text']} {args.get('labels', [])}\n")
             reply({"ok": True})
         else:
@@ -770,7 +772,7 @@ claim alive, hearing a human who comments mid-run, marking a failed attempt, par
 that needs an answer. Each is one optional call. List the ones you answer in your `hello`
 reply, and afkd sends those and **only** those; a plugin that lists none is asked exactly
 `hello`, `poll` and `finish`, byte for byte — and a `call` for each action its services'
-hooks make.
+slots make.
 
 <!-- example: trigger-calls-transcript -->
 ```text
@@ -959,29 +961,31 @@ call runs, naming the plugin and the name.
 
 ### Calling one from a hook
 
-Today an action runs in the hooks of a service of your plugin's own trigger kind: the
-slots your kind declares `when = "pre"` the run, like `on_claim`, or `"post"` it, like
-`on_done`, `on_park` and `on_fail`. The [trigger config](#a-complete-trigger-plugin) above
-is the example: its `on_done` archives the item it was passed and leaves a note. A call
-from `on_run`, or from a service of another kind, passes `afkd validate` but faults the
-run.
+In a service of your plugin's own trigger kind, an action goes to the trigger child that
+service is already running — from `on_run`, from the slots your kind declares `when =
+"pre"` the run, like `on_claim`, or `"post"` it, like `on_done`, `on_park` and `on_fail`,
+and from the procs they call. The [trigger config](#a-complete-trigger-plugin) above is
+the example: its `on_done` archives the item it was passed and leaves a note. Anywhere
+else, an action gets [a child for one call](#a-child-for-one-call).
 
 What a failure does is the language's rule for any fallible call
 ([lang-v2 §7.9](lang-v2.md), §13.8), not one actions invent:
 
 - **A refused action is a false `afkd.Result`**, not a fault. Code that reads it — `if
   inbox.archive(item).ok { … }` — carries on either way; a call left as a statement fails
-  its hook.
+  its slot.
 - **A failing `on_claim`** releases the claim and fails the run: `on_run` never starts.
 - **A failing post-run hook** is logged, and never changes the run's outcome.
 
-The action runs in your trigger child, which is **unconfined** whatever sandbox the hook's
-own statements run under: it is the plugin that arms your service, not a step.
+An action on this route runs in your trigger child, which is **unconfined** whatever
+sandbox the calling slot's own statements run under: it is the plugin that arms your
+service, not a step.
 
 ### The call request
 
-Each action a hook calls is one `call` request to that child, sent while the hook runs.
-You do not list it at `hello`: every proto 2 trigger plugin answers it.
+Each action a service of your kind calls is one `call` request to its trigger child, sent
+while the calling slot runs. You do not list it at `hello`: every proto 2 trigger plugin
+answers it.
 
 ```text
 → {"call":"call","action":"archive","args":{"item":{"id":"ENG-421","key":"inbox:ENG-421.md"}}}
@@ -1007,19 +1011,46 @@ You do not list it at `hello`: every proto 2 trigger plugin answers it.
 - **Your reply is the call's `afkd.Result`**: `ok`, and your `error`, or `the plugin
   refused the action` when you send none.
 
+### A child for one call
+
+An action called anywhere but a service of your own trigger kind — an interval service's
+`on_run`, a proc it calls, a service of another plugin's kind — has no trigger child of
+yours to go to. afkd starts your `exec` for that one call instead, sends it one `call`
+request, reads one reply, closes the child's stdin, and ends its process group. One child
+per call, nothing pooled:
+
+<!-- example: per-call-transcript -->
+```text
+→ {"call":"call","proto":2,"action":"note","args":{"text":"digest ran in 260916-220000","labels":["digest"]}}
+← {"ok":true}
+```
+
+- **There is no `hello`.** The request carries the `proto` a `hello` would have, and is
+  otherwise the request above, so one code path answers both; the reply is the same. A
+  plugin that keeps state from `hello`, as the guide's does with its watched directory,
+  needs a fallback for a request that arrives without one.
+- **The calling service's confinement applies**, as to any `$` line it runs: the child
+  starts in its `work_dir`, with its `env`, under its `sandbox` and any `with sandbox(...)`
+  around the call.
+- **The 60-second call deadline applies**, and your stderr reaches the service log under
+  the same `[<install name>:err]` tag a trigger child's does.
+- **No settings reach this child yet.** A provider has no settings file, so your plugin
+  reads what it needs — a tracker token, say — from the `env` the calling service passes.
+
 ### From any slot
 
 An action is not tied to hooks by design: a service of any kind may call one from any of
 its slots, `on_run` included — here a nightly digest with no item to act on:
 
 <!-- example: command-config -->
-```text
+```conf
 package main
 
 import "@local/inbox"
 
 digest :: service(interval) {
-  every 1h
+  work_dir "#{env.HOME}/inbox/queue"
+  every    1h
 
   on_run(run) {
     inbox.note("digest ran in #{run.id}", labels=["digest"])
@@ -1027,8 +1058,8 @@ digest :: service(interval) {
 }
 ```
 
-The runtime for calling an action from any slot is on its way ("feat(app): plugin actions
-from any slot"); until it lands, that service validates and faults its run.
+The digest is not a service of the `inbox` kind, so each run's `note` is
+[a child for one call](#a-child-for-one-call), started in the digest's `work_dir`.
 
 ## Failure and version skew
 
@@ -1051,6 +1082,10 @@ A hook's action rides the trigger child, so its `call` is a trigger call like an
 missed reply or a broken one does to the child what the column says, and the hook is
 handed a false result naming the kind and the plugin. Your `{"ok":false}` is not a fault
 at all — it is the action's result, handed to the hook as it is.
+
+A [child for one call](#a-child-for-one-call) faults no service. If it will not spawn, dies, writes a malformed or over-long reply, or misses the deadline, the call's
+result is false and names the problem, the child is ended, and nothing is latched: the
+next call starts a fresh one.
 
 Every trigger failure **but a missed reply** is **terminal and latched**: the service
 lands crashed with a sentence naming the kind and the plugin — never a quiet "nothing to

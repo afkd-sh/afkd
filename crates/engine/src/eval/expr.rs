@@ -247,9 +247,10 @@ impl Evaluator<'_, '_> {
         Ok(Some(value))
     }
 
-    /// `install.action(args)` (§16.3), sent to the plugin the context's trigger hook
-    /// carries: each argument evaluated to data, a bare enum word as its text, and the
-    /// plugin's answer an `afkd.Result`, carried with `code` 0 when ok and -1 otherwise.
+    /// `install.action(args)` (§16.3), sent over the context's trigger child when it
+    /// serves `install`, and to a child of its own through the per-call seam otherwise:
+    /// each argument evaluated to data, a bare enum word as its text, and the plugin's
+    /// answer an `afkd.Result`, carried with `code` 0 when ok and -1 otherwise.
     fn plugin_action(
         &self,
         frame: &mut Frame,
@@ -274,10 +275,12 @@ impl Evaluator<'_, '_> {
             };
             values.push((arg.name.clone(), value));
         }
-        let end = ctx
-            .actions
-            .call(install, action, values)
-            .map_err(|m| frame.fault(m))?;
+        let end = if ctx.actions.serves(install) {
+            ctx.actions.call(install, action, values)
+        } else {
+            self.seams.plugin_calls.call(install, action, values, ctx)
+        }
+        .map_err(|m| frame.fault(m))?;
         Ok(Val::Result(Box::new(CallResult {
             failure: format!("{install}.{action}: {}", end.error),
             ok: end.ok,

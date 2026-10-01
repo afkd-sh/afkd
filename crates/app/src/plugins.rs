@@ -342,6 +342,24 @@ pub(crate) struct PluginKind {
     pub(crate) schema: Option<Arc<afkd_lang::PluginSchema>>,
 }
 
+/// A proto 2 provider whose actions code may call (lang-v2 §16.3): what a child started for
+/// one call needs, beside a trigger child's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ActionProvider {
+    /// The plugin as its manifest names it, for the sentences about it.
+    pub(crate) plugin: String,
+    /// Its install name, `@acme/kanban`: what code calls its actions by, and the tag its
+    /// child's stderr is logged under.
+    pub(crate) install: String,
+    /// The program to spawn, resolved against the plugin's directory and never executed
+    /// by discovery.
+    pub(crate) exec: PathBuf,
+    /// The plugin protocol its manifest declares, which the call request carries.
+    pub(crate) proto: u32,
+    /// Its typed schema, whose actions a call's arguments are bound against.
+    pub(crate) schema: Arc<afkd_lang::PluginSchema>,
+}
+
 /// One resolved [`BlockDecl`]: what a nested block at one path may carry. Owned, because
 /// [`PluginKind`] is what outlives the manifest text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -582,6 +600,9 @@ pub(crate) struct Plugins {
     /// kind, a verb is namespaced by its plugin, so two plugins may both declare
     /// `comment`.
     commands: BTreeMap<(String, String), PluginKind>,
+    /// The proto 2 providers that declare actions, keyed by install name: what a plugin
+    /// action outside its service's own trigger child starts a child of.
+    v2_actions: BTreeMap<String, ActionProvider>,
 }
 
 /// The compiled-in kind vocabulary a manifest may not shadow, passed **in** so this module
@@ -946,6 +967,18 @@ impl Plugins {
                     PluginKind::v2_kind(name, kind, exec, decl, &schema, true),
                 );
             }
+            if !schema.actions.is_empty() {
+                self.v2_actions.insert(
+                    install.clone(),
+                    ActionProvider {
+                        plugin: name.to_string(),
+                        install: install.clone(),
+                        exec: exec.clone(),
+                        proto: PROTO_V2,
+                        schema,
+                    },
+                );
+            }
         }
         let config = match (read.config_vocab, exec.as_ref()) {
             (Some(vocab), Some(exec)) => {
@@ -1088,6 +1121,12 @@ impl Plugins {
     /// name, a proto 2 one as `<install>.<kind>`.
     pub(crate) fn worker(&self, kind: &str) -> Option<&PluginKind> {
         self.workers.get(kind).or_else(|| self.v2_workers.get(kind))
+    }
+
+    /// Every proto 2 provider that declares actions, keyed by install name — the table
+    /// the per-call adapter is built over.
+    pub(crate) fn action_providers(&self) -> &BTreeMap<String, ActionProvider> {
+        &self.v2_actions
     }
 
     /// The command `verb` plugin `name` supplies, if it declares one (ADR-0082,

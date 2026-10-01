@@ -24,6 +24,7 @@ use afkd_config::{
     Prompt, Queue, SettingsEntry, SettingsTree, SettingsValue, Step, Workflow,
 };
 
+use crate::action::{NoPluginCalls, PluginCalls};
 use crate::clock::Clock;
 use crate::command::{
     CommandOutcome, CommandRunner, CommandStatus, PluginCommandOutcome, PluginCommandRunner,
@@ -126,6 +127,11 @@ pub struct Interpreter<'a> {
     /// restores a lane's declared slots. Empty unless the wiring passed them through
     /// [`Self::with_queues`].
     queues: &'a [Queue],
+    /// The per-call seam a plugin action outside its service's own trigger child goes
+    /// through (lang-v2 §16.3). The default [`NoPluginCalls`] faults every call, as
+    /// `plugin_commands`' default does, until the wiring passes the app's adapter
+    /// through [`Self::with_plugin_calls`].
+    plugin_calls: &'a (dyn PluginCalls + Sync),
 }
 
 /// The result of running a step or a sequence: the control-flow [`Signal`] plus the
@@ -806,6 +812,7 @@ impl<'a> Interpreter<'a> {
             sandboxes,
             skill_prep,
             queues: &[],
+            plugin_calls: &NoPluginCalls,
         }
     }
 
@@ -813,6 +820,13 @@ impl<'a> Interpreter<'a> {
     /// `daemon.reset_slots` reads a lane's declared slots from (lang-v2 §11.3).
     pub fn with_queues(mut self, queues: &'a [Queue]) -> Self {
         self.queues = queues;
+        self
+    }
+
+    /// This interpreter with `plugin_calls` as the seam a plugin action outside its
+    /// service's own trigger child is sent through (lang-v2 §16.3).
+    pub fn with_plugin_calls(mut self, plugin_calls: &'a (dyn PluginCalls + Sync)) -> Self {
+        self.plugin_calls = plugin_calls;
         self
     }
 
@@ -1586,6 +1600,7 @@ impl<'a> Interpreter<'a> {
                         fs: self.fs,
                         procs: self.workflows,
                         queues: self.queues,
+                        plugin_calls: self.plugin_calls,
                     },
                     code,
                     ctx,

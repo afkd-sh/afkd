@@ -88,12 +88,13 @@
 //! - **`parallel`'s node** is a `Parallel` node labelled `parallel`, or
 //!   `parallel(max=N)`; each branch that started is a child `branch <i>`, 1-based in
 //!   written or iteration order, closed `Killed` when it ended after being cancelled.
-//! - **A plugin action is one request to the plugin** a trigger hook's context carries
-//!   (§13.8, [`crate::action`]): its arguments evaluated to data, a bare enum word as its
-//!   text, its answer an `afkd.Result` carried with `code` 0 when ok and -1 otherwise, empty
-//!   `stdout`/`stderr`, and, left unused when it failed, the failure
-//!   `<install>.<action>: <error>`. An action or value outside a hook, or one its plugin
-//!   does not declare, fails the run.
+//! - **A plugin action is one request to the plugin** (§16.3, [`crate::action`]): over the
+//!   running trigger child the context carries when it serves that plugin, and otherwise
+//!   to a child [`Seams::plugin_calls`] starts for that one call. Its arguments are
+//!   evaluated to data, a bare enum word as its text, its answer an `afkd.Result` carried
+//!   with `code` 0 when ok and -1 otherwise, empty `stdout`/`stderr`, and, left unused when
+//!   it failed, the failure `<install>.<action>: <error>`. An action its plugin does not
+//!   declare, and a value read where no trigger of its plugin runs, fail the run.
 //! - **A slot is passed its run's data by position** (§12.6, [`slot`]): `run`, then the
 //!   payload its trigger stamped, then the outcome after the run, bound to the names the
 //!   slot's head gives a prefix of them. A base `on_start()`/`on_stop()` names none, so it
@@ -143,6 +144,7 @@ use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{self, Arg, Iter, Part, StmtKind};
 use afkd_lang::Value;
 
+use crate::action::PluginCalls;
 use crate::clock::Clock;
 use crate::command::{CommandRunner, ShellEnd, ShellRequest};
 use crate::context::RunContext;
@@ -175,6 +177,8 @@ pub(crate) struct Seams<'a> {
     pub(crate) procs: &'a [Workflow],
     /// The declared queue lanes, whose slots `daemon.reset_slots` restores.
     pub(crate) queues: &'a [Queue],
+    /// Runs a plugin action no trigger child in the context serves, in a child of its own.
+    pub(crate) plugin_calls: &'a (dyn PluginCalls + Sync),
 }
 
 /// How a code slot ended, and the usage of the sends it made.

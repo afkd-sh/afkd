@@ -1,6 +1,6 @@
-//! A trigger hook's plugin actions and values against the manifest that declares them
-//! (lang-v2 §16.3): the typing half of the trigger wire's `call` request, beside the wire
-//! half in [`crate::plugintrigger`].
+//! Plugin actions and values against the manifest that declares them (lang-v2 §16.3): the
+//! typing half of the `call` request, beside its two wire halves — the trigger child in
+//! [`crate::plugintrigger`] and the child for one call in [`crate::plugincall`].
 //!
 //! The checker binds a call of an action the manifest declares at load, and leaves an
 //! undeclared one open; this stays the authority on what crosses the wire, the moment the
@@ -26,8 +26,54 @@
 
 use std::collections::BTreeMap;
 
+use serde::Deserialize;
+
 use afkd_lang::schema::{CallSchema, ParamSchema, ParamType};
-use afkd_lang::{Value, ValueType};
+use afkd_lang::{PluginSchema, Value, ValueType};
+
+/// The `args` object of a `call` request for action `action` of plugin `plugin`, installed
+/// as `install`: `args` bound against the action `schema` declares.
+///
+/// `Err` is a fault of the config: an action the manifest does not declare (or a plugin
+/// with no schema at all), or arguments that do not [`bind`].
+pub(crate) fn call_args(
+    install: &str,
+    plugin: &str,
+    schema: Option<&PluginSchema>,
+    action: &str,
+    args: Vec<(Option<String>, Value)>,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let declared = schema
+        .and_then(|schema| schema.actions.get(action))
+        .ok_or_else(|| {
+            format!("{install}.{action}: plugin `{plugin}` declares no action {action}")
+        })?;
+    bind(install, action, declared, args)
+}
+
+/// The `call` reply, on either wire: whether the plugin did the action, and why not.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CallReply {
+    ok: bool,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+impl CallReply {
+    /// The call's `(ok, error)`: a refusal's error is the plugin's own text, or a plain
+    /// refusal when it gave none.
+    pub(crate) fn verdict(self) -> (bool, String) {
+        match self {
+            Self { ok: true, .. } => (true, String::new()),
+            Self { ok: false, error } => (
+                false,
+                error
+                    .filter(|error| !error.is_empty())
+                    .unwrap_or_else(|| "the plugin refused the action".to_string()),
+            ),
+        }
+    }
+}
 
 /// `args`, as a call wrote them, bound to `schema`'s parameters: the `args` object of
 /// action `install.action`'s `call` request.

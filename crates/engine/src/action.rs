@@ -1,12 +1,20 @@
-//! The plugin-action seam (lang-v2 §13.8, §16.3): how code in a trigger hook reaches the
-//! plugin that provides its service's trigger.
+//! The plugin-action seam (lang-v2 §13.8, §16.3): how code reaches the plugin whose
+//! action it calls.
 //!
-//! A hook's `kanban.move_to(card, "In Progress", at=top)` is one request over that plugin's
-//! wire, and `kanban.me` a value its handshake supplied. The engine knows neither the
-//! wire nor the manifest: the trigger that runs a hook stamps a [`PluginActions`] onto the
-//! hook's [`RunContext`](crate::context::RunContext), and the evaluator calls through it.
-//! Everywhere else the context carries [`ActionHandle::noop`], which refuses every call, so
-//! an action written outside a hook fails the run with a sentence naming the rule.
+//! A `kanban.move_to(card, "In Progress", at=top)` is one request to that plugin, and
+//! `kanban.me` a value its trigger child's handshake supplied. The engine knows neither the
+//! wire nor the manifest, and an action goes one of two ways:
+//!
+//! - **Over the service's trigger child.** A plugin trigger stamps a [`PluginActions`] onto
+//!   the [`RunContext`](crate::context::RunContext) of every attempt and hook it runs, and
+//!   an action of the plugin it [`serves`](PluginActions::serves) is sent over its running
+//!   child. Its values are read there too.
+//! - **To a child for that one call.** Every other action goes through the interpreter's
+//!   [`PluginCalls`], which starts the plugin for the call under the calling context's
+//!   sandbox, env and working dir, and ends it after the reply.
+//!
+//! Everywhere a trigger stamps nothing, the context carries [`ActionHandle::noop`], which
+//! serves no plugin and refuses every value with a sentence naming the rule.
 //!
 //! It also defines [`PostRun`], the facts of the attempt that decided a run's outcome,
 //! which a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8).
@@ -15,6 +23,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use afkd_lang::Value;
+
+use crate::context::RunContext;
 
 /// How a plugin action call ended, when the plugin answered it or the wire failed it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,13 +37,17 @@ pub struct ActionEnd {
     pub duration: Duration,
 }
 
-/// The plugin a hook's actions and values go to (lang-v2 §16.3).
+/// The plugin a trigger's attempts and hooks reach over its running child (lang-v2 §16.3).
 ///
 /// `Err` is a fault of the config the checker could not see — an action or value the
-/// plugin does not declare, an argument that binds to no parameter or has the wrong type,
-/// another plugin's action — and fails the hook. A refusal or a broken wire is an
-/// [`ActionEnd`] that is not ok: the call's `afkd.Result`, which the code may use.
+/// plugin does not declare, an argument that binds to no parameter or has the wrong type
+/// — and fails the call site. A refusal or a broken wire is an [`ActionEnd`] that is not
+/// ok: the call's `afkd.Result`, which the code may use.
 pub trait PluginActions: Send + Sync {
+    /// Whether plugin `install`'s actions go to this handle rather than to a child of
+    /// their own: true only for the plugin whose trigger stamped it.
+    fn serves(&self, install: &str) -> bool;
+
     /// Call `action` of plugin `install` with `args`, in written order, each named or
     /// positional. `action` is the plugin's own name for it, never a file's alias.
     fn call(
@@ -47,28 +61,37 @@ pub trait PluginActions: Send + Sync {
     fn value(&self, install: &str, name: &str) -> Result<Value, String>;
 }
 
-/// The [`PluginActions`] everywhere but a trigger hook: nothing to call.
+/// The [`PluginActions`] wherever no plugin trigger runs the code: it serves no plugin.
 struct NoActions;
 
-/// Why an action or value outside a trigger hook fails.
-fn outside(install: &str, member: &str) -> String {
+/// Why value `install.name` cannot be read where no trigger of its plugin runs. Shared
+/// with the app's trigger, which refuses another plugin's value with the same sentence.
+pub fn value_outside(install: &str, name: &str) -> String {
     format!(
-        "{install}.{member}: a plugin's actions and values run only in the trigger hooks of a service its trigger kind runs (lang-v2 §13.8)"
+        "{install}.{name}: a plugin's values are read only in a service its trigger kind runs, from its child's hello (lang-v2 §16.3)"
     )
 }
 
 impl PluginActions for NoActions {
+    fn serves(&self, _install: &str) -> bool {
+        false
+    }
+
+    /// Unreached: the evaluator sends an action this handle does not serve to
+    /// [`PluginCalls`]. Answered as a fault rather than a panic.
     fn call(
         &self,
         install: &str,
         action: &str,
         _args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String> {
-        Err(outside(install, action))
+        Err(format!(
+            "{install}.{action}: no plugin trigger serves this context"
+        ))
     }
 
     fn value(&self, install: &str, name: &str) -> Result<Value, String> {
-        Err(outside(install, name))
+        Err(value_outside(install, name))
     }
 }
 
@@ -85,7 +108,8 @@ impl std::fmt::Debug for ActionHandle {
 }
 
 impl ActionHandle {
-    /// The context default: every call and value fails, naming where they run.
+    /// The context default: it serves no plugin, and every value fails naming where
+    /// values are read.
     pub fn noop() -> Self {
         Self(Arc::new(NoActions))
     }
@@ -93,6 +117,11 @@ impl ActionHandle {
     /// A handle forwarding to `actions`.
     pub fn new(actions: Arc<dyn PluginActions>) -> Self {
         Self(actions)
+    }
+
+    /// Forward [`PluginActions::serves`].
+    pub fn serves(&self, install: &str) -> bool {
+        self.0.serves(install)
     }
 
     /// Forward [`PluginActions::call`].
@@ -108,6 +137,45 @@ impl ActionHandle {
     /// Forward [`PluginActions::value`].
     pub fn value(&self, install: &str, name: &str) -> Result<Value, String> {
         self.0.value(install, name)
+    }
+}
+
+/// Plugin actions outside the service's own trigger child (lang-v2 §16.3): each call is
+/// one child of the plugin, started for it and ended after its reply.
+///
+/// Takes the calling [`RunContext`], as
+/// [`PluginCommandRunner`](crate::command::PluginCommandRunner) does, so the child runs
+/// under the context's sandbox, env and working dir and in its run's process group.
+/// `Err` and [`ActionEnd`] split as for [`PluginActions::call`].
+pub trait PluginCalls {
+    /// Call `action` of plugin `install` with `args`, in written order, from `ctx`.
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        args: Vec<(Option<String>, Value)>,
+        ctx: &RunContext,
+    ) -> Result<ActionEnd, String>;
+}
+
+/// The default [`PluginCalls`]: every call faults, naming the action.
+///
+/// The seam is only wired in the app, so an interpreter built without it (a unit test,
+/// a headless embedding) never *succeeds* a call it could not have made — the shape
+/// [`NoopPluginCommands`](crate::command::NoopPluginCommands) takes.
+pub struct NoPluginCalls;
+
+impl PluginCalls for NoPluginCalls {
+    fn call(
+        &self,
+        install: &str,
+        action: &str,
+        _args: Vec<(Option<String>, Value)>,
+        _ctx: &RunContext,
+    ) -> Result<ActionEnd, String> {
+        Err(format!(
+            "{install}.{action}: plugin actions are not available here"
+        ))
     }
 }
 
@@ -132,19 +200,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_noop_handle_refuses_actions_and_values_naming_the_rule() {
+    fn the_noop_handle_serves_no_plugin_and_refuses_values_naming_the_rule() {
         let noop = ActionHandle::noop();
+        assert!(!noop.serves("@acme/kanban"));
         let args = vec![(None, Value::Str("In Progress — 進行中".into()))];
         let err = noop
             .call("@acme/kanban", "move_to", args)
-            .expect_err("no plugin outside a hook");
+            .expect_err("no trigger child to call over");
         assert_eq!(
             err,
-            "@acme/kanban.move_to: a plugin's actions and values run only in the trigger hooks of a service its trigger kind runs (lang-v2 §13.8)"
+            "@acme/kanban.move_to: no plugin trigger serves this context"
         );
-        let err = noop
-            .value("@acme/kanban", "me")
-            .expect_err("no value either");
-        assert!(err.starts_with("@acme/kanban.me: "), "{err}");
+        let err = noop.value("@acme/kanban", "me").expect_err("no value");
+        assert_eq!(
+            err,
+            "@acme/kanban.me: a plugin's values are read only in a service its trigger kind runs, from its child's hello (lang-v2 §16.3)"
+        );
+    }
+
+    #[test]
+    fn the_unwired_per_call_seam_faults_rather_than_succeeding() {
+        let ctx = RunContext::new("/work", "/scratch", crate::context::RunToken::new("run-1"));
+        let err = NoPluginCalls
+            .call("@acme/kanban", "note", Vec::new(), &ctx)
+            .expect_err("nothing is wired");
+        assert_eq!(
+            err,
+            "@acme/kanban.note: plugin actions are not available here"
+        );
     }
 }

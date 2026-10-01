@@ -256,10 +256,10 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // Likewise: none today, any it grows is validated.
     ("docs/glossary.md", GLOSSARY_MD, 0),
     // The trigger service that imports the guide's own `inbox`, the agent naming its
-    // skill, the worker config sending to the guide's own `echoer`, and the companion's
-    // settings file. Its any-slot example is `text` until its runtime lands;
-    // `e2e_plugin_docs.rs` runs the rest live.
-    ("docs/plugins.md", PLUGINS_MD, 4),
+    // skill, the worker config sending to the guide's own `echoer`, the interval service
+    // calling an `inbox` action from any slot, and the companion's settings file;
+    // `e2e_plugin_docs.rs` runs them live.
+    ("docs/plugins.md", PLUGINS_MD, 5),
 ];
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
