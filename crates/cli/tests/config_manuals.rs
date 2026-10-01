@@ -4,13 +4,15 @@
 //!
 //! Both are prose, so nothing but a test keeps them honest. Four properties are
 //! machine-checked here, each over the page set its claim is about: the snippet gate (1)
-//! over [`SNIPPET_PAGES`] — every published page whose `conf` fences are real config, so
-//! `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
-//! `docs/glossary.md` and `docs/plugins.md` join the two manuals — the key-inventory pair
-//! (2, 3) over [`MANUALS`], and property 4 `llms.txt`-only for the reason given:
+//! over [`SNIPPET_PAGES`] — every published page whose `conf` or `afkd` fences are real
+//! config, so `README.md`, `docs/concepts.md`, `docs/cli.md`, `docs/getting-started.md`,
+//! `docs/glossary.md`, `docs/plugins.md` and `docs/language/overview.md` join the two
+//! manuals — the key-inventory pair (2, 3) over [`MANUALS`], and property 4
+//! `llms.txt`-only for the reason given:
 //!
-//! 1. **Every ```` ```conf ```` block in [`SNIPPET_PAGES`] is config language v2 that
-//!    `afkd validate` accepts**, and each block declares its own shape in-band. A fence
+//! 1. **Every ```` ```conf ```` and ```` ```afkd ```` block in [`SNIPPET_PAGES`] is config
+//!    language v2 that `afkd validate` accepts**, and each block declares its own shape
+//!    in-band. The two tags are read alike; the language pages write `afkd`. A fence
 //!    with no comment above it is a **complete** file, validated byte-for-byte as the
 //!    entry file `daemon.afkd`, so it carries its own `package main` and imports. A
 //!    partial one carries `<!-- validate: <shape> -->` on the line immediately above the
@@ -26,10 +28,12 @@
 //!    and a `top` fence is the client's `top.afkd`, which `afkd validate` never reads, so
 //!    it is read here the way `afkd top` reads it. An unknown directive, an orphaned one,
 //!    a `file` fence outside a tree, a path a tree cannot hold, and an unbalanced `each`
-//!    alternative are all hard failures rather than silent skips. Blocks fenced as
-//!    ```` ```text ```` are grammar sketches, shell transcripts and wire samples, and are
-//!    deliberately not validated. The *real binary* is the oracle rather than an
-//!    in-process load, because it is what an operator runs.
+//!    alternative are all hard failures rather than silent skips, and so is an `afkd`
+//!    fence whose info string is neither `afkd` nor `afkd fragment`. Blocks fenced as
+//!    ```` ```text ```` are grammar sketches, shell transcripts and wire samples, and
+//!    ```` ```afkd fragment ```` ones are code that cannot stand alone; neither is
+//!    validated. The *real binary* is the oracle rather than an in-process load, because
+//!    it is what an operator runs.
 //! 2. **Every key the language accepts is documented** ([`inventory_rows`] → each
 //!    manual). A key documented in one manual and missing from the other is red.
 //! 3. **Every key a manual names exists in the language** (each manual →
@@ -121,6 +125,13 @@ const GLOSSARY_MD: &str = include_str!(concat!(
 const PLUGINS_MD: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../docs/plugins.md"
+));
+
+/// The language overview, which tours the language one complete ```` ```afkd ```` example
+/// per section.
+const OVERVIEW_MD: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../docs/language/overview.md"
 ));
 
 /// The published pages that put words in an operator's shell. Every command word and
@@ -237,9 +248,9 @@ const RETIRED_LEAF_DENIERS: &[&str] = &[
 /// examples — so the snippet test cannot pass vacuously against a file that lost some.
 const MIN_CONF_SNIPPETS: usize = 23;
 
-/// Every published page whose ```` ```conf ```` fences are real config, with the floor
-/// each must keep so a page that loses its examples reds instead of passing on an empty
-/// set. Every fence is checked with [`seed_v2_plugins`]' plugins installed.
+/// Every published page whose ```` ```conf ```` or ```` ```afkd ```` fences are real config,
+/// with the floor each must keep so a page that loses its examples reds instead of passing
+/// on an empty set. Every fence is checked with [`seed_v2_plugins`]' plugins installed.
 const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("llms.txt", LLMS_TXT, MIN_CONF_SNIPPETS),
     ("docs/configuration.md", CONFIGURATION_MD, 45),
@@ -260,6 +271,9 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // calling an `inbox` action from any slot, and the companion's settings file;
     // `e2e_plugin_docs.rs` runs them live.
     ("docs/plugins.md", PLUGINS_MD, 5),
+    // One `afkd` fence per section of the tour, the package tree's two files among them;
+    // the handle-types fence imports the made-up `@acme/kanban`.
+    ("docs/language/overview.md", OVERVIEW_MD, 19),
 ];
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
@@ -273,7 +287,8 @@ const TRACKER_LEAF: [&str; 2] = ["tre", "llo"];
 /// The manifest the manuals' tracker fences are checked against: a transcription of the
 /// real `@afkd/<leaf>` manifest at version 0.3.0, from the `afkd-plugins` repository, which
 /// CI does not check out — so a drift from it shows here as a version to re-copy. Its
-/// `name` and `exec` lines are written by [`seed_v2_plugins`] from [`TRACKER_LEAF`].
+/// `name` and `exec` lines are written by [`seed_v2_plugins`] from [`TRACKER_LEAF`], and
+/// once more for the overview's made-up `@acme/kanban`.
 const TRACKER_MANIFEST: &str = r#"version = "0.3.0"
 proto = 2
 shape = "provider"
@@ -549,10 +564,11 @@ const WEB_UI_MANIFEST: &str = include_str!(concat!(
 const WEB_UI: &str = "@examples/web_ui";
 
 /// Install the plugins the manuals' fences import or configure under `home`: the tracker
-/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], the [`WEB_UI`] companion, the
-/// plugin guide's own `@local/inbox` with the `triage` skill its skills fence names, and
-/// its `@local/echoer` worker. Nothing is executed — `validate` reads a manifest and never
-/// runs the plugin — so no executable is planted beside any of them.
+/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], the overview's made-up tracker
+/// `@acme/kanban` from the same manifest, the [`WEB_UI`] companion, the plugin guide's own
+/// `@local/inbox` with the `triage` skill its skills fence names, and its `@local/echoer`
+/// worker. Nothing is executed — `validate` reads a manifest and never runs the plugin —
+/// so no executable is planted beside any of them.
 ///
 /// The inbox and echoer manifests are **lifted** from the guide's `trigger-manifest` and
 /// `worker-manifest` fences rather than retyped, so a setting, action or reply field
@@ -564,6 +580,10 @@ fn seed_v2_plugins(home: &Path) {
         (
             format!("@afkd/{leaf}"),
             format!("name = \"@afkd/{leaf}\"\nexec = \"afkd-{leaf}\"\n{TRACKER_MANIFEST}"),
+        ),
+        (
+            "@acme/kanban".to_string(),
+            format!("name = \"@acme/kanban\"\nexec = \"afkd-kanban\"\n{TRACKER_MANIFEST}"),
         ),
         (WEB_UI.to_string(), WEB_UI_MANIFEST.to_string()),
         (
@@ -936,7 +956,7 @@ fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// What a doc ```` ```conf ```` fence holds, declared in-band by the
+/// What a doc ```` ```conf ```` or ```` ```afkd ```` fence holds, declared in-band by the
 /// `<!-- validate: … -->` line immediately above it. A fence with no such line is
 /// [`Shape::Complete`] — the default is "this is a file a reader can copy".
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1028,8 +1048,8 @@ impl Shape {
     }
 }
 
-/// One extracted ```` ```conf ```` block: where it sits, what it holds, and whether its
-/// lines are mutually-exclusive alternatives.
+/// One extracted ```` ```conf ```` or ```` ```afkd ```` block: where it sits, what it
+/// holds, and whether its lines are mutually-exclusive alternatives.
 #[derive(Clone, Debug)]
 struct Snippet {
     /// 1-based line of the block's **own** opening fence — the only line a failure
@@ -1059,8 +1079,18 @@ struct Directive {
 /// than prose.
 const DIRECTIVE_OPEN: &str = "<!-- validate:";
 
-/// Extract every ```` ```conf ```` block from `page`, with the shape declared above it.
-/// The info string must be exactly `conf`, so ```` ```text ```` sketches are skipped.
+/// The opening fence lines of a validated block. The two tags are read alike: `conf` is
+/// what the manuals write, `afkd` what the language pages write.
+const VALIDATED_OPENERS: &[&str] = &["```conf", "```afkd"];
+
+/// The opening fence line of code that cannot stand alone, which a language page marks as
+/// such rather than framing it in a directive. Known, and never validated, like `text`.
+const AFKD_FRAGMENT: &str = "```afkd fragment";
+
+/// Extract every ```` ```conf ```` and ```` ```afkd ```` block from `page`, with the shape
+/// declared above it. The info string must be exactly `conf` or `afkd`, so ```` ```text ````
+/// sketches and [`AFKD_FRAGMENT`] fences are skipped; any other `afkd…` info string is a
+/// failure, so a mistyped tag cannot drop a fence from the gate unseen.
 ///
 /// Fallible rather than panicking: the structural rejections (an unknown directive, an
 /// orphaned one, an unclosed fence) are then *provable* in a unit test instead of needing
@@ -1074,7 +1104,7 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
         let trimmed = line.trim_end();
         match &mut open {
             None => {
-                if trimmed == "```conf" {
+                if VALIDATED_OPENERS.contains(&trimmed) {
                     let directive = pending.take().map_or(
                         Directive {
                             shape: Shape::Complete,
@@ -1086,6 +1116,13 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
                     open = Some((idx + 1, directive, Vec::new()));
                 } else if let Some((at, _)) = pending {
                     return Err(orphan_directive(page, at));
+                } else if trimmed.starts_with("```afkd") && trimmed != AFKD_FRAGMENT {
+                    return Err(format!(
+                        "{page}:{}: unknown fence info string `{}` — an `afkd` fence is \
+                         ```afkd, validated, or ```afkd fragment, which is not",
+                        idx + 1,
+                        &trimmed[3..]
+                    ));
                 } else if trimmed.trim_start().starts_with(DIRECTIVE_OPEN) {
                     let directive = parse_directive(page, idx + 1, trimmed.trim_start())?;
                     pending = Some((idx + 1, directive));
@@ -1111,7 +1148,7 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
     }
     if let Some((start, ..)) = open {
         return Err(format!(
-            "{page} has an unclosed ```conf fence opened at :{start}"
+            "{page} has an unclosed ```conf or ```afkd fence opened at :{start}"
         ));
     }
     if let Some((at, _)) = pending {
@@ -1121,12 +1158,13 @@ fn conf_snippets(page: &str, doc: &str) -> Result<Vec<Snippet>, String> {
 }
 
 /// The failure for a `<!-- validate: … -->` line that is not immediately above a
-/// ```` ```conf ```` fence — a mistyped fence must not leave a directive silently doing
+/// ```` ```conf ```` or ```` ```afkd ```` fence — a mistyped fence, or an
+/// [`AFKD_FRAGMENT`] that is never validated, must not leave a directive silently doing
 /// nothing.
 fn orphan_directive(page: &str, at: usize) -> String {
     format!(
         "{page}:{at}: a `{DIRECTIVE_OPEN} … -->` line must sit immediately above a \
-         ```conf fence — this one does not, so it silently governs nothing"
+         ```conf or ```afkd fence — this one does not, so it silently governs nothing"
     )
 }
 
@@ -1696,7 +1734,7 @@ fn wrapped(shape: Shape, block: &str) -> String {
 /// so a reader can tell a broken snippet from a broken wrapper.
 fn snippet_failure(at: &str, shape: Shape, block: &str, text: &str, output: &str) -> String {
     format!(
-        "{at}: this `conf` snippet does not validate (shape: {shape:?}).\n\
+        "{at}: this snippet does not validate (shape: {shape:?}).\n\
          --- the block as written ---\n{block}\
          --- the text handed to the binary ---\n{text}\
          --- afkd validate ---\n{output}"
@@ -1806,10 +1844,7 @@ fn check_unit(page: &str, unit: &Unit) -> Result<(), String> {
     };
     // An empty file is a valid config, so an emptied fence would pass unseen.
     if snippet.body.trim().is_empty() {
-        return Err(format!(
-            "{page}:{}: this `conf` fence is empty",
-            snippet.line
-        ));
+        return Err(format!("{page}:{}: this fence is empty", snippet.line));
     }
     if !snippet.each {
         return check_fence(
@@ -2053,7 +2088,7 @@ fn every_conf_snippet_passes_afkd_validate() {
         let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
         assert!(
             snippets.len() >= *floor,
-            "{page} has only {} `conf` snippets; it is supposed to carry at least {floor}, so \
+            "{page} has only {} validated snippets; it is supposed to carry at least {floor}, so \
              this test cannot pass vacuously against a page that lost its examples",
             snippets.len()
         );
@@ -2065,7 +2100,7 @@ fn every_conf_snippet_passes_afkd_validate() {
     }
     assert!(
         failures.is_empty(),
-        "{} `conf` fence(s) do not validate:\n\n{}",
+        "{} fence(s) do not validate:\n\n{}",
         failures.len(),
         failures.join("\n\n")
     );
@@ -2621,6 +2656,11 @@ fn a_validate_directive_not_above_a_conf_fence_is_a_hard_failure() {
             "a text fence",
         ),
         ("<!-- validate: steps -->\n<FENCE>", "a second directive"),
+        // A fragment is never validated, so a directive above one would govern nothing.
+        (
+            "```afkd fragment\ncoder <- TASK\n```\n<FENCE>",
+            "an afkd fragment fence",
+        ),
         ("", "end of file"),
     ] {
         let page = format!(
@@ -2635,6 +2675,127 @@ fn a_validate_directive_not_above_a_conf_fence_is_a_hard_failure() {
             "followed by {case}: {err}"
         );
     }
+}
+
+/// What [`conf_snippets`] extracts from `doc`, with every field a fence carries, so two
+/// scans can be compared whole.
+fn extracted(page: &str, doc: &str) -> Vec<(usize, String, Shape, bool, Option<String>)> {
+    conf_snippets(page, doc)
+        .unwrap_or_else(|err| panic!("{err}"))
+        .into_iter()
+        .map(|s| (s.line, s.body, s.shape, s.each, s.path))
+        .collect()
+}
+
+#[test]
+fn an_afkd_fence_is_extracted_like_a_conf_fence() {
+    // The language pages fence their examples as `afkd`, the manuals as `conf`; the gate
+    // reads both alike. Every fixture page — complete, `decl each`, empty, a package tree,
+    // each directive — scans to the same snippets under either tag, so no shape, directive
+    // or line number behaves differently for an `afkd` page.
+    let mut pages = vec![SYNTHETIC_PAGE.to_string(), TREE_PAGE.to_string()];
+    for directive in [
+        "<!-- validate: decl -->",
+        "<!-- validate: steps -->",
+        "<!-- validate: each -->",
+        "<!-- validate: companion -->",
+        "<!-- validate: top -->",
+        "<!-- validate: file selfdev/pipeline.afkd -->",
+    ] {
+        pages.push(page_with_directive(directive));
+    }
+    for conf in &pages {
+        let afkd = conf.replace("```conf", "```afkd");
+        assert_ne!(&afkd, conf, "the fixture has no `conf` fence to retag");
+        let want = extracted("synthetic.md", conf);
+        assert!(!want.is_empty());
+        assert_eq!(extracted("synthetic.md", &afkd), want, "retagged:\n{afkd}");
+    }
+
+    // One page may mix the two, and a tree may span them.
+    let mixed = TREE_PAGE.replacen("```conf", "```afkd", 1);
+    let units = validation_units("tree.md", conf_snippets("tree.md", &mixed).expect("scans"))
+        .expect("the page groups");
+    check_unit("tree.md", &units[0]).unwrap_or_else(|failure| panic!("{failure}"));
+
+    // An unclosed `afkd` fence is the same failure as an unclosed `conf` one.
+    let Err(err) = conf_snippets("synthetic.md", "Prose.\n\n```afkd\nheavy :: queue\n") else {
+        panic!("an unclosed `afkd` fence must be rejected");
+    };
+    assert!(
+        err.contains("unclosed ```conf or ```afkd fence opened at :3"),
+        "{err}"
+    );
+}
+
+/// A page with an `afkd fragment` between two validated fences: the fragment is a send
+/// with no agent or service around it, which `afkd validate` would reject on its own.
+const FRAGMENT_PAGE: &str = r#"# Agents
+
+```afkd
+coder :: agent(claude) {
+  timeout 1h
+}
+```
+
+A send is a statement in a slot:
+
+```afkd fragment
+coder <- `
+  Implement task.md — keep it small, ünïcode and all.
+  `
+```
+
+```afkd
+TASK :: "Implement task.md"
+```
+"#;
+
+#[test]
+fn an_afkd_fragment_fence_is_not_validated() {
+    // A fragment is known rather than mistyped, so it is skipped like a `text` fence: the
+    // fences on either side are still read, at their own lines, and nothing of the
+    // fragment's body leaks into either.
+    let snippets = extracted("fragment.md", FRAGMENT_PAGE);
+    assert_eq!(
+        snippets
+            .iter()
+            .map(|(line, body, ..)| (*line, body.lines().next().unwrap_or_default()))
+            .collect::<Vec<_>>(),
+        [
+            (3, "coder :: agent(claude) {"),
+            (17, "TASK :: \"Implement task.md\"")
+        ]
+    );
+    assert!(
+        snippets.iter().all(|(_, body, ..)| !body.contains("<-")),
+        "the fragment's send was extracted: {snippets:?}"
+    );
+}
+
+#[test]
+fn an_unknown_afkd_fence_info_string_is_a_hard_failure() {
+    // `afkd` and `afkd fragment` are the only two `afkd` tags. Anything else is a typo or
+    // an info string the gate does not know, and skipping it would silently drop the
+    // example from the gate — so it fails, naming the page and the fence's line.
+    for info in [
+        "```afkd fragments",
+        "```afkd  fragment",
+        "```afkd title=\"daemon.afkd\"",
+        "```afkd conf",
+        "```afkdx",
+    ] {
+        let page = format!("Prose.\n\n{info}\nheavy :: queue {{ slots 2 }}\n```\n");
+        let Err(err) = conf_snippets("synthetic.md", &page) else {
+            panic!("{info} must be rejected, not skipped");
+        };
+        assert!(
+            err.contains("synthetic.md:3") && err.contains("unknown fence info string"),
+            "{info}: {err}"
+        );
+    }
+    // `conf` keeps its exact match: any other `conf` info string is not a `conf` fence.
+    assert!(extracted("synthetic.md", "```conf title=x\nheavy :: queue\n```\n").is_empty());
 }
 
 /// A page that builds a package tree the way a manual does: the entry file, a `text`
