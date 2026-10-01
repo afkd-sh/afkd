@@ -1,5 +1,5 @@
 //! The package loader over real directory trees (lang-v2 §3, §16.6, §17.1): a directory
-//! is a package, imports are paths from the config root, the staged `package` line, the
+//! is a package, imports are paths from the config root, the `package` line's error, the
 //! §18.2 "Packages" errors, per-file imports, conf packs, `daemon` blocks and companion
 //! config files, each as the full §18.1 text a user reads, so every caret on a `package`
 //! or `import` line is pinned.
@@ -198,94 +198,69 @@ welcome [welcome] = -
 }
 
 #[test]
-fn a_matching_package_line_warns_once_per_file() {
+fn a_package_line_is_an_error() {
     let dir = tree(&[
         (
             "daemon.afkd",
-            "#!/usr/bin/env afkd\n// 監視\npackage main\n\nimport \"shared\"\nimport \"clients/acme\"\nimport \"@local/notes\"\n",
+            "#!/usr/bin/env afkd\n// 監視\npackage main // the entry\n\nimport \"shared\"\nimport \"@local/notes\"\n",
         ),
-        ("extra.afkd", "package main\nREPO :: \"/srv\"\n"),
-        ("shared/queues.afkd", "package shared\n\ndevelop :: queue\n"),
-        // A file without the line is the rule, and says nothing.
-        ("shared/procs.afkd", "greet :: proc() { }\n"),
-        ("clients/acme/x.afkd", "/* acme */ package acme\n"),
-        ("plugins/@local/notes/agents.afkd", "package notes\n"),
-    ]);
-    let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
-    let program = load_tree(&dir, &installed);
-    assert_eq!(
-        program.render_diagnostics(),
-        r#"daemon.afkd:3:1: warning: this file is in package main by its directory; the `package` line is not needed
-package main
-^^^^^^^^^^^^
-  hint: delete the line
-extra.afkd:1:1: warning: this file is in package main by its directory; the `package` line is not needed
-package main
-^^^^^^^^^^^^
-  hint: delete the line
-shared/queues.afkd:1:1: warning: this file is in package shared by its directory; the `package` line is not needed
-package shared
-^^^^^^^^^^^^^^
-  hint: delete the line
-clients/acme/x.afkd:1:12: warning: this file is in package acme by its directory; the `package` line is not needed
-/* acme */ package acme
-           ^^^^^^^^^^^^
-  hint: delete the line
-plugins/@local/notes/agents.afkd:1:1: warning: this file is in package notes by its conf pack's leaf; the `package` line is not needed
-package notes
-^^^^^^^^^^^^^
-  hint: delete the line
-"#
-    );
-    assert!(!program.has_errors());
-    assert_eq!(packages(&program), ["acme", "main", "notes", "shared"]);
-}
-
-#[test]
-fn a_mismatching_package_line_names_the_directory() {
-    let dir = tree(&[
+        // A stray copy of the old selfdev package, moved into the root: a line naming
+        // another package is the same error.
         (
-            "daemon.afkd",
-            "import \"shared\"\nimport \"@local/notes\"\n",
-        ),
-        // A stray copy of the old selfdev package, moved into the root.
-        (
-            "selfdev.afkd",
+            "extra.afkd",
             "// moved up from selfdev/\npackage selfdev\n\nPROMPTS :: \"docs/agents\"\n",
         ),
-        ("shared/queues.afkd", "package queues\ndevelop :: queue\n"),
-        ("plugins/@local/notes/board.afkd", "package board\n"),
+        (
+            "shared/queues.afkd",
+            "package shared\n\n\ndevelop :: queue { slots 2 } // 名前 🦀: the lane every card of the board waits in\n",
+        ),
+        // Mid-file, with nothing after it.
+        ("shared/procs.afkd", "greet :: proc() { }\npackage shared\n"),
+        (
+            "plugins/@local/notes/agents.afkd",
+            "/* notes */ package notes\ntriage :: agent(claude) { model \"opus\" }\n",
+        ),
     ]);
     let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
     let program = load_tree(&dir, &installed);
     assert_eq!(
         program.render_diagnostics(),
-        r#"selfdev.afkd:2:1: error: this file is in package main; the directory names the package
+        r#"daemon.afkd:3:1: error: a file's package is its directory; delete this line
+package main // the entry
+^^^^^^^^^^^^
+  hint: without it, the file goes on with `import "shared"` (daemon.afkd:5)
+extra.afkd:2:1: error: a file's package is its directory; delete this line
 package selfdev
 ^^^^^^^^^^^^^^^
-  hint: delete the `package` line
-shared/queues.afkd:1:1: error: this file is in package shared; the directory names the package
-package queues
+  hint: without it, the file goes on with `PROMPTS :: "docs/agents"` (extra.afkd:4)
+shared/procs.afkd:2:1: error: a file's package is its directory; delete this line
+package shared
 ^^^^^^^^^^^^^^
-  hint: delete the `package` line
-plugins/@local/notes/board.afkd:1:1: error: this file is in package notes; the conf pack's leaf names the package
-package board
-^^^^^^^^^^^^^
-  hint: delete the `package` line
+  hint: nothing follows it in the file
+shared/queues.afkd:1:1: error: a file's package is its directory; delete this line
+package shared
+^^^^^^^^^^^^^^
+  hint: without it, the file goes on with `develop :: queue { slots 2 } // 名前 🦀: the lane every card of…` (shared/queues.afkd:4)
+plugins/@local/notes/agents.afkd:1:13: error: a file's package is its directory; delete this line
+/* notes */ package notes
+            ^^^^^^^^^^^^^
+  hint: without it, the file goes on with `triage :: agent(claude) { model "opus" }` (plugins/@local/notes/agents.afkd:2)
 "#
     );
+    assert!(program.has_errors());
     // Each file still joins the package its directory gives, so nothing cascades.
+    assert_eq!(packages(&program), ["main", "notes", "shared"]);
     assert_eq!(
         files(&program, &program.packages["main"]),
-        ["daemon.afkd", "selfdev.afkd"]
+        ["daemon.afkd", "extra.afkd"]
     );
     assert_eq!(
         files(&program, &program.packages["shared"]),
-        ["shared/queues.afkd"]
+        ["shared/procs.afkd", "shared/queues.afkd"]
     );
     assert_eq!(
         files(&program, &program.packages["notes"]),
-        ["plugins/@local/notes/board.afkd"]
+        ["plugins/@local/notes/agents.afkd"]
     );
 }
 
@@ -613,7 +588,7 @@ fn an_unimported_directory_is_never_read() {
         ("shared/queues.afkd", "develop :: queue\n"),
         // None of these is imported, or a file of a package that is.
         ("old/daemon.afkd", BROKEN),
-        ("old/selfdev.afkd", "package apps\nimport \"older\"\n"),
+        ("old/selfdev.afkd", "import \"older\"\n"),
         ("shared/drafts/wip.afkd", BROKEN),
         ("runs/afkd.develop/260928-145612/copy.afkd", BROKEN),
         ("plugins/@local/notes/agents.afkd", BROKEN),
@@ -938,15 +913,15 @@ fn companion_config_files_load() {
     // A provider reads no config file, so its file is ignored with a warning (§16.4).
     assert_eq!(
         program.render_diagnostics(),
-        r#"plugins/@local/notifier.afkd:1:1: error: a settings file has no `package` line
+        r##"plugins/@local/notifier.afkd:1:1: error: a file's package is its directory; delete this line
 package notifier
-^^^^^^^
-  hint: `top.afkd` and plugin config files hold settings only
+^^^^^^^^^^^^^^^^
+  hint: without it, the file goes on with `channel "#ops"` (plugins/@local/notifier.afkd:2)
 plugins/@test/kanban.afkd:1:1: warning: @test/kanban is a provider plugin, which reads no config file, so this file is ignored
 
 ^
   hint: its settings go in the services and agents of its kinds
-"#
+"##
     );
     // `@local/pager` has no file, so it runs on its manifest's defaults.
     let configs: Vec<&str> = program.plugin_configs.keys().map(String::as_str).collect();

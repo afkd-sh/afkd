@@ -511,8 +511,6 @@ nothing nested under `skills/<name>/` is a second skill.
 An operator names it with **your plugin's install name, then the skill's**:
 
 ```conf
-package main
-
 sorter :: agent(claude) {
   model  "sonnet"
   skills [ "@local/inbox/triage" ]
@@ -743,8 +741,6 @@ executable, and the operator's config is an ordinary service that imports it:
 
 <!-- example: trigger-config -->
 ```conf
-package main
-
 import "@local/inbox"
 
 intake :: service(inbox) {
@@ -921,8 +917,6 @@ its `text` and the `words` your manifest declares:
 
 <!-- example: worker-config -->
 ```conf
-package main
-
 import "@local/echoer"
 
 reviewer :: agent(echoer) {
@@ -1055,8 +1049,6 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 
 <!-- example: command-config -->
 ```conf
-package main
-
 import "@local/inbox"
 
 digest :: service(interval) {

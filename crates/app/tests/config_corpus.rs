@@ -81,7 +81,7 @@ struct Span {
 
 /// Read a case's leading comment block into a [`Header`]. Each `//@ key: value` line
 /// is one directive; an ordinary `//` comment is skipped; the first non-comment,
-/// non-blank line (the `package` line) ends the header. An unrecognized directive is a
+/// non-blank line (the first code line) ends the header. An unrecognized directive is a
 /// hard test failure (it guards header typos).
 fn parse_header(source: &str, case: &str) -> Header {
     let mut family = None;

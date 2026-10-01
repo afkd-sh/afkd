@@ -62,8 +62,6 @@ dependency — reading its migration guide and migrating the code — then re-ru
 tests and opens a pull request once they pass; a week with nothing to bump ends quietly:
 
 ```conf
-package main
-
 upgrader :: agent(claude) {
   permission_mode auto
 }
@@ -118,8 +116,6 @@ config arms one service, deliberately inert — it works in `/tmp`, writes no fi
 needs no credentials and cannot fail:
 
 ```conf
-package main
-
 welcome :: service(interval) {
   every 1h
 

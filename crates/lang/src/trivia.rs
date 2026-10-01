@@ -18,9 +18,6 @@ use crate::lexer::{Token, TokenKind};
 /// the file's top-level tokens and `comments` the lexer's comment spans.
 pub(crate) fn attach_file(file: &mut File, src: &str, tokens: &[Token], comments: &[Span]) {
     let mut tree = Tree::with_capacity(tokens.len());
-    if let Some(package) = &mut file.package {
-        tree.node(package.span, &mut package.trivia);
-    }
     for import in &mut file.imports {
         tree.node(import.span, &mut import.trivia);
     }

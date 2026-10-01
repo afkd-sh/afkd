@@ -120,7 +120,7 @@ fn own_line_comments_lead_the_next_node() {
     let src = "\
 // config for the 名前 🦀 board
 // second header line
-package main
+import \"shared\"
 
 // the shared repo
 REPO :: \"/srv/afkd\"
@@ -162,8 +162,8 @@ tidy :: proc(
 ";
     assert_attached(
         src,
-        r#"leading "package main" <- "// config for the 名前 🦀 board" blank=0
-leading "package main" <- "// second header line" blank=0
+        r#"leading "import \"shared\"" <- "// config for the 名前 🦀 board" blank=0
+leading "import \"shared\"" <- "// second header line" blank=0
 leading "REPO :: \"/srv/afkd\"" <- "// the shared repo" blank=1
 blank=1 "Repo :: struct {"
 leading "path: string" <- "// where it is checked out" blank=0
@@ -184,7 +184,7 @@ leading "main: REPO" <- "// é" blank=0
 #[test]
 fn a_comment_after_code_trails_its_node() {
     let src = "\
-package main // the entry é
+import \"shared\" // the entry é
 
 X :: 1 // one
 heavy :: queue { slots 2; } // two slots
@@ -205,7 +205,7 @@ p :: proc() {
 ";
     assert_attached(
         src,
-        r#"trailing "package main" <- "// the entry é" blank=0
+        r#"trailing "import \"shared\"" <- "// the entry é" blank=0
 blank=1 "X :: 1"
 trailing "X :: 1" <- "// one" blank=0
 trailing "heavy :: queue { slots 2; }" <- "// two slots" blank=0
@@ -220,8 +220,6 @@ trailing "if m.a > 0 {" <- "// after the if" blank=0
 #[test]
 fn a_comment_before_a_closing_brace_ends_the_block() {
     let src = "\
-package main
-
 jail :: sandbox {
   network none
   // more settings to come
@@ -252,8 +250,7 @@ for r in [\"a\"] {
 ";
     assert_attached(
         src,
-        r#"blank=1 "jail :: sandbox {"
-end {"jail :: sandbox {"} <- "// more settings to come" blank=0
+        r#"end {"jail :: sandbox {"} <- "// more settings to come" blank=0
 end {"open :: sandbox {"} <- "// none yet" blank=0
 end {"Repo :: struct {"} <- "// more fields to come" blank=0
 end {"p :: proc() {"} <- "// done" blank=0
@@ -289,7 +286,6 @@ end <file> <- "// the end of the settings" blank=0
 #[test]
 fn comments_right_after_an_opener_lead_the_first_child() {
     let src = "\
-package main
 p :: proc(ok: bool) {
   if ok { // why it holds
     a()
@@ -310,7 +306,6 @@ leading "1" <- "// the list" blank=0
 #[test]
 fn comments_before_a_list_closer_trail_the_last_item() {
     let src = "\
-package main
 XS :: [
   1,
   2,
@@ -343,7 +338,7 @@ trailing "path: \"/srv\"" <- "// é more fields" blank=0
 
 #[test]
 fn a_comment_inside_an_expression_trails_its_innermost_node() {
-    let src = "package main\nX :: (a\n// before the operator\n+ b)\n";
+    let src = "X :: (a\n// before the operator\n+ b)\n";
     assert_attached(
         src,
         r#"trailing "a" <- "// before the operator" blank=0
@@ -367,7 +362,6 @@ fn a_comment_inside_an_expression_trails_its_innermost_node() {
 #[test]
 fn block_comments() {
     let src = "\
-package main
 X :: a /* mid-line */ + b
 /* a comment
    /* nested é */
@@ -381,7 +375,7 @@ leading "Y :: 1" <- "/* a comment\n   /* nested é */\n   over lines */" blank=0
 "#,
     );
 
-    let crlf = "package main\r\n// crlf é\r\nX :: 1 // one\r\n";
+    let crlf = "// crlf é\r\nX :: 1 // one\r\n";
     assert_attached(
         crlf,
         r#"leading "X :: 1" <- "// crlf é" blank=0
@@ -392,10 +386,10 @@ trailing "X :: 1" <- "// one" blank=0
 
 #[test]
 fn blank_lines_are_counted_per_gap() {
-    let src = "\n\npackage main\nA :: 1\n\nB :: 2\n\n\n\nC :: 3\n// c\n\n// d\n \t\r\n\n\nD :: 4\nE :: 5\n\n\n\n";
+    let src = "\n\nA :: 1\n\nB :: 2\n\n\n\nC :: 3\n// c\n\n// d\n \t\r\n\n\nD :: 4\nE :: 5\n\n\n\n";
     assert_attached(
         src,
-        r#"blank=2 "package main"
+        r#"blank=2 "A :: 1"
 blank=1 "B :: 2"
 blank=3 "C :: 3"
 leading "D :: 4" <- "// c" blank=0
@@ -404,7 +398,7 @@ blank=3 "D :: 4"
 blank=3 <file>
 "#,
     );
-    let src = "package main\np :: proc() {\n  x := 1\n\n\n  // done\n\n}\n";
+    let src = "p :: proc() {\n  x := 1\n\n\n  // done\n\n}\n";
     assert_attached(
         src,
         r#"end {"p :: proc() {"} <- "// done" blank=2
@@ -414,7 +408,7 @@ blank=1 {"p :: proc() {"}
 
     // A node at the very start has none, and one starting mid-line has none; neither
     // holds anything.
-    let parsed = parse("package main\nX :: 1\n");
+    let parsed = parse("X :: 1\n");
     let Item::Decl(decl) = &parsed.file.items[0] else {
         panic!("a declaration");
     };
@@ -423,14 +417,12 @@ blank=1 {"p :: proc() {"}
     };
     assert!(one.trivia.is_empty());
     assert!(decl.trivia.is_empty());
-    assert!(parsed.file.package.unwrap().trivia.is_empty());
     assert!(parsed.file.end.is_empty());
 }
 
 #[test]
 fn text_inside_strings_is_not_a_comment() {
     let src = "\
-package main
 A :: \"// no\"
 B :: \"#{ a /* no */ }\"
 C :: ```
@@ -500,7 +492,7 @@ fn shell_lines_and_backtick_strings_keep_their_raw_text() {
         "{expected:?} in {shell:#?}"
     );
 
-    let crlf = "package main\r\np :: proc() {\r\n  $ echo hi // é\r\n}\r\n";
+    let crlf = "p :: proc() {\r\n  $ echo hi // é\r\n}\r\n";
     let lits = string_literals(&parse(crlf).file);
     assert_eq!(
         &crlf[lits[0].span.start..lits[0].span.end],

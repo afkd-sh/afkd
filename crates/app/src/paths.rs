@@ -81,7 +81,7 @@ impl std::fmt::Display for Family {
 
 /// The bare filename of the config's entry file (ADR-0020 §2, ADR-0075, lang-v2 §3.2):
 /// the `daemon.afkd` in `~/.config/afkd/daemon.afkd`, named for what it configures — the
-/// daemon; it declares `package main`. It **keeps** a name that says afkd, in its
+/// daemon; its directory is `package main`. It **keeps** a name that says afkd, in its
 /// extension, where the state files dropped theirs — it is typed on the command line as an
 /// explicit `[PATH]`, the one case where the leaf really does travel without its directory.
 pub(crate) const ENTRY_FILENAME: &str = "daemon.afkd";

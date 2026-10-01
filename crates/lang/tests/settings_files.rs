@@ -79,13 +79,13 @@ fn the_plugin_config_example_parses_clean() {
 }
 
 #[test]
-fn a_settings_file_has_no_package_line_or_imports() {
+fn a_settings_file_has_no_imports_and_no_package_line() {
     assert_diagnostics(
         "package main\nendpoint \"orion:8788\"\n",
-        r#"top.afkd:1:1: error: a settings file has no `package` line
+        r#"top.afkd:1:1: error: a file's package is its directory; delete this line
 package main
-^^^^^^^
-  hint: `top.afkd` and plugin config files hold settings only
+^^^^^^^^^^^^
+  hint: without it, the file goes on with `endpoint "orion:8788"` (top.afkd:2)
 "#,
     );
     assert_diagnostics(

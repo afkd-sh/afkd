@@ -59,9 +59,9 @@
 use crate::ast::{
     Arg, AssignOp, BinaryOp, Block, Body, Choice, Daemon, Decl, DeclName, DeclValue, DefKind,
     Definition, Else, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter, ForStmt, Ident,
-    IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, Package, ParallelBody, Param, Proc,
-    QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
-    StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
+    IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, ParallelBody, Param, Proc, QName,
+    Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl,
+    TemplateFor, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind};
@@ -556,14 +556,16 @@ impl<'s> Parser<'s> {
     // --- File and declarations ----------------------------------------------------
 
     fn file(&mut self) -> File {
-        let package = if self.at_kw(Keyword::Package) {
-            self.package()
-        } else {
-            None
-        };
         let mut imports = Vec::new();
-        while self.at_kw(Keyword::Import) {
-            self.import_line(&mut imports);
+        loop {
+            if self.at_kw(Keyword::Package) {
+                self.package_line();
+                self.resync();
+            } else if self.at_kw(Keyword::Import) {
+                self.import_line(&mut imports);
+            } else {
+                break;
+            }
         }
         let mut items = Vec::new();
         loop {
@@ -584,18 +586,6 @@ impl<'s> Parser<'s> {
                     );
                     self.import_line(&mut imports);
                 }
-                TokenKind::Kw(Keyword::Package) => {
-                    let span = self.peek().span;
-                    let diagnostic = if package.is_some() {
-                        Diagnostic::error(span, "a file has one `package` line")
-                            .hint("the `package` line comes first")
-                    } else {
-                        Diagnostic::error(span, "a `package` line can only open the file")
-                            .hint("delete it: the directory names the package")
-                    };
-                    self.diags.push(diagnostic);
-                    self.resync();
-                }
                 _ => match self.item() {
                     Ok(item) => {
                         items.push(item);
@@ -606,7 +596,6 @@ impl<'s> Parser<'s> {
             }
         }
         File {
-            package,
             imports,
             items,
             span: Span::new(0, self.src.len()),
@@ -629,13 +618,6 @@ impl<'s> Parser<'s> {
                 TokenKind::RBrace => {
                     self.bump();
                     self.diags.push(Diagnostic::error(span, "unmatched `}`"));
-                }
-                TokenKind::Kw(Keyword::Package) => {
-                    self.diags.push(
-                        Diagnostic::error(span, "a settings file has no `package` line")
-                            .hint(SETTINGS_ONLY),
-                    );
-                    self.resync();
                 }
                 TokenKind::Kw(Keyword::Import) => {
                     self.diags.push(
@@ -678,23 +660,26 @@ impl<'s> Parser<'s> {
         }
     }
 
-    fn package(&mut self) -> Option<Package> {
+    /// A `package` line, which no file has: its directory names its package (§2.1).
+    /// Consumes `package` and the name after it, if any, and reports them with a hint
+    /// quoting what the file goes on with once the line is gone; the caller resyncs.
+    fn package_line(&mut self) -> Bail {
         let start = self.bump().span.start;
-        match self.ident("the package name") {
-            Ok(name) => {
-                let package = Package {
-                    name,
-                    span: self.since(start),
-                    trivia: Trivia::NONE,
-                };
-                self.term("declarations");
-                Some(package)
-            }
-            Err(Bail) => {
-                self.resync();
-                None
-            }
+        if matches!(self.tokens[self.pos].kind, TokenKind::Ident(_)) {
+            self.advance();
         }
+        let span = self.since(start);
+        let diagnostic =
+            Diagnostic::error(span, "a file's package is its directory; delete this line");
+        self.diags
+            .push(match after_package_line(self.src, span.end) {
+                Some((at, text)) => diagnostic.hint_at(
+                    format!("without it, the file goes on with `{}`", shortened(text)),
+                    at,
+                ),
+                None => diagnostic.hint("nothing follows it in the file"),
+            });
+        Bail
     }
 
     fn import_line(&mut self, imports: &mut Vec<Import>) {
@@ -773,6 +758,7 @@ impl<'s> Parser<'s> {
                 }))
             }
             TokenKind::Ident(_) => self.decl().map(Item::Decl),
+            TokenKind::Kw(Keyword::Package) => Err(self.package_line()),
             _ => Err(self.expected("a declaration")),
         }
     }
@@ -1198,6 +1184,9 @@ impl<'s> Parser<'s> {
 
     /// `key value`, `key lo to hi`, `key { … }` or `key(params) { … }`.
     fn setting(&mut self) -> PResult<Setting> {
+        if self.at_kw(Keyword::Package) {
+            return Err(self.package_line());
+        }
         let key = self.ident("a setting")?;
         let value = match self.peek_kind() {
             TokenKind::LBrace => self.brace_value()?,
@@ -1235,8 +1224,24 @@ impl<'s> Parser<'s> {
     /// block, told apart by its first entry (see the module docs).
     fn brace_value(&mut self) -> PResult<SettingValue> {
         let mut i = self.index(0) + 1;
-        while self.tokens[i].kind == TokenKind::Newline {
-            i += 1;
+        // A `package` line is reported where it stands, by `setting` or `stmt`, so the
+        // entry after it is the one that tells the braces apart.
+        loop {
+            match self.tokens[i].kind {
+                TokenKind::Newline => i += 1,
+                TokenKind::Kw(Keyword::Package) => {
+                    while !matches!(
+                        self.tokens[i].kind,
+                        TokenKind::Newline | TokenKind::Semi | TokenKind::RBrace | TokenKind::Eof
+                    ) {
+                        i += 1;
+                    }
+                    if self.tokens[i].kind == TokenKind::Semi {
+                        i += 1;
+                    }
+                }
+                _ => break,
+            }
         }
         let first = &self.tokens[i].kind;
         let second = self.tokens.get(i + 1).map(|t| &t.kind);
@@ -1390,6 +1395,7 @@ impl<'s> Parser<'s> {
             }
             TokenKind::LBrace => StmtKind::Block(self.block()?),
             TokenKind::Shell(_) => StmtKind::Shell(self.str_lit()),
+            TokenKind::Kw(Keyword::Package) => return Err(self.package_line()),
             TokenKind::Kw(Keyword::Else) => {
                 let span = self.peek().span;
                 self.diags.push(
@@ -2131,6 +2137,45 @@ fn continues_statement(kind: &TokenKind) -> bool {
             | TokenKind::MinusEq
             | TokenKind::ColonEq
     )
+}
+
+/// What the file goes on with after a `package` line whose name ends at `end`, trimmed,
+/// with its span: the rest of that line after a `;`, unless it is empty or a comment,
+/// else the next line that is not blank; `None` if only blank lines follow. Anything
+/// else on the line is part of it, and goes with it.
+fn after_package_line(src: &str, end: usize) -> Option<(Span, &str)> {
+    fn trimmed(start: usize, text: &str) -> (Span, &str) {
+        let start = start + (text.len() - text.trim_start().len());
+        let text = text.trim();
+        (Span::new(start, start + text.len()), text)
+    }
+    let line_end = |start: usize| src[start..].find('\n').map_or(src.len(), |i| start + i);
+    let mut next = line_end(end);
+    let (span, rest) = trimmed(end, &src[end..next]);
+    if let Some(tail) = rest.strip_prefix(';') {
+        let (span, tail) = trimmed(span.start + 1, tail);
+        if !tail.is_empty() && !tail.starts_with("//") && !tail.starts_with("/*") {
+            return Some((span, tail));
+        }
+    }
+    while next < src.len() {
+        let start = next + 1;
+        next = line_end(start);
+        let (span, text) = trimmed(start, &src[start..next]);
+        if !text.is_empty() {
+            return Some((span, text));
+        }
+    }
+    None
+}
+
+/// `text` cut to its first 60 characters, ending in `…` if it was longer.
+fn shortened(text: &str) -> String {
+    const MAX: usize = 60;
+    match text.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
 }
 
 /// `expr` as a struct's name, when it is a name or a dotted name: `Repo`, `shared.Repo`.

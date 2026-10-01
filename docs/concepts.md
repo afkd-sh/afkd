@@ -21,8 +21,6 @@ Everything else in the config hangs off a service, or is shared between several.
 A config with no service loads fine and supervises nothing.
 
 ```conf
-package main
-
 nightly_report :: service(daily) {
   at [ "02:00" ]
 
@@ -128,8 +126,6 @@ interprets them, so the vocabulary of a vendor lives entirely in the settings of
 `agent(<kind>) { … }` block. Swapping the vendor does not change the language.
 
 ```conf
-package main
-
 reviewer :: agent(claude) {
   timeout 15m
   model   "opus"
@@ -157,8 +153,6 @@ unconfined; that is what `afkd doctor` is checking when it prints a
 `sandbox <name>` row. Every restriction you attach is a ceiling, never a loophole.
 
 ```conf
-package main
-
 repo_only :: sandbox {
   network    none
   read_only  [ "/usr/", "/etc/" ]
@@ -205,8 +199,6 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 **proc** its **run** calls, and the **agent** that proc sends to:
 
 ```conf
-package main
-
 upgrader :: agent(claude) {
   permission_mode auto
 }

@@ -39,9 +39,7 @@ fn assert_apps(src: &str, expected: &str) {
 
 #[test]
 fn a_struct_declaration_parses_and_checks() {
-    let src = r#"package main
-
-Repo :: struct {
+    let src = r#"Repo :: struct {
   path:   string,
   branch: string,
   checks: list[string],
@@ -52,8 +50,7 @@ Job :: struct { repo: shared.Repo, tags: map[string], stage: "canary" | "stable"
     assert_text(&parse_diagnostics(src), "");
     assert_text(
         &tree(src),
-        r##"package main
-Repo :: struct { path: string, branch: string, checks: list[string] }
+        r##"Repo :: struct { path: string, branch: string, checks: list[string] }
 Job :: struct { repo: shared.Repo, tags: map[string], stage: "canary" | "stable" }
 "##,
     );
@@ -174,8 +171,7 @@ apps/repos.afkd:19:3: error: a struct is declared at the top level, not in a tem
 fn a_struct_literal_builds_a_value() {
     // `Name{` on the literal's line is a literal, so a condition needs no
     // parentheses around one, and `if ok {` is still a block.
-    let src = r#"package main
-X :: Repo{ path: "/srv", branch: MASTER, checks: [ "cargo test" ] }
+    let src = r#"X :: Repo{ path: "/srv", branch: MASTER, checks: [ "cargo test" ] }
 Y :: shared.Remote{
   name: "日本",
   url:  "https://git.example/日本.git",
@@ -201,8 +197,7 @@ p :: proc(ok: bool, repo: Repo, repos: list[Repo]) {
     assert_text(&parse_diagnostics(src), "");
     assert_text(
         &tree(src),
-        r##"package main
-X :: Repo{path: "/srv", branch: MASTER, checks: ["cargo test"]}
+        r##"X :: Repo{path: "/srv", branch: MASTER, checks: ["cargo test"]}
 Y :: shared.Remote{name: "日本", url: "https://git.example/日本.git"}
 p :: proc(ok: bool, repo: Repo, repos: list[Repo])
   if ok

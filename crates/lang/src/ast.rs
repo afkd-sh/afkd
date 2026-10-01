@@ -40,8 +40,6 @@ pub struct QName {
 /// One parsed config file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
-    /// The `package` line, if the file has one.
-    pub package: Option<Package>,
     /// The `import` lines, in source order, a misplaced late one included.
     pub imports: Vec<Import>,
     /// Declarations, template `for`s and `daemon` blocks, in source order.
@@ -50,17 +48,6 @@ pub struct File {
     pub span: Span,
     /// The comments and blank lines before the end of the file.
     pub end: Trivia,
-}
-
-/// `package name`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Package {
-    /// The package's name.
-    pub name: Ident,
-    /// From `package` to the name.
-    pub span: Span,
-    /// Its comments and the blank lines before it.
-    pub trivia: Trivia,
 }
 
 /// `import "name"` or `import "@scope/name" [as alias]`.

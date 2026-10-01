@@ -131,9 +131,6 @@ fn line(out: &mut String, depth: usize, text: &str) {
 }
 
 fn dump_file(file: &File, out: &mut String) {
-    if let Some(package) = &file.package {
-        line(out, 0, &format!("package {}", package.name.name));
-    }
     for import in &file.imports {
         let alias = import
             .alias
@@ -514,9 +511,6 @@ pub(crate) struct Attached<'a> {
 /// by a walk of every node that carries one; independent of the parser's own pass.
 pub(crate) fn holders(file: &File) -> Vec<Holder<'_>> {
     let mut out = Vec::new();
-    if let Some(package) = &file.package {
-        hold(&mut out, package.span, Held::Node, &package.trivia);
-    }
     for import in &file.imports {
         hold(&mut out, import.span, Held::Node, &import.trivia);
     }

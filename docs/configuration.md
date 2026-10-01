@@ -64,7 +64,9 @@ last path segment; each subdirectory is a package of its own, and a file loads o
   top.afkd                    the dashboard client's settings (not a package)
 ```
 
-No file says which package it is in, so a file cannot disagree with its folder. A package
+No file says which package it is in, so a file cannot disagree with its folder. There is
+no `package` line: a file that has one fails to load with `a file's package is its
+directory; delete this line`. A package
 directory's name must be a `lower_snake` identifier and not a reserved word; a directory
 that is not (`Acme-Corp/`, `05-jobs/`, `afkd/`) is an error at the import that names it,
 saying to rename the directory.
@@ -112,8 +114,6 @@ A two-package tree, as three files; the entry file also holds the `daemon` block
 
 <!-- validate: file daemon.afkd -->
 ```conf
-package main
-
 import "reports"
 
 daemon {
@@ -123,16 +123,12 @@ daemon {
 
 <!-- validate: file shared/queues.afkd -->
 ```conf
-package shared
-
 // One expensive build host, shared by every package that imports this one.
 heavy :: queue { slots 2 }
 ```
 
 <!-- validate: file reports/nightly.afkd -->
 ```conf
-package reports
-
 import "shared"
 
 nightly :: service(daily) {
@@ -922,8 +918,6 @@ narrower value and the paths intersect — and the confinement carries into ever
 and every agent sent to inside.
 
 ```conf
-package main
-
 REPO :: "/path/to/repo"
 
 // The run's scratch dir needs no entry: every sandbox binds it.
@@ -959,8 +953,6 @@ A **queue** is a named lane spanning services — the way to say "these share on
 thing". Declare it at the top level, and join it with the service setting of the same name:
 
 ```conf
-package main
-
 heavy :: queue
 
 builder :: service(fswatch) {
@@ -1055,8 +1047,6 @@ setting `priority` — `high`, `normal` or `low`, default `normal`. `priority` w
 `queue` is an error.
 
 ```conf
-package main
-
 heavy :: queue
 
 reindexer :: service(interval) {
@@ -1188,8 +1178,6 @@ code slots. Its trigger's settings and its own sit in one flat block — by conv
 trigger's first, a blank line, the service's, then the slots.
 
 ```conf
-package main
-
 REPO :: "/home/user/Projects/widgets"
 
 repo_jail :: sandbox {
@@ -1795,8 +1783,6 @@ claim and fails the run, so `on_run` does not start; a failing `on_done`, `on_pa
 parked, waiting for a human's reply.
 
 ```conf
-package main
-
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
@@ -2112,8 +2098,6 @@ it makes available a **package**: the pack's definitions.
 ```
 
 ```text
-package main
-
 import "@local/notes"
 ```
 
@@ -2316,8 +2300,6 @@ the dashboard client's in `top.afkd`. See [ADR-0060](adr/0060-client-server-spli
 for the transport itself.
 
 ```conf
-package main
-
 daemon {
   runs_dir "/srv/afkd/runs"
   listen   "0.0.0.0:8788"

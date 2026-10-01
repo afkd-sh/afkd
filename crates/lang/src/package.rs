@@ -17,9 +17,9 @@
 //!   files in name order and each file's imports in source order, so a clash reads the
 //!   same on every load: the package loaded first keeps its name, and the later import
 //!   gets the error, naming both directories.
-//! - **A `package` line names nothing.** A file joins the package its directory gives,
-//!   whatever its `package` line says, so a line naming another package is one error
-//!   and not a cascade of unknown names.
+//! - **A `package` line names nothing.** The parser reports one as an error, and the
+//!   file still joins the package its directory gives, so a line naming another package
+//!   is one error and not a cascade of unknown names.
 //! - **Cross-file locations** go into a label's text as `(path:line)`, since a
 //!   [`Label`](crate::Label)'s own location renders against the diagnostic's file.
 //! - **Nothing is fatal.** An unreadable file or directory is an error at its start,
@@ -327,24 +327,6 @@ enum Node {
     Pack(usize),
 }
 
-/// What gives a package its name (§3.1, §16.6).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NamedBy {
-    /// Its directory, for a package of the config tree.
-    Directory,
-    /// Its conf pack's leaf.
-    Leaf,
-}
-
-impl NamedBy {
-    fn noun(self) -> &'static str {
-        match self {
-            NamedBy::Directory => "directory",
-            NamedBy::Leaf => "conf pack's leaf",
-        }
-    }
-}
-
 /// A file read and parsed.
 struct Candidate {
     id: FileId,
@@ -518,42 +500,16 @@ impl<'a> Loader<'a> {
         }
     }
 
-    /// Reads the package files at `paths` into package `pkg`, named by `by`.
-    fn read_package(&mut self, paths: Vec<PathBuf>, pkg: &str, by: NamedBy) -> Vec<Candidate> {
+    /// Reads the package files at `paths`.
+    fn read_package(&mut self, paths: Vec<PathBuf>) -> Vec<Candidate> {
         let mut files = Vec::new();
         for path in paths {
             let Some((id, parsed)) = self.read(&path) else {
                 continue;
             };
-            self.package_line(id, &parsed.file, pkg, by);
             files.push(Candidate { id, path, parsed });
         }
         files
-    }
-
-    /// Checks file `id`'s `package` line, if it has one, against `pkg`, the package `by`
-    /// gives it (§3.1). Either way the file joins `pkg`.
-    fn package_line(&mut self, id: FileId, file: &ast::File, pkg: &str, by: NamedBy) {
-        let Some(package) = &file.package else {
-            return;
-        };
-        let noun = by.noun();
-        let diagnostic = if package.name.name == pkg {
-            Diagnostic::warning(
-                package.span,
-                format!(
-                    "this file is in package {pkg} by its {noun}; the `package` line is not needed"
-                ),
-            )
-            .hint("delete the line")
-        } else {
-            Diagnostic::error(
-                package.span,
-                format!("this file is in package {pkg}; the {noun} names the package"),
-            )
-            .hint("delete the `package` line")
-        };
-        self.push(id, diagnostic);
     }
 
     // --- Package main (§3.2) --------------------------------------------------------
@@ -561,7 +517,7 @@ impl<'a> Loader<'a> {
     /// Reads the entry file into `main`; `false` when it cannot be read.
     fn entry(&mut self, entry: &Path) -> bool {
         let root = self.root.clone();
-        let files = self.read_package(vec![entry.to_path_buf()], MAIN, NamedBy::Directory);
+        let files = self.read_package(vec![entry.to_path_buf()]);
         let read = !files.is_empty();
         self.tree.insert(
             MAIN.into(),
@@ -599,7 +555,7 @@ impl<'a> Loader<'a> {
                 paths.push(file.path);
             }
         }
-        let files = self.read_package(paths, MAIN, NamedBy::Directory);
+        let files = self.read_package(paths);
         let main = self.tree.get_mut(MAIN).expect("the entry file made main");
         main.files.extend(files);
     }
@@ -680,7 +636,7 @@ impl<'a> Loader<'a> {
             self.refuse(id, import, diagnostic);
             return;
         }
-        let files = self.read_package(paths, name, NamedBy::Directory);
+        let files = self.read_package(paths);
         self.first_import
             .insert(name.into(), (id, import.path_span));
         self.tree.insert(
@@ -873,7 +829,7 @@ impl<'a> Loader<'a> {
             .filter(Entry::is_package_file)
             .map(|entry| entry.path)
             .collect();
-        let files = self.read_package(paths, &leaf, NamedBy::Leaf);
+        let files = self.read_package(paths);
         self.first_import.insert(leaf.clone(), (id, span));
         self.pack_names.insert(index, Some(leaf.clone()));
         self.packs.insert(

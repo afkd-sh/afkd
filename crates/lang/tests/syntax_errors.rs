@@ -30,32 +30,29 @@ fn decl_names(src: &str) -> Vec<String> {
 fn a_missing_semicolon_between_two_settings_on_one_line() {
     // §2.3's own example.
     assert_diagnostics(
-        "package main\nb :: agent(claude) { model \"opus\" effort high }\n",
-        r##"kanban/kanban.afkd:2:35: error: missing `;` between two settings on one line
+        "b :: agent(claude) { model \"opus\" effort high }\n",
+        r##"kanban/kanban.afkd:1:35: error: missing `;` between two settings on one line
 b :: agent(claude) { model "opus" effort high }
                                   ^^^^^^
   hint: separate them with `;`, or put each on its own line
 "##,
     );
-    assert_diagnostics(
-        "package main\nb :: agent(claude) { model \"opus\"; effort high }\n",
-        "",
-    );
+    assert_diagnostics("b :: agent(claude) { model \"opus\"; effort high }\n", "");
 }
 
 #[test]
 fn a_missing_semicolon_between_two_statements_and_two_declarations() {
     assert_diagnostics(
-        "package main\nx :: service(manual) {\n  on_run() { a() b() }\n}\n",
-        r##"kanban/kanban.afkd:3:18: error: missing `;` between two statements on one line
+        "x :: service(manual) {\n  on_run() { a() b() }\n}\n",
+        r##"kanban/kanban.afkd:2:18: error: missing `;` between two statements on one line
   on_run() { a() b() }
                  ^
   hint: separate them with `;`, or put each on its own line
 "##,
     );
     assert_diagnostics(
-        "package main\nA :: 1 B :: 2\n",
-        r##"kanban/kanban.afkd:2:8: error: missing `;` between two declarations on one line
+        "A :: 1 B :: 2\n",
+        r##"kanban/kanban.afkd:1:8: error: missing `;` between two declarations on one line
 A :: 1 B :: 2
        ^
   hint: separate them with `;`, or put each on its own line
@@ -66,32 +63,32 @@ A :: 1 B :: 2
 #[test]
 fn a_missing_comma_in_a_list_a_map_arguments_and_parameters() {
     assert_diagnostics(
-        "package main\nX :: [ \"Bash\" \"Edit\" ]\n",
-        r##"kanban/kanban.afkd:2:15: error: missing `,` between list items
+        "X :: [ \"Bash\" \"Edit\" ]\n",
+        r##"kanban/kanban.afkd:1:15: error: missing `,` between list items
 X :: [ "Bash" "Edit" ]
               ^^^^^^
   hint: separate list items with `,`
 "##,
     );
     assert_diagnostics(
-        "package main\nX :: { a: 1 b: 2 }\n",
-        r##"kanban/kanban.afkd:2:13: error: missing `,` between map entries
+        "X :: { a: 1 b: 2 }\n",
+        r##"kanban/kanban.afkd:1:13: error: missing `,` between map entries
 X :: { a: 1 b: 2 }
             ^
   hint: separate map entries with `,`
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc() {\n  sh(\"x\" timeout=5m)\n}\n",
-        r##"kanban/kanban.afkd:3:10: error: missing `,` between arguments
+        "p :: proc() {\n  sh(\"x\" timeout=5m)\n}\n",
+        r##"kanban/kanban.afkd:2:10: error: missing `,` between arguments
   sh("x" timeout=5m)
          ^^^^^^^
   hint: separate arguments with `,`
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc(a: int ~b: int) { }\n",
-        r##"kanban/kanban.afkd:2:18: error: missing `,` between parameters
+        "p :: proc(a: int ~b: int) { }\n",
+        r##"kanban/kanban.afkd:1:18: error: missing `,` between parameters
 p :: proc(a: int ~b: int) { }
                  ^
   hint: separate parameters with `,`
@@ -99,24 +96,24 @@ p :: proc(a: int ~b: int) { }
     );
     // The list still holds both items, so nothing downstream cascades.
     assert_eq!(
-        support::tree("package main\nX :: [ \"Bash\" \"Edit\" ]\n"),
-        "package main\nX :: [\"Bash\", \"Edit\"]\n"
+        support::tree("X :: [ \"Bash\" \"Edit\" ]\n"),
+        "X :: [\"Bash\", \"Edit\"]\n"
     );
 }
 
 #[test]
 fn a_trailing_comma_on_one_line() {
     assert_diagnostics(
-        "package main\nX :: [ 1, 2, ]\nY :: { a: 1, }\np :: proc() { f(1, 2,) }\n",
-        r##"kanban/kanban.afkd:2:12: error: trailing `,` in a one-line list
+        "X :: [ 1, 2, ]\nY :: { a: 1, }\np :: proc() { f(1, 2,) }\n",
+        r##"kanban/kanban.afkd:1:12: error: trailing `,` in a one-line list
 X :: [ 1, 2, ]
            ^
   hint: drop it; only a list spanning lines ends in `,`
-kanban/kanban.afkd:3:12: error: trailing `,` in a one-line map
+kanban/kanban.afkd:2:12: error: trailing `,` in a one-line map
 Y :: { a: 1, }
            ^
   hint: drop it; only a map spanning lines ends in `,`
-kanban/kanban.afkd:4:21: error: trailing `,` in a one-line argument list
+kanban/kanban.afkd:3:21: error: trailing `,` in a one-line argument list
 p :: proc() { f(1, 2,) }
                     ^
   hint: drop it; only an argument list spanning lines ends in `,`
@@ -126,8 +123,7 @@ p :: proc() { f(1, 2,) }
 
 #[test]
 fn a_missing_trailing_comma_on_a_multi_line_list_map_argument_and_parameter_list() {
-    let src = "package main
-X :: [
+    let src = "X :: [
   1,
   2
 ]
@@ -144,19 +140,19 @@ p :: proc(
 ";
     assert_diagnostics(
         src,
-        r##"kanban/kanban.afkd:4:4: error: missing trailing `,` in a multi-line list
+        r##"kanban/kanban.afkd:3:4: error: missing trailing `,` in a multi-line list
   2
    ^
   hint: a list spanning lines ends every item with `,`, the last one included
-kanban/kanban.afkd:7:7: error: missing trailing `,` in a multi-line map
+kanban/kanban.afkd:6:7: error: missing trailing `,` in a multi-line map
   a: 1
       ^
   hint: a map spanning lines ends every item with `,`, the last one included
-kanban/kanban.afkd:10:9: error: missing trailing `,` in a multi-line parameter list
+kanban/kanban.afkd:9:9: error: missing trailing `,` in a multi-line parameter list
   a: int
         ^
   hint: a parameter list spanning lines ends every item with `,`, the last one included
-kanban/kanban.afkd:13:6: error: missing trailing `,` in a multi-line argument list
+kanban/kanban.afkd:12:6: error: missing trailing `,` in a multi-line argument list
     1
      ^
   hint: an argument list spanning lines ends every item with `,`, the last one included
@@ -169,15 +165,14 @@ kanban/kanban.afkd:13:6: error: missing trailing `,` in a multi-line argument li
         .replace("  a: int\n", "  a: int,\n")
         .replace("    1\n", "    1,\n");
     assert_diagnostics(&fixed, "");
-    assert_diagnostics("package main\nX :: [\n]\nY :: {\n}\nZ :: [ ]\n", "");
+    assert_diagnostics("X :: [\n]\nY :: {\n}\nZ :: [ ]\n", "");
 }
 
 #[test]
 fn a_line_break_inside_an_item_does_not_make_its_list_multi_line() {
     // A backtick string's lines, and the line break its closing fence ends on, are
     // the string's own; so is a nested list's.
-    let src = "package main
-p :: proc() {
+    let src = "p :: proc() {
   r := sh(`
     cargo build --release
     `
@@ -196,12 +191,12 @@ X :: [ [
     // A line break between the list's own pieces does, so the last item needs a
     // comma; and only the inner list is multi-line when the outer one is not.
     assert_diagnostics(
-        "package main\nX :: [\n  a,\n  b ]\nY :: [ [\n  1,\n  2 ], 3 ]\n",
-        r##"kanban/kanban.afkd:4:4: error: missing trailing `,` in a multi-line list
+        "X :: [\n  a,\n  b ]\nY :: [ [\n  1,\n  2 ], 3 ]\n",
+        r##"kanban/kanban.afkd:3:4: error: missing trailing `,` in a multi-line list
   b ]
    ^
   hint: a list spanning lines ends every item with `,`, the last one included
-kanban/kanban.afkd:7:4: error: missing trailing `,` in a multi-line list
+kanban/kanban.afkd:6:4: error: missing trailing `,` in a multi-line list
   2 ], 3 ]
    ^
   hint: a list spanning lines ends every item with `,`, the last one included
@@ -212,12 +207,12 @@ kanban/kanban.afkd:7:4: error: missing trailing `,` in a multi-line list
 #[test]
 fn a_chained_comparison() {
     assert_diagnostics(
-        "package main\nX :: a < b < c\np :: proc() {\n  if a == b != c { }\n}\n",
-        r##"kanban/kanban.afkd:2:6: error: comparisons do not chain
+        "X :: a < b < c\np :: proc() {\n  if a == b != c { }\n}\n",
+        r##"kanban/kanban.afkd:1:6: error: comparisons do not chain
 X :: a < b < c
      ^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
-kanban/kanban.afkd:4:6: error: comparisons do not chain
+kanban/kanban.afkd:3:6: error: comparisons do not chain
   if a == b != c { }
      ^^^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
@@ -225,36 +220,33 @@ kanban/kanban.afkd:4:6: error: comparisons do not chain
     );
     // One error per chain however long, and it still folds left.
     assert_eq!(
-        support::parse_diagnostics("package main\nX :: a < b <= c in d\n")
+        support::parse_diagnostics("X :: a < b <= c in d\n")
             .matches("error:")
             .count(),
         1
     );
     assert_eq!(
-        support::tree("package main\nX :: a < b <= c in d\n"),
-        "package main\nX :: (((a < b) <= c) in d)\n"
+        support::tree("X :: a < b <= c in d\n"),
+        "X :: (((a < b) <= c) in d)\n"
     );
     // Joined with `&&`, or grouped, is fine.
-    assert_diagnostics(
-        "package main\nX :: a < b && b < c\nY :: (a == b) == c\n",
-        "",
-    );
+    assert_diagnostics("X :: a < b && b < c\nY :: (a == b) == c\n", "");
 }
 
 #[test]
 fn three_errors_in_three_declarations_are_all_reported() {
-    let src = "package main\nX :: [ 1 2 ]\nY :: 1 2\nZ :: a < b < c\nOK :: 3\n";
+    let src = "X :: [ 1 2 ]\nY :: 1 2\nZ :: a < b < c\nOK :: 3\n";
     assert_diagnostics(
         src,
-        r##"kanban/kanban.afkd:2:10: error: missing `,` between list items
+        r##"kanban/kanban.afkd:1:10: error: missing `,` between list items
 X :: [ 1 2 ]
          ^
   hint: separate list items with `,`
-kanban/kanban.afkd:3:8: error: missing `;` between two declarations on one line
+kanban/kanban.afkd:2:8: error: missing `;` between two declarations on one line
 Y :: 1 2
        ^
   hint: separate them with `;`, or put each on its own line
-kanban/kanban.afkd:4:6: error: comparisons do not chain
+kanban/kanban.afkd:3:6: error: comparisons do not chain
 Z :: a < b < c
      ^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
@@ -266,8 +258,7 @@ Z :: a < b < c
 
 #[test]
 fn three_errors_in_one_proc_body_are_all_reported() {
-    let src = "package main
-p :: proc() {
+    let src = "p :: proc() {
   x := [ 1 2 ]
   a() b()
   y := a < b < c
@@ -277,15 +268,15 @@ q :: proc() { }
 ";
     assert_diagnostics(
         src,
-        r##"kanban/kanban.afkd:3:12: error: missing `,` between list items
+        r##"kanban/kanban.afkd:2:12: error: missing `,` between list items
   x := [ 1 2 ]
            ^
   hint: separate list items with `,`
-kanban/kanban.afkd:4:7: error: missing `;` between two statements on one line
+kanban/kanban.afkd:3:7: error: missing `;` between two statements on one line
   a() b()
       ^
   hint: separate them with `;`, or put each on its own line
-kanban/kanban.afkd:5:8: error: comparisons do not chain
+kanban/kanban.afkd:4:8: error: comparisons do not chain
   y := a < b < c
        ^^^^^^^^^
   hint: join them with `&&`: `a < b && b < c`
@@ -293,8 +284,7 @@ kanban/kanban.afkd:5:8: error: comparisons do not chain
     );
     assert_eq!(
         support::tree(src),
-        "package main
-p :: proc()
+        "p :: proc()
   x := [1, 2]
   a()
   y := ((a < b) < c)
@@ -307,16 +297,16 @@ q :: proc()
 #[test]
 fn a_lexical_error_is_not_reported_again_by_the_parser() {
     assert_diagnostics(
-        "package main\nx :: 1_ + 2\ny :: 1h30m 2\n",
-        r##"kanban/kanban.afkd:2:6: error: invalid number `1_`
+        "x :: 1_ + 2\ny :: 1h30m 2\n",
+        r##"kanban/kanban.afkd:1:6: error: invalid number `1_`
 x :: 1_ + 2
      ^^
   hint: `_` goes between two digits, as in `1_000`
-kanban/kanban.afkd:3:6: error: invalid duration `1h30m`
+kanban/kanban.afkd:2:6: error: invalid duration `1h30m`
 y :: 1h30m 2
      ^^^^^
   hint: a duration has one unit: write `90m`
-kanban/kanban.afkd:3:12: error: missing `;` between two declarations on one line
+kanban/kanban.afkd:2:12: error: missing `;` between two declarations on one line
 y :: 1h30m 2
            ^
   hint: separate them with `;`, or put each on its own line
@@ -324,8 +314,8 @@ y :: 1h30m 2
     );
     // An unterminated `#{` is the lexer's error alone.
     assert_diagnostics(
-        "package main\nY :: \"#{a b\"\n",
-        r##"kanban/kanban.afkd:2:7: error: unterminated interpolation
+        "Y :: \"#{a b\"\n",
+        r##"kanban/kanban.afkd:1:7: error: unterminated interpolation
 Y :: "#{a b"
       ^^
   hint: close it with `}` on the same line; `##{` writes a literal `#{`
@@ -336,10 +326,10 @@ Y :: "#{a b"
 #[test]
 fn a_broken_header_skips_its_whole_body() {
     // The body's lines are never read as declarations of their own.
-    let src = "package main\nx :: service(y) z {\n  a b c\n  d e\n}\nok :: 1\n";
+    let src = "x :: service(y) z {\n  a b c\n  d e\n}\nok :: 1\n";
     assert_diagnostics(
         src,
-        r##"kanban/kanban.afkd:2:17: error: missing `;` between two declarations on one line
+        r##"kanban/kanban.afkd:1:17: error: missing `;` between two declarations on one line
 x :: service(y) z {
                 ^
   hint: separate them with `;`, or put each on its own line
@@ -351,27 +341,27 @@ x :: service(y) z {
 #[test]
 fn an_unclosed_bracket_points_at_its_opener() {
     assert_diagnostics(
-        "package main\np :: proc() {\n  if ready { }\n",
-        r##"kanban/kanban.afkd:2:13: error: unclosed `{`
+        "p :: proc() {\n  if ready { }\n",
+        r##"kanban/kanban.afkd:1:13: error: unclosed `{`
 p :: proc() {
             ^
   hint: close it with `}`
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc() {\n  sh(\"make\"\n}\nq :: 1\n",
-        r##"kanban/kanban.afkd:3:5: error: unclosed `(`
+        "p :: proc() {\n  sh(\"make\"\n}\nq :: 1\n",
+        r##"kanban/kanban.afkd:2:5: error: unclosed `(`
   sh("make"
     ^
   hint: close it with `)`
 "##,
     );
     assert_diagnostics(
-        "package main\n}\nx :: f())\n",
-        r##"kanban/kanban.afkd:2:1: error: unmatched `}`
+        "}\nx :: f())\n",
+        r##"kanban/kanban.afkd:1:1: error: unmatched `}`
 }
 ^
-kanban/kanban.afkd:3:9: error: unmatched `)`
+kanban/kanban.afkd:2:9: error: unmatched `)`
 x :: f())
         ^
 "##,
@@ -380,8 +370,7 @@ x :: f())
 
 #[test]
 fn else_on_the_next_line_is_reported_and_kept() {
-    let src = "package main
-p :: proc() {
+    let src = "p :: proc() {
   if ready {
     go()
   }
@@ -392,7 +381,7 @@ p :: proc() {
 ";
     assert_diagnostics(
         src,
-        r##"kanban/kanban.afkd:6:3: error: `else` must follow `}` on the same line
+        r##"kanban/kanban.afkd:5:3: error: `else` must follow `}` on the same line
   else {
   ^^^^
   hint: write `} else {`
@@ -400,11 +389,11 @@ p :: proc() {
     );
     assert_eq!(
         support::tree(src),
-        "package main\np :: proc()\n  if ready\n    go()\n  else\n    wait()\n"
+        "p :: proc()\n  if ready\n    go()\n  else\n    wait()\n"
     );
     assert_diagnostics(
-        "package main\np :: proc() { else { } }\n",
-        r##"kanban/kanban.afkd:2:15: error: `else` without `if`
+        "p :: proc() { else { } }\n",
+        r##"kanban/kanban.afkd:1:15: error: `else` without `if`
 p :: proc() { else { } }
               ^^^^
   hint: `else` follows an `if` block's `}` on the same line
@@ -414,24 +403,56 @@ p :: proc() { else { } }
 
 #[test]
 fn the_package_and_import_lines() {
-    // The directory names the package, so a file needs no `package` line.
+    // The directory names the package, so a `package` line is an error wherever it
+    // stands, the only one its line gets.
     assert_diagnostics("import \"shared\"\n\nx :: 1\n", "");
     assert_diagnostics(
         "x :: 1\npackage apps\n",
-        r##"kanban/kanban.afkd:2:1: error: a `package` line can only open the file
+        r##"kanban/kanban.afkd:2:1: error: a file's package is its directory; delete this line
 package apps
-^^^^^^^
-  hint: delete it: the directory names the package
+^^^^^^^^^^^^
+  hint: nothing follows it in the file
 "##,
     );
     assert_diagnostics(
-        "package apps\nx :: 1\npackage apps\n",
-        r##"kanban/kanban.afkd:3:1: error: a file has one `package` line
+        "package apps\nx :: 1\npackage apps // again\n\n\n",
+        r##"kanban/kanban.afkd:1:1: error: a file's package is its directory; delete this line
 package apps
-^^^^^^^
-  hint: the `package` line comes first
+^^^^^^^^^^^^
+  hint: without it, the file goes on with `x :: 1` (kanban/kanban.afkd:2)
+kanban/kanban.afkd:3:1: error: a file's package is its directory; delete this line
+package apps // again
+^^^^^^^^^^^^
+  hint: nothing follows it in the file
 "##,
     );
+    // Without a name after it, the keyword alone is underlined, and the whole line goes.
+    assert_diagnostics(
+        "package\nimport \"shared\"\n",
+        r##"kanban/kanban.afkd:1:1: error: a file's package is its directory; delete this line
+package
+^^^^^^^
+  hint: without it, the file goes on with `import "shared"` (kanban/kanban.afkd:2)
+"##,
+    );
+    assert_diagnostics(
+        "package 3 \"x\"\nx :: 1\n",
+        r##"kanban/kanban.afkd:1:1: error: a file's package is its directory; delete this line
+package 3 "x"
+^^^^^^^
+  hint: without it, the file goes on with `x :: 1` (kanban/kanban.afkd:2)
+"##,
+    );
+    // A `;` ends the line's `package` part; what follows it is the file's next line.
+    assert_diagnostics(
+        "package main; x :: 1\n",
+        r##"kanban/kanban.afkd:1:1: error: a file's package is its directory; delete this line
+package main; x :: 1
+^^^^^^^^^^^^
+  hint: without it, the file goes on with `x :: 1` (kanban/kanban.afkd:1)
+"##,
+    );
+    assert_eq!(decl_names("package main; x :: 1\n"), ["x"]);
     assert_diagnostics(
         "import \"shared\" as s\nimport \"@test/kanban\" as board\n",
         r##"kanban/kanban.afkd:1:17: error: a package import cannot be renamed
@@ -468,27 +489,129 @@ import ""
     assert_eq!(parse("x :: 1\nimport \"shared\"\n").file.imports.len(), 1);
 }
 
+/// The one diagnostic `src` gets: the `package` line error, at `at` (`line:col`).
+#[track_caller]
+fn assert_package_line(src: &str, at: &str) {
+    let rendered = support::parse_diagnostics(src);
+    assert_eq!(
+        rendered.matches("error:").count(),
+        1,
+        "for {src:?}:\n{rendered}"
+    );
+    assert!(
+        rendered.starts_with(&format!(
+            "kanban/kanban.afkd:{at}: error: a file's package is its directory; delete this line\n"
+        )),
+        "for {src:?}:\n{rendered}"
+    );
+}
+
+#[test]
+fn a_package_line_in_any_line_position() {
+    // A statement line, and the statement after it still parses.
+    let src = "p :: proc() {\n  package main\n  x := 1\n}\n";
+    assert_diagnostics(
+        src,
+        r##"kanban/kanban.afkd:2:3: error: a file's package is its directory; delete this line
+  package main
+  ^^^^^^^^^^^^
+  hint: without it, the file goes on with `x := 1` (kanban/kanban.afkd:3)
+"##,
+    );
+    assert_eq!(support::tree(src), "p :: proc()\n  x := 1\n");
+
+    // A definition body's setting line.
+    let src = "s :: service(manual) {\n  package main\n  on_run() { }\n}\n";
+    assert_package_line(src, "2:3");
+    let Item::Decl(decl) = &parse(src).file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Def(def) = &decl.value else {
+        panic!("a definition");
+    };
+    let settings = &def.body.as_ref().unwrap().settings;
+    assert_eq!(settings.len(), 1);
+    assert_eq!(settings[0].key.name, "on_run");
+
+    // A template `for` body's line; its declaration is still the `for`'s.
+    let src = "for x in [1] {\n  package main\n  a[x] :: 1\n}\n";
+    assert_package_line(src, "2:3");
+    let Item::For(tfor) = &parse(src).file.items[0] else {
+        panic!("a template for");
+    };
+    assert_eq!(tfor.items.len(), 1);
+
+    // The first line of a nested body: the entry after it makes the braces a body, not a
+    // block whose settings would each be a broken statement.
+    let src = "x :: sandbox {\n  fs {\n    package main\n    read [ \"/x\" ]\n  }\n}\n";
+    assert_diagnostics(
+        src,
+        r##"kanban/kanban.afkd:3:5: error: a file's package is its directory; delete this line
+    package main
+    ^^^^^^^^^^^^
+  hint: without it, the file goes on with `read [ "/x" ]` (kanban/kanban.afkd:4)
+"##,
+    );
+    let Item::Decl(decl) = &parse(src).file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Def(def) = &decl.value else {
+        panic!("a definition");
+    };
+    let SettingValue::Body(fs) = &def.body.as_ref().unwrap().settings[0].value else {
+        panic!("`fs` is a nested body");
+    };
+    assert_eq!(fs.settings.len(), 1);
+    assert_eq!(fs.settings[0].key.name, "read");
+    // …and of a nested code block, `;`-joined lines and all.
+    assert_package_line(
+        "s :: service(manual) {\n  on_run() {\n    package main; x := 1\n    y := x\n  }\n}\n",
+        "3:5",
+    );
+    // Only the line goes: the next declaration parses.
+    assert_eq!(
+        decl_names("s :: service(manual) {\n  package main\n}\nok :: 1\n"),
+        ["s", "ok"]
+    );
+
+    // Inside one bracketed expression it is no line, so the parser's own error stands.
+    for src in [
+        "k :: [ package ]\n",
+        "s :: sandbox {\n  m {\n    package main\n    a: 1\n  }\n}\n",
+    ] {
+        let rendered = support::parse_diagnostics(src);
+        assert!(
+            rendered.contains("found `package`"),
+            "for {src:?}:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("delete this line"),
+            "for {src:?}:\n{rendered}"
+        );
+    }
+}
+
 #[test]
 fn signatures_and_types() {
     assert_diagnostics(
-        "package main\np :: proc(a, b: int) { }\n",
-        r##"kanban/kanban.afkd:2:11: error: parameter `a` needs a type or a default
+        "p :: proc(a, b: int) { }\n",
+        r##"kanban/kanban.afkd:1:11: error: parameter `a` needs a type or a default
 p :: proc(a, b: int) { }
           ^
   hint: write `a: T`, `a := default` or `a: T = default`
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc() -> \"a\" | \"#{b}\" { }\n",
-        r##"kanban/kanban.afkd:2:22: error: a choice is a plain string
+        "p :: proc() -> \"a\" | \"#{b}\" { }\n",
+        r##"kanban/kanban.afkd:1:22: error: a choice is a plain string
 p :: proc() -> "a" | "#{b}" { }
                      ^^^^^^
   hint: list the strings the type allows; they cannot interpolate
 "##,
     );
     assert_diagnostics(
-        "package main\nx :: agent { model \"opus\" }\n",
-        r##"kanban/kanban.afkd:2:12: error: expected `(` and the agent kind, as in `agent(claude)`, found `{`
+        "x :: agent { model \"opus\" }\n",
+        r##"kanban/kanban.afkd:1:12: error: expected `(` and the agent kind, as in `agent(claude)`, found `{`
 x :: agent { model "opus" }
            ^
 "##,
@@ -498,64 +621,64 @@ x :: agent { model "opus" }
 #[test]
 fn statement_and_expression_forms() {
     assert_diagnostics(
-        "package main\nX :: { \"#{a}\": 1 }\n",
-        r##"kanban/kanban.afkd:2:8: error: a map key cannot interpolate
+        "X :: { \"#{a}\": 1 }\n",
+        r##"kanban/kanban.afkd:1:8: error: a map key cannot interpolate
 X :: { "#{a}": 1 }
        ^^^^^^
   hint: keys are literal; set a computed key with `m[key] = value`
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc() {\n  parallel(foo=1) { }\n}\n",
-        r##"kanban/kanban.afkd:3:11: error: `parallel` takes only `max=N`
+        "p :: proc() {\n  parallel(foo=1) { }\n}\n",
+        r##"kanban/kanban.afkd:2:11: error: `parallel` takes only `max=N`
   parallel(foo=1) { }
           ^^^^^^^
   hint: `parallel(max=2) { ... }` runs at most two branches at once
 "##,
     );
     assert_diagnostics(
-        "package main\nX :: \"#{}\"\nY :: \"#{a b}\"\n",
-        r##"kanban/kanban.afkd:2:7: error: empty interpolation
+        "X :: \"#{}\"\nY :: \"#{a b}\"\n",
+        r##"kanban/kanban.afkd:1:7: error: empty interpolation
 X :: "#{}"
       ^^^
   hint: put the value to insert between the braces: `#{name}`
-kanban/kanban.afkd:3:11: error: unexpected `b` in interpolation
+kanban/kanban.afkd:2:11: error: unexpected `b` in interpolation
 Y :: "#{a b}"
           ^
   hint: an interpolation holds one expression
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc() {\n  f() = 1\n  a.b := 1\n}\n",
-        r##"kanban/kanban.afkd:3:3: error: cannot assign to this expression
+        "p :: proc() {\n  f() = 1\n  a.b := 1\n}\n",
+        r##"kanban/kanban.afkd:2:3: error: cannot assign to this expression
   f() = 1
   ^^^
   hint: assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`
-kanban/kanban.afkd:4:3: error: `:=` declares a plain name
+kanban/kanban.afkd:3:3: error: `:=` declares a plain name
   a.b := 1
   ^^^
   hint: assign into a field or index with `=`
 "##,
     );
     assert_diagnostics(
-        "package main\np :: proc() { fail reason }\n",
-        r##"kanban/kanban.afkd:2:20: error: `fail` takes a string
+        "p :: proc() { fail reason }\n",
+        r##"kanban/kanban.afkd:1:20: error: `fail` takes a string
 p :: proc() { fail reason }
                    ^^^^^^
   hint: interpolate a value into the reason: `fail "#{reason}"`
 "##,
     );
     assert_diagnostics(
-        "package main\nx :: sandbox { network }\n",
-        r##"kanban/kanban.afkd:2:16: error: setting `network` has no value
+        "x :: sandbox { network }\n",
+        r##"kanban/kanban.afkd:1:16: error: setting `network` has no value
 x :: sandbox { network }
                ^^^^^^^
   hint: write `network value` or `network { ... }`
 "##,
     );
     assert_diagnostics(
-        "package main\nfor a, b, c in xs { }\n",
-        r##"kanban/kanban.afkd:2:11: error: a `for` binds one or two names
+        "for a, b, c in xs { }\n",
+        r##"kanban/kanban.afkd:1:11: error: a `for` binds one or two names
 for a, b, c in xs { }
           ^
   hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
@@ -566,12 +689,12 @@ for a, b, c in xs { }
 #[test]
 fn a_range_or_jitter_operator_out_of_place() {
     assert_diagnostics(
-        "package main\nx :: 0..<3\ny :: 1m to 2m\n",
-        r##"kanban/kanban.afkd:2:7: error: unexpected `..<`
+        "x :: 0..<3\ny :: 1m to 2m\n",
+        r##"kanban/kanban.afkd:1:7: error: unexpected `..<`
 x :: 0..<3
       ^^^
   hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
-kanban/kanban.afkd:3:9: error: unexpected `to`
+kanban/kanban.afkd:2:9: error: unexpected `to`
 y :: 1m to 2m
         ^^
   hint: `to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`
@@ -594,30 +717,26 @@ fn parse_on_a_default_thread(src: String) -> String {
 fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
     let n = 200;
     let cases = [
-        format!("package main\nX :: {}1{}\n", "(".repeat(n), ")".repeat(n)),
+        format!("X :: {}1{}\n", "(".repeat(n), ")".repeat(n)),
+        format!("X :: {}1{}\n", "{a: ".repeat(n), "}".repeat(n)),
+        format!("X :: {}{}\n", "[".repeat(n), "]".repeat(n)),
+        format!("X :: {}1\n", "-".repeat(n)),
+        format!("X :: 1{}\n", " + 1".repeat(n)),
+        format!("X :: a{}\n", ".b".repeat(n)),
         format!(
-            "package main\nX :: {}1{}\n",
-            "{a: ".repeat(n),
-            "}".repeat(n)
-        ),
-        format!("package main\nX :: {}{}\n", "[".repeat(n), "]".repeat(n)),
-        format!("package main\nX :: {}1\n", "-".repeat(n)),
-        format!("package main\nX :: 1{}\n", " + 1".repeat(n)),
-        format!("package main\nX :: a{}\n", ".b".repeat(n)),
-        format!(
-            "package main\nx :: sandbox {{\n  {}\n}}\n",
+            "x :: sandbox {{\n  {}\n}}\n",
             "a { ".repeat(n) + &"}".repeat(n)
         ),
         format!(
-            "package main\n{}\n",
+            "{}\n",
             "for a in b { ".repeat(n) + "x[a] :: 1" + &" }".repeat(n)
         ),
         format!(
-            "package main\np :: proc() {{\n  if a {{ }}{}\n}}\n",
+            "p :: proc() {{\n  if a {{ }}{}\n}}\n",
             " else if a { }".repeat(n)
         ),
         format!(
-            "package main\np :: proc(a: {}int{}) {{ }}\n",
+            "p :: proc(a: {}int{}) {{ }}\n",
             "list[".repeat(n),
             "]".repeat(n)
         ),
@@ -638,11 +757,7 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
         assert_eq!(decl_names(&(src + "ok :: 1\n")).last().unwrap(), "ok");
     }
     // At the cap itself, it parses.
-    let at_cap = format!(
-        "package main\nX :: {}1{}\n",
-        "(".repeat(120),
-        ")".repeat(120)
-    );
+    let at_cap = format!("X :: {}1{}\n", "(".repeat(120), ")".repeat(120));
     assert_eq!(parse_on_a_default_thread(at_cap), "");
 }
 
@@ -650,31 +765,32 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
 fn a_slot_parameter_list_follows_the_comma_rules_and_closes() {
     // §2.6's comma rules, as for a proc's parameters.
     assert_diagnostics(
-        "package main\nx :: service(kanban) {\n  on_claim(run card) { }\n}\n",
-        r##"kanban/kanban.afkd:3:16: error: missing `,` between parameters
+        "x :: service(kanban) {\n  on_claim(run card) { }\n}\n",
+        r##"kanban/kanban.afkd:2:16: error: missing `,` between parameters
   on_claim(run card) { }
                ^^^^
   hint: separate parameters with `,`
 "##,
     );
     assert_diagnostics(
-        "package main\nx :: service(kanban) {\n  on_done(run, card, ) { }\n}\n",
-        r##"kanban/kanban.afkd:3:20: error: trailing `,` in a one-line parameter list
+        "x :: service(kanban) {\n  on_done(run, card, ) { }\n}\n",
+        r##"kanban/kanban.afkd:2:20: error: trailing `,` in a one-line parameter list
   on_done(run, card, ) { }
                    ^
   hint: drop it; only a parameter list spanning lines ends in `,`
 "##,
     );
     assert_diagnostics(
-        "package main\nx :: service(fswatch) {\n  on_run(\n    run,\n    changes: list[string]\n  ) { }\n}\n",
-        r##"kanban/kanban.afkd:5:26: error: missing trailing `,` in a multi-line parameter list
+        "x :: service(fswatch) {\n  on_run(\n    run,\n    changes: list[string]\n  ) { }\n}\n",
+        r##"kanban/kanban.afkd:4:26: error: missing trailing `,` in a multi-line parameter list
     changes: list[string]
                          ^
   hint: a parameter list spanning lines ends every item with `,`, the last one included
 "##,
     );
     // A list missing its `)` ends at the `{`, and the block is still read.
-    let unclosed = "package main\nx :: service(daily) {\n  at [ \"09:00\" ]\n  on_run(run {\n    task(run)\n  }\n}\n";
+    let unclosed =
+        "x :: service(daily) {\n  at [ \"09:00\" ]\n  on_run(run {\n    task(run)\n  }\n}\n";
     let Item::Decl(decl) = &parse(unclosed).file.items[0] else {
         panic!("a declaration");
     };
@@ -687,7 +803,7 @@ fn a_slot_parameter_list_follows_the_comma_rules_and_closes() {
     assert_eq!((slot.params.len(), slot.body.stmts.len()), (1, 1));
     assert_diagnostics(
         unclosed,
-        r##"kanban/kanban.afkd:4:9: error: unclosed `(`
+        r##"kanban/kanban.afkd:3:9: error: unclosed `(`
   on_run(run {
         ^
   hint: close it with `)`

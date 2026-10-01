@@ -8,23 +8,17 @@ use afkd_lang::ast::{Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtK
 use afkd_lang::{lex, parse, SourceFile, Span};
 use proptest::prelude::*;
 
-/// Asserts `src` parses without an error into `tree`, the dump after its `package`
-/// line.
+/// Asserts `src` parses without an error into `tree`.
 #[track_caller]
 fn assert_tree(src: &str, tree: &str) {
     assert_eq!(support::parse_diagnostics(src), "", "for {src:?}");
-    let dump = support::tree(src);
-    let body = dump
-        .split_once('\n')
-        .filter(|(package, _)| package.starts_with("package "))
-        .map_or(dump.as_str(), |(_, rest)| rest);
-    assert_eq!(body, tree, "for {src:?}");
+    assert_eq!(support::tree(src), tree, "for {src:?}");
 }
 
 /// The tree of a proc whose body is `body`, indented under it.
 #[track_caller]
 fn assert_body(body: &str, tree: &str) {
-    let src = format!("package main\np :: proc() {{\n{body}\n}}\n");
+    let src = format!("p :: proc() {{\n{body}\n}}\n");
     let indented: String = tree.lines().map(|l| format!("  {l}\n")).collect();
     assert_tree(&src, &format!("p :: proc()\n{indented}"));
 }
@@ -32,31 +26,27 @@ fn assert_body(body: &str, tree: &str) {
 /// The tree of the constant `X :: expr`.
 #[track_caller]
 fn assert_expr(expr: &str, tree: &str) {
-    assert_tree(
-        &format!("package main\nX :: {expr}\n"),
-        &format!("X :: {tree}\n"),
-    );
+    assert_tree(&format!("X :: {expr}\n"), &format!("X :: {tree}\n"));
 }
 
 #[test]
-fn package_and_imports() {
-    let src = "package apps\n\nimport \"shared\"\nimport \"@test/kanban\"\nimport \"@test/board\" as board2\n";
+fn imports() {
+    let src = "import \"shared\"\nimport \"@test/kanban\"\nimport \"@test/board\" as board2\n";
     assert_eq!(
         support::tree(src),
-        "package apps\nimport \"shared\" Package\nimport \"@test/kanban\" Plugin\nimport \"@test/board\" Plugin as board2\n"
+        "import \"shared\" Package\nimport \"@test/kanban\" Plugin\nimport \"@test/board\" Plugin as board2\n"
     );
     assert_eq!(support::parse_diagnostics(src), "");
-    // A `#!` line and comments may come before the `package` line.
+    // A `#!` line and comments may come before the imports.
     assert_tree(
-        "#!/usr/bin/env afkd\n// the entry file\n/* main */\npackage main\n",
-        "",
+        "#!/usr/bin/env afkd\n// the entry file\n/* main */\nimport \"shared\"\n",
+        "import \"shared\" Package\n",
     );
 }
 
 #[test]
 fn every_declaration_form() {
-    let src = r#"package main
-REPO   :: "/srv/名前 🦀"
+    let src = r#"REPO   :: "/srv/名前 🦀"
 TRIES  :: 3
 HOOK   :: env.HOOK_API ?? "dev-hook"
 heavy  :: queue { slots 2 }
@@ -131,8 +121,7 @@ daemon
 
 #[test]
 fn settings_values_jitter_maps_code_and_nested_bodies() {
-    let src = r##"package main
-s :: service(interval) {
+    let src = r##"s :: service(interval) {
   every 1m to 3m
   effort high
   deny  [ "Edit", "Bash(git push *)" ]
@@ -192,8 +181,7 @@ fn a_slot_names_its_parameters_and_may_type_them() {
     // §12.6: `key(params) { … }`, each parameter bare or with a written type, a
     // qualified one included; `_` skips one. A key followed by a parenthesized value is
     // still a value.
-    let src = r##"package main
-s :: service(kanban) {
+    let src = r##"s :: service(kanban) {
   on_claim(run, card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=top)
   }
@@ -251,8 +239,7 @@ fn code_slot_or_body_after_an_index() {
     // through the index is a code block, as in the slots of a service stamped out by a
     // template `for` (§4.4) written without their parentheses, which the checker
     // reports ...
-    let src = r##"package main
-for repo, dir in repos {
+    let src = r##"for repo, dir in repos {
   build[repo] :: proc() {
     $ make
   }
@@ -288,7 +275,7 @@ for repo, dir in repos {
     // ... while a list followed by the end of the setting, a new line or a binary
     // operator is a nested body whose first value is that list.
     assert_tree(
-        "package main\nx :: sandbox {\n  a { b [ \"c\" ] }\n  d {\n    e [ 1 ]\n    f 2\n  }\n  g { h [ \"/x\" ] + TRUST }\n}\n",
+        "x :: sandbox {\n  a { b [ \"c\" ] }\n  d {\n    e [ 1 ]\n    f 2\n  }\n  g { h [ \"/x\" ] + TRUST }\n}\n",
         "x :: sandbox\n  a {body}\n    b [\"c\"]\n  d {body}\n    e [1]\n    f 2\n  g {body}\n    h ([\"/x\"] + TRUST)\n",
     );
 }
@@ -418,7 +405,7 @@ fn literals_and_interpolation() {
     );
     // An interpolation's expression is parsed in a `"…"`, a backtick string and a
     // `$` line alike.
-    let src = "package main\np :: proc() {\n  a := \"x #{m[k] ?? 1}\"\n  b := `\n    日本 #{f(y)}\n    `\n  $ echo #{-n}\n}\n";
+    let src = "p :: proc() {\n  a := \"x #{m[k] ?? 1}\"\n  b := `\n    日本 #{f(y)}\n    `\n  $ echo #{-n}\n}\n";
     let parsed = parse(src);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let Item::Decl(decl) = &parsed.file.items[0] else {
@@ -457,8 +444,7 @@ fn interpolations(block: &Block) -> Vec<&Expr> {
 
 #[test]
 fn every_node_keeps_its_span() {
-    let src = r##"package main
-import "@test/kanban" as board
+    let src = r##"import "@test/kanban" as board
 retry :: proc(cmd: string, ~pause: duration = 5s) -> bool {
   r := sh("cargo test #{cmd}", timeout=10m)
   return r.ok || r.stdout == "名前 🦀"
@@ -473,7 +459,6 @@ develop :: service(kanban) {
     let text = |span: Span| &src[span.start..span.end];
     let file = &parsed.file;
     assert_eq!(text(file.span), src);
-    assert_eq!(text(file.package.as_ref().unwrap().span), "package main");
     assert_eq!(
         text(file.imports[0].span),
         "import \"@test/kanban\" as board"
@@ -551,7 +536,7 @@ proptest! {
     fn any_input_parses_without_panicking(
         pieces in proptest::collection::vec(
             prop_oneof![
-                Just("package main\n"), Just("x"), Just("名前"), Just(" "), Just("\n"),
+                Just("package"), Just("x"), Just("名前"), Just(" "), Just("\n"),
                 Just("::"), Just(":="), Just("="), Just("+="), Just("<-"), Just("->"),
                 Just("("), Just(")"), Just("["), Just("]"), Just("{"), Just("}"),
                 Just(","), Just(";"), Just(":"), Just("."), Just("~"), Just("|"),

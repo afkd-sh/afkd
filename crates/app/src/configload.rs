@@ -213,14 +213,14 @@ mod tests {
 
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
-        // A `#!` line and a comment above `package` are still v2.
+        // A `#!` line and a comment above the first declaration are still v2.
         let (_dir, v2) = write_tree(&[("daemon.afkd", V2_MAIN)]);
         assert_eq!(language(&v2), Language::V2);
         let (config, _) = strict(&v2, &ProviderRegistry::builtin()).expect("v2 loads");
         assert_eq!(config.services[0].name, "hello");
-        // A `.conf` whose first line is `package main` is v1 all the same.
+        // v2 text in a `.conf` is v1 all the same.
         let dir = tempfile::tempdir().expect("a temp dir");
-        let conf = v1::write(dir.path(), "afkd.conf", "package main\n");
+        let conf = v1::write(dir.path(), "afkd.conf", "hello :: service(manual) { }\n");
         assert_eq!(language(&conf), Language::V1);
         let v1 = v1::write(
             dir.path(),

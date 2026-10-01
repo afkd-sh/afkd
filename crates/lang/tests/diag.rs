@@ -165,8 +165,7 @@ fn the_json_form_reads_the_same_values_as_the_text_form() {
     // Real lexer diagnostics over wide text, a tab, a hint with `: ` in it and a note
     // with a location: each one's JSON must agree with its own text render, field by
     // field.
-    let src = "package main\n\
-               \t名前 :: \"値 \\q\"\n\
+    let src = "\t名前 :: \"値 \\q\"\n\
                wait :: 1h30m\n\
                prompt :: `\n    🦀 one\n  two\n    `\n\
                open :: \"no end\n";

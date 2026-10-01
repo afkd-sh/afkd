@@ -66,7 +66,6 @@ fn excerpt(src: &str, name: &str) -> String {
 #[test]
 fn the_complete_example_parses_clean() {
     let main = parse_clean(MAIN);
-    assert!(main.file.package.is_none());
     assert_eq!(main.file.imports[0].path, "selfdev");
 
     let queues = parse_clean(QUEUES);
@@ -74,7 +73,6 @@ fn the_complete_example_parses_clean() {
 
     let selfdev = parse_clean(SELFDEV);
     let file = &selfdev.file;
-    assert!(file.package.is_none());
     let imports: Vec<_> = file
         .imports
         .iter()

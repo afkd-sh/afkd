@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use common::*;
 
-/// `body` as a whole `package main` file, importing each of `imports` first — the shape
+/// `body` as a whole entry file of `package main`, importing each of `imports` first — the shape
 /// every entry file below takes.
 fn main_package(imports: &[&str], body: &str) -> String {
     let imports: String = imports

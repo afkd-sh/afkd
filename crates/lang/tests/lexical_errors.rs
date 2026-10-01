@@ -190,7 +190,7 @@ e :: 1m30s500ms
 fn an_unterminated_block_comment() {
     // The inner `/* … */` closes; the outer one never does.
     assert_diagnostics(
-        "/* open /* nested */\npackage main\n",
+        "/* open /* nested */\nx :: 1\n",
         "kanban/kanban.afkd:1:1: error: unterminated block comment
 /* open /* nested */
 ^^
@@ -217,7 +217,7 @@ x :: \"try #{attempt + 1\"
 fn a_v1_comment_and_a_shebang_off_line_one() {
     // Each is skipped to its line end, so its text raises nothing more.
     assert_diagnostics(
-        "# v1 comment: \"unclosed\npackage main\n#!/bin/sh\n",
+        "# v1 comment: \"unclosed\nx :: 1\n#!/bin/sh\n",
         "kanban/kanban.afkd:1:1: error: `#` does not start a comment
 # v1 comment: \"unclosed
 ^
@@ -292,8 +292,7 @@ kanban/kanban.afkd:2:7: error: invalid identifier `café`
 fn every_error_in_a_file_is_reported_in_source_order() {
     // One of each kind, interleaved with good lines, the interpolation's inner error
     // raised after its string's own in lexing order: all of them come back, sorted.
-    let src = "package main\n\
-               a :: \"#{x ?? 1_} \\q\"\n\
+    let src = "a :: \"#{x ?? 1_} \\q\"\n\
                b :: `one`\n\
                c :: 3d\n\
                # old comment\n\

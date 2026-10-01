@@ -14,17 +14,18 @@
 //!    language v2 that `afkd validate` accepts**, and each block declares its own shape
 //!    in-band. The two tags are read alike; the language pages write `afkd`. A fence
 //!    with no comment above it is a **complete** file, validated byte-for-byte as the
-//!    entry file `daemon.afkd`, so it carries its own `package main` and imports. A
+//!    entry file `daemon.afkd`, so it carries its own imports, and no `package` line:
+//!    no file has one, since its directory names its package. A
 //!    partial one carries `<!-- validate: <shape> -->` on the line immediately above the
 //!    fence — invisible in the rendered page, never part of the fence info string — and
-//!    [`wrapped`] supplies the frame around it: a `decl` fence is top-level declarations
-//!    written without the `package` line, as the spec's own examples are, and a `steps`
+//!    [`wrapped`] supplies the frame around it: a `decl` fence is top-level declarations,
+//!    as the spec's own examples are, and a `steps`
 //!    fence is the statements of one slot. That frame also brings the
 //!    [`frame_definitions`] the fragment references — an agent it sends to, a sandbox, a
 //!    lane or a service it names — so a reference fragment resolves at load without
 //!    growing definitions it is not about. A complete fence gets none. Three shapes are
 //!    whole files rather than fragments: `file PATH` fences form one package tree, entry
-//!    file first ([`validation_units`]); a `companion` fence is a plugin's config file;
+//!    file first, each fence's package the directory of its PATH ([`validation_units`]); a `companion` fence is a plugin's config file;
 //!    and a `top` fence is the client's `top.afkd`, which `afkd validate` never reads, so
 //!    it is read here the way `afkd top` reads it. An unknown directive, an orphaned one,
 //!    a `file` fence outside a tree, a path a tree cannot hold, and an unbalanced `each`
@@ -963,8 +964,7 @@ fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
 enum Shape {
     /// A whole entry file, validated exactly as written.
     Complete,
-    /// Top-level declarations written without their `package` line, as the spec's own
-    /// examples are.
+    /// Top-level declarations, as the spec's own examples are.
     Decl,
     /// The statements of one slot, without the service around them.
     Steps,
@@ -1026,7 +1026,7 @@ impl Shape {
         };
         match self {
             Shape::Complete => Unit::Fence(fence(
-                "package main\n\ndoc :: service(manual) {\n  on_run() {\n    frobnicate()\n  }\n}\n",
+                "doc :: service(manual) {\n  on_run() {\n    frobnicate()\n  }\n}\n",
                 None,
             )),
             Shape::Decl => Unit::Fence(fence(
@@ -1035,10 +1035,9 @@ impl Shape {
             )),
             Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
             Shape::File => Unit::Tree(vec![
-                fence("package main\n\nimport \"tools\"\n", Some(ENTRY_FILE)),
+                fence("import \"tools\"\n", Some(ENTRY_FILE)),
                 fence(
-                    "package tools\n\nnightly :: service(manual) {\n  on_run() {\n    \
-                     frobnicate()\n  }\n}\n",
+                    "nightly :: service(manual) {\n  on_run() {\n    frobnicate()\n  }\n}\n",
                     Some("tools/tools.afkd"),
                 ),
             ]),
@@ -1631,10 +1630,10 @@ fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
 /// resizes, or a service it starts, stops, restarts or runs — deduplicated in first-seen
 /// order, and never for a name the block declares or [`bound_names`] binds itself.
 ///
-/// A partial fence is explicitly a fragment — the harness already synthesizes the
-/// `package` line and the service around it — so the definitions that frame would have to
-/// carry come with it. A proc is never synthesized, since its signature cannot be guessed:
-/// a fence that calls one declares it.
+/// A partial fence is explicitly a fragment — the harness already synthesizes the service
+/// around a `steps` block — so the definitions that frame would have to carry come with
+/// it. A proc is never synthesized, since its signature cannot be guessed: a fence that
+/// calls one declares it.
 ///
 /// Names come from [`code_tokens`], so a prompt, a comment or a `$` line that mentions
 /// `sandbox(x)` frames nothing.
@@ -1696,9 +1695,8 @@ fn frame_definitions(block: &str) -> String {
 }
 
 /// The exact text handed to `afkd validate` for a fence of this `shape`: the block itself
-/// when it is complete, otherwise the `package main` line, the [`frame_definitions`] the
-/// fragment references, and — for a `steps` block — the service whose `on_run(run)` slot
-/// holds it.
+/// when it is complete, otherwise the [`frame_definitions`] the fragment references, and
+/// — for a `steps` block — the service whose `on_run(run)` slot holds it.
 ///
 /// Every frame line sits on its own line, so a one-line block never ends up sharing a line
 /// with one — which the parser would reject for a missing `;`, a failure about the harness
@@ -1717,9 +1715,9 @@ fn wrapped(shape: Shape, block: &str) -> String {
             }
             text
         }
-        Shape::Decl => format!("package main\n\n{}{body}\n", frame()),
+        Shape::Decl => format!("{}{body}\n", frame()),
         Shape::Steps => format!(
-            "package main\n\n{}doc :: service(manual) {{\n  on_run(run) {{\n{body}\n  }}\n}}\n",
+            "{}doc :: service(manual) {{\n  on_run(run) {{\n{body}\n  }}\n}}\n",
             frame()
         ),
         Shape::File | Shape::Companion | Shape::Top => {
@@ -1793,7 +1791,7 @@ fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
         }
         Shape::Companion => {
             let path = format!("plugins/{WEB_UI}.afkd");
-            let (ok, output) = validate_files(&[(ENTRY_FILE, "package main\n"), (&path, block)]);
+            let (ok, output) = validate_files(&[(ENTRY_FILE, ""), (&path, block)]);
             (block.to_string(), ok.then_some(()).ok_or(output))
         }
         Shape::Top => (block.to_string(), read_top(block)),
@@ -2265,8 +2263,6 @@ fn every_shipped_example_defines_a_name_before_it_uses_it() {
 /// lang-v2 §2.4), and exactly one genuine violation.
 const DEFINE_BEFORE_USE_FIXTURE: &str = r##"// Adversarial fixture for the define-before-use scan. A comment that names
 // api_server and nightwatch, both declared below, is not a use of either.
-package main
-
 REPO  :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
 SLOTS :: { heavy: 2 }                // a map key spelled like the lane below
 
@@ -2348,11 +2344,11 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
     assert_eq!(
         found.violations,
-        [(47, "api_server".to_string(), 54)],
+        [(45, "api_server".to_string(), 52)],
         "exactly one violation, named with both line numbers: `daemon.restart(api_server)` \
-         at :47 against `api_server ::` at :54. Anything else means the comment on :1-2, the \
-         prompt on :27-29, the `$` line on :33, the map key on :6, the struct field on :9 or \
-         the named argument on :50 leaked into the scan."
+         at :45 against `api_server ::` at :52. Anything else means the comment on :1-2, the \
+         prompt on :25-27, the `$` line on :31, the map key on :4, the struct field on :7 or \
+         the named argument on :48 leaked into the scan."
     );
     // REPO ×3 (the sandbox list, the `$` line's `#{REPO}`, the struct literal), Target,
     // scribe, repo_only ×2, heavy, ship_task and api_server: ten uses, and none of the
@@ -2438,7 +2434,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
 
     // The same kind of reference inside a complete fence gets nothing — the fence stands
     // alone.
-    let complete = "package main\n\ndoc :: service(manual) {\n  on_run() {\n    ghost <- \"p\"\n  \
+    let complete = "doc :: service(manual) {\n  on_run() {\n    ghost <- \"p\"\n  \
                     }\n}\n";
     let text = wrapped(Shape::Complete, complete);
     assert_eq!(
@@ -2461,8 +2457,6 @@ Prose above the fence, mentioning `service` so a token scan has something to che
 
 ```conf
 // a complete file: unicode, a wide line, and a blank line in the middle
-package main
-
 GREETING :: "héllo — 世界 ✓"
 
 ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns :: service(interval) {
@@ -2804,21 +2798,17 @@ const TREE_PAGE: &str = r#"Prose.
 
 <!-- validate: file daemon.afkd -->
 ```conf
-package main
-
 import "tools"
 ```
 
 The `tools` package is a directory of its own:
 
 ```text
-~/.config/afkd/tools/tools.afkd   package tools
+~/.config/afkd/tools/tools.afkd   the tools package's one file
 ```
 
 <!-- validate: file tools/tools.afkd -->
 ```conf
-package tools
-
 // ツール: a nightly job in its own package.
 nightly :: service(interval) {
   every 24h
@@ -2830,7 +2820,7 @@ nightly :: service(interval) {
 
 <!-- validate: file daemon.afkd -->
 ```conf
-package main
+limit :: 2
 ```
 "#;
 
@@ -2854,8 +2844,8 @@ fn file_fences_form_one_tree_and_orphans_fail() {
     assert_eq!(
         shape,
         [
-            vec![(4, "daemon.afkd"), (17, "tools/tools.afkd")],
-            vec![(30, "daemon.afkd")],
+            vec![(4, "daemon.afkd"), (15, "tools/tools.afkd")],
+            vec![(26, "daemon.afkd")],
         ]
     );
     // The first tree is a real config: the entry file imports the package its sibling
@@ -2864,14 +2854,11 @@ fn file_fences_form_one_tree_and_orphans_fail() {
 
     // A `file` fence that joins no tree: before any tree, and after a lone fence closed the
     // tree it would have joined. Lines 1-4 are an entry file, 6-8 a lone fence.
-    let entry = "<!-- validate: file daemon.afkd -->\n```conf\npackage main\n```\n";
-    let tools = "<!-- validate: file tools/tools.afkd -->\n```conf\npackage tools\n```\n";
+    let entry = "<!-- validate: file daemon.afkd -->\n```conf\nimport \"tools\"\n```\n";
+    let tools = "<!-- validate: file tools/tools.afkd -->\n```conf\nnightly :: 1\n```\n";
     for (page, line) in [
         (format!("Prose.\n\n{tools}"), 4),
-        (
-            format!("{entry}\n```conf\npackage main\n```\n\n{tools}"),
-            11,
-        ),
+        (format!("{entry}\n```conf\nlimit :: 2\n```\n\n{tools}"), 11),
     ] {
         let snippets = conf_snippets("tree.md", &page).expect("the page scans");
         let Err(err) = validation_units("tree.md", snippets) else {
@@ -2963,7 +2950,7 @@ fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
         Shape::Decl,
         block,
         &text,
-        "daemon.afkd:3:54: error: `yes` is not a bool\n",
+        "daemon.afkd:1:54: error: `yes` is not a bool\n",
     );
     assert!(
         message.contains("docs/configuration.md:649"),
@@ -2976,7 +2963,7 @@ fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
     assert!(message.contains("Decl"), "{message}");
     assert!(message.contains(block), "the raw block is shown: {message}");
     assert!(
-        message.contains(&text) && text.starts_with("package main\n"),
+        message.contains(&text),
         "the exact text handed to the binary is shown: {message}"
     );
     assert!(message.contains("is not a bool"), "{message}");
@@ -3110,12 +3097,12 @@ fn neither_manual_spells_v1_syntax() {
         for (line, needle) in v1_spellings(doc) {
             offenders.push(format!("{name}:{line}: `{needle}`"));
         }
-        // …and every complete fence is a whole v2 file, which opens with its package.
+        // …and every fence is a v2 file or fragment, with no `package` line: a file's
+        // directory names its package.
         for snippet in conf_snippets(name, doc).unwrap_or_else(|err| panic!("{err}")) {
-            let whole = matches!(snippet.shape, Shape::Complete | Shape::File);
-            if whole && !snippet.body.lines().any(is_package_line) {
+            if snippet.body.lines().any(is_package_line) {
                 offenders.push(format!(
-                    "{name}:{}: a complete `conf` fence has no `package` line",
+                    "{name}:{}: a fence has a `package` line; the directory names the package",
                     snippet.line
                 ));
             }
@@ -4281,7 +4268,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 0 — a valid config validates, and says so on stdout.
     let good = dir_with_config(
-        "package main\n\nnightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
+        "nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run() {\n    $ true\n  }\n}\n",
     );
     let out = run_subcommand(good.path(), "validate");
@@ -4303,7 +4290,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 1 — a config that does not construct, and a daemon that is not there.
     let bad = dir_with_config(
-        "package main\n\nbroken :: service(interval) {\n  every     1h\n  autostart mabye\n\n  \
+        "broken :: service(interval) {\n  every     1h\n  autostart mabye\n\n  \
          on_run() {\n    $ true\n  }\n}\n",
     );
     record(
@@ -4332,7 +4319,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "package main\n\nreviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
+        "reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
          on_run() {\n    reviewer <- \"review\"\n  }\n}\n",
     );
@@ -4355,9 +4342,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // line: a stop lands at a statement boundary, so an interrupt sent on the marker must
     // find the run already inside its sleep.
     let wedged = dir_with_config(
-        r#"package main
-
-worker :: service(interval) {
+        r#"worker :: service(interval) {
   every 100ms
 
   on_run() {
@@ -4523,7 +4508,7 @@ fn no_home_anchored_dot_afkd_literal_survives_outside_the_record() {
 fn no_v2_file_is_spelled_conf() {
     // lang-v2 §2.1: every file in the v2 language ends in `.afkd`, and the loader reads no
     // other. A v2 fixture, example or asset left spelled `.conf` would be scanned by
-    // nothing, so each `.conf` in the tree is v1: no line opens a `package` declaration.
+    // nothing, so each `.conf` in the tree is v1: no line opens a v2 declaration.
     let root = std::fs::canonicalize(REPO_ROOT).expect("the repo root resolves");
     let mut hits = Vec::new();
     for path in sweepable_tree(&root) {
@@ -4535,7 +4520,7 @@ fn no_v2_file_is_spelled_conf() {
         };
         let rel = path.strip_prefix(&root).unwrap_or(&path).display();
         for (n, line) in text.lines().enumerate() {
-            if is_package_line(line) {
+            if is_v2_decl_line(line) {
                 hits.push(format!("{rel}:{}: {line}", n + 1));
             }
         }
@@ -4549,6 +4534,32 @@ fn no_v2_file_is_spelled_conf() {
     assert!(is_package_line("package 媒体"));
     assert!(!is_package_line("# package main is a comment"));
     assert!(!is_package_line("packages 3"));
+    assert!(is_v2_decl_line("REPO :: 1"));
+    assert!(is_v2_decl_line("  dev[n] :: x"));
+    assert!(!is_v2_decl_line("listen [::]:80;"));
+    assert!(!is_v2_decl_line("service a {"));
+    assert!(!is_v2_decl_line("service A::B {"));
+    assert!(!is_v2_decl_line("# x :: y"));
+}
+
+/// Whether `line` opens a v2 declaration, `name ::` or `name[…] ::`, which v1 never
+/// writes: its `A::B` names sit inside `service A::B {`.
+fn is_v2_decl_line(line: &str) -> bool {
+    let line = line.trim_start();
+    if !line.starts_with(|c: char| c.is_alphabetic() || c == '_') {
+        return false;
+    }
+    let name_end = line
+        .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .unwrap_or(line.len());
+    let mut rest = &line[name_end..];
+    if let Some(index) = rest.strip_prefix('[') {
+        let Some(close) = index.find(']') else {
+            return false;
+        };
+        rest = &index[close + 1..];
+    }
+    rest.trim_start().starts_with("::")
 }
 
 /// Whether `line` is a v2 `package` declaration: the word `package`, then a name.

@@ -311,9 +311,9 @@ pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
     std::fs::write(&path, body).expect("write sibling file");
 }
 
-/// A home whose `daemon.afkd` is `package main`, importing each package in `packages` and then
-/// `main` verbatim (which may open with its own plugin imports), with each package written to
-/// `<pkg>/<pkg>.afkd` under its `package` line — the shape every dashboard group takes, since a
+/// A home whose `daemon.afkd` imports each package in `packages` and then holds `main`
+/// verbatim (which may open with its own plugin imports), with each package written to
+/// `<pkg>/<pkg>.afkd`, its directory naming it — the shape every dashboard group takes, since a
 /// v2 group is its package (lang-v2 §3.6).
 pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
     let dir = dir_with_config("");

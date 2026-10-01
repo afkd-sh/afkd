@@ -34,10 +34,10 @@
 //! ```
 //! use afkd_lang::{lex, parse, Item, SourceFile, TokenKind};
 //!
-//! let src = "package main\npoll :: 1m to 3m\n";
+//! let src = "poll :: 1m to 3m\n";
 //! let lexed = lex(src);
 //! assert!(lexed.diagnostics.is_empty());
-//! assert!(matches!(lexed.tokens[4].kind, TokenKind::ColonColon));
+//! assert!(matches!(lexed.tokens[1].kind, TokenKind::ColonColon));
 //!
 //! let file = SourceFile::new("kanban/kanban.afkd", "limit :: 1_\n");
 //! let lexed = lex(file.text());
@@ -46,16 +46,16 @@
 //!     Some("kanban/kanban.afkd:1:10: error: invalid number `1_`"),
 //! );
 //!
-//! let parsed = parse("package main\nheavy :: queue { slots 2 }\n");
+//! let parsed = parse("heavy :: queue { slots 2 }\n");
 //! assert!(parsed.diagnostics.is_empty());
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.ident.name == "heavy"));
 //!
-//! let src = "package main\nb :: agent(claude) { model \"opus\" effort high }\n";
+//! let src = "b :: agent(claude) { model \"opus\" effort high }\n";
 //! let file = SourceFile::new("kanban/kanban.afkd", src);
 //! let parsed = parse(file.text());
 //! assert_eq!(
 //!     parsed.diagnostics[0].render(&file).lines().next(),
-//!     Some("kanban/kanban.afkd:2:35: error: missing `;` between two settings on one line"),
+//!     Some("kanban/kanban.afkd:1:35: error: missing `;` between two settings on one line"),
 //! );
 //! ```
 

@@ -317,8 +317,6 @@ included, interpolation inserts the text as is; only on a `$` line is it shell-q
 (§7).
 
 ```conf
-package main
-
 REPO   :: "/srv/widgets"
 TRIES  :: 3
 PAUSE  :: 30s
@@ -340,8 +338,9 @@ PROMPT :: ``
 ## 4. Packages and imports
 
 A config is a tree of **packages** rooted at the entry file, `daemon.afkd`. A package
-is a directory, named after it; no file says which package it is in. Every file ends in
-`.afkd`, and a `#!` line may open one.
+is a directory, named after it; no file says which package it is in. There is no
+`package` line: a file that has one fails to load with `a file's package is its
+directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may open one.
 
 - The entry file's directory is the **config root** and `package main`, whatever it is
   called: every `.afkd` file directly in it but the client file `top.afkd` is part of
@@ -375,22 +374,16 @@ A two-package tree, one fence per file:
 
 <!-- validate: file daemon.afkd -->
 ```conf
-package main
-
 import "reports"
 ```
 
 <!-- validate: file shared/queues.afkd -->
 ```conf
-package shared
-
 heavy :: queue { slots 2 }
 ```
 
 <!-- validate: file reports/nightly.afkd -->
 ```conf
-package reports
-
 import "shared"
 
 nightly :: service(daily) {
@@ -447,8 +440,6 @@ expansions must be unique. A reference reads the index as a field, `hooks.blog`,
 computed, `hooks[name]`; iterating the template's name in code yields its definitions.
 
 ```conf
-package main
-
 SITES :: {
   blog: { dir: "/srv/blog", host: "blog.example.com" },
   shop: { dir: "/srv/shop", host: "shop.example.com" },
@@ -544,8 +535,6 @@ There is no subtyping. Results, replies and `afkd.Scope` exist only as locals: n
 parameter or a return type.
 
 ```conf
-package main
-
 Repo :: struct {
   path:   string,
   branch: string,
@@ -657,8 +646,6 @@ agent sent to inside runs in them. A service whose every slot is wrapped whole i
 `sandbox` and `env` settings are for.
 
 ```conf
-package main
-
 repo_only :: sandbox {
   network    loopback
   read_write [ "/srv/widgets" ]
@@ -725,8 +712,6 @@ nothing and is called only as a statement.
 - Every proc call is a node in the run tree, named `pkg.proc`.
 
 ```conf
-package main
-
 PROMPTS :: "docs/agents"
 
 builder :: agent(claude) {
@@ -846,8 +831,6 @@ so your own `~/.codex` configuration does not apply; an `OPENAI_API_KEY` (or
 symlinked in — prefer the key for a confined service.
 
 ```conf
-package main
-
 reviewer :: agent(claude) {
   timeout         15m
   model           "opus"
@@ -943,8 +926,6 @@ process — or by `with sandbox(name) { … }` around one block. Nested sandboxe
 confinement carries into every proc called and every agent sent to inside.
 
 ```conf
-package main
-
 REPO  :: "/srv/widgets"
 TRUST :: [ "/usr/", "/etc/ssl/" ]
 
@@ -1046,8 +1027,6 @@ to `● Idle`. None of that is billed as run time. The info view (`i`) names the
 `Queue` row, `shared.heavy (normal) · parallelism 2`.
 
 ```conf
-package main
-
 heavy :: queue { slots 2 }
 light :: queue
 
@@ -1196,8 +1175,6 @@ the agent expands, never afkd — so write `run.scratch_dir` in code and `$AFKD_
 in a command or a prompt.
 
 ```conf
-package main
-
 REPO :: "/home/user/Projects/widgets"
 
 repo_jail :: sandbox {
@@ -1337,8 +1314,6 @@ or `daemon.run(…)`. The `t` key runs **any** started, idle service now, withou
 a scheduled run.
 
 ```conf
-package main
-
 HOOK_SECRET :: env.DEPLOY_HOOK_SECRET ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
 
 heartbeat :: service(interval) {
@@ -1458,8 +1433,6 @@ it and the permissions you give it. A poller claims nothing while the filesystem
 its runs tree has less than 2 GiB free.
 
 ```conf
-package main
-
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
@@ -1682,8 +1655,6 @@ the file `top.afkd`.
   falls back to `ansi` rather than refusing to start.
 
 ```conf
-package main
-
 daemon {
   runs_dir "/srv/afkd/runs"
   listen   "0.0.0.0:8788"
@@ -1861,8 +1832,6 @@ installed, and an `sh` command a std function covers.
 ### The smallest service
 
 ```conf
-package main
-
 hello :: service(interval) {
   every 1h
 
@@ -1875,8 +1844,6 @@ hello :: service(interval) {
 ### A periodic command with a deadline
 
 ```conf
-package main
-
 backup :: service(daily) {
   at       [ "03:30" ]
   timezone "America/Vancouver"
@@ -1900,8 +1867,6 @@ backup :: service(daily) {
 ### A long-running keep-alive process
 
 ```conf
-package main
-
 vite :: service(interval) {
   every 5m
 
@@ -1944,8 +1909,6 @@ The entry file imports one package, `selfdev/`, which lives in its own directory
 
 <!-- validate: file daemon.afkd -->
 ```conf
-package main
-
 import "selfdev"
 
 daemon {
@@ -1955,8 +1918,6 @@ daemon {
 
 <!-- validate: file selfdev/agents.afkd -->
 ```conf
-package selfdev
-
 REPO :: "/srv/widgets"
 
 // Git commands the reviewing agent may never run.
@@ -1992,8 +1953,6 @@ critic :: agent(claude) {
 
 <!-- validate: file selfdev/pipeline.afkd -->
 ```conf
-package selfdev
-
 // Build, then critique, up to three times.
 task :: proc(run: afkd.Run) {
   for _ in 0..<3 {

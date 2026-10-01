@@ -70,9 +70,8 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     // the *binary*. The app-side `every_shipped_example_config_is_a_tested_contract`
     // asserts the trigger kinds through the in-process `load`; this is the binary-oracle
     // layer, and it owns the files: every `daemon.afkd` validates clean by its own
-    // absolute path, with no warning (so no leftover `package` line and no stray file), and
-    // every other `.afkd` is one of those loads' files, or a `top.afkd` beside an entry,
-    // which only `afkd top` reads.
+    // absolute path, with no warning (so no stray file), and every other `.afkd` is one of
+    // those loads' files, or a `top.afkd` beside an entry, which only `afkd top` reads.
     let root = std::fs::canonicalize(EXAMPLES).expect("examples/ resolves");
     let mut files = Vec::new();
     example_files(&root, &root, &mut files);
@@ -171,9 +170,49 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     format!("{name} :: service({kind}) {{\n{settings}\n  on_run() {{\n{body}  }}\n}}\n")
 }
 
-/// A `daemon.afkd` of `package main` around `rest`.
+/// A `daemon.afkd` holding `rest`.
 fn main(rest: &str) -> String {
     format!("\n\n{rest}")
+}
+
+#[test]
+fn a_package_line_fails_validate() {
+    // A file's directory names its package, so a `package` line is a load error, matching
+    // its directory or not: a self-update to this build refuses a config that kept one.
+    let dir = dir_with_config(
+        "#!/usr/bin/env afkd\n// 監視: the entry\nimport \"shared\"\n\n\
+         welcome :: service(manual) {\n  on_run() {\n    shared.greet()\n  }\n}\n",
+    );
+    write_sibling(
+        dir.path(),
+        "shared/shared.afkd",
+        "package shared // 名前 🦀\n\ngreet :: proc() {\n  $ echo hi\n}\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(1),
+        "a `package` line is a load error\n{stdout}{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "shared/shared.afkd:1:1: error: a file's package is its directory; delete this line\n\
+             package shared // 名前 🦀\n\
+             ^^^^^^^^^^^^^^\n  \
+             hint: without it, the file goes on with `greet :: proc() {` (shared/shared.afkd:3)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
+
+    // The control: the same tree without the line validates.
+    write_sibling(
+        dir.path(),
+        "shared/shared.afkd",
+        "greet :: proc() {\n  $ echo hi\n}\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
 #[test]
