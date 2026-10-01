@@ -782,6 +782,95 @@ fn a_stop_ends_the_code_before_the_next_statement() {
     assert_eq!(commands.inner.seen(), ["echo a"]);
 }
 
+/// A runner that winds `stop` down as each command runs, as a daemon drain landing
+/// mid-run would.
+struct WindsDownOnRun {
+    stop: StopToken,
+    inner: MockCommands,
+}
+
+impl CommandRunner for WindsDownOnRun {
+    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+        self.stop.wind_down();
+        self.inner.run(cmd, ctx)
+    }
+
+    fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
+        self.inner.spawn_detached(cmd, ctx)
+    }
+
+    fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
+        self.inner.run_shell(req, ctx)
+    }
+}
+
+#[test]
+fn a_wound_down_run_runs_every_statement() {
+    // A drain only winds the stop down: the run in flight runs to its end, every
+    // statement of it, where a service stop would cut it before the first.
+    let h = Harness::new(
+        "n := 2\nif n > 1 {\n  $ echo #{\"review the ünï 日本 diff\"}\n}\nfor i in 0..<n {\n  $ echo #{i}\n}\n$ echo done",
+        "",
+    );
+    let ctx = h.ctx();
+    ctx.stop.wind_down();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'review the ünï 日本 diff'",
+            "echo '0'",
+            "echo '1'",
+            "echo done"
+        ]
+    );
+}
+
+#[test]
+fn a_wind_down_mid_run_wakes_sleep_and_the_run_carries_on() {
+    // A drain landing mid-run wakes an interruptible `sleep` at once, as v1's did,
+    // and the statements after it still run.
+    let h = Harness::new(
+        "$ echo a\nsleep(1h)\nnote := \"after the drain ✓\"\n$ echo #{note}\n$ echo end",
+        "",
+    );
+    let stop = StopToken::new();
+    let commands = WindsDownOnRun {
+        stop: stop.clone(),
+        inner: MockCommands::new(),
+    };
+    assert_eq!(
+        h.run_over(&commands, &h.ctx().with_stop(stop.clone())),
+        Signal::Proceed
+    );
+    // The clock's script is empty, so the sleep blocks until its stop flips: it
+    // returned only because the wind-down woke it.
+    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(3600)]);
+    assert_eq!(
+        commands.inner.seen(),
+        ["echo a", "echo 'after the drain ✓'", "echo end"]
+    );
+    assert!(stop.is_stopped() && !stop.is_cancelled());
+}
+
+#[test]
+fn parallel_launches_every_branch_under_a_wind_down() {
+    // A wound-down run is not cancelled, so `parallel` still launches every branch,
+    // one at a time under `max=1`, and the statement passes.
+    let h = Harness::new(
+        "parallel(max=1) {\n  $ echo a\n  $ echo \"b ünï\"\n  $ echo c\n}\n$ echo after",
+        "",
+    );
+    let ctx = h.ctx();
+    ctx.stop.wind_down();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo a", "echo \"b ünï\"", "echo c", "echo after"]
+    );
+    assert_eq!(h.closed("parallel(max=1)").0, NodeStatus::Ok);
+}
+
 // --- §15 `with` ------------------------------------------------------------------------
 
 /// One way out of a `with git.worktree` block, and how the run and the scope's node end.

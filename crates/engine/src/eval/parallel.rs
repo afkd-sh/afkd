@@ -101,7 +101,8 @@ impl Evaluator<'_, '_> {
         max: Option<usize>,
         ctx: &RunContext,
     ) -> Option<Fault> {
-        // Flipped by the first failure, and by the run's own stop.
+        // Cancelled by the first failure, and by a service stop on the run's own
+        // token; a drain only winds it down, so every branch still launches.
         let stop = ctx.stop.child();
         let total = branches.len();
         let max = max.unwrap_or(total);
@@ -113,7 +114,7 @@ impl Evaluator<'_, '_> {
             let mut running: BTreeMap<usize, (RunToken, u64)> = BTreeMap::new();
             let mut fault: Option<Fault> = None;
             loop {
-                while fault.is_none() && !stop.is_stopped() && running.len() < max {
+                while fault.is_none() && !stop.is_cancelled() && running.len() < max {
                     let Some((index, branch)) = pending.next() else {
                         break;
                     };
@@ -186,8 +187,8 @@ impl Evaluator<'_, '_> {
                     fault = Some(first);
                 }
             }
-            // A stop that kept branches from starting fails the statement rather than
-            // passing it off as done.
+            // A service stop that kept branches from starting fails the statement
+            // rather than passing it off as done.
             match fault {
                 None if launched < total => Some(frame.fault("stopped")),
                 fault => fault,

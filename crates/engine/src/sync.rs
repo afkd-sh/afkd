@@ -17,37 +17,52 @@ use std::time::Duration;
 
 use crate::clock::WaitOutcome;
 
-// Note: `StopToken::child` is the new public API this slice adds —
+// Note: `StopToken::child` is the public API ADR-0009 §8 needs —
 // a *scoped child* token that observes its parent (it is flipped, and its waiters
 // woken, the moment the parent is flipped) yet can also be flipped on its own.
-// ADR-0009 §4/§8 needs exactly this: an `in_parallel` runs its branches under a
-// child stop so a graceful-shutdown flip on the run's stop propagates into the
-// branches, while the block can *also* flip the child itself to cancel the
-// remaining siblings on the first branch fault.
+// An `in_parallel` runs its branches under a child stop so a flip on the run's
+// stop propagates into the branches, while the block can *also* flip the child
+// itself to cancel the remaining siblings on the first branch fault. The token
+// carries two levels — a drain's wind-down and a service stop's cancel — and the
+// child cascades each separately.
 
 /// A cooperative stop flag shared between the supervisor and a service loop.
 ///
-/// Flipping it (`stop`) wakes any [`crate::clock::Clock::wait`] blocked on it
-/// immediately, so a graceful shutdown cancels pending interval waits without
-/// killing children. Cloning shares the same underlying flag.
+/// It carries **two levels**, because a daemon going down and a service being
+/// stopped ask for different things:
+///
+/// - **Wind-down** ([`StopToken::wind_down`], read by [`StopToken::is_stopped`]):
+///   take no new work. A drain flips only this. The trigger loop, its clock
+///   waits, the queue-lane wait, a claim commit point and the attempt loop read
+///   it, and so does every interruptible wait inside a run, so a `sleep` returns
+///   early on a drain while the run in flight carries on to its end.
+/// - **Cancel** ([`StopToken::stop`], read by [`StopToken::is_cancelled`]):
+///   abandon the work in hand. A service stop flips it, and the wind-down with
+///   it. The evaluator's per-statement check reads it, so only a service stop
+///   cuts a run at its next statement.
+///
+/// Either flip wakes any [`crate::clock::Clock::wait`] blocked on it immediately,
+/// without killing children. Cloning shares the same underlying flags.
 #[derive(Clone, Default)]
 pub struct StopToken {
     inner: Arc<StopInner>,
 }
 
 impl std::fmt::Debug for StopToken {
-    /// Report only the current flag value; the `Condvar` and `Arc` internals are
-    /// not meaningful to print.
+    /// Report only the current flag values; the `Condvar` and `Arc` internals
+    /// are not meaningful to print.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = lock(&self.inner.state);
         f.debug_struct("StopToken")
-            .field("stopped", &self.is_stopped())
+            .field("stopped", &state.stopped)
+            .field("cancelled", &state.cancelled)
             .finish()
     }
 }
 
 #[derive(Default)]
 struct StopInner {
-    /// The flag and the registered children, behind one lock so a `stop()` flips
+    /// The flags and the registered children, behind one lock so a flip reaches
     /// this token and every child it has handed out atomically.
     state: Mutex<StopState>,
     woken: Condvar,
@@ -55,11 +70,16 @@ struct StopInner {
 
 #[derive(Default)]
 struct StopState {
-    /// Whether this token has been flipped.
+    /// Whether this token is winding down: flipped by a wind-down or a stop.
     stopped: bool,
-    /// Children linked to this token (ADR-0009 §8). A `stop()` here flips each of
-    /// them and wakes their waiters, so a parent-stop propagates into every
-    /// scoped child without a watcher thread. The link is **weak**: once a
+    /// Whether this token is cancelled: flipped by a stop only. Implies `stopped`.
+    cancelled: bool,
+    /// Children linked to this token (ADR-0009 §8). A flip here flips each of
+    /// them at the same level and wakes their waiters, so a parent flip
+    /// propagates into every scoped child without a watcher thread. A cancelled
+    /// token drops its links (a later child is born cancelled); a token only
+    /// wound down keeps them, so a later cancel still reaches every child. The
+    /// link is **weak**: once a
     /// child's `StopToken` handle(s) all drop, its `StopInner` is freed and the
     /// `Weak` here no longer upgrades, so it is pruned (on the next registration
     /// or cascade) and the list stays bounded to live children.
@@ -72,29 +92,51 @@ impl StopToken {
         Self::default()
     }
 
-    /// Flip the token and wake every waiter — and cascade into every linked
-    /// child, so a parent-stop propagates into each scoped child (ADR-0009 §8).
+    /// Cancel the token — a service stop — and wake every waiter: both levels
+    /// flip, so [`StopToken::is_stopped`] and [`StopToken::is_cancelled`] both
+    /// hold. Cascades into every linked child, so a parent-stop propagates into
+    /// each scoped child (ADR-0009 §8).
     pub fn stop(&self) {
-        flip(&self.inner);
+        flip(&self.inner, true);
     }
 
-    /// Whether the token has been flipped.
+    /// Wind the token down — a daemon drain — and wake every waiter: only
+    /// [`StopToken::is_stopped`] flips, so nothing new starts and every
+    /// interruptible wait returns early, while the code in flight is not
+    /// cancelled. Cascades into every linked child at the same level, and keeps
+    /// the links, so a later [`StopToken::stop`] still cancels them.
+    pub fn wind_down(&self) {
+        flip(&self.inner, false);
+    }
+
+    /// Whether the token is winding down — by a wind-down or a stop. The level a
+    /// reader wants when it decides whether to *start* something: a poll, a
+    /// claim, an attempt, a round, or another turn of an interruptible wait.
     pub fn is_stopped(&self) -> bool {
         lock(&self.inner.state).stopped
     }
 
+    /// Whether the token is cancelled — by a stop only, never by a wind-down. The
+    /// level a reader wants when it decides whether to *abandon* the work in
+    /// hand: the evaluator's per-statement check and `parallel`'s launch loop.
+    pub fn is_cancelled(&self) -> bool {
+        lock(&self.inner.state).cancelled
+    }
+
     /// A **scoped child** of this token (ADR-0009 §8): a fresh token that flips —
-    /// and whose waiters wake — the moment *this* (parent) token is flipped, yet
-    /// can also be flipped on its own (via [`StopToken::stop`]) without touching
-    /// the parent.
+    /// and whose waiters wake — the moment *this* (parent) token is flipped, at
+    /// the same level, yet can also be flipped on its own (via
+    /// [`StopToken::stop`]) without touching the parent.
     ///
-    /// An `in_parallel` runs each branch under a child of the run's stop: a
-    /// graceful-shutdown flip on the run's stop propagates into the branches
-    /// (§4), and the block flips the child itself to cooperatively cancel the
-    /// remaining siblings on the first branch fault (§4) — both observed through
-    /// the same child token a branch's interruptible `sleep`/wait blocks on.
+    /// An `in_parallel` runs each branch under a child of the run's stop: a flip
+    /// on the run's stop propagates into the branches (§4), and the block flips
+    /// the child itself to cooperatively cancel the remaining siblings on the
+    /// first branch fault (§4) — both observed through the same child token a
+    /// branch's interruptible `sleep`/wait blocks on.
     ///
-    /// If the parent is *already* stopped, the child is created already stopped.
+    /// A child of a parent *already* cancelled is born cancelled and not linked.
+    /// A child of a parent only wound down is born wound down and **is** linked,
+    /// so the parent's later cancel still reaches it.
     /// The link is **weak** and bounded to live children: when the returned
     /// child's `StopToken` handle(s) all drop (e.g. when a parallel block's scope
     /// ends), its `StopInner` is freed, so the dead weak link is pruned from the
@@ -104,11 +146,15 @@ impl StopToken {
     pub fn child(&self) -> StopToken {
         let child = StopToken::new();
         let mut state = lock(&self.inner.state);
-        if state.stopped {
-            // Parent already stopped: start the child stopped too. No link is
-            // kept — a born-stopped child needs no cascade.
-            flip(&child.inner);
+        if state.cancelled {
+            // Parent already cancelled: start the child cancelled too. No link is
+            // kept — a born-cancelled child needs no cascade.
+            flip(&child.inner, true);
         } else {
+            if state.stopped {
+                // Parent wound down: so is the child, and it stays linked below.
+                flip(&child.inner, false);
+            }
             // Prune links to children that have since dropped, then register.
             state.children.retain(|c| c.strong_count() > 0);
             state.children.push(Arc::downgrade(&child.inner));
@@ -137,24 +183,33 @@ impl StopToken {
     }
 }
 
-/// Flip one `StopInner`: set its flag, wake its waiters, and cascade into every
-/// child it has handed out (each of which cascades into its own children). Run
-/// under no held lock from the caller; takes each level's lock in turn.
-fn flip(inner: &Arc<StopInner>) {
-    let children = {
+/// Flip one `StopInner`: set its wind-down flag (and its cancel flag when
+/// `cancel`), wake its waiters, and cascade into every child it has handed out
+/// (each of which cascades into its own children). Run under no held lock from
+/// the caller; takes each level's lock in turn.
+fn flip(inner: &Arc<StopInner>, cancel: bool) {
+    let children: Vec<Arc<StopInner>> = {
         let mut state = lock(&inner.state);
         state.stopped = true;
+        state.cancelled |= cancel;
         inner.woken.notify_all();
-        // Take the children out: once flipped, the parent need not keep the
-        // links (children created afterward are born stopped, so no further
-        // cascade is needed), and dropping the weak refs here clears the list.
-        std::mem::take(&mut state.children)
-    };
-    // Upgrade each weak link; cascade into the live children and drop the dead.
-    for child in children {
-        if let Some(child) = child.upgrade() {
-            flip(&child);
+        if state.cancelled {
+            // Take the children out: once cancelled, the parent need not keep the
+            // links (children created afterward are born cancelled, so no further
+            // cascade is needed), and dropping the weak refs here clears the list.
+            std::mem::take(&mut state.children)
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect()
+        } else {
+            // Only wound down: keep the live links, so a later cancel still
+            // reaches each child, and prune the dead ones.
+            state.children.retain(|c| c.strong_count() > 0);
+            state.children.iter().filter_map(Weak::upgrade).collect()
         }
+    };
+    for child in children {
+        flip(&child, cancel);
     }
 }
 
@@ -260,7 +315,18 @@ mod tests {
             1,
             "dead weak links must be pruned; only the one live child remains"
         );
-        let _ = live;
+        // A wind-down keeps the links but prunes the dead ones as it cascades: a
+        // drained parent that still hands out children stays bounded too.
+        for _ in 0..100 {
+            let _ = parent.child();
+        }
+        parent.wind_down();
+        assert_eq!(
+            lock(&parent.inner.state).children.len(),
+            1,
+            "a wind-down prunes dead weak links and keeps the live one"
+        );
+        assert!(live.is_stopped());
     }
 
     #[test]
@@ -271,6 +337,7 @@ mod tests {
         parent.stop();
         let child = parent.child();
         assert!(child.is_stopped());
+        assert!(child.is_cancelled());
     }
 
     #[test]
@@ -363,11 +430,108 @@ mod tests {
     }
 
     #[test]
-    fn debug_reports_the_flag() {
-        // The Debug impl prints only the current flag value.
+    fn debug_reports_the_flags() {
+        // The Debug impl prints only the current flag values, both levels.
         let token = StopToken::new();
-        assert!(format!("{token:?}").contains("stopped: false"));
+        assert!(format!("{token:?}").contains("stopped: false, cancelled: false"));
+        token.wind_down();
+        assert!(format!("{token:?}").contains("stopped: true, cancelled: false"));
         token.stop();
-        assert!(format!("{token:?}").contains("stopped: true"));
+        assert!(format!("{token:?}").contains("stopped: true, cancelled: true"));
+    }
+
+    #[test]
+    fn stop_flips_both_levels() {
+        // A service stop abandons the work in hand: it winds down and cancels.
+        let token = StopToken::new();
+        assert!(!token.is_cancelled());
+        token.stop();
+        assert!(token.is_stopped());
+        assert!(token.is_cancelled());
+    }
+
+    #[test]
+    fn wind_down_flips_stopped_not_cancelled_and_wakes_waiters() {
+        // A drain: nothing new starts and a pending wait returns at once, but the
+        // run in flight is not cancelled. Sequenced with a test-owned `ready`
+        // token, as `wait_timeout_wakes_mid_wait_when_flipped` is.
+        let token = StopToken::new();
+        let other = token.clone();
+        let ready = StopToken::new();
+        let entered = ready.clone();
+        let waiter = std::thread::spawn(move || {
+            entered.stop();
+            let started = std::time::Instant::now();
+            (
+                token.wait_timeout(Duration::from_secs(3600)),
+                started.elapsed(),
+            )
+        });
+        ready.wait_timeout(Duration::from_secs(3600));
+        other.wind_down();
+        let (outcome, waited) = waiter.join().unwrap();
+        assert_eq!(outcome, WaitOutcome::Interrupted);
+        assert!(waited < Duration::from_secs(60), "{waited:?}");
+        assert!(other.is_stopped());
+        assert!(!other.is_cancelled(), "a wind-down never cancels");
+        // A wind-down after a wind-down is a no-op, and a stop still cancels.
+        other.wind_down();
+        assert!(!other.is_cancelled());
+        other.stop();
+        assert!(other.is_cancelled());
+    }
+
+    #[test]
+    fn a_wind_down_cascades_into_a_child_and_a_later_stop_still_cancels_it() {
+        // A drain on the run's stop winds a `parallel` block's branches down too,
+        // and a service stop after it must still reach them: the link survives
+        // the wind-down.
+        let parent = StopToken::new();
+        let child = parent.child();
+        let grandchild = child.child();
+        parent.wind_down();
+        for token in [&child, &grandchild] {
+            assert!(token.is_stopped());
+            assert!(!token.is_cancelled());
+            assert_eq!(
+                token.wait_timeout(Duration::from_secs(3600)),
+                WaitOutcome::Interrupted
+            );
+        }
+        assert_eq!(lock(&parent.inner.state).children.len(), 1, "still linked");
+        parent.stop();
+        assert!(child.is_cancelled());
+        assert!(grandchild.is_cancelled());
+        assert!(
+            lock(&parent.inner.state).children.is_empty(),
+            "a cancel drops the links"
+        );
+    }
+
+    #[test]
+    fn a_child_of_a_wound_down_parent_is_born_wound_down_not_cancelled() {
+        // A `parallel` block that starts during a drain: its branches launch
+        // (not cancelled), but their waits return early (wound down), and the
+        // child is linked so the parent's later stop cancels it.
+        let parent = StopToken::new();
+        parent.wind_down();
+        let child = parent.child();
+        assert!(child.is_stopped());
+        assert!(!child.is_cancelled());
+        parent.stop();
+        assert!(child.is_cancelled());
+    }
+
+    #[test]
+    fn a_child_stop_leaves_a_wound_down_parent_uncancelled() {
+        // The block's sibling cancel during a drain cancels its own branches
+        // only: the run stays wound down, not cancelled.
+        let parent = StopToken::new();
+        parent.wind_down();
+        let child = parent.child();
+        child.stop();
+        assert!(child.is_cancelled());
+        assert!(parent.is_stopped());
+        assert!(!parent.is_cancelled());
     }
 }

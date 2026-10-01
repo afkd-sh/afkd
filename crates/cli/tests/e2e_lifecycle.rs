@@ -177,10 +177,7 @@ worker :: service(interval) {
 /// `on_stop` also gets a run dir of its own, like any body that ran: exactly one of
 /// `alpha`'s run dirs records its `on_stop` narration, and that dir holds the
 /// `trace.jsonl` its `$` line's node opened.
-// Proves, once the gap closes, that a stop runs every service's `on_stop` once, in a run
-// dir of its own.
 #[test]
-#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn one_interrupt_runs_every_services_on_stop_once() {
     let dir = dir_with_config(
         r#"
@@ -852,10 +849,7 @@ driver :: service(interval) {
 /// `<state dir>/runs/`, while the `keep_runs always` (default) control service beside it
 /// keeps its whole run tree, so this pins the widened rule and the untouched default in
 /// one supervised run.
-// Proves, once the gap closes, that a clean on_stop under `keep_runs on_fail` persists
-// nothing.
 #[test]
-#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn a_keep_runs_on_fail_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     let dir = dir_with_config(
         r#"

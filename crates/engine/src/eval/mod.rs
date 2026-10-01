@@ -27,8 +27,10 @@
 //! - **Operators are lang's**: over plain data every arithmetic, comparison and `in`
 //!   goes through the function the constant evaluator applies, so load and run agree
 //!   by construction.
-//! - **A stop ends the code between statements** with the fault `stopped`, so a loop
-//!   of used `sh` results does not keep spawning after its service is stopped.
+//! - **A service stop ends the code between statements** with the fault `stopped`, so a
+//!   loop of used `sh` results does not keep spawning after its service is stopped. A
+//!   daemon drain does not: it only winds the stop down, so the run runs to its end and
+//!   its interruptible waits (`sleep`, a `daemon.*` wait) return early.
 //! - **The current directory is the context's working dir** (§19.3), which the
 //!   service runner sets to its `work_dir`; a per-call `cwd` resolves against it.
 //! - **A send is a v1 `run_agent`** of the agent with the prompt inline: the same
@@ -294,7 +296,7 @@ impl Evaluator<'_, '_> {
 
     fn stmt(&self, frame: &mut Frame, stmt: &ir::Stmt, ctx: &RunContext) -> Result<Ctl, Fault> {
         frame.line = stmt.line;
-        if ctx.stop.is_stopped() {
+        if ctx.stop.is_cancelled() {
             return Err(frame.fault("stopped"));
         }
         match &stmt.kind {

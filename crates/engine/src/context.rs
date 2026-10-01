@@ -124,6 +124,11 @@ pub struct RunContext {
     /// blocks on a child of it (ADR-0052 §5a). A context built without one
     /// (`new`) carries a fresh, un-flipped token — never `None`, so a step never
     /// has to handle an absent stop.
+    ///
+    /// The token has two levels ([`StopToken`]): a daemon drain only winds it
+    /// down, so the run carries on to its end while its waits return early; a
+    /// service stop cancels it too, so the evaluator ends the run at its next
+    /// statement.
     pub stop: StopToken,
     /// The run's observer handle (ADR-0024), beside `stop` as another leaf seam
     /// carried in the context. Defaults to a zero-cost [`ReportHandle::noop`]; the
@@ -436,6 +441,16 @@ impl RunContext {
         self
     }
 
+    /// A copy of this context carrying a **live** stop: a fresh token linked to
+    /// nothing, so neither a drain nor a service stop reaches it. For a lifecycle
+    /// hook that must run to its end — a tracker's `on_claim`, `on_done`,
+    /// `on_park` and `on_fail` — whatever stopped the run it brackets. Only the
+    /// force quit's `kill_all` cuts such a hook short. Gap O's `on_stop` under a
+    /// service stop is meant to adopt it too.
+    pub fn with_live_stop(self) -> Self {
+        self.with_stop(StopToken::new())
+    }
+
     /// A copy of this context carrying `sandbox` as its confinement stack
     /// (ADR-0011 §7). Left empty (unsandboxed) unless the wiring assembled one.
     pub fn with_sandbox(mut self, sandbox: SandboxStack) -> Self {
@@ -612,6 +627,19 @@ mod tests {
         assert!(!c.stop.is_stopped());
         stop.stop();
         assert!(c.stop.is_stopped(), "the context sees the run's stop flip");
+    }
+
+    #[test]
+    fn with_live_stop_is_reached_by_neither_a_drain_nor_a_stop() {
+        // A hook context swaps the run's (possibly already stopped) token for a
+        // fresh one: a flip on the run's token, either level, never reaches it.
+        let stop = StopToken::new();
+        stop.wind_down();
+        let c = ctx().with_stop(stop.clone()).with_live_stop();
+        assert!(!c.stop.is_stopped());
+        stop.stop();
+        assert!(!c.stop.is_stopped());
+        assert!(!c.stop.is_cancelled());
     }
 
     #[test]

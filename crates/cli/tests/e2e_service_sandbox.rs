@@ -252,10 +252,8 @@ fn service_sandbox_property_confines_on_start_and_on_run() {
 }
 
 /// …and **on_stop**, which runs on the drain: its permitted write lands and its blocked one
-/// is denied.
-// Proves, once the gap closes, that the confined on_stop runs at all on a graceful drain.
+/// is denied. A drain only winds the service's stop down, so `on_stop` runs every statement.
 #[test]
-#[ignore = "Gap O, a v2 on_stop faults `stopped` at its first statement, so on_stop.ok is never written"]
 fn service_sandbox_property_confines_on_stop() {
     if !can_confine() {
         return;

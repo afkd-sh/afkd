@@ -7,9 +7,10 @@
 //! Running ──1st interrupt──▶ Graceful ──2nd interrupt──▶ Forced
 //! ```
 //!
-//! - **Graceful** (1st interrupt): tell the user, broadcast stop to every loop
-//!   (waking any [`Clock::wait`]), start no new work, and drain by joining the
-//!   loop threads. It does **not** kill children.
+//! - **Graceful** (1st interrupt): tell the user, wind every loop down (waking
+//!   any [`Clock::wait`]), start no new work, and drain by joining the loop
+//!   threads. A wind-down does not cancel: the run in flight runs to its end,
+//!   post-run hooks included. It does **not** kill children.
 //! - **Forced** (2nd interrupt during the drain): call
 //!   [`ProcessGroups::kill_all`] so no child outlives the parent, then report
 //!   the exit-130 **intent** as [`Shutdown::Forced`]. The engine never calls
@@ -95,7 +96,7 @@ pub struct SupervisedService {
     /// from (working dir + scratch root), built by the wiring the same way the
     /// trigger's base is. The runner stamps the service sandbox onto it (§7); the
     /// supervisor stamps this loop's [`StopToken`] before each lifecycle run so
-    /// `cleanup` is stop-aware on drain (ADR-0009 §8 / ADR-0012 §6).
+    /// `cleanup`'s waits return early on a drain (ADR-0009 §8 / ADR-0012 §6).
     pub lifecycle_base: RunContext,
     /// `doctor` walks the constructed graph reading this field generically — no
     /// `Worker` supertrait and no per-kind match. The supervisor itself ignores it
@@ -614,7 +615,7 @@ impl Supervisor {
     ///
     /// The main loop **selects** over `{ interrupt, control, per-service stop }` (ADR-0026):
     /// per-service start/stop commands dispatch while the run is live; the first
-    /// interrupt broadcasts a graceful stop and begins the drain; a second interrupt
+    /// interrupt winds every service down and begins the drain; a second interrupt
     /// during the drain escalates to a forced shutdown. `notify` delivers the
     /// user-facing graceful-shutdown message (the binary writes it to stderr; tests
     /// capture it), keeping the engine free of direct I/O.
@@ -681,7 +682,7 @@ impl Supervisor {
         // vacuous "all senders gone" path above returns before here, so it never fires.
         self.reporter.draining();
 
-        // Phase 2 — Drain: broadcast the graceful stop and race the join against a second
+        // Phase 2 — Drain: wind every service down and race the join against a second
         // interrupt. Either way it ends the run — `Graceful` when every service settles,
         // `Forced` when a second interrupt escalates to `kill_all`.
         drain_or_force(&rx, &tx, &mut services, groups, due)
@@ -947,13 +948,14 @@ fn run_until_interrupt(
     }
 }
 
-/// Phase 2 — Drain: broadcast the graceful stop to every still-running service and race
-/// the join against a second interrupt — but report each service's stop **per card** as
-/// its own thread joins (ADR-0026 quit frame), not as one aggregate "all drained".
+/// Phase 2 — Drain: wind every still-running service down — no new work, the run in
+/// flight runs to its end — and race the join against a second interrupt — but report
+/// each service's stop **per card** as its own thread joins (ADR-0026 quit frame), not as
+/// one aggregate "all drained".
 ///
 /// The service **table is retained** (`&mut services`), not consumed: each still-`Running`
 /// entry is transitioned to `Stopping` in place (its `Service`/spec staying in the table),
-/// its token flipped, and its join off-loaded to its own `supervisor-drain-{name}` joiner
+/// its token wound down, and its join off-loaded to its own `supervisor-drain-{name}` joiner
 /// thread, which posts [`Event::Stopped(name)`] when that thread (and its `cleanup`) has
 /// finished.
 ///
@@ -1003,13 +1005,15 @@ fn drain_or_force(
             ServiceState::Stopping { acks: Vec::new() },
         ) {
             ServiceState::Running { stop, handle } => {
-                // Flip this service's token, then off-load its join to a per-service joiner
-                // thread that posts `Event::Stopped(name)` when the thread (and its
-                // cleanup) has finished. One joiner per service keeps each card's settle
+                // Wind this service's token down — not cancel it, as a control `Stop`
+                // does: the trigger starts nothing new and every interruptible wait
+                // wakes, but the run in flight carries on to its end — then off-load its
+                // join to a per-service joiner thread that posts `Event::Stopped(name)`
+                // when the thread (and its cleanup) has finished. One joiner per service keeps each card's settle
                 // independent of the slowest; completion (below) stays gated on `draining`,
                 // so exit timing is unchanged. The `Service`/spec stays in the table so an
                 // abort leaves a valid Phase-1 table behind.
-                stop.stop();
+                stop.wind_down();
                 // The token flip is the real `Running → Stopping` transition: tell the
                 // front-end so the model holds a genuine `Stopping` for this drained
                 // service (ADR-0026), not an `is_quitting()` display remap. Emitted only
@@ -1942,19 +1946,20 @@ fn dispatch_control(
 ///
 /// **The graceful-drain contract (§6).** `cleanup` is most valuable on shutdown,
 /// so it runs on the graceful-drain path, not only on a self-terminating drive
-/// loop. On the first interrupt the supervisor broadcasts `stop()` (flipping this
-/// loop's token) and drains by *joining* the service threads; `trigger.drive(...)`
-/// observes that flip and returns, and `cleanup` then runs **on this same thread,
+/// loop. On the first interrupt the supervisor broadcasts `wind_down()` (flipping
+/// this loop's token to its wind-down level) and drains by *joining* the service
+/// threads; `trigger.drive(...)` observes that flip and returns, and `cleanup` then runs **on this same thread,
 /// before the join completes**. Two consequences, both load-bearing here:
 ///
-///   1. **`cleanup` runs under the *run* `StopToken`, already flipped.** The
-///      `stop` stamped onto the lifecycle base below is *this loop's* token — the
-///      same one the supervisor flips and `drive` waits on (all clones share one
-///      `Arc<StopInner>` flag, [`StopToken`]). So by the time `cleanup` runs on a
-///      graceful drain, its context's `stop` *is already stopped*: an interruptible
-///      wait inside `cleanup` (a `sleep`, ADR-0009 §7) returns at once rather than
-///      parking the drain thread for its full nominal duration. `cleanup` cannot
-///      block the drain indefinitely.
+///   1. **`cleanup` runs under the *run* `StopToken`, already wound down.** The
+///     `stop` stamped onto the lifecycle base below is *this loop's* token — the
+///     same one the supervisor flips and `drive` waits on (all clones share one
+///     `Arc<StopInner>` flag, [`StopToken`]). So by the time `cleanup` runs on a
+///     graceful drain, its context's `stop` *is already wound down, not
+///     cancelled*: every statement of a v2 `on_stop` runs, and an interruptible
+///     wait inside `cleanup` (a `sleep`, ADR-0009 §7) returns at once rather than
+///     parking the drain thread for its full nominal duration. Only a foreground
+///     command can hold the drain, as lang-v2 §12.3 says.
 ///   2. **`cleanup` is best-effort within the drain window, backstopped by the
 ///      second interrupt.** It is a courtesy on the way down, not a barrier: a
 ///      `cleanup` that runs long is hard-cut by the second-interrupt escalation in
@@ -1977,9 +1982,11 @@ fn run_service_lifecycle(
 ) {
     // Lifecycle runs observe this loop's stop — the *same* token the trigger
     // waits on and the supervisor flips on the first interrupt (all clones share
-    // one flag). On a graceful drain this token is already flipped by the time
-    // `cleanup` runs after `drive` returns, so a `cleanup` step's interruptible
-    // wait (`sleep`) wakes immediately and cannot park the drain thread (§6).
+    // one flag). On a graceful drain this token is already wound down (not
+    // cancelled) by the time `cleanup` runs after `drive` returns, so `cleanup`
+    // runs every statement while its interruptible waits (`sleep`) wake
+    // immediately and cannot park the drain thread (§6). A control stop cancels
+    // it, so a v2 `on_stop` still faults at its first statement (Gap O).
     let lifecycle_base = lifecycle_base.clone().with_stop(stop.clone());
 
     // init → only drive if it succeeded (§5: an init fault skips the drive loop
@@ -3725,6 +3732,135 @@ mod tests {
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+    }
+
+    /// A [`StepsRunner`] that reads the two levels of its stop (ADR-0009 §8). Its run
+    /// records `run: live` on entry, blocks until the service's stop flips, then records
+    /// the level it found; each lifecycle step records the level it ran under. So a test
+    /// reads whether a drain or a control stop *cancelled* the work in hand, or only
+    /// wound it down.
+    struct StopLevelRunner {
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl StopLevelRunner {
+        fn new() -> Self {
+            Self {
+                seen: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+
+        fn log(&self) -> Arc<Mutex<Vec<String>>> {
+            Arc::clone(&self.seen)
+        }
+
+        fn record(&self, tag: &str, stop: &StopToken) {
+            let level = match (stop.is_stopped(), stop.is_cancelled()) {
+                (_, true) => "cancelled",
+                (true, false) => "wound down",
+                (false, false) => "live",
+            };
+            self.seen.lock().unwrap().push(format!("{tag}: {level}"));
+        }
+    }
+
+    impl StepsRunner for StopLevelRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            self.record("run", &base.stop);
+            while base.stop.wait_timeout(Duration::from_secs(3600)) != WaitOutcome::Interrupted {}
+            self.record("run", &base.stop);
+            Signal::Proceed
+        }
+
+        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+            for step in body {
+                if let Step::RunCmd { cmd, .. } = step {
+                    self.record(cmd, &base.stop);
+                }
+            }
+            Signal::Proceed
+        }
+    }
+
+    /// A service that runs once (after one elapsed beat) into a [`StopLevelRunner`],
+    /// then parks until its stop; its `cleanup` is one tagged step.
+    fn stop_level_service(runner: StopLevelRunner) -> SupervisedService {
+        SupervisedService {
+            name: "svc".to_string(),
+            autostart: true,
+            stop_on_error: false,
+            trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
+            runner: Arc::new(runner),
+            clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
+            init: Vec::new(),
+            cleanup: StepLogRunner::body(&["cleanup"]),
+            lifecycle_base: base(),
+            host_requirements: Vec::new(),
+            sink: SupervisedService::stdio_sink(),
+            trace: SupervisedService::noop_trace(),
+            queue: None,
+        }
+    }
+
+    #[test]
+    fn a_drain_winds_the_run_and_cleanup_down_without_cancelling_them() {
+        // A graceful drain is "take no new work", not "abandon the work in hand": the
+        // run in flight wakes from its interruptible wait but is **not cancelled**, so
+        // the evaluator runs it to its end; and `cleanup` (a v2 `on_stop`) runs under
+        // the same wound-down token, so every statement of it runs too (Decision 6).
+        let runner = StopLevelRunner::new();
+        let log = runner.log();
+        let supervisor = Supervisor::new(vec![stop_level_service(runner)]);
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&log, "run: live");
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert!(!groups.killed());
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["run: live", "run: wound down", "cleanup: wound down"],
+        );
+    }
+
+    #[test]
+    fn a_control_stop_cancels_the_run_and_cleanup() {
+        // A service stop keeps v2's semantics (lang-v2 §19.7): the run in flight is
+        // cancelled, so the evaluator cuts it at its next statement. `cleanup` runs under
+        // the same cancelled token, so a v2 `on_stop` still faults at its first statement
+        // on a control stop — the remaining half of Gap O, pinned here as
+        // today's behaviour so its fix flips this one assertion.
+        let runner = StopLevelRunner::new();
+        let log = runner.log();
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![stop_level_service(runner)])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&log, "run: live");
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for(&events, "paused:svc:true");
+        assert_eq!(
+            *log.lock().unwrap(),
+            ["run: live", "run: cancelled", "cleanup: cancelled"],
+        );
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
     }
 
     #[test]

@@ -387,8 +387,8 @@ pub trait ForgeUnits: Send + Sync {
         UnitOutcome::from_facts(facts)
     }
 
-    /// One attempt out of `max` faulted, and another will follow unless `n == max`.
-    /// The vendor's hook for a per-attempt mark on the unit itself (a failed-attempt
+    /// One attempt out of `max` faulted, and another will follow unless `n == max` or
+    /// the service is winding down. The vendor's hook for a per-attempt mark on the unit itself (a failed-attempt
     /// comment, say); the default does nothing. Failures are logged through `diag`,
     /// never propagated.
     fn attempt_failed(
@@ -423,8 +423,9 @@ pub trait ForgeUnits: Send + Sync {
 
     /// The unit's **pre-run hook** (lang-v2 §13.8's `on_claim`): run once, after
     /// [`try_claim_next`](Self::try_claim_next) won the claim and before the first
-    /// attempt, through `runner` in `ctx` — the unit's context, carrying its claim, its
-    /// environment and the run's stop.
+    /// attempt, through `runner` in `ctx` — the unit's context, carrying its claim and
+    /// its environment, under a **live** stop ([`RunContext::with_live_stop`]): neither
+    /// a drain nor a service stop cuts it short, only a force quit.
     ///
     /// `Err(reason)` fails the run: no attempt runs, [`finish`](Self::finish) is not
     /// called, and the claim is given back through [`release_unrun`](Self::release_unrun).
@@ -442,8 +443,11 @@ pub trait ForgeUnits: Send + Sync {
     /// The unit's **post-run hook** for `outcome` (lang-v2 §13.8's `on_done`,
     /// `on_park`, `on_fail`): run once, after [`finish`](Self::finish) whatever its
     /// verdict, through `runner` in `ctx`, which also carries the deciding attempt's
-    /// facts ([`RunContext::post_run`]). Failures are logged through `diag` and change
-    /// nothing: not the outcome, not the claim. The default runs nothing.
+    /// facts ([`RunContext::post_run`]). It runs under a **live** stop
+    /// ([`RunContext::with_live_stop`]), so a run a drain or a service stop ended still
+    /// gets its hook in full; only a force quit cuts it short. Failures are logged
+    /// through `diag` and change nothing: not the outcome, not the claim. The default
+    /// runs nothing.
     fn after_finish(
         &self,
         _unit: &Self::Unit,
@@ -823,9 +827,11 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         // undelivered and holds the claim rather than clearing it. Declared outside the
         // `catch_unwind` so the verdict survives the unwind.
         let delivered = AtomicBool::new(false);
-        // A child of the run's stop, so a daemon shutdown reaches the renewal too and
-        // the run can end it alone without touching the run's own token.
-        let renew_stop = stop.child();
+        // A token of its own, not a child of the run's stop: a drain lets the run in
+        // flight carry on to its end, and its post-run hook after it, so the claim must
+        // keep renewing through the drain rather than age out to a rival. The run ends
+        // it alone below, once `finish` and the hooks are done.
+        let renew_stop = StopToken::new();
         let outcome = std::thread::scope(|scope| {
             scope.spawn(|| self.renew_while(unit, &renew_stop));
             // Nothing panicky sits in the scope outside this `catch_unwind`: a scoped
@@ -950,13 +956,15 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         delivered: &AtomicBool,
     ) -> bool {
         let started = Instant::now();
-        // No attempt dir exists yet, so the hook's scratch is the runs root.
-        let ctx = self.unit_context(
-            unit,
-            stop,
-            self.scratch_root.clone(),
-            self.hook_token(unit, "claim"),
-        );
+        // No attempt dir exists yet, so the hook's scratch is the runs root. A claim
+        // the drain did not prevent is work in hand, so its hook runs to its end.
+        let ctx = self
+            .unit_context(
+                unit,
+                self.scratch_root.clone(),
+                self.hook_token(unit, "claim"),
+            )
+            .with_live_stop();
         if let Err(reason) = self.units.before_run(unit, runner, &ctx, &self.diag) {
             let report = self.diag.report();
             report.run_started();
@@ -985,8 +993,11 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             || self.scratch_root.clone(),
             |id| self.scratch_root.join(id),
         );
+        // The hook the outcome picks always runs to completion, whatever stopped the
+        // run: an item a stop cut short still lands where `on_fail` puts it.
         let ctx = self
-            .unit_context(unit, stop, scratch, self.hook_token(unit, "finish"))
+            .unit_context(unit, scratch, self.hook_token(unit, "finish"))
+            .with_live_stop()
             .with_post_run(facts.post_run(outcome != UnitOutcome::Failed));
         self.units
             .after_finish(unit, outcome, runner, &ctx, &self.diag);
@@ -995,15 +1006,10 @@ impl<U: ForgeUnits> UnitTrigger<U> {
 
     /// The context anything run for `unit` runs in — an attempt or a hook: the service
     /// root, `scratch`, `token`, the credentials plus the unit's own environment, its
-    /// stable claim (ADR-0067), what its slots are passed, the trigger child its plugin's
-    /// actions go to, and the run's stop.
-    fn unit_context(
-        &self,
-        unit: &U::Unit,
-        stop: &StopToken,
-        scratch: PathBuf,
-        token: RunToken,
-    ) -> RunContext {
+    /// stable claim (ADR-0067), what its slots are passed, and the trigger child its
+    /// plugin's actions go to. It carries a fresh stop: each caller stamps the one it
+    /// runs under — the run's stop for an attempt, a live one for a hook.
+    fn unit_context(&self, unit: &U::Unit, scratch: PathBuf, token: RunToken) -> RunContext {
         let mut ctx = RunContext::new(self.working_dir.clone(), scratch, token);
         ctx.extra_env = self.creds_env.clone();
         ctx.extra_env.extend(self.units.unit_env(unit));
@@ -1014,7 +1020,7 @@ impl<U: ForgeUnits> UnitTrigger<U> {
         ctx.actions = self.units.unit_actions();
         // `AFKD_SCRATCH_DIR` is exported centrally by `ServiceRunner::context_for`
         // for every trigger kind (ADR-0050 §5), so the vendor path does not set it.
-        ctx.with_stop(stop.clone())
+        ctx
     }
 
     /// The run token of `unit`'s hook at `moment`: `<kind>-<id>-<moment>`, as
@@ -1042,10 +1048,15 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// it there is no later run to answer in.
     ///
     /// Three boundaries earn no round: a **failed** unit (its attempt budget is spent,
-    /// and its `on_fail` puts it where a human is looking anyway), a **stopped** run
-    /// (shutdown is not the time for another agent), and a run that has already used
-    /// its [`FOLLOW_UP_ROUNDS`] — which is diagnosed, naming the unit, rather than
-    /// passing in silence.
+    /// and its `on_fail` puts it where a human is looking anyway), a **wound-down**
+    /// service (a drain or a stop takes no new work, so shutdown is not the time for
+    /// another agent), and a run that has already used its [`FOLLOW_UP_ROUNDS`] — which
+    /// is diagnosed, naming the unit, rather than passing in silence.
+    ///
+    /// A wound-down service starts no further **attempt** either: the attempt that
+    /// failed while it wound down — cut by a service stop, or failing on its own during
+    /// a drain — is the deciding one, its mark still posted, and the unit goes straight
+    /// to its terminal lifecycle with the attempts it actually ran.
     pub fn run_attempts(
         &self,
         runner: &(dyn StepsRunner + Sync),
@@ -1079,6 +1090,9 @@ impl<U: ForgeUnits> UnitTrigger<U> {
                 // The vendor's per-attempt mark, before the next attempt runs.
                 self.units
                     .attempt_failed(unit, attempt, self.max_attempts, &facts, &self.diag);
+                if stop.is_stopped() {
+                    break;
+                }
             }
             if outcome == UnitOutcome::Failed || !unheard.any() || stop.is_stopped() {
                 return (outcome, facts);
@@ -1145,7 +1159,9 @@ impl<U: ForgeUnits> UnitTrigger<U> {
             live_root,
             &name,
         );
-        let mut ctx = self.unit_context(unit, stop, scratch.clone(), RunToken::new(name));
+        let mut ctx = self
+            .unit_context(unit, scratch.clone(), RunToken::new(name))
+            .with_stop(stop.clone());
         // Open the mid-run watch for the extent of this attempt (`crate::watch`), when
         // the vendor offers one and the settings ask for it. Its inbox rides the
         // context to the worker, which delivers what arrives into the live
@@ -2321,19 +2337,22 @@ mod tests {
         assert!(h.capture.saw("panicked"), "{:?}", h.capture.texts());
     }
 
-    /// Shutdown is not the time for another agent or another board read.
+    /// Shutdown is not the time for another agent or another board read — whether
+    /// it is a service stop or a drain that only winds the service down.
     #[test]
     fn a_stopped_run_earns_no_round_and_no_sweep() {
-        let h = Harness::with(Script::shared(), watching(1));
-        let runner = CommentingRunner::new(&h.script, [LATE.to_string()], Signal::Proceed);
-        let stop = StopToken::new();
-        stop.stop();
+        for flip in [StopToken::stop, StopToken::wind_down] {
+            let h = Harness::with(Script::shared(), watching(1));
+            let runner = CommentingRunner::new(&h.script, [LATE.to_string()], Signal::Proceed);
+            let stop = StopToken::new();
+            flip(&stop);
 
-        h.trigger
-            .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
+            h.trigger
+                .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
 
-        assert_eq!(runner.attempts().len(), 1, "no round on the way down");
-        assert_eq!(h.script.sweeps(), 0, "and no board read either");
+            assert_eq!(runner.attempts().len(), 1, "no round on the way down");
+            assert_eq!(h.script.sweeps(), 0, "and no board read either");
+        }
     }
 
     /// The overwhelming majority: nothing was said, so the run is one round and one
@@ -2716,6 +2735,154 @@ mod tests {
             texts.iter().any(|t| t.contains(&format!("afkd: {fault}"))),
             "{texts:?}"
         );
+    }
+
+    /// A runner that flips the drive's stop as its attempt runs — [`StopToken::stop`]
+    /// for a service stop landing mid-run, [`StopToken::wind_down`] for a drain — then
+    /// ends with `outcome`, writing the park marker first when `park`.
+    struct FlippingRunner {
+        stop: StopToken,
+        flip: fn(&StopToken),
+        outcome: Signal,
+        park: bool,
+        seen: Mutex<Vec<PathBuf>>,
+    }
+
+    impl FlippingRunner {
+        fn new(stop: &StopToken, flip: fn(&StopToken), outcome: Signal) -> Self {
+            Self {
+                stop: stop.clone(),
+                flip,
+                outcome,
+                park: false,
+                seen: Mutex::new(Vec::new()),
+            }
+        }
+        fn parking(stop: &StopToken, flip: fn(&StopToken)) -> Self {
+            Self {
+                park: true,
+                ..Self::new(stop, flip, Signal::Proceed)
+            }
+        }
+        /// The scratch dir of each attempt, in call order.
+        fn attempts(&self) -> Vec<PathBuf> {
+            lock(&self.seen).clone()
+        }
+    }
+
+    impl StepsRunner for FlippingRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.seen).push(base.scratch_dir.clone());
+            (self.flip)(&self.stop);
+            if self.park {
+                std::fs::write(base.scratch_dir.join(crate::PARK_FILE), b"").unwrap();
+            }
+            self.outcome.clone()
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// The fault a cut attempt ends with, as the evaluator words one.
+    const CUT: &str = "daemon.afkd:117: stopped — 看板 card A8B5dQJy";
+
+    /// An attempt that fails while the service winds down — a drain, or a service stop
+    /// cutting it at its next statement — is the deciding one: its mark is posted, no
+    /// other attempt starts, and the unit goes straight to `finish(Failed)` and its
+    /// `on_fail`, with the one attempt it actually ran.
+    #[test]
+    fn a_failed_attempt_on_a_wound_down_service_starts_no_other() {
+        for flip in [StopToken::wind_down, StopToken::stop] {
+            let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
+            let h = Harness::with(
+                Arc::clone(&script),
+                ScriptCfg {
+                    max_attempts: 3,
+                    ..ScriptCfg::default()
+                },
+            );
+            let stop = StopToken::new();
+            let runner = FlippingRunner::new(&stop, flip, Signal::Fault(CUT.into()));
+
+            let did_work =
+                h.trigger
+                    .run_unit(&runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
+
+            assert!(!did_work);
+            assert_eq!(runner.attempts().len(), 1, "no second attempt");
+            assert_eq!(run_dirs(&h.scratch_root).len(), 1, "one attempt dir");
+            assert_eq!(lock(&script.attempt_marks).clone(), [(1, 3)]);
+            let finished = script.finished();
+            assert_eq!(finished.len(), 1);
+            assert_eq!(finished[0].1, UnitOutcome::Failed);
+            assert_eq!(finished[0].2.outcome, Signal::Fault(CUT.into()));
+            assert_eq!(
+                lock(&script.timeline).clone(),
+                [
+                    "before_run issue-7-claim",
+                    "finish",
+                    "after_finish Failed issue-7-finish"
+                ]
+            );
+        }
+    }
+
+    /// `on_claim`, `on_done`, `on_park` and `on_fail` run under a live stop — neither
+    /// wound down nor cancelled — whatever has happened to the service's: a stop
+    /// landing mid-attempt for the post-run hooks, and a stop already flipped before
+    /// the run for `on_claim`. So none of them faults `stopped` at its first
+    /// statement.
+    #[test]
+    fn hooks_run_under_a_live_stop_whatever_the_service_stop() {
+        let fault = Signal::Fault(CUT.into());
+        for flip in [StopToken::stop, StopToken::wind_down] {
+            let stop = StopToken::new();
+            let runners: [(FlippingRunner, UnitOutcome); 3] = [
+                (
+                    FlippingRunner::new(&stop, flip, Signal::Proceed),
+                    UnitOutcome::Clean,
+                ),
+                (FlippingRunner::parking(&stop, flip), UnitOutcome::Park),
+                (
+                    FlippingRunner::new(&stop, flip, fault.clone()),
+                    UnitOutcome::Failed,
+                ),
+            ];
+            for (runner, outcome) in &runners {
+                let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
+                let h = Harness::new(Arc::clone(&script));
+                let stop = runner.stop.clone();
+                h.trigger
+                    .run_unit(runner, &stop, &ScriptUnit::new("acme/widgets", 7), &me());
+
+                assert!(stop.is_stopped(), "the attempt flipped the drive's stop");
+                assert_eq!(script.finished()[0].1, *outcome);
+                let contexts = lock(&script.hook_contexts).clone();
+                assert_eq!(contexts.len(), 2, "on_claim and the post-run hook");
+                for ctx in &contexts {
+                    assert!(
+                        !ctx.stop.is_stopped() && !ctx.stop.is_cancelled(),
+                        "{outcome:?}: a hook ran under {:?}",
+                        ctx.stop
+                    );
+                }
+            }
+            // `on_claim` after a claim the stop did not prevent.
+            let script = hooked(ScriptUnit::new("acme/widgets", 7), None);
+            let h = Harness::new(Arc::clone(&script));
+            let stop = StopToken::new();
+            flip(&stop);
+            h.trigger.run_unit(
+                &ScriptRunner::proceeding(),
+                &stop,
+                &ScriptUnit::new("acme/widgets", 7),
+                &me(),
+            );
+            let on_claim = lock(&script.hook_contexts)[0].clone();
+            assert_eq!(on_claim.run_token.to_string(), "issue-7-claim");
+            assert!(!on_claim.stop.is_stopped() && !on_claim.stop.is_cancelled());
+        }
     }
 
     #[test]
@@ -4179,6 +4346,62 @@ mod tests {
             vec!["harbor/webapp#1048".to_string()],
             "the claim's terminal lifecycle ran exactly once"
         );
+    }
+
+    /// A runner that winds the drive's stop down — a drain landing mid-run — and then
+    /// waits for one more renewal, bounded by [`RENEW_DEADLINE`]. It records whether
+    /// one landed after the wind-down rather than panicking, for the reason
+    /// [`RenewLog::await_first_renewal`] gives.
+    struct DrainingRunner {
+        log: Arc<RenewLog>,
+        stop: StopToken,
+        renewed_after: AtomicBool,
+    }
+
+    impl StepsRunner for DrainingRunner {
+        fn run_once(&self, _base: &RunContext) -> Signal {
+            self.stop.wind_down();
+            let at = self.log.calls();
+            let deadline = Instant::now() + RENEW_DEADLINE;
+            while Instant::now() < deadline {
+                if self.log.calls() > at {
+                    self.renewed_after.store(true, Ordering::SeqCst);
+                    break;
+                }
+                thread::sleep(FAST_RENEW);
+            }
+            Signal::Proceed
+        }
+        fn run_body(&self, base: &RunContext, _body: &[afkd_config::Step]) -> Signal {
+            self.run_once(base)
+        }
+    }
+
+    /// A drain lets the run in flight carry on to its end, so its claim must keep
+    /// renewing through the drain rather than age out to a rival mid-run; the run
+    /// still ends the renewal when it returns.
+    #[test]
+    fn the_claim_keeps_renewing_through_a_wind_down() {
+        let log = RenewLog::shared();
+        let h = RenewHarness::new(&log, FAST_RENEW);
+        let stop = StopToken::new();
+        let runner = DrainingRunner {
+            log: Arc::clone(&log),
+            stop: stop.clone(),
+            renewed_after: AtomicBool::new(false),
+        };
+
+        let did_work = h.trigger.run_unit(&runner, &stop, &renew_unit(), &me());
+
+        assert!(did_work, "the run ran cleanly");
+        assert!(
+            runner.renewed_after.load(Ordering::SeqCst),
+            "the renewal stopped at the wind-down: {:?}",
+            h.capture.texts()
+        );
+        let settled = log.calls();
+        thread::sleep(FAST_RENEW * 40);
+        assert_eq!(log.calls(), settled, "the renewal outlived the run");
     }
 
     /// A renewal the vendor could not deliver is best-effort: the attempt, the outcome

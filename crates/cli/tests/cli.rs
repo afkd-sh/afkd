@@ -2015,15 +2015,16 @@ fn pid_alive(pid: i32) -> bool {
 }
 
 #[test]
-fn first_sigint_while_busy_drains_to_exit_zero_at_a_statement_boundary() {
-    // The graceful-quit-WHILE-BUSY contract: the FIRST SIGINT lets the in-flight command
-    // finish, then ends the run at the next statement boundary with the fault `stopped`,
-    // and the daemon exits 0. A guarded `on_run` marks "started" and sleeps in one `$`
-    // line (so the run is genuinely inside the sleep when the stop lands), then marks
-    // "finished". We wait for "started", send ONE SIGINT, and assert exit 0 with
-    // `finished.marker` ABSENT: the drain waited on the running sleep but started nothing
-    // after it. (That a stop
-    // also runs each service's `on_stop` is `e2e_lifecycle`'s
+fn first_sigint_while_busy_lets_the_run_finish_then_exits_zero() {
+    // The graceful-quit-WHILE-BUSY contract: the FIRST SIGINT takes no new work but lets
+    // the run in flight run to its end — the in-flight command and every statement after
+    // it — and only then does the daemon exit 0. A guarded `on_run` marks "started" and
+    // sleeps in one `$` line (so the run is genuinely inside the sleep when the drain
+    // lands), then marks "finished". We wait for "started", send ONE SIGINT, and assert
+    // exit 0 with `finished.marker` PRESENT: the drain waited for the whole run, not just
+    // the running command. (That a service stop still cuts a run at its next statement is
+    // `e2e_plugin_hooks`' `a_service_stop_cuts_the_run_and_on_fail_runs_in_full`; that a
+    // drain also runs each service's `on_stop` is `e2e_lifecycle`'s
     // `one_interrupt_runs_every_services_on_stop_once`.)
     let home = home_with_config(
         r#"
@@ -2057,8 +2058,9 @@ worker :: service(interval) {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        !home.path().join("finished.marker").exists(),
-        "a graceful stop ends the run at the next statement boundary"
+        home.path().join("finished.marker").exists(),
+        "a graceful drain lets the run in flight run to its end; stderr={}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
