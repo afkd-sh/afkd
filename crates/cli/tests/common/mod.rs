@@ -311,6 +311,57 @@ pub(crate) fn write_sibling(dir: &Path, rel: &str, body: &str) {
     std::fs::write(&path, body).expect("write sibling file");
 }
 
+/// A home whose `daemon.afkd` is `package main`, importing each package in `packages` and then
+/// `main` verbatim (which may open with its own plugin imports), with each package written to
+/// `<pkg>/<pkg>.afkd` under its `package` line — the shape every dashboard group takes, since a
+/// v2 group is its package (lang-v2 §3.6).
+pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
+    let dir = dir_with_config("");
+    write_tree(dir.path(), main, packages);
+    dir
+}
+
+/// The one body behind [`dir_with_tree`], and the edit a reload test makes to the tree it
+/// seeded. A package dropped from `packages` stays on disk but is no longer imported, so it
+/// no longer loads (lang-v2 §3.4).
+pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
+    let imports: String = packages
+        .iter()
+        .map(|(pkg, _)| format!("import \"{pkg}\"\n"))
+        .collect();
+    let gap = if imports.is_empty() { "" } else { "\n" };
+    std::fs::write(
+        daemon_afkd(dir),
+        format!("package main\n\n{imports}{gap}{main}"),
+    )
+    .expect("write daemon.afkd");
+    for (pkg, body) in packages {
+        write_sibling(
+            dir,
+            &format!("{pkg}/{pkg}.afkd"),
+            &format!("package {pkg}\n\n{body}"),
+        );
+    }
+}
+
+/// A `daemon.afkd` with one `manual` service and no import: a config that names no plugin,
+/// for the tests whose subject is the plugins tree rather than a config's use of it, and the
+/// placeholder entry a client or probe home needs only so it loads.
+pub(crate) const NEUTRAL: &str =
+    "package main\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
+
+/// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, plus a `top.afkd` holding
+/// `password "<pw>"` when one is given — the secret `afkd top`/`status`/`doctor` present to a
+/// gated daemon. The `daemon.afkd` beside it is what makes the client read its `top.afkd` at
+/// all, and it names nothing a remote reply could be confused with.
+pub(crate) fn client_home(password: Option<&str>) -> TempDir {
+    let dir = dir_with_config(NEUTRAL);
+    if let Some(pw) = password {
+        write_sibling(dir.path(), "top.afkd", &format!("password \"{pw}\"\n"));
+    }
+    dir
+}
+
 /// A working directory whose `name` config file holds `config` — for the
 /// `run PATH` case (ADR-0018), where the config is deliberately NOT the default,
 /// so only an explicit positional can locate it (the positional overrides the
@@ -1602,33 +1653,61 @@ pub(crate) fn bwrap_available() -> bool {
 }
 
 /// A **preflight probe**: can a confined run actually execute on this host? Spawns
-/// the real binary against a minimal `in_sandbox { … }` config (network none,
-/// `read_only "/usr" "/etc"`) whose guarded body touches a marker, and returns
-/// whether the marker appears within a short budget, then quits. Unlike
-/// [`bwrap_available`] (a mere PATH probe), this is the honest gate for the
-/// nesting test: it also skips when `bwrap` is *present* but unprivileged user
-/// namespaces are denied (the nested-sandbox CI case `live_bwrap_confinement.rs`
-/// guards). Non-panicking — it returns a bool and does not use `run_observing`'s
-/// asserts, so a denied-userns host degrades to a loud skip, not a failure.
+/// the real binary against [`confinement_probe_config`] (network none, `/usr` and `/etc`
+/// read-only) whose guarded body touches a marker, and returns whether the marker appears
+/// within a short budget, then quits. Unlike [`bwrap_available`] (a mere PATH probe), this
+/// is the honest gate for the confined tests: it also skips when `bwrap` is *present* but
+/// unprivileged user namespaces are denied (the nested-sandbox CI case
+/// `live_bwrap_confinement.rs` guards). Non-panicking — it returns a bool and does not use
+/// `run_observing`'s asserts, so a denied-userns host degrades to a loud skip, not a failure.
 pub(crate) fn sandbox_confinement_usable() -> bool {
-    let dir = v1::dir_with_config(
-        r#"
-        sandbox locked { network none; read_only "/usr" "/etc" }
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              in_sandbox locked { run_cmd "touch done.marker" }
-            }
-          }
-        }
-        "#,
-    );
+    let dir = dir_with_config("");
+    std::fs::write(
+        daemon_afkd(dir.path()),
+        confinement_probe_config(dir.path()),
+    )
+    .expect("write the probe config");
     let child = spawn_headless(dir.path(), &[]);
     let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(5));
     signal_child(&child, libc::SIGINT);
     let _ = wait_or_kill(child, Duration::from_secs(10));
     appeared
+}
+
+/// The config behind [`sandbox_confinement_usable`], for the run dir `home`.
+///
+/// The probe confines through the service-level `sandbox` setting, not `with sandbox(…)`: a
+/// config whose only sandbox use is a `with` gets no confinement backend today, so that
+/// shape would fail closed on every host and silently skip every gated test. The setting
+/// confines the whole slot, guard included, so `home` — the run's cwd, where the marker
+/// lands — is bound read-write and named as an absolute `work_dir`, or `touch` would fail
+/// inside the sandbox and the probe would report "unusable" on a host that is fine.
+/// `e2e_sandbox` validates this text clean, so a shape mistake here reddens a test instead
+/// of turning the gated ones into skips.
+pub(crate) fn confinement_probe_config(home: &Path) -> String {
+    let home = home.display();
+    format!(
+        r#"package main
+
+locked :: sandbox {{
+  network    none
+  read_only  [ "/usr", "/etc" ]
+  read_write [ "{home}" ]
+}}
+
+worker :: service(interval) {{
+  every    100ms
+  work_dir "{home}"
+  sandbox  locked
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      $ touch done.marker
+    }}
+  }}
+}}
+"#
+    )
 }
 
 /// Whether `python3` is on PATH (the bundled-skill suite skips loudly if it is

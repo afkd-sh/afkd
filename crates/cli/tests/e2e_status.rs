@@ -9,7 +9,7 @@
 //!
 //! The remote report's `runs` count must not move between the barrier and the assertion,
 //! and a repeating trigger cannot give that: `runs` increments on *every completed run*,
-//! and the guarded-`run` idiom (`if run_cmd "test ! -f …marker"`) only makes the run's
+//! and the guarded-`on_run` idiom (`if sh("test ! -f …marker").ok`) only makes the run's
 //! **work** one-shot, not the count. Between the barrier clearing and the daemon serving the
 //! document there is an `afkd` spawn, a config load, a TCP connect, the handshake and the
 //! whole backfill burst — hundreds of milliseconds, several more runs on a short interval.
@@ -29,15 +29,16 @@ const BUDGET: Duration = Duration::from_secs(10);
 
 /// The service the fixtures run — **qualified**, as the daemon really knows one, so the
 /// name survives the argv, the wire and the report in one piece.
-const SVC: &str = "lunchbox::develop";
+const SVC: &str = "lunchbox.develop";
 
 /// The second service: parked, so the report has to carry a service that never ran beside
 /// one that did.
-const PARKED: &str = "lunchbox::parked";
+const PARKED: &str = "lunchbox.parked";
 
-/// Start a daemon on a fresh home holding `config`, and wait for its control socket.
-fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = v1::dir_with_config(config);
+/// Start a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
+/// wait for its control socket.
+fn daemon_with(main: &str, packages: &[(&str, &str)]) -> (tempfile::TempDir, Daemon) {
+    let dir = dir_with_tree(main, packages);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -103,30 +104,45 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-/// The one-run fixture: a TCP endpoint, one autostart service on an hour-long interval (so
-/// it arms, settles idle and never runs by itself), and one parked service. The 50ms sleep
-/// in the `run` is load-bearing for one column — `run …` only prints when the folded busy
-/// time is non-zero, and a bare `run_cmd "true"` can fold a 0ms run. The bare-word
-/// `password none` is the endpoint's explicit auth opt-out (ADR-0060 §6): without it a TCP
-/// `bind` is fail-closed and never binds at all. The gated cases below carry a real one.
-fn one_run_config(port: u16) -> String {
-    format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password none
-        }}
-        service {SVC} {{
-          trigger interval {{ every 1h }}
-          run {{ run_cmd "sh -c 'sleep 0.05'" }}
-        }}
-        service {PARKED} {{
-          autostart false
-          trigger none {{}}
-          run {{ run_cmd "true" }}
-        }}
-        "#
-    )
+/// The `lunchbox` package every fixture runs: one autostart service `develop` on an
+/// hour-long interval (so it arms, settles idle and never runs by itself), and one parked
+/// manual service. The 50ms sleep in `develop`'s `on_run` is load-bearing for one column —
+/// `run …` only prints when the folded busy time is non-zero, and a bare `$ true` can fold a
+/// 0ms run.
+const LUNCHBOX: &str = r#"develop :: service(interval) {
+  every 1h
+
+  on_run() {
+    $ sleep 0.05
+  }
+}
+
+parked :: service(manual) {
+  autostart false
+
+  on_run() {
+    $ true
+  }
+}
+"#;
+
+/// The entry's `daemon { }` block binding the TCP endpoint on `port` behind `password`
+/// (`none` or a quoted secret).
+fn daemon_block(port: u16, password: &str) -> String {
+    format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password {password}\n}}\n")
+}
+
+/// The one-run fixture: [`LUNCHBOX`] behind a TCP endpoint. The bare-word `password none` is
+/// the endpoint's explicit auth opt-out (ADR-0060 §6): without it a TCP `listen` is
+/// fail-closed and never binds at all. The gated cases below carry a real one
+/// ([`gated_daemon`]).
+fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
+    daemon_with(&daemon_block(port, "none"), &[("lunchbox", LUNCHBOX)])
+}
+
+/// [`LUNCHBOX`] behind a TCP endpoint gated by `password "s3cret"`.
+fn gated_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
+    daemon_with(&daemon_block(port, "\"s3cret\""), &[("lunchbox", LUNCHBOX)])
 }
 
 /// Bring the one-run fixture to its quiesced state: armed, ran exactly once, folded. The
@@ -172,14 +188,12 @@ fn drain(daemon: Daemon) {
 #[test]
 fn a_remote_status_reports_the_daemons_own_document() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     run_service_once(dir.path());
 
     // A second home: no config beyond a placeholder service, no daemon, no status.json — so
     // every figure below can only have crossed the wire.
-    let client = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    let client = client_home(None);
     let endpoint = format!("127.0.0.1:{port}");
     let (code, out, err) = afkd(client.path(), &[&format!("@{endpoint}"), "status"]);
     assert_eq!(code, Some(0), "a reachable daemon exits 0; stderr=\n{err}");
@@ -242,9 +256,7 @@ fn a_remote_status_at_a_dead_port_exits_one_and_prints_no_report() {
     // A `127.0.0.1:<port>` address, never a bare host: a `0.0.0.0` listener on this box
     // answers on every `127.x`, which would make an "unreachable" case quietly reachable.
     let port = free_loopback_port();
-    let client = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    let client = client_home(None);
     let endpoint = format!("127.0.0.1:{port}");
 
     let (code, out, err) = afkd(client.path(), &[&format!("@{endpoint}"), "status"]);
@@ -280,7 +292,7 @@ fn a_remote_status_at_a_dead_port_exits_one_and_prints_no_report() {
 #[test]
 fn a_local_status_beside_a_bound_tcp_endpoint_is_unchanged() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     run_service_once(dir.path());
 
     let (code, out, err) = afkd(dir.path(), &["status"]);
@@ -318,31 +330,20 @@ fn a_local_status_beside_a_bound_tcp_endpoint_is_unchanged() {
 
 // --- A password-gated endpoint -------------------------------------------------------
 
-/// The two-home TCP pattern: a daemon behind a password-gated `bind`, and a client run from
-/// a second home whose config carries only `top { password }` — so the password can only
+/// The two-home TCP pattern: a daemon behind a password-gated `listen`, and a client run from
+/// a second home whose `top.afkd` carries only `password` — so the password can only
 /// have come from config. The report crosses and nothing ever prompts.
 #[test]
 fn a_remote_status_over_a_gated_endpoint_uses_the_stored_password() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password "s3cret"
-        }}
-        service {SVC} {{
-          trigger interval {{ every 1h }}
-          run {{ run_cmd "true" }}
-        }}
-        "#
-    ));
+    let (dir, daemon) = gated_daemon(port);
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
         log(dir.path())
     );
 
-    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = client_home(Some("s3cret"));
     let (code, out, err) = afkd(client.path(), &[&format!("@127.0.0.1:{port}"), "status"]);
     assert_eq!(code, Some(0), "the gated report succeeds; stderr=\n{err}");
     assert!(
@@ -371,28 +372,15 @@ fn a_remote_status_over_a_gated_endpoint_uses_the_stored_password() {
 #[test]
 fn a_remote_status_with_no_password_and_no_stdin_exits_one() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password "s3cret"
-        }}
-        service {SVC} {{
-          trigger interval {{ every 1h }}
-          run {{ run_cmd "true" }}
-        }}
-        "#
-    ));
+    let (dir, daemon) = gated_daemon(port);
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
         log(dir.path())
     );
 
-    // A client home with no `top { password }` at all, and stdin on /dev/null.
-    let client = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    // A client home with no `top.afkd` password at all, and stdin on /dev/null.
+    let client = client_home(None);
     let endpoint = format!("127.0.0.1:{port}");
     let mut cmd = std::process::Command::new(bin_path());
     clear_layout_env(&mut cmd)
@@ -415,6 +403,7 @@ fn a_remote_status_with_no_password_and_no_stdin_exits_one() {
     );
     assert!(
         err.contains(&endpoint) && err.contains("top { password }"),
+        // The refusal's key hint is production text, still spelled the v1 way.
         "the refusal names the endpoint and the key to set; stderr=\n{err}"
     );
     assert!(
@@ -435,16 +424,14 @@ fn a_remote_status_with_no_password_and_no_stdin_exits_one() {
 #[test]
 fn a_status_targets_reads_the_same_either_side_of_the_word() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
         log(dir.path())
     );
 
-    let client = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    let client = client_home(None);
     let target = format!("@127.0.0.1:{port}");
     let before = afkd(client.path(), &[&target, "status"]);
     let after = afkd(client.path(), &["status", &target]);

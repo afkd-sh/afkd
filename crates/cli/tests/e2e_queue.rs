@@ -24,13 +24,35 @@ use common::*;
 /// never-satisfied predicate fails loudly well before the test binary's own timeout.
 const BUDGET: Duration = Duration::from_secs(10);
 
-/// The lane every fixture names — **namespaced**, as a real config spells a shared one, so the
-/// name survives the argv, the wire and the daemon log in one piece.
-const LANE: &str = "ops::heavy";
+/// The lane every fixture names — **qualified**, as a real config spells a shared one: `heavy`
+/// in the `ops` package, so the name survives the argv, the wire and the daemon log in one
+/// piece.
+const LANE: &str = "ops.heavy";
 
-/// Start a daemon on a fresh home holding `config`, and wait for its control socket.
-fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = v1::dir_with_config(config);
+/// The `ops` package declaring [`LANE`] at `slots` — the file the runtime-read test reads back.
+fn ops(slots: u32) -> String {
+    format!("heavy :: queue {{\n  slots {slots}\n}}\n")
+}
+
+/// The `lun` package's member `holder` on [`LANE`], a manual service whose `on_run` is `body`
+/// (already indented for the slot) — the shared lane's first member, named across a package
+/// boundary as the operator writes it.
+fn holder(body: &str) -> String {
+    format!(
+        "import \"ops\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
+         on_run() {{\n{body}  }}\n}}\n"
+    )
+}
+
+/// The fixture most cases share: [`LANE`] at width 1, with `lun.holder` on it running `$ true`.
+fn one_holder() -> [(&'static str, String); 2] {
+    [("lun", holder("    $ true\n")), ("ops", ops(1))]
+}
+
+/// Start a daemon on a fresh home holding `main` and `packages` ([`dir_with_tree`]), and wait
+/// for its control socket.
+fn daemon_with(main: &str, packages: &[(&str, String)]) -> (tempfile::TempDir, Daemon) {
+    let dir = tree(main, packages);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -39,11 +61,20 @@ fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
     (dir, daemon)
 }
 
+/// [`dir_with_tree`] over owned package bodies.
+fn tree(main: &str, packages: &[(&str, String)]) -> tempfile::TempDir {
+    let packages: Vec<(&str, &str)> = packages
+        .iter()
+        .map(|(pkg, body)| (*pkg, body.as_str()))
+        .collect();
+    dir_with_tree(main, &packages)
+}
+
 /// A daemon whose stderr is **streamed**, for the case whose fixture is wedged by construction
 /// (a run that cannot finish): its teardown has to force the quit, and the second interrupt is
 /// gated on the daemon's own drain notice so the two arrive as distinct events.
-fn wedged_daemon_with(config: &str) -> (tempfile::TempDir, StreamingDaemon) {
-    let dir = v1::dir_with_config(config);
+fn wedged_daemon_with(packages: &[(&str, String)]) -> (tempfile::TempDir, StreamingDaemon) {
+    let dir = tree("", packages);
     let daemon = spawn_headless_streaming(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -107,7 +138,7 @@ fn free_loopback_port() -> u16 {
 // --- A widen admits the waiting run, and the audit records it ---------------
 
 /// The round trip an operator actually types. A lane of one with a run holding it and a
-/// second run parked at its door; one `afkd queue ops::heavy 2` and the waiter runs.
+/// second run parked at its door; one `afkd queue ops.heavy 2` and the waiter runs.
 ///
 /// Three properties, which only mean anything together: the verb prints the width the lane
 /// **ended up at** and exits 0, the waiting run is admitted (a marker it could not otherwise
@@ -119,21 +150,15 @@ fn free_loopback_port() -> u16 {
 #[test]
 fn queue_widen_admits_the_waiting_run_and_records_the_change() {
     let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 1 }
+        r#"waiter :: service(manual) {
+  queue ops.heavy
 
-        service lun::holder {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "sleep 6" }
-        }
-
-        service waiter {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "touch admitted.marker" }
-        }
-        "#,
+  on_run() {
+    $ touch admitted.marker
+  }
+}
+"#,
+        &[("lun", holder("    $ sleep 6\n")), ("ops", ops(1))],
     );
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -141,7 +166,7 @@ fn queue_widen_admits_the_waiting_run_and_records_the_change() {
         log(dir.path())
     );
 
-    let (code, _, err) = afkd(dir.path(), &["run", "lun::holder"]);
+    let (code, _, err) = afkd(dir.path(), &["run", "lun.holder"]);
     assert_eq!(
         code,
         Some(0),
@@ -206,46 +231,21 @@ fn queue_widen_admits_the_waiting_run_and_records_the_change() {
 /// fourth's wait is attributable to the narrow.
 #[test]
 fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
+    let holding = |name: &str| {
+        format!(
+            "{name} :: service(manual) {{\n  queue ops.heavy\n\n  on_run() {{\n    \
+             $ touch {name}.start\n    $ sleep 3\n    $ touch {name}.end\n  }}\n}}\n"
+        )
+    };
     let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 3 }
-
-        service alpha {
-          queue ops::heavy
-          trigger none {}
-          run {
-            run_cmd "touch alpha.start"
-            run_cmd "sleep 3"
-            run_cmd "touch alpha.end"
-          }
-        }
-
-        service beta {
-          queue ops::heavy
-          trigger none {}
-          run {
-            run_cmd "touch beta.start"
-            run_cmd "sleep 3"
-            run_cmd "touch beta.end"
-          }
-        }
-
-        service gamma {
-          queue ops::heavy
-          trigger none {}
-          run {
-            run_cmd "touch gamma.start"
-            run_cmd "sleep 3"
-            run_cmd "touch gamma.end"
-          }
-        }
-
-        service delta {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "touch delta.start" }
-        }
-        "#,
+        &format!(
+            "{}\n{}\n{}\ndelta :: service(manual) {{\n  queue ops.heavy\n\n  \
+             on_run() {{\n    $ touch delta.start\n  }}\n}}\n",
+            holding("alpha"),
+            holding("beta"),
+            holding("gamma"),
+        ),
+        &[("ops", ops(3))],
     );
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -314,23 +314,13 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
 
 /// The read is off the **runtime** lane, not the config file. Proved by moving the lane and
 /// reading it back while the file on disk still declares the old width — which is the whole
-/// difference between this verb and `grep parallelism afkd.conf`.
+/// difference between this verb and `grep slots ops/ops.afkd`.
 ///
-/// The bare read prints the number **alone**: it is what `$(afkd queue ops::heavy)` captures,
+/// The bare read prints the number **alone**: it is what `$(afkd queue ops.heavy)` captures,
 /// so a decoration here would break every arithmetic caller.
 #[test]
 fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
-    let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 1 }
-
-        service lun::holder {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let (dir, daemon) = daemon_with("", &one_holder());
     assert!(
         wait_for_log(dir.path(), "loaded:"),
         "the daemon never finished loading; log=\n{}",
@@ -354,17 +344,18 @@ fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
     assert_eq!(out, "3", "the read did not follow the lane");
     // …while the file the daemon was started from still says 1, which is what makes the read
     // above a runtime read rather than a config read.
-    let on_disk = std::fs::read_to_string(v1::main_conf(dir.path())).expect("read the config");
+    let on_disk = std::fs::read_to_string(config_dir(dir.path()).join("ops").join("ops.afkd"))
+        .expect("read the lane's package");
     assert!(
-        on_disk.contains("parallelism 1"),
+        on_disk.contains("slots 1"),
         "the config was rewritten — the verb must touch no file; config=\n{on_disk}"
     );
 
     drain(daemon);
 }
 
-/// A lane name is a name, so the operand's case is cosmetic: `afkd queue OPS::Heavy` reads
-/// lane `ops::heavy`'s width and `afkd queue OPS::Heavy 3` sets it — both answering under the
+/// A lane name is a name, so the operand's case is cosmetic: `afkd queue OPS.HEAVY` reads
+/// lane `ops.heavy`'s width and `afkd queue Ops.Heavy 3` sets it — both answering under the
 /// **daemon's** spelling, since the client canonicalizes the operand onto the snapshot before
 /// it writes a frame and the daemon's own lane registry stays byte-exact.
 ///
@@ -373,17 +364,7 @@ fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
 /// record is asserted to name the declared spelling.
 #[test]
 fn queue_reads_and_sets_across_the_operands_case() {
-    let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 1 }
-
-        service lun::holder {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let (dir, daemon) = daemon_with("", &one_holder());
     assert!(
         wait_for_log(dir.path(), "loaded:"),
         "the daemon never finished loading; log=\n{}",
@@ -391,12 +372,12 @@ fn queue_reads_and_sets_across_the_operands_case() {
     );
 
     // The read, shouted: still the bare number a script captures.
-    let (code, out, err) = afkd(dir.path(), &["queue", "OPS::HEAVY"]);
+    let (code, out, err) = afkd(dir.path(), &["queue", "OPS.HEAVY"]);
     assert_eq!(code, Some(0), "a cased read exits 0; stderr=\n{err}");
     assert_eq!(out, "1", "the read prints the number and nothing else");
 
     // The set, mixed-case: the answer names the lane as the daemon spells it.
-    let (code, out, err) = afkd(dir.path(), &["queue", "Ops::Heavy", "3"]);
+    let (code, out, err) = afkd(dir.path(), &["queue", "Ops.Heavy", "3"]);
     assert_eq!(code, Some(0), "a cased set exits 0; stderr=\n{err}");
     assert_eq!(out, format!("{LANE}: parallelism 3"));
     assert!(
@@ -411,10 +392,10 @@ fn queue_reads_and_sets_across_the_operands_case() {
     assert_eq!(out, "3");
 
     // A lane that folds to nothing is still a refusal, quoting what was typed.
-    let (code, _, err) = afkd(dir.path(), &["queue", "OPS::LIGHT"]);
+    let (code, _, err) = afkd(dir.path(), &["queue", "OPS.LIGHT"]);
     assert_eq!(code, Some(1), "an unknown lane fails; stderr=\n{err}");
     assert!(
-        err.contains("OPS::LIGHT"),
+        err.contains("OPS.LIGHT"),
         "the refusal names the lane as typed; stderr=\n{err}"
     );
 
@@ -428,28 +409,26 @@ fn queue_reads_and_sets_across_the_operands_case() {
 #[test]
 fn queue_lists_every_lane_once_sorted_with_its_width() {
     let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 2 }
-        queue build
+        r#"build :: queue {
+}
 
-        service lun::holder {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "true" }
-        }
+waiter :: service(manual) {
+  queue ops.heavy
 
-        service waiter {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "true" }
-        }
+  on_run() {
+    $ true
+  }
+}
 
-        service packer {
-          queue build
-          trigger none {}
-          run { run_cmd "true" }
-        }
-        "#,
+packer :: service(manual) {
+  queue build
+
+  on_run() {
+    $ true
+  }
+}
+"#,
+        &[("lun", holder("    $ true\n")), ("ops", ops(2))],
     );
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -461,7 +440,8 @@ fn queue_lists_every_lane_once_sorted_with_its_width() {
     assert_eq!(code, Some(0), "a listable daemon exits 0; stderr=\n{err}");
     assert_eq!(
         out.lines().collect::<Vec<_>>(),
-        vec!["build       parallelism 1", "ops::heavy  parallelism 2"],
+        // The `parallelism` word is production text the listing still prints.
+        vec!["build      parallelism 1", "ops.heavy  parallelism 2"],
         "one aligned row per lane, sorted, no header"
     );
 
@@ -475,12 +455,12 @@ fn queue_lists_every_lane_once_sorted_with_its_width() {
 #[test]
 fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
     let (dir, daemon) = daemon_with(
-        r#"
-        service lunchbox::develop {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
+        "",
+        &[(
+            "lunchbox",
+            "develop :: service(interval) {\n  every 1h\n\n  on_run() {\n    $ true\n  }\n}\n"
+                .to_string(),
+        )],
     );
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -529,17 +509,7 @@ fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
 /// have written one such record, so the count being unchanged means something.
 #[test]
 fn a_bad_width_refuses_before_anything_dials() {
-    let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 1 }
-
-        service lun::holder {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let (dir, daemon) = daemon_with("", &one_holder());
     assert!(
         wait_for_log(dir.path(), "loaded:"),
         "the daemon never finished loading; log=\n{}",
@@ -629,17 +599,7 @@ fn a_bad_width_refuses_before_anything_dials() {
 /// as if it could.
 #[test]
 fn queue_of_an_unknown_lane_is_refused_and_mints_no_lane() {
-    let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 1 }
-
-        service lun::holder {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let (dir, daemon) = daemon_with("", &one_holder());
     assert!(
         wait_for_log(dir.path(), "loaded:"),
         "the daemon never finished loading; log=\n{}",
@@ -674,35 +634,23 @@ fn queue_of_an_unknown_lane_is_refused_and_mints_no_lane() {
 /// gated TCP daemon and the two `(code, stdout, stderr)` triples compared to each other,
 /// rather than to two hand-written expectations.
 ///
-/// The client runs from a *second* home carrying only `top { password }` — the two-home TCP
+/// The client runs from a *second* home carrying only a `top.afkd` password — the two-home TCP
 /// pattern — so the password can only have come from config and the client's own state
 /// directory holds no daemon at all.
 #[test]
 fn a_queues_target_reads_the_same_either_side_of_the_verb() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password "s3cret"
-        }}
-
-        queue ops::heavy {{ parallelism 1 }}
-
-        service lun::holder {{
-          queue ops::heavy
-          trigger none {{}}
-          run {{ run_cmd "true" }}
-        }}
-        "#
-    ));
+    let (dir, daemon) = daemon_with(
+        &format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n"),
+        &one_holder(),
+    );
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
         log(dir.path())
     );
 
-    let client = v1::dir_with_config("top {\n  password \"s3cret\"\n}\n");
+    let client = client_home(Some("s3cret"));
     let target = format!("@127.0.0.1:{port}");
     // An absolute set is idempotent, so the two invocations are comparable: whichever order
     // the three arguments are typed in, the lane ends up at 2 and says so.
@@ -734,32 +682,18 @@ fn a_queues_target_reads_the_same_either_side_of_the_verb() {
 #[test]
 fn queue_over_a_gated_endpoint_reads_a_piped_password() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password "s3cret"
-        }}
-
-        queue ops::heavy {{ parallelism 1 }}
-
-        service lun::holder {{
-          queue ops::heavy
-          trigger none {{}}
-          run {{ run_cmd "true" }}
-        }}
-        "#
-    ));
+    let (dir, daemon) = daemon_with(
+        &format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n"),
+        &one_holder(),
+    );
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
         log(dir.path())
     );
 
-    // A client home with no `top { password }` at all.
-    let client = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    // A client home with no `top.afkd` password at all.
+    let client = client_home(None);
     let endpoint = format!("127.0.0.1:{port}");
     let mut cmd = std::process::Command::new(bin_path());
     clear_layout_env(&mut cmd)
@@ -810,31 +744,17 @@ fn queue_over_a_gated_endpoint_reads_a_piped_password() {
 #[test]
 fn queue_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password "s3cret"
-        }}
-
-        queue ops::heavy {{ parallelism 1 }}
-
-        service lun::holder {{
-          queue ops::heavy
-          trigger none {{}}
-          run {{ run_cmd "true" }}
-        }}
-        "#
-    ));
+    let (dir, daemon) = daemon_with(
+        &format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n"),
+        &one_holder(),
+    );
     assert!(
         wait_for_log(dir.path(), "tcp endpoint bound"),
         "the daemon never bound its TCP endpoint; log=\n{}",
         log(dir.path())
     );
 
-    let client = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    let client = client_home(None);
     let endpoint = format!("127.0.0.1:{port}");
     let mut cmd = std::process::Command::new(bin_path());
     clear_layout_env(&mut cmd)
@@ -852,6 +772,7 @@ fn queue_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
         "a gated endpoint with no password fails; stderr=\n{err}"
     );
     assert!(
+        // The key hint is production text, still spelled the v1 way.
         err.contains(&endpoint) && err.contains("top { password }"),
         "the refusal names the endpoint and the key to set; stderr=\n{err}"
     );
@@ -879,24 +800,14 @@ fn queue_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
 /// The escalation is open-coded: the first interrupt has to land before the command is sent.
 #[test]
 fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
-    let (dir, daemon) = wedged_daemon_with(
-        r#"
-        queue ops::heavy { parallelism 1 }
-
-        service lun::holder {
-          queue ops::heavy
-          trigger interval { every 1h }
-          run { run_cmd "sh -c 'sleep 45'" }
-        }
-        "#,
-    );
+    let (dir, daemon) = wedged_daemon_with(&[("lun", holder("    $ sleep 45\n")), ("ops", ops(1))]);
     assert!(
         wait_for_log(dir.path(), "loaded:"),
         "the daemon never finished loading; log=\n{}",
         log(dir.path())
     );
     // Wedge it: a run that cannot finish, so the first interrupt starts a drain that parks.
-    let (code, _, err) = afkd(dir.path(), &["run", "lun::holder"]);
+    let (code, _, err) = afkd(dir.path(), &["run", "lun.holder"]);
     assert_eq!(code, Some(0), "the run was accepted; stderr=\n{err}");
     let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
@@ -940,17 +851,7 @@ fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
 /// host answers on every local address, `127.x` included).
 #[test]
 fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
-    let dir = v1::dir_with_config(
-        r#"
-        queue ops::heavy { parallelism 1 }
-
-        service lun::holder {
-          queue ops::heavy
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = tree("", &one_holder());
 
     for args in [
         vec!["@2001:db8::1", "queue"],
@@ -969,7 +870,7 @@ fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
                 && err.contains("no afkd daemon reachable at [2001:db8::1]:8788")
                 && err.contains("`bind` endpoint"),
             "the target reaches the dial with its default port, and a TCP miss points at the \
-             daemon's `bind` block; stderr=\n{err}"
+             daemon's endpoint (production text still says `bind`); stderr=\n{err}"
         );
         assert!(
             !err.contains("refusing unrecognized input"),
@@ -999,17 +900,7 @@ fn a_queue_at_an_unreachable_target_names_the_tcp_address() {
 /// fault the run raises when it loads that file, which names the file rather than a lane.
 #[test]
 fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
-    let dir = v1::dir_with_config(
-        r#"
-        queue ops::heavy { parallelism 1 }
-
-        service lun::holder {
-          queue ops::heavy
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
-        "#,
-    );
+    let dir = tree("", &one_holder());
 
     for flag in ["--log-format", "--managed"] {
         let args: Vec<&str> = if flag == "--log-format" {
@@ -1034,9 +925,10 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
     );
 
     // The escape hatch: a config file literally named `queue`, run by path. It is deliberately
-    // malformed, so the run refuses by *loading it* — which is the proof that the word was
-    // read as a path and not as the verb (the verb would have dialled a daemon instead).
-    let hatch = dir_with_named_config("queue", "service broken { this is not valid afkd config");
+    // malformed — in no language at all — so the run refuses by *loading it*, which is the
+    // proof that the word was read as a path and not as the verb (the verb would have dialled
+    // a daemon instead).
+    let hatch = dir_with_named_config("queue", "this is not valid afkd config\n");
     let (code, out, err) = afkd(hatch.path(), &["./queue"]);
     assert_eq!(
         code,
@@ -1055,14 +947,14 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
 
 // --- The pause: `parallelism 0` holds a lane ---------------------------------------------
 
-/// A daemon **booted** on a lane declared `parallelism 0` never grants the first run.
+/// A daemon **booted** on a lane declared `slots 0` never grants the first run.
 ///
 /// The ordering it pins is `QueueRegistry::slot`'s mint-at-1 versus `apply_parallelism`'s
 /// write of the declared width — both inside `build_first`, which returns `Ready` only after
 /// the apply, and no service thread exists in that window.
 ///
 /// **The negative assertion is guarded, and by the sharpest guard available:** after the
-/// absence window the *same live daemon* is unpaused with `afkd queue ops::heavy 1`, and the
+/// absence window the *same live daemon* is unpaused with `afkd queue ops.heavy 1`, and the
 /// marker must then appear. Same process, same config, same trigger — the only thing that
 /// changed is the lane — so the earlier absence is attributable to the pause and to nothing
 /// else. A second daemon booted at width 1 would prove less.
@@ -1073,15 +965,26 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
 #[test]
 fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
     let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 0 }
+        "",
+        &[
+            (
+                "lun",
+                r#"import "ops"
 
-        service 媒体::ingest {
-          queue ops::heavy
-          trigger interval { every "1s" }
-          run { run_cmd "touch ran.marker" }
-        }
-        "#,
+media_ingest :: service(interval) {
+  every       1s
+  queue       ops.heavy
+  description "媒体 — ingest"
+
+  on_run() {
+    $ touch ran.marker
+  }
+}
+"#
+                .to_string(),
+            ),
+            ("ops", ops(0)),
+        ],
     );
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -1099,7 +1002,7 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
     assert!(
         wait_for_log(
             dir.path(),
-            &format!("service 媒体::ingest: queued ({LANE})")
+            &format!("service lun.media_ingest: queued ({LANE})")
         ),
         "the member never came due at all; log=\n{}",
         log(dir.path())
@@ -1131,28 +1034,41 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
 /// The shape that would hang if a paused lane's waiters could not be cut: two members parked
 /// at the door of a lane that can never open, and a `SIGINT` that has to get past both. The
 /// daemon's own clean exit is the "drains" claim (`drain` asserts it), and the absent markers
-/// plus the absent `run_cmd` lines are the "no run ran" claim.
+/// plus the absent `run_cmd` narration — in the transcript and in any run log — are the "no
+/// run ran" claim.
 ///
 /// Guarded like its sibling: both members are proved to be **in the line** first, so a fixture
 /// whose runs never came due could not pass as a working pause.
 #[test]
 fn a_paused_lane_drains_on_quit_and_logs_no_run_for_the_wait() {
     let (dir, daemon) = daemon_with(
-        r#"
-        queue ops::heavy { parallelism 0 }
+        "",
+        &[
+            (
+                "lun",
+                r#"import "ops"
 
-        service 媒体::ingest {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "touch ingest.marker" }
-        }
+media_ingest :: service(manual) {
+  queue       ops.heavy
+  description "媒体 — ingest"
 
-        service lun::sidecar {
-          queue ops::heavy
-          trigger none {}
-          run { run_cmd "touch sidecar.marker" }
-        }
-        "#,
+  on_run() {
+    $ touch ingest.marker
+  }
+}
+
+sidecar :: service(manual) {
+  queue ops.heavy
+
+  on_run() {
+    $ touch sidecar.marker
+  }
+}
+"#
+                .to_string(),
+            ),
+            ("ops", ops(0)),
+        ],
     );
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -1160,7 +1076,7 @@ fn a_paused_lane_drains_on_quit_and_logs_no_run_for_the_wait() {
         log(dir.path())
     );
 
-    for service in ["媒体::ingest", "lun::sidecar"] {
+    for service in ["lun.media_ingest", "lun.sidecar"] {
         let (code, _, err) = afkd(dir.path(), &["run", service]);
         assert_eq!(
             code,
@@ -1189,6 +1105,17 @@ fn a_paused_lane_drains_on_quit_and_logs_no_run_for_the_wait() {
         !transcript.contains("run_cmd: touch"),
         "a run body ran for a wait the pause never granted; log=\n{transcript}"
     );
+    // The narration of a `$` line lives in the run's own `run.log`, so that is where a body
+    // that ran would show.
+    for service in ["lun.media_ingest", "lun.sidecar"] {
+        for run_log in run_logs(dir.path(), service) {
+            let body = std::fs::read_to_string(&run_log).unwrap_or_default();
+            assert!(
+                !body.contains("run_cmd: touch"),
+                "a run body ran for a wait the pause never granted; {run_log:?}:\n{body}"
+            );
+        }
+    }
     assert!(
         !transcript.contains("crashed"),
         "a cut wait faulted its service; log=\n{transcript}"

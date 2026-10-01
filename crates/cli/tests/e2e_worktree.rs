@@ -1,6 +1,6 @@
-//! End-to-end test of `in_worktree` **isolation** through the real binary
-//! (ADR-0015 §3): a `run_cmd` that writes a file behaves completely differently
-//! depending solely on whether it is wrapped in `in_worktree` — inside, the
+//! End-to-end test of `with git.worktree` **isolation** through the real binary
+//! (ADR-0015 §3): a `$` line that writes a file behaves completely differently
+//! depending solely on whether it is wrapped in `with git.worktree` — inside, the
 //! write lands in a throwaway worktree copy under `.afkd/worktrees/<token>/`
 //! and is torn down; outside, it lands in the real checkout.
 //!
@@ -11,12 +11,12 @@ mod common;
 
 use common::*;
 
-/// T7 — a write inside `in_worktree HEAD` does not leak into the main checkout,
-/// while a sibling write *outside* the block does.
+/// T7 — a write inside `with git.worktree("HEAD")` does not leak into the main
+/// checkout, while a sibling write *outside* the block does.
 ///
-/// The guarded `on_trigger`:
+/// The guarded `on_run`:
 ///   - writes `outside.txt` in the service root (the real checkout),
-///   - writes `leaked.txt` inside `in_worktree HEAD { … }` (the copy),
+///   - writes `leaked.txt` inside `with git.worktree("HEAD") { … }` (the copy),
 ///   - touches the `done.marker` sentinel last.
 ///
 /// Because the marker is only reached after the worktree block returns, its
@@ -25,27 +25,29 @@ use common::*;
 ///   - `outside.txt` IS present in the main checkout,
 ///   - `leaked.txt` is NOT — it only ever existed inside the (now-removed) copy.
 #[test]
-fn in_worktree_writes_do_not_leak_into_the_main_checkout() {
+fn git_worktree_writes_do_not_leak_into_the_main_checkout() {
     if !git_available() {
-        eprintln!("SKIP e2e_worktree: `git` not found on PATH (the deterministic afkd-engine in_worktree unit tests remain the proof).");
+        eprintln!("SKIP e2e_worktree: `git` not found on PATH (the deterministic afkd-engine git.worktree unit tests remain the proof).");
         return;
     }
 
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo outside > outside.txt"
-              in_worktree HEAD {
-                run_cmd "echo leaked > leaked.txt"
-              }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo outside > outside.txt
+      with git.worktree("HEAD") {
+        $ echo leaked > leaked.txt
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
     git_init_repo(dir.path());
 
@@ -59,6 +61,6 @@ fn in_worktree_writes_do_not_leak_into_the_main_checkout() {
     );
     assert!(
         !dir.path().join("leaked.txt").exists(),
-        "the write inside `in_worktree` stayed in the throwaway copy and was torn down"
+        "the write inside `with git.worktree` stayed in the throwaway copy and was torn down"
     );
 }

@@ -99,42 +99,11 @@ const SUB_HEARTBEAT: Duration = Duration::from_millis(700);
 /// a teardown taken *inside* the window has to land in.
 const CHECK_DELAY: Duration = Duration::from_secs(6);
 
-/// A home whose `daemon.afkd` is `package main`, importing each package in `packages` and then
-/// `main` verbatim (which may open with its own plugin imports), with each package written to
-/// `<pkg>/<pkg>.afkd` under its `package` line — the shape every dashboard group takes, since a
-/// v2 group is its package (lang-v2 §3.6).
-fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> tempfile::TempDir {
-    let dir = dir_with_config("");
-    write_tree(dir.path(), main, packages);
-    dir
-}
-
 /// Rewrite the tree [`dir_with_tree`] seeded, the edit a Ctrl-R reload test makes. A package
 /// dropped from `packages` stays on disk but is no longer imported, so it no longer loads
 /// (lang-v2 §3.4).
 fn rewrite_tree(dir: &std::path::Path, main: &str, packages: &[(&str, &str)]) {
     write_tree(dir, main, packages);
-}
-
-/// The one body behind [`dir_with_tree`] and [`rewrite_tree`].
-fn write_tree(dir: &std::path::Path, main: &str, packages: &[(&str, &str)]) {
-    let imports: String = packages
-        .iter()
-        .map(|(pkg, _)| format!("import \"{pkg}\"\n"))
-        .collect();
-    let gap = if imports.is_empty() { "" } else { "\n" };
-    std::fs::write(
-        daemon_afkd(dir),
-        format!("package main\n\n{imports}{gap}{main}"),
-    )
-    .expect("write daemon.afkd");
-    for (pkg, body) in packages {
-        write_sibling(
-            dir,
-            &format!("{pkg}/{pkg}.afkd"),
-            &format!("package {pkg}\n\n{body}"),
-        );
-    }
 }
 
 /// An idle hourly interval service `name` running `$ true` — it arms, settles `Idle` and never

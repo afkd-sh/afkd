@@ -1,11 +1,11 @@
 //! End-to-end **environment-binding** tests through the real binary for the
 //! service-level `env { … }` baseline (ADR-0023) — the one binding surface not yet
-//! exercised end-to-end (`in_env`'s step-scoped form is already in `e2e_steps.rs`).
+//! exercised end-to-end (`with env.vars`'s scoped form is already in `e2e_steps.rs`).
 //!
-//! The first test proves the service-level baseline reaches a spawned `run_cmd`'s
-//! environment; the second pins the precedence + scoping contract: a step-scoped
-//! `in_env` shadows the baseline for the wrapped region only, and the baseline is
-//! restored for a `run_cmd` after the block.
+//! The first test proves the service-level baseline reaches a spawned `$` line's
+//! environment; the last pins the precedence + scoping contract: a scoped
+//! `with env.vars` shadows the baseline for the wrapped region only, and the baseline is
+//! restored for a `$` line after the block.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms from `common`, so
 //! assertions are invariant to how many times the interval runs.
@@ -14,25 +14,27 @@ mod common;
 
 use common::*;
 
-/// A service-level `env { K "v" }` baseline is visible to an `on_trigger`
-/// `run_cmd` that echoes `$K`: the baseline reaches the spawned process's
+/// A service-level `env { K: "v" }` baseline is visible to an `on_run`
+/// `$` line that echoes `$K`: the baseline reaches the spawned process's
 /// environment e2e (the engine seam covers it via doubles; this proves it through
 /// the whole binary).
 #[test]
-fn service_level_env_baseline_reaches_run_cmd() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          env { GREETING "hello" }
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "printf '%s' \"$GREETING\" > env.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+fn service_level_env_baseline_reaches_a_command() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+  env   { GREETING: "hello" }
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ printf '%s' "$GREETING" > env.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -41,32 +43,34 @@ fn service_level_env_baseline_reaches_run_cmd() {
     assert_eq!(
         read_trimmed(dir.path(), "env.txt"),
         "hello",
-        "the service-level env baseline reached the spawned run_cmd's environment"
+        "the service-level env baseline reached the spawned command's environment"
     );
 }
 
-/// `AFKD_SCRATCH_DIR` is exported to a spawned `run_cmd` for a keyless trigger kind
+/// `AFKD_SCRATCH_DIR` is exported to a spawned `$` line for a keyless trigger kind
 /// (here `interval`), and names a directory that really exists on disk (ADR-0050 §5).
 /// Before this feature only the four vendor triggers set it, so `$AFKD_SCRATCH_DIR`
 /// expanded to the empty string on an interval service — `test -d ""` was false and
 /// no `ok.marker` was written. This is the whole-binary proof of the central export.
 #[test]
-fn scratch_dir_exported_to_run_cmd_on_interval() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "printf '%s' \"$AFKD_SCRATCH_DIR\" > scratch.txt"
-              if run_cmd "test -d \"$AFKD_SCRATCH_DIR\"" {
-                run_cmd "touch ok.marker"
-              }
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+fn scratch_dir_exported_to_a_command_on_interval() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ printf '%s' "$AFKD_SCRATCH_DIR" > scratch.txt
+      if sh("test -d \"$AFKD_SCRATCH_DIR\"").ok {
+        $ touch ok.marker
+      }
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -79,7 +83,7 @@ fn scratch_dir_exported_to_run_cmd_on_interval() {
     let scratch = read_trimmed(dir.path(), "scratch.txt");
     assert!(
         !scratch.is_empty(),
-        "AFKD_SCRATCH_DIR reached the spawned run_cmd's environment (non-empty)"
+        "AFKD_SCRATCH_DIR reached the spawned command's environment (non-empty)"
     );
     // The exported value is relative to the run's working dir (that is where the
     // `test -d` above resolved it); resolve it the same way to confirm on the host.
@@ -89,28 +93,30 @@ fn scratch_dir_exported_to_run_cmd_on_interval() {
     );
 }
 
-/// A step-scoped `in_env` shadows the service `env` baseline for the wrapped region
-/// only: a `run_cmd` inside the block sees the override, and a `run_cmd` *after* the
+/// A scoped `with env.vars` shadows the service `env` baseline for the wrapped region
+/// only: a `$` line inside the block sees the override, and a `$` line *after* the
 /// block sees the restored baseline. Pins the precedence + scope-restoration
 /// contract concretely through the whole binary.
 #[test]
-fn step_in_env_overrides_service_env_baseline() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          env { GREETING "service" }
-          trigger interval { every 100ms }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              in_env { GREETING "step" } {
-                run_cmd "printf '%s' \"$GREETING\" > inside.txt"
-              }
-              run_cmd "printf '%s' \"$GREETING\" > outside.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+fn with_env_vars_overrides_service_env_baseline() {
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(interval) {
+  every 100ms
+  env   { GREETING: "service" }
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      with env.vars({ GREETING: "step" }) {
+        $ printf '%s' "$GREETING" > inside.txt
+      }
+      $ printf '%s' "$GREETING" > outside.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let out = run_observing(dir.path(), DONE);
@@ -119,11 +125,11 @@ fn step_in_env_overrides_service_env_baseline() {
     assert_eq!(
         read_trimmed(dir.path(), "inside.txt"),
         "step",
-        "in_env shadows the service baseline for the wrapped region"
+        "with env.vars shadows the service baseline for the wrapped region"
     );
     assert_eq!(
         read_trimmed(dir.path(), "outside.txt"),
         "service",
-        "the service baseline is restored for a run_cmd after the in_env block"
+        "the service baseline is restored for a command after the with env.vars block"
     );
 }

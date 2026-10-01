@@ -34,22 +34,23 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// drives on purpose.
 const PASSWORD: &str = "s3cret";
 
-/// The config both arms of the parity case check — one agent whose worker declares the
-/// `claude` executable and a bundled skill, which in turn declares that skill's own host tool.
-/// Realistic rather than minimal: three probes across two kinds means the compared bytes carry
-/// the renderer's aligned label/target/detail columns — rows of unequal label width, one with
-/// a `→` target and two without — rather than one trivial line.
-const CONFIG_BODY: &str = r#"
-        agent poster {
-          worker claude {
-            model  opus
-            skills telegram
-          }
-        }
-        service lunchbox::develop {
-          trigger interval { every 1h }
-          run { run_agent poster }
-        }
+/// The `lunchbox` package both arms of the parity case check — one `claude` agent, which
+/// declares the `claude` executable, carrying a bundled skill, which in turn declares that
+/// skill's own host tool. Realistic rather than minimal: three probes across two kinds means
+/// the compared bytes carry the renderer's aligned label/target/detail columns — rows of
+/// unequal label width, one with a `→` target and two without — rather than one trivial line.
+const LUNCHBOX: &str = r#"poster :: agent(claude) {
+  model  "opus"
+  skills [ "telegram" ]
+}
+
+develop :: service(interval) {
+  every 1h
+
+  on_run() {
+    poster <- "post it"
+  }
+}
 "#;
 
 /// A free loopback port, taken by binding `:0` and releasing it (the `e2e_top.rs` idiom).
@@ -60,23 +61,21 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-/// [`CONFIG_BODY`] behind a password-gated TCP `bind` on `port` — the daemon side.
-fn daemon_config(port: u16) -> String {
-    format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password "{PASSWORD}"
-        }}
-        {CONFIG_BODY}
-        "#
-    )
+/// The entry's `daemon { }` block binding the TCP endpoint on `port` behind `password`
+/// (`none` or a quoted secret).
+fn daemon_block(port: u16, password: &str) -> String {
+    format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password {password}\n}}\n")
 }
 
-/// Start a daemon on a fresh home holding `config` with `PATH` pinned to `bin`, and wait for
-/// its control socket **and** its TCP endpoint.
-fn daemon_with(config: &str, bin: &std::path::Path) -> (tempfile::TempDir, Daemon) {
-    let dir = v1::dir_with_config(config);
+/// [`LUNCHBOX`] behind a password-gated TCP `listen` on `port` — the daemon side's `main`.
+fn daemon_config(port: u16) -> String {
+    daemon_block(port, &format!("\"{PASSWORD}\""))
+}
+
+/// Start a daemon on a fresh home holding `main` and the [`LUNCHBOX`] package with `PATH`
+/// pinned to `bin`, and wait for its control socket **and** its TCP endpoint.
+fn daemon_with(main: &str, bin: &std::path::Path) -> (tempfile::TempDir, Daemon) {
+    let dir = dir_with_tree(main, &[("lunchbox", LUNCHBOX)]);
     let daemon = spawn_headless_with_env(dir.path(), &[], &[("PATH", &bin.display().to_string())]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -136,7 +135,7 @@ fn drain(daemon: Daemon) {
     );
 }
 
-/// A bin dir holding an executable stub for each tool [`CONFIG_BODY`] declares — the agent's
+/// A bin dir holding an executable stub for each tool [`LUNCHBOX`] declares — the agent's
 /// `claude` and the bundled skill's `python3` — each answering its `--version`-class probe with
 /// a **fixed** line.
 fn stub_bin_dir() -> tempfile::TempDir {
@@ -166,7 +165,7 @@ fn empty_bin_dir() -> tempfile::TempDir {
 /// on the same code — once with the stub on `PATH` (both ready, 0) and once with an empty bin
 /// dir (both not ready, 3).
 ///
-/// The client home carries only a `top { password }`: it holds no copy of the daemon's config
+/// The client home carries only a `top.afkd` password: it holds no copy of the daemon's config
 /// and never reads one, so nothing it prints can have come off a local file. Comparing two
 /// **real process outputs** rather than either against a literal is what makes the assertion
 /// about parity rather than about today's wording.
@@ -185,7 +184,7 @@ fn a_remote_doctor_matches_a_local_doctor_of_the_same_config() {
         // PATH — the same host, so every row is answering the same question.
         let (local_code, local_out, local_err) = afkd(dir.path(), bin.path(), &["doctor"]);
         // …and the remote one, from a home that knows only the endpoint's password.
-        let client = v1::dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
+        let client = client_home(Some(PASSWORD));
         let (remote_code, remote_out, remote_err) = afkd(
             client.path(),
             bin.path(),
@@ -238,11 +237,15 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
     let port = free_loopback_port();
     let (_dir, daemon) = daemon_with(&daemon_config(port), stub.path());
 
-    // The client's home: the same config (so its local pass asks the same question) plus the
-    // endpoint's password. It binds nothing — only the daemon does.
-    let client = v1::dir_with_config(&format!(
-        "top {{\n  password \"{PASSWORD}\"\n}}\n{CONFIG_BODY}"
-    ));
+    // The client's home: the same package (so its local pass asks the same question) plus
+    // the endpoint's password in its `top.afkd`. It binds nothing — its `main` declares no
+    // endpoint, and only the daemon runs.
+    let client = dir_with_tree("", &[("lunchbox", LUNCHBOX)]);
+    write_sibling(
+        client.path(),
+        "top.afkd",
+        &format!("password \"{PASSWORD}\"\n"),
+    );
 
     let (local_code, local_out, _) = afkd(client.path(), empty.path(), &["doctor"]);
     assert_eq!(
@@ -280,16 +283,16 @@ fn a_remote_doctor_probes_the_daemons_host_not_the_clients() {
 
 // --- A remote doctor answers for the daemon's config, not one the client names -------
 
-/// `afkd @orion doctor some.conf` is a usage refusal naming the positional, with the `→` line
+/// `afkd @orion doctor some.afkd` is a usage refusal naming the positional, with the `→` line
 /// that says why a path which works locally does not here. Refused by the parser, so no daemon
 /// is needed and nothing is ever dialled — asserted at the process level, since the route-level
 /// assertion lives in `args.rs` and neither proves the other.
 #[test]
 fn a_targeted_doctor_refuses_a_positional_at_the_process_level() {
-    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = dir_with_config(NEUTRAL);
     for args in [
-        vec!["@orion", "doctor", "some.conf"],
-        vec!["doctor", "some.conf", "@orion"],
+        vec!["@orion", "doctor", "some.afkd"],
+        vec!["doctor", "some.afkd", "@orion"],
     ] {
         let out = run_subcommand_args(dir.path(), &args);
         let err = String::from_utf8_lossy(&out.stderr);
@@ -300,7 +303,7 @@ fn a_targeted_doctor_refuses_a_positional_at_the_process_level() {
             args.join(" ")
         );
         assert!(
-            err.contains("refusing unrecognized input: some.conf"),
+            err.contains("refusing unrecognized input: some.afkd"),
             "the refusal names the positional; stderr=\n{err}"
         );
         assert!(
@@ -316,12 +319,8 @@ fn a_targeted_doctor_refuses_a_positional_at_the_process_level() {
 
     // …and the local grammar is untouched: with no target the positional is still `doctor`'s
     // own `[PATH]`, so this refusal cannot have been bought by breaking the local arm.
-    let named = dir.path().join("named.conf");
-    std::fs::write(
-        &named,
-        "service noop { trigger none {}; run { run_cmd \"true\" } }\n",
-    )
-    .expect("write a second config");
+    let named = dir.path().join("named.afkd");
+    std::fs::write(&named, NEUTRAL).expect("write a second config");
     let out = run_subcommand_args(dir.path(), &["doctor", &named.display().to_string()]);
     assert_eq!(
         out.status.code(),
@@ -340,7 +339,7 @@ fn a_targeted_doctor_refuses_a_positional_at_the_process_level() {
 /// accidentally reach a daemon a developer happens to be running on this machine.
 #[test]
 fn a_remote_doctor_at_an_unreachable_daemon_exits_one_and_prints_no_report() {
-    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = dir_with_config(NEUTRAL);
     let (code, out, err) = afkd(dir.path(), dir.path(), &["@2001:db8::1", "doctor"]);
     assert_eq!(code, Some(1), "an unreachable daemon fails at the dial");
     assert_ne!(
@@ -370,20 +369,8 @@ fn a_remote_doctor_at_an_unreachable_daemon_exits_one_and_prints_no_report() {
 fn an_unauthenticated_endpoint_refuses_a_remote_doctor_but_not_a_remote_status() {
     let stub = stub_bin_dir();
     let port = free_loopback_port();
-    let (_dir, daemon) = daemon_with(
-        &format!(
-            r#"
-            bind {{
-              listen "127.0.0.1:{port}"
-              password none
-            }}
-            {CONFIG_BODY}
-            "#
-        ),
-        stub.path(),
-    );
-    let client =
-        v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let (_dir, daemon) = daemon_with(&daemon_block(port, "none"), stub.path());
+    let client = client_home(None);
     let target = format!("@127.0.0.1:{port}");
 
     let (code, out, err) = afkd(client.path(), stub.path(), &[&target, "doctor"]);
@@ -407,7 +394,7 @@ fn an_unauthenticated_endpoint_refuses_a_remote_doctor_but_not_a_remote_status()
         "the open endpoint still answers `status`; stderr=\n{err}"
     );
     assert!(
-        out.contains("lunchbox::develop"),
+        out.contains("lunchbox.develop"),
         "…with the daemon's own services; stdout=\n{out}"
     );
 

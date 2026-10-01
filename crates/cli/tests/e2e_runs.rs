@@ -30,19 +30,21 @@ const BUDGET: Duration = Duration::from_secs(10);
 
 /// The service the fixtures run — **qualified**, as the daemon really knows one, so the name
 /// survives the argv, the wire and the listing in one piece.
-const SVC: &str = "lunchbox::develop";
+const SVC: &str = "lunchbox.develop";
 
 /// Its on-disk segment: the spelling the `SERVICE` column prints, since `name_segment` is not
-/// reversible and the listing has no config to decode against.
+/// reversible and the listing has no config to decode against. A v2 identity is already
+/// `pkg.name`, so the two spell alike; the tests still read the column through this name.
 const SEGMENT: &str = "lunchbox.develop";
 
 /// The one command the run executes, and so the label its persisted tree carries — the
 /// needle that proves a traced run is *this* run rather than any tree at all.
 const RUN_CMD: &str = "sleep 0.05";
 
-/// Start a daemon on a fresh home holding `config`, and wait for its control socket.
-fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = v1::dir_with_config(config);
+/// Start a daemon on a fresh home holding the tree `main` + `packages` ([`dir_with_tree`]), and
+/// wait for its control socket.
+fn daemon_with(main: &str, packages: &[(&str, &str)]) -> (tempfile::TempDir, Daemon) {
+    let dir = dir_with_tree(main, packages);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
         wait_for(&socket_path(dir.path()), BUDGET),
@@ -62,11 +64,10 @@ fn afkd(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String, String) {
     )
 }
 
-/// The **last** stderr line of an invocation — the diagnostic itself. `runs` reads
-/// `afkd.conf` for its client `top { }` defaults exactly as `status` and `top` do, but that
-/// read is quiet: this fixture's `password none` warning belongs to the config commands, so
-/// the diagnostic is the only line today, and reading the last one keeps the assertion on the
-/// reason.
+/// The **last** stderr line of an invocation — the diagnostic itself. `runs` reads the
+/// client's `top.afkd` defaults exactly as `status` and `top` do, but that read is quiet: this
+/// fixture's `password none` warning belongs to the config commands, so the diagnostic is the
+/// only line today, and reading the last one keeps the assertion on the reason.
 fn reason(stderr: &str) -> &str {
     stderr.lines().next_back().unwrap_or_default()
 }
@@ -98,22 +99,29 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-/// The one-run fixture: a TCP endpoint and one autostart service on an hour-long interval (so
-/// it arms, settles idle and never runs by itself). The bare-word `password none` is the
-/// endpoint's explicit auth opt-out (ADR-0060 §6): without it a TCP `bind` is fail-closed and
-/// never binds at all.
-fn one_run_config(port: u16) -> String {
-    format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password none
-        }}
-        service {SVC} {{
-          trigger interval {{ every 1h }}
-          run {{ run_cmd "sh -c '{RUN_CMD}'" }}
-        }}
-        "#
+/// The one-run fixture: a TCP endpoint in `main`, and one autostart service `develop` in the
+/// `lunchbox` package on an hour-long interval (so it arms, settles idle and never runs by
+/// itself). The bare-word `password none` is the endpoint's explicit auth opt-out (ADR-0060
+/// §6): without it a TCP `listen` is fail-closed and never binds at all.
+fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
+    daemon_with(
+        &format!(
+            "daemon {{
+  listen   \"127.0.0.1:{port}\"\n  password none\n}}\n"
+        ),
+        &[(
+            "lunchbox",
+            &format!(
+                r#"develop :: service(interval) {{
+  every 1h
+
+  on_run() {{
+    $ {RUN_CMD}
+  }}
+}}
+"#
+            ),
+        )],
     )
 }
 
@@ -182,7 +190,7 @@ fn scrape_pair(stdout: &str) -> (String, String) {
 #[test]
 fn runs_lists_narrows_and_refuses_an_unknown_service() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     run_service_once(dir.path());
 
     // Bare: every service with a corpus, under the documented header.
@@ -214,11 +222,11 @@ fn runs_lists_narrows_and_refuses_an_unknown_service() {
     assert_eq!(scrape_pair(&by_segment), scrape_pair(&narrowed));
 
     // An unknown service is a reason on stderr and exit 1, never an empty table.
-    let (code, out, err) = afkd(dir.path(), &["runs", "lunchbox::absent"]);
+    let (code, out, err) = afkd(dir.path(), &["runs", "lunchbox.absent"]);
     assert_eq!(code, Some(1), "an unknown service exits 1; stdout=\n{out}");
     assert!(out.is_empty(), "nothing is printed to stdout: {out:?}");
     assert!(
-        reason(&err).starts_with("afkd runs: no runs recorded for lunchbox::absent"),
+        reason(&err).starts_with("afkd runs: no runs recorded for lunchbox.absent"),
         "the reason names the service as typed: {err:?}"
     );
 
@@ -226,14 +234,14 @@ fn runs_lists_narrows_and_refuses_an_unknown_service() {
 }
 
 /// One corpus, every spelling: a name's identity ignores case, so `afkd runs` and
-/// `afkd trace` reach the very same run dir whether the operand is the qualified name, the
-/// on-disk segment, or either of those shouted. Driven against a real daemon's real corpus,
+/// `afkd trace` reach the very same run dir whether the operand is the qualified name (which is
+/// also the on-disk segment), shouted, or title-cased. Driven against a real daemon's real corpus,
 /// because the point is that the *writer* and the *readers* fold identically — a reader that
 /// folded differently would list nothing and be indistinguishable from an empty corpus.
 #[test]
 fn runs_and_trace_reach_one_corpus_from_every_spelling() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     run_service_once(dir.path());
 
     let (_, canonical, err) = afkd(dir.path(), &["runs", SVC]);
@@ -243,11 +251,7 @@ fn runs_and_trace_reach_one_corpus_from_every_spelling() {
     // reversible, so the table cannot spell the authored name).
     assert_eq!(service, SEGMENT);
 
-    for spelling in [
-        SVC.to_uppercase(),
-        SEGMENT.to_uppercase(),
-        "Lunchbox::Develop".to_string(),
-    ] {
+    for spelling in [SVC.to_uppercase(), "Lunchbox.Develop".to_string()] {
         let (code, out, err) = afkd(dir.path(), &["runs", &spelling]);
         assert_eq!(code, Some(0), "`{spelling}` did not list; stderr=\n{err}");
         assert_eq!(
@@ -266,10 +270,10 @@ fn runs_and_trace_reach_one_corpus_from_every_spelling() {
     }
 
     // A name that folds to nothing is still a reason, quoting what was typed.
-    let (code, out, err) = afkd(dir.path(), &["runs", "LUNCHBOX::ABSENT"]);
+    let (code, out, err) = afkd(dir.path(), &["runs", "LUNCHBOX.ABSENT"]);
     assert_eq!(code, Some(1), "stdout=\n{out}");
     assert!(
-        reason(&err).starts_with("afkd runs: no runs recorded for LUNCHBOX::ABSENT"),
+        reason(&err).starts_with("afkd runs: no runs recorded for LUNCHBOX.ABSENT"),
         "the reason names the service as typed: {err:?}"
     );
 
@@ -281,11 +285,11 @@ fn runs_and_trace_reach_one_corpus_from_every_spelling() {
 #[test]
 fn a_service_whose_dirs_recorded_no_run_lists_nothing() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     run_service_once(dir.path());
 
     // Two dirs a real corpus grows that are **not** runs, planted beside the real run: the
-    // `init`/`cleanup` lifecycle dir a reload of a sandboxed service persists (a lone `sandbox`
+    // `on_start`/`on_stop` lifecycle dir a reload of a sandboxed service persists (a lone `sandbox`
     // open/close), and the trace-less arming dir a service mints before it has run anything.
     // Both are stamped after the real run, so a reader that capped before filtering would list
     // this service as empty.
@@ -295,7 +299,7 @@ fn a_service_whose_dirs_recorded_no_run_lists_nothing() {
     std::fs::write(
         wrapper.join("trace.jsonl"),
         "{\"ev\":\"opened\",\"id\":1,\"parent\":null,\"kind\":\"sandbox\",\
-         \"label\":\"lunchbox::sandbox\",\"detail\":\"\",\"at\":\"260905 11:00:00.000\"}\n\
+         \"label\":\"lunchbox.sandbox\",\"detail\":\"\",\"at\":\"260905 11:00:00.000\"}\n\
          {\"ev\":\"closed\",\"id\":1,\"status\":\"ok\",\"elapsed_ms\":4}\n",
     )
     .expect("write the lifecycle trace");
@@ -315,12 +319,12 @@ fn a_service_whose_dirs_recorded_no_run_lists_nothing() {
 
     // Named, it is a reason of its own — distinct from "no such service", because the
     // difference matters: the dirs are there and none of them is a run.
-    let (code, out, err) = afkd(dir.path(), &["runs", "lunchbox::lifecycle"]);
+    let (code, out, err) = afkd(dir.path(), &["runs", "lunchbox.lifecycle"]);
     assert_eq!(code, Some(1), "stdout=\n{out}");
     assert!(out.is_empty(), "{out:?}");
     assert_eq!(
         reason(&err),
-        "afkd runs: lunchbox::lifecycle has run dirs, but none recorded a run",
+        "afkd runs: lunchbox.lifecycle has run dirs, but none recorded a run",
         "{err:?}"
     );
 
@@ -332,7 +336,7 @@ fn a_service_whose_dirs_recorded_no_run_lists_nothing() {
 #[test]
 fn a_listed_pair_is_a_trace_argument() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     run_service_once(dir.path());
 
     let (_, out, _) = afkd(dir.path(), &["runs", SVC]);
@@ -357,14 +361,12 @@ fn a_listed_pair_is_a_trace_argument() {
 #[test]
 fn a_remotely_listed_pair_is_a_trace_argument() {
     let port = free_loopback_port();
-    let (dir, daemon) = daemon_with(&one_run_config(port));
+    let (dir, daemon) = one_run_daemon(port);
     run_service_once(dir.path());
 
     // A second home: no daemon, no corpus of its own — so every cell below can only have
     // crossed the wire.
-    let client = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    let client = client_home(None);
     let endpoint = format!("127.0.0.1:{port}");
     let (code, out, err) = afkd(client.path(), &[&format!("@{endpoint}"), "runs", SVC]);
     assert_eq!(code, Some(0), "a reachable daemon exits 0; stderr=\n{err}");
@@ -416,9 +418,7 @@ fn a_home_with_no_run_corpus_answers_a_reason() {
     // No daemon has ever run here, so the state dir holds no `runs/` at all. The command says
     // so, naming the path it looked at, and exits 1 with nothing on stdout — the one shape it
     // refuses to print is a header with no rows under it.
-    let dir = v1::dir_with_config(
-        "service placeholder {\n  trigger none {}\n  run { run_cmd \"true\" }\n}\n",
-    );
+    let dir = dir_with_config(NEUTRAL);
     let (code, out, err) = afkd(dir.path(), &["runs"]);
     assert_eq!(code, Some(1), "stdout=\n{out}");
     assert!(out.is_empty(), "no table is printed: {out:?}");

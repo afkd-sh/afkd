@@ -1,7 +1,7 @@
 //! End-to-end **trigger → agent → skill** pipeline tests: the one seam the rest of
 //! the suite proves only in halves. `e2e_skills.rs` drives a bundled skill
 //! *standalone*; the engine's fake-`Worker` unit tests (`interp-seam`) exercise
-//! `run_agent` in-process. Nothing else spawns the real binary and watches a trigger
+//! agent sends in-process. Nothing else spawns the real binary and watches a trigger
 //! **run an agent that runs to completion and, through that agent, reaches a skill** —
 //! because every runtime-registered worker provider spawns a real vendor binary (here
 //! `claude`) the hermetic suite must never invoke.
@@ -11,7 +11,7 @@
 //! The default worker program is the literal `"claude"`, resolved by `PATH` through
 //! the shared spawn chokepoint (`crates/claude/src/worker.rs`); there is no DSL/config
 //! knob to change it, and a `#[cfg(test)]` worker kind is not compiled into the spawned
-//! binary. So the only hermetic way to redirect `run_agent` through the real binary is
+//! binary. So the only hermetic way to redirect an agent send through the real binary is
 //! to place a fake `claude` first on the child's `PATH`. The stub answers `--version`
 //! (the readiness-probe contract), runs the bundled `telegram/send_message.py` skill
 //! against the loopback bot with the env the daemon's own environment carries, then
@@ -37,7 +37,7 @@ use common::loopback::Loopback;
 use common::*;
 
 /// The terminal `claude` result envelope the stub prints on stdout — the same
-/// literal `classify` maps to `Finished`, so `run_agent` proceeds to the next step.
+/// literal `classify` maps to `Finished`, so the send proceeds to the next step.
 const SUCCESS_ENVELOPE: &str =
     r#"{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}"#;
 
@@ -54,20 +54,25 @@ fn bot() -> Loopback {
         .start()
 }
 
-/// The config for an interval-triggered service rooted at `dir` whose `run` body is
-/// `body`, around a top-level `agent poster` (a `worker claude` the PATH stub stands in
-/// for).
+/// The config for an interval-triggered service rooted at `dir` whose `on_run` body is
+/// `body` (already indented for the slot), beside a `poster :: agent(claude)` the PATH stub
+/// stands in for.
 fn pipeline_config(dir: &Path, body: &str) -> String {
     format!(
-        r#"
-        agent poster {{ worker claude {{ }} }}
+        r#"package main
 
-        service worker {{
-          work_dir "{root}"
-          trigger interval {{ every 100ms }}
-          run {{ {body} }}
-        }}
-        "#,
+poster :: agent(claude) {{
+  timeout 5m
+}}
+
+worker :: service(interval) {{
+  every    100ms
+  work_dir "{root}"
+
+  on_run() {{
+{body}  }}
+}}
+"#,
         root = dir.display(),
     )
 }
@@ -75,8 +80,8 @@ fn pipeline_config(dir: &Path, body: &str) -> String {
 /// A controlled `$HOME`/root tempdir seeded with a pipeline config built from its own
 /// path (so markers/artifacts land in the service root).
 fn dir_for_pipeline(body: &str) -> tempfile::TempDir {
-    let dir = v1::dir_with_config("placeholder");
-    std::fs::write(v1::main_conf(dir.path()), pipeline_config(dir.path(), body))
+    let dir = dir_with_config("");
+    std::fs::write(daemon_afkd(dir.path()), pipeline_config(dir.path(), body))
         .expect("write pipeline config");
     dir
 }
@@ -144,25 +149,28 @@ fn run_pipeline(
     out
 }
 
-/// The sentinel-guarded body that runs the agent then touches the completion marker.
-/// The marker is touched **after** `run_agent` returns, so once it exists the agent
+/// The sentinel-guarded body that sends to the agent then touches the completion marker.
+/// The marker is touched **after** the send returns, so once it exists the agent
 /// (and thus the skill's message POST) has completed. Only the first run does work.
-const RUN_AGENT_BODY: &str =
-    r#"if run_cmd "test ! -f done.marker" { run_agent poster; run_cmd "touch done.marker" }"#;
+const SEND_BODY: &str = r#"    if sh("test ! -f done.marker").ok {
+      poster <- "post the reply"
+      $ touch done.marker
+    }
+"#;
 
-/// Run → `run_agent` → skill → bot write, end to end. The interval runs, the
-/// `run` body runs `run_agent poster`, and the stubbed agent reaches `send_message.py`,
+/// Run → agent send → skill → bot write, end to end. The interval runs, the
+/// `on_run` body sends to `poster`, and the stubbed agent reaches `send_message.py`,
 /// which POSTs the message. Asserts the message landed (the POST body) — proving the
 /// whole chain through the real binary.
 #[test]
-fn trigger_run_runs_agent_that_reaches_a_skill() {
+fn trigger_run_sends_to_an_agent_that_reaches_a_skill() {
     if !python3_available() {
         eprintln!("skipping: python3 not available");
         return;
     }
     let bot = bot();
     let stub = stub_claude_dir(MESSAGE);
-    let dir = dir_for_pipeline(RUN_AGENT_BODY);
+    let dir = dir_for_pipeline(SEND_BODY);
 
     let out = run_pipeline(dir.path(), stub.path(), &bot, DONE);
 
@@ -174,18 +182,23 @@ fn trigger_run_runs_agent_that_reaches_a_skill() {
 }
 
 /// `Finished → Proceed` flows through the whole binary: the step **after**
-/// `run_agent` runs. The body writes `after.txt` between `run_agent` and the marker;
-/// its content only appears if `run_agent` proceeded (a fault would abort the body
-/// before it). The runtime counterpart to the engine's `run_agent_finished_proceeds`.
+/// the send runs. The body writes `after.txt` between the send and the marker;
+/// its content only appears if the send proceeded (a fault would abort the body
+/// before it). The runtime counterpart to the engine's finished-send-proceeds tests.
 #[test]
-fn run_agent_runs_to_completion_and_the_sequence_proceeds() {
+fn an_agent_send_runs_to_completion_and_the_sequence_proceeds() {
     if !python3_available() {
         eprintln!("skipping: python3 not available");
         return;
     }
     let bot = bot();
     let stub = stub_claude_dir(MESSAGE);
-    let body = r#"if run_cmd "test ! -f done.marker" { run_agent poster; run_cmd "echo proceeded > after.txt"; run_cmd "touch done.marker" }"#;
+    let body = r#"    if sh("test ! -f done.marker").ok {
+      poster <- "post the reply"
+      $ echo proceeded > after.txt
+      $ touch done.marker
+    }
+"#;
     let dir = dir_for_pipeline(body);
 
     let out = run_pipeline(dir.path(), stub.path(), &bot, DONE);
@@ -194,7 +207,7 @@ fn run_agent_runs_to_completion_and_the_sequence_proceeds() {
     assert_eq!(
         read_trimmed(dir.path(), "after.txt"),
         "proceeded",
-        "the step after run_agent ran (Finished → Proceed through the binary)"
+        "the step after the send ran (Finished → Proceed through the binary)"
     );
     assert!(
         bot.saw_body("POST", "/sendMessage", &format!("text={MESSAGE}")),

@@ -1,7 +1,7 @@
 //! End-to-end tests for the **shipped `@examples/web_ui` companion example** — the one
 //! thing in the repo that exercises the whole plugin path at once: a real companion,
-//! installed under a scoped name, named in a config, run by the daemon, serving a page
-//! that drives the daemon.
+//! installed under a scoped name, configured by its settings file, run by the daemon,
+//! serving a page that drives the daemon.
 //!
 //! `e2e_install.rs` drives the verbs that place a tree and `e2e_companion.rs` drives the
 //! supervisor that runs one; this suite is the shipped example on top of both. Everything
@@ -108,43 +108,59 @@ fn skill_field_tables() -> Vec<Vec<String>> {
 
 // --- the fixtures ------------------------------------------------------------------
 
-/// Two services the page has to render.
+/// The services the page has to render: `main`'s two, beside the `ops` package's one
+/// ([`OPS`]).
 ///
-/// The busy one is **namespaced and wide-glyph on purpose**: its name has to survive the
-/// JSON model, a `POST /command` round trip and the daemon's own `[name]`-prefixed log
-/// lines, and its `group` is a prefix of its own qualified name — the shape that makes a
-/// naive page print the namespace twice. `never` is the negative control leg E runs
-/// nothing at, and `trigger none` keeps both running only when something asks.
-///
-/// `cron` is the third shape the board has to render: a service with a **schedule**, so
-/// the page has a countdown to show. Without it every `next_ms` on the board is `null` and
-/// the cadence column is untested.
-const SERVICES: &str = r#"service ops::監視 {
-  description "ウェブ — the wide one"
-  trigger none
-  run {
-    run_cmd "touch ran.txt"
-    run_cmd "echo ライン one"
+/// `never` is the negative control leg E runs nothing at, and `service(manual)` keeps it
+/// running only when something asks. `cron` is the other shape the board has to render: a
+/// service with a **schedule**, so the page has a countdown to show. Without it every
+/// `next_ms` on the board is `null` and the cadence column is untested.
+const SERVICES: &str = r#"never :: service(manual) {
+  on_run() {
+    $ touch never.txt
   }
 }
 
-service never {
-  trigger none
-  run { run_cmd "touch never.txt" }
-}
+cron :: service(interval) {
+  every 1h
 
-service cron {
-  trigger interval { every 1h }
-  run { run_cmd "true" }
+  on_run() {
+    $ true
+  }
+}
+"#;
+
+/// The `ops` package, holding the busy service. It is **packaged and wide-glyph on
+/// purpose**: its name has to survive the JSON model, a `POST /command` round trip and the
+/// daemon's own `[name]`-prefixed log lines, its description and output carry wide text,
+/// and its `group` is a prefix of its own qualified name — the shape that makes a naive page
+/// print the package twice.
+const OPS: &str = r#"monitor :: service(manual) {
+  description "ウェブ — the wide one"
+
+  on_run() {
+    $ touch ran.txt
+    $ echo ライン one
+  }
 }
 "#;
 
 /// The busy service's fully-qualified name, as the wire carries it.
-const BUSY: &str = "ops::監視";
+const BUSY: &str = "ops.monitor";
 
-/// `SERVICES` plus a `plugin` block naming the shipped example.
-fn config_with_block(body: &str) -> String {
-    format!("{SERVICES}\nplugin {NAME} {{\n{body}}}\n")
+/// A home holding [`SERVICES`] and [`OPS`], plus the shipped example's settings file
+/// (`plugins/@examples/web_ui.afkd`, lang-v2 §16.4) holding `settings` — the file that
+/// configures an installed companion, which under a v2 config runs whether or not it has
+/// one.
+fn config_with_settings(settings: &str) -> TempDir {
+    let dir = dir_with_tree(SERVICES, &[("ops", OPS)]);
+    write_settings(dir.path(), settings);
+    dir
+}
+
+/// (Re)write the shipped example's settings file in `home`.
+fn write_settings(home: &Path, settings: &str) {
+    write_sibling(home, &format!("plugins/{NAME}.afkd"), settings);
 }
 
 /// Install the shipped example into `home` through the real verb.
@@ -193,10 +209,11 @@ fn serving_port(log: &str) -> Option<u16> {
         .and_then(|digits| digits.parse().ok())
 }
 
-/// Start a headless daemon over `config` with the example installed, and wait for the page
-/// it serves. Returns the daemon, its `$HOME`, and the port the companion bound.
-fn daemon_serving(config: &str) -> (StreamingDaemon, TempDir, u16) {
-    let dir = v1::dir_with_config(config);
+/// Start a headless daemon over the home [`config_with_settings`] seeds with `settings`, with
+/// the example installed, and wait for the page it serves. Returns the daemon, its `$HOME`,
+/// and the port the companion bound.
+fn daemon_serving(settings: &str) -> (StreamingDaemon, TempDir, u16) {
+    let dir = config_with_settings(settings);
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "installing the shipped example: {out}{err}");
 
@@ -611,7 +628,7 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
     // on `PATH` — the negative control that the example really is run by the daemon and
     // never by the operator. Ungated on python: installing runs nothing, which is the same
     // claim as "no toolchain on the host".
-    let dir = v1::dir_with_config(SERVICES);
+    let dir = dir_with_tree(SERVICES, &[("ops", OPS)]);
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "{out}{err}");
 
@@ -705,14 +722,15 @@ fn installing_the_shipped_example_places_a_companion_and_nothing_on_path() {
 
 #[test]
 fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
-    // The block says `port 0`,
-    // so the port the page answers on is one the program could only have got by reading its
-    // own settings. The board it serves is the daemon's, wide glyphs and namespace and all.
+    // The settings file says
+    // `port 0`, so the port the page answers on is one the program could only have got by
+    // reading its own settings. The board it serves is the daemon's, wide glyphs and package
+    // and all.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+    let (daemon, dir, port) = daemon_serving("port 0\n");
 
     let (status, page) = get(port, "/");
     assert_eq!(status, 200, "GET /: {page}");
@@ -736,7 +754,7 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
     );
     assert_eq!(
         busy["group"], "ops",
-        "…and its namespace, beside the qualified name rather than doubled into it"
+        "…and its package, beside the qualified name rather than doubled into it"
     );
     assert_eq!(busy["icon"], "🔹", "…and the icon the board renders");
     service_view(&board, "never");
@@ -746,7 +764,7 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
     assert_eq!(
         busy["next_ms"],
         serde_json::Value::Null,
-        "a `trigger none` service has no next run to count down to: {busy:#}"
+        "a manual service has no next run to count down to: {busy:#}"
     );
     let first = service_view(&board, "cron")["next_ms"]
         .as_u64()
@@ -771,15 +789,15 @@ fn the_daemon_runs_the_example_and_its_page_lists_the_services() {
     // source. Both of these are claims nothing else here can catch:
     //
     // - the name cell is built from the **qualified** `name` alone. Prefixing it with
-    //   `group` — which is a prefix of that very name — spells `ops::` twice on every
-    //   namespaced row.
+    //   `group` — which is a prefix of that very name — spells `ops` twice on every
+    //   packaged row.
     // - the buttons offer exactly the five verbs `POST /command` accepts. `abandon` and
     //   `status` are on the wire and deliberately off the page, and leg E asserts the
     //   route refuses them; this is the half that keeps a button from appearing. The
     //   retired `fire`/`force` (ADR-0083 §1.4) are on neither.
     assert!(
         page.contains("+ s.name +") && !page.contains(r#"s.group + "::""#),
-        "the page must render a qualified name once, not its namespace and then it again"
+        "the page must render a qualified name once, not its package and then it again"
     );
     assert!(
         page.contains(r#"const VERBS = ["start", "stop", "restart", "run"];"#)
@@ -811,13 +829,13 @@ fn the_shipped_skill_describes_the_board_the_companion_really_serves() {
     // oracle is a live `/state` body off the real daemon — every field the skill's two
     // tables name is a key the board carries, and every key it carries is named, so the
     // tables can neither invent a field nor go quietly stale when the companion grows one.
-    // The board is the rich one on purpose: a namespaced wide-glyph service, a scheduled
-    // one and a `trigger none` one, which is what fills `group`, `next_ms` and the nulls.
+    // The board is the rich one on purpose: a packaged wide-glyph service, a scheduled
+    // one and a manual one, which is what fills `group`, `next_ms` and the nulls.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+    let (daemon, dir, port) = daemon_serving("port 0\n");
 
     let board = state(port);
     assert_eq!(board["seeded"], true, "the snapshot arrived: {board:#}");
@@ -889,14 +907,14 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+    let (daemon, dir, port) = daemon_serving("port 0\n");
 
     let run = format!(r#"{{"command":"run","service":"{BUSY}"}}"#);
     let (status, body) = post_command(port, &run);
     assert_eq!(status, 200, "POST /command run: {body}");
     assert!(
         wait_for(&dir.path().join("ran.txt"), BUDGET),
-        "the run the page posted never reached the service's `run` block"
+        "the run the page posted never reached the service's `on_run` slot"
     );
 
     // …and the run's own output came back up the wire into the page's log ring, wide
@@ -912,7 +930,7 @@ fn every_verb_the_page_offers_reaches_the_daemon() {
         .collect();
     assert!(
         ring.iter()
-            .any(|line| line.contains("[ops::監視] [echo] ライン one")),
+            .any(|line| line.contains("[ops.monitor] [echo] ライン one")),
         "the service's own output is on the page: {ring:#?}"
     );
 
@@ -958,7 +976,7 @@ fn the_stream_pushes_a_change_with_no_second_request() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+    let (daemon, dir, port) = daemon_serving("port 0\n");
 
     let (mut sse, headers) = Sse::open(port);
     assert!(
@@ -1010,7 +1028,7 @@ fn an_unknown_verb_is_refused_and_nothing_reaches_the_wire() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+    let (daemon, dir, port) = daemon_serving("port 0\n");
 
     // `abandon` and `status` are on the wire and deliberately not on the page, and the
     // retired `fire`/`force` are unknown to both (ADR-0083 §1.4).
@@ -1053,14 +1071,39 @@ fn an_unknown_verb_is_refused_and_nothing_reaches_the_wire() {
     daemon.reap(BUDGET);
 }
 
+/// The v1 rule this test pins: under a v1 `afkd.conf`, an installed companion runs only once
+/// a `plugin` block names it. v2 reverses it — installing is the opt-in (lang-v2 §16.1) — so
+/// this test goes with the language, and it stays
+/// on v1 through [`v1::dir_with_config`]. The services are the v1 spelling of [`SERVICES`]
+/// and [`OPS`].
+const V1_SERVICES: &str = r#"service ops::monitor {
+  description "ウェブ — the wide one"
+  trigger none
+  run {
+    run_cmd "touch ran.txt"
+    run_cmd "echo ライン one"
+  }
+}
+
+service never {
+  trigger none
+  run { run_cmd "touch never.txt" }
+}
+
+service cron {
+  trigger interval { every 1h }
+  run { run_cmd "true" }
+}
+"#;
+
 #[test]
-fn with_no_plugin_block_the_installed_companion_serves_nothing() {
+fn under_a_v1_config_an_unnamed_companion_serves_nothing() {
     // The positive half is in the other legs, so the absence here cannot be vacuous.
     if !python3_available() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let dir = v1::dir_with_config(SERVICES);
+    let dir = v1::dir_with_config(V1_SERVICES);
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "{out}{err}");
 
@@ -1101,7 +1144,7 @@ fn a_clean_drain_stops_the_example_and_frees_its_port() {
         eprintln!("skipping: python3 is not on PATH, and the example is python");
         return;
     }
-    let (daemon, dir, port) = daemon_serving(&config_with_block("  port 0\n"));
+    let (daemon, dir, port) = daemon_serving("port 0\n");
     // A subscriber open across the drain, so the shutdown has something to say goodbye to.
     let (mut sse, _) = Sse::open(port);
     sse.payload(BUDGET);
@@ -1305,7 +1348,7 @@ fn unknown_frame_types_tags_and_fields_are_all_ignored() {
         stub.stderr()
     );
 
-    // The log ring is bounded by the `log_lines` the block asked for, at any count.
+    // The log ring is bounded by the `log_lines` the settings asked for, at any count.
     for n in 0..5 {
         wire.send(&serde_json::json!({
             "type": "log", "service": BUSY, "stream": "stdout",
@@ -1362,12 +1405,12 @@ fn state_before_the_snapshot_is_valid_json() {
 }
 
 #[test]
-fn an_empty_block_validates_and_comes_up_on_the_default_port() {
-    // `validate` is the config half — an empty block is legal (nothing in the manifest is
-    // `required`) and an undeclared key is a named fault, not a silent shrug. The runtime
-    // half is the claim that makes the empty block *worth* allowing: the companion still
-    // comes up, on the default the program owns.
-    let dir = v1::dir_with_config(&config_with_block(""));
+fn an_empty_settings_file_validates_and_comes_up_on_the_default_port() {
+    // `validate` is the config half — an empty settings file is legal (nothing in the
+    // manifest is `required`) and an undeclared key is a named fault, not a silent shrug.
+    // The runtime half is the claim that makes the empty file *worth* allowing: the
+    // companion still comes up, on the default the program owns.
+    let dir = config_with_settings("");
     let (out, err, code) = install_example(dir.path());
     assert_eq!(code, Some(0), "{out}{err}");
 
@@ -1375,16 +1418,12 @@ fn an_empty_block_validates_and_comes_up_on_the_default_port() {
     assert_eq!(
         empty.status.code(),
         Some(0),
-        "an empty block must validate: {}{}",
+        "an empty settings file must validate: {}{}",
         String::from_utf8_lossy(&empty.stdout),
         String::from_utf8_lossy(&empty.stderr)
     );
 
-    std::fs::write(
-        v1::main_conf(dir.path()),
-        config_with_block("  prot 8770\n"),
-    )
-    .expect("rewrite the config");
+    write_settings(dir.path(), "prot 8770\n");
     let typo = run_subcommand(dir.path(), "validate");
     let said = format!(
         "{}{}",
@@ -1397,7 +1436,8 @@ fn an_empty_block_validates_and_comes_up_on_the_default_port() {
         "an undeclared key is a fault: {said}"
     );
     assert!(
-        said.contains("prot") && said.contains("port"),
+        said.contains("unknown setting \"prot\" for plugin @examples/web_ui")
+            && said.contains("hint: did you mean \"port\"?"),
         "…which names the key and the one it meant: {said}"
     );
 
@@ -1417,7 +1457,7 @@ fn an_empty_block_validates_and_comes_up_on_the_default_port() {
     assert_eq!(
         stub.serving_port(),
         8770,
-        "an empty block comes up on the program's own default:\n{}",
+        "an empty settings file comes up on the program's own default:\n{}",
         stub.stderr()
     );
 }

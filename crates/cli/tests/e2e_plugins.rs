@@ -63,11 +63,6 @@ fn trigger_config(body: &str) -> String {
     )
 }
 
-/// A `daemon.afkd` with one `manual` service and no import: a config that names no plugin,
-/// for the tests whose subject is the plugins tree rather than a config's use of it.
-const NEUTRAL: &str =
-    "package main\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
-
 /// The two settings the parity test declares twice — a required int and a defaulted
 /// duration — as `[[<table>]]` entries.
 fn port_and_refresh(table: &str) -> String {

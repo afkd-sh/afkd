@@ -31,46 +31,58 @@ use common::*;
 const BUDGET: Duration = Duration::from_secs(10);
 
 /// The endpoint password every gated fixture shares. A real one, so the client's stored
-/// `top { password }` is on the path — the credential half of the query is not skipped.
+/// `top.afkd` password is on the path — the credential half of the query is not skipped.
 const PASSWORD: &str = "s3cret";
 
-/// Where the included fragment lives, relative to the config directory. Nested a directory
-/// deep and named in **wide CJK**, so every row it produces has a `loc` whose terminal width its
-/// `char` count does not predict — the class the card's column alignment is measured in — and so
-/// the closure listing has a relative path worth printing.
-const FRAGMENT: &str = "サービス/lunchbox-deployed-by-configuration-management.conf";
+/// Where the `lunchbox` package's file lives, relative to the config directory. A package is
+/// found by its `package` line, not its path, so it can sit anywhere under the scan root: nested
+/// a directory deep and named in **wide CJK**, so every row it produces has a `loc` whose
+/// terminal width its `char` count does not predict — the class the card's column alignment is
+/// measured in — and so the closure listing has a relative path worth printing.
+const FRAGMENT: &str = "サービス/lunchbox-deployed-by-configuration-management.afkd";
 
-/// The **clean** body both arms of the parity case check first: a root that `include`s the
-/// fragment, so the `Checked N files under …:` closure listing is non-empty and has to cross the
-/// wire, plus an empty workflow — a *warning*, not an error — so the `✓ valid` arm carries a
-/// findings card of its own rather than comparing two empty stderrs.
-const CLEAN_ROOT: &str = r#"
-        include "サービス/lunchbox-deployed-by-configuration-management.conf"
-        workflow empty-one {
-        }
-        service noop {
-          trigger none {}
-          run { run_cmd "true" }
-        }
+/// The **clean** body of the entry both arms of the parity case check first, below its
+/// `import "lunchbox"` of the fragment's package (so the `Checked N files under …:` closure
+/// listing is non-empty and has to cross the wire) and its `daemon` block: a paused queue — a
+/// *warning*, not an error — so the `✓ valid` arm carries findings of its own rather than
+/// comparing two empty stderrs.
+const CLEAN_ROOT: &str = r#"idle :: queue {
+  slots 0
+}
+
+noop :: service(manual) {
+  on_run() {
+    $ true
+  }
+}
 "#;
 
-/// The included fragment, clean: one service the daemon can actually arm.
-const CLEAN_FRAGMENT: &str = r#"
-        service München::部署 {
-          trigger interval { every 1h }
-          run { run_cmd "true" }
-        }
+/// The fragment, clean: one service the daemon can actually arm.
+const CLEAN_FRAGMENT: &str = r#"package lunchbox
+
+deploy :: service(interval) {
+  every       1h
+  description "München — 部署"
+
+  on_run() {
+    $ true
+  }
+}
 "#;
 
-/// The same fragment, **broken**: an agent nothing declares. A fault with no one-line fix (so the
-/// `→` column is omitted for its row) in a file that is not the root — which is what puts the
-/// `(included by …)` trail and the include-naming verdict on the compared bytes, beside the
-/// root's own warning row.
-const BROKEN_FRAGMENT: &str = r#"
-        service München::部署 {
-          trigger interval { every 1h }
-          run { run_agent nonexistent-agent-name }
-        }
+/// The same fragment, **broken**: a send to an agent nothing declares, in a file that is not
+/// the entry — which is what puts the fragment's own path on the error and the verdict, beside
+/// the entry's own warning.
+const BROKEN_FRAGMENT: &str = r#"package lunchbox
+
+deploy :: service(interval) {
+  every       1h
+  description "München — 部署"
+
+  on_run() {
+    nonexistent_agent_name <- "x"
+  }
+}
 "#;
 
 /// A free loopback port, taken by binding `:0` and releasing it (the `e2e_top.rs` idiom).
@@ -81,23 +93,19 @@ fn free_loopback_port() -> u16 {
     port
 }
 
-/// [`CLEAN_ROOT`] behind a password-gated TCP `bind` on `port` — the daemon side.
+/// [`CLEAN_ROOT`] behind a password-gated TCP `listen` on `port` — the daemon side's entry.
 fn daemon_config(port: u16) -> String {
     format!(
-        r#"
-        bind {{
-          listen "127.0.0.1:{port}"
-          password "{PASSWORD}"
-        }}
-        {CLEAN_ROOT}
-        "#
+        "package main\n\nimport \"lunchbox\"\n\n\
+         daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"{PASSWORD}\"\n}}\n\n\
+         {CLEAN_ROOT}"
     )
 }
 
 /// Start a daemon on a fresh home holding `config` plus the clean fragment, and wait for its
 /// control socket **and** its TCP endpoint.
 fn daemon_with(config: &str) -> (tempfile::TempDir, Daemon) {
-    let dir = v1::dir_with_config(config);
+    let dir = dir_with_config(config);
     write_sibling(dir.path(), FRAGMENT, CLEAN_FRAGMENT);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -159,10 +167,10 @@ fn drain(daemon: Daemon) {
 /// The whole feature in one comparison, run twice against **one** daemon: `afkd validate` in the
 /// daemon's own home and `afkd @127.0.0.1:<port> validate` from a **second** home print
 /// byte-identical stdout *and* stderr, and exit on the same code — once over the config as
-/// seeded (both clean, 0) and once after the included fragment is broken on disk (both invalid,
+/// seeded (both clean, 0) and once after the imported fragment is broken on disk (both invalid,
 /// 1).
 ///
-/// The client home carries only a `top { password }`: it holds no copy of the daemon's config
+/// The client home carries only a `top.afkd` password: it holds no copy of the daemon's config
 /// and never reads one, so nothing it prints can have come off a local file. Comparing two
 /// **real process outputs** rather than either against a literal is what makes the assertion
 /// about parity rather than about today's wording.
@@ -170,14 +178,14 @@ fn drain(daemon: Daemon) {
 fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(&daemon_config(port));
-    let client = v1::dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
+    let client = client_home(Some(PASSWORD));
     let target = format!("@127.0.0.1:{port}");
 
-    for (arm, clean) in [("as-seeded", true), ("include-broken", false)] {
+    for (arm, clean) in [("as-seeded", true), ("import-broken", false)] {
         if !clean {
-            // The daemon re-reads its file on every query, so breaking the *included* fragment
+            // The daemon re-reads its file on every query, so breaking the *imported* fragment
             // under a running daemon is both the fault arm and the proof of that property. The
-            // root stays clean, which is what makes the verdict name the include.
+            // entry stays clean, which is what makes the verdict name the fragment.
             write_sibling(dir.path(), FRAGMENT, BROKEN_FRAGMENT);
         }
 
@@ -211,8 +219,9 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
         // wire hop is most likely to lose — an equality over two blank strings would pass
         // whatever the daemon did.
         assert!(
-            local_err.contains("  ⚠ ") && local_err.contains("Workflow `empty-one`"),
-            "[{arm}] the warning row must be on the compared card; stderr=\n{local_err}"
+            local_err.contains("daemon.afkd:")
+                && local_err.contains("warning: queue \"idle\" is paused at slots 0"),
+            "[{arm}] the warning must be on the compared findings; stderr=\n{local_err}"
         );
         if clean {
             assert!(
@@ -221,12 +230,14 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
             );
         } else {
             assert!(
-                local_err.contains("  ✗ ") && local_err.contains("(included by "),
-                "[{arm}] the error row and its include trail must cross; stderr=\n{local_err}"
+                local_err.contains(&format!(
+                    "{FRAGMENT}:8:5: error: unknown name \"nonexistent_agent_name\""
+                )),
+                "[{arm}] the error, located in the fragment, must cross; stderr=\n{local_err}"
             );
             assert!(
                 local_out.contains(&format!("{FRAGMENT}: invalid")),
-                "[{arm}] the verdict must name the include, not the clean root; \
+                "[{arm}] the verdict must name the fragment, not the clean entry; \
                  stdout=\n{local_out}"
             );
         }
@@ -255,25 +266,27 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
 fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(&daemon_config(port));
-    let client = v1::dir_with_config(&format!("top {{\n  password \"{PASSWORD}\"\n}}\n"));
+    let client = client_home(Some(PASSWORD));
     let target = format!("@127.0.0.1:{port}");
 
-    // A version-skewed manifest under the daemon's own config directory, and a config row
-    // below it that is its consequence — the kind the plugin would have provided.
-    let plugin = config_dir(dir.path()).join("plugins").join("zed");
+    // A version-skewed manifest under the daemon's own plugins root, and a config error
+    // below it that is its consequence — the import of the plugin that then never loaded.
+    let plugin = plugins_root(dir.path()).join("@local").join("zed");
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(
         plugin.join("afkd-plugin.toml"),
         "name = \"zed\"\nversion = \"2.0.0\"\nproto = 4\nshape = \"provider\"\n\
          source = \"/src/zed\"\nexec = \"afkd-zed\"\n\n\
-         [[trigger]]\nkind = \"zed\"\nsettings = [\"repo\"]\n",
+         [[kind]]\nname = \"zed\"\nrole = \"trigger\"\nmain = true\n\n  \
+         [[kind.setting]]\n  name = \"repo\"\n  type = \"string\"\n",
     )
     .expect("write the manifest");
     write_sibling(
         dir.path(),
         FRAGMENT,
-        "service München::部署 {\n  trigger zed { repo \"acme/widgets\" }\n  \
-         run { run_cmd \"true\" }\n}\n",
+        "package lunchbox\n\nimport \"@local/zed\"\n\n\
+         deploy :: service(zed) {\n  repo        \"acme/widgets\"\n  \
+         description \"München — 部署\"\n\n  on_run() {\n    $ true\n  }\n}\n",
     );
 
     let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);
@@ -291,26 +304,23 @@ fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
     assert_eq!(remote_code, local_code);
     assert_eq!(local_code, Some(1), "stdout=\n{local_out}");
 
-    // Non-vacuity: the compared card really carries the manifest row, it really leads, and it
-    // really is followed by the unknown-kind row it explains.
-    let rows: Vec<&str> = local_err.lines().filter(|l| l.contains(" ✗ ")).collect();
+    // Non-vacuity: the compared findings really carry the manifest row, it really leads, and
+    // it really is followed by the unloaded-import error it explains.
+    let first = local_err.lines().next().unwrap_or_default();
     assert!(
-        rows.len() >= 2,
-        "both the manifest fault and its consequence must be on the card; stderr=\n{local_err}"
+        first.contains(" ✗ ")
+            && first.contains("afkd-plugin.toml")
+            && first.contains("declares plugin protocol 4; this afkd speaks 1"),
+        "the manifest row leads the findings; stderr=\n{local_err}"
     );
+    let consequence = local_err
+        .find(&format!(
+            "{FRAGMENT}:3:1: error: plugin \"@local/zed\" is not installed"
+        ))
+        .unwrap_or_else(|| panic!("the consequence must be there too; stderr=\n{local_err}"));
     assert!(
-        rows[0].contains("afkd-plugin.toml")
-            && rows[0].contains("declares plugin protocol 4; this afkd speaks 1"),
-        "the manifest row leads the card: {rows:?}"
-    );
-    assert!(
-        !rows[0].contains("(included by "),
-        "nothing included the manifest: {rows:?}"
-    );
-    assert!(
-        rows.iter()
-            .any(|r| r.contains("Unknown trigger kind `zed`")),
-        "the consequence row must be there too: {rows:?}"
+        consequence > first.len(),
+        "the consequence follows the manifest row; stderr=\n{local_err}"
     );
     // The client's own home was never read: it has no plugins root, so a leaked client-side
     // discovery would have dropped the row asserted above.
@@ -325,7 +335,7 @@ fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
 /// The negative half, and the only case that catches the worst possible implementation: a client
 /// that validated a file **it** could see and called it remote.
 ///
-/// The client home holds its own `afkd.conf` — a *different*, perfectly clean one — while the
+/// The client home holds its own `daemon.afkd` — a *different*, perfectly clean one — while the
 /// daemon's config is broken. A local `afkd validate` in that directory is clean/0; an
 /// `afkd @host validate` from that same directory is invalid/1 and names the daemon's paths. The
 /// two answers differ by exactly one thing: whose disk was read.
@@ -335,12 +345,9 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
     let (dir, daemon) = daemon_with(&daemon_config(port));
     write_sibling(dir.path(), FRAGMENT, BROKEN_FRAGMENT);
 
-    // The client's home: a clean config of its own, plus the endpoint's password. It binds
-    // nothing — only the daemon does.
-    let client = v1::dir_with_config(&format!(
-        "top {{\n  password \"{PASSWORD}\"\n}}\n\
-         service client_only {{\n  trigger none {{}}\n  run {{ run_cmd \"true\" }}\n}}\n"
-    ));
+    // The client's home: a clean config of its own ([`NEUTRAL`]), plus the endpoint's
+    // password. It binds nothing — only the daemon does.
+    let client = client_home(Some(PASSWORD));
 
     let (local_code, local_out, local_err) = afkd(client.path(), &["validate"]);
     assert_eq!(
@@ -358,7 +365,7 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
          stdout=\n{remote_out}\nstderr=\n{remote_err}"
     );
     assert!(
-        remote_err.contains("Unknown agent `nonexistent-agent-name`"),
+        remote_err.contains("error: unknown name \"nonexistent_agent_name\""),
         "the fault is the *daemon's*; stderr=\n{remote_err}"
     );
     assert!(
@@ -377,16 +384,16 @@ fn a_remote_validate_reads_the_daemons_config_not_the_clients() {
 
 // --- A remote validate answers for the daemon's config, not one the client names -----
 
-/// `afkd @orion validate some.conf` is a usage refusal naming the positional, with the `→` line
+/// `afkd @orion validate some.afkd` is a usage refusal naming the positional, with the `→` line
 /// that says why a path which works locally does not here. Refused by the parser, so no daemon is
 /// needed and nothing is ever dialled — asserted at the process level, since the route-level
 /// assertion lives in `args.rs` and neither proves the other.
 #[test]
 fn a_targeted_validate_refuses_a_positional_at_the_process_level() {
-    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = dir_with_config(NEUTRAL);
     for args in [
-        vec!["@orion", "validate", "some.conf"],
-        vec!["validate", "some.conf", "@orion"],
+        vec!["@orion", "validate", "some.afkd"],
+        vec!["validate", "some.afkd", "@orion"],
     ] {
         let out = run_subcommand_args(dir.path(), &args);
         let err = String::from_utf8_lossy(&out.stderr);
@@ -397,7 +404,7 @@ fn a_targeted_validate_refuses_a_positional_at_the_process_level() {
             args.join(" ")
         );
         assert!(
-            err.contains("refusing unrecognized input: some.conf"),
+            err.contains("refusing unrecognized input: some.afkd"),
             "the refusal names the positional; stderr=\n{err}"
         );
         assert!(
@@ -415,12 +422,8 @@ fn a_targeted_validate_refuses_a_positional_at_the_process_level() {
 
     // …and the local grammar is untouched: with no target the positional is still `validate`'s
     // own `[PATH]`, so this refusal cannot have been bought by breaking the local arm.
-    let named = dir.path().join("named.conf");
-    std::fs::write(
-        &named,
-        "service noop { trigger none {}; run { run_cmd \"true\" } }\n",
-    )
-    .expect("write a second config");
+    let named = dir.path().join("named.afkd");
+    std::fs::write(&named, NEUTRAL).expect("write a second config");
     let out = run_subcommand_args(dir.path(), &["validate", &named.display().to_string()]);
     assert_eq!(
         out.status.code(),
@@ -439,7 +442,7 @@ fn a_targeted_validate_refuses_a_positional_at_the_process_level() {
 /// reach a daemon a developer happens to be running on this machine.
 #[test]
 fn an_unreachable_daemon_exits_one_and_prints_no_verdict() {
-    let dir = v1::dir_with_config("service noop { trigger none {}; run { run_cmd \"true\" } }\n");
+    let dir = dir_with_config(NEUTRAL);
     let (code, out, err) = afkd(dir.path(), &["@2001:db8::1", "validate"]);
     assert_eq!(code, Some(1), "an unreachable daemon fails at the dial");
     assert!(

@@ -1,5 +1,5 @@
-//! End-to-end **watch trigger** test: a service armed with `trigger fswatch` runs
-//! its `on_trigger` when a watched path changes, producing observable side
+//! End-to-end **watch trigger** test: a `service(fswatch)` runs
+//! its `on_run` when a watched path changes, producing observable side
 //! effects — proven through the whole binary (config → watcher → supervisor →
 //! interpreter → spawn), complementing the engine-seam `FakeFsWatch` tests.
 //!
@@ -8,7 +8,7 @@
 //! The OS file watcher arms asynchronously after the service starts, so a single
 //! early write could be missed. Instead of guessing a fixed arm delay, the test
 //! **repeatedly touches** the watched path until the sentinel marker appears.
-//! The sentinel guard (`if run_cmd "test ! -f done.marker" { … }`) makes every run past
+//! The sentinel guard (`if sh("test ! -f done.marker").ok { … }`) makes every run past
 //! the first a no-op, so repeated writes are safe and the observable artifact is
 //! stable no matter how many change events land. This keeps the e2e deterministic
 //! rather than timing-sensitive (the pre-authorized fallback in the plan — demote
@@ -21,26 +21,26 @@ use std::time::{Duration, Instant};
 use common::*;
 
 /// A `watch` trigger runs when a file under a watched path is created/modified:
-/// the guarded `on_trigger` writes `result.txt` and touches the marker. We drive
+/// the guarded `on_run` writes `result.txt` and touches the marker. We drive
 /// the change ourselves and wait on the marker, then drain cleanly on interrupt.
 #[test]
 fn watch_trigger_runs_when_a_watched_path_changes() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger fswatch {
-            paths    "watched"
-            events   create modify
-            debounce 50ms
-          }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo ran > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(fswatch) {
+  paths    [ "watched" ]
+  events   [ create, modify ]
+  debounce 50ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo ran > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     // The watched root must exist when the watcher arms (the watcher refuses a
@@ -84,22 +84,22 @@ fn watch_trigger_runs_when_a_watched_path_changes() {
 /// then repeatedly rewritten until the marker appears.
 #[test]
 fn watch_trigger_runs_on_modify_of_an_existing_file() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger fswatch {
-            paths    "watched"
-            events   modify
-            debounce 50ms
-          }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "echo modified > result.txt"
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(fswatch) {
+  paths    [ "watched" ]
+  events   [ modify ]
+  debounce 50ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ echo modified > result.txt
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let watched = dir.path().join("watched");
@@ -140,21 +140,21 @@ fn watch_trigger_runs_on_modify_of_an_existing_file() {
 /// window. Proven by the sentinel's *absence*, then a clean drain on interrupt.
 #[test]
 fn watch_trigger_ignores_changes_outside_the_watched_paths() {
-    let dir = v1::dir_with_config(
-        r#"
-        service worker {
-          trigger fswatch {
-            paths    "watched"
-            events   create modify
-            debounce 50ms
-          }
-          run {
-            if run_cmd "test ! -f done.marker" {
-              run_cmd "touch done.marker"
-            }
-          }
-        }
-        "#,
+    let dir = dir_with_config(
+        r#"package main
+
+worker :: service(fswatch) {
+  paths    [ "watched" ]
+  events   [ create, modify ]
+  debounce 50ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ touch done.marker
+    }
+  }
+}
+"#,
     );
 
     let watched = dir.path().join("watched");

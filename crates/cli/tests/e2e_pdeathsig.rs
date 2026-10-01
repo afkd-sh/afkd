@@ -27,11 +27,15 @@ use common::*;
 /// A minimal interval service whose first run touches the shared sentinel — the
 /// signal that the daemon is fully up (past `execve` + the pdeathsig arming), so the
 /// parent-death disposition is provably in force before we let the spawner exit.
-const CONFIG: &str = r#"
-service worker {
-  trigger interval { every 100ms }
-  run {
-    if run_cmd "test ! -f done.marker" { run_cmd "touch done.marker" }
+const CONFIG: &str = r#"package main
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run() {
+    if sh("test ! -f done.marker").ok {
+      $ touch done.marker
+    }
   }
 }
 "#;
@@ -42,7 +46,7 @@ service worker {
 #[allow(clippy::zombie_processes)]
 #[test]
 fn pdeathsig_kills_a_spawned_daemon_when_its_spawner_thread_exits() {
-    let dir = v1::dir_with_config(CONFIG);
+    let dir = dir_with_config(CONFIG);
     let dir_path = dir.path().to_path_buf();
     let (tx, rx) = mpsc::channel();
 

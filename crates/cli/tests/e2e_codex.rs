@@ -12,7 +12,7 @@
 //! 2. an unknown key is rejected with its source line and a did-you-mean hint;
 //! 3. `afkd doctor` reports the `codex` CLI as a host need — failing when it is
 //!    absent, passing when the stub is on `PATH`;
-//! 4. an interval trigger runs a `worker codex` agent that reaches a staged skill, whose
+//! 4. an interval trigger sends to an `agent(codex)` that reaches a staged skill, whose
 //!    message lands on the loopback bot — and the run's `run.log` / `trace.jsonl`
 //!    carry the decoded agent message, the token-only `[OK]` line, and a tool node.
 //!
@@ -46,33 +46,31 @@ const ITEM_COMPLETED: &str = r#"{"type":"item.completed","item":{"id":"item_3","
 /// would escape, so the loopback's body needle reads it verbatim.
 const MESSAGE: &str = "codex-pipeline-reply-from-the-stub-agent";
 
-/// The card's proposed agent shape, with every documented codex setting.
-const CODEXER: &str = r#"
-agent codexer {
+/// The card's proposed agent shape, with every documented codex setting. A constant session
+/// key is one conversation the service keeps, which v2 spells `session shared` (lang-v2 §9.4).
+const CODEXER: &str = r#"codexer :: agent(codex) {
   timeout 20m
-  worker codex {
-    model   gpt-5.1-codex
-    effort  high
-    session "codex-e2e"
-  }
+  model   "gpt-5.1-codex"
+  effort  high
+  session shared
 }
 "#;
 
-/// A complete config wrapping `agent` in an interval-triggered service that invokes it
-/// — enough for `validate`/`doctor`, which never run.
+/// A complete config wrapping `agent` beside an interval-triggered service that sends to it
+/// — enough for `validate`/`doctor`, which never run. `agent` opens on line 3.
 fn config_with(agent: &str) -> String {
     format!(
-        "{agent}\nservice tick {{\n  trigger interval {{ every 1h }}\n  \
-         run {{ run_agent codexer {{ prompt \"go\" }} }}\n}}\n"
+        "package main\n\n{agent}\ntick :: service(interval) {{\n  every 1h\n\n  \
+         on_run() {{\n    codexer <- \"go\"\n  }}\n}}\n"
     )
 }
 
 #[test]
 fn a_codex_config_validates() {
-    // The card's proposed shape loads and validates clean: `worker codex` routes to a
+    // The card's proposed shape loads and validates clean: `agent(codex)` routes to a
     // registered provider (it used to fault as an unknown kind), and each documented
     // setting is recognized.
-    let dir = v1::dir_with_config(&config_with(CODEXER));
+    let dir = dir_with_config(&config_with(CODEXER));
     let out = run_subcommand(dir.path(), "validate");
     assert_eq!(
         out.status.code(),
@@ -86,9 +84,9 @@ fn a_codex_config_validates() {
 #[test]
 fn an_unknown_codex_key_fails_validate_with_a_line_and_a_hint() {
     // A misspelling is rejected at load with the source line and a did-you-mean hint —
-    // the provider's own `reject_unknown`, reached through the real binary.
-    let agent = "\nagent codexer {\n  worker codex {\n    modle gpt-5.1-codex\n  }\n}\n";
-    let dir = v1::dir_with_config(&config_with(agent));
+    // the codex kind's settings schema, reached through the real binary.
+    let agent = "codexer :: agent(codex) {\n  modle \"gpt-5.1-codex\"\n}\n";
+    let dir = dir_with_config(&config_with(agent));
     let out = run_subcommand(dir.path(), "validate");
     assert_ne!(out.status.code(), Some(0), "an unknown key must fault");
     let text = format!(
@@ -96,12 +94,18 @@ fn an_unknown_codex_key_fails_validate_with_a_line_and_a_hint() {
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(text.contains("modle"), "the bad key is named: {text}");
     assert!(
-        text.contains("did you mean `model`"),
+        text.contains("unknown setting \"modle\" for agent(codex)"),
+        "the bad key is named: {text}"
+    );
+    assert!(
+        text.contains("hint: did you mean \"model\"?"),
         "the hint points at the real key: {text}"
     );
-    assert!(text.contains(":4"), "the source line is reported: {text}");
+    assert!(
+        text.contains("daemon.afkd:4:3: error:"),
+        "the source line is reported: {text}"
+    );
 }
 
 #[test]
@@ -109,9 +113,8 @@ fn a_claude_only_key_is_not_a_codex_setting() {
     // Codex has no per-tool rule grammar, so a key that is perfectly legal on a claude
     // agent is an unknown setting here — the card's "naming one is already an
     // unknown-setting error", proven against the binary rather than the unit table.
-    let agent =
-        "\nagent codexer {\n  worker codex {\n    disallowed_tools \"Bash(git push *)\"\n  }\n}\n";
-    let dir = v1::dir_with_config(&config_with(agent));
+    let agent = "codexer :: agent(codex) {\n  deny [ \"Bash(git push *)\" ]\n}\n";
+    let dir = dir_with_config(&config_with(agent));
     let out = run_subcommand(dir.path(), "validate");
     assert_ne!(out.status.code(), Some(0), "a claude-only key must fault");
     let text = format!(
@@ -120,8 +123,12 @@ fn a_claude_only_key_is_not_a_codex_setting() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        text.contains("disallowed_tools"),
+        text.contains("unknown setting \"deny\" for agent(codex)"),
         "the rejected key is named: {text}"
+    );
+    assert!(
+        text.contains("note: deny is a setting of claude"),
+        "the note says whose setting it is: {text}"
     );
 }
 
@@ -155,7 +162,7 @@ fn doctor_fails_when_codex_is_absent_and_passes_with_a_stub() {
     // the same config twice, under two different `PATH`s. With a controlled `PATH`
     // holding no `codex`, doctor reports the CLI as a need and exits non-zero; add the
     // stub — which answers `--version` — and the same check passes.
-    let dir = v1::dir_with_config(&config_with(CODEXER));
+    let dir = dir_with_config(&config_with(CODEXER));
     let empty = tempfile::TempDir::new().expect("an empty PATH dir");
 
     let absent = run_subcommand_with_env(
@@ -204,38 +211,44 @@ fn bot() -> Loopback {
         .start()
 }
 
-/// The sentinel-guarded body that runs the agent then touches the completion marker,
-/// so only the first run does work and the marker means "the agent returned".
-const RUN_AGENT_BODY: &str =
-    r#"if run_cmd "test ! -f done.marker" { run_agent codexer; run_cmd "touch done.marker" }"#;
-
-/// A controlled `$HOME`/root tempdir seeded with an interval-triggered service whose body
-/// runs a **codex** agent naming the bundled `telegram` skill.
+/// A controlled `$HOME`/root tempdir seeded with an interval-triggered service whose
+/// sentinel-guarded body sends to a **codex** agent naming the bundled `telegram` skill, then
+/// touches the completion marker — so only the first run does work and the marker means "the
+/// agent returned".
 fn dir_for_pipeline() -> tempfile::TempDir {
-    let dir = v1::dir_with_config("placeholder");
+    let dir = dir_with_config("");
     let config = format!(
-        r#"
-        agent codexer {{
-          timeout 5m
-          worker codex {{ model gpt-5.1-codex; effort high; skills telegram }}
-        }}
+        r#"package main
 
-        service worker {{
-          work_dir "{root}"
-          trigger interval {{ every 100ms }}
-          run {{ {RUN_AGENT_BODY} }}
-        }}
-        "#,
+codexer :: agent(codex) {{
+  timeout 5m
+  model   "gpt-5.1-codex"
+  effort  high
+  skills  [ "telegram" ]
+}}
+
+worker :: service(interval) {{
+  every    100ms
+  work_dir "{root}"
+
+  on_run() {{
+    if sh("test ! -f done.marker").ok {{
+      codexer <- "post the reply"
+      $ touch done.marker
+    }}
+  }}
+}}
+"#,
         root = dir.path().display(),
     );
-    std::fs::write(v1::main_conf(dir.path()), config).expect("write config");
+    std::fs::write(daemon_afkd(dir.path()), config).expect("write config");
     dir
 }
 
 #[test]
 fn a_codex_agent_reaches_a_staged_skill_and_narrates_its_run() {
-    // The whole chain through the real binary: the interval runs, the body runs a
-    // `worker codex` agent, the provider stages the agent's `telegram` skill into THIS
+    // The whole chain through the real binary: the interval runs, the body sends to an
+    // `agent(codex)`, the provider stages the agent's `telegram` skill into THIS
     // run's codex home and names it on the spawn, and the stub — which refuses to run
     // unless `$CODEX_HOME/skills/telegram/SKILL.md` is really there — invokes the staged
     // `send_message.py`, which POSTs to the loopback bot. Then it
