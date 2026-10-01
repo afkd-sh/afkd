@@ -272,8 +272,8 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     // `e2e_plugin_docs.rs` runs them live.
     ("docs/plugins.md", PLUGINS_MD, 5),
     // One `afkd` fence per section of the tour, the package tree's two files among them;
-    // the handle-types fence imports the made-up `@acme/kanban`.
-    ("docs/language/overview.md", OVERVIEW_MD, 30),
+    // the handle-types and sessions fences import the made-up `@acme/kanban`.
+    ("docs/language/overview.md", OVERVIEW_MD, 46),
 ];
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and

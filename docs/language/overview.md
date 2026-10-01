@@ -17,7 +17,11 @@ This page tours the language by example, a feature per section. Every example is
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
    - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values)
    - [Failures](#failures): [`fail`](#fail), [used and unused failures](#used-and-unused-failures), [reading a file](#reading-a-file)
-3. **Shell, agents and scopes**: `$` lines and `sh`, agents and prompts, sandboxes, `with` scopes, `parallel`
+3. **Shell, agents and scopes**
+   - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
+   - [Agents](#agents): [declaring an agent](#declaring-an-agent), [sending a prompt](#sending-a-prompt), [replies](#replies), [sessions](#sessions)
+   - [Sandboxes and scopes](#sandboxes-and-scopes): [sandboxes](#sandboxes), [`with`](#with), [worktrees](#worktrees), [env overlays](#env-overlays), [teardown](#teardown)
+   - [Parallel](#parallel): [branches](#branches), [`max`](#max), [fail-fast](#fail-fast)
 4. **Services and the daemon**: services and triggers, slots, queues, the daemon, plugins
 
 ## A first program
@@ -837,3 +841,484 @@ publish :: service(manual) {
 ```
 
 Full rules: [`fs`](../lang-v2.md#142-fs).
+
+## Shell
+
+There are two ways to run a command: a `$` line for the everyday case, and `sh` when you need a timeout, a result or a command built from data.
+
+### Shell lines
+
+A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. A `$` line is a statement only, and a non-zero exit fails the run. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line.
+
+```afkd
+REPO :: "/srv/app"
+
+build_site :: service(manual) {
+  work_dir REPO
+
+  on_run() {
+    $ git pull --ff-only
+    $ git log --oneline -5 | tee $AFKD_SCRATCH_DIR/recent.txt
+    $ cd web && \
+      pnpm install --frozen-lockfile && \
+      pnpm build
+    $ ls web/dist
+  }
+}
+```
+
+The last line runs in `/srv/app` again, so it names `web/dist`.
+
+Full rules: [`$` commands](../lang-v2.md#711--commands).
+
+### Quoted interpolation
+
+On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value may hold spaces, quotes, `;` or any other text. Shell syntax you want, such as globs, pipes and `$VAR`, goes in the literal text of the line. Everywhere else, `#{x}` works as in [strings and interpolation](#strings-and-interpolation).
+
+```afkd
+NOTES   :: "/srv/Release Notes/日本語.md"
+MESSAGE :: "ship it; then rest"
+
+publish :: service(manual) {
+  on_run() {
+    $ cp #{NOTES} #{NOTES}.bak
+    $ cp #{NOTES} $AFKD_SCRATCH_DIR/
+    $ wc -l $AFKD_SCRATCH_DIR/*.md
+    $ echo #{MESSAGE} | tee $AFKD_SCRATCH_DIR/message.txt
+  }
+}
+```
+
+`cp` gets the path with its space as one argument, and `echo` prints `ship it; then rest` instead of running `then rest`. The shell still expands `$AFKD_SCRATCH_DIR` and `*.md`.
+
+Full rules: [`$` commands](../lang-v2.md#711--commands).
+
+### `sh`
+
+`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. It inserts `#{x}` as is, without quoting, so a command built from data, like a list item holding flags, goes through `sh`, and quoting it is up to you. `detached=true` returns as soon as the command has started, so it cannot take a `timeout`.
+
+```afkd
+CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings", "cargo test --workspace" ]
+
+ci :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run() {
+    for check in CHECKS {
+      sh(check, timeout=20m)
+    }
+    sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=10m)
+    sh("./serve-preview --port 4321", detached=true)
+  }
+}
+```
+
+Full rules: [prelude](../lang-v2.md#141-prelude).
+
+### Command results
+
+`sh` returns an `afkd.Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. Using the result handles its failure, as in [used and unused failures](#used-and-unused-failures). `code` is `-1` when there is no exit status, as after a timeout, and `capture=false` leaves `stdout` and `stderr` empty.
+
+```afkd
+tidy_check :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run() {
+    r := sh("git status --porcelain", timeout=30s)
+    if !r.ok {
+      fail "git status exited #{r.code} after #{r.duration}: #{r.error}\n#{r.stderr}"
+    }
+    if len(r.stdout) == 0 {
+      $ echo the tree is clean
+      return
+    }
+    $ printf '%s' #{r.stdout} > $AFKD_SCRATCH_DIR/dirty.txt
+    fail "uncommitted changes in /srv/app"
+  }
+}
+```
+
+Full rules: [results](../lang-v2.md#54-results), [prelude](../lang-v2.md#141-prelude).
+
+## Agents
+
+An agent is a named, pre-tuned worker with a deadline: a coding agent you send prompts to and that works in the run's current directory.
+
+### Declaring an agent
+
+`name :: agent(kind) { ... }` declares one. `claude` and `codex` are built in. Every setting sits flat in the block: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A setting the kind does not take is a load error.
+
+```afkd
+builder :: agent(claude) {
+  timeout         4h
+  model           "opus"
+  effort          high
+  permission_mode bypass_permissions
+  tools           [ "Bash", "Edit", "Read", "Write" ]
+  allow           [ "Bash(cargo:*)" ]
+}
+
+reviewer :: agent(codex) {
+  timeout 20m
+  model   "gpt-5.1-codex"
+  effort  high
+}
+
+develop :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run() {
+    builder <- "Implement the task in TODO.md and run the tests."
+    reviewer <- "Review the last commit and list anything unsafe."
+  }
+}
+```
+
+Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settings).
+
+### Sending a prompt
+
+`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read`. `<-` binds loosest, so the whole right side is the prompt. A send is a call that can fail, so as a statement a failed or timed-out send fails the run. A send takes no options: a different timeout or model means a second agent.
+
+```afkd
+PROMPTS :: "/srv/prompts"
+
+coder :: agent(claude) {
+  timeout 2h
+}
+
+develop :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run() {
+    for attempt in 1..<4 {
+      if sh("cargo test", timeout=20m).ok {
+        break
+      }
+      coder <- "The tests fail. Implement task.md, try #{attempt} of 3."
+    }
+    coder <- `
+      Write a commit message for the staged diff.
+      Keep the subject under 72 characters.
+      `
+    coder <- fs.read("#{PROMPTS}/review.md")
+  }
+}
+```
+
+Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
+
+### Replies
+
+An assigned send is a reply. Every kind has `ok`, `text`, `duration` and `error`; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter typed `afkd.Agent` has the common four only, as in [the afkd types](#the-afkd-types).
+
+```afkd
+critic :: agent(claude) {
+  timeout 15m
+  model   "sonnet"
+}
+
+gate :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run(run) {
+    reply := critic <- `
+      Is the diff in #{run.scratch_dir}/change.diff safe to ship?
+      Answer with exactly yes or no.
+      `
+    if !reply.ok {
+      fail "the critic did not answer: #{reply.error}"
+    }
+    $ echo #{reply.cost} #{reply.turns} #{reply.duration} >> #{run.scratch_dir}/critic.log
+    if reply.text != "yes" {
+      fail "the critic said: #{reply.text}"
+    }
+    $ ./ship
+  }
+}
+```
+
+Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
+
+### Sessions
+
+`session none`, the default, starts every send cold. `session shared` keeps one conversation for the agent in each service that uses it. `session per_claim` gives each claimed card its own conversation, resumed when the card comes back, and is valid only in a service whose trigger claims work. `reply.session` is the conversation's id, empty on a cold start.
+
+```afkd
+import "@acme/kanban"
+
+worker :: agent(claude) {
+  timeout 2h
+  session per_claim
+}
+
+pairing :: agent(claude) {
+  timeout 30m
+  session shared
+}
+
+develop :: service(kanban) {
+  board   "Engineering"
+  api_key "REPLACE_ME"
+  token   "REPLACE_ME"
+
+  on_run(run, card) {
+    worker <- "Work on the card \"#{card.title}\". Pick up where you left off."
+  }
+}
+
+chat :: service(manual) {
+  on_run() {
+    reply := pairing <- "What did we decide about the cache last time?"
+    $ echo session #{reply.session}: #{reply.text}
+  }
+}
+```
+
+Full rules: [sessions](../lang-v2.md#94-sessions).
+
+## Sandboxes and scopes
+
+A sandbox confines what commands and agents can reach. `with` runs a block inside a scope: a sandbox, a git worktree or an env overlay, set up before the block and torn down after it.
+
+### Sandboxes
+
+`name :: sandbox { ... }` declares one with `network`, `read_only` and `read_write`, at least one of them, and every path absolute. The operating system enforces it, with Bubblewrap on Linux, and the run's scratch directory is always writable. The service setting `sandbox name` confines every slot, agents and `<-` sends included. Keep the service's `work_dir` under a bound path, or validate warns.
+
+```afkd
+REPO :: "/srv/app"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write [ REPO ]
+  read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf" ]
+}
+
+fixer :: agent(claude) {
+  timeout 1h
+}
+
+nightly :: service(daily) {
+  at [ "02:30" ]
+
+  work_dir REPO
+  sandbox  repo_jail
+
+  on_run() {
+    r := sh("cargo test --offline", timeout=30m)
+    if !r.ok {
+      fixer <- "cargo test fails in #{REPO}. Fix it:\n#{r.stderr}"
+    }
+  }
+}
+```
+
+Full rules: [sandboxes](../lang-v2.md#10-sandboxes), [settings](../lang-v2.md#101-settings), [applying a sandbox](../lang-v2.md#102-applying-a-sandbox).
+
+### `with`
+
+`with` takes exactly one `afkd.Scope`, `sandbox(s)`, `git.worktree(rev)` or `env.vars(map)`, and a block. A scope can't be stored in a local or called on its own. `with sandbox(s)` confines just its block; when the same scope would wrap every slot of a service, use the service's `sandbox` or `env` setting instead, since wrapping them all is a load error.
+
+```afkd
+offline :: sandbox {
+  network    none
+  read_write [ "/srv/app" ]
+  read_only  [ "/usr/", "/opt/cargo/" ]
+}
+
+build :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run() {
+    $ git pull --ff-only
+    with sandbox(offline) {
+      $ cargo build --offline
+      $ cargo test --offline
+    }
+  }
+}
+```
+
+The `git pull` runs with the network; the build and the tests run without it.
+
+Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.md#15-with-and-withables), [rules](../lang-v2.md#151-rules).
+
+### Worktrees
+
+`with git.worktree(rev)` cuts a throwaway git worktree from `rev` and moves the current directory into it for the block, for `$` lines, `sh`, `fs`, `git` and agents alike. When the block ends, the worktree and its branch are removed.
+
+```afkd
+REPO :: "/srv/app"
+
+reviewer :: agent(claude) {
+  timeout 30m
+}
+
+review_master :: service(manual) {
+  work_dir REPO
+
+  on_run() {
+    git.fetch("origin", "master")
+    with git.worktree("origin/master") {
+      $ cargo test
+      reviewer <- "Review the newest commit in this checkout."
+    }
+    $ git status --short
+  }
+}
+```
+
+The `git status` runs back in `/srv/app`, which the block never touched.
+
+Full rules: [`git`](../lang-v2.md#145-git), [withables](../lang-v2.md#152-withables).
+
+### Env overlays
+
+`with env.vars({ NAME: value })` sets variables for every command and agent in the block, and when overlays nest the inner value wins. The service's `env` setting does the same for every slot. Commands read the variables as `$NAME`, while `env.NAME` in the language still reads only the daemon's own environment.
+
+```afkd
+deploy :: service(manual) {
+  work_dir "/srv/app"
+  env      { LOG_LEVEL: "info", REGION: "eu-central" }
+
+  on_run() {
+    for target in [ "staging", "production" ] {
+      with env.vars({ DEPLOY_ENV: target, LOG_LEVEL: "debug" }) {
+        $ ./deploy.sh
+        $ echo "deployed $DEPLOY_ENV in $REGION at $LOG_LEVEL"
+      }
+    }
+    $ echo "back to $LOG_LEVEL"
+  }
+}
+```
+
+Inside the block `LOG_LEVEL` is `debug`; after it, `info` again.
+
+Full rules: [`env`](../lang-v2.md#146-env), [child environment](../lang-v2.md#194-child-environment).
+
+### Teardown
+
+A scope's teardown runs whenever its block ends: on success, `return`, `break`, `fail`, a failed command, a timeout or a stop. Nested scopes unwind innermost first. An inner scope sees the outer ones: a nested sandbox can only tighten, and env overlays stack.
+
+```afkd
+REPO :: "/srv/app"
+
+repo_jail :: sandbox {
+  network    loopback
+  read_write [ REPO ]
+  read_only  [ "/usr/" ]
+}
+
+release_check :: service(manual) {
+  work_dir REPO
+
+  on_run() {
+    git.fetch("origin", "release")
+    with sandbox(repo_jail) {
+      with env.vars({ RUST_BACKTRACE: "1" }) {
+        with git.worktree("origin/release") {
+          if fs.is_file("SKIP_CHECKS") {
+            return
+          }
+          if !sh("cargo test --release", timeout=45m).ok {
+            fail "the release branch fails its tests"
+          }
+          $ cargo bench --no-run
+        }
+      }
+    }
+  }
+}
+```
+
+Whichever way the block ends, the early `return`, the `fail`, a failing `cargo bench` or a stop, the worktree is removed before the run finishes.
+
+Full rules: [rules](../lang-v2.md#151-rules), [stops, timeouts and teardown](../lang-v2.md#197-stops-timeouts-and-teardown).
+
+## Parallel
+
+`parallel` runs branches at the same time and waits for all of them.
+
+### Branches
+
+In `parallel { ... }` each statement is a branch, and a bare `{ ... }` groups several statements into one. The statement finishes when every branch has. A branch reads outer locals as they were when it started, and its `:=` locals are its own. Assigning an outer local, or `break` or `return` in a branch, is a load error.
+
+```afkd
+ci :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run(run) {
+    log_file := "#{run.scratch_dir}/ci.log"
+    parallel {
+      $ cargo clippy --workspace -- -D warnings
+      {
+        $ pnpm --dir web install --frozen-lockfile
+        $ pnpm --dir web build
+      }
+      {
+        r := sh("cargo test --workspace", timeout=30m)
+        $ echo tests took #{r.duration} >> #{log_file}
+        if !r.ok {
+          fail "cargo test: #{r.error}"
+        }
+      }
+    }
+    $ echo all three branches passed >> #{log_file}
+  }
+}
+```
+
+Full rules: [`parallel`](../lang-v2.md#77-parallel).
+
+### `max`
+
+`parallel for` makes each iteration a branch. `parallel(max=N)` runs at most `N` branches at once, starting them in written or iteration order, and works on a block as well as a `for`. Without `max` every branch starts at once. `N` is at least 1.
+
+```afkd
+SITES :: {
+  blog:     "/srv/blog",
+  shop:     "/srv/shop",
+  "web-ui": "/srv/web-ui",
+}
+
+backup :: service(daily) {
+  at [ "03:00" ]
+
+  on_run() {
+    parallel(max=2) for name, path in SITES {
+      sh("rsync -a --delete #{path}/ backup.internal:/backups/#{name}/", timeout=1h)
+    }
+  }
+}
+```
+
+Full rules: [`parallel`](../lang-v2.md#77-parallel).
+
+### Fail-fast
+
+The first branch that fails cancels the rest: no more branches start, running commands get SIGTERM and then SIGKILL after 10 seconds, agents are stopped, and the `parallel` fails the run with that branch's failure. A branch that must not stop the others handles its own failure by using the result.
+
+```afkd
+HOSTS :: [ "web-1", "web-2", "web-3", "web-4" ]
+
+rollout :: service(manual) {
+  work_dir "/srv/deploy"
+
+  on_run() {
+    parallel {
+      $ ./smoke web
+      $ ./smoke api
+    }
+    parallel(max=3) for host in HOSTS {
+      if !sh("./deploy #{host}", timeout=15m).ok {
+        $ ./page-ops #{host} "deploy failed, carrying on"
+      }
+    }
+  }
+}
+```
+
+If `./smoke web` fails, `./smoke api` is stopped and the rollout never starts. A host whose deploy fails pages ops, and the other hosts carry on.
+
+Full rules: [`parallel`](../lang-v2.md#77-parallel), [failure semantics](../lang-v2.md#79-failure-semantics).
