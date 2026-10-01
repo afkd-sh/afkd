@@ -5,8 +5,6 @@
 //@ services: 1
 //@ triggers: interval
 
-package main
-
 retry_until_green :: service(interval) {
   every 2h
 

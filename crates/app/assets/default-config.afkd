@@ -19,12 +19,10 @@
 // The ACTIVE `welcome` service has NO placeholders and needs ZERO edits to run.
 // afkd never pretends a placeholder is live.
 //
-// Every config file starts with its `package` line. This one is the entry file, so it
-// is `package main`. Other `.afkd` files in this directory are part of `main` too; a
-// subdirectory holds a package of its own, which this file loads with `import "name"`.
-
-package main
-
+// A directory is a package. This is the entry file, so its directory is package
+// `main`, and every other `.afkd` file in it is part of `main` too. A subdirectory is
+// a package of its own, named after it, which a file loads by its path from this
+// directory: `import "shared"`, `import "clients/acme"`.
 
 // ===========================================================================
 // WELCOME - the one active service. Harmless, file-free, runs with zero edits.

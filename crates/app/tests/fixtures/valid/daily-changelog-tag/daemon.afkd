@@ -5,8 +5,6 @@
 //@ services: 1
 //@ triggers: daily
 
-package main
-
 changelog_tag :: service(daily) {
   at       [ "18:00" ]
   days     [ mon, tue, wed, thu, fri ]

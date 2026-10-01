@@ -337,23 +337,27 @@ PROMPT :: ``
 
 ## 4. Packages and imports
 
-A config is a tree of **packages** rooted at the entry file, `daemon.afkd`, which
-declares `package main`. Every file starts with `package <name>` (only comments and blank
-lines, and a first-line `#!`, may come before it) and ends in `.afkd`.
+A config is a tree of **packages** rooted at the entry file, `daemon.afkd`. A package
+is a directory, named after it; no file says which package it is in. Every file ends in
+`.afkd`, and a `#!` line may open one.
 
-- A package is every file in one directory declaring the same name. One directory holds
-  one package, so every file beside `daemon.afkd` is `package main` too; one package name
-  in two directories is an error naming both.
-- The scan starts at the entry file's directory, walks it recursively, and reads only
-  each `.afkd` file's `package` line. It skips names starting with `.`, the `plugins/`
-  directory and `top.afkd` directly under the root, the `runs_dir` when it is under the
-  root, and directory symlinks.
-- `import "name"` loads a package the scan found — never a path — and
-  `import "@scope/name"` an installed plugin (§15). Imports come after `package` and before any
-  other declaration, and each file lists its own. Importing a package loads it, services
-  included. Only packages reachable from `main` are loaded; one nothing imports is a
-  warning. `main` cannot be imported, cycles are an error, and package imports have no
-  aliasing.
+- The entry file's directory is the **config root** and `package main`, whatever it is
+  called: every `.afkd` file directly in it but the client file `top.afkd` is part of
+  `main`. Any other package is one directory, its `.afkd` files directly in it, named by
+  the directory's last path segment, which must be a `lower_snake` identifier and not a
+  reserved word. A subdirectory is a package of its own.
+- `import "shared"` and `import "clients/acme"` load the package in that directory, by its
+  `/`-separated path from the config root, whichever file imports it; the package is named
+  by the last segment, so the second reaches `acme.<name>`. An absolute path, a `..` or `.`
+  segment, an empty segment, a trailing `/`, an empty path or a path into `plugins/` is an
+  error, and so is a directory that does not exist or holds no `.afkd` file, which lists
+  the importable directories. `import "@scope/name"` loads an installed plugin (§15).
+- Imports come before any other declaration, and each file lists its own. Importing a
+  package loads it, services included. Nothing else is read: a directory nothing imports
+  never affects a load. Within a directory read, names starting with `.` are skipped and
+  symlinks are followed. Two loaded packages may not share a name (`a/util/` and
+  `b/util/`), since identities are `pkg.name`. `main` cannot be imported, cycles are an
+  error, and package imports have no aliasing.
 - A package's top-level names are visible to every file of it and, as `pkg.name`, to
   every file importing it. There is no private visibility.
 
@@ -1612,7 +1616,7 @@ protocols, the control wire — is `docs/plugins.md`, published at
 **Companions** are plugins afkd runs alongside itself — a web UI, a notifier — which code
 never calls and no file imports. Installing one is its opt-in: every installed companion
 runs at startup and on reload, and uninstalling it stops it. Its settings live in
-`plugins/@scope/name.afkd`, beside its directory: settings only, no `package` line, no
+`plugins/@scope/name.afkd`, beside its directory: settings only, no imports, no
 code, `env.NAME` allowed. afkd checks the file against the manifest's config schema and
 hands the plugin the result at start and on every reload; no file means the manifest's
 defaults, a missing required key is an error, and a file for a plugin that is not
@@ -1626,17 +1630,18 @@ log_lines 500
 ```
 
 **Conf packs** are plugins with no executable, only config (and optionally skills):
-`.afkd` files directly in the install directory, each declaring `package <leaf>`.
+`.afkd` files directly in the install directory, a package named by the pack's leaf.
 `import "@local/notes"` loads the pack's package, services included, and its definitions
-are `notes.triage` and so on. The scan never reads a pack's directory, a pack has no
+are `notes.triage` and so on. Only that import reads a pack's directory, its name joins
+the one-name rule with the tree's packages, a pack has no
 config file, and afkd never writes the import for you — installing a pack places it and
 stops there.
 
 ```text
 ~/.config/afkd/plugins/@local/notes/
   afkd-plugin.toml    shape = "conf-pack"
-  agents.afkd         package notes
-  services.afkd       package notes
+  agents.afkd         a file of the pack's package, named notes
+  services.afkd       another
 ```
 
 ---
@@ -1666,8 +1671,8 @@ the file `top.afkd`.
   and `afkd @198.51.100.39 top` dials `198.51.100.39:8788`. An IPv6 address takes
   brackets for an explicit port. A client address may be a DNS name (`afkd @orion top`),
   while `listen` wants a numeric one.
-- `top.afkd` sits in the config directory of the machine running `afkd top`; it has no
-  `package` line, the scan skips it, and the daemon never reads it. An `@host` on the
+- `top.afkd` sits in the config directory of the machine running `afkd top`; it holds
+  settings only, it is not a file of `main`, and the daemon never reads it. An `@host` on the
   command line wins over `endpoint`. A local `afkd top` needs neither key.
 - `color` is client-local: `ansi` is the 16-colour render, `truecolor` a 24-bit palette
   tuned for a dark background, and `auto` picks `truecolor` when `COLORTERM` says
@@ -1819,8 +1824,9 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **lexical**: unknown escapes, unterminated strings, a backtick string on one line, a
   line indented less than its closing fence, invalid numbers and durations, a missing
   `;` between same-line statements, missing commas, a wrong trailing comma.
-- **packages**: a missing `package` line, two packages in a directory, one package in two
-  directories, `main` outside the entry file, an unknown import, a cycle.
+- **packages**: a malformed import path, an import of a directory that does not exist or
+  holds no `.afkd` file, a directory name that is not a package name, two loaded packages
+  with one name, an import of `main`, a cycle.
 - **names**: undefined, duplicated, case-only duplicates, not in their case, reserved,
   shadowing, assigning a constant, a definition or a loop variable.
 - **types**: every expression, argument, return and setting value; a choice literal
@@ -1843,7 +1849,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 **Warnings** never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a non-claiming trigger or a one-slot lane, a `monthly` day above
 28 or a `fifth_mon` token, an unresolved skill, `password none`, a sandboxed service whose
-`work_dir` is not bound, a package nothing imports, a companion file for a plugin not
+`work_dir` is not bound, a companion file for a plugin not
 installed, and an `sh` command a std function covers.
 
 ---

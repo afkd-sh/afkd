@@ -4,8 +4,6 @@
 //@ services: 1
 //@ triggers: fswatch
 
-package main
-
 regen_docs :: service(fswatch) {
   paths    [ "docs", "README.md" ]
   match    [ "**/*.md" ]

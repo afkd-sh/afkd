@@ -4,7 +4,8 @@
 //!
 //! [`resolve`] runs over a loaded [`Program`] in four steps:
 //! 1. **File scopes.** Each file's imports bind names in that file only: a package
-//!    under its own name, a plugin under its leaf or `as` name (§3.4, §16.2).
+//!    under its name, its path's last segment, a plugin under its leaf or `as` name
+//!    (§3.4, §16.2).
 //! 2. **Top-level tables.** Every package's declarations across its files, a templated
 //!    name (`hooks[repo]`) as one group however many `for`s feed it (§4.4), and every
 //!    file's declared names in their case (§2.4, [`naming`](crate::naming)).
@@ -113,7 +114,7 @@ const RESERVED: [&str; 30] = [
 const MAIN: &str = "main";
 
 /// Why nothing may be named `afkd`.
-const AFKD_HINT: &str = "afkd holds the built-in types";
+pub(crate) const AFKD_HINT: &str = "afkd holds the built-in types";
 
 /// The primitive types, which a bare word in a type position may also name (§5.1).
 const PRIMITIVES: [&str; 4] = ["int", "bool", "string", "duration"];
@@ -217,6 +218,9 @@ pub struct Declared<'p> {
 pub struct FileScope {
     /// The packages, each under its own name: package imports have no `as`.
     pub packages: BTreeSet<String>,
+    /// The package names among them whose import loaded nothing, which the loader
+    /// reported.
+    pub unloaded: BTreeSet<String>,
     /// The plugins, by the name the file uses: the leaf, or the `as` name.
     pub plugins: BTreeMap<String, ImportedPlugin>,
 }
@@ -286,6 +290,9 @@ struct PluginName<'p> {
 struct FileNames<'p> {
     /// Each package name, and its `import` line.
     packages: HashMap<&'p str, Span>,
+    /// The package names among them whose import loaded nothing, which the loader
+    /// reported.
+    unloaded: HashSet<&'p str>,
     /// Each plugin, by the name the file uses.
     plugins: HashMap<&'p str, PluginName<'p>>,
 }
@@ -497,28 +504,38 @@ impl<'p, 'o> Resolver<'p, 'o> {
     fn bind_imports(&mut self, file: &'p LoadedFile) {
         let id = file.id;
         let mut names = FileNames::default();
+        let mut paths: HashMap<&str, Span> = HashMap::new();
         for import in &file.imports.packages {
-            let name = import.name.as_str();
+            let (name, path) = (import.name.as_str(), import.path.as_str());
             if name.is_empty() {
-                // An interpolated path, which the parser reported.
+                // An empty or interpolated path, which the parser reported.
                 continue;
             }
-            if let Some(&first) = names.packages.get(name) {
+            if let Some(&first) = paths.get(path) {
                 let note = format!("the first is here {}", self.at(id, first));
                 self.push(
                     id,
                     Diagnostic::error(
                         import.span,
-                        format!("package \"{name}\" is imported twice in this file"),
+                        format!("package \"{path}\" is imported twice in this file"),
                     )
                     .note(note),
                 );
                 continue;
             }
-            // A reserved package name is reported on its `package` line.
-            if !is_reserved_word(name) {
-                names.packages.insert(name, import.span);
+            paths.insert(path, import.span);
+            // A second path with the name of one bound already loaded nothing, which the
+            // loader reported; a reserved name is the loader's to report too.
+            let bound_loaded = names.packages.contains_key(name) && !names.unloaded.contains(name);
+            if bound_loaded || is_reserved_word(name) {
+                continue;
             }
+            if import.loaded {
+                names.unloaded.remove(name);
+            } else {
+                names.unloaded.insert(name);
+            }
+            names.packages.insert(name, import.span);
         }
 
         let installed = self.opts.installed;
@@ -643,14 +660,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let program = self.program;
         for (pkg, package) in &program.packages {
             let pkg = pkg.as_str();
-            // A package's name is checked once, on the `package` line of its first file.
-            let line = package
-                .files
-                .first()
-                .and_then(|f| Some((f.id, &f.ast.package.as_ref()?.name)));
-            if let Some((id, name)) = line.filter(|(_, name)| is_reserved_word(&name.name)) {
-                self.reserved(id, name.span, &name.name);
-            }
             self.tables.insert(pkg, BTreeMap::new());
             for file in &package.files {
                 for diagnostic in naming::check(&file.ast) {
@@ -825,6 +834,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let names = &self.names[&file];
         if names.packages.contains_key(name) {
             return Some(match self.program.packages.get_key_value(name) {
+                _ if names.unloaded.contains(name) => Target::Unknown,
                 Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
                 _ => Target::Unknown,
             });
@@ -884,6 +894,7 @@ impl Resolved<'_> {
         let scope = self.files.get(&file)?;
         if scope.packages.contains(name) {
             return Some(match program.packages.get_key_value(name) {
+                _ if scope.unloaded.contains(name) => Target::Unknown,
                 Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
                 _ => Target::Unknown,
             });
@@ -967,11 +978,12 @@ impl<'p> Resolver<'p, '_> {
             .collect();
         if !installs.is_empty() {
             diag = diag.hint(import_hint(name, &installs));
-        } else if name != MAIN && self.program.packages.contains_key(name) {
+        } else if let Some(package) = self.program.packages.get(name).filter(|_| name != MAIN) {
             diag = diag.hint(if name == pkg {
                 format!("{name} is this file's own package: use its names without the package")
             } else {
-                format!("package {name} is not imported in this file: add import \"{name}\"")
+                let path = package.path.as_deref().unwrap_or(name);
+                format!("package {name} is not imported in this file: add import \"{path}\"")
             });
         } else if let Some(hint) = member.and_then(std_member_hint) {
             diag = diag.hint(hint);
@@ -1977,6 +1989,7 @@ impl<'p> Resolver<'p, '_> {
             .map(|(&id, names)| {
                 let scope = FileScope {
                     packages: names.packages.keys().map(|n| n.to_string()).collect(),
+                    unloaded: names.unloaded.iter().map(|n| n.to_string()).collect(),
                     plugins: names
                         .plugins
                         .iter()

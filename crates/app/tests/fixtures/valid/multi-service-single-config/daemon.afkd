@@ -6,8 +6,6 @@
 //@ triggers: interval fswatch daily
 //@ procs: lint_and_test
 
-package main
-
 lint_and_test :: proc() {
   $ cargo fmt --check
   $ cargo clippy -- -D warnings

@@ -10,7 +10,7 @@ use afkd_lang::{resolve, ImportedPlugin, PluginShape, TopName};
 use support::{assert_check, config_dir, env_of, load_dir, provider, with_env};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -54,7 +54,7 @@ fn the_selfdev_fixture_resolves_clean() {
         &root,
         &installed,
         &SELFDEV_ENV[..3],
-        r#"selfdev/selfdev.afkd:20:13: error: environment variable GH_TOKEN is not set
+        r#"selfdev/selfdev.afkd:18:13: error: environment variable GH_TOKEN is not set
 GH_TOKEN :: env.GH_TOKEN
             ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
@@ -68,11 +68,11 @@ fn undefined_names_suggest_the_nearest() {
         MAIN,
         (
             "apps/agents.afkd",
-            "package apps\n\nbuilder :: agent(claude) { model \"opus\" }\nREPO    :: \"/srv/afkd\"\n",
+            "\n\nbuilder :: agent(claude) { model \"opus\" }\nREPO    :: \"/srv/afkd\"\n",
         ),
         (
             "apps/procs.afkd",
-            r#"package apps
+            r#"
 
 gate :: proc(phase: string) {
   verdict := "pending"
@@ -121,10 +121,10 @@ apps/procs.afkd:10:14: error: unknown name "nope"
 fn unknown_members_of_packages_and_expansions() {
     let dir = config_dir(&[
         MAIN,
-        ("shared/queues.afkd", "package shared\ndevelop :: queue\n"),
+        ("shared/queues.afkd", "\ndevelop :: queue\n"),
         (
             "apps/hooks.afkd",
-            r#"package apps
+            r#"
 import "shared"
 
 REPOS :: { blog: 1, api: 2 }
@@ -175,14 +175,87 @@ apps/hooks.afkd:18:17: error: copies has no expansion "3"
 }
 
 #[test]
+fn a_package_path_binds_its_last_segment() {
+    // `import "clients/acme"` binds `acme`. Of two paths with one name, the one that
+    // loaded binds it; one the loader refused binds nothing, and is not "imported twice".
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r#"import "clients/acme"
+import "x/util"
+import "a/util"
+import "b/util"
+import "clients/acme"
+
+LIMIT :: acme.QUOTA + util.MAX
+"#,
+        ),
+        (
+            "other.afkd",
+            "// 請求
+QUOTA_TOO :: acme.QUOTA
+",
+        ),
+        (
+            "clients/acme/請求.afkd",
+            "QUOTA :: 3
+",
+        ),
+        (
+            "a/util/u.afkd",
+            "MAX :: 2
+",
+        ),
+        (
+            "b/util/u.afkd",
+            "MAX :: 9
+",
+        ),
+    ]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:2:8: error: no package directory "x/util" under the config root
+import "x/util"
+       ^^^^^^^^
+  note: the config root has no package directories
+daemon.afkd:4:8: error: two packages named "util": a/util/ and b/util/
+import "b/util"
+       ^^^^^^^^
+  note: a/util/ is loaded first (daemon.afkd:3)
+  hint: identities are package.name, so no two loaded packages may share a name: rename one directory
+daemon.afkd:5:1: error: package "clients/acme" is imported twice in this file
+import "clients/acme"
+^^^^^^^^^^^^^^^^^^^^^
+  note: the first is here (daemon.afkd:1)
+other.afkd:2:14: error: unknown name "acme"
+QUOTA_TOO :: acme.QUOTA
+             ^^^^
+  hint: package acme is not imported in this file: add import "clients/acme"
+"#,
+    );
+    let program = load_dir(dir.path(), &[]);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    let TopName::Decl(limit) = &resolved.packages["main"].names["LIMIT"] else {
+        panic!("LIMIT is not templated");
+    };
+    assert_eq!(
+        limit.value.as_ref().map(ToString::to_string),
+        Some("5".into())
+    );
+}
+
+#[test]
 fn a_plugin_or_package_not_imported_in_this_file() {
     // Two files of one package: only the first imports the plugin and `shared`.
     let dir = config_dir(&[
         MAIN,
-        ("shared/queues.afkd", "package shared\ndevelop :: queue\n"),
+        ("shared/queues.afkd", "\ndevelop :: queue\n"),
         (
             "apps/a.afkd",
-            r#"package apps
+            r#"
 import "shared"
 import "@test/kanban"
 
@@ -194,7 +267,7 @@ develop :: service(kanban) {
         ),
         (
             "apps/b.afkd",
-            r#"package apps
+            r#"
 
 discuss :: service(kanban) {
   queue shared.develop
@@ -203,10 +276,7 @@ discuss :: service(kanban) {
 reviewer :: agent(kanban.fast) { }
 "#,
         ),
-        (
-            "apps/c.afkd",
-            "package apps\n\ntriage :: service(acme) { }\n",
-        ),
+        ("apps/c.afkd", "\n\ntriage :: service(acme) { }\n"),
     ]);
     let installed = [
         provider(dir.path(), "@test/kanban"),
@@ -247,11 +317,11 @@ fn duplicates_across_files_and_case_only_duplicates() {
         MAIN,
         (
             "apps/a.afkd",
-            "package apps\nREPO :: \"/a\"\ndevelop :: queue\nfor r in [ \"x\" ] {\n  hooks[r] :: queue\n}\n",
+            "\nREPO :: \"/a\"\ndevelop :: queue\nfor r in [ \"x\" ] {\n  hooks[r] :: queue\n}\n",
         ),
         (
             "apps/b.afkd",
-            r#"package apps
+            r#"
 develop :: queue { slots 2 }
 repo    :: queue
 hooks   :: queue
@@ -327,7 +397,7 @@ fn reserved_words_are_not_names() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"package main
+            r#"
 import "fs"
 import "@test/kanban" as sh
 
@@ -346,14 +416,18 @@ gate :: proc(len: int) {
 }
 "#,
         ),
-        ("fs/files.afkd", "package fs\n"),
+        ("fs/files.afkd", "\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
         dir.path(),
         &installed,
         &[],
-        r#"daemon.afkd:6:1: error: expected a declaration, found `if`
+        r#"daemon.afkd:2:8: error: directory "fs/" cannot be a package: "fs" is a reserved word
+import "fs"
+       ^^^^
+  hint: rename the directory
+daemon.afkd:6:1: error: expected a declaration, found `if`
 if :: 3
 ^^
 daemon.afkd:3:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
@@ -394,10 +468,6 @@ daemon.afkd:15:8: error: "_" cannot be read
   x := _
        ^
   hint: bind a name in the for to use the value
-fs/files.afkd:1:9: error: "fs" is a reserved word and cannot be a name
-package fs
-        ^^
-  hint: pick another name
 "#,
     );
 }
@@ -407,7 +477,7 @@ fn no_shadowing() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"package main
+            r#"
 import "shared"
 import "@test/kanban"
 
@@ -428,7 +498,7 @@ for repo in [ "blog" ] {
 }
 "#,
         ),
-        ("shared/queues.afkd", "package shared\n"),
+        ("shared/queues.afkd", "\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
@@ -481,7 +551,7 @@ fn assignments_to_what_cannot_change() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"package main
+            r#"
 import "shared"
 import "@test/kanban"
 
@@ -514,7 +584,7 @@ for repo in [ "blog" ] {
 }
 "#,
         ),
-        ("shared/consts.afkd", "package shared\nX :: 1\n"),
+        ("shared/consts.afkd", "\nX :: 1\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
@@ -577,7 +647,7 @@ fn plugin_names_per_file() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"package main
+            r#"
 import "apps"
 import "shared"
 import "@test/kanban" as k2
@@ -587,10 +657,10 @@ import "@test/kanban"
 import "shared"
 "#,
         ),
-        ("shared/queues.afkd", "package shared\n"),
+        ("shared/queues.afkd", "\n"),
         (
             "apps/clash.afkd",
-            r#"package apps
+            r#"
 import "@test/kanban"
 import "@acme/kanban"
 
@@ -599,7 +669,7 @@ develop :: service(kanban) { on_run() { kanban.move_to("Review", at=top) } }
         ),
         (
             "apps/renamed.afkd",
-            r#"package apps
+            r#"
 import "@test/kanban"
 import "@acme/kanban" as acme_kanban
 
@@ -613,7 +683,7 @@ review :: service(acme_kanban.pr) {
         ),
         (
             "apps/other.afkd",
-            "package apps\nimport \"@test/other\"\n\nother :: queue\n",
+            "\nimport \"@test/other\"\n\nother :: queue\n",
         ),
     ]);
     let installed = [
@@ -686,7 +756,7 @@ fn kinds_resolve_to_compiled_in_kinds_or_imported_plugins() {
         MAIN,
         (
             "apps/kinds.afkd",
-            r#"package apps
+            r#"
 import "@test/kanban"
 
 a :: service(intervall) { }
@@ -731,7 +801,7 @@ fn enum_words_only_where_a_schema_can_take_them() {
     // an unknown name.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"package main
+        r#"
 import "@test/kanban"
 
 gate :: proc(level: string) { }
@@ -774,7 +844,7 @@ fn namespaces_are_not_values() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"package main
+            r#"
 import "shared"
 import "@test/kanban"
 
@@ -787,7 +857,7 @@ gate :: proc() {
 }
 "#,
         ),
-        ("shared/queues.afkd", "package shared\n"),
+        ("shared/queues.afkd", "\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(

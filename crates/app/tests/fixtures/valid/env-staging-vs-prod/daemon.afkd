@@ -6,8 +6,6 @@
 //@ triggers: interval
 //@ env: DEPLOY_ENV API_BASE
 
-package main
-
 deploy :: service(interval) {
   every 4h
 

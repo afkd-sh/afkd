@@ -4,9 +4,7 @@
 // host exports.
 //@ expect: err
 //@ message: environment variable AFKD_FIXTURE_UNSET_TOKEN is not set
-//@ span: 12:10-12:38
-
-package main
+//@ span: 10:10-10:38
 
 acme :: service(webhook) {
   secret env.AFKD_FIXTURE_UNSET_TOKEN

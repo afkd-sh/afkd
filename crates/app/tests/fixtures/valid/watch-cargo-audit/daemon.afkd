@@ -4,8 +4,6 @@
 //@ services: 1
 //@ triggers: fswatch
 
-package main
-
 audit_deps :: service(fswatch) {
   paths    [ "Cargo.lock", "Cargo.toml" ]
   events   [ modify ]

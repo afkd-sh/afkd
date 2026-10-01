@@ -1946,7 +1946,7 @@ mod tests {
         // sink here — the hermetic build-and-drop shape). Headless is `build_first`'s
         // sole caller after ADR-0060 [D3].
         let config = load_src(
-            "package main\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
+            "\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
              on_run() {\n    $ true\n  }\n}\n",
         );
         match crate::build_first(
@@ -2181,7 +2181,7 @@ mod tests {
     /// A one-service config, `s :: service(<kind>)` with `settings`.
     fn trigger_src(kind: &str, settings: &str) -> String {
         format!(
-            "package main\n\ns :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
+            "\n\ns :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
              on_run() {{\n    $ true\n  }}\n}}\n"
         )
     }
@@ -2748,7 +2748,7 @@ mod tests {
         vec![
             (
                 "daemon.afkd",
-                r#"package main
+                r#"
 
                 import "lun"
 
@@ -2762,14 +2762,11 @@ mod tests {
                 "#
                 .to_string(),
             ),
-            (
-                "ops/ops.afkd",
-                "package ops\n\nheavy :: queue\n".to_string(),
-            ),
+            ("ops/ops.afkd", "\n\nheavy :: queue\n".to_string()),
             (
                 "lun/lun.afkd",
                 format!(
-                    r#"package lun
+                    r#"
 
                     import "ops"
 
@@ -2838,7 +2835,7 @@ mod tests {
     /// fixture rather than two hand-written ones.
     fn lane_src(declaration: &str) -> String {
         format!(
-            "package main\n\n{declaration}\n\n\
+            "\n\n{declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
              \x20 queue    heavy\n\
@@ -3008,7 +3005,7 @@ mod tests {
         let config = load_tree(&[
             (
                 "daemon.afkd",
-                r#"package main
+                r#"
 
                 import "ops"
 
@@ -3032,7 +3029,7 @@ mod tests {
             ),
             (
                 "ops/ops.afkd",
-                r#"package ops
+                r#"
 
                 heavy :: queue
 
@@ -3107,14 +3104,11 @@ mod tests {
         // `priority` setting of one service.
         let fixture = |level: &str| {
             load_tree(&[
-                (
-                    "daemon.afkd",
-                    "package main\n\nimport \"ops\"\n".to_string(),
-                ),
+                ("daemon.afkd", "\n\nimport \"ops\"\n".to_string()),
                 (
                     "ops/ops.afkd",
                     format!(
-                        r#"package ops
+                        r#"
 
                         heavy :: queue
 
@@ -3537,7 +3531,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&wedge);
         let sup = spawn_supervisor(&format!(
-            r#"package main
+            r#"
 
                 daemon {{
                   runs_dir "{work}/runs"
@@ -3623,7 +3617,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&release);
         let sup = spawn_supervisor(&format!(
-            r#"package main
+            r#"
 
                 daemon {{
                   runs_dir "{work}/runs"
@@ -3695,13 +3689,10 @@ mod tests {
     /// one trigger shape.
     fn namespaced_fixture() -> Tree {
         vec![
-            (
-                "daemon.afkd",
-                "package main\n\nimport \"lun\"\n".to_string(),
-            ),
+            ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
             (
                 "lun/lun.afkd",
-                r#"package lun
+                r#"
 
                 refine :: service(interval) {
                   every    1m to 3m
@@ -3869,14 +3860,11 @@ mod tests {
     /// rather than being the whole config.
     fn drift_fixture(autostart: bool, init: &str) -> Tree {
         vec![
-            (
-                "daemon.afkd",
-                "package main\n\nimport \"infra\"\n".to_string(),
-            ),
+            ("daemon.afkd", "\n\nimport \"infra\"\n".to_string()),
             (
                 "infra/infra.afkd",
                 format!(
-                    r#"package infra
+                    r#"
 
                     keeper :: service(interval) {{
                       every    1m to 3m
@@ -4020,7 +4008,7 @@ mod tests {
     /// **refuses**, keeping last-good.
     fn confined_lane_src(declaration: &str) -> String {
         format!(
-            "package main\n\n\
+            "\n\n\
              jail :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
@@ -4507,7 +4495,7 @@ mod tests {
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
         format!(
-            r#"package main
+            r#"
 
             bosse :: service(interval) {{
               every     {every}
@@ -4913,11 +4901,7 @@ mod tests {
         // the default (also true), so both would have been armed before this fix.
         // `autostart` means "armed when afkd starts", and boot's `arm_all` is its only
         // reader; a later `Start` from the operator is what arms a reload-added service.
-        let commands = reload_commands(
-            &main_file("package main\n"),
-            &drift_fixture(true, OLD_INIT),
-            &[],
-        );
+        let commands = reload_commands(&main_file("\n"), &drift_fixture(true, OLD_INIT), &[]);
         assert_eq!(
             commands,
             vec![
@@ -5014,10 +4998,10 @@ mod tests {
     /// parks unconditionally does.
     fn parked_add_fixture() -> Tree {
         vec![
-            ("daemon.afkd", "package main\n\nimport \"lun\"\n".to_string()),
+            ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
             (
                 "lun/lun.afkd",
-                r#"package lun
+                r#"
 
                 refine :: service(interval) {
                   every    1m to 3m
@@ -5055,7 +5039,7 @@ mod tests {
         )));
         let (control, control_rx) = control_channel();
         let mut cor = ConfigOfRecord {
-            config: load_installed(&main_file("package main\n")),
+            config: load_installed(&main_file("\n")),
             ..ConfigOfRecord::default()
         };
         let observer = Arc::new(RecordingReporter::new().recording_next_run()) as Arc<dyn Reporter>;

@@ -167,7 +167,7 @@ fn config(home: &Path, on_claim: bool) -> String {
         ""
     };
     format!(
-        r#"package main
+        r#"
 
 import "@acme/kanban"
 
@@ -495,7 +495,7 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
 #[test]
 fn passing_a_handle_of_the_wrong_type_is_a_load_error() {
     let home = home_configured(&["kanban:1"], "kanban:1", |_| {
-        r#"package main
+        r#"
 
 import "@acme/kanban"
 
@@ -535,7 +535,7 @@ reviews :: service(kanban.pr) {
 fn a_hook_runs_under_the_services_env_and_sandbox_and_every_sandbox_binds_scratch() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         format!(
-            r##"package main
+            r##"
 
 import "@acme/kanban"
 

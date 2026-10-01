@@ -10,8 +10,6 @@
 //@ sandbox-rw: build_box /home/user/Projects/acme
 //@ env: CARGO_TERM_COLOR RUSTFLAGS
 
-package main
-
 build_box :: sandbox {
   network    none
   read_write [ "/home/user/Projects/acme" ]

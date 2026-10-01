@@ -1,8 +1,6 @@
 // Shared agent definitions, imported by the case's `daemon.afkd`. The corpus walk reads
 // only each case's entry file, so this package file is never a case of its own.
 
-package shared
-
 planner :: agent(claude) {
   timeout         15m
   model           "opus"

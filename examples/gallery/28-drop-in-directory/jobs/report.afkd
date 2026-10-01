@@ -3,8 +3,6 @@
 // Adding a service to the config is adding a file here: nothing in the lesson's
 // `daemon.afkd` names this file, and nothing has to.
 
-package jobs
-
 hourly_report :: service(interval) {
   every 1h
 

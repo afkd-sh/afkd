@@ -28,8 +28,6 @@
 // slots and then ends leaves them set (that is the point), and a run that fails
 // between the two leaves the narrow lane behind until the next reload.
 
-package main
-
 // The shared lane, declared before the services that join it: up to two runs from
 // this lane's members may go at once.
 build :: queue { slots 2 }

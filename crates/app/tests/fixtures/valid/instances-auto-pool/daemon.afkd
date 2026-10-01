@@ -8,8 +8,6 @@
 //@ services: 1
 //@ triggers: fswatch
 
-package main
-
 docs_intake :: service(fswatch) {
   paths    [ "src" ]
   match    [ "**/*.md" ]

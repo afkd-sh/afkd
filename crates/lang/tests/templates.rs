@@ -7,37 +7,31 @@ mod support;
 use afkd_lang::{resolve, DeclValue, TopName};
 use support::{assert_check, assert_text, config_dir, env_of, load_dir, values, with_env};
 
-/// §4.4's example verbatim, plus the `develop` service it runs, in package `pkg`.
-fn spec_example(pkg: &str) -> String {
-    format!(
-        r#"package {pkg}
-
-REPOS :: {{
+/// §4.4's example verbatim, plus the `develop` service it runs.
+const SPEC_EXAMPLE: &str = r#"REPOS :: {
   blog: env.HOOK_BLOG,
   api:  env.HOOK_API,
-}}
-
-for repo, hook in REPOS {{
-  hooks[repo] :: service(webhook) {{
-    secret hook
-    on_run() {{ daemon.run(develop) }}
-  }}
-}}
-
-develop :: service(manual) {{
-  on_run() {{
-    $ make deploy
-  }}
-}}
-"#
-    )
 }
+
+for repo, hook in REPOS {
+  hooks[repo] :: service(webhook) {
+    secret hook
+    on_run() { daemon.run(develop) }
+  }
+}
+
+develop :: service(manual) {
+  on_run() {
+    $ make deploy
+  }
+}
+"#;
 
 const HOOKS: [(&str, &str); 2] = [("HOOK_BLOG", "blog-secret"), ("HOOK_API", "api-secret")];
 
 #[test]
 fn the_spec_example_expands_to_hooks_blog_and_hooks_api() {
-    let dir = config_dir(&[("daemon.afkd", &spec_example("main"))]);
+    let dir = config_dir(&[("daemon.afkd", SPEC_EXAMPLE)]);
     assert_check(dir.path(), &[], &HOOKS, "");
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&HOOKS);
@@ -59,8 +53,8 @@ fn the_spec_example_expands_to_hooks_blog_and_hooks_api() {
 
     // In another package the identities carry the package (§3.6).
     let dir = config_dir(&[
-        ("daemon.afkd", "package main\nimport \"web\"\n"),
-        ("web/hooks.afkd", &spec_example("web")),
+        ("daemon.afkd", "\nimport \"web\"\n"),
+        ("web/hooks.afkd", SPEC_EXAMPLE),
     ]);
     assert_check(dir.path(), &[], &HOOKS, "");
     let program = load_dir(dir.path(), &[]);
@@ -80,7 +74,7 @@ hooks[blog] [web.hooks.blog] (repo = "blog", hook = "blog-secret") = -
         dir.path(),
         &[],
         &HOOKS[..1],
-        r#"web/hooks.afkd:5:9: error: environment variable HOOK_API is not set
+        r#"web/hooks.afkd:3:9: error: environment variable HOOK_API is not set
   api:  env.HOOK_API,
         ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.HOOK_API ?? "…"
@@ -92,7 +86,7 @@ hooks[blog] [web.hooks.blog] (repo = "blog", hook = "blog-secret") = -
 fn nested_for_ranges_and_lazy_expansion() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 SITES :: {
   blog: { hosts: { eu: 1, us: 2 } },
@@ -150,7 +144,7 @@ mirrors[https://blog.example] [mirrors.https://blog.example] (u = "https://blog.
 fn iterating_a_non_constant() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 builder :: agent(claude) { }
 NAME    :: "abc"
@@ -205,7 +199,7 @@ for r in [ run.id ] { g[r] :: queue }
 fn un_indexed_and_misplaced_names() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 for repo in [ "blog" ] {
   plain :: queue
@@ -243,10 +237,10 @@ top["x"] :: queue
 #[test]
 fn colliding_expansions() {
     let dir = config_dir(&[
-        ("daemon.afkd", "package main\nimport \"apps\"\n"),
+        ("daemon.afkd", "\nimport \"apps\"\n"),
         (
             "apps/a.afkd",
-            r##"package apps
+            r##"
 
 for r in [ "blog", "blog" ] { dup[r] :: queue }
 for k, v in { a: "x", b: "x" } { by_value[v] :: queue }
@@ -256,7 +250,7 @@ for r in [ "日本" ] { lanes[r] :: queue }
         ),
         (
             "apps/b.afkd",
-            "package apps\n\nfor r in [ \"日本\" ] { lanes[r] :: queue }\n",
+            "\n\nfor r in [ \"日本\" ] { lanes[r] :: queue }\n",
         ),
     ]);
     assert_check(
@@ -291,7 +285,7 @@ for r in [ "日本" ] { lanes[r] :: queue }
 fn template_binds_follow_the_name_rules() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 REPO :: "/srv"
 for REPO in [ "a" ] { a[REPO] :: queue }
@@ -342,7 +336,7 @@ daemon.afkd:12:5: error: "r" is already declared
 fn a_for_iterates_a_bounded_number_of_items() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 for i in 0..<9223372036854775807 { huge[i] :: queue }
 for a in 0..<100 {
@@ -395,7 +389,7 @@ daemon.afkd:5:12: error: a template for iterates at most 10000 items
 fn names_in_a_body_that_expands_to_nothing_still_resolve() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 REPOS :: { }
 for repo, hook in REPOS {

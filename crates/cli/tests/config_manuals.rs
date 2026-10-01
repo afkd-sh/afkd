@@ -1804,6 +1804,13 @@ fn check_unit(page: &str, unit: &Unit) -> Result<(), String> {
         Unit::Tree(files) => return check_tree(page, files),
         Unit::Fence(snippet) => snippet,
     };
+    // An empty file is a valid config, so an emptied fence would pass unseen.
+    if snippet.body.trim().is_empty() {
+        return Err(format!(
+            "{page}:{}: this `conf` fence is empty",
+            snippet.line
+        ));
+    }
     if !snippet.each {
         return check_fence(
             &format!("{page}:{}", snippet.line),
@@ -2528,8 +2535,8 @@ fn a_conf_fence_with_no_directive_is_validated_as_written() {
     );
     check_unit("synthetic.md", &Unit::Fence(snippets[1].clone()))
         .unwrap_or_else(|failure| panic!("{failure}"));
-    // An empty fence is still a block, and still `Complete` — it is validated, not
-    // skipped, so a fence that lost its contents cannot hide.
+    // An empty fence is still a block, and still `Complete` — it is checked, not
+    // skipped, and fails, so a fence that lost its contents cannot hide.
     assert_eq!(
         (snippets[2].shape, snippets[2].body.as_str()),
         (Shape::Complete, "\n")

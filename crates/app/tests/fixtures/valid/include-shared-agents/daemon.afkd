@@ -6,8 +6,6 @@
 //@ triggers: interval
 //@ agents: shared.planner shared.builder
 
-package main
-
 import "shared"
 
 build_pipeline :: service(interval) {

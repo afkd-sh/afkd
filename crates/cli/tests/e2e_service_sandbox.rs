@@ -39,7 +39,7 @@ use common::*;
 #[test]
 fn service_sandbox_property_referencing_a_defined_sandbox_validates() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 locked :: sandbox {
   network none
@@ -72,7 +72,7 @@ worker :: service(interval) {
 #[test]
 fn service_sandbox_property_referencing_an_undefined_sandbox_is_rejected() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 locked :: sandbox {
   network none
@@ -184,7 +184,7 @@ fn run_confined_lifecycle() -> (tempfile::TempDir, std::path::PathBuf, std::path
     // isolating the assertion to the on-disk effect). The `on_run` once-guard keeps the
     // marker set idempotent across however many times the 200ms interval runs.
     let config = format!(
-        r#"package main
+        r#"
 
 confined :: sandbox {{
   network    none
@@ -318,7 +318,7 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     }
 
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 locked :: sandbox {
   network none

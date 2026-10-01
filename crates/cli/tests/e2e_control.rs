@@ -1169,17 +1169,18 @@ fn reload_reads_the_same_either_side_of_the_wire() {
     drain(daemon);
 }
 
-/// A package that loads with a **warning** and changes nothing for it: `stray`, written
-/// beside the stock tree but imported by nothing, so the scan reads it and warns that it is
-/// unreachable (lang-v2 §3.4). Its `daemon.afkd`-relative path is where the warning lands.
-const STRAY: &str = "stray/stray.afkd";
+/// A file of `main` that loads with a **warning** and changes nothing for it: `stray.afkd`,
+/// written beside the stock tree, declares the lane `stray_lane` at zero slots, which warns
+/// that the lane is paused (lang-v2 §18.3). Its `daemon.afkd`-relative path is where the
+/// warning lands.
+const STRAY: &str = "stray.afkd";
 
 /// Plant [`STRAY`] in the config dir of `dir`.
 fn plant_stray(dir: &std::path::Path) {
     write_sibling(
         dir,
         STRAY,
-        "package stray\n\nidle_stray :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
+        "// 監視: a lane nothing runs on yet\nstray_lane :: queue { slots 0 }\n",
     );
 }
 
@@ -1260,7 +1261,8 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
         "the warning prints exactly once; stderr=\n{err}"
     );
     assert!(
-        lines[0].contains("package \"stray\"") && lines[0].starts_with(&format!("{STRAY}:")),
+        lines[0].contains("queue \"stray_lane\" is paused")
+            && lines[0].starts_with(&format!("{STRAY}:")),
         "the warning names the tree's own file; stderr=\n{err}"
     );
 
@@ -1289,16 +1291,19 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
         1,
         "the warning prints exactly once; stderr=\n{err}"
     );
-    assert!(lines[0].contains("package \"stray\""), "stderr=\n{err}");
+    assert!(
+        lines[0].contains("queue \"stray_lane\" is paused"),
+        "stderr=\n{err}"
+    );
 
     drain(daemon);
 }
 
 /// A reload's warnings are the **daemon's**, about the tree on its own disk. The two-home TCP
-/// pattern makes the two trees differ: the daemon's carries the unreachable `stray` package,
-/// the client's ([`NEUTRAL`] plus a `top.afkd` password) does not — so the one warning
+/// pattern makes the two trees differ: the daemon's carries the paused `stray_lane`, the
+/// client's ([`NEUTRAL`] plus a `top.afkd` password) does not — so the one warning
 /// `afkd @host reload` prints can only have crossed the wire, and it names the daemon's
-/// `stray` package, never anything of the client's.
+/// `stray.afkd`, never anything of the client's.
 #[test]
 fn a_remote_reload_prints_the_daemons_warnings_not_the_clients() {
     let port = free_loopback_port();
@@ -1327,11 +1332,12 @@ fn a_remote_reload_prints_the_daemons_warnings_not_the_clients() {
         "the daemon's warning prints exactly once; stderr=\n{err}"
     );
     assert!(
-        !config_dir(client.path()).join("stray").exists(),
-        "the client home has no `stray` package, so the warning can only be the daemon's"
+        !config_dir(client.path()).join(STRAY).exists(),
+        "the client home has no `stray.afkd`, so the warning can only be the daemon's"
     );
     assert!(
-        lines[0].contains("package \"stray\"") && lines[0].starts_with(&format!("{STRAY}:")),
+        lines[0].contains("queue \"stray_lane\" is paused")
+            && lines[0].starts_with(&format!("{STRAY}:")),
         "the warning names the daemon's file; stderr=\n{err}"
     );
     assert!(
@@ -1361,7 +1367,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
 
     std::fs::write(
         daemon_afkd(dir.path()),
-        "package main\n\nimport \"lunchbox\"\n\ndevelop :: service(interval) {\n  every 1h\n",
+        "\n\nimport \"lunchbox\"\n\ndevelop :: service(interval) {\n  every 1h\n",
     )
     .expect("rewrite the config to a malformed tree");
 

@@ -1,5 +1,4 @@
 // shared/queues.afkd
-package shared
 
 develop :: queue { slots 1 }
 discuss :: queue { slots 2 }

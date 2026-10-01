@@ -35,22 +35,23 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
             installed: &[],
             schemas: &NoPlugins,
             env: &env,
-            runs_dir: None,
         },
     );
     (dir, outcome)
 }
 
-const MAIN: &str = "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run() {\n    $ echo 日本\n  }\n}\n";
-const TOOLS: &str = "package tools\n\nbeat :: service(interval) {\n  every 1h\n  on_run() {\n    $ echo beat\n  }\n}\n";
+const MAIN: &str =
+    "\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run() {\n    $ echo 日本\n  }\n}\n";
+const TOOLS: &str =
+    "\n\nbeat :: service(interval) {\n  every 1h\n  on_run() {\n    $ echo beat\n  }\n}\n";
 
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
     let (dir, outcome) = load(&[
         ("daemon.afkd", MAIN),
         ("tools/tools.afkd", TOOLS),
-        ("aaa.afkd", "package main\n"),
-        ("aa/stray.afkd", "package stray\n"),
+        ("aaa.afkd", "\n"),
+        ("aa/stray.afkd", "\n"),
     ]);
     let root = dir.path();
     // `main`'s files lead, the entry file first even where a sibling sorts ahead of it;
@@ -75,11 +76,53 @@ fn a_clean_tree_lowers_and_lists_main_first() {
 }
 
 #[test]
+fn a_nested_package_lowers_under_its_last_segment() {
+    // No `package` line anywhere: the root is main, `shared/` is `shared` and
+    // `clients/acme/` is `acme`, so the services are `shared.x` and `acme.y`, each in
+    // its package's group.
+    let (dir, outcome) = load(&[
+        (
+            "daemon.afkd",
+            "import \"shared\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run() {\n    $ echo 監視\n  }\n}\n",
+        ),
+        (
+            "shared/queues.afkd",
+            "x :: service(manual) {\n  on_run() {\n    $ echo shared\n  }\n}\n",
+        ),
+        (
+            "clients/acme/請求.afkd",
+            "y :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run() {\n    $ echo acme\n  }\n}\n",
+        ),
+    ]);
+    assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    let root = dir.path();
+    assert_eq!(
+        outcome.files,
+        [
+            root.join("daemon.afkd"),
+            root.join("clients/acme/請求.afkd"),
+            root.join("shared/queues.afkd")
+        ]
+    );
+    let config = outcome.config.expect("a clean tree lowers");
+    let groups: Vec<(&str, &str)> = config
+        .services
+        .iter()
+        .map(|s| (s.name.as_str(), s.group.as_str()))
+        .collect();
+    assert_eq!(
+        groups,
+        [("acme.y", "acme"), ("hello", ""), ("shared.x", "shared")]
+    );
+}
+
+#[test]
 fn a_warning_is_carried_rendered_at_its_file() {
     let (dir, outcome) = load(&[
         ("daemon.afkd", MAIN),
         ("tools/tools.afkd", TOOLS),
-        ("媒体/stray.afkd", "package stray\n"),
+        ("媒体.afkd", "hold :: queue { slots 0 }\n"),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert!(outcome.config.is_some());
@@ -93,10 +136,10 @@ fn a_warning_is_carried_rendered_at_its_file() {
     else {
         panic!("one v2 warning: {:?}", outcome.warnings)
     };
-    assert_eq!(*file, dir.path().join("媒体/stray.afkd"));
+    assert_eq!(*file, dir.path().join("媒体.afkd"));
     assert_eq!(*line, 1);
     assert!(
-        rendered.starts_with("媒体/stray.afkd:1:1: warning: "),
+        rendered.starts_with("媒体.afkd:1:23: warning: queue \"hold\" is paused at slots 0\n"),
         "{rendered}"
     );
     assert!(json.contains("\"severity\":\"warning\""), "{json}");
@@ -112,11 +155,11 @@ fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
             "daemon.afkd",
-            "package main\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run() {\n    n := 1 + \"x\"\n  }\n}\n",
+            "\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run() {\n    n := 1 + \"x\"\n  }\n}\n",
         ),
         (
             "tools/tools.afkd",
-            "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    $ echo beat\n  }\n}\n",
+            "\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    $ echo beat\n  }\n}\n",
         ),
     ]);
     assert!(outcome.config.is_none());
@@ -155,7 +198,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
         "daemon.afkd",
-        "package main\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run() {\n    $ true\n  }\n}\n",
+        "\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run() {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {

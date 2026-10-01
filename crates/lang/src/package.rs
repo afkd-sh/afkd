@@ -1,28 +1,27 @@
 //! The package loader (lang-v2 §3, §16.6, §17): from an entry file to the packages it
 //! reaches.
 //!
-//! [`load`] scans the entry file's directory for `.afkd` files (§3.3), binds each
-//! directory to the one package its files declare (§3.1, §3.2), then follows every
-//! file's imports from `package main` (§3.4): tree packages by name, installed plugins
-//! by `@scope/name`, and conf packs, whose files are read from their install directory
-//! only when some file imports them (§16.6). The result is a [`Program`]: the syntax
-//! trees of the packages it reached, keyed by package, each installed companion's
-//! config file (§16.4), and every diagnostic, the parser's for the loaded files
-//! included, and a warning for each other `plugins/@scope/name.afkd`, which nothing
-//! reads. [`load_settings`] reads one settings-only file, such as `top.afkd` (§17.2).
+//! A package is one directory, named by its last path segment, and its files are the
+//! `.afkd` files directly in it (§3.1). [`load`] reads the entry file's directory as
+//! package `main` (§3.2), then follows every file's imports (§3.4): tree packages by
+//! their path from the config root, installed plugins by `@scope/name`, and conf packs,
+//! whose files are read from their install directory (§16.6). Nothing else is read
+//! (§3.3). The result is a [`Program`]: the syntax trees of the packages it reached,
+//! keyed by package, each installed companion's config file (§16.4), and every
+//! diagnostic, the parser's for the loaded files included, and a warning for each other
+//! `plugins/@scope/name.afkd`, which nothing reads. [`load_settings`] reads one
+//! settings-only file, such as `top.afkd` (§17.2).
 //!
 //! Decisions the spec leaves to the loader:
-//! - **Which copy is blamed.** The scan walks depth first, each directory's entries in
-//!   name order, so a clash reads the same on every load: the file or directory seen
-//!   first keeps the package, and the later one gets the error, naming both.
-//! - **`runs_dir`.** The caller passes the resolved default. A plain absolute
-//!   `runs_dir "…"` in a `daemon` block of the entry file's directory is skipped too;
-//!   one given by a constant or `env.X` waits for the evaluator.
+//! - **Which package keeps a name.** Imports are followed depth first, each package's
+//!   files in name order and each file's imports in source order, so a clash reads the
+//!   same on every load: the package loaded first keeps its name, and the later import
+//!   gets the error, naming both directories.
+//! - **A `package` line names nothing.** A file joins the package its directory gives,
+//!   whatever its `package` line says, so a line naming another package is one error
+//!   and not a cascade of unknown names.
 //! - **Cross-file locations** go into a label's text as `(path:line)`, since a
 //!   [`Label`](crate::Label)'s own location renders against the diagnostic's file.
-//! - **Unloaded files report nothing but their `package` line.** A candidate whose
-//!   `package` line is missing or broken reports the diagnostics on that line; an
-//!   unreachable package reports only the warning that it is not loaded.
 //! - **Nothing is fatal.** An unreadable file or directory is an error at its start,
 //!   and the load goes on.
 
@@ -32,9 +31,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::ast::{self, ExprKind, ImportKind, Item, SettingValue};
+use crate::ast::{self, ImportKind, Item};
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
+use crate::lexer::is_identifier;
+use crate::naming::{is_package_name, Case};
 use crate::parser::{parse, parse_settings, Parsed};
+use crate::resolve::{is_reserved_word, AFKD_HINT};
+use crate::suggest::nearest;
 
 /// What an installed plugin is, by its manifest's `shape` (§16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +62,7 @@ pub struct InstalledPlugin {
 }
 
 impl InstalledPlugin {
-    /// The last segment of the name (§16.2), which a conf pack's files declare as their
-    /// package.
+    /// The last segment of the name (§16.2), which names a conf pack's package.
     pub fn leaf(&self) -> &str {
         self.name.rsplit('/').next().unwrap_or(&self.name)
     }
@@ -80,9 +82,6 @@ impl InstalledPlugin {
 pub struct LoadOptions<'a> {
     /// The installed plugins that plugin imports are checked against.
     pub installed: &'a [InstalledPlugin],
-    /// The resolved default runs directory, which the scan skips when it lies under
-    /// the root.
-    pub runs_dir: Option<&'a Path>,
 }
 
 /// A file [`load`] read, as an index into [`Program::sources`].
@@ -101,7 +100,7 @@ pub struct FileDiagnostic {
 /// What [`load`] returns: the loaded packages and every diagnostic of the load.
 #[derive(Debug, Clone)]
 pub struct Program {
-    /// The scan root, the entry file's directory.
+    /// The config root, the entry file's directory.
     pub root: PathBuf,
     /// Every file read, loaded or not, in the order it was read; the entry file first.
     pub sources: Vec<SourceFile>,
@@ -137,13 +136,16 @@ impl Program {
     }
 }
 
-/// One loaded package: every file of its directory that declares it.
+/// One loaded package: the `.afkd` files directly in its directory.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedPackage {
     /// The package's name.
     pub name: String,
     /// Its directory.
     pub dir: PathBuf,
+    /// The `/`-separated path an import names it by, from the config root; `None` for
+    /// `main` and conf packs.
+    pub path: Option<String>,
     /// Where it came from.
     pub origin: PackageOrigin,
     /// Its files, in name order; for `main`, the entry file first.
@@ -179,21 +181,25 @@ pub struct LoadedFile {
 /// file only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileImports {
-    /// `import "name"`, in source order.
+    /// `import "path"`, in source order.
     pub packages: Vec<PackageImport>,
     /// `import "@scope/name" [as alias]`, in source order.
     pub plugins: Vec<PluginImport>,
 }
 
 impl FileImports {
-    /// Splits `file`'s imports into packages and plugins.
-    pub fn of(file: &ast::File) -> Self {
+    /// Splits the imports of file `id` into packages and plugins; `refused` holds the
+    /// imports the loader reported an error at, by file and `import` line.
+    fn of(id: FileId, file: &ast::File, refused: &HashSet<(FileId, Span)>) -> Self {
         let mut imports = Self::default();
         for import in &file.imports {
             match import.kind {
                 ImportKind::Package => imports.packages.push(PackageImport {
-                    name: import.path.clone(),
+                    name: leaf(&import.path).to_string(),
+                    path: import.path.clone(),
+                    path_span: import.path_span,
                     span: import.span,
+                    loaded: !import.path.is_empty() && !refused.contains(&(id, import.span)),
                 }),
                 ImportKind::Plugin => imports.plugins.push(PluginImport {
                     name: import.path.clone(),
@@ -206,13 +212,21 @@ impl FileImports {
     }
 }
 
-/// `import "name"`.
+/// `import "path"`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageImport {
-    /// The package's name; empty when the path interpolated, which the parser reported.
+    /// The package's name, the path's last segment; empty when the path is, which the
+    /// parser reported.
     pub name: String,
+    /// The path as written, from the config root.
+    pub path: String,
+    /// The path string's span, quotes included.
+    pub path_span: Span,
     /// The `import` line.
     pub span: Span,
+    /// Whether the import loaded its package. When it did not, the loader reported why,
+    /// so a use of the name reports nothing more.
+    pub loaded: bool,
 }
 
 /// `import "@scope/name" [as alias]`.
@@ -272,7 +286,7 @@ pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
     })
 }
 
-/// Loads the package tree whose entry file is `entry` (§3).
+/// Loads the packages the entry file `entry` reaches (§3).
 pub fn load(entry: &Path, opts: &LoadOptions) -> Program {
     let root = match entry.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
@@ -280,9 +294,8 @@ pub fn load(entry: &Path, opts: &LoadOptions) -> Program {
     };
     let mut loader = Loader::new(root, opts);
     if loader.entry(entry) {
-        loader.scan_dir(&loader.root.clone(), entry.file_name());
+        loader.root_files(entry.file_name());
         loader.visit(Node::Tree(MAIN.into()));
-        loader.warn_unreachable();
     }
     loader.finish()
 }
@@ -292,7 +305,10 @@ const MAIN: &str = "main";
 /// The extension of every file in the language (§2.1).
 const EXT: &str = "afkd";
 
-/// The client's settings file at the root, which the scan leaves to `afkd top` (§17.2).
+/// The directory under the root that holds installed plugins, never a package (§3.4).
+const PLUGINS_DIR: &str = "plugins";
+
+/// The client's settings file at the root, which is `afkd top`'s, not main's (§17.2).
 const TOP_FILE: &str = "top.afkd";
 
 /// The names settings files had before v2 took `.afkd`: a root `top.conf` and a
@@ -311,6 +327,24 @@ enum Node {
     Pack(usize),
 }
 
+/// What gives a package its name (§3.1, §16.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NamedBy {
+    /// Its directory, for a package of the config tree.
+    Directory,
+    /// Its conf pack's leaf.
+    Leaf,
+}
+
+impl NamedBy {
+    fn noun(self) -> &'static str {
+        match self {
+            NamedBy::Directory => "directory",
+            NamedBy::Leaf => "conf pack's leaf",
+        }
+    }
+}
+
 /// A file read and parsed.
 struct Candidate {
     id: FileId,
@@ -321,21 +355,35 @@ struct Candidate {
 /// The files found for one package.
 struct Found {
     dir: PathBuf,
+    /// The import path of a tree package other than `main`.
+    path: Option<String>,
     files: Vec<Candidate>,
 }
 
-/// What a directory entry is, symlinks followed except to a directory.
+/// What a directory entry is, symlinks followed.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum EntryKind {
     File,
     Dir,
-    /// A directory symlink, or neither a file nor a directory.
-    Skipped,
+    /// Neither a file nor a directory.
+    Other,
 }
 
 struct Entry {
     name: OsString,
     path: PathBuf,
     kind: EntryKind,
+}
+
+impl Entry {
+    fn hidden(&self) -> bool {
+        self.name.as_encoded_bytes().starts_with(b".")
+    }
+
+    /// Whether it is a file of a package: a visible `.afkd` file.
+    fn is_package_file(&self) -> bool {
+        self.kind == EntryKind::File && !self.hidden() && has_ext(&self.path, EXT)
+    }
 }
 
 /// Why [`read_source`] has no text.
@@ -358,16 +406,18 @@ struct Loader<'a> {
     opts: &'a LoadOptions<'a>,
     sources: Vec<SourceFile>,
     diags: Vec<FileDiagnostic>,
-    /// The package each scanned directory holds, and the `package` line that bound it.
-    dir_pkg: HashMap<PathBuf, (String, FileId, Span)>,
     /// The tree's packages by name, `main` included.
     tree: BTreeMap<String, Found>,
-    /// The canonical runs directories the scan skips.
-    runs_dirs: Vec<PathBuf>,
     /// Each imported conf pack's package, or `None` when it was refused.
     pack_names: HashMap<usize, Option<String>>,
     /// The loaded conf packs by package name.
     packs: BTreeMap<String, (usize, Found)>,
+    /// Where each loaded package but `main` was first imported, by file and path span.
+    first_import: HashMap<String, (FileId, Span)>,
+    /// The import paths refused because their name was taken, reported once.
+    clashed: HashSet<String>,
+    /// Every import the loader reported an error at, by file and `import` line.
+    refused: HashSet<(FileId, Span)>,
     /// The import path being followed, for cycles.
     stack: Vec<Node>,
     /// The nodes fully visited.
@@ -376,29 +426,32 @@ struct Loader<'a> {
 
 impl<'a> Loader<'a> {
     fn new(root: PathBuf, opts: &'a LoadOptions<'a>) -> Self {
-        let mut loader = Self {
+        Self {
             root,
             opts,
             sources: Vec::new(),
             diags: Vec::new(),
-            dir_pkg: HashMap::new(),
             tree: BTreeMap::new(),
-            runs_dirs: Vec::new(),
             pack_names: HashMap::new(),
             packs: BTreeMap::new(),
+            first_import: HashMap::new(),
+            clashed: HashSet::new(),
+            refused: HashSet::new(),
             stack: Vec::new(),
             done: HashSet::new(),
-        };
-        if let Some(runs_dir) = opts.runs_dir {
-            loader.skip_runs_dir(runs_dir);
         }
-        loader
     }
 
     // --- Diagnostics and paths ----------------------------------------------------
 
     fn push(&mut self, file: FileId, diagnostic: Diagnostic) {
         self.diags.push(FileDiagnostic { file, diagnostic });
+    }
+
+    /// Reports `diagnostic` at the import `import` of file `id`, which loads nothing.
+    fn refuse(&mut self, id: FileId, import: &ast::Import, diagnostic: Diagnostic) {
+        self.refused.insert((id, import.span));
+        self.push(id, diagnostic);
     }
 
     /// `path` as diagnostics print it: relative to the root and `/`-separated, or in
@@ -434,7 +487,7 @@ impl<'a> Loader<'a> {
 
     // --- Reading ------------------------------------------------------------------
 
-    /// Reads and parses one `package` file, or reports why it cannot be read.
+    /// Reads and parses one package file, or reports why it cannot be read.
     fn read(&mut self, path: &Path) -> Option<(FileId, Parsed)> {
         let display = self.display(path);
         match read_source(path) {
@@ -452,25 +505,8 @@ impl<'a> Loader<'a> {
 
     /// `dir`'s entries in name order, or `None` after reporting that it cannot be read.
     fn list(&mut self, dir: &Path) -> Option<Vec<Entry>> {
-        let listed = fs::read_dir(dir).and_then(|entries| {
-            entries
-                .map(|entry| {
-                    let entry = entry?;
-                    let path = entry.path();
-                    let kind = entry_kind(&path, entry.file_type()?);
-                    Ok(Entry {
-                        name: entry.file_name(),
-                        path,
-                        kind,
-                    })
-                })
-                .collect::<io::Result<Vec<_>>>()
-        });
-        match listed {
-            Ok(mut entries) => {
-                entries.sort_by(|a, b| a.name.cmp(&b.name));
-                Some(entries)
-            }
+        match list_dir(dir) {
+            Ok(entries) => Some(entries),
             Err(err) => {
                 let id = self.add_source(SourceFile::new(self.display_dir(dir), ""));
                 self.push(
@@ -482,232 +518,90 @@ impl<'a> Loader<'a> {
         }
     }
 
-    // --- The scan (§3.1-§3.3) -----------------------------------------------------
+    /// Reads the package files at `paths` into package `pkg`, named by `by`.
+    fn read_package(&mut self, paths: Vec<PathBuf>, pkg: &str, by: NamedBy) -> Vec<Candidate> {
+        let mut files = Vec::new();
+        for path in paths {
+            let Some((id, parsed)) = self.read(&path) else {
+                continue;
+            };
+            self.package_line(id, &parsed.file, pkg, by);
+            files.push(Candidate { id, path, parsed });
+        }
+        files
+    }
 
-    /// Reads the entry file and binds the root to `main`; `false` when it cannot be read.
+    /// Checks file `id`'s `package` line, if it has one, against `pkg`, the package `by`
+    /// gives it (§3.1). Either way the file joins `pkg`.
+    fn package_line(&mut self, id: FileId, file: &ast::File, pkg: &str, by: NamedBy) {
+        let Some(package) = &file.package else {
+            return;
+        };
+        let noun = by.noun();
+        let diagnostic = if package.name.name == pkg {
+            Diagnostic::warning(
+                package.span,
+                format!(
+                    "this file is in package {pkg} by its {noun}; the `package` line is not needed"
+                ),
+            )
+            .hint("delete the line")
+        } else {
+            Diagnostic::error(
+                package.span,
+                format!("this file is in package {pkg}; the {noun} names the package"),
+            )
+            .hint("delete the `package` line")
+        };
+        self.push(id, diagnostic);
+    }
+
+    // --- Package main (§3.2) --------------------------------------------------------
+
+    /// Reads the entry file into `main`; `false` when it cannot be read.
     fn entry(&mut self, entry: &Path) -> bool {
         let root = self.root.clone();
-        let Some((id, parsed)) = self.read(entry) else {
-            self.tree.insert(
-                MAIN.into(),
-                Found {
-                    dir: root,
-                    files: Vec::new(),
-                },
-            );
-            return false;
-        };
-        let span = parsed
-            .file
-            .package
-            .as_ref()
-            .map_or(Span::default(), |p| p.span);
-        if let Some(package) = &parsed.file.package {
-            if package.name.name != MAIN {
-                self.push(
-                    id,
-                    Diagnostic::error(span, "the entry file must declare `package main`").hint(
-                        "write `package main`, and give other packages a directory of their own",
-                    ),
-                );
-            }
-        }
-        self.skip_daemon_runs_dir(&parsed.file);
-        self.dir_pkg.insert(root.clone(), (MAIN.into(), id, span));
+        let files = self.read_package(vec![entry.to_path_buf()], MAIN, NamedBy::Directory);
+        let read = !files.is_empty();
         self.tree.insert(
             MAIN.into(),
             Found {
                 dir: root,
-                files: vec![Candidate {
-                    id,
-                    path: entry.to_path_buf(),
-                    parsed,
-                }],
+                path: None,
+                files,
             },
         );
-        true
+        read
     }
 
-    /// Scans `dir` (§3.3): its files first, then each subdirectory, depth first, all in
-    /// name order. `entry` is the entry file's name, read already, when `dir` is the root.
-    fn scan_dir(&mut self, dir: &Path, entry: Option<&OsStr>) {
-        let at_root = entry.is_some();
-        let Some(entries) = self.list(dir) else {
+    /// Reads every other package file directly in the root into `main`, but the client's
+    /// `top.afkd`; `entry_name` is the entry file's name, read already.
+    fn root_files(&mut self, entry_name: Option<&OsStr>) {
+        let root = self.root.clone();
+        let Some(entries) = self.list(&root) else {
             return;
         };
-        let mut subdirs = Vec::new();
-        for Entry { name, path, kind } in entries {
-            if name.as_encoded_bytes().starts_with(b".") {
+        let mut paths = Vec::new();
+        for file in entries {
+            if file.kind != EntryKind::File || file.hidden() {
                 continue;
             }
-            match kind {
-                EntryKind::Dir if at_root && name == "plugins" => {}
-                EntryKind::Dir => subdirs.push(path),
-                EntryKind::File if at_root && (name == TOP_FILE || Some(&*name) == entry) => {}
-                EntryKind::File if at_root && name == STALE_TOP_FILE => {
-                    self.warn_ignored(
-                        &path,
-                        format!("the client file is {TOP_FILE}"),
-                        format!("rename it to {TOP_FILE}"),
-                    );
-                }
-                EntryKind::File if has_ext(&path, EXT) => self.candidate(dir, path),
-                EntryKind::File | EntryKind::Skipped => {}
+            if file.name == STALE_TOP_FILE {
+                self.warn_ignored(
+                    &file.path,
+                    format!("the client file is {TOP_FILE}"),
+                    format!("rename it to {TOP_FILE}"),
+                );
+            } else if file.is_package_file()
+                && file.name != TOP_FILE
+                && Some(&*file.name) != entry_name
+            {
+                paths.push(file.path);
             }
         }
-        // Every root file is parsed by now, so each `daemon` block's runs_dir is known.
-        for subdir in subdirs {
-            if self.is_runs_dir(&subdir) {
-                continue;
-            }
-            self.scan_dir(&subdir, None);
-        }
-    }
-
-    /// Binds one scanned file to its package (§3.1, §3.2).
-    fn candidate(&mut self, dir: &Path, path: PathBuf) {
-        let Some((id, parsed)) = self.read(&path) else {
-            return;
-        };
-        if dir == self.root {
-            self.skip_daemon_runs_dir(&parsed.file);
-        }
-        let Some(package) = &parsed.file.package else {
-            self.report_package_line(id, &parsed);
-            return;
-        };
-        let (name, span) = (package.name.name.clone(), package.span);
-        if name == MAIN && dir != self.root {
-            let entry = self.sources[0].path().to_string();
-            self.push(
-                id,
-                Diagnostic::error(
-                    span,
-                    "`package main` belongs only in the entry file's directory",
-                )
-                .note(format!("the entry file is {entry}"))
-                .hint("give this directory's files a package name of their own"),
-            );
-            return;
-        }
-        match self.dir_pkg.get(dir) {
-            Some((bound, first, first_span)) if *bound != name => {
-                let note = format!(
-                    "this directory is package {bound} {}",
-                    self.at(*first, *first_span)
-                );
-                let hint = format!(
-                    "one directory holds one package: declare `package {bound}`, or move this file into a directory of its own"
-                );
-                self.push(
-                    id,
-                    Diagnostic::error(span, "two packages in one directory")
-                        .note(note)
-                        .hint(hint),
-                );
-                return;
-            }
-            Some(_) => {}
-            None => {
-                self.dir_pkg
-                    .insert(dir.to_path_buf(), (name.clone(), id, span));
-            }
-        }
-        if let Some(found) = self.tree.get(&name) {
-            if found.dir != dir {
-                let first = &found.files[0];
-                let first_span = first
-                    .parsed
-                    .file
-                    .package
-                    .as_ref()
-                    .map_or(Span::default(), |p| p.span);
-                let message = format!(
-                    "package \"{name}\" is in two directories: {} and {}",
-                    self.display_dir(&found.dir),
-                    self.display_dir(dir)
-                );
-                let note = format!(
-                    "{} declares it first {}",
-                    self.display_dir(&found.dir),
-                    self.at(first.id, first_span)
-                );
-                self.push(
-                    id,
-                    Diagnostic::error(span, message).note(note).hint(
-                        "a package is one directory: rename this one, or delete the stray copy",
-                    ),
-                );
-                return;
-            }
-        }
-        let candidate = Candidate { id, path, parsed };
-        self.tree
-            .entry(name)
-            .or_insert_with(|| Found {
-                dir: dir.to_path_buf(),
-                files: Vec::new(),
-            })
-            .files
-            .push(candidate);
-    }
-
-    /// Reports why a candidate has no package: its diagnostics on the line its `package`
-    /// line should be, the first line the parser complained about.
-    fn report_package_line(&mut self, id: FileId, parsed: &Parsed) {
-        let source = &self.sources[id.0];
-        // A file without a usable `package` line always has a diagnostic saying so.
-        let Some(line) = parsed
-            .diagnostics
-            .first()
-            .map(|d| source.position(d.span.start).line)
-        else {
-            return;
-        };
-        let on_line: Vec<Diagnostic> = parsed
-            .diagnostics
-            .iter()
-            .filter(|d| source.position(d.span.start).line == line)
-            .cloned()
-            .collect();
-        for diagnostic in on_line {
-            self.push(id, diagnostic);
-        }
-    }
-
-    /// Skips `dir` in the scan, if it exists.
-    fn skip_runs_dir(&mut self, dir: &Path) {
-        if let Ok(dir) = fs::canonicalize(dir) {
-            self.runs_dirs.push(dir);
-        }
-    }
-
-    /// Skips each plain absolute `runs_dir` a `daemon` block of `file` sets.
-    fn skip_daemon_runs_dir(&mut self, file: &ast::File) {
-        for item in &file.items {
-            let Item::Daemon(daemon) = item else {
-                continue;
-            };
-            for setting in &daemon.body.settings {
-                if setting.key.name != "runs_dir" {
-                    continue;
-                }
-                if let SettingValue::Expr(ast::Expr {
-                    kind: ExprKind::Str(lit),
-                    ..
-                }) = &setting.value
-                {
-                    if let Some(dir) = lit.plain().filter(|dir| Path::new(dir).is_absolute()) {
-                        self.skip_runs_dir(Path::new(&dir));
-                    }
-                }
-            }
-        }
-    }
-
-    fn is_runs_dir(&self, dir: &Path) -> bool {
-        !self.runs_dirs.is_empty()
-            && fs::canonicalize(dir).is_ok_and(|dir| self.runs_dirs.contains(&dir))
+        let files = self.read_package(paths, MAIN, NamedBy::Directory);
+        let main = self.tree.get_mut(MAIN).expect("the entry file made main");
+        main.files.extend(files);
     }
 
     // --- Imports (§3.4, §16.1, §16.6) ---------------------------------------------
@@ -749,36 +643,157 @@ impl<'a> Loader<'a> {
         self.done.insert(node);
     }
 
+    /// Loads and follows the package an import names by its path (§3.4), or reports
+    /// why it cannot.
     fn import_package(&mut self, id: FileId, import: &ast::Import) {
-        let name = import.path.as_str();
-        if name.is_empty() {
-            // An interpolated path, which the parser reported.
-        } else if name == MAIN {
-            self.push(
-                id,
-                Diagnostic::error(import.span, "`main` cannot be imported").hint(
-                    "package main is the entry file's directory; move what others need into a package of its own",
-                ),
-            );
-        } else if !self.tree.contains_key(name) {
-            let found: Vec<&str> = self
-                .tree
-                .keys()
-                .map(String::as_str)
-                .filter(|name| *name != MAIN)
-                .collect();
-            let hint = if found.is_empty() {
-                "the scan found no packages besides main".to_string()
-            } else {
-                format!("the scan found: {}", found.join(", "))
-            };
-            self.push(
-                id,
-                Diagnostic::error(import.span, format!("unknown package \"{name}\"")).hint(hint),
-            );
-        } else {
-            self.follow(Node::Tree(name.into()), id, import.span);
+        let path = import.path.as_str();
+        if path.is_empty() {
+            // An empty or interpolated path, which the parser reported.
+            return;
         }
+        if let Some(diagnostic) = check_path(path, import.path_span) {
+            self.refuse(id, import, diagnostic);
+            return;
+        }
+        let name = leaf(path);
+        if self.tree.get(name).and_then(|f| f.path.as_deref()) == Some(path) {
+            self.follow(Node::Tree(name.into()), id, import.span);
+            return;
+        }
+        if self.clashed.contains(path) {
+            self.refused.insert((id, import.span));
+            return;
+        }
+        let dir = self.root.join(path);
+        let paths = match self.package_dir(path, &dir, import.path_span) {
+            Ok(paths) => paths,
+            Err(diagnostic) => {
+                if let Some(diagnostic) = diagnostic {
+                    self.push(id, diagnostic);
+                }
+                self.refused.insert((id, import.span));
+                return;
+            }
+        };
+        if let Some(diagnostic) = self.clash(name, &dir, None, import.path_span) {
+            self.clashed.insert(path.into());
+            self.refuse(id, import, diagnostic);
+            return;
+        }
+        let files = self.read_package(paths, name, NamedBy::Directory);
+        self.first_import
+            .insert(name.into(), (id, import.path_span));
+        self.tree.insert(
+            name.into(),
+            Found {
+                dir,
+                path: Some(path.into()),
+                files,
+            },
+        );
+        self.follow(Node::Tree(name.into()), id, import.span);
+    }
+
+    /// The package files of `dir`, the directory import path `path` names, or why it is
+    /// not a package: an error at `span`, or `None` when it could not be listed, which
+    /// is reported already.
+    fn package_dir(
+        &mut self,
+        path: &str,
+        dir: &Path,
+        span: Span,
+    ) -> Result<Vec<PathBuf>, Option<Diagnostic>> {
+        if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+            let mut diagnostic = Diagnostic::error(
+                span,
+                format!("no package directory \"{path}\" under the config root"),
+            );
+            let importable = self.importable();
+            let names: Vec<&str> = importable.iter().map(String::as_str).collect();
+            if let Some(near) = nearest(path, &names) {
+                diagnostic = diagnostic.hint(format!("did you mean import \"{near}\"?"));
+            }
+            return Err(Some(diagnostic.note(importable_note(&importable))));
+        }
+        let name = leaf(path);
+        if !is_package_name(name) {
+            return Err(Some(directory_name_error(path, name, span)));
+        }
+        let Some(entries) = self.list(dir) else {
+            return Err(None);
+        };
+        let paths: Vec<PathBuf> = entries
+            .into_iter()
+            .filter(Entry::is_package_file)
+            .map(|entry| entry.path)
+            .collect();
+        if paths.is_empty() {
+            let note = importable_note(&self.importable());
+            return Err(Some(
+                Diagnostic::error(
+                    span,
+                    format!("\"{path}/\" holds no .afkd file, so it is not a package"),
+                )
+                .note(note),
+            ));
+        }
+        Ok(paths)
+    }
+
+    /// The directories directly under the root that an import could name, in name
+    /// order: each a valid package name holding a package file, `plugins/` aside.
+    fn importable(&self) -> Vec<String> {
+        let Ok(entries) = list_dir(&self.root) else {
+            return Vec::new();
+        };
+        entries
+            .into_iter()
+            .filter(|entry| entry.kind == EntryKind::Dir && entry.name != PLUGINS_DIR)
+            .filter_map(|entry| {
+                let name = entry.name.to_str().filter(|name| is_package_name(name))?;
+                let files = list_dir(&entry.path).ok()?;
+                files
+                    .iter()
+                    .any(Entry::is_package_file)
+                    .then(|| name.to_string())
+            })
+            .collect()
+    }
+
+    /// The error for loading package `name` from `dir`, imported at `span`, when a
+    /// loaded package already has that name, since identities are `package.name`
+    /// (§3.6). `pack` is the conf pack being loaded, if it is one.
+    fn clash(&self, name: &str, dir: &Path, pack: Option<usize>, span: Span) -> Option<Diagnostic> {
+        let (first_dir, first_pack) = match (self.tree.get(name), self.packs.get(name)) {
+            (Some(found), _) => (&found.dir, None),
+            (None, Some((index, found))) => (&found.dir, Some(*index)),
+            (None, None) => return None,
+        };
+        let (first, second) = (self.display_dir(first_dir), self.display_dir(dir));
+        let mut diagnostic = Diagnostic::error(
+            span,
+            format!("two packages named \"{name}\": {first} and {second}"),
+        );
+        diagnostic = diagnostic.note(match self.first_import.get(name) {
+            Some(&(id, at)) => format!("{first} is loaded first {}", self.at(id, at)),
+            None => format!("{first} is package main, the entry file's directory"),
+        });
+        for index in [first_pack, pack].into_iter().flatten() {
+            let plugin = &self.opts.installed[index].name;
+            diagnostic = diagnostic.note(format!(
+                "\"{plugin}\" is a conf pack, and its package is its leaf"
+            ));
+        }
+        Some(diagnostic.hint(match (first_pack, pack) {
+            _ if name == MAIN => "a conf pack whose leaf is main cannot be imported",
+            (Some(_), Some(_)) => "two conf packs sharing a leaf cannot both be imported",
+            (None, None) => {
+                "identities are package.name, so no two loaded packages may share a name: rename one directory"
+            }
+            _ => {
+                "identities are package.name, so no two loaded packages may share a name: rename the directory"
+            }
+        }))
     }
 
     fn import_plugin(&mut self, id: FileId, import: &ast::Import) {
@@ -809,7 +824,7 @@ impl<'a> Loader<'a> {
                 Some(None) => {}
                 Some(Some(_)) => self.follow(Node::Pack(index), id, import.span),
                 None => {
-                    if self.load_pack(index, id, import.span) {
+                    if self.load_pack(index, id, import.path_span) {
                         self.follow(Node::Pack(index), id, import.span);
                     }
                 }
@@ -841,103 +856,38 @@ impl<'a> Loader<'a> {
     }
 
     /// Reads conf pack `index`'s files, first imported at `span` of file `id` (§16.6).
-    /// `false` when its package clashes with one already found, so it is not loaded.
+    /// `false` when its package's name is taken, so it is not loaded.
     fn load_pack(&mut self, index: usize, id: FileId, span: Span) -> bool {
         let plugin = &self.opts.installed[index];
         let leaf = plugin.leaf().to_string();
-        let clash = match (self.tree.get(&leaf), self.packs.get(&leaf)) {
-            (Some(found), _) => Some((
-                self.display_dir(&found.dir),
-                "rename the tree's package; a conf pack's package is its leaf",
-            )),
-            (None, Some((_, found))) => Some((
-                self.display_dir(&found.dir),
-                "two conf packs sharing a leaf cannot both be imported",
-            )),
-            (None, None) => None,
-        };
-        if let Some((other, hint)) = clash {
-            let message = format!(
-                "package \"{leaf}\" is in two directories: {other} and {}",
-                self.display_dir(&plugin.dir)
-            );
-            let note = format!(
-                "\"{}\" is a conf pack, and its files declare package {leaf}",
-                plugin.name
-            );
-            self.push(id, Diagnostic::error(span, message).note(note).hint(hint));
+        let dir = plugin.dir.clone();
+        if let Some(diagnostic) = self.clash(&leaf, &dir, Some(index), span) {
+            self.push(id, diagnostic);
             self.pack_names.insert(index, None);
             return false;
         }
-        let dir = plugin.dir.clone();
-        let mut files = Vec::new();
-        for Entry { name, path, kind } in self.list(&dir).unwrap_or_default() {
-            if name.as_encoded_bytes().starts_with(b".")
-                || !has_ext(&path, EXT)
-                || !matches!(kind, EntryKind::File)
-            {
-                continue;
-            }
-            let Some((file, parsed)) = self.read(&path) else {
-                continue;
-            };
-            match &parsed.file.package {
-                None => self.report_package_line(file, &parsed),
-                Some(package) if package.name.name != leaf => {
-                    let plugin = &self.opts.installed[index].name;
-                    self.push(
-                        file,
-                        Diagnostic::error(
-                            package.span,
-                            format!(
-                                "a file of conf pack \"{plugin}\" declares package \"{}\"",
-                                package.name.name
-                            ),
-                        )
-                        .hint(format!(
-                            "each file of the pack declares `package {leaf}`, its leaf"
-                        )),
-                    );
-                }
-                Some(_) => files.push(Candidate {
-                    id: file,
-                    path,
-                    parsed,
-                }),
-            }
-        }
-        self.pack_names.insert(index, Some(leaf.clone()));
-        self.packs.insert(leaf, (index, Found { dir, files }));
-        true
-    }
-
-    /// Warns about each tree package no import reached (§3.4, §18.3).
-    fn warn_unreachable(&mut self) {
-        let unreached: Vec<(String, FileId, Span)> = self
-            .tree
-            .iter()
-            .filter(|(name, _)| !self.done.contains(&Node::Tree((*name).clone())))
-            .map(|(name, found)| {
-                let first = &found.files[0];
-                let span = first
-                    .parsed
-                    .file
-                    .package
-                    .as_ref()
-                    .map_or(Span::default(), |p| p.span);
-                (name.clone(), first.id, span)
-            })
+        let paths: Vec<PathBuf> = self
+            .list(&dir)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(Entry::is_package_file)
+            .map(|entry| entry.path)
             .collect();
-        for (name, id, span) in unreached {
-            self.push(
-                id,
-                Diagnostic::warning(
-                    span,
-                    format!("package \"{name}\" is not reachable from package main, so it is not loaded"),
-                )
-                .hint("import it from main or from a package main reaches, or delete it"),
-            );
-        }
+        let files = self.read_package(paths, &leaf, NamedBy::Leaf);
+        self.first_import.insert(leaf.clone(), (id, span));
+        self.pack_names.insert(index, Some(leaf.clone()));
+        self.packs.insert(
+            leaf,
+            (
+                index,
+                Found {
+                    dir,
+                    path: None,
+                    files,
+                },
+            ),
+        );
+        true
     }
 
     // --- The result ---------------------------------------------------------------
@@ -947,7 +897,6 @@ impl<'a> Loader<'a> {
         let packs = std::mem::take(&mut self.packs);
         let loaded = tree
             .into_iter()
-            .filter(|(name, _)| name == MAIN || self.done.contains(&Node::Tree(name.clone())))
             .map(|(name, found)| (name, PackageOrigin::Tree, found))
             .chain(packs.into_iter().map(|(name, (index, found))| {
                 let plugin = self.opts.installed[index].name.clone();
@@ -964,13 +913,14 @@ impl<'a> Loader<'a> {
                 files.push(LoadedFile {
                     id,
                     path,
-                    imports: FileImports::of(&parsed.file),
+                    imports: FileImports::of(id, &parsed.file, &self.refused),
                     ast: parsed.file,
                 });
             }
             let package = LoadedPackage {
                 name: name.clone(),
                 dir: found.dir,
+                path: found.path,
                 origin,
                 files,
             };
@@ -1096,7 +1046,7 @@ impl<'a> Loader<'a> {
             entries
         };
         let mut out = Vec::new();
-        for scope in sorted(&self.root.join("plugins")) {
+        for scope in sorted(&self.root.join(PLUGINS_DIR)) {
             let scope_name = scope.file_name().to_string_lossy().into_owned();
             if !scope_name.starts_with('@') {
                 continue;
@@ -1118,14 +1068,125 @@ fn has_ext(path: &Path, ext: &str) -> bool {
     path.extension() == Some(OsStr::new(ext))
 }
 
-/// What `path`, listed with `file_type`, is: a symlink counts as what it points to,
-/// except that a directory symlink is skipped (§3.3). A dangling one counts as a file,
-/// so a `.afkd` one is reported as unreadable.
+/// The last segment of an import path, the package's name (§3.1).
+fn leaf(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// Why `path`, a non-empty package import path, cannot name a directory under the
+/// config root (§3.4): an error at `span`, or `None` when it is well formed.
+fn check_path(path: &str, span: Span) -> Option<Diagnostic> {
+    let segments: Vec<&str> = path.split('/').collect();
+    if segments.contains(&"..") {
+        return Some(
+            Diagnostic::error(span, "an import path cannot go up with \"..\"")
+                .hint("import paths start at the config root, whichever file imports them"),
+        );
+    }
+    let malformed = if path.starts_with('/') {
+        Some("an import path is relative to the config root")
+    } else if path.ends_with('/') {
+        Some("an import path has no trailing \"/\"")
+    } else if segments.iter().any(|s| s.is_empty() || *s == ".") {
+        Some("an import path has no empty or \".\" segments")
+    } else {
+        None
+    };
+    if let Some(message) = malformed {
+        let cleaned: Vec<&str> = segments
+            .into_iter()
+            .filter(|s| !s.is_empty() && *s != ".")
+            .collect();
+        let diagnostic = Diagnostic::error(span, message);
+        return Some(if cleaned.is_empty() {
+            diagnostic.hint("name a directory under the config root, as in import \"shared\"")
+        } else {
+            diagnostic.hint(format!("write import \"{}\"", cleaned.join("/")))
+        });
+    }
+    if segments[0] == PLUGINS_DIR {
+        let plugin = match segments.as_slice() {
+            [_, scope, name, ..] if scope.starts_with('@') => format!("{scope}/{name}"),
+            _ => "@scope/name".into(),
+        };
+        return Some(
+            Diagnostic::error(span, "plugins/ holds installed plugins, not packages")
+                .hint(format!("import a plugin by its name: import \"{plugin}\"")),
+        );
+    }
+    if leaf(path) == MAIN {
+        return Some(
+            Diagnostic::error(span, "`main` cannot be imported").hint(
+                "package main is the entry file's directory; move what others need into a package of its own",
+            ),
+        );
+    }
+    None
+}
+
+/// The error for directory `path`, whose last segment `name` is not a package name
+/// (§3.1), at `span`.
+fn directory_name_error(path: &str, name: &str, span: Span) -> Diagnostic {
+    let (why, hint) = if is_reserved_word(name) {
+        let hint = if name == "afkd" {
+            format!("{AFKD_HINT}, such as afkd.Run and afkd.Result; rename the directory")
+        } else {
+            "rename the directory".into()
+        };
+        ("is a reserved word", hint)
+    } else {
+        let words: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let hint = match Case::Lower.fix(&words) {
+            Some(fix) if is_identifier(&fix) && !is_reserved_word(&fix) => {
+                format!("rename the directory to \"{fix}\"")
+            }
+            _ => "rename the directory to a lower_snake name".into(),
+        };
+        ("is not a lower_snake name", hint)
+    };
+    Diagnostic::error(
+        span,
+        format!("directory \"{path}/\" cannot be a package: \"{name}\" {why}"),
+    )
+    .hint(hint)
+}
+
+/// The note listing `importable`, the directories an import could name.
+fn importable_note(importable: &[String]) -> String {
+    if importable.is_empty() {
+        "the config root has no package directories".into()
+    } else {
+        format!("importable directories: {}", importable.join(", "))
+    }
+}
+
+/// `dir`'s entries in name order.
+fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
+    let mut entries = fs::read_dir(dir)?
+        .map(|entry| {
+            let entry = entry?;
+            let path = entry.path();
+            let kind = entry_kind(&path, entry.file_type()?);
+            Ok(Entry {
+                name: entry.file_name(),
+                path,
+                kind,
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(entries)
+}
+
+/// What `path`, listed with `file_type`, is: a symlink counts as what it points to. A
+/// dangling one counts as a file, so a `.afkd` one is reported as unreadable.
 fn entry_kind(path: &Path, file_type: fs::FileType) -> EntryKind {
     let (is_dir, is_file) = if file_type.is_symlink() {
         match fs::metadata(path) {
-            Ok(meta) if meta.is_dir() => return EntryKind::Skipped,
-            Ok(meta) => (false, meta.is_file()),
+            Ok(meta) => (meta.is_dir(), meta.is_file()),
             Err(_) => (false, true),
         }
     } else {
@@ -1136,7 +1197,7 @@ fn entry_kind(path: &Path, file_type: fs::FileType) -> EntryKind {
     } else if is_file {
         EntryKind::File
     } else {
-        EntryKind::Skipped
+        EntryKind::Other
     }
 }
 

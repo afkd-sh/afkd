@@ -34,12 +34,12 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// `top.afkd` password is on the path — the credential half of the query is not skipped.
 const PASSWORD: &str = "s3cret";
 
-/// Where the `lunchbox` package's file lives, relative to the config directory. A package is
-/// found by its `package` line, not its path, so it can sit anywhere under the scan root: nested
-/// a directory deep and named in **wide CJK**, so every row it produces has a `loc` whose
-/// terminal width its `char` count does not predict — the class the card's column alignment is
-/// measured in — and so the closure listing has a relative path worth printing.
-const FRAGMENT: &str = "サービス/lunchbox-deployed-by-configuration-management.afkd";
+/// Where the `lunchbox` package's file lives, relative to the config directory. The package is
+/// its directory, `lunchbox/`, and a file in it may be named anything: here in **wide CJK**, so
+/// every row it produces has a `loc` whose terminal width its `char` count does not predict —
+/// the class the card's column alignment is measured in — and so the closure listing has a
+/// relative path worth printing.
+const FRAGMENT: &str = "lunchbox/サービス-deployed-by-configuration-management.afkd";
 
 /// The **clean** body of the entry both arms of the parity case check first, below its
 /// `import "lunchbox"` of the fragment's package (so the `Checked N files under …:` closure
@@ -58,7 +58,7 @@ noop :: service(manual) {
 "#;
 
 /// The fragment, clean: one service the daemon can actually arm.
-const CLEAN_FRAGMENT: &str = r#"package lunchbox
+const CLEAN_FRAGMENT: &str = r#"
 
 deploy :: service(interval) {
   every       1h
@@ -73,7 +73,7 @@ deploy :: service(interval) {
 /// The same fragment, **broken**: a send to an agent nothing declares, in a file that is not
 /// the entry — which is what puts the fragment's own path on the error and the verdict, beside
 /// the entry's own warning.
-const BROKEN_FRAGMENT: &str = r#"package lunchbox
+const BROKEN_FRAGMENT: &str = r#"
 
 deploy :: service(interval) {
   every       1h
@@ -96,7 +96,7 @@ fn free_loopback_port() -> u16 {
 /// [`CLEAN_ROOT`] behind a password-gated TCP `listen` on `port` — the daemon side's entry.
 fn daemon_config(port: u16) -> String {
     format!(
-        "package main\n\nimport \"lunchbox\"\n\n\
+        "\n\nimport \"lunchbox\"\n\n\
          daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"{PASSWORD}\"\n}}\n\n\
          {CLEAN_ROOT}"
     )
@@ -284,7 +284,7 @@ fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
     write_sibling(
         dir.path(),
         FRAGMENT,
-        "package lunchbox\n\nimport \"@local/zed\"\n\n\
+        "\n\nimport \"@local/zed\"\n\n\
          deploy :: service(zed) {\n  repo        \"acme/widgets\"\n  \
          description \"München — 部署\"\n\n  on_run() {\n    $ true\n  }\n}\n",
     );

@@ -11,14 +11,12 @@
 //   * ORDER DOES NOT MATTER. A package's names are visible to all of its files and
 //     to every importer, whichever file declares them, so the files need no numeric
 //     prefix.
-//   * Every file starts with the same `package jobs` line. A subdirectory of `jobs/`
-//     is a package of its own, loaded only by its own `import`.
+//   * No file says which package it is in: the directory does. A subdirectory of
+//     `jobs/` is a package of its own, loaded only by its own `import "jobs/<name>"`.
 //   * A file whose name starts with `.` is never read, so `.draft.afkd` is a scratch
 //     file you can leave lying in the directory.
 //
 // The services are reached as `jobs.nightly_backup` and `jobs.hourly_report`: that is
 // their name in `afkd top`, on the command line, and for their run directories.
-
-package main
 
 import "jobs"

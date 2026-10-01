@@ -5,8 +5,6 @@
 //@ services: 1
 //@ triggers: interval
 
-package main
-
 nightly_pipeline :: service(interval) {
   every 1h
 

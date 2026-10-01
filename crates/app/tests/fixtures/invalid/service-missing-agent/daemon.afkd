@@ -3,10 +3,8 @@
 // is the name that is unknown in `ops`: a package never sees `main`'s definitions.
 //@ expect: err
 //@ message: unknown name "coder"
-//@ span: 13:5-13:10
+//@ span: 11:5-11:10
 //@ file: ops/ops.afkd
-
-package main
 
 import "ops"
 

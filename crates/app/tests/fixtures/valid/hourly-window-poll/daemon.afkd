@@ -4,8 +4,6 @@
 //@ services: 1
 //@ triggers: hourly
 
-package main
-
 window_poll :: service(hourly) {
   at       [ ":15", ":45" ]
   between  [ "08:00", "20:00" ]

@@ -719,11 +719,8 @@ mod tests {
             }
         }
         let dir = tempfile::tempdir().expect("a temp dir");
-        std::fs::write(
-            dir.path().join("daemon.afkd"),
-            "package main\n\nimport \"selfdev\"\n",
-        )
-        .expect("write the entry");
+        std::fs::write(dir.path().join("daemon.afkd"), "\n\nimport \"selfdev\"\n")
+            .expect("write the entry");
         std::fs::create_dir(dir.path().join("selfdev")).expect("mk the package dir");
         std::fs::write(dir.path().join("selfdev").join("selfdev.afkd"), src)
             .expect("write the package");
@@ -734,7 +731,6 @@ mod tests {
                 installed: &[],
                 schemas: &NoPlugins,
                 env: &env,
-                runs_dir: None,
             },
         );
         outcome
@@ -754,7 +750,7 @@ mod tests {
         // hardcoded list, so the test tracks the naming rule instead of re-encoding it; only
         // the expected branch is spelled out, so the encoding cannot pass tautologically.
         let services = load_v2_names(
-            r#"package selfdev
+            r#"
 
 develop :: service(interval) {
   every     1h

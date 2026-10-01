@@ -9,7 +9,7 @@ use std::path::Path;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 /// The environment §24's selfdev fixture reads.
 const SELFDEV_ENV: [(&str, &str); 4] = [
@@ -39,7 +39,7 @@ fn a_choice_rejects_a_literal_outside_its_set() {
         MAIN,
         (
             "apps/gate.afkd",
-            r##"package apps
+            r##"
 
 gate :: proc(phase: string) -> "blocked" | "approved" | "rejected" {
   if phase == "" { return "maybe" }
@@ -109,7 +109,7 @@ fn every_expression_is_typed() {
         MAIN,
         (
             "apps/exprs.afkd",
-            r##"package apps
+            r##"
 
 sums :: proc(n: int, d: duration, xs: list[string], name: string) {
   a := n + 1 * 2 - n / 3
@@ -172,7 +172,7 @@ fn conditions_take_bool_only() {
         MAIN,
         (
             "apps/conds.afkd",
-            r##"package apps
+            r##"
 
 critic :: agent(claude) { model "opus" }
 
@@ -228,7 +228,7 @@ fn coalesce_needs_an_absent_able_left_side() {
         MAIN,
         (
             "apps/coalesce.afkd",
-            r##"package apps
+            r##"
 
 PORTS :: { blog: 8788, api: 8789 }
 API   :: env.HOOK_API ?? "dev-hook"
@@ -276,7 +276,7 @@ fn lists_and_maps_share_one_type() {
         MAIN,
         (
             "apps/lists.afkd",
-            r##"package apps
+            r##"
 
 MIXED  :: [ "Bash(git push *)", 3, true ]
 NESTED :: [ [ 1, 2 ], [ "a" ] ]
@@ -320,7 +320,7 @@ fn empty_literals_take_their_type_from_context() {
         MAIN,
         (
             "apps/empty.afkd",
-            r##"package apps
+            r##"
 
 NONE :: { }
 
@@ -375,7 +375,7 @@ fn interpolation_rules() {
         MAIN,
         (
             "apps/interp.afkd",
-            r##"package apps
+            r##"
 
 MODEL :: "opus"
 
@@ -437,7 +437,7 @@ fn a_plain_key_is_read_with_a_dot() {
         MAIN,
         (
             "apps/keys.afkd",
-            r##"package apps
+            r##"
 
 roots :: proc(m: map[string], repo: string) {
   a := m["blog"]
@@ -477,7 +477,7 @@ fn fields_and_reply_kinds() {
         MAIN,
         (
             "apps/fields.afkd",
-            r##"package apps
+            r##"
 
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
@@ -547,7 +547,7 @@ fn resolver_and_consts_errors_are_reported_once() {
     let root = config_dir(&[
         (
             "daemon.afkd",
-            r##"package main
+            r##"
 import "shared"
 import "@test/kanban"
 
@@ -580,7 +580,7 @@ values :: proc() {
         ),
         (
             "shared/shared.afkd",
-            r##"package shared
+            r##"
 
 LIMIT :: 3
 helper :: proc() { }
@@ -672,7 +672,7 @@ fn settings_values_are_typed() {
         MAIN,
         (
             "apps/settings.afkd",
-            r##"package apps
+            r##"
 
 REPOS :: [ "blog", "api" ]
 
@@ -712,7 +712,7 @@ fn templated_names_and_loops_are_typed() {
         MAIN,
         (
             "apps/templates.afkd",
-            r##"package apps
+            r##"
 
 for repo in [ "blog", "api" ] {
   hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run() { sleep(1s) } }

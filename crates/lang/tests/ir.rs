@@ -85,7 +85,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         panic!("one proc: {:?}", program.procs);
     };
     assert_eq!(task.origin.identity, "task");
-    assert_eq!(task.origin.line, 24);
+    assert_eq!(task.origin.line, 22);
     assert_eq!(
         task.code.params,
         [Param {
@@ -153,7 +153,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         stmts[2].kind,
         StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
     );
-    assert_eq!(stmts[2].line, 33);
+    assert_eq!(stmts[2].line, 31);
 
     // The service's slot passes its run to the proc, called by identity; its settings
     // are as written.
@@ -199,7 +199,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
 #[test]
 fn a_templated_service_expands_in_key_order_with_its_binding_folded() {
     let program = ir_of(
-        r#"package main
+        r#"
 
 REPOS :: { blog: "/srv/blog", api: "/srv/api" }
 
@@ -250,7 +250,7 @@ fn enum_words_stay_words_and_strings_stay_strings() {
     // A queue named `high` does not turn `effort high` into a reference to it, and a
     // constant is read where it is named.
     let program = ir_of(
-        r#"package main
+        r#"
 
 high :: queue
 WORD :: "not the word"
@@ -278,7 +278,7 @@ b :: agent(claude) {
     );
 
     let program = ir_of(
-        r#"package main
+        r#"
 
 m :: service(monthly) {
   day [ 1, first_mon, last ]
@@ -304,7 +304,7 @@ m :: service(monthly) {
 fn only_a_bare_none_is_the_password_sentinel() {
     let daemon = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
-            "package main\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+            "\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         ir_of(&src, vars).daemon.expect("a daemon block").settings
     };
@@ -332,7 +332,7 @@ fn code_resolves_words_absence_and_instance_copies() {
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"package main
+        r#"
 
 import "@test/kanban"
 
@@ -532,7 +532,7 @@ fn every_installed_companion_is_an_item() {
     // One companion with a schema and a file, one with a file but no schema, one with
     // neither, and a provider, installed out of name order.
     let dir = config_dir(&[
-        ("daemon.afkd", "package main\n"),
+        ("daemon.afkd", "\n"),
         (
             "plugins/@examples/web_ui.afkd",
             "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\n\ntheme dark\ntoken env.WEB_UI_TOKEN\n",
@@ -589,7 +589,7 @@ fn every_installed_companion_is_an_item() {
 #[test]
 fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
     let program = ir_of(
-        r##"package main
+        r##"
 
 BASE :: "/srv/ünïcödé"
 
@@ -658,7 +658,7 @@ w :: service(fswatch) {
 #[test]
 fn a_program_with_an_error_builds_nothing() {
     let errors = errors_of(
-        r#"package main
+        r#"
 
 t :: proc() {
   n := 1 + "two"
@@ -675,7 +675,7 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"package main
+        r#"
 
 big :: queue { slots 9223372036854775807 + 1 }
 
@@ -700,7 +700,7 @@ b :: agent(claude) {
 #[test]
 fn a_struct_is_a_value_at_load_and_a_map_in_code() {
     let program = ir_of(
-        r#"package main
+        r#"
 
 Repo :: struct { path: string, branch: string }
 

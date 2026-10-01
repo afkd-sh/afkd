@@ -1,9 +1,7 @@
 // A slot calls a function the language does not define.
 //@ expect: err
 //@ message: unknown name "frobnicate"
-//@ span: 14:5-14:15
-
-package main
+//@ span: 12:5-12:15
 
 acme :: service(interval) {
   every 1h

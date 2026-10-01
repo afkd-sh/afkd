@@ -82,7 +82,7 @@ pub struct Parsed {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-/// Parses one `package` file's text.
+/// Parses one package file's text.
 pub fn parse(src: &str) -> Parsed {
     let (mut file, diagnostics, rest) = run(src, |parser| parser.file());
     trivia::attach_file(&mut file, src, &rest.tokens, &rest.comments);
@@ -559,11 +559,6 @@ impl<'s> Parser<'s> {
         let package = if self.at_kw(Keyword::Package) {
             self.package()
         } else {
-            let span = self.peek().span;
-            self.diags.push(
-                Diagnostic::error(span, "missing `package` line")
-                    .hint("every config file begins with `package <name>`"),
-            );
             None
         };
         let mut imports = Vec::new();
@@ -585,16 +580,20 @@ impl<'s> Parser<'s> {
                     let span = self.peek().span;
                     self.diags.push(
                         Diagnostic::error(span, "imports come before any declaration")
-                            .hint("move it up, under the `package` line"),
+                            .hint("move it up, before the first declaration"),
                     );
                     self.import_line(&mut imports);
                 }
                 TokenKind::Kw(Keyword::Package) => {
                     let span = self.peek().span;
-                    self.diags.push(
+                    let diagnostic = if package.is_some() {
                         Diagnostic::error(span, "a file has one `package` line")
-                            .hint("the `package` line comes first"),
-                    );
+                            .hint("the `package` line comes first")
+                    } else {
+                        Diagnostic::error(span, "a `package` line can only open the file")
+                            .hint("delete it: the directory names the package")
+                    };
+                    self.diags.push(diagnostic);
                     self.resync();
                 }
                 _ => match self.item() {
@@ -715,13 +714,23 @@ impl<'s> Parser<'s> {
             return Err(self.expected("the import path, a string"));
         }
         let lit = self.str_lit();
-        let path = lit.plain().unwrap_or_else(|| {
-            self.diags.push(
-                Diagnostic::error(lit.span, "an import path is a plain string")
-                    .hint("an import names a package or plugin; it cannot interpolate"),
-            );
-            String::new()
-        });
+        let path = match lit.plain() {
+            Some(path) if path.is_empty() => {
+                self.diags.push(
+                    Diagnostic::error(lit.span, "an import path is empty")
+                        .hint("name a directory under the config root, as in import \"shared\""),
+                );
+                path
+            }
+            Some(path) => path,
+            None => {
+                self.diags.push(
+                    Diagnostic::error(lit.span, "an import path is a plain string")
+                        .hint("an import names a package or plugin; it cannot interpolate"),
+                );
+                String::new()
+            }
+        };
         let kind = if path.starts_with('@') {
             ImportKind::Plugin
         } else {
@@ -733,7 +742,7 @@ impl<'s> Parser<'s> {
             if kind == ImportKind::Package {
                 self.diags.push(
                     Diagnostic::error(Span::new(as_span.start, alias.span.end), "a package import cannot be renamed")
-                        .hint("a package keeps the name its `package` line gives it; `as` renames a plugin import, `import \"@scope/name\" as x`"),
+                        .hint("a package's name is its directory's; `as` renames a plugin import, `import \"@scope/name\" as x`"),
                 );
             }
             Some(alias)

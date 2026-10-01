@@ -330,17 +330,10 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
         .map(|(pkg, _)| format!("import \"{pkg}\"\n"))
         .collect();
     let gap = if imports.is_empty() { "" } else { "\n" };
-    std::fs::write(
-        daemon_afkd(dir),
-        format!("package main\n\n{imports}{gap}{main}"),
-    )
-    .expect("write daemon.afkd");
+    std::fs::write(daemon_afkd(dir), format!("\n\n{imports}{gap}{main}"))
+        .expect("write daemon.afkd");
     for (pkg, body) in packages {
-        write_sibling(
-            dir,
-            &format!("{pkg}/{pkg}.afkd"),
-            &format!("package {pkg}\n\n{body}"),
-        );
+        write_sibling(dir, &format!("{pkg}/{pkg}.afkd"), &format!("\n\n{body}"));
     }
 }
 
@@ -348,7 +341,7 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
 /// for the tests whose subject is the plugins tree rather than a config's use of it, and the
 /// placeholder entry a client or probe home needs only so it loads.
 pub(crate) const NEUTRAL: &str =
-    "package main\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
+    "\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
 
 /// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, plus a `top.afkd` holding
 /// `password "<pw>"` when one is given — the secret `afkd top`/`status`/`doctor` present to a
@@ -1353,11 +1346,11 @@ source = "https://github.com/example/afkd-notes"
 pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
         "agents.afkd",
-        "package notes\n\nscribe :: agent(claude) {\n  timeout 5m\n  model   \"haiku\"\n}\n",
+        "\n\nscribe :: agent(claude) {\n  timeout 5m\n  model   \"haiku\"\n}\n",
     ),
     (
         "services.afkd",
-        "package notes\n\nmeeting_notes :: service(manual) {\n  \
+        "\n\nmeeting_notes :: service(manual) {\n  \
          description \"会議ノート — minutes\"\n\n  on_run() {\n    scribe <- \"記録: note it\"\n  }\n}\n",
     ),
 ];
@@ -1617,7 +1610,7 @@ pub(crate) fn sandbox_confinement_usable() -> bool {
 pub(crate) fn confinement_probe_config(home: &Path) -> String {
     let home = home.display();
     format!(
-        r#"package main
+        r#"
 
 locked :: sandbox {{
   network    none

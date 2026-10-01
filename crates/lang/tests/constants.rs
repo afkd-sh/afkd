@@ -25,7 +25,7 @@ fn constants_evaluate() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"package main
+            r##"
 import "shared"
 import "@test/notes"
 
@@ -58,12 +58,9 @@ KEY    :: SITES.shop ?? { dir: "/srv/shop", port: 1 }
         ),
         (
             "shared/consts.afkd",
-            "package shared\nGREETING :: \"#{WHO}, \\\"hi\\\"\\n\"\nWHO :: \"world\"\n",
+            "\nGREETING :: \"#{WHO}, \\\"hi\\\"\\n\"\nWHO :: \"world\"\n",
         ),
-        (
-            "plugins/@test/notes/notes.afkd",
-            "package notes\nTRIAGE :: 42\n",
-        ),
+        ("plugins/@test/notes/notes.afkd", "\nTRIAGE :: 42\n"),
     ]);
     let installed = [InstalledPlugin {
         name: "@test/notes".into(),
@@ -108,7 +105,7 @@ fn a_constant_holds_no_run_data() {
     // Run data is a slot's parameter; a constant is read at load, before any run.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 REPO    :: "/srv/afkd"
 ID      :: run.id
@@ -145,7 +142,7 @@ CLAIM   :: run.claim ?? "none"
 fn env_unset_or_empty_without_a_default() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 TOKEN  :: env.GH_TOKEN
 EMPTY  :: env.EMPTY_VAR
@@ -196,7 +193,7 @@ fn cycles_name_the_chain() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"package main
+            r##"
 import "apps"
 
 SELF  :: SELF
@@ -211,14 +208,8 @@ for r in [ "a" ] {
 }
 "##,
         ),
-        (
-            "apps/a.afkd",
-            "package apps\nimport \"shared\"\nA :: shared.B\n",
-        ),
-        (
-            "shared/b.afkd",
-            "package shared\nimport \"apps\"\nB :: apps.A\n",
-        ),
+        ("apps/a.afkd", "\nimport \"shared\"\nA :: shared.B\n"),
+        ("shared/b.afkd", "\nimport \"apps\"\nB :: apps.A\n"),
     ]);
     assert_check(
         dir.path(),
@@ -256,7 +247,7 @@ A :: shared.B
 fn non_load_time_expressions() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 import "@test/kanban"
 
 builder :: agent(claude) { }
@@ -334,7 +325,7 @@ LIST  :: [ "a", builder ]
 fn value_errors() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 SITES :: { blog: "/srv/blog" }
 DIV   :: 1 / 0

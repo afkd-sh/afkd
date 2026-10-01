@@ -56,7 +56,7 @@ fn install_skill(home: &Path, plugin: &str, skill: &str) {
 /// line 6, so a test can state the line a fault is stamped with.
 fn trigger_config(body: &str) -> String {
     format!(
-        "package main\n\nimport \"@local/linear\"\n\n\
+        "\n\nimport \"@local/linear\"\n\n\
          cards :: service(linear) {{\n{body}\n\n  \
          on_run(run, issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
     )
@@ -171,7 +171,7 @@ fn a_companion_files_unknown_key_reads_exactly_like_a_services() {
     );
     let service = |settings: &str| {
         format!(
-            "package main\n\nimport \"@local/twin\"\n\n\
+            "\n\nimport \"@local/twin\"\n\n\
              cards :: service(twin) {{\n{settings}\n\n  on_run(run) {{\n    $ true\n  }}\n}}\n"
         )
     };
@@ -404,7 +404,7 @@ fn a_manifest_directly_inside_a_scope_is_a_named_fault_at_the_surface() {
 /// action-call cases place one call into. `hook` is the hook's whole body.
 fn hook_config(hook: &str) -> String {
     format!(
-        "package main\n\nimport \"@local/linear\"\n\n\
+        "\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude) {{}}\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
          on_run(run, issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
@@ -869,7 +869,7 @@ fn agent_config(home: &Path, imports: &[&str], agent: &str) -> String {
         .map(|import| format!("import \"{import}\"\n\n"))
         .collect();
     format!(
-        r#"package main
+        r#"
 
 {imports}{agent}
 
@@ -1135,7 +1135,7 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
                  max_words 40\n  strict    true\n}";
     let config = format!(
-        r#"package main
+        r#"
 
 import "@test/echoer"
 
@@ -1422,7 +1422,7 @@ fn a_config_dir_skill_shadows_the_plugins_copy() {
 /// run happened.
 fn plugin_trigger_config(home: &Path) -> String {
     format!(
-        "package main\n\nimport \"@local/linear\"\n\n\
+        "\n\nimport \"@local/linear\"\n\n\
          cards :: service(linear) {{\n\
          \x20 work_dir      \"{root}\"\n\
          \x20 api_key       \"lin_api_abc123\"\n\

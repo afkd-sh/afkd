@@ -13,7 +13,7 @@
 //! - **Every error, one pass.** Load, resolve and check each report what they find, and
 //!   all of it comes back together, ordered by file and position; `build` and the
 //!   lowering run only over a program that checked clean, so a model that cannot hold a
-//!   construct is reported only once nothing else is wrong. The scan never stops early.
+//!   construct is reported only once nothing else is wrong. The load never stops early.
 //! - **A lowering error renders in §18.1 shape too.** It knows its file and line, not a
 //!   column, so it points at that line's first non-blank character.
 
@@ -39,19 +39,16 @@ pub struct V2Options<'a> {
     pub schemas: &'a dyn Schemas,
     /// The environment `env.NAME` reads.
     pub env: &'a dyn Fn(&str) -> Option<String>,
-    /// The default runs directory, which the scan skips when it lies under the root.
-    pub runs_dir: Option<&'a Path>,
 }
 
 /// Loads the v2 tree whose entry file is `entry` into the collecting load's outcome: the
 /// lowered config when nothing is wrong, and every error and warning as a [`Finding`] or
 /// [`ConfigWarning`] rendered in the §18.1 shape. `files` lists the loaded packages' files,
 /// `main`'s first (the entry file leading), then the other packages by name; a v2 tree has
-/// no includes, and the scan never stops early.
+/// no includes, and the load never stops early.
 pub fn load_v2(entry: &Path, opts: &V2Options) -> LoadOutcome {
     let load = LoadOptions {
         installed: opts.installed,
-        runs_dir: opts.runs_dir,
     };
     let program = afkd_lang::load(entry, &load);
     let resolve = ResolveOptions {
@@ -258,10 +255,7 @@ mod tests {
 
     #[test]
     fn a_lowering_error_points_at_its_lines_first_character() {
-        let source = SourceFile::new(
-            "tools/tools.afkd",
-            "package tools\n\n  beat :: service(interval) {\r\n",
-        );
+        let source = SourceFile::new("tools/tools.afkd", "\n\n  beat :: service(interval) {\r\n");
         let error = LowerError {
             file: PathBuf::from("/cfg/tools/tools.afkd"),
             line: 3,

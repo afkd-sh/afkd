@@ -8,8 +8,6 @@
 // here for clarity. `catch_up` is off by default: with it on, a 09:00 instant the
 // host slept through is made up **once** the next time afkd starts.
 
-package main
-
 // The agent the service below sends to. Minimal, so this file validates on its own.
 reviewer :: agent(claude) {
   model "opus"; effort high

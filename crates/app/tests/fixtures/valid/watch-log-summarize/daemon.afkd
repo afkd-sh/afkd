@@ -5,8 +5,6 @@
 //@ triggers: fswatch
 //@ agents: summarizer
 
-package main
-
 summarizer :: agent(claude) {
   timeout 10m
   model   "sonnet"

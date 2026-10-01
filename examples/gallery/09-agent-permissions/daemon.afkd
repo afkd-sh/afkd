@@ -12,8 +12,6 @@
 // timeout) for one job is a second agent with those settings, so each agent's
 // permissions read in one place.
 
-package main
-
 coder :: agent(claude) {
   timeout         30m
   model           "sonnet"

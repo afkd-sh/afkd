@@ -4,8 +4,6 @@
 //@ services: 1
 //@ triggers: interval
 
-package main
-
 poll_digest :: service(interval) {
   every 30m
 

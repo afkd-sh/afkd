@@ -322,7 +322,7 @@ fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
     // The guide's proto 2 manifest, byte for byte, through the real `afkd install`: it
     // passes every install rule the section lists, lands at its scoped name, and
     // `afkd plugins` words each thing it provides as the section says a config writes it.
-    let dir = home_with("package main\n");
+    let dir = home_with("\n");
     let source = dir.path().join("afkd-kanban");
     std::fs::create_dir_all(&source).expect("mk the plugin source");
     std::fs::write(source.join("afkd-plugin.toml"), example("manifest-v2"))
@@ -1141,7 +1141,7 @@ fn the_documented_index_entry_is_the_format_afkd_reads() {
     // First, verbatim. A name the page's own entries do not list must earn the *unlisted*
     // fault — which can only happen if the page's bytes parsed as an index, so this is the
     // assertion that the documented format is the one afkd reads.
-    let dir = home_with("package main\n");
+    let dir = home_with("\n");
     let published = serve_index(&fence);
     let (out, err, code) = run_with_env(
         dir.path(),

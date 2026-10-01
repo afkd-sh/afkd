@@ -34,8 +34,6 @@
 // brackets around them), so a service on a busy lane still starts at once and `r`
 // restarts it without waiting for a lane-mate.
 
-package main
-
 // The lane, one slot: the default, and what these three want. A per-lane default
 // LEVEL would only say "everyone here is important", so the level belongs to each
 // service; the slots are the shared thing's own, so they belong here.

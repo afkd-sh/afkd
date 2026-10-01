@@ -22,7 +22,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **hook** | A trigger kind's own `on_*` slot, such as a tracker's `on_claim` or `on_done`. | — |
 | **copy** | One of a service's instances: `develop.0`, `develop.1`. | `develop+1` |
 | **proc** | A named, typed piece of code, called like a function: `lint_and_test()`. | workflow |
-| **package** | A directory of `.afkd` files sharing one `package` name, loaded with `import "name"`. | namespace, include, fragment |
+| **package** | A directory of `.afkd` files, named after the directory and loaded by its path from the config root, `import "shared"`. The entry file's directory is package `main`. | namespace, include, fragment |
 | **step** | One node of the run tree: a call, a `$` line, a send, a scope, a branch. | — |
 | **result**, **reply** | The value of a command-like call (`sh`, `fs.*`, `daemon.*`) and of an agent send. Each has `.ok`, and reading it never fails the run. | — |
 | **scope**, **withable** | What `with` enters for one block (a worktree, a sandbox, an env overlay), and a call that returns one: `git.worktree(...)`, `sandbox(...)`, `env.vars(...)`. | the `in_*` steps |

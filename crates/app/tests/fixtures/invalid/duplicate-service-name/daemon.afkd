@@ -1,9 +1,7 @@
 // Two top-level definitions share a name — a hard duplicate-definition fault.
 //@ expect: err
 //@ message: "acme" is declared twice in package main
-//@ span: 16:1-16:5
-
-package main
+//@ span: 14:1-14:5
 
 acme :: service(interval) {
   every 1h

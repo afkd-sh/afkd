@@ -50,7 +50,7 @@ fn plan_of(main: &str, siblings: &[(&str, &str)]) -> Vec<afkd_app::ServiceDescri
 #[test]
 fn a_multi_service_config_plans_each_service_in_order() {
     let plan = plan_of(
-        r#"package main
+        r#"
 
 ticker :: service(interval) {
   every 5s
@@ -91,7 +91,7 @@ watcher :: service(fswatch) {
 #[test]
 fn an_imported_package_is_spliced_into_the_plan() {
     let plan = plan_of(
-        r#"package main
+        r#"
 
 import "extra"
 
@@ -104,7 +104,7 @@ main_svc :: service(interval) {
 "#,
         &[(
             "extra/extra.afkd",
-            r#"package extra
+            r#"
 
 included_svc :: service(interval) {
   every 2s
@@ -126,7 +126,7 @@ included_svc :: service(interval) {
 
 #[test]
 fn plan_run_refuses_a_proc_only_config() {
-    let (_dir, path) = config_dir("package main\n\nw :: proc() {\n  $ true\n}\n", &[]);
+    let (_dir, path) = config_dir("\n\nw :: proc() {\n  $ true\n}\n", &[]);
     let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
     assert_eq!(
         plan_run(&config),
@@ -138,7 +138,7 @@ fn plan_run_refuses_a_proc_only_config() {
 #[test]
 fn plan_run_describes_every_configured_service() {
     let (_dir, path) = config_dir(
-        r#"package main
+        r#"
 
 one :: service(interval) {
   every 1s
@@ -166,7 +166,7 @@ two :: service(interval) {
 #[test]
 fn validate_accepts_a_realistic_webhook_plus_clock_plus_watch_mix() {
     let (_dir, path) = config_dir(
-        r#"package main
+        r#"
 
 locked :: sandbox {
   network   none
@@ -210,7 +210,7 @@ watcher :: service(fswatch) {
 #[test]
 fn validate_rejects_an_unknown_trigger_setting_tagged_with_the_kind() {
     let (_dir, path) = config_dir(
-        r#"package main
+        r#"
 
 s :: service(webhook) {
   secret "a-long-enough-webhook-id-000000000"; bogus "x"
@@ -237,7 +237,7 @@ fn service_plan_defaults_the_working_location_when_no_root_is_given() {
     // A service with no `root` still plans; its working location is the default
     // (the process CWD), never a hard error.
     let plan = plan_of(
-        "package main\n\nrootless :: service(interval) {\n  every 1s\n  on_run() {\n    $ true\n  }\n}\n",
+        "\n\nrootless :: service(interval) {\n  every 1s\n  on_run() {\n    $ true\n  }\n}\n",
         &[],
     );
     assert_eq!(plan.len(), 1);
@@ -252,7 +252,7 @@ fn service_plan_defaults_the_working_location_when_no_root_is_given() {
 #[test]
 fn a_config_mixing_every_clock_trigger_kind_plans_them_all() {
     let plan = plan_of(
-        r#"package main
+        r#"
 
 by_interval :: service(interval) {
   every 30s
@@ -305,7 +305,7 @@ fn timed_config(kind: &str, settings: &str) -> String {
 /// One `service(<kind>)` named `reports` whose settings are `settings`.
 fn service_config(kind: &str, settings: &str) -> String {
     format!(
-        "package main\n\nreports :: service({kind}) {{\n  {settings}\n  work_dir \"/r\"\n  \
+        "\n\nreports :: service({kind}) {{\n  {settings}\n  work_dir \"/r\"\n  \
          on_run() {{\n    $ true\n  }}\n}}\n"
     )
 }

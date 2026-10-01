@@ -12,8 +12,6 @@
 // unless its inputs are in place (a directory of inputs AND a config file) rather
 // than failing deep inside the ingest.
 
-package main
-
 ingest :: service(interval) {
   every 15m
 

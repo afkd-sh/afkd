@@ -32,20 +32,20 @@ fn assert_types(src: &str, expected: &str) {
 #[test]
 fn a_package_named_afkd_is_an_error() {
     let dir = config_dir(&[
-        ("daemon.afkd", "package main\n\nimport \"afkd\"\n"),
+        ("daemon.afkd", "import \"afkd\"\n"),
         (
             "afkd/tools.afkd",
-            "package afkd\n\nnotes :: proc(text: string) {\n  $ echo #{text}\n}\n",
+            "notes :: proc(text: string) {\n  $ echo #{text}\n}\n",
         ),
     ]);
     assert_typecheck(
         dir.path(),
         &[],
         &[],
-        r##"afkd/tools.afkd:1:9: error: "afkd" is a reserved word and cannot be a name
-package afkd
-        ^^^^
-  hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; pick another name
+        r##"daemon.afkd:1:8: error: directory "afkd/" cannot be a package: "afkd" is a reserved word
+import "afkd"
+       ^^^^^^
+  hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; rename the directory
 "##,
     );
 }
@@ -55,12 +55,9 @@ fn a_plugin_named_afkd_is_an_error_even_renamed() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            "package main\n\nimport \"tools\"\nimport \"@acme/afkd\"\n",
+            "\n\nimport \"tools\"\nimport \"@acme/afkd\"\n",
         ),
-        (
-            "tools/tools.afkd",
-            "package tools\n\nimport \"@acme/afkd\" as helpers\n",
-        ),
+        ("tools/tools.afkd", "\n\nimport \"@acme/afkd\" as helpers\n"),
     ]);
     let installed = [provider(dir.path(), "@acme/afkd")];
     assert_typecheck(
@@ -82,7 +79,7 @@ import "@acme/afkd" as helpers
 #[test]
 fn a_handle_of_the_wrong_type_is_an_error() {
     assert_types(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 merge :: proc(pr: kanban.Pull_Request) {
@@ -108,7 +105,7 @@ cards :: service(kanban) {
 #[test]
 fn a_handle_cannot_be_built_from_a_literal() {
     assert_types(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 label :: proc(card: kanban.Card, text: string) {
@@ -166,7 +163,7 @@ daemon.afkd:23:11: error: a kanban.Card cannot be built from a literal
 #[test]
 fn interpolating_a_handle_is_an_error_but_a_field_is_not() {
     assert_types(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 cards :: service(kanban) {
@@ -188,7 +185,7 @@ cards :: service(kanban) {
 #[test]
 fn handles_pass_compare_and_read_but_fields_are_read_only() {
     assert_types(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 same :: proc(a: kanban.Card, b: kanban.Card) -> bool {
@@ -233,7 +230,7 @@ daemon.afkd:21:5: error: fields of afkd.Run are read-only
 #[test]
 fn a_proc_taking_afkd_agent_cannot_read_cost() {
     assert_types(
-        r##"package main
+        r##"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -268,7 +265,7 @@ daemon.afkd:16:28: error: afkd.Codex_Reply has no field "cost"
 #[test]
 fn an_agent_stored_in_a_local_loses_its_kind() {
     assert_types(
-        r##"package main
+        r##"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -309,7 +306,7 @@ daemon.afkd:13:18: error: afkd.Reply has no field "turns"
 #[test]
 fn process_result_and_result_have_their_own_fields() {
     assert_types(
-        r##"package main
+        r##"
 
 site :: service(manual) {
   on_run() {
@@ -340,7 +337,7 @@ daemon.afkd:13:16: error: afkd.Result has no field "stdout"
 #[test]
 fn local_only_types_are_never_parameters_or_returns() {
     assert_types(
-        r##"package main
+        r##"
 
 keep :: proc(r: afkd.Result) { }
 proc_out :: proc(p: afkd.Process_Result) { }
@@ -400,7 +397,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
         ("reply", "write `afkd.Reply`"),
         ("scope", "write `afkd.Scope`"),
     ] {
-        let src = format!("package main\n\nuse :: proc(x: {word}) {{ }}\n");
+        let src = format!("\n\nuse :: proc(x: {word}) {{ }}\n");
         let (dir, installed) = tree(&src);
         let carets = "^".repeat(word.len());
         let expected = format!(
@@ -417,7 +414,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
 #[test]
 fn std_signatures_print_afkd_types() {
     assert_types(
-        r##"package main
+        r##"
 
 builder :: agent(claude) { model "opus" }
 
@@ -467,7 +464,7 @@ fn handle_fields_are_the_manifests_and_id_and_key() {
     // beyond the `id` and `key` every handle has: each reads as its declared type, and any
     // other field is an error with the nearest.
     assert_types(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 limit :: proc(text: string) -> int {

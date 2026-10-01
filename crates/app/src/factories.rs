@@ -3544,7 +3544,7 @@ mod tests {
         // that isolates the atomic-save bug from the empty-anchor one.
         let dir = tempfile::tempdir().unwrap();
         let conf = dir.path().join("daemon.afkd");
-        std::fs::write(&conf, "package main\n").unwrap();
+        std::fs::write(&conf, "\n").unwrap();
 
         let built = fswatch_trigger_factory(
             &watch_settings(&[&conf], None),
@@ -3565,7 +3565,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut first = false;
         while std::time::Instant::now() < deadline {
-            save(dir.path(), &conf, "package main\n// sparad\n");
+            save(dir.path(), &conf, "\n// sparad\n");
             if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
                 first = true;
                 break;
@@ -3576,7 +3576,7 @@ mod tests {
         // Save #2 — a single one, no re-issue: the watcher is provably armed now, so a
         // miss here is the dropped inode watch, not a race. This is the assertion that
         // is red on `master`.
-        save(dir.path(), &conf, "package main\n// igen\n");
+        save(dir.path(), &conf, "\n// igen\n");
         let second = ran.recv_timeout(Duration::from_secs(10)).is_ok();
         stop.stop();
         driver.join().unwrap();

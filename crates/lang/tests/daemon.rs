@@ -8,7 +8,7 @@ use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
 use support::{assert_typecheck, build_ir, config_dir};
 
 /// A daemon block, a lane, and a service `web` on it that the calls below act on.
-const DECLS: &str = r#"package main
+const DECLS: &str = r#"
 
 daemon {
   runs_dir "/srv/afkd/runs"
@@ -155,7 +155,7 @@ daemon.afkd:27:5: error: unknown name "afkd"
 fn svc_is_an_ordinary_name() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"package main
+        r#"
 
 upkeep :: service(manual) {
   on_run() {

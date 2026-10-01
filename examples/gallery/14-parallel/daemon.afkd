@@ -8,8 +8,6 @@
 // Each branch is an `sh("...", timeout=...)` so one hung check cannot stall the join:
 // `timeout` bounds the command and fails it if it overruns.
 
-package main
-
 pre_merge_checks :: service(interval) {
   every 15m
 

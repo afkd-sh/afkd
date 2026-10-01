@@ -49,8 +49,7 @@ fn run_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, Str
 
 /// A config that imports no plugin — the neutral background most of these tests want,
 /// since the in-use refusal is a separate leg with its own config.
-const NEUTRAL_CONFIG: &str =
-    "package main\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
+const NEUTRAL_CONFIG: &str = "\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
 
 /// The shared `linear` manifest, re-badged for a second or third plugin.
 ///
@@ -66,7 +65,7 @@ fn plugin_manifest(name: &str, version: &str) -> String {
 /// A `daemon.afkd` that imports `@local/linear` and runs `cards` on its main trigger kind,
 /// sending each issue to a `claude` agent — a config that genuinely uses the plugin, not
 /// one that merely names it.
-const CONFIG_USING_LINEAR: &str = r#"package main
+const CONFIG_USING_LINEAR: &str = r#"
 
 import "@local/linear"
 
@@ -583,7 +582,7 @@ fn update_of_a_name_that_is_not_installed_is_a_named_failure() {
 /// A config that holds `@local/linear`: `cards` runs on its trigger kind, inside a sandbox,
 /// through a proc — a realistic whole rather than a bare `service(linear)` line.
 fn holding_config() -> String {
-    r#"package main
+    r#"
 
 import "@local/linear"
 
@@ -1132,11 +1131,7 @@ fn plant_conf_pack(root: &Path) -> PathBuf {
 
 /// [`NEUTRAL_CONFIG`] with the pack imported — the one line an operator writes to load it.
 fn config_importing_the_pack() -> String {
-    NEUTRAL_CONFIG.replacen(
-        "package main\n\n",
-        "package main\n\nimport \"@local/notes\"\n\n",
-        1,
-    )
+    NEUTRAL_CONFIG.replacen("\n\n", "\n\nimport \"@local/notes\"\n\n", 1)
 }
 
 #[test]
@@ -1268,9 +1263,9 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
         // from "names the file that led there".
         (
             "a package one level down",
-            NEUTRAL_CONFIG.replacen("package main\n\n", "package main\n\nimport \"ops\"\n\n", 1),
+            NEUTRAL_CONFIG.replacen("\n\n", "\n\nimport \"ops\"\n\n", 1),
             Some(
-                "package ops\n\nimport \"@local/notes\"\n\n\
+                "\n\nimport \"@local/notes\"\n\n\
                  standup :: service(manual) {\n  on_run() {\n    \
                  notes.scribe <- \"write up the standup\"\n  }\n}\n",
             ),

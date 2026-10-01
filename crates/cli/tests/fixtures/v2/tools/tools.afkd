@@ -1,7 +1,6 @@
 // The `tools` package of the v2 e2e: a proc, `$` lines, both arms of an `sh` result, a
 // `with env.vars` overlay and the run's own data, on one interval service. It touches
 // `v2.flag` first and `done.marker` on the next run, so both arms run before it stops.
-package tools
 
 say :: proc(line: string) {
   $ echo say: #{line}

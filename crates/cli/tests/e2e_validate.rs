@@ -70,7 +70,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
     // the *binary*. The app-side `every_shipped_example_config_is_a_tested_contract`
     // asserts the trigger kinds through the in-process `load`; this is the binary-oracle
     // layer, and it owns the files: every `daemon.afkd` validates clean by its own
-    // absolute path, with no warning (so no unreachable package and no stray file), and
+    // absolute path, with no warning (so no leftover `package` line and no stray file), and
     // every other `.afkd` is one of those loads' files, or a `top.afkd` beside an entry,
     // which only `afkd top` reads.
     let root = std::fs::canonicalize(EXAMPLES).expect("examples/ resolves");
@@ -173,7 +173,7 @@ fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
 
 /// A `daemon.afkd` of `package main` around `rest`.
 fn main(rest: &str) -> String {
-    format!("package main\n\n{rest}")
+    format!("\n\n{rest}")
 }
 
 #[test]
@@ -239,7 +239,7 @@ b :: sandbox {
     write_sibling(
         dir.path(),
         "extra/extra.afkd",
-        "package extra\n\nlane :: queue {\n  slots 0\n}\n",
+        "\n\nlane :: queue {\n  slots 0\n}\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1));
@@ -717,27 +717,24 @@ fn a_package_tree_names_every_file_it_checked() {
     //
     // Written against a real `read_dir` (which on ext4 hands entries back in hash order):
     // the packages are created in an order that disagrees with the listing's, so the
-    // scan's own sort is the only thing that can produce it, and a hidden `.afkd` file and a
-    // non-`.afkd` file sit beside them, neither of which may ever be read. Exit 0.
+    // loader's own sort is the only thing that can produce it, and a hidden `.afkd` file and
+    // a non-`.afkd` file sit beside them, neither of which may ever be read. The nested
+    // package is imported by its path from the root. Exit 0.
     let dir = dir_with_config(&main(&format!(
-        "import \"extra\"\nimport \"nested\"\n\n{}",
+        "import \"extra\"\nimport \"services/nested\"\n\n{}",
         noop("w")
     )));
     write_sibling(
         dir.path(),
         "services/nested/nested.afkd",
-        &format!("package nested\n\n{}", noop("y")),
+        &format!("\n\n{}", noop("y")),
     );
     write_sibling(
         dir.path(),
         "extra/extra.afkd",
-        &format!("package extra\n\n{}", noop("x")),
+        &format!("\n\n{}", noop("x")),
     );
-    write_sibling(
-        dir.path(),
-        ".draft.afkd",
-        &format!("package draft\n\n{}", noop("d")),
-    );
+    write_sibling(dir.path(), ".draft.afkd", &format!("\n\n{}", noop("d")));
     write_sibling(dir.path(), "notes.md", "not a config at all\n");
 
     let (stdout, stderr, code) = validate(dir.path());
@@ -787,13 +784,13 @@ fn a_package_imported_from_two_packages_loads_once() {
         write_sibling(
             dir.path(),
             &format!("{leaf}/{leaf}.afkd"),
-            &format!("package {leaf}\n\nimport \"shared\"\n"),
+            "import \"shared\"\n",
         );
     }
     write_sibling(
         dir.path(),
         "shared/shared.afkd",
-        r#"package shared
+        r#"
 
 HELPER :: "/opt/helper"
 
@@ -825,7 +822,7 @@ shared_svc :: service(interval) {
 
 #[test]
 fn an_unknown_import_is_never_listed_as_checked() {
-    // An import of a package the scan never found is a recoverable *error*, so the run
+    // An import of a directory that does not exist is a recoverable *error*, so the run
     // renders the findings (exit 1) — and no `Checked` header, because nothing may claim
     // coverage of a file that was never read. The tree carries a *readable* package as
     // well, so it holds two files: the single-file guard cannot be what suppresses the
@@ -837,13 +834,14 @@ fn an_unknown_import_is_never_listed_as_checked() {
     write_sibling(
         dir.path(),
         "extra/extra.afkd",
-        &format!("package extra\n\n{}", noop("x")),
+        &format!("\n\n{}", noop("x")),
     );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "an unknown import is an error");
     assert!(
-        stderr.contains("daemon.afkd:4:1: error: unknown package \"gone\"")
-            && stderr.contains("hint: the scan found: extra"),
+        stderr.contains(
+            "daemon.afkd:4:8: error: no package directory \"gone\" under the config root"
+        ) && stderr.contains("note: importable directories: extra"),
         "{stderr}"
     );
     assert!(stdout.contains(": invalid"), "{stdout}");

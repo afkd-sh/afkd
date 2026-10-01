@@ -1,7 +1,7 @@
 //! afkd's config language v2 (`docs/lang-v2.md`, ADR-0083).
 //!
 //! v2 is built here, beside the v1 pipeline in `afkd-config`; the app loads an entry file
-//! whose first line is `package …` through it (lang-v2 §21.3). The crate holds:
+//! whose name ends in `.afkd` through it (lang-v2 §21.3). The crate holds:
 //! - [`lexer`] turns one file's text into tokens with byte spans (lang-v2 §2, §7.11),
 //!   collecting every lexical error in the file rather than stopping at the first, and
 //!   records where each comment is;
@@ -9,8 +9,9 @@
 //!   §21.1), recovering after each syntax error so one pass reports them all, and keeps
 //!   the comments and blank lines on its nodes as [`Trivia`], for a printer;
 //! - [`package`] loads a package tree from its entry file (lang-v2 §3, §16.6, §17):
-//!   the scan, the one-package-per-directory rules, every file's imports followed from
-//!   `package main`, and the settings-only `top.afkd` and plugin config files;
+//!   the entry file's directory as `main`, every file's imports followed by their path
+//!   from the config root, one package per directory and per name, and the
+//!   settings-only `top.afkd` and plugin config files;
 //! - [`naming`] checks that every declared name is written in its case (lang-v2 §2.4):
 //!   `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else;
 //! - [`resolve`](mod@resolve) resolves every name of the loaded packages (lang-v2 §3.5,

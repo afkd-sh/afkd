@@ -7,8 +7,6 @@
 //@ agents: builder critic
 //@ agent-tools: builder Read Edit Bash Grep Glob
 
-package main
-
 builder :: agent(claude) {
   timeout         30m
   model           "sonnet"

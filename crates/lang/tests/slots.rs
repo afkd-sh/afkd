@@ -32,7 +32,7 @@ fn a_slot_without_parentheses_is_an_error() {
     // The hint writes every parameter the kind passes; the body is still checked, and
     // the parameters it reads do not report again.
     assert_slots(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 nightly :: service(daily) {
@@ -80,7 +80,7 @@ daemon.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
 #[test]
 fn a_written_slot_parameter_type_must_match_the_kind() {
     assert_slots(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 nightly :: service(daily) {
@@ -141,7 +141,7 @@ daemon.afkd:18:24: error: parameter "changes" of on_run is list[string] under se
 #[test]
 fn a_slot_names_no_more_parameters_than_the_kind_provides() {
     assert_slots(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 nightly :: service(daily) {
@@ -179,7 +179,7 @@ fn there_is_no_run_namespace() {
     // Run data is a run slot's first parameter: code without one names no run, and a
     // setting or constant is read before any run.
     assert_slots(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 SCRATCH :: "#{run.scratch_dir}/cache"
@@ -260,7 +260,7 @@ daemon.afkd:31:5: error: proc "keep" takes an afkd.Run, and on_stop has no run
 #[test]
 fn self_is_valid_only_in_a_services_own_slots() {
     assert_slots(
-        r##"package main
+        r##"
 
 ME :: self
 
@@ -306,7 +306,7 @@ daemon.afkd:16:23: error: self is valid only in a service's own slots
 fn a_proc_taking_a_run_cannot_be_called_from_on_start_or_on_stop() {
     // Judged where the call is written: a proc holds a run only when it is given one.
     assert_slots(
-        r##"package main
+        r##"
 
 plan :: proc(run: afkd.Run, phase: string) {
   $ echo #{run.id} #{phase}
@@ -357,7 +357,7 @@ fn session_per_claim_needs_a_claiming_trigger() {
     // Reached directly from a slot or through a proc; one error per setting, at the
     // first service that reaches it.
     assert_slots(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 groomer :: agent(claude) {
@@ -416,7 +416,7 @@ daemon.afkd:17:11: error: per_claim is a bare word here
     );
     // Under claiming services only, it is clean.
     assert_slots(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 groomer :: agent(claude) {
@@ -438,7 +438,7 @@ cards :: service(kanban) {
 fn a_listed_scratch_dir_warns_that_it_is_bound_automatically() {
     // Every sandbox binds the run's scratch dir (§10.1): listing it only warns, the
     // work_dir check looks past it, and the IR drops it.
-    let src = r##"package main
+    let src = r##"
 
 jail :: sandbox {
   network    loopback
@@ -489,7 +489,7 @@ daemon.afkd:6:16: warning: the run's scratch dir is bound automatically
 fn slot_parameters_take_their_types_from_the_kind() {
     // Each parameter reads as its kind's type, whether or not the slot writes it.
     assert_slots(
-        r##"package main
+        r##"
 import "@test/kanban"
 
 watch :: service(fswatch) {

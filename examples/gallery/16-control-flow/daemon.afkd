@@ -11,8 +11,6 @@
 //
 // Here: refuse to proceed on a dirty tree, then run the suite and branch on it.
 
-package main
-
 gated_release :: service(interval) {
   every 1h
 

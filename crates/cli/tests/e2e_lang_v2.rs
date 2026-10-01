@@ -1,8 +1,9 @@
 //! End-to-end config language v2 (ADR-0083 step 15, lang-v2 §21.3): the real `afkd` binary
 //! on a v2 package tree, `tests/fixtures/v2/`, seeded as a temp home's config directory.
 //!
-//! The tree is two packages: `main`'s entry file, `daemon.afkd` (a `#!` line and `//` comments
-//! above `package main`: a `#!` line still opens a v2 file), imports `tools`, whose interval
+//! The tree is two packages, and no file has a `package` line: each directory names its
+//! package. `main`'s entry file, `daemon.afkd` (a `#!` line and `//` comments above its import:
+//! a `#!` line still opens a v2 file), imports `tools`, whose interval
 //! service `tools.beat` calls a proc with a unicode, spaced and quoted argument, reads the
 //! `run` its slot is passed, branches on an `sh` result both ways across two runs, and runs a
 //! command under a `with env.vars` overlay. The daemon's own records, each run's `run.log` and `trace.jsonl`, and the
@@ -173,18 +174,18 @@ fn validate_prints_every_v2_error_in_the_18_1_shape() {
     assert_eq!(
         stderr,
         concat!(
-            "daemon.afkd:11:14: error: cannot apply + to int and string\n",
+            "daemon.afkd:10:14: error: cannot apply + to int and string\n",
             "    count := 1 + \"日本\"\n",
             "             ^^^^^^^^^^\n",
             "  hint: build strings with interpolation: \"#{a}#{b}\"\n",
-            "daemon.afkd:17:3: error: listen needs a password\n",
+            "daemon.afkd:16:3: error: listen needs a password\n",
             "  listen \"127.0.0.1:0\"\n",
             "  ^^^^^^\n",
             "  hint: set password, or password none to bind unauthenticated\n",
-            "tools/tools.afkd:14:5: error: unknown name \"sya\"\n",
+            "tools/tools.afkd:13:5: error: unknown name \"sya\"\n",
             "    sya(\"héllo wörld ✓ 'q' 日本\")\n",
             "    ^^^\n",
-            "  hint: did you mean \"say\" (tools/tools.afkd:6)?\n",
+            "  hint: did you mean \"say\" (tools/tools.afkd:5)?\n",
         )
     );
     assert_eq!(
@@ -272,7 +273,7 @@ fn a_broken_reload_keeps_the_running_v2_config() {
     );
     let said = format!("{stdout}{stderr}");
     assert!(
-        said.contains("tools/tools.afkd:14:5: error: unknown name \"sya\"")
+        said.contains("tools/tools.afkd:13:5: error: unknown name \"sya\"")
             && said.contains("previous config still active"),
         "the reload names the §18.1 headline and keeps the old config:\n{said}"
     );
@@ -442,7 +443,7 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
     assert_eq!(
         stderr,
         concat!(
-            "daemon.afkd:18:16: error: discuss_with has no value \"anyon\"\n",
+            "daemon.afkd:17:16: error: discuss_with has no value \"anyon\"\n",
             "  discuss_with anyon\n",
             "               ^^^^^\n",
             "  hint: did you mean \"anyone\"?\n",

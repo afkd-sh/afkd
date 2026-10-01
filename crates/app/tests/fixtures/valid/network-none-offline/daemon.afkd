@@ -9,8 +9,6 @@
 //@ sandbox-rw: offline /home/user/Projects/acme
 //@ sandbox-ro: offline /usr /etc/ssl
 
-package main
-
 offline :: sandbox {
   network    none
   read_write [ "/home/user/Projects/acme" ]

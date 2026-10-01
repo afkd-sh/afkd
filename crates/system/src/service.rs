@@ -2806,10 +2806,7 @@ mod tests {
         let conf = TempDir::new().unwrap();
         std::fs::write(conf.path().join("daemon.afkd"), src).unwrap();
         let env = |_: &str| None;
-        let load = afkd_lang::LoadOptions {
-            installed: &[],
-            runs_dir: None,
-        };
+        let load = afkd_lang::LoadOptions { installed: &[] };
         let program = afkd_lang::load(&conf.path().join("daemon.afkd"), &load);
         let resolve = afkd_lang::ResolveOptions {
             installed: &[],
@@ -2848,7 +2845,7 @@ mod tests {
     /// `daemon.afkd` whose service `site` runs `body` on each run.
     fn v2_site(body: &str) -> String {
         let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
-        format!("package main\n\nsite :: service(manual) {{\n  on_run() {{\n{body}  }}\n}}\n")
+        format!("\n\nsite :: service(manual) {{\n  on_run() {{\n{body}  }}\n}}\n")
     }
 
     /// The names in `dir`, sorted, the run's scratch dir aside.

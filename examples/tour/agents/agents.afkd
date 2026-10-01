@@ -1,13 +1,11 @@
 // agents/agents.afkd - named, pre-tuned workers that code sends a prompt to with `<-`.
 //
-// This directory is its own package, `agents`: every `.afkd` file in it starts with
-// `package agents`, and `daemon.afkd` loads it with `import "agents"`. Other files reach
+// This directory is its own package, `agents`, named after it: every `.afkd` file in
+// it belongs to it, and `daemon.afkd` loads it with `import "agents"`. Other files reach
 // its definitions as `agents.<name>`.
 //
 // An agent's kind (`claude` or `codex`) is fixed in its header, and every setting sits
 // flat in the block. Every key is optional; the defaults are shown in comments.
-
-package agents
 
 planner :: agent(claude) {
   timeout         15m        // wall-clock cap                   (default: 1h)

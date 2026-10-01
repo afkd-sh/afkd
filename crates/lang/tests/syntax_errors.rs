@@ -414,46 +414,58 @@ p :: proc() { else { } }
 
 #[test]
 fn the_package_and_import_lines() {
+    // The directory names the package, so a file needs no `package` line.
+    assert_diagnostics("import \"shared\"\n\nx :: 1\n", "");
     assert_diagnostics(
-        "x :: 1\n",
-        r##"kanban/kanban.afkd:1:1: error: missing `package` line
-x :: 1
-^
-  hint: every config file begins with `package <name>`
+        "x :: 1\npackage apps\n",
+        r##"kanban/kanban.afkd:2:1: error: a `package` line can only open the file
+package apps
+^^^^^^^
+  hint: delete it: the directory names the package
 "##,
     );
     assert_diagnostics(
-        "package apps\nimport \"shared\" as s\nimport \"@test/kanban\" as board\n",
-        r##"kanban/kanban.afkd:2:17: error: a package import cannot be renamed
+        "package apps\nx :: 1\npackage apps\n",
+        r##"kanban/kanban.afkd:3:1: error: a file has one `package` line
+package apps
+^^^^^^^
+  hint: the `package` line comes first
+"##,
+    );
+    assert_diagnostics(
+        "import \"shared\" as s\nimport \"@test/kanban\" as board\n",
+        r##"kanban/kanban.afkd:1:17: error: a package import cannot be renamed
 import "shared" as s
                 ^^^^
-  hint: a package keeps the name its `package` line gives it; `as` renames a plugin import, `import "@scope/name" as x`
+  hint: a package's name is its directory's; `as` renames a plugin import, `import "@scope/name" as x`
 "##,
     );
     assert_diagnostics(
-        "package main\nx :: 1\nimport \"shared\"\n",
-        r##"kanban/kanban.afkd:3:1: error: imports come before any declaration
+        "x :: 1\nimport \"shared\"\n",
+        r##"kanban/kanban.afkd:2:1: error: imports come before any declaration
 import "shared"
 ^^^^^^
-  hint: move it up, under the `package` line
+  hint: move it up, before the first declaration
 "##,
     );
     assert_diagnostics(
-        "package main\nimport \"#{name}\"\n",
-        r##"kanban/kanban.afkd:2:8: error: an import path is a plain string
+        "import \"#{name}\"\n",
+        r##"kanban/kanban.afkd:1:8: error: an import path is a plain string
 import "#{name}"
        ^^^^^^^^^
   hint: an import names a package or plugin; it cannot interpolate
 "##,
     );
-    // The late import is still recorded.
-    assert_eq!(
-        parse("package main\nx :: 1\nimport \"shared\"\n")
-            .file
-            .imports
-            .len(),
-        1
+    assert_diagnostics(
+        "import \"\"\n",
+        r##"kanban/kanban.afkd:1:8: error: an import path is empty
+import ""
+       ^^
+  hint: name a directory under the config root, as in import "shared"
+"##,
     );
+    // The late import is still recorded.
+    assert_eq!(parse("x :: 1\nimport \"shared\"\n").file.imports.len(), 1);
 }
 
 #[test]

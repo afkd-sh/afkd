@@ -3354,7 +3354,7 @@ mod tests {
     /// [`service_src`], the service named `name`.
     fn named_service_src(name: &str, kind: &str, settings: &str) -> String {
         format!(
-            "package main\n\n{name} :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
+            "\n\n{name} :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
              on_run() {{\n    $ true\n  }}\n}}\n"
         )
     }
@@ -3362,7 +3362,7 @@ mod tests {
     /// The config of one `s :: service(interval)` whose `work_dir` is `work_dir`.
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
-            "package main\n\ns :: service(interval) {{\n  work_dir \"{work_dir}\"\n  \
+            "\n\ns :: service(interval) {{\n  work_dir \"{work_dir}\"\n  \
              on_run() {{\n    $ true\n  }}\n}}\n"
         ))
     }
@@ -3410,7 +3410,7 @@ mod tests {
         // config path (the vendor crate left it empty) so it renders a usable location.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"package main
+            r#"
 
             bot :: agent(claude) { model "opus-4-8" }
 
@@ -3540,7 +3540,7 @@ mod tests {
         // key) fails at load, with no spawn.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"package main
+            r#"
 
             bad :: sandbox { network none; enforcement required }
 
@@ -3569,7 +3569,7 @@ mod tests {
     #[test]
     fn runs_base_defaults_to_the_state_dir_runs() {
         let config = load_src(
-            "package main\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+            "\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
              on_run() {\n    $ true\n  }\n}\n",
         );
         let state = std::path::Path::new("/home/u/.local/state/afkd");
@@ -3589,7 +3589,7 @@ mod tests {
     #[test]
     fn runs_base_falls_back_to_the_project_namespace_without_an_anchor() {
         let config = load_src(
-            "package main\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+            "\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
              on_run() {\n    $ true\n  }\n}\n",
         );
         let base = runs_base(&config, None, &config.services[0].root);
@@ -3605,7 +3605,7 @@ mod tests {
     #[test]
     fn runs_dir_relocates_every_service_and_stays_per_service() {
         let config = load_src(
-            r#"package main
+            r#"
 
             daemon {
               runs_dir "/central"
@@ -3655,10 +3655,10 @@ mod tests {
         // *authored* service, in config order — never a suffixed spelling a marker
         // could fail to match.
         let config = load_tree(&[
-            ("daemon.afkd", "package main\n\nimport \"selfdev\"\n"),
+            ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
             (
                 "selfdev/selfdev.afkd",
-                r#"package selfdev
+                r#"
 
                 develop :: service(manual) {
                   instances 3
@@ -3697,13 +3697,12 @@ mod tests {
         load_tree(&[
             (
                 "daemon.afkd",
-                "package main\n\nimport \"deploy\"\n\ndaemon {\n  runs_dir \"/central\"\n}\n"
-                    .to_string(),
+                "\n\nimport \"deploy\"\n\ndaemon {\n  runs_dir \"/central\"\n}\n".to_string(),
             ),
             (
                 "deploy/deploy.afkd",
                 format!(
-                    "package deploy\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
+                    "\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
                      on_run() {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
@@ -3758,13 +3757,10 @@ mod tests {
     fn an_instances_copy_runs_under_its_dotted_identity() {
         let tree = |daemon: &str| {
             load_tree(&[
-                (
-                    "daemon.afkd",
-                    format!("package main\n\nimport \"selfdev\"\n{daemon}"),
-                ),
+                ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afkd",
-                    "package selfdev\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                    "\n\ndevelop :: service(manual) {\n  instances 3\n  \
                      on_run() {\n    $ true\n  }\n}\n"
                         .to_string(),
                 ),
@@ -3811,7 +3807,7 @@ mod tests {
     #[test]
     fn service_plan_describes_each_service() {
         let cfg = load_src(
-            r#"package main
+            r#"
 
             work :: service(manual) {
               work_dir "/repo"
@@ -3839,7 +3835,7 @@ mod tests {
 
     #[test]
     fn run_with_no_service_refuses() {
-        let cfg = load_src("package main\n\nw :: proc() {\n  $ true\n}\n");
+        let cfg = load_src("\n\nw :: proc() {\n  $ true\n}\n");
         assert_eq!(plan_run(&cfg), RunPlan::NoService);
     }
 
@@ -4157,7 +4153,7 @@ mod tests {
         // authored block header — `Service` carries no `instances` line, and the header is
         // what they edit. Stamped with the root config path like every other wiring warning.
         let warnings = pool_warnings(
-            "package main\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
+            "\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
              on_run() {\n    $ true\n  }\n}\n",
         );
         assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -4219,7 +4215,7 @@ mod tests {
             ("lane :: queue", "instances 3; queue lane"),
         ] {
             let src = format!(
-                "package main\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
+                "\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
                  {settings}\n  on_run() {{\n    $ true\n  }}\n}}\n"
             );
             assert!(pool_warnings(&src).is_empty(), "for {src:?}");
@@ -4660,7 +4656,7 @@ mod tests {
         // The two new core wall-clock kinds resolve through the registry next to
         // interval — a service on each builds with no vendor and no spawn (ADR-0016).
         let cfg = load_src(
-            r#"package main
+            r#"
 
             report :: service(daily) {
               at       [ "09:00", "17:00" ]
@@ -4759,7 +4755,7 @@ mod tests {
         // (FS-free: the lazy source defers the OS watch to arm time, so this builds
         // even though the watched root may be absent on the building host).
         let cfg = load_src(
-            r#"package main
+            r#"
 
             docs :: service(fswatch) {
               paths    [ "content" ]; events [ modify ]; debounce 200ms
@@ -5089,7 +5085,7 @@ mod tests {
         // The registry is key-blind (ADR-0015 §2): each defined sandbox name pairs
         // with its opaque policy tree, moved whole — no intent key is read.
         let cfg = load_src(
-            r#"package main
+            r#"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
             open :: sandbox { network host }
@@ -5206,7 +5202,7 @@ mod tests {
         // `claude` — captured at the construct boundary as node data and read back
         // by the graph-walk, with no construct named here (ADR-0014 §7).
         let reqs = gather_for(
-            r#"package main
+            r#"
 
             coder :: agent(claude) { }
 
@@ -5238,7 +5234,7 @@ mod tests {
         // Captured at the construct boundary as node data, with no construct named here
         // (ADR-0014 §7).
         let reqs = gather_for(
-            r#"package main
+            r#"
 
             codexer :: agent(codex) { model "gpt-5.1-codex"; effort high }
 
@@ -5273,7 +5269,7 @@ mod tests {
         // Confinable requirement (the applied policy's stack), expressed against the
         // existing carriage (ADR-0015 §2).
         let reqs = gather_for(
-            r#"package main
+            r#"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5307,7 +5303,7 @@ mod tests {
         // `service.sandbox` in from the CONFIG, not from the built body, so the
         // requirement survives — and it is that requirement `doctor` walks.
         let reqs = gather_for(
-            r#"package main
+            r#"
 
             locked :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5339,7 +5335,7 @@ mod tests {
         // `in_sandbox` scope applies one. A config that defines a policy but never
         // wraps with it declares NO Confinable probe.
         let reqs = gather_for(
-            r#"package main
+            r#"
 
             repo_only :: sandbox { network none }
 
@@ -5375,7 +5371,7 @@ mod tests {
         // Two services applying the same named sandbox ⇒ one Confinable probe (the
         // graph-walk de-duplicates identical requirement data across nodes).
         let reqs = gather_for(
-            r#"package main
+            r#"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5423,7 +5419,7 @@ mod tests {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"package main
+            r#"
 
             a :: agent(claude) {{ skills [ "forge", "other" ] }}
 
@@ -5457,7 +5453,7 @@ mod tests {
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
     fn unbundled_skill_src(work_dir: &std::path::Path) -> String {
         format!(
-            "package main\n\n\
+            "\n\n\
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
              discuss :: service(interval) {{\n\
              \x20 work_dir \"{}\"\n\
@@ -6052,7 +6048,7 @@ mod tests {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"package main
+            r#"
 
             a :: agent(claude) {{ skills [ "broken" ] }}
 
@@ -6255,7 +6251,7 @@ from . import helper
         // exactly one claude finding is produced (the probe ran).
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"package main
+            r#"
 
             coder :: agent(claude) { }
 
@@ -6593,7 +6589,7 @@ from . import helper
             entry,
             "neither: the seed's path"
         );
-        std::fs::write(dir.path().join("main.afkd"), "package main\n").expect("write leftover");
+        std::fs::write(dir.path().join("main.afkd"), "\n").expect("write leftover");
         assert_eq!(
             paths::entry_in(dir.path()),
             entry,
@@ -6611,7 +6607,7 @@ from . import helper
         );
         std::fs::remove_file(dir.path().join("main.afkd")).expect("remove leftover");
         assert_eq!(paths::entry_in(dir.path()), v1, "only afkd.conf: v1");
-        std::fs::write(&entry, "package main\n").expect("write v2");
+        std::fs::write(&entry, "\n").expect("write v2");
         assert_eq!(paths::entry_in(dir.path()), entry, "both: daemon.afkd");
         std::fs::remove_file(&v1).expect("remove v1");
         assert_eq!(paths::entry_in(dir.path()), entry, "only daemon.afkd");
@@ -7217,7 +7213,7 @@ from . import helper
             (
                 "daemon.afkd",
                 format!(
-                    r#"package main
+                    r#"
 
                     import "ops"
 
@@ -7245,7 +7241,7 @@ from . import helper
             (
                 "ops/ops.afkd",
                 format!(
-                    r#"package ops
+                    r#"
 
                     {declaration}
 
@@ -7485,11 +7481,12 @@ from . import helper
     #[test]
     fn build_reload_hands_out_the_configs_warnings() {
         // The daemon side of `afkd reload`'s warnings: a config that loads with one — a
-        // package directory nothing imports — builds Ready and hands the warning out for
-        // the reload frame, located in the file it is about.
+        // queue paused at zero slots, in a file of main beside the entry file — builds
+        // Ready and hands the warning out for the reload frame, located in the file it is
+        // about.
         let (dir, path) = write_tree(&[
             ("daemon.afkd", service_src("interval", "every 1s")),
-            ("stray/stray.afkd", "package stray\n".to_string()),
+            ("queues.afkd", "hold :: queue { slots 0 }\n".to_string()),
         ]);
         match build_reload(
             &ProviderRegistry::builtin(),
@@ -7522,9 +7519,9 @@ from . import helper
                 assert_eq!(
                     warned,
                     vec![(
-                        dir.path().join("stray/stray.afkd").as_path(),
+                        dir.path().join("queues.afkd").as_path(),
                         1,
-                        "package \"stray\" is not reachable from package main, so it is not loaded"
+                        "queue \"hold\" is paused at slots 0"
                     )]
                 );
             }
@@ -7540,7 +7537,7 @@ from . import helper
         // chokepoint has none). Either way the last-good is untouched (no Ready).
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"package main
+            r#"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -7602,7 +7599,7 @@ from . import helper
         // the live probe so the test is correct on a host without bwrap too.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"package main
+            r#"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -8228,7 +8225,7 @@ probe_args = ["--version"]
         // The refactor is behaviour-preserving: `gather_for`'s fourteen existing callers are
         // not silently re-scoped by the new parameter. One realistic fixture — a claude
         // agent with a skill, under a sandbox — judged by both helpers.
-        let src = r#"package main
+        let src = r#"
 
             tight :: sandbox { network none }
 

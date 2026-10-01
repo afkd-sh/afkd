@@ -137,7 +137,6 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
         &dir.join("daemon.afkd"),
         &LoadOptions {
             installed: &installed,
-            runs_dir: None,
         },
     );
     let resolved = afkd_lang::resolve(
@@ -166,7 +165,7 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
 /// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`.
 fn service(body: &str, rest: &str) -> String {
     let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
-    format!("package main\n\nsite :: service(manual) {{\n  on_run() {{\n{body}  }}\n}}\n{rest}")
+    format!("\n\nsite :: service(manual) {{\n  on_run() {{\n{body}  }}\n}}\n{rest}")
 }
 
 /// A recording [`TraceSink`].
@@ -1720,12 +1719,12 @@ fn proc_calls_are_workflow_nodes() {
         "tidy(\"web\")\ntidy(\"docs ✓\", 3, verbose=true)\nlib.tidy()",
         "\ntidy :: proc(dir: string, tries := 2, ~verbose: bool = false) {\n  $ echo #{dir} #{tries} #{verbose}\n}\n",
     )
-    .replacen("package main\n", "package main\n\nimport \"lib\"\n", 1);
+    .replacen("\n", "\n\nimport \"lib\"\n", 1);
     let h = Harness::files(&[
         ("daemon.afkd", &main),
         (
             "lib/lib.afkd",
-            "package lib\n\ntidy :: proc() {\n  $ echo lib\n  r := sh(\"make lint\")\n}\n",
+            "\n\ntidy :: proc() {\n  $ echo lib\n  r := sh(\"make lint\")\n}\n",
         ),
     ]);
     h.commands.push_shell(exited(2));
@@ -1889,7 +1888,7 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 fn changes_reach_an_fswatch_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"package main
+        r#"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
@@ -1938,7 +1937,7 @@ short :: service(fswatch) {
 fn the_request_reaches_a_webhook_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"package main
+        r#"
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
@@ -2393,8 +2392,8 @@ fn session_none_per_claim_and_shared_key_by_service_and_agent() {
         "",
     )
     .replacen(
-        "package main\n",
-        "package main\n\nimport \"@test/kanban\"\n",
+        "\n",
+        "\n\nimport \"@test/kanban\"\n",
         1,
     )
     .replacen("service(manual)", "service(kanban)", 1)
@@ -2534,11 +2533,7 @@ fn scorer_program(body: &str) -> String {
         body,
         "\nscorer :: agent(kanban.scorer) {\n  timeout 5m\n}\n",
     )
-    .replacen(
-        "package main\n",
-        "package main\n\nimport \"@test/kanban\"\n",
-        1,
-    )
+    .replacen("\n", "\n\nimport \"@test/kanban\"\n", 1)
 }
 
 /// `@test/kanban`'s scorer fields as a send that did not finish reads them.
@@ -3198,7 +3193,7 @@ impl PluginActions for RecordingActions {
 /// `daemon.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
 /// its `card` kind holding `hooks` and a trivial `on_run`.
 fn kanban(import: &str, hooks: &str) -> String {
-    format!("package main\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run() {{\n    $ true\n  }}\n}}\n")
+    format!("\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run() {{\n    $ true\n  }}\n}}\n")
 }
 
 impl Harness {
@@ -3392,7 +3387,7 @@ impl Harness {
 
 /// `daemon.afkd` importing `@test/kanban`, with proc `ping` calling `kanban.note` and
 /// service `digest`, of no plugin's kind, calling it from `on_run` and then `ping()`.
-const DIGEST: &str = r#"package main
+const DIGEST: &str = r#"
 
 import "@test/kanban"
 
@@ -3480,7 +3475,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 fn a_failed_per_call_action_is_a_result_and_unused_fails_the_run() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"package main
+        r#"
 
 import "@test/kanban"
 

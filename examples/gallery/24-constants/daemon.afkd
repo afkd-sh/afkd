@@ -14,8 +14,6 @@
 // a constant may be used above the line that declares it. They are evaluated once,
 // when the config loads; `env.NAME` reads the daemon's environment there.
 
-package main
-
 ROOT  :: "/home/user/Projects/acme"
 POLL  :: 30m
 MODEL :: "opus"

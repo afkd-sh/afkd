@@ -29,7 +29,7 @@ use common::*;
 #[test]
 fn on_start_seeds_then_on_run_consumes() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -80,7 +80,7 @@ worker :: service(interval) {
 #[test]
 fn second_interrupt_forces_shutdown_of_a_wedged_command() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -133,7 +133,7 @@ worker :: service(interval) {
 #[test]
 fn graceful_interrupt_while_idle_drains_to_zero() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 1h
@@ -183,7 +183,7 @@ worker :: service(interval) {
 #[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn one_interrupt_runs_every_services_on_stop_once() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 alpha :: service(interval) {
   every 100ms
@@ -274,7 +274,7 @@ beta :: service(interval) {
 #[test]
 fn sh_timeout_faults_the_run_but_the_service_keeps_running() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -317,7 +317,7 @@ worker :: service(interval) {
 #[test]
 fn daemon_run_forces_a_run_of_a_manual_service() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 target :: service(manual) {
   on_run() {
@@ -351,7 +351,7 @@ driver :: service(interval) {
 #[test]
 fn daemon_stop_self_parks_the_service() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 parker :: service(interval) {
   every 100ms
@@ -398,7 +398,7 @@ parker :: service(interval) {
 #[test]
 fn daemon_start_arms_a_service_parked_by_autostart_false() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 target :: service(manual) {
   autostart false
@@ -437,7 +437,7 @@ driver :: service(interval) {
 #[test]
 fn daemon_restart_stops_and_rearms_the_named_service() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 target :: service(manual) {
   on_start() {
@@ -506,7 +506,7 @@ driver :: service(interval) {
 #[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 db :: service(manual) {
   on_run() {
@@ -580,7 +580,7 @@ driver :: service(interval) {
 #[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn daemon_stop_of_a_base_parks_every_instance_copy() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 bosse :: service(interval) {
   every 100ms
@@ -663,7 +663,7 @@ deploy :: service(interval) {
 #[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn a_wait_that_times_out_faults_the_statement_and_the_daemon_survives() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 db :: service(manual) {
   on_run() {
@@ -725,7 +725,7 @@ driver :: service(interval) {
 #[test]
 fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 quiet :: service(manual) {
   on_run() {
@@ -799,7 +799,7 @@ keeper :: service(interval) {
 #[test]
 fn a_faulting_on_start_skips_the_run_loop_and_still_leaves_its_run_dir() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 broken :: service(interval) {
   every 100ms
@@ -858,7 +858,7 @@ driver :: service(interval) {
 #[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn a_keep_runs_on_fail_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 probe :: service(interval) {
   every 100ms
@@ -934,7 +934,7 @@ keeper :: service(manual) {
 #[test]
 fn a_keep_runs_on_fail_service_runs_out_of_tmpdir_and_persists_only_its_fault() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 probe :: service(interval) {
   every 100ms

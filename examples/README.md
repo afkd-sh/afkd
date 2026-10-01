@@ -4,11 +4,11 @@ Three kinds of example live here:
 
 - **Tour** — [`tour/`](tour/) is one config that shows everything at once, the way a
   real setup looks, as a small package tree:
-  - [`tour/daemon.afkd`](tour/daemon.afkd) — the entry file, `package main`: a sandbox
+  - [`tour/daemon.afkd`](tour/daemon.afkd) — the entry file, in package `main`: a sandbox
     policy, a proc with a worktree and a retry loop, one service per clock and watch
     trigger, and lifecycle slots. It loads the agents with `import "agents"`.
-  - [`tour/agents/agents.afkd`](tour/agents/agents.afkd) — `package agents`: named,
-    pre-tuned agents of both worker kinds, with model, effort, permission and
+  - [`tour/agents/agents.afkd`](tour/agents/agents.afkd) — package `agents`, its directory:
+    named, pre-tuned agents of both worker kinds, with model, effort, permission and
     tool-permission settings.
   - [`tour/top.afkd`](tour/top.afkd) — the client's own file: where `afkd top` connects,
     and its keymap with every action written out at its stock binding, one per line. It is
@@ -34,7 +34,7 @@ Three kinds of example live here:
 **Every example reads define-before-use:** a name is declared above the first line that
 uses it, so reading a file top to bottom you never meet a `<-` send, a proc call, a
 `sandbox` or a `queue` naming something you have not been shown yet. The order inside a
-file is `package` and `import` first, then constants, then `sandbox`, `queue`, `agent`,
+file is `import` first, then constants, then `sandbox`, `queue`, `agent`,
 `proc` and `service` definitions — and where one service drives another by name, the
 driven ones come first. afkd itself does not require this (a package's names are visible
 in any order); it is house style for the material we ship, and a test enforces it.

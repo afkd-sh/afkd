@@ -131,10 +131,7 @@ fn lower_installed(
     installed: &[InstalledPlugin],
     vars: &[(&str, &str)],
 ) -> Result<Config, String> {
-    let load = LoadOptions {
-        installed,
-        runs_dir: None,
-    };
+    let load = LoadOptions { installed };
     let program = afkd_lang::load(&dir.join("daemon.afkd"), &load);
     let vars: BTreeMap<String, String> = vars
         .iter()
@@ -301,7 +298,7 @@ fn a_wide_before_after_pair_lowers_to_the_v1_model() {
 #[test]
 fn a_quoted_none_password_lowers_to_the_v1_literal() {
     let after = v2(
-        "package main\n\ndaemon {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
+        "\n\ndaemon {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
         &[],
     );
     let before = v1("bind {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n");
@@ -317,7 +314,7 @@ fn a_quoted_none_password_lowers_to_the_v1_literal() {
 fn password_is_open_only_for_the_bare_word() {
     let bind = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
-            "package main\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+            "\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         v2(&src, vars).bind.expect("a bind")
     };
@@ -348,14 +345,11 @@ fn package_identities_name_the_model() {
         fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
         fs::write(path, text).expect("write");
     };
-    write("daemon.afkd", "package main\n\nimport \"apps\"\n");
-    write(
-        "shared/queues.afkd",
-        "package shared\n\ndevelop :: queue { slots 3 }\n",
-    );
+    write("daemon.afkd", "\n\nimport \"apps\"\n");
+    write("shared/queues.afkd", "\n\ndevelop :: queue { slots 3 }\n");
     write(
         "apps/develop.afkd",
-        "package apps\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run() {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run() {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -376,7 +370,7 @@ fn package_identities_name_the_model() {
 #[test]
 fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
     let config = v2(
-        r#"package main
+        r#"
 
 import "@test/kanban"
 
@@ -418,7 +412,7 @@ groom :: service(kanban) {
 #[test]
 fn trigger_hook_slots_lower_to_the_services_hooks() {
     let config = v2(
-        r#"package main
+        r#"
 
 import "@test/kanban"
 
@@ -482,7 +476,7 @@ groom :: service(kanban) {
 #[test]
 fn a_hook_slot_afkd_runs_at_no_moment_is_an_error() {
     let errors = try_v2(
-        r#"package main
+        r#"
 
 import "@test/kanban"
 
@@ -511,7 +505,7 @@ fn text_the_late_binder_would_misread_is_an_error() {
     // An operator over `run.*` would be one too, but the checker admits none in a
     // setting: `lower.rs`'s unit tests hold that half over hand-built IR.
     let errors = try_v2(
-        r#"package main
+        r#"
 
 odd :: service(manual) {
   env { NOTE: "keep @{run:name} literal" }
@@ -531,12 +525,9 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "package main\n\ns :: service(manual) {\n  on_run() {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "\n\ns :: service(manual) {\n  on_run() {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
-    let commented = v2(
-        &body.replace("package main\n", "package main\n// a comment\n\n"),
-        &[],
-    );
+    let commented = v2(&body.replace("\n", "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");
     assert!(semantically_eq(&base, &commented));
 
@@ -549,7 +540,7 @@ fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
 #[track_caller]
 fn with_companions(webui: &str) -> Config {
     let dir = tempfile::tempdir().expect("a temp dir");
-    fs::write(dir.path().join("daemon.afkd"), "package main\n").expect("write daemon.afkd");
+    fs::write(dir.path().join("daemon.afkd"), "\n").expect("write daemon.afkd");
     fs::create_dir_all(dir.path().join("plugins/@acme")).expect("mkdir plugins/@acme");
     fs::write(dir.path().join("plugins/@acme/webui.afkd"), webui).expect("write webui.afkd");
     let companion = |name: &str| InstalledPlugin {

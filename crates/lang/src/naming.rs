@@ -5,8 +5,9 @@
 //!   here, and a plugin's handle type where the app reads its manifest.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`, a templated `PORTS[k]` too.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (templated ones
-//!   too), parameters, locals, loop variables, struct fields, package names and plugin
-//!   `as` names.
+//!   too), parameters, locals, loop variables, struct fields and plugin `as` names. A
+//!   package's name is its directory's, which the loader checks with
+//!   [`is_package_name`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
 //! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
@@ -20,6 +21,7 @@ use crate::ast::{
     ParallelBody, SettingValue, StmtKind,
 };
 use crate::diag::Diagnostic;
+use crate::lexer::is_identifier;
 use crate::resolve::is_reserved_word;
 
 /// One of the three cases a declared name is written in.
@@ -100,12 +102,15 @@ fn words(name: &str) -> Vec<&str> {
     words
 }
 
+/// Whether `name` can name a package (§3.1): a `lower_snake` identifier that is not a
+/// reserved word.
+pub(crate) fn is_package_name(name: &str) -> bool {
+    is_identifier(name) && Case::Lower.fits(name) && !is_reserved_word(name)
+}
+
 /// Every declared name of `file` not written in its case, in source order.
 pub fn check(file: &File) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    if let Some(package) = &file.package {
-        misnamed(&mut diags, &package.name, "package", Case::Lower);
-    }
     for import in &file.imports {
         if let (ImportKind::Plugin, Some(alias)) = (import.kind, &import.alias) {
             misnamed(&mut diags, alias, "plugin name", Case::Lower);

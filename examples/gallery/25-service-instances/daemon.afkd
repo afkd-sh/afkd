@@ -22,8 +22,6 @@
 // Here three copies each poll a different shard of a work queue, selected by their
 // instance number, on the same interval: three services from one block.
 
-package main
-
 shard_worker :: service(interval) {
   every 1m
 

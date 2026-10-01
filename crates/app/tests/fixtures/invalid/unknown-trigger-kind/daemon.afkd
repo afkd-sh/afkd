@@ -1,9 +1,7 @@
 // A service naming a kind no provider serves.
 //@ expect: err
 //@ message: unknown service kind "bogus"
-//@ span: 8:17-8:22
-
-package main
+//@ span: 6:17-6:22
 
 acme :: service(bogus) {
   work_dir "/home/user/Projects/acme"

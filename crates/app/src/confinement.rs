@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn no_sandbox_anywhere_selects_unconfined() {
         let cfg = load_src(
-            "package main\n\ns :: service(interval) {\n  every 1h\n  on_run() {\n    $ true\n  }\n}\n",
+            "\n\ns :: service(interval) {\n  every 1h\n  on_run() {\n    $ true\n  }\n}\n",
         );
         assert!(matches!(
             select_confiner(&cfg),
@@ -249,7 +249,7 @@ mod tests {
     fn sandboxed_service_selects_a_backend_or_fails_closed() {
         // Gated on the probe so the test is correct on a host without bwrap too.
         let cfg = load_src(
-            r#"package main
+            r#"
 
 repo_only :: sandbox { network none; read_write [ "/repo" ] }
 

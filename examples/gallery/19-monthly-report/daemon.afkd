@@ -11,8 +11,6 @@
 // the month's first business day). `at` mirrors `daily`; `timezone` defaults to the
 // system zone.
 
-package main
-
 // The agent the services below send to. Minimal, so this file validates on its own.
 reporter :: agent(claude) {
   model "opus"; effort high

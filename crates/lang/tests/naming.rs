@@ -20,7 +20,7 @@ fn types_are_ada_case() {
     // A misnamed struct still names its type, so its uses report nothing more.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 myRepo      :: struct { path: string }
 repo_info   :: struct { path: string, branch: string }
@@ -61,7 +61,7 @@ fn constants_are_upper_snake() {
     // is the resolver's error alone.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 sites     :: { blog: "/srv/blog", "web-ui": "/srv/ui" }
 gitWrites :: [ "Bash(git push *)" ]
@@ -111,7 +111,7 @@ fn everything_else_is_lower_snake() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"package main
+            r##"
 import "Tools"
 import "@test/kanban"
 import "@acme/kanban" as acmeKanban
@@ -149,7 +149,7 @@ for siteName, _ in SITES {
 Branch :: struct { branchName: string }
 "##,
         ),
-        ("tools/tools.afkd", "package Tools\n\nLIMIT :: 3\n"),
+        ("Tools/tools.afkd", "LIMIT :: 3\n"),
     ]);
     let installed = [
         provider(dir.path(), "@test/kanban"),
@@ -159,7 +159,11 @@ Branch :: struct { branchName: string }
         dir.path(),
         &installed,
         &[],
-        r##"daemon.afkd:4:26: error: plugin name "acmeKanban" is not lower_snake
+        r##"daemon.afkd:2:8: error: directory "Tools/" cannot be a package: "Tools" is not a lower_snake name
+import "Tools"
+       ^^^^^^^
+  hint: rename the directory to "tools"
+daemon.afkd:4:26: error: plugin name "acmeKanban" is not lower_snake
 import "@acme/kanban" as acmeKanban
                          ^^^^^^^^^^
   hint: rename it to "acme_kanban"
@@ -215,10 +219,6 @@ daemon.afkd:36:20: error: field "branchName" is not lower_snake
 Branch :: struct { branchName: string }
                    ^^^^^^^^^^
   hint: rename it to "branch_name"
-tools/tools.afkd:1:9: error: package "Tools" is not lower_snake
-package Tools
-        ^^^^^
-  hint: rename it to "tools"
 "##,
     );
 }
@@ -230,7 +230,7 @@ fn data_and_vocabulary_are_not_checked() {
     // vocabulary.
     let dir = config_dir(&[(
         "daemon.afkd",
-        &r##"package main
+        &r##"
 import "@test/kanban"
 
 KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }
@@ -269,7 +269,7 @@ cards :: service(kanban) {
 fn the_hint_spells_the_name_in_its_case() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 
 MyStruct  :: struct { path: string }
 repo_info :: struct { path: string }
@@ -324,7 +324,7 @@ fn the_specs_example_is_what_a_load_reports() {
         .0;
     let dir = config_dir(&[(
         "daemon.afkd",
-        "package main\n\nREPO :: \"/srv/afkd\"\n\nsites :: { blog: \"/srv/blog\" }\n",
+        "\n\nREPO :: \"/srv/afkd\"\n\nsites :: { blog: \"/srv/blog\" }\n",
     )]);
     assert_check(dir.path(), &[], &[], example);
 }

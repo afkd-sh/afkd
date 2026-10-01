@@ -12,12 +12,12 @@ use support::{
 };
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 /// Package `shared`, which declares a struct another package names as `shared.Remote`.
 const SHARED: (&str, &str) = (
     "shared/remote.afkd",
-    "package shared\n\nRemote :: struct { name: string, url: string }\n",
+    "\n\nRemote :: struct { name: string, url: string }\n",
 );
 
 /// The `Repo` struct of §5.8, which the fixtures below share.
@@ -32,7 +32,7 @@ const REPO: &str = r#"Repo :: struct {
 /// imported, type-checks to exactly `expected`.
 #[track_caller]
 fn assert_apps(src: &str, expected: &str) {
-    let src = format!("package apps\nimport \"shared\"\n\n{src}\n{REPO}");
+    let src = format!("\nimport \"shared\"\n\n{src}\n{REPO}");
     let dir = config_dir(&[MAIN, ("apps/repos.afkd", &src), SHARED]);
     assert_typecheck(dir.path(), &[], &[], expected);
 }
@@ -64,7 +64,7 @@ Job :: struct { repo: shared.Repo, tags: map[string], stage: "canary" | "stable"
         MAIN,
         (
             "apps/repos.afkd",
-            r##"package apps
+            r##"
 import "shared"
 
 MASTER :: "master"
@@ -219,7 +219,7 @@ p :: proc(ok: bool, repo: Repo, repos: list[Repo])
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"package main
+            r##"
 import "shared"
 
 MASTER :: "master"
@@ -383,7 +383,7 @@ apps/repos.afkd:9:15: error: Repo has no field "brnch"
 fn struct_fields_have_no_defaults() {
     assert_text(
         &parse_diagnostics(
-            r#"package main
+            r#"
 Repo :: struct {
   path:   string,
   branch: string = "master",
@@ -519,7 +519,7 @@ fn a_type_name_is_a_struct_or_an_error() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"package main
+            r#"
 import "shared"
 
 Repo :: struct { path: string }

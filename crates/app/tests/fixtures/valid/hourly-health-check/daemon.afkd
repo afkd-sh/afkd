@@ -4,8 +4,6 @@
 //@ services: 1
 //@ triggers: hourly
 
-package main
-
 health_check :: service(hourly) {
   at       [ ":00" ]
   timezone "UTC"

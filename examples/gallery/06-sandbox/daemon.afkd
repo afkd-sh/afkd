@@ -16,8 +16,6 @@
 // probe from (it must find a confinement backend). The probe is DERIVED from this
 // usage; there is no `needs`/`requires` keyword to declare it.
 
-package main
-
 repo_only :: sandbox {
   network    none                      // no network: maximum defense-in-depth
   read_write [ "/path/to/repo" ]       // the working tree is writable

@@ -621,7 +621,7 @@ mod tests {
 
     /// The one-file program holding `services`.
     fn program(services: &[String]) -> String {
-        format!("package main\n\n{}", services.join("\n"))
+        format!("\n\n{}", services.join("\n"))
     }
 
     /// The one-file program of plain services, each a `(name, command)`.

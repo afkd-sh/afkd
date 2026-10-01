@@ -5,8 +5,6 @@
 //@ services: 1
 //@ triggers: interval
 
-package main
-
 publish_or_fail :: service(interval) {
   every 3h
 

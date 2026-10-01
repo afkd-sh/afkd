@@ -447,9 +447,11 @@ fn string(lit: &StrLit) -> String {
     out
 }
 
-/// Every `.afkd` file under `dir` whose first line of code is a `package` line,
-/// skipping build output, dependencies and hidden directories.
+/// Every `.afkd` package file under `dir`: not a `top.afkd` client file, and not under
+/// `plugins/`, where plugin config files live, build output, dependencies or a hidden
+/// directory.
 pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    const SKIPPED: [&str; 4] = ["target", "node_modules", "dist", "plugins"];
     let mut entries: Vec<_> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -458,17 +460,11 @@ pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
     for path in entries {
         let name = path.file_name().unwrap().to_string_lossy();
         if path.is_dir() {
-            if !(name.starts_with('.') || name == "target" || name == "node_modules") {
+            if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
                 v2_files(&path, out);
             }
-        } else if name.ends_with(".afkd") {
-            let text = fs::read_to_string(&path).unwrap();
-            let first = text.lines().map(str::trim).find(|line| {
-                !(line.is_empty() || line.starts_with("//") || line.starts_with("#!"))
-            });
-            if first.is_some_and(|line| line.starts_with("package")) {
-                out.push(path);
-            }
+        } else if name.ends_with(".afkd") && name != "top.afkd" {
+            out.push(path);
         }
     }
 }
@@ -840,10 +836,7 @@ pub(crate) fn companion(dir: &Path, name: &str) -> InstalledPlugin {
 
 /// Loads `dir`'s `daemon.afkd`.
 pub(crate) fn load_dir(dir: &Path, installed: &[InstalledPlugin]) -> Program {
-    let opts = LoadOptions {
-        installed,
-        runs_dir: None,
-    };
+    let opts = LoadOptions { installed };
     load(&dir.join("daemon.afkd"), &opts)
 }
 

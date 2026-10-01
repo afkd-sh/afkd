@@ -1,5 +1,3 @@
-package main
-
 REPO :: "/srv/widgets"
 
 repo_only :: sandbox {

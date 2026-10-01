@@ -1,9 +1,7 @@
 // A sandbox `read_write` path is relative; sandbox paths must be absolute.
 //@ expect: err
 //@ message: read_write takes an absolute path, not "./workspace"
-//@ span: 10:16-10:29
-
-package main
+//@ span: 8:16-8:29
 
 repo_only :: sandbox {
   network    none

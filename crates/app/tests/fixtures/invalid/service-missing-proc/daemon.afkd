@@ -2,9 +2,7 @@
 // (`nightly_deploy`), so the fault carries a did-you-mean candidate.
 //@ expect: err
 //@ message: unknown name "nightly_depoly"
-//@ span: 19:5-19:19
-
-package main
+//@ span: 17:5-17:19
 
 nightly_deploy :: proc() {
   $ ./deploy.sh --nightly

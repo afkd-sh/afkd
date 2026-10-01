@@ -13,8 +13,6 @@
 // `force=true` both `fs.remove_file` and `fs.remove_dir` succeed when the target is
 // absent, so `on_stop` is safe even if `on_start` never finished.
 
-package main
-
 report_builder :: service(interval) {
   every 1h
 

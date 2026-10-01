@@ -46,7 +46,7 @@ fn opened_labels(root: &Path, service: &str, kind: &str) -> Vec<String> {
 #[test]
 fn a_package_local_send_reaches_its_packages_agent() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 import "foo"
 "#,
@@ -54,7 +54,7 @@ import "foo"
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"package foo
+        r#"
 
 editor :: agent(claude) {
   timeout 1m
@@ -123,7 +123,7 @@ fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     }
 
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 import "foo"
 
@@ -141,7 +141,7 @@ ticker :: service(interval) {
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"package foo
+        r#"
 
 jail :: sandbox {
   network    none
@@ -221,7 +221,7 @@ fn stub_claude_dir(root: &Path) -> std::path::PathBuf {
 #[test]
 fn env_vars_overlay_reaches_every_parallel_branch() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -277,7 +277,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     }
 
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 locked :: sandbox {
   network   none
@@ -322,7 +322,7 @@ worker :: service(interval) {
 #[test]
 fn fs_predicates_split_existence_from_type() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -394,7 +394,7 @@ worker :: service(interval) {
 #[test]
 fn fs_make_dir_remove_dir_and_remove_file_act_on_the_disk() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -436,7 +436,7 @@ worker :: service(interval) {
 #[test]
 fn undefined_agent_and_proc_names_are_rejected_at_load() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 ghostwriter :: agent(claude) {
   model "sonnet"
@@ -494,7 +494,7 @@ worker :: service(interval) {
 #[test]
 fn if_else_negation_and_boolean_guards_compose_and_short_circuit() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -568,7 +568,7 @@ worker :: service(interval) {
 #[test]
 fn fail_step_aborts_the_run_with_its_reason() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms
@@ -614,7 +614,7 @@ worker :: service(interval) {
 #[test]
 fn fail_in_a_phase_propagates_across_two_proc_levels() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 phase_a :: proc() {
   $ touch phase_a_before.marker
@@ -677,7 +677,7 @@ worker :: service(interval) {
 #[test]
 fn sh_detached_does_not_block_the_sequence() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 100ms

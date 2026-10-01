@@ -100,7 +100,7 @@ done
 /// the card it is handed.
 fn config(home: &Path) -> String {
     format!(
-        r#"package main
+        r#"
 
 import "@test/kanban"
 

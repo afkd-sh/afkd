@@ -7,8 +7,6 @@
 //@ services: 2
 //@ triggers: interval fswatch
 
-package main
-
 heavy :: queue
 
 reindexer :: service(interval) {

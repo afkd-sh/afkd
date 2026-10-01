@@ -15,8 +15,6 @@
 // and renaming it over the target, which afkd reports as a `modify` of the file, but
 // a fresh write of a file that was not there is a `create`.
 
-package main
-
 config_reload :: service(fswatch) {
   // afkd expands no `~`: `#{env.HOME}` names your home, read when the config loads.
   // Watch the config DIRECTORY and narrow to its `.afkd` files with `match`; if you

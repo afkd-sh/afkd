@@ -1,4 +1,3 @@
 // daemon.afkd
-package main
 
 import "selfdev"

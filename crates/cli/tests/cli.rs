@@ -163,7 +163,7 @@ fn default_entry_in(home: &TempDir) -> String {
 
 /// An interval service touching `ran.marker` on every run: the headless run-mode tests
 /// wait for the marker, then signal.
-const TOUCH_RAN: &str = r#"package main
+const TOUCH_RAN: &str = r#"
 
 s :: service(interval) {
   every 100ms
@@ -176,7 +176,7 @@ s :: service(interval) {
 
 /// A config wiring a `claude` agent, which declares an executable readiness probe for
 /// `claude`, and a service that sends to it.
-const CODER: &str = r#"package main
+const CODER: &str = r#"
 
 coder :: agent(claude) {
   timeout 1h
@@ -190,7 +190,7 @@ s :: service(interval) {
 "#;
 
 /// A clean config: one interval service that does nothing observable.
-const VALID: &str = r#"package main
+const VALID: &str = r#"
 
 s :: service(interval) {
   every 1s
@@ -202,7 +202,7 @@ s :: service(interval) {
 "#;
 
 /// A config with exactly one error: a service with no `on_run` (lang-v2 §12.2).
-const INVALID: &str = r#"package main
+const INVALID: &str = r#"
 
 s :: service(interval) {
   every 1s
@@ -210,10 +210,10 @@ s :: service(interval) {
 "#;
 
 /// A config with exactly one structural error: a proc whose `{` never closes.
-const UNCLOSED: &str = "package main\n\nw :: proc() {\n  $ true\n";
+const UNCLOSED: &str = "\n\nw :: proc() {\n  $ true\n";
 
 /// A valid config with no service at all — only a proc.
-const NO_SERVICE: &str = r#"package main
+const NO_SERVICE: &str = r#"
 
 w :: proc() {
   $ true
@@ -591,12 +591,12 @@ fn no_args_loads_and_faults_on_a_broken_default() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains(
-            "daemon.afkd:1:1: error: missing `package` line",
+            "daemon.afkd:1:11: error: expected `::` after `gibberish`, found `}`",
         ))
         .stderr(predicate::str::contains(
             "daemon.afkd:1:11: error: unmatched `}`",
         ))
-        .stdout(predicate::str::contains(": invalid — 4 errors"));
+        .stdout(predicate::str::contains(": invalid — 3 errors"));
 }
 
 #[test]
@@ -678,7 +678,7 @@ fn version_succeeds_even_with_a_broken_config_present() {
 
 #[test]
 fn help_succeeds_even_with_a_broken_config_present() {
-    cmd_in(&cwd_with_config("package main\n\nw :: proc() {\n"))
+    cmd_in(&cwd_with_config("\n\nw :: proc() {\n"))
         .arg("--help")
         .assert()
         .code(0)
@@ -823,7 +823,7 @@ fn doctor_short_circuits_an_invalid_config_through_the_card() {
     // probe: the exit is 1 (config), not 3 (host), and the output is byte-for-byte
     // `validate`'s on the same file.
     let home = home_with_config(
-        r#"package main
+        r#"
 
 s :: service(bogus) {
   on_run() {
@@ -928,7 +928,7 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
     // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
-        r#"package main
+        r#"
 
 bot :: agent(claude) {
   model "gpt-5"
@@ -1054,30 +1054,19 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
             )
         };
         if package_local {
-            write_sibling(
-                home.path(),
-                "daemon.afkd",
-                "package main\n\nimport \"ops\"\n",
-            );
+            write_sibling(home.path(), "daemon.afkd", "\n\nimport \"ops\"\n");
             write_sibling(
                 home.path(),
                 "ops/ops.afkd",
-                &format!("package ops\n\n{scratch}\n{}", writer("scratch")),
+                &format!("\n\n{scratch}\n{}", writer("scratch")),
             );
         } else {
             write_sibling(
                 home.path(),
                 "daemon.afkd",
-                &format!(
-                    "package main\n\nimport \"ops\"\n\n{}",
-                    writer("ops.scratch")
-                ),
+                &format!("\n\nimport \"ops\"\n\n{}", writer("ops.scratch")),
             );
-            write_sibling(
-                home.path(),
-                "ops/ops.afkd",
-                &format!("package ops\n\n{scratch}"),
-            );
+            write_sibling(home.path(), "ops/ops.afkd", &format!("\n\n{scratch}"));
         }
         std::fs::create_dir_all(home.path().join("out")).expect("mk the work dir");
         let output = cmd_with_home(&home).arg("doctor").output().expect("doctor");
@@ -1191,7 +1180,7 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        r#"package main
+        r#"
 
 bot :: agent(claude) {{
   skills [ {skills} ]
@@ -1502,7 +1491,7 @@ fn validate_rejects_a_setting_set_twice() {
     // already set it (4). A list setting such as `skills` is one value, so repeating it is
     // this same error.
     cmd_with_home(&home_with_config(
-        r#"package main
+        r#"
 
 bot :: agent(claude) {
   model "opus"
@@ -2037,7 +2026,7 @@ fn first_sigint_while_busy_drains_to_exit_zero_at_a_statement_boundary() {
     // also runs each service's `on_stop` is `e2e_lifecycle`'s
     // `one_interrupt_runs_every_services_on_stop_once`.)
     let home = home_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 200ms
@@ -2081,7 +2070,7 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
     // orphan survives. A guarded run records the shell's own pid (the group leader) then
     // `exec`s a long `sleep`; after the forced quit we poll that pid until it is gone.
     let home = home_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 200ms
@@ -2401,7 +2390,7 @@ fn run_with_a_typoed_property_suggests_a_correction() {
     // keys are checked over both the service keys and the kind's keys (lang-v2 §12.2);
     // the typo is a near-miss of the service key `work_dir`, so the hint steers at it.
     cmd_with_home(&home_with_config(
-        r#"package main
+        r#"
 
 s :: service(interval) {
   work_dr "/x"
@@ -2439,7 +2428,7 @@ fn run_and_validate_render_the_identical_card_for_a_trigger_fault() {
     // `run_mode` validates up front, so a headless `afkd` run and `afkd validate` render
     // byte-for-byte the SAME findings — stdout, stderr, and exit code all equal.
     let home = home_with_config(
-        r#"package main
+        r#"
 
 s :: service(webhook) {
   on_run() {
@@ -2471,7 +2460,7 @@ fn run_and_doctor_report_all_findings_source_ordered() {
     // is used. The run arm passes no subcommand, so it is the plain implicit-run headless
     // path (ADR-0029).
     let home = home_with_config(
-        r#"package main
+        r#"
 
 a :: service(bogus) {
   on_run() {
@@ -2518,9 +2507,9 @@ fn run_with_an_import_cycle_is_reported() {
     // which imports `a` back (lang-v2 §3.4).
     assert_run_fault(
         &[
-            ("daemon.afkd", "package main\n\nimport \"a\"\n"),
-            ("a/a.afkd", "package a\n\nimport \"b\"\n"),
-            ("b/b.afkd", "package b\n\nimport \"a\"\n"),
+            ("daemon.afkd", "\n\nimport \"a\"\n"),
+            ("a/a.afkd", "\n\nimport \"b\"\n"),
+            ("b/b.afkd", "\n\nimport \"a\"\n"),
         ],
         "b/b.afkd:3:1: error: import cycle: a -> b -> a",
     );
@@ -2577,7 +2566,7 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
 
     std::fs::write(
         conf_dir.join("daemon.afkd"),
-        "#!/usr/bin/env afkd\n// 監視\npackage main\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
+        "#!/usr/bin/env afkd\n// 監視\n\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
     )
     .expect("write daemon.afkd");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");

@@ -18,8 +18,6 @@
 // This auto-runs upstream code from the tracked branch: an accepted risk for the
 // self-hosting clone+toolchain audience.
 
-package main
-
 afkd_selfupdate :: service(interval) {
   every 6h
 

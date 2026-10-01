@@ -1,6 +1,6 @@
 //! lang-v2's two worked examples parse without an error: §24's selfdev package tree
-//! and §20.5's v2 half, copied verbatim under `fixtures/` with the tracker plugin
-//! renamed `kanban`. `schemas.rs` checks them and `ir.rs` builds them.
+//! and §20.5's v2 half, copied under `fixtures/` with the tracker plugin renamed
+//! `kanban` and no `package` lines, since each file's directory names its package. `schemas.rs` checks them and `ir.rs` builds them.
 
 mod support;
 
@@ -66,7 +66,7 @@ fn excerpt(src: &str, name: &str) -> String {
 #[test]
 fn the_complete_example_parses_clean() {
     let main = parse_clean(MAIN);
-    assert_eq!(main.file.package.unwrap().name.name, "main");
+    assert!(main.file.package.is_none());
     assert_eq!(main.file.imports[0].path, "selfdev");
 
     let queues = parse_clean(QUEUES);
@@ -74,7 +74,7 @@ fn the_complete_example_parses_clean() {
 
     let selfdev = parse_clean(SELFDEV);
     let file = &selfdev.file;
-    assert_eq!(file.package.as_ref().unwrap().name.name, "selfdev");
+    assert!(file.package.is_none());
     let imports: Vec<_> = file
         .imports
         .iter()

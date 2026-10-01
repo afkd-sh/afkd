@@ -23,7 +23,7 @@ fn main_package(imports: &[&str], body: &str) -> String {
         .map(|import| format!("import \"{import}\"\n"))
         .collect();
     let gap = if imports.is_empty() { "" } else { "\n" };
-    format!("package main\n\n{imports}{gap}{body}")
+    format!("\n\n{imports}{gap}{body}")
 }
 
 /// A guarded interval service named `name` that touches `<name>.marker` exactly once.
@@ -459,10 +459,7 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     write_sibling(
         dir.path(),
         "lun/lun.afkd",
-        &format!(
-            "package lun\n\n{}",
-            counting_service("refine", "refine.count")
-        ),
+        &format!("\n\n{}", counting_service("refine", "refine.count")),
     );
     let child = spawn_headless(dir.path(), &[]);
 
@@ -481,10 +478,7 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     write_sibling(
         dir.path(),
         "lun/lun.afkd",
-        &format!(
-            "package lun\n\n{}",
-            counting_service("discuss", "discuss.count")
-        ),
+        &format!("\n\n{}", counting_service("discuss", "discuss.count")),
     );
     signal_child(&child, libc::SIGHUP);
     let added = wait_for_parked_add(dir.path(), "lun.discuss");
@@ -1123,7 +1117,7 @@ fn a_run_on_a_staged_running_service_runs_its_live_recipe() {
     let runs = "discuss.runs";
     let ops = |generation: &str| {
         format!(
-            r#"package ops
+            r#"
 
 discuss :: service(manual) {{
   on_run() {{
@@ -1683,7 +1677,7 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     write_sibling(
         dir.path(),
         "ops/ops.afkd",
-        r#"package ops
+        r#"
 
 heavy :: queue
 
@@ -1996,7 +1990,7 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
     write_sibling(
         dir.path(),
         "forvaltning/forvaltning.afkd",
-        r#"package forvaltning
+        r#"
 
 stada_cafe :: service(interval) {
   every 100ms

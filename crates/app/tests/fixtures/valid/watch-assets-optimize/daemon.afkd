@@ -4,8 +4,6 @@
 //@ services: 1
 //@ triggers: fswatch
 
-package main
-
 optimize_assets :: service(fswatch) {
   paths    [ "assets/images" ]
   match    [ "**/*.{png,jpg}" ]

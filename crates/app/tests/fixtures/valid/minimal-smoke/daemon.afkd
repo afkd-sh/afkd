@@ -4,8 +4,6 @@
 //@ services: 1
 //@ triggers: interval
 
-package main
-
 smoke :: service(interval) {
   every 15m
 

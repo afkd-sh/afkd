@@ -1,9 +1,7 @@
 // An `env` binding with a malformed variable name (must match [A-Za-z_][A-Za-z0-9_]*).
 //@ expect: err
 //@ message: "1bad" is not an environment variable name
-//@ span: 13:5-13:11
-
-package main
+//@ span: 11:5-11:11
 
 acme :: service(interval) {
   every 1h

@@ -1319,7 +1319,7 @@ mod tests {
     }
 
     /// A single-service `instances auto` config whose trigger claims work.
-    const POOLED: &str = r#"package main
+    const POOLED: &str = r#"
 
         bosse :: service(interval) {
           every     50ms
@@ -1332,7 +1332,7 @@ mod tests {
 
     /// The config at fault: the same `instances auto` pool, on a **paused** lane. The
     /// lane admits nothing, so every run parks at its door.
-    const HELD: &str = r#"package main
+    const HELD: &str = r#"
 
         hold :: queue { slots 0 }
 
@@ -2017,7 +2017,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"package main
+            r#"
 
             bosse :: service(interval) {
               every     5m
@@ -2513,7 +2513,7 @@ mod tests {
         // last — one unrelated reload would then sweep the whole pool to the bottom of
         // the dashboard.
         let config = load_src(
-            r#"package main
+            r#"
 
             alpha :: service(interval) {
               every 1h
@@ -2606,13 +2606,10 @@ mod tests {
     /// `selfdev.discuss.0`, `selfdev.implement`, `ship.nightly_release` however the loader
     /// walks them.
     const BOARD: [(&str, &str); 3] = [
-        (
-            "daemon.afkd",
-            "package main\n\nimport \"selfdev\"\nimport \"ship\"\n",
-        ),
+        ("daemon.afkd", "\n\nimport \"selfdev\"\nimport \"ship\"\n"),
         (
             "selfdev/board.afkd",
-            r#"package selfdev
+            r#"
 
             discuss :: service(manual) {
               instances auto
@@ -2631,7 +2628,7 @@ mod tests {
         ),
         (
             "ship/board.afkd",
-            r#"package ship
+            r#"
 
             nightly_release :: service(interval) {
               every 1h
@@ -2881,7 +2878,7 @@ mod tests {
         // since it drains the pool whatever the copies are doing.
         reload_onto(
             &h,
-            r#"package main
+            r#"
 
             bosse :: service(interval) {
               every     5m
@@ -2935,7 +2932,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"package main
+            r#"
 
             bosse :: service(interval) {
               every     5m
@@ -2957,7 +2954,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"package main
+            r#"
 
             bosse :: service(interval) {
               every     50ms
@@ -2990,7 +2987,7 @@ mod tests {
         let h = grown();
         let new = reload_onto(
             &h,
-            r#"package main
+            r#"
 
             bosse :: service(interval) {
               every     50ms
@@ -3020,7 +3017,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            r#"package main
+            r#"
 
             bosse :: service(interval) {
               every     5m
@@ -3069,7 +3066,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            "package main\n\nother :: service(interval) {\n  every 9m\n  on_run() {\n    $ true\n  }\n}\n",
+            "\n\nother :: service(interval) {\n  every 9m\n  on_run() {\n    $ true\n  }\n}\n",
         );
         h.autoscale.tick();
         assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
@@ -3090,7 +3087,7 @@ mod tests {
         // no-op on an existing name — so a mint onto one would silently wedge the pool.
         // The fresh pool's `taken` is pre-loaded from the running set and the new config.
         let h = Harness::new(
-            "package main\n\nbosse :: service(interval) {\n  every 50ms\n  instances 2\n  \
+            "\n\nbosse :: service(interval) {\n  every 50ms\n  instances 2\n  \
              on_run() {\n    $ true\n  }\n}\n",
         );
         assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
@@ -4006,7 +4003,7 @@ mod tests {
         let work = home.path().to_path_buf();
         let run = PoolRun::start(
             load_src(&format!(
-                r#"package main
+                r#"
 
                 daemon {{
                   runs_dir "{work}/runs"

@@ -68,7 +68,7 @@ fn assert_one_error(dir: &std::path::Path, headline: &str) -> String {
 #[test]
 fn with_sandbox_referencing_a_defined_sandbox_validates() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 locked :: sandbox {
   network none
@@ -95,7 +95,7 @@ worker :: service(interval) {
 #[test]
 fn with_sandbox_referencing_an_undefined_sandbox_is_rejected() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 worker :: service(interval) {
   every 1s
@@ -119,7 +119,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_with_read_write_read_only_and_network_none_validates() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 locked :: sandbox {
   network    none
@@ -149,7 +149,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_all_network_modes_validate() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 off :: sandbox {
   network none
@@ -191,7 +191,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_unknown_network_mode_is_rejected() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 bad :: sandbox {
   network bogus
@@ -223,7 +223,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_unknown_key_is_rejected() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 bad :: sandbox {
   network     none
@@ -255,7 +255,7 @@ worker :: service(interval) {
 #[test]
 fn nested_with_sandbox_scopes_validate() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 outer :: sandbox {
   network none
@@ -289,7 +289,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_overlapping_read_write_then_read_only_validates() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 carve :: sandbox {
   read_write [ "/repo" ]

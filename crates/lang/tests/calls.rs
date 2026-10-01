@@ -7,12 +7,12 @@ mod support;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 /// §8's `retry`, and a proc with two required parameters.
 const PROCS: (&str, &str) = (
     "apps/procs.afkd",
-    r##"package apps
+    r##"
 
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
@@ -35,7 +35,7 @@ fn callees_are_procs_and_functions() {
         PROCS,
         (
             "apps/callees.afkd",
-            r##"package apps
+            r##"
 
 LIMIT :: 3
 critic :: agent(claude) { model "opus" }
@@ -93,7 +93,7 @@ fn arguments_bind_by_position_then_name() {
         PROCS,
         (
             "apps/args.afkd",
-            r##"package apps
+            r##"
 
 calls :: proc() {
   ok := false
@@ -164,7 +164,7 @@ fn std_functions_add_their_own_rules() {
         MAIN,
         (
             "apps/std.afkd",
-            r##"package apps
+            r##"
 import "@test/kanban"
 
 MAX  :: 40
@@ -264,7 +264,7 @@ fn a_plugin_action_binds_against_its_manifest() {
     // action it does not declare stays open.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"package main
+        r##"
 import "@test/kanban"
 
 develop :: service(kanban) {

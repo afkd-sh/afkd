@@ -6,7 +6,7 @@ mod support;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 #[test]
 fn with_takes_a_scope_and_only_with_does() {
@@ -14,7 +14,7 @@ fn with_takes_a_scope_and_only_with_does() {
         MAIN,
         (
             "apps/with.afkd",
-            r##"package apps
+            r##"
 
 jail :: sandbox { network none }
 
@@ -64,7 +64,7 @@ fn a_parallel_branch_assigns_only_its_own_locals() {
         MAIN,
         (
             "apps/parallel.afkd",
-            r##"package apps
+            r##"
 
 fanout :: proc(xs: list[string], total: int) {
   count := 0
@@ -122,7 +122,7 @@ fn return_and_break_stay_inside_a_branch() {
         MAIN,
         (
             "apps/leave.afkd",
-            r##"package apps
+            r##"
 
 early :: proc(xs: list[string]) {
   for x in xs {
@@ -168,7 +168,7 @@ fn every_slot_wrapped_in_one_scope_belongs_in_the_service() {
         MAIN,
         (
             "apps/slots.afkd",
-            r##"package apps
+            r##"
 import "@test/kanban"
 
 jail  :: sandbox { network none }

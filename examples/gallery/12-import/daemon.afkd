@@ -1,15 +1,15 @@
 // 12 — import: share definitions across files
 //
-// A config is a tree of packages. Every file starts with a `package` line, and every
-// `.afkd` file in one directory is part of that one package. `import "shared"` loads
-// the package named `shared`, found anywhere under this file's directory, and its
-// definitions are then reached as `shared.<name>`. Reach for it to define an agent
-// (or a proc, or a sandbox) once and use it from every file that needs it.
+// A config is a tree of packages, and a package is a directory: every `.afkd` file
+// directly in one directory is part of that one package, named after the directory.
+// This file's own directory is package `main`. `import "shared"` loads the package in
+// `shared/`, a path from this directory, and its definitions are then reached as
+// `shared.<name>`. Reach for it to define an agent (or a proc, or a sandbox) once and
+// use it from every file that needs it.
 //
 // Here the `reviewer` agent lives in `shared/agents.afkd` and is sent to below as
-// `shared.reviewer`. A package is found by its name, never by a path.
-
-package main
+// `shared.reviewer`. A deeper directory is imported by its whole path,
+// `import "clients/acme"`, and named by its last segment, `acme`.
 
 import "shared"
 

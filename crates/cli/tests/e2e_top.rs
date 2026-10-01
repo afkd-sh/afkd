@@ -248,7 +248,7 @@ fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
 fn top_attaches_in_all_three_layout_shapes() {
     // One file per shape, so the service sits in package main: the shapes differ in where the
     // entry lives, not in the tree beside it.
-    let config = format!("package main\n\n{}", hourly("svc"));
+    let config = format!("\n\n{}", hourly("svc"));
 
     // Each shape: the extra env the daemon AND the client both run under, and the socket
     // path that shape predicts. The XDG leg points the two vars at two distinct dirs and
@@ -1752,7 +1752,7 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
     const ACCENT_DIM: vt100::Color = vt100::Color::Rgb(0x29, 0x8a, 0xb9);
 
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 heavy :: queue
 
@@ -2210,7 +2210,7 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 #[test]
 fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 heavy :: queue { slots 2 }
 bulk :: queue { slots 32 }
@@ -2588,7 +2588,7 @@ archive :: service(interval) {
 #[test]
 fn top_shows_a_queue_blocked_run_as_queued_then_re_anchors_busy_on_acquire() {
     let dir = dir_with_config(
-        r#"package main
+        r#"
 
 heavy :: queue
 
@@ -2805,14 +2805,14 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = dir_with_config("package main\n");
+    let dir = dir_with_config("\n");
     plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
         daemon_afkd(dir.path()),
         format!(
-            r#"package main
+            r#"
 
 import "@local/inbox"
 
@@ -3041,7 +3041,7 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = dir_with_config("package main\n");
+    let dir = dir_with_config("\n");
     plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the inbox");
@@ -3861,7 +3861,7 @@ fn tcp_daemon_block(port: u16) -> String {
 fn tcp_client_home() -> tempfile::TempDir {
     // The stub `daemon.afkd` is there only because `afkd top` ignores a `top.afkd` without one
     // beside it; "fix(tui,app): afkd top under a v2 config" removes it.
-    let home = dir_with_config("package main\n");
+    let home = dir_with_config("\n");
     write_sibling(home.path(), "top.afkd", "password \"s3cret\"\n");
     home
 }
@@ -4776,7 +4776,7 @@ fn top_with_a_positional_host_refuses_and_names_the_selector() {
 fn top_with_a_target_reaches_the_dial() {
     // The stub `daemon.afkd` is there only because `afkd top` ignores a `top.afkd` without one
     // beside it; "fix(tui,app): afkd top under a v2 config" removes it.
-    let dir = dir_with_config("package main\n");
+    let dir = dir_with_config("\n");
     write_sibling(dir.path(), "top.afkd", "password \"s3cret\"\n");
 
     let mut cmd = std::process::Command::new(bin_path());
@@ -5794,7 +5794,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
     write_sibling(
         dir.path(),
         "grp/grp.afkd",
-        "package grp\n\na :: service(interval) { this is not valid",
+        "\n\na :: service(interval) { this is not valid",
     );
 
     tui.send(b"\x12");
@@ -9724,14 +9724,14 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
         eprintln!("skipping: python3 not available");
         return;
     }
-    let dir = dir_with_config("package main\n");
+    let dir = dir_with_config("\n");
     plant_poller_plugin(dir.path(), CHECK_DELAY);
     let inbox = dir.path().join("inbox");
     std::fs::create_dir_all(&inbox).expect("mk the empty inbox");
     std::fs::write(
         daemon_afkd(dir.path()),
         format!(
-            r#"package main
+            r#"
 
 import "@local/inbox"
 

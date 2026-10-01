@@ -10,8 +10,6 @@
 // Here the baseline marks the whole run as staging, and one block overrides
 // DEPLOY_ENV to production just around the deploy, so only that command sees it.
 
-package main
-
 deploy :: service(interval) {
   every 30m
 

@@ -16,7 +16,6 @@ use std::path::{Path, PathBuf};
 use afkd_config::{Config, ConfigError, ConfigLoader, ConfigWarning, Finding, LoadOutcome};
 
 use crate::factories::ProviderRegistry;
-use crate::paths::{state_dir, RUNS_LEAF};
 
 /// Which language an entry file is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,14 +151,12 @@ fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
         plugins: providers.lang_schemas(),
         plugin_skills: providers.plugin_skill_names(),
     };
-    let runs_dir = state_dir().map(|state| state.join(RUNS_LEAF));
     afkd_config::load_v2(
         path,
         &afkd_config::V2Options {
             installed: &installed,
             schemas: &schemas,
             env: &process_env,
-            runs_dir: runs_dir.as_deref(),
         },
     )
 }
@@ -212,7 +209,7 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\npackage main\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
+    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\n\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
 
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
@@ -257,10 +254,10 @@ mod tests {
         assert_eq!(warnings, outcome.warnings);
 
         let (_dir, broken) = write_tree(&[
-            ("daemon.afkd", "package main\n\nimport \"tools\"\n"),
+            ("daemon.afkd", "\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
-                "package tools\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    sya()\n  }\n}\n",
+                "\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    sya()\n  }\n}\n",
             ),
         ]);
         let (outcome, _) = collecting(&broken, &providers);
@@ -487,10 +484,10 @@ mod tests {
         // rules: a file that does not import the plugin, a plugin that is not installed,
         // and a proto 1 provider, reported once at its import.
         let (_dir, entry, providers) = installed_tree(&[
-            ("daemon.afkd", "package main\n\nimport \"board\"\n"),
+            ("daemon.afkd", "\n\nimport \"board\"\n"),
             (
                 "board/cards.afkd",
-                r##"package board
+                r##"
 
 import "@acme/kanban"
 
@@ -509,7 +506,7 @@ develop :: service(kanban) {
             ),
             (
                 "board/elsewhere.afkd",
-                r##"package board
+                r##"
 
 import "@acme/absent"
 import "@local/legacy"
@@ -587,7 +584,7 @@ tokn "s3cret"
         let (_dir, entry, providers) = installed_tree(&[
             (
                 "daemon.afkd",
-                r##"package main
+                r##"
 
 import "@acme/kanban"
 
@@ -648,7 +645,7 @@ reviews :: service(kanban.pr) {
         let (_dir, entry, providers) = installed_tree(&[
             (
                 "daemon.afkd",
-                r##"package main
+                r##"
 
 import "@acme/kanban"
 

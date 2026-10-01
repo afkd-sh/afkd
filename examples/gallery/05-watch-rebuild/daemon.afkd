@@ -10,8 +10,6 @@
 // `ignore` excludes paths, and `debounce` collapses a burst of saves into one run
 // once the tree falls quiet. The run slot receives the paths that changed.
 
-package main
-
 rebuild_docs :: service(fswatch) {
   // An entry may name a single FILE as well as a directory: `README.md` here is
   // matched by `match` on its own name, and afkd watches its containing folder so

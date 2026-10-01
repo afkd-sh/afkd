@@ -1,12 +1,10 @@
 // daemon.afkd - the tour: one config that shows everything at once, the way a real
 // setup looks.
 //
-// This is the entry file, so it is `package main`. The agents live in their own
-// package, the `agents/` directory beside this file, loaded with one `import`; its
+// This is the entry file, so its directory is package `main`. The agents live in their
+// own package, the `agents/` directory beside this file, loaded with one `import`; its
 // definitions are then `agents.<name>`. The client's settings (`afkd top`'s endpoint
 // and keymap) live in `top.afkd`, which the daemon never reads.
-
-package main
 
 import "agents"
 

@@ -7,7 +7,7 @@ mod support;
 use support::{assert_typecheck, config_dir, provider};
 
 /// The main file of a tree whose package `apps` holds the files under test.
-const MAIN: (&str, &str) = ("daemon.afkd", "package main\nimport \"apps\"\n");
+const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 #[test]
 fn every_path_of_a_typed_proc_returns() {
@@ -15,7 +15,7 @@ fn every_path_of_a_typed_proc_returns() {
         MAIN,
         (
             "apps/paths.afkd",
-            r##"package apps
+            r##"
 
 pick :: proc(ok: bool) -> string {
   if ok { return "yes" }
@@ -74,7 +74,7 @@ fn return_values_follow_the_signature() {
         MAIN,
         (
             "apps/returns.afkd",
-            r##"package apps
+            r##"
 
 notify :: proc(msg: string) {
   $ echo #{msg}
@@ -125,7 +125,7 @@ fn parameters_are_ordered_typed_and_load_time() {
         MAIN,
         (
             "apps/params.afkd",
-            r##"package apps
+            r##"
 
 TRIES :: 3
 
@@ -187,13 +187,10 @@ fn recursion_is_an_error() {
     // Imports are acyclic (§3.4), so a cycle stays inside one package; here it spans
     // two of its files. Each cycle is reported once, at its first call.
     let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            "package main\nimport \"apps\"\nimport \"shared\"\n",
-        ),
+        ("daemon.afkd", "\nimport \"apps\"\nimport \"shared\"\n"),
         (
             "apps/a.afkd",
-            r##"package apps
+            r##"
 import "shared"
 
 countdown :: proc(n: int) {
@@ -210,7 +207,7 @@ plan :: proc() {
         ),
         (
             "apps/b.afkd",
-            r##"package apps
+            r##"
 
 review :: proc() {
   if !fs.is_file("plan.ok") {
@@ -225,7 +222,7 @@ revise :: proc() {
         ),
         (
             "shared/shared.afkd",
-            "package shared\n\nhelper :: proc() {\n  $ true\n}\n",
+            "\n\nhelper :: proc() {\n  $ true\n}\n",
         ),
     ]);
     assert_typecheck(
@@ -250,7 +247,7 @@ fn an_expression_statement_is_a_call_or_a_send() {
         MAIN,
         (
             "apps/stmts.afkd",
-            r##"package apps
+            r##"
 import "@test/kanban"
 
 critic :: agent(claude) { model "opus" }

@@ -5,8 +5,6 @@
 //@ triggers: interval
 //@ agents: reporter
 
-package main
-
 reporter :: agent(claude) {
   timeout 20m
   model "sonnet"; effort medium

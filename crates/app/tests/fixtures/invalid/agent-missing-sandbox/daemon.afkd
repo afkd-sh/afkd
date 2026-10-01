@@ -1,9 +1,7 @@
 // `with sandbox(…)` names a confinement policy that no `sandbox` defines.
 //@ expect: err
 //@ message: unknown name "missing"
-//@ span: 14:18-14:25
-
-package main
+//@ span: 12:18-12:25
 
 acme :: service(interval) {
   every 1h

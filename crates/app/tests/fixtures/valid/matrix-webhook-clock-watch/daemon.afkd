@@ -11,8 +11,6 @@
 //@ sandbox-ro: scan_box /usr
 //@ procs: verify
 
-package main
-
 scan_box :: sandbox {
   network    none
   read_write [ "/home/user/Projects/acme" ]

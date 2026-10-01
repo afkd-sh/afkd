@@ -5,8 +5,6 @@
 //@ triggers: interval
 //@ agents: slow_worker
 
-package main
-
 slow_worker :: agent(claude) {
   timeout 45m
   model "opus"; effort high
