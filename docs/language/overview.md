@@ -22,7 +22,13 @@ This page tours the language by example, a feature per section. Every example is
    - [Agents](#agents): [declaring an agent](#declaring-an-agent), [sending a prompt](#sending-a-prompt), [replies](#replies), [sessions](#sessions)
    - [Sandboxes and scopes](#sandboxes-and-scopes): [sandboxes](#sandboxes), [`with`](#with), [worktrees](#worktrees), [env overlays](#env-overlays), [teardown](#teardown)
    - [Parallel](#parallel): [branches](#branches), [`max`](#max), [fail-fast](#fail-fast)
-4. **Services and the daemon**: services and triggers, slots, queues, the daemon, plugins
+4. **Services and the daemon**
+   - [Services](#services): [slots](#slots), [the run parameter](#the-run-parameter), [payloads](#payloads)
+   - [Triggers](#triggers): [`interval`](#interval), [`daily`](#daily), [`hourly`](#hourly), [`monthly`](#monthly), [`fswatch`](#fswatch), [`webhook`](#webhook), [`manual`](#manual)
+   - [Tracker plugins](#tracker-plugins): [importing a plugin](#importing-a-plugin), [claims](#claims), [hooks](#hooks), [actions](#actions)
+   - [Queues](#queues): [lanes](#lanes), [priority](#priority)
+   - [The daemon](#the-daemon): [controlling services](#controlling-services), [queue slots at run time](#queue-slots-at-run-time), [reload and quit](#reload-and-quit)
+   - [Where to go next](#where-to-go-next)
 
 ## A first program
 
@@ -1322,3 +1328,620 @@ rollout :: service(manual) {
 If `./smoke web` fails, `./smoke api` is stopped and the rollout never starts. A host whose deploy fails pages ops, and the other hosts carry on.
 
 Full rules: [`parallel`](../lang-v2.md#77-parallel), [failure semantics](../lang-v2.md#79-failure-semantics).
+
+## Services
+
+A service is a supervised unit: one trigger, named in its header, and up to three slots of code. The trigger's settings and the service's own share one flat block, the trigger's first by convention. The service settings, `work_dir`, `sandbox`, `queue`, `priority`, `env`, `autostart`, `stop_on_fail` and the rest, are listed in the [configuration manual](../configuration.md).
+
+### Slots
+
+`on_start()` runs once when the service starts, `on_run` once per run, and `on_stop()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would wedge the stop, so a long-running helper starts in `on_start` with `sh(..., detached=true)` and is killed in `on_stop`. Every slot is written with parentheses, even when it takes nothing.
+
+```afkd
+CACHE :: "/srv/app/.cache/preview"
+
+preview :: service(interval) {
+  every 10m
+
+  work_dir     "/srv/app"
+  stop_on_fail true
+
+  on_start() {
+    fs.make_dir(CACHE, parents=true)
+    sh("./serve-preview --port 4321 --root #{CACHE}", detached=true)
+  }
+  on_run() {
+    $ ./build-preview --out #{CACHE}
+  }
+  on_stop() {
+    $ pkill -f 'serve-preview --port 4321' || true
+    fs.remove_dir(CACHE, recursive=true, force=true)
+  }
+}
+```
+
+Full rules: [lifecycle](../lang-v2.md#123-lifecycle), [slots and payloads](../lang-v2.md#126-slots-and-payloads).
+
+### The run parameter
+
+Every run slot receives the run first, as an `afkd.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start` and `on_stop` belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
+
+```afkd
+collect :: proc(run: afkd.Run, title: string) {
+  $ ./collect-metrics --title #{title} > #{run.scratch_dir}/metrics.txt
+  $ echo run #{run.id} >> #{run.scratch_dir}/metrics.txt
+}
+
+metrics :: service(daily) {
+  at [ "07:00" ]
+
+  work_dir "/srv/app"
+
+  on_run(run) {
+    collect(run, "Morning metrics: p99 latency, error budget")
+    $ gzip -k $AFKD_SCRATCH_DIR/metrics.txt
+  }
+}
+```
+
+Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads), [run data](../lang-v2.md#147-run-data).
+
+### Payloads
+
+The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Parameter types are optional and come from the kind; a written type must match it. A slot may name fewer parameters than the kind provides, in order, but never more, so `on_run(run)` ignores the rest and `on_run()` ignores them all.
+
+```afkd
+push_hook :: service(webhook) {
+  secret env.PUSH_HOOK_SECRET ?? "8d1f4c2e9b7a4e05a3c6d2f1b0e9c8a7"
+
+  work_dir "/srv/app"
+
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+    $ printf '%s' #{request.body} > #{run.scratch_dir}/payload.json
+    event := request.headers["x-event"] ?? "push"
+    if event == "push" {
+      $ ./deploy --payload #{run.scratch_dir}/payload.json
+    }
+  }
+}
+
+docs_watch :: service(fswatch) {
+  paths [ "docs" ]
+
+  work_dir "/srv/app"
+
+  on_run(run) {
+    $ ./build-docs --out #{run.scratch_dir}/site
+  }
+}
+```
+
+Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads).
+
+## Triggers
+
+The trigger kind is the argument of `service(...)`, and its settings sit flat in the service block. Seven kinds are compiled in, and plugins add more. A key that takes several values is a list and always takes brackets, even for one: `at [ "09:00" ]`.
+
+### `interval`
+
+`every` is the gap between runs: a duration, or a jitter range `a to b` that picks a fresh gap each time. The first run comes one period after the service starts. `catch_up true`, which every clock kind takes, remembers when the next run is due across restarts and sleep, and makes up at most one missed run.
+
+```afkd
+mirror :: service(interval) {
+  every    4m to 6m
+  catch_up true
+
+  work_dir "/srv/mirror"
+
+  on_run() {
+    git.fetch("origin", "master")
+    $ git reset --hard origin/master
+  }
+}
+```
+
+Full rules: [`interval`](../lang-v2.md#131-interval).
+
+### `daily`
+
+`at` lists wall-clock times, `days` limits them to weekdays, and `timezone` takes an IANA zone name, the system's own by default. A time that passed while nothing ran is skipped, not replayed, unless `catch_up` is set.
+
+```afkd
+standup :: service(daily) {
+  at       [ "09:00", "16:30" ]
+  days     [ mon, tue, wed, thu, fri ]
+  timezone "Europe/Oslo"
+
+  work_dir "/srv/app"
+
+  on_run(run) {
+    $ ./summarize-pull-requests > #{run.scratch_dir}/summary.md
+    $ ./post-to-chat #{run.scratch_dir}/summary.md
+  }
+}
+```
+
+Full rules: [`daily`](../lang-v2.md#132-daily).
+
+### `hourly`
+
+`at` lists minutes past the hour as `":MM"`. `between` takes two times and is half-open, so `[ "08:00", "18:00" ]` runs from 08:00 up to 17:59. `days` and `timezone` work as in `daily`.
+
+```afkd
+sweep :: service(hourly) {
+  at      [ ":15", ":45" ]
+  between [ "08:00", "18:00" ]
+  days    [ mon, tue, wed, thu, fri ]
+
+  work_dir "/srv/uploads"
+
+  on_run() {
+    $ ./sweep-tmp --older-than 1h
+  }
+}
+```
+
+The last run of the day is at 17:45.
+
+Full rules: [`hourly`](../lang-v2.md#133-hourly).
+
+### `monthly`
+
+`day` lists day tokens: an int from 1 to 31, `last` for the month's last day, or an ordinal and a weekday such as `first_mon`, `last_fri` or `last_weekday`, the last business day. `at` and `timezone` work as in `daily`. A numeric day above 28 runs only in the months that have it, and validate warns.
+
+```afkd
+invoices :: service(monthly) {
+  day      [ 1, 15, last_weekday ]
+  at       [ "06:00" ]
+  timezone "UTC"
+  catch_up true
+
+  work_dir "/srv/billing"
+
+  on_run(run) {
+    $ ./issue-invoices --out #{run.scratch_dir}/invoices.csv
+  }
+}
+```
+
+Full rules: [`monthly`](../lang-v2.md#134-monthly).
+
+### `fswatch`
+
+`paths` are watched, relative to `work_dir`, and `events`, `match` and `ignore` filter what counts. A burst of changes becomes one run once the tree has been quiet for `debounce`. `changes` holds every path that passed in that window, each once and sorted, and is empty on a run started by hand.
+
+```afkd
+render :: service(fswatch) {
+  paths    [ "src", "docs" ]
+  events   [ create, modify ]
+  match    [ "**/*.rs", "**/*.md" ]
+  ignore   [ "**/target/**" ]
+  debounce 2s
+
+  work_dir "/srv/app"
+
+  on_run(run, changes) {
+    if len(changes) == 0 {
+      $ ./render --all
+      return
+    }
+    for path in changes {
+      $ ./render #{path} >> #{run.scratch_dir}/rendered.txt
+    }
+  }
+}
+```
+
+Full rules: [`fswatch`](../lang-v2.md#135-fswatch).
+
+### `webhook`
+
+A request to `/hook/<secret>` on the `listen` address, `127.0.0.1:8787` by default, runs the service. The secret is the authentication, so make it long and random; a short one warns. Services sharing a `listen` share one server, routed by secret. `request.path` shows the secret as `***`, and `request.body` is untrusted text of at most 64 KiB.
+
+```afkd
+HOOKS :: "127.0.0.1:9000"
+
+deploy :: service(webhook) {
+  secret env.DEPLOY_HOOK_SECRET ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
+  listen HOOKS
+
+  work_dir "/srv/app"
+
+  on_run(run, request) {
+    $ echo #{request.method} #{request.path} >> #{run.scratch_dir}/requests.log
+    if request.method != "POST" {
+      return
+    }
+    $ ./deploy.sh
+  }
+}
+
+rebuild :: service(webhook) {
+  secret env.REBUILD_HOOK_SECRET ?? "b6e02d9f41c873a5e7f0c2d4196a8b3e5d7c"
+  listen HOOKS
+
+  work_dir "/srv/app"
+
+  on_run() {
+    $ cargo build --release
+  }
+}
+```
+
+Full rules: [`webhook`](../lang-v2.md#136-webhook).
+
+### `manual`
+
+`manual` has no keys. The service runs only when asked: the dashboard's run-now key, `afkd run NAME`, or `daemon.run(...)` from another service.
+
+```afkd
+release :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run(run) {
+    $ ./release production 2>&1 | tee #{run.scratch_dir}/release.log
+  }
+}
+```
+
+```sh
+afkd run release
+```
+
+Full rules: [`manual`](../lang-v2.md#137-manual).
+
+## Tracker plugins
+
+A tracker's trigger kinds come from a plugin, not from the binary: the plugin polls the tracker, claims an item and hands it to the run. The examples use a made-up plugin, `@acme/kanban`, whose items are cards.
+
+### Importing a plugin
+
+`import "@scope/name"` makes a plugin's kinds, actions and values available in that file, under its leaf, here `kanban`. Imports are per file, and using a plugin the file does not import is a load error with an import hint. `service(kanban)` is the plugin's main kind, and its settings sit flat beside the service's.
+
+```afkd
+import "@acme/kanban"
+
+triage :: service(kanban) {
+  board     "Engineering"
+  api_key   env.KANBAN_API_KEY ?? "REPLACE_ME"
+  token     env.KANBAN_TOKEN ?? "REPLACE_ME"
+  pick_from "Inbox"
+
+  work_dir "/srv/app"
+
+  on_run(run, card) {
+    $ ./triage --card #{card.key} --out #{run.scratch_dir}/triage.md
+  }
+}
+```
+
+Full rules: [importing](../lang-v2.md#161-importing), [what a plugin provides](../lang-v2.md#163-what-a-plugin-provides).
+
+### Claims
+
+The plugin checks the tracker when the service starts and then every `poll_interval`, which takes a jitter range. It claims one item, writes its text to `task.md` in the run's scratch directory and starts the run. The claim belongs to the plugin and is not configurable. `max_attempts` is how many attempts one item gets, and `follow_comments` reads the item's new comments back into its run at that cadence. The item's handle reads `card.id`, the plugin's own id for it, and `card.key`, the key afkd holds the claim under.
+
+```afkd
+import "@acme/kanban"
+
+coder :: agent(claude) {
+  timeout 2h
+  session per_claim
+}
+
+work :: proc(run: afkd.Run, card: kanban.Card) {
+  coder <- fs.read("#{run.scratch_dir}/task.md")
+  $ cargo test --workspace
+  $ echo #{card.id} #{card.key} >> #{run.scratch_dir}/claimed.txt
+}
+
+develop :: service(kanban) {
+  board           "Engineering"
+  api_key         "REPLACE_ME"
+  token           "REPLACE_ME"
+  pick_from       "Up for Grabs"
+  poll_interval   1m to 3m
+  max_attempts    3
+  follow_comments 5m
+
+  work_dir "/srv/app"
+
+  on_run(run, card) {
+    work(run, card)
+  }
+}
+```
+
+The text in `task.md` is written by whoever filed the card: treat it as untrusted input, and scope the run with a sandbox and the agent's tools.
+
+Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins).
+
+### Hooks
+
+A tracker kind adds code slots around the run. `on_claim(run, card)` runs before it; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `ok`, `duration` and `error`. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
+
+```afkd
+import "@acme/kanban"
+
+develop :: service(kanban) {
+  board     "Engineering"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
+
+  work_dir "/srv/app"
+
+  on_claim(run, card) {
+    kanban.add_member(card, kanban.me)
+    kanban.move_to(card, "In Progress", at=top)
+  }
+  on_run(run, card) {
+    $ ./work-on #{card.key}
+  }
+  on_done(run, card, outcome) {
+    kanban.move_to(card, "Review", at=top)
+    kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
+  }
+  on_park(run, card) {
+    kanban.add_label(card, "waiting on you")
+  }
+  on_fail(run, card, outcome) {
+    kanban.move_to(card, "Backlog", at=bottom)
+    kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error}")
+  }
+}
+```
+
+Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and payloads](../lang-v2.md#126-slots-and-payloads).
+
+### Actions
+
+`kanban.action(card, ...)` sends one request to the plugin and returns an `afkd.Result`. An action on an item takes its handle first. As a statement a failed action fails the slot; assigning the result handles the failure instead. Actions can be called from any slot or proc of a file that imports the plugin, while a value such as `kanban.me` is read only in a service of the plugin's own kind.
+
+```afkd
+import "@acme/kanban"
+
+report :: proc(card: kanban.Card, summary: string) {
+  kanban.comment(card, summary)
+}
+
+develop :: service(kanban) {
+  board     "Engineering"
+  api_key   "REPLACE_ME"
+  token     "REPLACE_ME"
+  pick_from "Up for Grabs"
+
+  work_dir "/srv/app"
+
+  on_run(run, card) {
+    tests := sh("cargo test --workspace", timeout=30m)
+    if !tests.ok {
+      r := kanban.add_label(card, "needs-help")
+      if !r.ok {
+        $ echo could not label #{card.key}: #{r.error} >> #{run.scratch_dir}/notes.txt
+      }
+      fail "the tests fail: #{tests.error}"
+    }
+    report(card, "Tests pass for #{card.key}, run #{run.id}.")
+    kanban.move_to(card, "Review", at=bottom)
+  }
+}
+```
+
+Full rules: [what a plugin provides](../lang-v2.md#163-what-a-plugin-provides).
+
+## Queues
+
+A queue is a named lane that services take turns on, so heavy work never runs more copies at once than the machine can hold.
+
+### Lanes
+
+`name :: queue` declares a lane with one slot, and `name :: queue { slots N }` one with `N`, from 0 to 32. A service joins one lane with the setting `queue name`. Every run takes a slot while it runs; `on_start` and `on_stop` never do. A service has at most one pending run, however many beats it misses while it waits.
+
+```afkd
+heavy :: queue { slots 2 }
+light :: queue
+
+build_api :: service(fswatch) {
+  paths [ "api/src" ]
+
+  work_dir "/srv/app"
+  queue    heavy
+
+  on_run() {
+    $ cargo build --release -p api
+  }
+}
+
+build_web :: service(fswatch) {
+  paths [ "web/src" ]
+
+  work_dir "/srv/app"
+  queue    heavy
+
+  on_run() {
+    $ pnpm --dir web build
+  }
+}
+
+lint :: service(interval) {
+  every 10m
+
+  work_dir "/srv/app"
+  queue    light
+
+  on_run() {
+    $ cargo clippy --workspace -- -D warnings
+  }
+}
+```
+
+Full rules: [queues](../lang-v2.md#11-queues), [declaration](../lang-v2.md#111-declaration).
+
+### Priority
+
+`priority` is `low`, `normal` or `high`, `normal` by default, and needs `queue`. When a slot frees, the waiting run with the highest priority goes next, ties by arrival. Nothing is preempted, so a `low` service can wait as long as higher ones keep coming.
+
+```afkd
+deploys :: queue
+
+release :: service(manual) {
+  work_dir "/srv/app"
+  queue    deploys
+  priority high
+
+  on_run() {
+    $ ./deploy production
+  }
+}
+
+nightly :: service(daily) {
+  at [ "01:00" ]
+
+  work_dir "/srv/app"
+  queue    deploys
+  priority low
+
+  on_run() {
+    $ ./deploy staging --rebuild-all
+  }
+}
+```
+
+Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority).
+
+## The daemon
+
+`daemon.*` calls act on the running daemon from any slot: its services, its config and its queue lanes. Each returns an `afkd.Result`, so as a statement a failed call fails the slot.
+
+### Controlling services
+
+`daemon.start`, `daemon.stop`, `daemon.restart` and `daemon.run` take a service, by name or `self`, and the named arguments `wait` and `timeout`. `wait` defaults to `true` for another service and to `false` for `self`, and `timeout` bounds the wait. `daemon.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
+
+```afkd
+web :: service(manual) {
+  work_dir "/srv/app"
+
+  on_start() {
+    sh("./serve --port 8080", detached=true)
+  }
+  on_run() {
+    $ curl -fsS http://127.0.0.1:8080/health
+  }
+  on_stop() {
+    $ pkill -f 'serve --port 8080' || true
+  }
+}
+
+warm_cache :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run() {
+    $ ./warm-cache
+  }
+}
+
+maintenance :: service(manual) {
+  work_dir "/srv/app"
+
+  on_run() {
+    daemon.stop(web, timeout=2m)
+    $ ./migrate --apply
+    daemon.start(web)
+    daemon.run(warm_cache)
+  }
+}
+
+watchdog :: service(interval) {
+  every 5m
+
+  work_dir "/srv/app"
+
+  on_run() {
+    if fs.is_file("RETIRED") {
+      daemon.stop(self)
+      return
+    }
+    if !sh("curl -fsS http://127.0.0.1:8080/health", timeout=10s).ok {
+      daemon.restart(web)
+    }
+  }
+}
+```
+
+Full rules: [`daemon`: services](../lang-v2.md#143-daemon-services), [deferred actions on `self`](../lang-v2.md#196-deferred-actions-on-self).
+
+### Queue slots at run time
+
+`daemon.set_slots(lane, N)` changes a lane's slots. The change is in memory only, so a reload or a restart restores the declared number. Adding a slot admits a waiter at once, and removing one never interrupts a run in progress.
+
+```afkd
+heavy :: queue { slots 4 }
+
+builds :: service(interval) {
+  every 15m
+
+  work_dir "/srv/app"
+  queue    heavy
+
+  on_run() {
+    $ cargo build --release
+  }
+}
+
+business_hours :: service(daily) {
+  at   [ "08:00" ]
+  days [ mon, tue, wed, thu, fri ]
+
+  on_run() {
+    daemon.set_slots(heavy, 1)
+  }
+}
+
+after_hours :: service(daily) {
+  at   [ "18:00" ]
+  days [ mon, tue, wed, thu, fri ]
+
+  on_run() {
+    daemon.set_slots(heavy, 4)
+  }
+}
+```
+
+Full rules: [runtime slots](../lang-v2.md#113-runtime-slots), [`daemon`: reload, quit and queue slots](../lang-v2.md#144-daemon-reload-quit-and-queue-slots).
+
+### Reload and quit
+
+`daemon.reload()` re-reads the config and reconciles it in place, applied between runs. `daemon.quit()` drains the daemon and exits 0, for a process manager to start it again.
+
+```afkd
+config_watch :: service(fswatch) {
+  paths    [ "#{env.HOME}/.config/afkd" ]
+  match    [ "**/*.afkd" ]
+  debounce 2s
+
+  on_run(run, changes) {
+    check := sh("afkd validate", timeout=1m)
+    if !check.ok {
+      fail "#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}"
+    }
+    r := daemon.reload()
+    if !r.ok {
+      fail "#{r.error}"
+    }
+  }
+}
+
+upgrade :: service(manual) {
+  on_run() {
+    $ /usr/local/bin/install-afkd-release
+    daemon.quit()
+  }
+}
+```
+
+Full rules: [`daemon`: reload, quit and queue slots](../lang-v2.md#144-daemon-reload-quit-and-queue-slots).
+
+## Where to go next
+
+The [language spec](../lang-v2.md) holds every rule this page skips. The [configuration manual](../configuration.md) lists every setting, the `daemon` block included, and the [plugin guide](../plugins.md) shows how to write a plugin of your own. The [CLI reference](../cli.md) covers `afkd run`, `afkd validate` and the other commands.
