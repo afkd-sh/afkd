@@ -24,7 +24,7 @@ deploy :: service(webhook) {
   work_dir "/path/to/repo"
 
   // Ring it from CI:  curl -X POST https://your-proxy.example/hook/3f8a…3e69
-  on_run(run, request) {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ ./scripts/deploy.sh
   }
 }

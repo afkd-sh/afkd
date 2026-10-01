@@ -483,7 +483,7 @@ reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 develop :: service(manual) {
   instances 2
-  on_run() {
+  on_run(run: afkd.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
     r := sh("cargo test")
     code := r.code + r.exit
@@ -553,7 +553,7 @@ import "@test/kanban"
 
 retry :: proc(cmd: string, tries := 3) -> bool { return tries > 0 }
 some_proc :: proc() { }
-develop :: service(manual) { on_run() { some_proc() } }
+develop :: service(manual) { on_run(run: afkd.Run) { some_proc() } }
 
 X :: retry(1, 2, 3, 4)
 Y :: [ develop ]
@@ -687,7 +687,7 @@ nightly :: service(monthly) {
   day      [ 1, 15, last ]; at [ "02:30" ]
   work_dir "/srv/#{REPOS}"
   env { }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo nightly
   }
 }
@@ -715,7 +715,7 @@ fn templated_names_and_loops_are_typed() {
             r##"
 
 for repo in [ "blog", "api" ] {
-  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run() { sleep(1s) } }
+  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run(run: afkd.Run, request: afkd.Webhook_Request) { sleep(1s) } }
   ROOTS[repo] :: "/srv/#{repo}"
 }
 for i in 0..<"3" {

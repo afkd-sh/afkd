@@ -15,7 +15,8 @@ use super::value::Val;
 
 /// The arguments `ctx`'s run passes its slot, in the order a slot's parameters name
 /// them: `run`, the payload when the trigger stamped one, the outcome when the run is
-/// over. A slot names a prefix of them; the base `on_start()`/`on_stop()` name none.
+/// over. A slot names every one, though a forced run may pass no payload; the base
+/// `on_start()`/`on_stop()` name none.
 pub(super) fn slot_args(ctx: &RunContext) -> Vec<Val> {
     let mut args = vec![run(&ctx.scratch_dir)];
     args.extend(ctx.payload.as_ref().map(payload));

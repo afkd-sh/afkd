@@ -69,7 +69,7 @@ worker :: service(interval) {{
   every    100ms
   work_dir "{root}"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
 {body}  }}
 }}
 "#,

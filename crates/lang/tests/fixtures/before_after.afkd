@@ -37,5 +37,5 @@ roadmap :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run(run) { task(run) }
+  on_run(run: afkd.Run) { task(run) }
 }

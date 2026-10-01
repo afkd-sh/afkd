@@ -13,7 +13,7 @@ pre_merge_checks :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     parallel {
       sh("cargo test", timeout=10m)
       sh("cargo clippy", timeout=5m)

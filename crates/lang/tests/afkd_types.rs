@@ -88,7 +88,7 @@ merge :: proc(pr: kanban.Pull_Request) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     merge(card)
     $ echo "#{run.id}"
   }
@@ -123,7 +123,7 @@ relabel :: proc(c: kanban.Card) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     label({ id: "1" }, "from a map")
     label(("c-2"), "from a string")
     label([card], "from a list")
@@ -168,7 +168,7 @@ import "@test/kanban"
 
 cards :: service(kanban) {
   BOARD
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ echo "カード #{card}"
     $ echo "カード #{card.title} (#{card.id})"
   }
@@ -198,7 +198,7 @@ touch :: proc(card: kanban.Card) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     if same(card, card) {
       touch(card)
     }
@@ -241,7 +241,7 @@ ask :: proc(a: afkd.Agent) -> string {
 }
 
 site :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     b := builder <- "build it"
     $ echo "#{b.cost} #{b.turns} #{b.session} #{ask(builder)}"
     c := reviewer <- "review it"
@@ -271,7 +271,7 @@ builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     a := builder
     r := a <- "go"
     $ echo #{r.cost}
@@ -309,7 +309,7 @@ fn process_result_and_result_have_their_own_fields() {
         r##"
 
 site :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     r := sh("cargo test")
     $ echo "#{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error} #{r.duration}"
     d := fs.make_dir("out/ünï")
@@ -427,7 +427,7 @@ made :: proc() -> bool {
 }
 
 site :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     daemon.stop(builder)
     x := git.worktree("main")
     with 3 {
@@ -473,24 +473,24 @@ limit :: proc(text: string) -> int {
 
 develop :: service(kanban) {
   BOARD
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     $ echo "#{card.title} — 看板 ✓ #{card.url} #{card.id} #{card.key}"
     $ echo #{card.titel}
     $ echo #{card.number}
   }
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged(run, pr, outcome) {
+  on_merged(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
     next := pr.number + 1
     $ echo #{next} #{pr.key}
     n := limit(pr.number)
   }
-  on_run(run, pr) {
+  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }

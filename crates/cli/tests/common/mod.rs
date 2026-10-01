@@ -29,7 +29,7 @@
 //! guard** —
 //!
 //! ```text
-//! on_run() {
+//! on_run(run: afkd.Run) {
 //!   if sh("test ! -f done.marker").ok {
 //!     …work…
 //!     $ touch done.marker
@@ -341,7 +341,7 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
 /// for the tests whose subject is the plugins tree rather than a config's use of it, and the
 /// placeholder entry a client or probe home needs only so it loads.
 pub(crate) const NEUTRAL: &str =
-    "\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
+    "\n\nnoop :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, plus a `top.afkd` holding
 /// `password "<pw>"` when one is given — the secret `afkd top`/`status`/`doctor` present to a
@@ -1351,7 +1351,7 @@ pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     (
         "services.afkd",
         "\n\nmeeting_notes :: service(manual) {\n  \
-         description \"会議ノート — minutes\"\n\n  on_run() {\n    scribe <- \"記録: note it\"\n  }\n}\n",
+         description \"会議ノート — minutes\"\n\n  on_run(run: afkd.Run) {\n    scribe <- \"記録: note it\"\n  }\n}\n",
     ),
 ];
 
@@ -1623,7 +1623,7 @@ worker :: service(interval) {{
   work_dir "{home}"
   sandbox  locked
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ touch done.marker
     }}

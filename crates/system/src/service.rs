@@ -2845,7 +2845,7 @@ mod tests {
     /// `daemon.afkd` whose service `site` runs `body` on each run.
     fn v2_site(body: &str) -> String {
         let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
-        format!("\n\nsite :: service(manual) {{\n  on_run() {{\n{body}  }}\n}}\n")
+        format!("\n\nsite :: service(manual) {{\n  on_run(run: afkd.Run) {{\n{body}  }}\n}}\n")
     }
 
     /// The names in `dir`, sorted, the run's scratch dir aside.

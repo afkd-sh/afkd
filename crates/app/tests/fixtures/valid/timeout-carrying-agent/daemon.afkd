@@ -15,7 +15,7 @@ deadline_job :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     sh("./scripts/long-build.sh", timeout=20m)
     slow_worker <- "Analyze the build artifacts and write up anything unusual."
   }

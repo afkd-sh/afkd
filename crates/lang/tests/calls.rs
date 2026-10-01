@@ -173,13 +173,13 @@ NONE :: 0
 heavy :: queue { slots 1 }
 
 other :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo other
   }
 }
 
 develop :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     sh("./server --port 8788", detached=true, timeout=1m)
     daemon.start(self)
     daemon.stop(self, wait=true)
@@ -272,7 +272,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中 ✓", at=top)
     kanban.move_to(card, "Doing", at="bottom")
     kanban.archive(card, "anything", at=whatever)
@@ -286,17 +286,17 @@ develop :: service(kanban) {
     r := kanban.comment(card, "landed ✓\nsecond line `$(id)`")
     $ echo #{r.ok} #{r.code}
   }
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged(run, pr, outcome) {
+  on_merged(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
     kanban.move_to(pr, "Review — 査読")
   }
-  on_run(run, pr) {
+  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }

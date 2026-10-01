@@ -36,7 +36,7 @@ A program is a service: a name, the kind of trigger that runs it, and an `on_run
 
 ```afkd
 hello :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo "hello, world"
   }
 }
@@ -54,7 +54,7 @@ The smallest scheduled service is the same shape with a different trigger. The d
 heartbeat :: service(interval) {
   every 30m
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo "still alive at $(date +%H:%M)"
   }
 }
@@ -85,7 +85,7 @@ nightly :: service(daily) {
   work_dir shared.REPO
   queue    shared.heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cargo test --release
   }
 }
@@ -118,7 +118,7 @@ TAG   :: "build #{BUILD}"   // `#` opens interpolation and nothing else
 nightly :: service(daily) {
   at [ "02:30" ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo #{TAG}   # the shell's comment, not afkd's
   }
 }
@@ -142,7 +142,7 @@ TEMPLATE :: "write ##{CITY} to get #{CITY}"
 SCRATCH  :: "ls -la $AFKD_SCRATCH_DIR"
 
 hello :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ printf %s #{GREETING}
     $ echo #{QUOTED} #{PROGRESS} #{TEMPLATE}
     sh(SCRATCH)
@@ -176,7 +176,7 @@ coder :: agent(claude) {
 }
 
 develop :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     coder <- TASK
     coder <- REVIEW
   }
@@ -198,7 +198,7 @@ BUDGET    :: 90m
 poller :: service(interval) {
   every 1m to 3m
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./poll --max #{MAX_LINES} --offset #{OFFSET} --grace #{GRACE} --budget #{BUDGET}
   }
 }
@@ -217,7 +217,7 @@ DRY_RUN :: false
 ship :: service(manual) {
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if VERBOSE && !DRY_RUN {
       $ echo "shipping for real"
     }
@@ -241,7 +241,7 @@ SITES :: {
 }
 
 ci :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     for check in CHECKS {
       sh(check, timeout=10m)
     }
@@ -264,7 +264,7 @@ TRIES  :: 3
 deploy :: service(manual) {
   work_dir REPO
 
-  on_run() {
+  on_run(run: afkd.Run) {
     attempt := 1
     target := TARGET
     for _ in 0..<TRIES {
@@ -299,7 +299,7 @@ retry :: proc(cmd: string, tries := RETRIES, ~pause: duration = 5s) -> bool {
 }
 
 tests :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     passed := retry("cargo test", pause=30s)
     if !passed {
       fail "cargo test failed #{RETRIES} times"
@@ -321,7 +321,7 @@ note :: proc(steps: list[string]) {
 }
 
 tidy :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     a := [ "fmt", "clippy" ]
     b := a
     b += [ "test" ]
@@ -373,7 +373,7 @@ announce :: proc(
 }
 
 release :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     announce("v1.4", 2, 90s, true, [ "release", "web" ], OWNERS)
   }
 }
@@ -398,7 +398,7 @@ verdict :: proc(passed: bool) -> "approved" | "rejected" {
 }
 
 release :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     ship("staging")
     if verdict(sh("cargo test").ok) == "approved" {
       ship("production")
@@ -432,7 +432,7 @@ verify :: proc(repo: Repo) {
 nightly :: service(daily) {
   at [ "02:30" ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     release := APP
     release.branch = "release"
     verify(release)
@@ -453,7 +453,7 @@ HOOK  :: env.HOOK_URL ?? "http://localhost:8788"
 PORTS :: { web: 8080, api: 9090 }
 
 probe :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     ports := PORTS
     name := "metrics"
     port := ports[name] ?? 9100
@@ -476,7 +476,7 @@ triage :: service(kanban) {
   api_key "REPLACE_ME"
   token   "REPLACE_ME"
 
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     note(card)
   }
 }
@@ -526,7 +526,7 @@ record :: proc(svc: afkd.Service, run: afkd.Run, answer: string) {
 }
 
 review :: service(manual) {
-  on_run(run) {
+  on_run(run: afkd.Run) {
     answer := ask(reviewer, "Is the diff in #{run.scratch_dir} safe to ship?")
     record(self, run, answer)
   }
@@ -547,7 +547,7 @@ Braces are required and parentheses are not. `else` and `else if` go on the same
 TARGET :: "staging"
 
 deploy :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     if TARGET == "production" && fs.is_file("/srv/app/FREEZE") {
       fail "production is frozen"
     } else if TARGET == "staging" {
@@ -572,7 +572,7 @@ SITES  :: { blog: "/srv/blog", shop: "/srv/shop" }
 nightly :: service(daily) {
   at [ "02:30" ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     for check in CHECKS {
       $ cargo #{check}
     }
@@ -610,7 +610,7 @@ Full rules: [`for`](../lang-v2.md#75-for).
 MIRRORS :: [ "https://a.example", "https://b.example", "https://c.example" ]
 
 fetch :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     got := false
     for mirror in MIRRORS {
       if sh("curl -fsSO #{mirror}/release.tar.gz").ok {
@@ -645,7 +645,7 @@ rotate :: proc(path: string) {
 rotate_logs :: service(daily) {
   at [ "04:00" ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if fs.is_file("/srv/app/MAINTENANCE") {
       return
     }
@@ -672,7 +672,7 @@ notify :: proc(channel: string, text: string, urgent := false) {
 }
 
 backup :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     notify("ops", "backup started")
     if !sh("./backup").ok {
       notify("ops", "backup failed", true)
@@ -694,7 +694,7 @@ notify :: proc(channel: string, text: string, urgent := false, ~via: string, ~re
 }
 
 release :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     notify("ops", "release started", via="slack")
     if !sh("./smoke-test", timeout=10m).ok {
       notify("ops", "smoke test failed", true, via="pager", retries=5)
@@ -731,7 +731,7 @@ verdict :: proc(failed: int) -> "ship" | "hold" {
 }
 
 release :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     failed := count_failures(CHECKS)
     if verdict(failed) == "hold" {
       fail "#{failed} of #{len(CHECKS)} checks failed"
@@ -755,7 +755,7 @@ owner_of :: proc(owners: map[string], site: string) -> string {
 }
 
 page :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     for site in [ "blog", "docs" ] {
       if !(site in OWNERS) {
         $ echo #{site} has no owner, paging ops
@@ -787,7 +787,7 @@ pull :: proc(path: string) {
 }
 
 update :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     for path in REPOS {
       pull(path)
     }
@@ -803,7 +803,7 @@ A call that can fail returns a result: `sh`, `git.fetch`, the `fs` calls that ch
 
 ```afkd
 publish :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cargo build --release
 
     if !sh("docker stop old-web").ok {
@@ -832,7 +832,7 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results](.
 NOTES :: "/srv/app/RELEASE_NOTES.md"
 
 publish :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     if !fs.is_file(NOTES) {
       $ ./release
       return
@@ -862,7 +862,7 @@ REPO :: "/srv/app"
 build_site :: service(manual) {
   work_dir REPO
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ git pull --ff-only
     $ git log --oneline -5 | tee $AFKD_SCRATCH_DIR/recent.txt
     $ cd web && \
@@ -886,7 +886,7 @@ NOTES   :: "/srv/Release Notes/日本語.md"
 MESSAGE :: "ship it; then rest"
 
 publish :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cp #{NOTES} #{NOTES}.bak
     $ cp #{NOTES} $AFKD_SCRATCH_DIR/
     $ wc -l $AFKD_SCRATCH_DIR/*.md
@@ -909,7 +909,7 @@ CHECKS :: [ "cargo fmt --check", "cargo clippy -- -D warnings", "cargo test --wo
 ci :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     for check in CHECKS {
       sh(check, timeout=20m)
     }
@@ -929,7 +929,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 tidy_check :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     r := sh("git status --porcelain", timeout=30s)
     if !r.ok {
       fail "git status exited #{r.code} after #{r.duration}: #{r.error}\n#{r.stderr}"
@@ -973,7 +973,7 @@ reviewer :: agent(codex) {
 develop :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     builder <- "Implement the task in TODO.md and run the tests."
     reviewer <- "Review the last commit and list anything unsafe."
   }
@@ -996,7 +996,7 @@ coder :: agent(claude) {
 develop :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     for attempt in 1..<4 {
       if sh("cargo test", timeout=20m).ok {
         break
@@ -1027,7 +1027,7 @@ critic :: agent(claude) {
 gate :: service(manual) {
   work_dir "/srv/app"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     reply := critic <- `
       Is the diff in #{run.scratch_dir}/change.diff safe to ship?
       Answer with exactly yes or no.
@@ -1068,13 +1068,13 @@ develop :: service(kanban) {
   api_key "REPLACE_ME"
   token   "REPLACE_ME"
 
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     worker <- "Work on the card \"#{card.title}\". Pick up where you left off."
   }
 }
 
 chat :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     reply := pairing <- "What did we decide about the cache last time?"
     $ echo session #{reply.session}: #{reply.text}
   }
@@ -1110,7 +1110,7 @@ nightly :: service(daily) {
   work_dir REPO
   sandbox  repo_jail
 
-  on_run() {
+  on_run(run: afkd.Run) {
     r := sh("cargo test --offline", timeout=30m)
     if !r.ok {
       fixer <- "cargo test fails in #{REPO}. Fix it:\n#{r.stderr}"
@@ -1135,7 +1135,7 @@ offline :: sandbox {
 build :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ git pull --ff-only
     with sandbox(offline) {
       $ cargo build --offline
@@ -1163,7 +1163,7 @@ reviewer :: agent(claude) {
 review_master :: service(manual) {
   work_dir REPO
 
-  on_run() {
+  on_run(run: afkd.Run) {
     git.fetch("origin", "master")
     with git.worktree("origin/master") {
       $ cargo test
@@ -1187,7 +1187,7 @@ deploy :: service(manual) {
   work_dir "/srv/app"
   env      { LOG_LEVEL: "info", REGION: "eu-central" }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     for target in [ "staging", "production" ] {
       with env.vars({ DEPLOY_ENV: target, LOG_LEVEL: "debug" }) {
         $ ./deploy.sh
@@ -1219,7 +1219,7 @@ repo_jail :: sandbox {
 release_check :: service(manual) {
   work_dir REPO
 
-  on_run() {
+  on_run(run: afkd.Run) {
     git.fetch("origin", "release")
     with sandbox(repo_jail) {
       with env.vars({ RUST_BACKTRACE: "1" }) {
@@ -1254,7 +1254,7 @@ In `parallel { ... }` each statement is a branch, and a bare `{ ... }` groups se
 ci :: service(manual) {
   work_dir "/srv/app"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     log_file := "#{run.scratch_dir}/ci.log"
     parallel {
       $ cargo clippy --workspace -- -D warnings
@@ -1291,7 +1291,7 @@ SITES :: {
 backup :: service(daily) {
   at [ "03:00" ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     parallel(max=2) for name, path in SITES {
       sh("rsync -a --delete #{path}/ backup.internal:/backups/#{name}/", timeout=1h)
     }
@@ -1311,7 +1311,7 @@ HOSTS :: [ "web-1", "web-2", "web-3", "web-4" ]
 rollout :: service(manual) {
   work_dir "/srv/deploy"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     parallel {
       $ ./smoke web
       $ ./smoke api
@@ -1350,7 +1350,7 @@ preview :: service(interval) {
     fs.make_dir(CACHE, parents=true)
     sh("./serve-preview --port 4321 --root #{CACHE}", detached=true)
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./build-preview --out #{CACHE}
   }
   on_stop() {
@@ -1377,7 +1377,7 @@ metrics :: service(daily) {
 
   work_dir "/srv/app"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     collect(run, "Morning metrics: p99 latency, error budget")
     $ gzip -k $AFKD_SCRATCH_DIR/metrics.txt
   }
@@ -1388,7 +1388,7 @@ Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads), [run dat
 
 ### Payloads
 
-The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Parameter types are optional and come from the kind; a written type must match it. A slot may name fewer parameters than the kind provides, in order, but never more, so `on_run(run)` ignores the rest and `on_run()` ignores them all.
+The trigger kind supplies the parameters after `run`: an `fswatch` run gets `changes`, a `webhook` run gets `request`, and a tracker run gets its item. Every parameter is written, in the kind's order, with the kind's type, like a proc's: `on_run(run: afkd.Run, changes: list[string])`. Names are free, and a parameter the slot does not read is simply unused. A missing type, a missing or extra parameter, or another type is a load error whose hint writes the signature to copy.
 
 ```afkd
 push_hook :: service(webhook) {
@@ -1410,7 +1410,7 @@ docs_watch :: service(fswatch) {
 
   work_dir "/srv/app"
 
-  on_run(run) {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ ./build-docs --out #{run.scratch_dir}/site
   }
 }
@@ -1433,7 +1433,7 @@ mirror :: service(interval) {
 
   work_dir "/srv/mirror"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     git.fetch("origin", "master")
     $ git reset --hard origin/master
   }
@@ -1454,7 +1454,7 @@ standup :: service(daily) {
 
   work_dir "/srv/app"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     $ ./summarize-pull-requests > #{run.scratch_dir}/summary.md
     $ ./post-to-chat #{run.scratch_dir}/summary.md
   }
@@ -1475,7 +1475,7 @@ sweep :: service(hourly) {
 
   work_dir "/srv/uploads"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./sweep-tmp --older-than 1h
   }
 }
@@ -1498,7 +1498,7 @@ invoices :: service(monthly) {
 
   work_dir "/srv/billing"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     $ ./issue-invoices --out #{run.scratch_dir}/invoices.csv
   }
 }
@@ -1520,7 +1520,7 @@ render :: service(fswatch) {
 
   work_dir "/srv/app"
 
-  on_run(run, changes) {
+  on_run(run: afkd.Run, changes: list[string]) {
     if len(changes) == 0 {
       $ ./render --all
       return
@@ -1547,7 +1547,7 @@ deploy :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run(run, request) {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ echo #{request.method} #{request.path} >> #{run.scratch_dir}/requests.log
     if request.method != "POST" {
       return
@@ -1562,7 +1562,7 @@ rebuild :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ cargo build --release
   }
 }
@@ -1578,7 +1578,7 @@ Full rules: [`webhook`](../lang-v2.md#136-webhook).
 release :: service(manual) {
   work_dir "/srv/app"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     $ ./release production 2>&1 | tee #{run.scratch_dir}/release.log
   }
 }
@@ -1609,7 +1609,7 @@ triage :: service(kanban) {
 
   work_dir "/srv/app"
 
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ ./triage --card #{card.key} --out #{run.scratch_dir}/triage.md
   }
 }
@@ -1646,7 +1646,7 @@ develop :: service(kanban) {
 
   work_dir "/srv/app"
 
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     work(run, card)
   }
 }
@@ -1658,7 +1658,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins).
 
 ### Hooks
 
-A tracker kind adds code slots around the run. `on_claim(run, card)` runs before it; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `ok`, `duration` and `error`. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
+A tracker kind adds code slots around the run. `on_claim(run: afkd.Run, card: kanban.Card)` runs before it; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `ok`, `duration` and `error`. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
 
 ```afkd
 import "@acme/kanban"
@@ -1671,21 +1671,21 @@ develop :: service(kanban) {
 
   work_dir "/srv/app"
 
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=top)
   }
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ ./work-on #{card.key}
   }
-  on_done(run, card, outcome) {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.move_to(card, "Review", at=top)
     kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
   }
-  on_park(run, card) {
+  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.add_label(card, "waiting on you")
   }
-  on_fail(run, card, outcome) {
+  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.move_to(card, "Backlog", at=bottom)
     kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error}")
   }
@@ -1713,7 +1713,7 @@ develop :: service(kanban) {
 
   work_dir "/srv/app"
 
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     tests := sh("cargo test --workspace", timeout=30m)
     if !tests.ok {
       r := kanban.add_label(card, "needs-help")
@@ -1748,7 +1748,7 @@ build_api :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ cargo build --release -p api
   }
 }
@@ -1759,7 +1759,7 @@ build_web :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ pnpm --dir web build
   }
 }
@@ -1770,7 +1770,7 @@ lint :: service(interval) {
   work_dir "/srv/app"
   queue    light
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cargo clippy --workspace -- -D warnings
   }
 }
@@ -1790,7 +1790,7 @@ release :: service(manual) {
   queue    deploys
   priority high
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./deploy production
   }
 }
@@ -1802,7 +1802,7 @@ nightly :: service(daily) {
   queue    deploys
   priority low
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./deploy staging --rebuild-all
   }
 }
@@ -1825,7 +1825,7 @@ web :: service(manual) {
   on_start() {
     sh("./serve --port 8080", detached=true)
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ curl -fsS http://127.0.0.1:8080/health
   }
   on_stop() {
@@ -1836,7 +1836,7 @@ web :: service(manual) {
 warm_cache :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./warm-cache
   }
 }
@@ -1844,7 +1844,7 @@ warm_cache :: service(manual) {
 maintenance :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     daemon.stop(web, timeout=2m)
     $ ./migrate --apply
     daemon.start(web)
@@ -1857,7 +1857,7 @@ watchdog :: service(interval) {
 
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if fs.is_file("RETIRED") {
       daemon.stop(self)
       return
@@ -1884,7 +1884,7 @@ builds :: service(interval) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cargo build --release
   }
 }
@@ -1893,7 +1893,7 @@ business_hours :: service(daily) {
   at   [ "08:00" ]
   days [ mon, tue, wed, thu, fri ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     daemon.set_slots(heavy, 1)
   }
 }
@@ -1902,7 +1902,7 @@ after_hours :: service(daily) {
   at   [ "18:00" ]
   days [ mon, tue, wed, thu, fri ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     daemon.set_slots(heavy, 4)
   }
 }
@@ -1920,7 +1920,7 @@ config_watch :: service(fswatch) {
   match    [ "**/*.afkd" ]
   debounce 2s
 
-  on_run(run, changes) {
+  on_run(run: afkd.Run, changes: list[string]) {
     check := sh("afkd validate", timeout=1m)
     if !check.ok {
       fail "#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}"
@@ -1933,7 +1933,7 @@ config_watch :: service(fswatch) {
 }
 
 upgrade :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ /usr/local/bin/install-afkd-release
     daemon.quit()
   }

@@ -936,8 +936,8 @@ fn one_run_digest_config() -> String {
     let config = example("command-config")
         .replace("every    1h", "every    200ms")
         .replace(
-            "  on_run(run) {\n",
-            "  on_run(run) {\n    \
+            "  on_run(run: afkd.Run) {\n",
+            "  on_run(run: afkd.Run) {\n    \
              if fs.is_file(\"#{env.HOME}/ran.marker\") { return }\n    \
              $ touch \"$HOME/ran.marker\"\n",
         );

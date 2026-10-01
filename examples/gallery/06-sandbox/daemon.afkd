@@ -28,7 +28,7 @@ build_release :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     with sandbox(repo_only) {
       $ cargo build --release
     }
@@ -48,7 +48,7 @@ audit_deps :: service(interval) {
     $ cargo fetch
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cargo audit
   }
 }

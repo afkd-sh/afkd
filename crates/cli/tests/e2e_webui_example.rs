@@ -116,7 +116,7 @@ fn skill_field_tables() -> Vec<Vec<String>> {
 /// service with a **schedule**, so the page has a countdown to show. Without it every
 /// `next_ms` on the board is `null` and the cadence column is untested.
 const SERVICES: &str = r#"never :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch never.txt
   }
 }
@@ -124,7 +124,7 @@ const SERVICES: &str = r#"never :: service(manual) {
 cron :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -138,7 +138,7 @@ cron :: service(interval) {
 const OPS: &str = r#"monitor :: service(manual) {
   description "ウェブ — the wide one"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch ran.txt
     $ echo ライン one
   }

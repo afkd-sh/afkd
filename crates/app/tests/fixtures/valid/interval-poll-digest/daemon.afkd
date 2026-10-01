@@ -9,7 +9,7 @@ poll_digest :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/poll-feed.sh
     $ ./scripts/build-digest.sh
   }

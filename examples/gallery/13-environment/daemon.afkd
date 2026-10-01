@@ -19,7 +19,7 @@ deploy :: service(interval) {
     LOG_LEVEL:  "info",
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/build.sh
 
     with env.vars({ DEPLOY_ENV: "production" }) {

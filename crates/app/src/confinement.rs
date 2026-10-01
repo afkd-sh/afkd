@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn no_sandbox_anywhere_selects_unconfined() {
         let cfg = load_src(
-            "\n\ns :: service(interval) {\n  every 1h\n  on_run() {\n    $ true\n  }\n}\n",
+            "\n\ns :: service(interval) {\n  every 1h\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         assert!(matches!(
             select_confiner(&cfg),
@@ -257,7 +257,7 @@ s :: service(interval) {
   every 1h
   work_dir "/repo"
   sandbox  repo_only
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }

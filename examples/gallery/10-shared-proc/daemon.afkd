@@ -17,7 +17,7 @@ nightly_check :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     lint_and_test()
   }
 }
@@ -30,7 +30,7 @@ check_on_change :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     lint_and_test()
   }
 }

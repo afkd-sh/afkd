@@ -95,14 +95,14 @@ nightly :: service(daily) {
   queue    lnae
   work_dir "."
   description "the nightly build ✓ 日本"
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
 
 hourly_job :: service(hourly) {
   between [ "08:00", "18:00" ]
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -111,7 +111,7 @@ watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
   debounce 1s to 2s
   events   [ create, modfy ]
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ make
   }
 }
@@ -120,7 +120,7 @@ ticker :: service(interval) {
   every     3m to 2m
   catch_up  yes
   autostart { }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -142,7 +142,7 @@ envs :: service(manual) {
     CACHE_DIR:  "/srv/afkd/cache",
     CARD:       "カード",
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -239,7 +239,7 @@ apps/settings.afkd:57:10: error: a jitter range needs two different durations
 apps/settings.afkd:58:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
-  hint: write on_run(run) { statements }
+  hint: write on_run(run: afkd.Run) { statements }
 apps/settings.afkd:62:10: error: unknown name "opus"
   model  opus
          ^^^^
@@ -277,21 +277,21 @@ queued :: service(manual) {{
 
 none :: service(manual) {{
   instances 0
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
 
 many :: service(manual) {{
   instances 11
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
 
 quoted :: service(manual) {{
   instances "auto"
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
@@ -299,7 +299,7 @@ quoted :: service(manual) {{
 empty :: service(manual) {{
   description ""
   icon        ""
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
@@ -307,7 +307,7 @@ empty :: service(manual) {{
 wordy :: service(manual) {{
   description "{long}"
   icon        "🔹🔹🔹🔹🔹"
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
@@ -315,7 +315,7 @@ wordy :: service(manual) {{
 tabbed :: service(manual) {{
   description "builds\tand ships"
   icon        "\t🚀"
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
@@ -323,38 +323,38 @@ tabbed :: service(manual) {{
 fine :: service(manual) {{
   description "ビルドして出荷する: builds and ships 🚀"
   icon        "🚀 ok"
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
 
 plain_main :: service(plain) {{
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
 
 qualified :: service(kanban.card) {{
-  on_run() {{
+  on_run(run: afkd.Run, card: kanban.Card) {{
     $ make
   }}
 }}
 
 worker :: service(kanban.fast) {{
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
 
 typo :: service(kanban.prr) {{
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ make
   }}
 }}
 
 prs :: service(kanban.pr) {{
   repo "afkd"
-  on_run() {{
+  on_run(run: afkd.Run, pr: kanban.Pull_Request) {{
     $ make
   }}
 }}
@@ -362,7 +362,7 @@ prs :: service(kanban.pr) {{
 for key in [ "x", "x.0" ] {{
   hooks[key] :: service(manual) {{
     instances 2
-    on_run() {{
+    on_run(run: afkd.Run) {{
       $ make
     }}
   }}
@@ -378,7 +378,7 @@ for key in [ "x", "x.0" ] {{
 
 // No plugin import in this file: its kinds are not visible here.
 elsewhere :: service(kanban) {
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -397,14 +397,18 @@ elsewhere :: service(kanban) {
 elsewhere :: service(kanban) {
                      ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban"
+apps/other.afkd:5:31: error: unknown type "kanban.Card"
+  on_run(run: afkd.Run, card: kanban.Card) {
+                              ^^^^^^^^^^^
+  hint: no plugin named kanban is imported in this file: add import "@test/kanban"
 apps/services.afkd:6:1: error: missing required setting "on_run" for service(manual)
 bare :: service(manual)
 ^^^^
-  hint: add on_run(run) { … }
+  hint: add on_run(run: afkd.Run) { … }
 apps/services.afkd:8:1: error: missing required setting "on_run" for service(manual)
 queued :: service(manual) {
 ^^^^^^
-  hint: add on_run(run) { … }
+  hint: add on_run(run: afkd.Run) { … }
 apps/services.afkd:9:3: error: priority needs a queue
   priority high
   ^^^^^^^^
@@ -520,7 +524,7 @@ report :: proc(outcome: afkd.Outcome) {
 }
 
 ticker :: service(interval) {
-  on_run(run) {
+  on_run(run: afkd.Run) {
     ask()
     $ echo #{run.id} #{CARD}
     $ echo #{run.scratch_dir}
@@ -532,14 +536,14 @@ cards :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     $ echo claimed #{run.id}
   }
-  on_run(run) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     note(run)
     ask()
   }
-  on_done(_, card, outcome) {
+  on_done(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     report(outcome)
     $ echo "done in #{outcome.duration}"
   }
@@ -720,14 +724,14 @@ wide   :: queue { slots 3 }
 
 short_hook :: service(webhook) {
   secret "deploy-hook"
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ make
   }
 }
 
 long_hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ make
   }
 }
@@ -735,7 +739,7 @@ long_hook :: service(webhook) {
 pool :: service(interval) {
   every     5m
   instances auto
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -744,7 +748,7 @@ narrow :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     single
   instances auto
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -753,7 +757,7 @@ held :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     paused
   instances auto
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -762,7 +766,7 @@ roomy :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     wide
   instances auto
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -770,7 +774,7 @@ roomy :: service(kanban) {
 month_end :: service(monthly) {
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ]
   at  [ "18:00" ]
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -787,7 +791,7 @@ cage :: sandbox {
 outside :: service(manual) {
   work_dir "/srv/elsewhere"
   sandbox  cage
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -795,7 +799,7 @@ outside :: service(manual) {
 inside :: service(manual) {
   work_dir "#{env.HOME}/src/app"
   sandbox  cage
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -1170,7 +1174,7 @@ fn a_provider_without_a_proto_2_manifest_is_an_error_at_each_import() {
 import "@test/legacy"
 
 inbox :: service(legacy) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }

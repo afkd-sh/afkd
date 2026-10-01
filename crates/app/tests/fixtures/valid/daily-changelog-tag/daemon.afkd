@@ -12,7 +12,7 @@ changelog_tag :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/regen-changelog.sh
     if fs.is_file("CHANGELOG.unreleased") {
       $ ./scripts/tag-release.sh

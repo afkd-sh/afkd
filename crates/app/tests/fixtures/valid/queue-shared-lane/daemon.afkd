@@ -16,7 +16,7 @@ reindexer :: service(interval) {
   on_start() {
     $ ./scripts/warm-index.sh
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/reindex.sh
   }
   on_stop() {
@@ -30,7 +30,7 @@ builder :: service(fswatch) {
   debounce 1s
   work_dir "/home/user/Projects/acme"
   queue    heavy
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ ./scripts/build.sh
   }
 }

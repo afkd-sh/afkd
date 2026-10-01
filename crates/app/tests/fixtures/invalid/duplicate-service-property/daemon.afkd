@@ -15,7 +15,7 @@ media_ingest :: service(interval) {
     MEDIA_LABEL: "媒体 ✓ ingest",
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make ingest
   }
 }

@@ -168,7 +168,7 @@ const TOUCH_RAN: &str = r#"
 s :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch ran.marker
   }
 }
@@ -183,7 +183,7 @@ coder :: agent(claude) {
 }
 
 s :: service(interval) {
-  on_run() {
+  on_run(run: afkd.Run) {
     coder <- "hi"
   }
 }
@@ -195,7 +195,7 @@ const VALID: &str = r#"
 s :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -826,7 +826,7 @@ fn doctor_short_circuits_an_invalid_config_through_the_card() {
         r#"
 
 s :: service(bogus) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -935,7 +935,7 @@ bot :: agent(claude) {
 }
 
 s :: service(interval) {
-  on_run() {
+  on_run(run: afkd.Run) {
     bot <- "x"
   }
 }
@@ -1046,7 +1046,7 @@ fn doctor_reads_a_package_local_sandbox_setting_exactly_as_the_qualified_one() {
   work_dir "{root}/out"
   sandbox  {reference}
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ true
   }}
 }}
@@ -1189,7 +1189,7 @@ bot :: agent(claude) {{
 discuss :: service(interval) {{
   work_dir "{root}"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     bot <- "x"
   }}
 }}
@@ -1502,7 +1502,7 @@ bot :: agent(claude) {
 s :: service(interval) {
   work_dir "/tmp"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     bot <- "x"
   }
 }
@@ -2032,7 +2032,7 @@ fn first_sigint_while_busy_lets_the_run_finish_then_exits_zero() {
 worker :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 1
       $ touch finished.marker
@@ -2077,7 +2077,7 @@ fn forced_quit_kills_the_in_flight_childs_process_group_no_orphan_survives() {
 worker :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 30
@@ -2397,7 +2397,7 @@ fn run_with_a_typoed_property_suggests_a_correction() {
 s :: service(interval) {
   work_dr "/x"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -2433,7 +2433,7 @@ fn run_and_validate_render_the_identical_card_for_a_trigger_fault() {
         r#"
 
 s :: service(webhook) {
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ true
   }
 }
@@ -2465,13 +2465,13 @@ fn run_and_doctor_report_all_findings_source_ordered() {
         r#"
 
 a :: service(bogus) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
 
 b :: service(alsobad) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -2568,7 +2568,7 @@ fn validate_with_only_a_v1_afkd_conf_reads_it_as_v1() {
 
     std::fs::write(
         conf_dir.join("daemon.afkd"),
-        "#!/usr/bin/env afkd\n// 監視\n\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
+        "#!/usr/bin/env afkd\n// 監視\n\n\nhello :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
     )
     .expect("write daemon.afkd");
     std::fs::write(conf_dir.join("top.conf"), "endpoint \"orion:8788\"\n").expect("top.conf");

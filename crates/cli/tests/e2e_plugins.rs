@@ -58,7 +58,7 @@ fn trigger_config(body: &str) -> String {
     format!(
         "\n\nimport \"@local/linear\"\n\n\
          cards :: service(linear) {{\n{body}\n\n  \
-         on_run(run, issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
+         on_run(run: afkd.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
     )
 }
 
@@ -172,7 +172,7 @@ fn a_companion_files_unknown_key_reads_exactly_like_a_services() {
     let service = |settings: &str| {
         format!(
             "\n\nimport \"@local/twin\"\n\n\
-             cards :: service(twin) {{\n{settings}\n\n  on_run(run) {{\n    $ true\n  }}\n}}\n"
+             cards :: service(twin) {{\n{settings}\n\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         )
     };
 
@@ -407,8 +407,8 @@ fn hook_config(hook: &str) -> String {
         "\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude) {{}}\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
-         on_run(run, issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
-         on_done(run, issue, outcome) {{\n    {hook}\n  }}\n}}\n"
+         on_run(run: afkd.Run, issue: linear.Issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
+         on_done(run: afkd.Run, issue: linear.Issue, outcome: afkd.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
 }
 
@@ -877,7 +877,7 @@ cards :: service(interval) {{
   work_dir "{root}"
   every    200ms
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f ran.marker").ok {{
       $ touch ran.marker
       bot <- ``
@@ -1145,7 +1145,7 @@ cards :: service(interval) {{
   work_dir "{root}"
   every    200ms
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f ran.marker").ok {{
       $ touch ran.marker
       r := reviewer <- ``
@@ -1428,7 +1428,7 @@ fn plugin_trigger_config(home: &Path) -> String {
          \x20 api_key       \"lin_api_abc123\"\n\
          \x20 team          \"media\"\n\
          \x20 poll_interval 100ms\n\n\
-         \x20 on_run(run, issue) {{\n\
+         \x20 on_run(run: afkd.Run, issue: linear.Issue) {{\n\
          \x20   $ echo unit=$LINEAR_ISSUE id=#{{issue.id}} > unit.txt\n\
          \x20 }}\n\
          }}\n",

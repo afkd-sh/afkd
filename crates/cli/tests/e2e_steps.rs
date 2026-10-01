@@ -63,7 +63,7 @@ editor :: agent(claude) {
 bosse :: service(interval) {
   every 150ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       editor <- "レビューして — 日本"
       $ echo AGENT-RAN > out.txt
@@ -130,7 +130,7 @@ import "foo"
 ticker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -152,7 +152,7 @@ jail :: sandbox {
 bosse :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo before
     with sandbox(jail) {
       $ echo OK > ok.txt
@@ -226,7 +226,7 @@ fn env_vars_overlay_reaches_every_parallel_branch() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       with env.vars({ K: "v" }) {
         parallel {
@@ -287,7 +287,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       with env.vars({ K: "v" }) {
         with sandbox(locked) {
@@ -331,7 +331,7 @@ worker :: service(interval) {
     $ mkdir -p adir && echo seed > afile
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       if fs.exists("afile") && fs.exists("adir") {
         $ echo both > both.txt
@@ -404,7 +404,7 @@ worker :: service(interval) {
     $ touch tree/sub/leaf
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       fs.make_dir("made/deep", parents=true)
       fs.remove_dir("tree", recursive=true)
@@ -449,7 +449,7 @@ nightly_deploy :: proc() {
 worker :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     ghostwritter <- "draft the notes"
     nightly_deply()
   }
@@ -503,7 +503,7 @@ worker :: service(interval) {
     $ echo seed > seed.txt
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       if fs.is_file("seed.txt") && !fs.is_file("absent.txt") {
         $ echo and > and.txt
@@ -573,7 +573,7 @@ fn fail_step_aborts_the_run_with_its_reason() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f before.marker").ok {
       $ touch before.marker
       fail "boom"
@@ -634,7 +634,7 @@ orchestrator :: proc() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f phase_a_before.marker").ok {
       orchestrator()
       $ touch after_orch.marker
@@ -682,7 +682,7 @@ fn sh_detached_does_not_block_the_sequence() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       sh("until test -f release.marker; do :; done; touch child.marker", detached=true)
       $ touch after.marker

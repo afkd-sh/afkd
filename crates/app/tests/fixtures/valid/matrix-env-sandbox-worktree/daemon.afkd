@@ -24,7 +24,7 @@ matrix_build :: service(interval) {
     RUSTFLAGS:        "-D warnings",
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     with env.vars({ PROFILE: "release" }) {
       with git.worktree("origin/main") {
         with sandbox(build_box) {

@@ -24,7 +24,7 @@ monthly_report :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     reporter <- "Summarize last month's activity into a report."
   }
 }
@@ -37,7 +37,7 @@ month_end_reconcile :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     reporter <- "Reconcile the month's ledger and flag anything unbalanced."
   }
 }
@@ -52,7 +52,7 @@ business_day_kickoff :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     reporter <- "Draft the month's plan from last month's open items."
   }
 }

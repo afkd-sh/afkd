@@ -10,7 +10,7 @@ parallel_builds :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     with git.worktree("origin/main") {
       parallel {
         sh("cargo build --release --target x86_64-unknown-linux-gnu")

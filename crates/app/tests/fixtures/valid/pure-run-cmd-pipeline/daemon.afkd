@@ -10,7 +10,7 @@ nightly_pipeline :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/fetch.sh
     $ ./scripts/transform.sh
     $ ./scripts/load.sh

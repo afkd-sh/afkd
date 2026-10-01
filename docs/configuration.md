@@ -138,7 +138,7 @@ nightly :: service(daily) {
   work_dir "/srv/reports"
   queue    shared.heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./build-report.sh
   }
 }
@@ -319,7 +319,7 @@ that type — a literal, a constant, `env.NAME`, a list or map literal. A key ty
 enum takes a bare word (`effort high`, `network none`), and an unknown one is an error
 listing the valid words. An unknown key is an error with a did-you-mean, and a key written
 twice is an error naming both lines. The keys a schema marks as code slots take a
-parameter list and a block (`on_run() { … }`), and a map-valued key takes a map literal
+parameter list and a block (`on_run(run: afkd.Run) { … }`), and a map-valued key takes a map literal
 (`env { GH_TOKEN: GH_TOKEN }`).
 
 <!-- validate: decl -->
@@ -351,7 +351,7 @@ REPOS :: {
 for repo, hook in REPOS {
   hooks[repo] :: service(webhook) {
     secret hook
-    on_run() {
+    on_run(run: afkd.Run, request: afkd.Webhook_Request) {
       daemon.run(rebuild)
     }
   }
@@ -571,7 +571,7 @@ way to run a command.
   in a condition — and a non-zero exit fails the run.
 - **The raw rest of the line.** Everything after `$ ` goes to the shell as written, with
   no quoting and no escapes; `//`, `/*`, `;` and `}` there are the shell's. So a `$` line
-  always ends its own line: `on_run() { $ make }` on one line is an error.
+  always ends its own line: `on_run(run: afkd.Run, request: afkd.Webhook_Request) { $ make }` on one line is an error.
 - **Quoted interpolation.** `#{x}` on a `$` line inserts the value **shell-quoted**, as
   exactly one argument, so `touch #{path}` is safe for any `path`, spaces and `;`
   included. Shell syntax you do want — globs, pipes, `$VAR` — goes in the literal text.
@@ -936,7 +936,7 @@ fix_flaky :: service(interval) {
 
   work_dir REPO
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ git fetch origin main
     with sandbox(repo_only) {
       fixer <- "Fix the failing test; write what you changed to $AFKD_SCRATCH_DIR/fix.md."
@@ -961,7 +961,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ ./build.sh
   }
 }
@@ -972,7 +972,7 @@ reindexer :: service(interval) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./reindex.sh
   }
 }
@@ -1056,7 +1056,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./reindex.sh
   }
 }
@@ -1066,7 +1066,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./ship-hotfix.sh
   }
 }
@@ -1211,7 +1211,7 @@ nightly :: service(daily) {
   }
 
   on_start() { fs.make_dir("cache/tmp", parents=true) }
-  on_run()   { ship("production") }
+  on_run(run: afkd.Run)   { ship("production") }
   on_stop()  { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
 ```
@@ -1290,7 +1290,7 @@ vite :: service(interval) {
     sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
     sleep(2s)
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
       fail "vite stopped answering"
     }
@@ -1368,11 +1368,13 @@ its hooks) and what each is passed.
 | a tracker plugin                                 | `on_run`, `on_claim`    | `run: afkd.Run, card: trello.Card` (the plugin's handle) |
 | a tracker plugin                                 | `on_done`, `on_park`, `on_fail` | the same, then `outcome: afkd.Outcome`      |
 
-- Every slot is written with parentheses — `on_start() { … }`, `on_run(run) { … }` — and a
+- Every slot is written with parentheses — `on_start() { … }`, `on_run(run: afkd.Run) { … }` — and a
   slot without them is an error.
-- Parameter types are optional: `on_run(run, card)` takes them from the kind, and a written
-  type must match it. A slot may name fewer parameters than the kind passes, in order
-  (`on_run()` ignores them all), but never more.
+- A slot writes its whole signature, like a proc: every parameter the kind passes, in the
+  kind's order, each with exactly the kind's type — `on_run(run: afkd.Run, card: trello.Card)`.
+  Names are free, and a parameter the slot does not read is simply unused. A missing type,
+  a missing or extra parameter, or another type is an error whose hint writes the signature
+  to copy: `write on_run(run: afkd.Run, changes: list[string])`.
 - Every run slot is passed the run first, an `afkd.Run`: `run.id` is the run's directory
   name under `runs/<identity>/` — what `afkd runs` lists — and `run.scratch_dir` its
   scratch directory. There is no ambient run: code that needs run data takes it from this
@@ -1389,7 +1391,7 @@ the shell or read by the agent, never by afkd: write `run.scratch_dir` in code a
 design :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     architect <- "Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語."
     if !fs.is_file("#{run.scratch_dir}/design.md") {
       fail "the architect wrote no design in run #{run.id}"
@@ -1417,7 +1419,7 @@ deploy :: service(interval) {
     DEPLOY_ENV: "staging",
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./deploy.sh --check
     with env.vars({ DEPLOY_ENV: "production" }) {
       $ ./deploy.sh
@@ -1483,7 +1485,7 @@ running an `every 24h` service by hand postpones its next run by a whole new day
 heartbeat :: service(interval) {
   every 30m to 40m
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo still alive
   }
 }
@@ -1509,7 +1511,7 @@ sweep :: service(hourly) {
   days     [ mon, tue, wed, thu, fri ]
   timezone "Europe/Lisbon"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./sweep.sh
   }
 }
@@ -1540,7 +1542,7 @@ reports :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./digest.sh
   }
 }
@@ -1584,7 +1586,7 @@ reconcile :: service(monthly) {
   at       [ "18:00" ]
   timezone "Asia/Kolkata"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./reconcile.sh
   }
 }
@@ -1615,7 +1617,7 @@ the service starts, not at load, and a path that cannot be watched then **crashe
 service with the reason on its own card rather than leaving it idle forever; fix it and
 restart it with `r`.
 
-`on_run(run, changes)` is passed the path of every event that passed `events`, `match` and
+`on_run(run: afkd.Run, changes: list[string])` is passed the path of every event that passed `events`, `match` and
 `ignore` in the window that started the run — relative to `work_dir` when under it, else
 absolute, each once, sorted. A run asked for by hand gets an empty list.
 
@@ -1630,7 +1632,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run(run, changes) {
+  on_run(run: afkd.Run, changes: list[string]) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1663,7 +1665,7 @@ sharing a `listen` share one server, routed by secret. An address that cannot be
 the services behind it crashed with the reason, and starting one again retries the bind; a
 request that is never finished is dropped after a couple of seconds.
 
-`on_run(run, request)` is passed the request that rang, as an `afkd.Webhook_Request`: its
+`on_run(run: afkd.Run, request: afkd.Webhook_Request)` is passed the request that rang, as an `afkd.Webhook_Request`: its
 `method`; its `path` with the secret replaced (`/hook/***`, then `?` and the query string when
 one was sent), so the secret never reaches a run; its `headers` by lower-cased name, a header
 sent twice joined with `", "`; and its `body`, the `Content-Length` bytes as text. A body over
@@ -1681,7 +1683,7 @@ deploy :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run(run, request) {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     if request.method != "POST" {
       return
     }
@@ -1701,7 +1703,7 @@ ask".
 release :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./release.sh
   }
 }
@@ -1721,10 +1723,10 @@ nothing to disk for that service.
 
 <!-- validate: decl each -->
 ```conf
-housekeeping :: service(interval) { every 24h; catch_up true; on_run() { } }
-nightly_report :: service(daily) { at [ "02:00" ]; catch_up true; on_run() { } }
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run() { } }
-invoices :: service(monthly) { day [ 1 ]; at [ "06:00" ]; catch_up true; on_run() { } }
+housekeeping :: service(interval) { every 24h; catch_up true; on_run(run: afkd.Run) { } }
+nightly_report :: service(daily) { at [ "02:00" ]; catch_up true; on_run(run: afkd.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: afkd.Run) { } }
+invoices :: service(monthly) { day [ 1 ]; at [ "06:00" ]; catch_up true; on_run(run: afkd.Run) { } }
 ```
 
 With it **on**, afkd remembers when the service is next due and restores that on the next
@@ -1808,16 +1810,16 @@ develop :: service(trello) {
 
   work_dir "/path/to/widgets"
 
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: trello.Card) {
     trello.add_member(card, trello.me)
     trello.move_to(card, "In Progress", at=top)
   }
-  on_run(run, card) { task(run, card) }
-  on_done(run, card, outcome) {
+  on_run(run: afkd.Run, card: trello.Card) { task(run, card) }
+  on_done(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Review", at=top)
     trello.comment(card, "landed in #{outcome.duration}")
   }
-  on_fail(run, card, outcome) {
+  on_fail(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Backlog", at=bottom)
     trello.comment(card, "failed: #{outcome.error}")
   }
@@ -1951,7 +1953,7 @@ web :: service(interval) {
 
   work_dir "/srv/web"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./serve-check.sh
   }
 }
@@ -1959,7 +1961,7 @@ web :: service(interval) {
 watchdog :: service(interval) {
   every 10m
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if !sh("curl -fsS http://localhost:8080/health", timeout=10s).ok {
       daemon.restart(web, timeout=5m)
     }
@@ -1972,7 +1974,7 @@ self_update :: service(monthly) {
 
   work_dir "/srv/afkd"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("cargo install --path crates/cli").ok {
       daemon.quit()
     }
@@ -1980,7 +1982,7 @@ self_update :: service(monthly) {
 }
 
 release :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     daemon.set_slots(build, 1)    // hold the lane down for the swap
     $ ./scripts/swap-release.sh
     daemon.reset_slots(build)     // and put it back
@@ -2048,7 +2050,7 @@ A plugin is installed under the config directory's `plugins/` by its scoped name
 | values                            | `leaf.value`                         | `trello.me`                            |
 | withables                         | `with leaf.name(args) { … }`         |                                        |
 | handle types                      | `leaf.Type`                          | `trello.Card`                          |
-| hooks, which are code slots       | settings of a service of its kind    | `on_claim(run, card) { … }`            |
+| hooks, which are code slots       | settings of a service of its kind    | `on_claim`, `on_done`                  |
 | skills                            | a name under its install name        | `@afkd/trello/trello`                  |
 
 A manifest marks at most one kind main; every other kind is `leaf.kind`, with no platform

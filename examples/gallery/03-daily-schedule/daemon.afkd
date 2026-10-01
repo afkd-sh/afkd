@@ -21,7 +21,7 @@ standup_digest :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     reviewer <- "Summarize what changed since yesterday and flag anything urgent."
   }
 }

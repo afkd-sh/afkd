@@ -33,7 +33,7 @@ use common::*;
 /// names one (lang-v2 §16.1). The idle service makes the config a realistic whole rather than
 /// an empty file, and gives the daemon something to supervise while the child runs.
 const MAIN: &str = "\n\n\
-     tick :: service(interval) {\n  every 1h\n\n  on_run() {\n    $ true\n  }\n}\n";
+     tick :: service(interval) {\n  every 1h\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// A proto 2 companion's manifest, `name`, with typed `[[config.setting]]`s covering each
 /// shape the `hello` JSON table maps: an int (`required`, or defaulted), a defaulted

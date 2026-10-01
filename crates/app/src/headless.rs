@@ -1947,7 +1947,7 @@ mod tests {
         // sole caller after ADR-0060 [D3].
         let config = load_src(
             "\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-             on_run() {\n    $ true\n  }\n}\n",
+             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         match crate::build_first(
             &ProviderRegistry::builtin(),
@@ -2180,10 +2180,20 @@ mod tests {
 
     /// A one-service config, `s :: service(<kind>)` with `settings`.
     fn trigger_src(kind: &str, settings: &str) -> String {
+        let on_run = on_run_head(kind);
         format!(
             "\n\ns :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
-             on_run() {{\n    $ true\n  }}\n}}\n"
+             {on_run} {{\n    $ true\n  }}\n}}\n"
         )
+    }
+
+    /// The whole `on_run` signature a `service(<kind>)` writes (lang-v2 §12.6).
+    fn on_run_head(kind: &str) -> &'static str {
+        match kind {
+            "fswatch" => "on_run(run: afkd.Run, changes: list[string])",
+            "webhook" => "on_run(run: afkd.Run, request: afkd.Webhook_Request)",
+            _ => "on_run(run: afkd.Run)",
+        }
     }
 
     /// Build a one-service config of `kind` with `settings` and return that service's
@@ -2755,7 +2765,7 @@ mod tests {
                 keeper :: service(interval) {
                   every    1m to 3m
                   work_dir "/repo"
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -2775,7 +2785,7 @@ mod tests {
                       work_dir "/repo"
                       {icon_line}
                       {description_line}
-                      on_run() {{
+                      on_run(run: afkd.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -2785,7 +2795,7 @@ mod tests {
                       work_dir "/repo"
                       icon     "🧹"
                       queue    ops.heavy
-                      on_run() {{
+                      on_run(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -2840,7 +2850,7 @@ mod tests {
              \x20 every    1m\n\
              \x20 queue    heavy\n\
              \x20 priority high\n\
-             \x20 on_run() {{\n\
+             \x20 on_run(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -2974,7 +2984,7 @@ mod tests {
         // `added_service_states` instead, and `wire_drift`'s `find` yields nothing for a
         // name the old config never had.
         let grown = load_tree(&edit_main(&src, |main| {
-            format!("{main}\nfresh :: service(interval) {{\n  every 5m\n  on_run() {{\n    $ true\n  }}\n}}\n")
+            format!("{main}\nfresh :: service(interval) {{\n  every 5m\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n")
         }));
         assert!(
             wire_drift(&cfg, &grown, &[], &ProviderRegistry::builtin()).is_empty(),
@@ -3013,7 +3023,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    ops.heavy
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -3021,7 +3031,7 @@ mod tests {
                 unqueued :: service(interval) {
                   every    1s
                   work_dir "/repo"
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -3037,7 +3047,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    heavy
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -3047,7 +3057,7 @@ mod tests {
                   work_dir "/repo"
                   queue    heavy
                   priority high
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -3117,7 +3127,7 @@ mod tests {
                           work_dir "/repo"
                           queue    heavy
                           {level}
-                          on_run() {{
+                          on_run(run: afkd.Run) {{
                             $ true
                           }}
                         }}
@@ -3126,7 +3136,7 @@ mod tests {
                           every    1h
                           work_dir "/repo"
                           queue    heavy
-                          on_run() {{
+                          on_run(run: afkd.Run) {{
                             $ true
                           }}
                         }}
@@ -3540,7 +3550,7 @@ mod tests {
                 worker :: service(interval) {{
                   every    50ms
                   work_dir "{work}"
-                  on_run() {{
+                  on_run(run: afkd.Run) {{
                     if sh("test ! -f started.marker").ok {{
                       $ touch started.marker && exec 3>{ready} && read _ < {wedge} && touch finished.marker
                     }}
@@ -3626,7 +3636,7 @@ mod tests {
                 worker :: service(interval) {{
                   every    50ms
                   work_dir "{work}"
-                  on_run() {{
+                  on_run(run: afkd.Run) {{
                     if sh("test ! -f ran.marker").ok {{
                       $ touch ran.marker && exec 3>{ready} && read _ < {release}
                     }}
@@ -3697,7 +3707,7 @@ mod tests {
                 refine :: service(interval) {
                   every    1m to 3m
                   work_dir "/repo"
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -3705,7 +3715,7 @@ mod tests {
                 sweep :: service(interval) {
                   every    45s
                   work_dir "/repo"
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -3869,7 +3879,7 @@ mod tests {
                     keeper :: service(interval) {{
                       every    1m to 3m
                       work_dir "/repo"
-                      on_run() {{
+                      on_run(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -3881,7 +3891,7 @@ mod tests {
                       on_start() {{
                         $ {init}
                       }}
-                      on_run() {{
+                      on_run(run: afkd.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -4016,7 +4026,7 @@ mod tests {
              \x20 queue    heavy\n\
              \x20 priority high\n\
              \x20 sandbox  jail\n\
-             \x20 on_run() {{\n\
+             \x20 on_run(run: afkd.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -4500,14 +4510,14 @@ mod tests {
             bosse :: service(interval) {{
               every     {every}
               instances auto
-              on_run() {{
+              on_run(run: afkd.Run) {{
                 $ true
               }}
             }}
 
             zulu :: service(interval) {{
               every 9m
-              on_run() {{
+              on_run(run: afkd.Run) {{
                 $ true
               }}
             }}
@@ -5010,7 +5020,7 @@ mod tests {
                   on_start() {
                     $ docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0
                   }
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ mongosh --quiet --eval 'db.serverStatus().uptime'
                   }
                 }

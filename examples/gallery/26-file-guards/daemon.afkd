@@ -25,7 +25,7 @@ ingest :: service(interval) {
 
   // Gate the run on its preconditions: the inputs dir must exist AND be a directory,
   // and the config file must be present, before the ingest runs.
-  on_run() {
+  on_run(run: afkd.Run) {
     if fs.is_dir("inputs") && fs.exists("config/ingest.toml") {
       $ ./scripts/ingest.sh inputs var/cache
     } else {

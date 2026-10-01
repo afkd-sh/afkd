@@ -55,7 +55,7 @@ fn a_multi_service_config_plans_each_service_in_order() {
 ticker :: service(interval) {
   every 5s
   work_dir "/a"
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -63,7 +63,7 @@ ticker :: service(interval) {
 doorbell :: service(webhook) {
   secret "a-long-enough-webhook-id-000000000"
   work_dir "/b"
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ true
   }
 }
@@ -71,7 +71,7 @@ doorbell :: service(webhook) {
 watcher :: service(fswatch) {
   paths [ "src" ]; events [ modify ]
   work_dir "/c"
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ true
   }
 }
@@ -97,7 +97,7 @@ import "extra"
 
 main_svc :: service(interval) {
   every 1s
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -109,7 +109,7 @@ main_svc :: service(interval) {
 included_svc :: service(interval) {
   every 2s
   work_dir "/inc"
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -142,14 +142,14 @@ fn plan_run_describes_every_configured_service() {
 
 one :: service(interval) {
   every 1s
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
 
 two :: service(interval) {
   every 1s
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -177,14 +177,14 @@ doorbell :: service(webhook) {
   secret "a-long-enough-webhook-id-000000000"; listen "127.0.0.1:8789"
   work_dir "/repo"
   sandbox  locked
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ true
   }
 }
 
 nightly :: service(interval) {
   every 1h
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -192,7 +192,7 @@ nightly :: service(interval) {
 watcher :: service(fswatch) {
   paths [ "src" ]; events [ create, modify ]
   work_dir "/repo"
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ true
   }
 }
@@ -215,7 +215,7 @@ fn validate_rejects_an_unknown_trigger_setting_tagged_with_the_kind() {
 s :: service(webhook) {
   secret "a-long-enough-webhook-id-000000000"; bogus "x"
   work_dir "/r"
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ true
   }
 }
@@ -237,7 +237,7 @@ fn service_plan_defaults_the_working_location_when_no_root_is_given() {
     // A service with no `root` still plans; its working location is the default
     // (the process CWD), never a hard error.
     let plan = plan_of(
-        "\n\nrootless :: service(interval) {\n  every 1s\n  on_run() {\n    $ true\n  }\n}\n",
+        "\n\nrootless :: service(interval) {\n  every 1s\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         &[],
     );
     assert_eq!(plan.len(), 1);
@@ -256,21 +256,21 @@ fn a_config_mixing_every_clock_trigger_kind_plans_them_all() {
 
 by_interval :: service(interval) {
   every 30s
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
 
 by_daily :: service(daily) {
   at [ "09:00" ]
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
 
 by_hourly :: service(hourly) {
   at [ ":15" ]
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -306,7 +306,7 @@ fn timed_config(kind: &str, settings: &str) -> String {
 fn service_config(kind: &str, settings: &str) -> String {
     format!(
         "\n\nreports :: service({kind}) {{\n  {settings}\n  work_dir \"/r\"\n  \
-         on_run() {{\n    $ true\n  }}\n}}\n"
+         on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
     )
 }
 

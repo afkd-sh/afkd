@@ -3355,7 +3355,7 @@ mod tests {
     fn named_service_src(name: &str, kind: &str, settings: &str) -> String {
         format!(
             "\n\n{name} :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
-             on_run() {{\n    $ true\n  }}\n}}\n"
+             on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         )
     }
 
@@ -3363,7 +3363,7 @@ mod tests {
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
             "\n\ns :: service(interval) {{\n  work_dir \"{work_dir}\"\n  \
-             on_run() {{\n    $ true\n  }}\n}}\n"
+             on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
 
@@ -3416,7 +3416,7 @@ mod tests {
 
             s :: service(interval) {
               work_dir "/repo"
-              on_run() {
+              on_run(run: afkd.Run) {
                 bot <- "x"
               }
             }
@@ -3547,7 +3547,7 @@ mod tests {
             s :: service(interval) {
               work_dir "/repo"
               sandbox  bad
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -3570,7 +3570,7 @@ mod tests {
     fn runs_base_defaults_to_the_state_dir_runs() {
         let config = load_src(
             "\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
-             on_run() {\n    $ true\n  }\n}\n",
+             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let state = std::path::Path::new("/home/u/.local/state/afkd");
         let base = runs_base(&config, Some(state), &config.services[0].root);
@@ -3590,7 +3590,7 @@ mod tests {
     fn runs_base_falls_back_to_the_project_namespace_without_an_anchor() {
         let config = load_src(
             "\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
-             on_run() {\n    $ true\n  }\n}\n",
+             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         let base = runs_base(&config, None, &config.services[0].root);
         assert_eq!(base, std::path::Path::new("/srv/shared/.afkd/runs"));
@@ -3614,7 +3614,7 @@ mod tests {
             alpha :: service(interval) {
               every    1s
               work_dir "/srv/shared"
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -3622,7 +3622,7 @@ mod tests {
             beta :: service(interval) {
               every    1s
               work_dir "/srv/shared"
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -3662,14 +3662,14 @@ mod tests {
 
                 develop :: service(manual) {
                   instances 3
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
 
                 discuss :: service(interval) {
                   every 1s
-                  on_run() {
+                  on_run(run: afkd.Run) {
                     $ true
                   }
                 }
@@ -3703,7 +3703,7 @@ mod tests {
                 "deploy/deploy.afkd",
                 format!(
                     "\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
-                     on_run() {{\n    $ true\n  }}\n}}\n"
+                     on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
         ])
@@ -3761,7 +3761,7 @@ mod tests {
                 (
                     "selfdev/selfdev.afkd",
                     "\n\ndevelop :: service(manual) {\n  instances 3\n  \
-                     on_run() {\n    $ true\n  }\n}\n"
+                     on_run(run: afkd.Run) {\n    $ true\n  }\n}\n"
                         .to_string(),
                 ),
             ])
@@ -3811,7 +3811,7 @@ mod tests {
 
             work :: service(manual) {
               work_dir "/repo"
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ a
                 $ b
               }
@@ -3819,7 +3819,7 @@ mod tests {
 
             tick :: service(interval) {
               every 5s
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -4154,7 +4154,7 @@ mod tests {
         // what they edit. Stamped with the root config path like every other wiring warning.
         let warnings = pool_warnings(
             "\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
-             on_run() {\n    $ true\n  }\n}\n",
+             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         match &warnings[0] {
@@ -4216,7 +4216,7 @@ mod tests {
         ] {
             let src = format!(
                 "\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
-                 {settings}\n  on_run() {{\n    $ true\n  }}\n}}\n"
+                 {settings}\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
             );
             assert!(pool_warnings(&src).is_empty(), "for {src:?}");
         }
@@ -4675,7 +4675,7 @@ mod tests {
               days     [ mon, tue, wed, thu, fri ]
               timezone "America/Chicago"
               work_dir "/repo"
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -4684,7 +4684,7 @@ mod tests {
               at       [ ":15", ":45" ]
               between  [ "08:00", "20:00" ]
               work_dir "/repo"
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -4772,7 +4772,7 @@ mod tests {
             docs :: service(fswatch) {
               paths    [ "content" ]; events [ modify ]; debounce 200ms
               work_dir "/tmp/afkd-watch-example"
-              on_run() {
+              on_run(run: afkd.Run, changes: list[string]) {
                 $ true
               }
             }
@@ -5219,7 +5219,7 @@ mod tests {
             coder :: agent(claude) { }
 
             tick :: service(interval) {
-              on_run() {
+              on_run(run: afkd.Run) {
                 coder <- "hi"
               }
             }
@@ -5251,7 +5251,7 @@ mod tests {
             codexer :: agent(codex) { model "gpt-5.1-codex"; effort high }
 
             tick :: service(interval) {
-              on_run() {
+              on_run(run: afkd.Run) {
                 codexer <- "hi"
               }
             }
@@ -5288,7 +5288,7 @@ mod tests {
             s :: service(interval) {
               work_dir "/repo"
               sandbox  repo_only
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -5322,7 +5322,7 @@ mod tests {
             boxed_idle :: service(interval) {
               work_dir "/repo"
               sandbox  locked
-              on_run() { }
+              on_run(run: afkd.Run) { }
             }
             "#,
         );
@@ -5352,7 +5352,7 @@ mod tests {
             repo_only :: sandbox { network none }
 
             s :: service(interval) {
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -5390,7 +5390,7 @@ mod tests {
             a :: service(interval) {
               work_dir "/repo"
               sandbox  repo_only
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -5398,7 +5398,7 @@ mod tests {
             b :: service(interval) {
               work_dir "/repo"
               sandbox  repo_only
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -5437,7 +5437,7 @@ mod tests {
 
             s :: service(interval) {{
               work_dir "{}"
-              on_run() {{
+              on_run(run: afkd.Run) {{
                 a <- "x"
               }}
             }}
@@ -5469,7 +5469,7 @@ mod tests {
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
              discuss :: service(interval) {{\n\
              \x20 work_dir \"{}\"\n\
-             \x20 on_run() {{\n\
+             \x20 on_run(run: afkd.Run) {{\n\
              \x20   bot <- \"x\"\n\
              \x20 }}\n\
              }}\n",
@@ -6066,7 +6066,7 @@ mod tests {
 
             s :: service(interval) {{
               work_dir "{}"
-              on_run() {{
+              on_run(run: afkd.Run) {{
                 a <- "x"
               }}
             }}
@@ -6268,7 +6268,7 @@ from . import helper
             coder :: agent(claude) { }
 
             s :: service(interval) {
-              on_run() {
+              on_run(run: afkd.Run) {
                 coder <- "hi"
               }
             }
@@ -7217,7 +7217,7 @@ from . import helper
         let unqueued = match unqueued {
             true => {
                 "\nunqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-                     on_run() {\n    $ true\n  }\n}\n"
+                     on_run(run: afkd.Run) {\n    $ true\n  }\n}\n"
             }
             false => "",
         };
@@ -7234,7 +7234,7 @@ from . import helper
                       work_dir "/repo"
                       queue    ops.heavy
                       priority low
-                      on_run() {{
+                      on_run(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -7243,7 +7243,7 @@ from . import helper
                       every    1s
                       work_dir "/repo"
                       queue    ops.heavy
-                      on_run() {{
+                      on_run(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -7262,7 +7262,7 @@ from . import helper
                       work_dir "/repo"
                       queue    heavy
                       priority high
-                      on_run() {{
+                      on_run(run: afkd.Run) {{
                         $ true
                       }}
                     }}
@@ -7557,7 +7557,7 @@ from . import helper
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -7619,7 +7619,7 @@ from . import helper
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -8245,7 +8245,7 @@ probe_args = ["--version"]
 
             cards :: service(interval) {
               sandbox tight
-              on_run() {
+              on_run(run: afkd.Run) {
                 coder <- "hi"
               }
             }

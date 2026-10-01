@@ -109,7 +109,7 @@ fn rewrite_tree(dir: &std::path::Path, main: &str, packages: &[(&str, &str)]) {
 /// An idle hourly interval service `name` running `$ true` — it arms, settles `Idle` and never
 /// runs inside a test. The fixture most tests here share.
 fn hourly(name: &str) -> String {
-    format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run() {{\n    $ true\n  }}\n}}\n")
+    format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n")
 }
 
 /// Poll the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
@@ -498,7 +498,7 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
   on_start() {
     $ test -f ready
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
   on_stop() {
@@ -588,7 +588,7 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
   on_start() {
     $ test -f ready
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
   on_stop() {
@@ -809,7 +809,7 @@ fn top_t_and_r_ack_the_keystroke_in_the_footer() {
         "",
         &[(
             "lunchbox",
-            "deploy :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n",
+            "deploy :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -908,7 +908,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_run() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 5s\n\n  on_run() {\n    $ true\n  }\n}\n",
+            "svc :: service(interval) {\n  every 5s\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -979,7 +979,7 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 2m\n\n  on_run() {\n    $ true\n  }\n}\n",
+            "svc :: service(interval) {\n  every 2m\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1059,7 +1059,7 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 5m\n\n  on_run() {\n    $ true\n  }\n}\n",
+            "svc :: service(interval) {\n  every 5m\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1136,7 +1136,7 @@ fn top_o_opens_one_full_screen_pane_and_tab_swaps_it() {
             r#"svc :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo SIB''LINGOUT
     $ echo FAI''LOUT; false
   }
@@ -1237,7 +1237,7 @@ fn top_scope_follows_the_tree_cursor_across_nodes() {
             r#"svc :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo A''OUT
     $ echo B''OUT; until [ -f RELEASE ]; do sleep 0.05; done
   }
@@ -1353,8 +1353,9 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
     for i in 0..14 {
         run.push_str(&format!("    $ echo step{i:02}\n"));
     }
-    let svc =
-        format!("svc :: service(interval) {{\n  every 300ms\n\n  on_run() {{\n{run}  }}\n}}\n");
+    let svc = format!(
+        "svc :: service(interval) {{\n  every 300ms\n\n  on_run(run: afkd.Run) {{\n{run}  }}\n}}\n"
+    );
 
     let dir = dir_with_tree("", &[("grp", &svc)]);
     let daemon = spawn_headless(dir.path(), &[]);
@@ -1424,7 +1425,7 @@ fn top_default_icon_flips_to_warning_on_a_failed_run() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 200ms\n\n  on_run() {\n    $ false\n  }\n}\n",
+            "svc :: service(interval) {\n  every 200ms\n\n  on_run(run: afkd.Run) {\n    $ false\n  }\n}\n",
         )],
     );
 
@@ -1616,7 +1617,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
         "",
         &[(
             "grp",
-            "svc :: service(manual) {\n  on_run() {\n    $ sleep 4\n  }\n}\n",
+            "svc :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolor\n");
@@ -1761,7 +1762,7 @@ holder :: service(interval) {
 
   queue heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 6
   }
 }
@@ -1771,7 +1772,7 @@ waiter :: service(interval) {
 
   queue heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 4
   }
 }
@@ -1911,7 +1912,7 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
         "",
         &[(
             "grp",
-            "svc :: service(manual) {\n  on_run() {\n    $ sleep 4\n  }\n}\n",
+            "svc :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolour\n");
@@ -2009,7 +2010,7 @@ fn top_default_icon_grows_the_diamond_while_a_run_executes() {
         "",
         &[(
             "grp",
-            "svc :: service(manual) {\n  on_run() {\n    $ sleep 4; false\n  }\n}\n",
+            "svc :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ sleep 4; false\n  }\n}\n",
         )],
     );
 
@@ -2220,7 +2221,7 @@ render :: service(interval) {
 
   queue heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -2231,7 +2232,7 @@ encode :: service(interval) {
   queue     heavy
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -2241,7 +2242,7 @@ archive :: service(interval) {
 
   queue bulk
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -2597,7 +2598,7 @@ holder :: service(interval) {
 
   queue heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 6
   }
 }
@@ -2607,7 +2608,7 @@ waiter :: service(interval) {
 
   queue heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 4
   }
 }
@@ -2823,7 +2824,7 @@ holder :: service(interval) {{
 
   queue heavy
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ sleep 10
   }}
 }}
@@ -2835,7 +2836,7 @@ waiter :: service(inbox) {{
   work_dir "{root}"
   queue    heavy
 
-  on_run() {{
+  on_run(run: afkd.Run, item: inbox.Item) {{
     $ true
   }}
 }}
@@ -3064,7 +3065,7 @@ triage :: service(inbox) {{
 
   work_dir "{root}"
 
-  on_run() {{
+  on_run(run: afkd.Run, item: inbox.Item) {{
     $ sleep 4
   }}
 }}
@@ -3192,7 +3193,7 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         &[(
             "grp",
             r#"svc :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo ALIVE''MARK
   }
 }
@@ -3319,7 +3320,7 @@ fn top_last_activity_survives_a_daemon_restart() {
         &[(
             "grp",
             r#"svc :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo ALIVE''MARK
   }
 }
@@ -3428,7 +3429,7 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
         &[(
             "grp",
             r#"svc :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo COLD''OUT; false
   }
 }
@@ -3550,7 +3551,7 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
       $ echo NEVER
     }
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo RUNLEAF''MARK; false
   }
 }
@@ -3673,7 +3674,7 @@ fn wedged_busy_daemon_with(
         &[(
             "grp",
             &format!(
-                "{grp_extra}\nbusy :: service(manual) {{\n  on_run() {{\n{run_body}  }}\n}}\n"
+                "{grp_extra}\nbusy :: service(manual) {{\n  on_run(run: afkd.Run) {{\n{run_body}  }}\n}}\n"
             ),
         )],
     );
@@ -4184,7 +4185,7 @@ fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
             r#"svc :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo FAI''LOUT; false
   }
 }
@@ -4825,7 +4826,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
   on_start() {
     $ touch a.marker
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -4860,7 +4861,7 @@ fn top_ctrl_r_reloads_the_daemon_config() {
   on_start() {
     $ touch a.marker
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -4871,7 +4872,7 @@ b :: service(interval) {
   on_start() {
     $ touch b.marker
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -5192,7 +5193,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
             r#"victim :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo adopted
   }
 }
@@ -5200,7 +5201,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 keep :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -5292,7 +5293,7 @@ fn top_late_attach_snapshots_a_stale_service() {
             r#"victim :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo adopted
   }
 }
@@ -5300,7 +5301,7 @@ fn top_late_attach_snapshots_a_stale_service() {
 keep :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -5354,7 +5355,7 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
             r#"keep :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -5364,7 +5365,7 @@ ghost :: service(interval) {
 
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -5908,7 +5909,7 @@ fn top_keeps_the_selection_bar_across_a_daemon_restart() {
 
   icon "🈶"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -5918,7 +5919,7 @@ cafe_nee_sync :: service(interval) {
 
   icon "☕"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -5926,7 +5927,7 @@ cafe_nee_sync :: service(interval) {
 a_very_long_service_name_that_fills_the_row :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -6036,7 +6037,7 @@ fn top_keeps_the_selection_bar_on_a_connected_drain() {
 
   icon "🈶"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -6046,7 +6047,7 @@ cafe_nee_sync_service :: service(interval) {
 
   icon "☕"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -6278,7 +6279,7 @@ fn top_trigger_key_runs_a_none_service_once() {
         &[(
             "grp",
             r#"svc :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo ran >> runs.log
   }
 }
@@ -6353,13 +6354,13 @@ fn top_group_t_confirms_then_runs_every_member() {
         &[(
             "grp",
             r#"svc_one :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo ran >> svc_one.log
   }
 }
 
 svc_two :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo ran >> svc_two.log
   }
 }
@@ -6453,7 +6454,7 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         &[(
             "grp",
             r#"wedged :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cat wedge.fifo
   }
 }
@@ -6636,7 +6637,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
   instances auto
   icon      "🈶"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 3
   }
 }
@@ -6644,7 +6645,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
 zulu :: service(interval) {
   every 9m
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -7218,7 +7219,7 @@ fn top_open_peek_renders_a_ran_nodes_activity_in_band() {
 svc :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     pulse()
   }
 }
@@ -7286,7 +7287,7 @@ outer :: proc() {
 svc :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     outer()
   }
 }
@@ -7356,7 +7357,7 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
 svc :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f ran.marker").ok {
       deep()
     }
@@ -7445,7 +7446,7 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
 svc :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     greet()
   }
 }
@@ -7513,7 +7514,7 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
 svc :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     silent()
   }
 }
@@ -7564,7 +7565,7 @@ fn top_reattach_mid_drain_still_reads_quitting() {
             r#"svc :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -7639,7 +7640,7 @@ fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
   // moment either client attaches.
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -7753,7 +7754,7 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
   // drained service's badge row is on the grid the moment the client attaches.
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -7876,7 +7877,7 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
   // collapsed group header) and the footer under test is the service-row one.
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -8035,7 +8036,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
             r#"worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f worker.running").ok {
       $ touch worker.running
       $ until [ -f RELEASE ]; do sleep 0.05; done
@@ -8046,7 +8047,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
 stopper :: service(interval) {
   every 150ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f stopper.started").ok {
       $ touch stopper.started
       $ until [ -f worker.running ]; do sleep 0.05; done
@@ -8140,7 +8141,7 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
             r#"worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f worker.running").ok {
       $ touch worker.running
       $ until [ -f RELEASE ]; do sleep 0.05; done
@@ -8210,7 +8211,7 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
   on_start() {
     $ while [ -f HOLD_INIT ]; do sleep 0.05; done
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f worker.running").ok {
       $ touch worker.running
       $ until [ -f RELEASE ]; do sleep 0.05; done
@@ -8321,7 +8322,7 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
         &[(
             "grp",
             r#"wedged :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ cat wedge.fifo
   }
 }
@@ -8445,7 +8446,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
     $ until [ -f RELEASE ]; do sleep 0.05; done
     $ test ! -f FAIL
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -8596,7 +8597,7 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
         &[(
             "grp",
             r#"svc :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 1; test ! -f FAIL
   }
 }
@@ -8791,7 +8792,7 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
   match    [ "**/*.md" ]
   debounce 50ms
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ true
   }
 }
@@ -8844,7 +8845,7 @@ const QUEUE_MAIN: &str = r#"b :: service(interval) {
   queue    ops.heavy
   priority high
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -8852,7 +8853,7 @@ const QUEUE_MAIN: &str = r#"b :: service(interval) {
 loner :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -8867,7 +8868,7 @@ a :: service(interval) {
 
   queue heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -8969,7 +8970,7 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
         &[(
             "grp",
             r#"svc :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 2
   }
 }
@@ -9052,7 +9053,7 @@ fn top_late_attach_shows_the_true_state_dwell() {
 
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -9149,7 +9150,7 @@ fn top_folds_a_run_tree_from_the_wire() {
 svc :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     wf()
   }
 }
@@ -9271,7 +9272,7 @@ fn top_snapshot_carries_a_next_run_for_an_armed_interval_but_not_a_parked_one() 
             r#"armed :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -9281,7 +9282,7 @@ parked :: service(interval) {
 
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -9416,7 +9417,7 @@ wf :: proc() {
 svc :: service(interval) {
   every 300ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     wf()
   }
 }
@@ -9501,7 +9502,7 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
 alpha :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     pulse()
   }
 }
@@ -9509,7 +9510,7 @@ alpha :: service(interval) {
 beta :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -9606,7 +9607,7 @@ fn top_b_lenses_the_board_to_the_busy_services() {
         r#"slow :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 6
   }
 }
@@ -9614,7 +9615,7 @@ fn top_b_lenses_the_board_to_the_busy_services() {
 quiet :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -9742,7 +9743,7 @@ holder :: service(interval) {{
 
   queue heavy
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ sleep 8
   }}
 }}
@@ -9754,7 +9755,7 @@ waiter :: service(inbox) {{
   work_dir "{root}"
   queue    heavy
 
-  on_run() {{
+  on_run(run: afkd.Run, item: inbox.Item) {{
     $ true
   }}
 }}
@@ -9765,7 +9766,7 @@ alarm :: service(interval) {{
   on_start() {{
     $ test -f never-written
   }}
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ true
   }}
 }}

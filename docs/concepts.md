@@ -26,7 +26,7 @@ nightly_report :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./build-report.sh
   }
 }
@@ -223,7 +223,7 @@ weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
   at       [ "06:00" ]
   days     [ mon ]
-  on_run() {
+  on_run(run: afkd.Run) {
     git.fetch("origin", "main")
     bump()
   }

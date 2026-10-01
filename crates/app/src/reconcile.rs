@@ -616,7 +616,7 @@ mod tests {
     /// line ending in a newline). It sets no `every`, so no declared duration differs
     /// between the raw and the canonical config a stash compares.
     fn service(name: &str, settings: &str, cmd: &str) -> String {
-        format!("{name} :: service(interval) {{\n{settings}  on_run() {{\n    $ {cmd}\n  }}\n}}\n")
+        format!("{name} :: service(interval) {{\n{settings}  on_run(run: afkd.Run) {{\n    $ {cmd}\n  }}\n}}\n")
     }
 
     /// The one-file program holding `services`.

@@ -1026,18 +1026,18 @@ impl Shape {
         };
         match self {
             Shape::Complete => Unit::Fence(fence(
-                "doc :: service(manual) {\n  on_run() {\n    frobnicate()\n  }\n}\n",
+                "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
                 None,
             )),
             Shape::Decl => Unit::Fence(fence(
-                "doc :: service(manual) {\n  frobnicate true\n  on_run() { }\n}\n",
+                "doc :: service(manual) {\n  frobnicate true\n  on_run(run: afkd.Run) { }\n}\n",
                 None,
             )),
             Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
             Shape::File => Unit::Tree(vec![
                 fence("import \"tools\"\n", Some(ENTRY_FILE)),
                 fence(
-                    "nightly :: service(manual) {\n  on_run() {\n    frobnicate()\n  }\n}\n",
+                    "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
                     Some("tools/tools.afkd"),
                 ),
             ]),
@@ -1679,7 +1679,9 @@ fn frame_definitions(block: &str) -> String {
                     "set_slots" | "reset_slots" => (name, format!("{name} :: queue\n")),
                     "start" | "stop" | "restart" | "run" if name != "self" => (
                         name,
-                        format!("{name} :: service(manual) {{\n  on_run() {{ }}\n}}\n"),
+                        format!(
+                            "{name} :: service(manual) {{\n  on_run(run: afkd.Run) {{ }}\n}}\n"
+                        ),
                     ),
                     _ => continue,
                 }
@@ -1717,7 +1719,7 @@ fn wrapped(shape: Shape, block: &str) -> String {
         }
         Shape::Decl => format!("{}{body}\n", frame()),
         Shape::Steps => format!(
-            "{}doc :: service(manual) {{\n  on_run(run) {{\n{body}\n  }}\n}}\n",
+            "{}doc :: service(manual) {{\n  on_run(run: afkd.Run) {{\n{body}\n  }}\n}}\n",
             frame()
         ),
         Shape::File | Shape::Companion | Shape::Top => {
@@ -2300,7 +2302,7 @@ watchdog :: service(interval) {
   sandbox  repo_only
   queue    heavy
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     ship_task(run)
     dest := Target{ heavy: "媒体", path: REPO }
     $ echo #{dest.path}
@@ -2314,7 +2316,7 @@ watchdog :: service(interval) {
 
 api_server :: service(interval) {
   every 30s
-  on_run() {
+  on_run(run: afkd.Run) {
     $ curl -fsS http://localhost:8080/health
   }
 }
@@ -2434,7 +2436,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
 
     // The same kind of reference inside a complete fence gets nothing — the fence stands
     // alone.
-    let complete = "doc :: service(manual) {\n  on_run() {\n    ghost <- \"p\"\n  \
+    let complete = "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n    ghost <- \"p\"\n  \
                     }\n}\n";
     let text = wrapped(Shape::Complete, complete);
     assert_eq!(
@@ -2462,7 +2464,7 @@ GREETING :: "héllo — 世界 ✓"
 ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo #{GREETING}
   }
 }
@@ -2476,8 +2478,8 @@ name :: service(<kind>) { <settings and slots> }
 
 <!-- validate: decl each -->
 ```conf
-nightly :: service(interval) { every 24h; catch_up true; on_run() { } }
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run() { } }
+nightly :: service(interval) { every 24h; catch_up true; on_run(run: afkd.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: afkd.Run) { } }
 ```
 
 ```conf
@@ -2812,7 +2814,7 @@ The `tools` package is a directory of its own:
 // ツール: a nightly job in its own package.
 nightly :: service(interval) {
   every 24h
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo tools ran
   }
 }
@@ -2910,7 +2912,7 @@ fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
     // `each` splits on lines, which is sound only while every alternative is one
     // line — so a fence whose lines are halves of a multi-line alternative fails rather
     // than being split into fragments the binary would reject for the wrong reason.
-    let split = "nightly :: service(interval) {\n  every 1h; on_run() { }\n}\n";
+    let split = "nightly :: service(interval) {\n  every 1h; on_run(run: afkd.Run) { }\n}\n";
     let Err(err) = each_alternatives(split) else {
         panic!("a multi-line alternative must be rejected, not split into fragments");
     };
@@ -2943,7 +2945,8 @@ fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
     // The failure message is the only place a reader learns *which* block broke and
     // *what* the binary actually saw — and it appears only when something is already
     // failing, so it is built as a pure formatter and asserted here rather than hoped for.
-    let block = "nightly :: service(interval) { every 24h; catch_up yes; on_run() { } }\n";
+    let block =
+        "nightly :: service(interval) { every 24h; catch_up yes; on_run(run: afkd.Run) { } }\n";
     let text = wrapped(Shape::Decl, block);
     let message = snippet_failure(
         "docs/configuration.md:649",
@@ -4269,7 +4272,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 0 — a valid config validates, and says so on stdout.
     let good = dir_with_config(
         "nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run() {\n    $ true\n  }\n}\n",
+         on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
     );
     let out = run_subcommand(good.path(), "validate");
     assert!(
@@ -4291,7 +4294,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 1 — a config that does not construct, and a daemon that is not there.
     let bad = dir_with_config(
         "broken :: service(interval) {\n  every     1h\n  autostart mabye\n\n  \
-         on_run() {\n    $ true\n  }\n}\n",
+         on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
     );
     record(
         run_subcommand(bad.path(), "validate").status.code(),
@@ -4321,7 +4324,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     let needs_a_worker = dir_with_config(
         "reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run() {\n    reviewer <- \"review\"\n  }\n}\n",
+         on_run(run: afkd.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");
     let out = run_subcommand_with_env(
@@ -4345,7 +4348,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
         r#"worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 30
     }

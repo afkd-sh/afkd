@@ -137,7 +137,7 @@ for i in 0..<3 {
 
 develop :: service(manual) {
   queue shared.develp
-  on_run() {
+  on_run(run: afkd.Run) {
     daemon.run(hooks.blgo)
     daemon.run(hooks.shop)
     daemon.run(hooks[repo_name()])
@@ -261,7 +261,7 @@ import "@test/kanban"
 
 develop :: service(kanban) {
   queue shared.develop
-  on_claim() { kanban.move_to("In Progress", at=top) }
+  on_claim(run: afkd.Run, card: kanban.Card) { kanban.move_to("In Progress", at=top) }
 }
 "#,
         ),
@@ -271,7 +271,7 @@ develop :: service(kanban) {
 
 discuss :: service(kanban) {
   queue shared.develop
-  on_run() { kanban.comment("hi") }
+  on_run(run: afkd.Run, card: kanban.Card) { kanban.comment("hi") }
 }
 reviewer :: agent(kanban.fast) { }
 "#,
@@ -295,9 +295,13 @@ apps/b.afkd:4:9: error: unknown name "shared"
   queue shared.develop
         ^^^^^^
   hint: package shared is not imported in this file: add import "shared"
-apps/b.afkd:5:14: error: unknown name "kanban"
-  on_run() { kanban.comment("hi") }
-             ^^^^^^
+apps/b.afkd:5:31: error: unknown type "kanban.Card"
+  on_run(run: afkd.Run, card: kanban.Card) { kanban.comment("hi") }
+                              ^^^^^^^^^^^
+  hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
+apps/b.afkd:5:46: error: unknown name "kanban"
+  on_run(run: afkd.Run, card: kanban.Card) { kanban.comment("hi") }
+                                             ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
 apps/b.afkd:7:19: error: unknown agent kind "kanban.fast"
 reviewer :: agent(kanban.fast) { }
@@ -664,7 +668,7 @@ import "shared"
 import "@test/kanban"
 import "@acme/kanban"
 
-develop :: service(kanban) { on_run() { kanban.move_to("Review", at=top) } }
+develop :: service(kanban) { on_run(run: afkd.Run, card: kanban.Card) { kanban.move_to("Review", at=top) } }
 "#,
         ),
         (
@@ -674,7 +678,7 @@ import "@test/kanban"
 import "@acme/kanban" as acme_kanban
 
 review :: service(acme_kanban.pr) {
-  on_run() {
+  on_run(run: afkd.Run, pr: acme_kanban.Pull_Request) {
     acme_kanban.comment("hi")
     kanban.comment("hi")
   }

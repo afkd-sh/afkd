@@ -90,7 +90,7 @@ label :: proc() -> string {
 }
 
 nightly :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     return 1
   }
 }
@@ -161,7 +161,7 @@ defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir
 apps/params.afkd:10:85: error: unknown name "run"
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                                                                     ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
 apps/params.afkd:6:50: error: positional parameter force follows a named-only one
 ship :: proc(target: string, ~dry: bool = false, force: bool) { }
                                                  ^^^^^

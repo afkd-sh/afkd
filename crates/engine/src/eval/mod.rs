@@ -99,7 +99,7 @@
 //!   declare, and a value read where no trigger of its plugin runs, fail the run.
 //! - **A slot is passed its run's data by position** (§12.6, [`slot`]): `run`, then the
 //!   payload its trigger stamped, then the outcome after the run, bound to the names the
-//!   slot's head gives a prefix of them. A base `on_start()`/`on_stop()` names none, so it
+//!   slot's head gives them. A base `on_start()`/`on_stop()` names none, so it
 //!   binds nothing whatever the context carries.
 //! - **`run`** is an `afkd.Run` built from the slot's context: `scratch_dir` its scratch
 //!   dir, and `id` that dir's name, the leaf `@{run:name}` renders and `afkd runs` lists.

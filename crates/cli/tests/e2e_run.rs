@@ -36,7 +36,7 @@ fn interval_service_performs_observable_work() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -61,7 +61,7 @@ fn for_runs_its_body_exactly_n_times() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<3 {
         $ echo x >> count.txt
@@ -90,7 +90,7 @@ fn parallel_runs_all_branches_then_joins() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       parallel {
         $ echo a > a.txt
@@ -126,7 +126,7 @@ fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f before.txt").ok {
       $ echo before > before.txt
       $ false
@@ -162,7 +162,7 @@ fn sleep_wakes_promptly_on_graceful_interrupt() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch parked.marker
     sleep(1h)
   }
@@ -230,7 +230,7 @@ worker :: service(daily) {
   at       [ "13:00" ]
   timezone "UTC"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -267,7 +267,7 @@ worker :: service(hourly) {
   at       [ ":00" ]
   timezone "UTC"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -312,7 +312,7 @@ worker :: service(monthly) {{
   at       [ "09:00" ]
   timezone "UTC"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ echo ran > result.txt
       $ touch done.marker
@@ -350,7 +350,7 @@ fn break_leaves_a_for_mid_iteration() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<5 {
         $ echo pre >> pre.txt
@@ -436,7 +436,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo outside > outside.txt
       with env.vars({ K: "v" }) {
@@ -562,7 +562,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       with sandbox(locked) {{
         orchestrator()
@@ -628,7 +628,7 @@ fn for_wraps_parallel_each_iteration() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<2 {
         parallel {
@@ -681,7 +681,7 @@ fn for_wraps_worktree_each_iteration() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<2 {
         $ echo x >> count.txt
@@ -732,7 +732,7 @@ fn for_wraps_env_vars_each_iteration() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<2 {
         with env.vars({ K: "v" }) {
@@ -818,7 +818,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       for _ in 0..<2 {{
         with sandbox(locked) {{
@@ -880,7 +880,7 @@ fn parallel_branches_are_for_loops() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       parallel {
         for _ in 0..<3 {
@@ -988,7 +988,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       parallel {{
         with sandbox(pol_a) {{
@@ -1062,7 +1062,7 @@ fn parallel_branches_are_env_scopes() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       parallel {
         with env.vars({ K: "v" }) {
@@ -1127,7 +1127,7 @@ fn a_real_run_writes_a_stamped_per_run_file_log() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo hello-from-the-run
       $ touch done.marker
@@ -1197,7 +1197,7 @@ fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo hello-from-the-run
       parallel {
@@ -1320,7 +1320,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ echo $AFKD_SCRATCH_DIR > {work}/scratch_path.txt
       $ echo trace > $AFKD_SCRATCH_DIR/trace.txt
@@ -1396,7 +1396,7 @@ fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -1454,7 +1454,7 @@ a :: agent(claude) {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -1500,7 +1500,7 @@ fn catch_up_config(setting: &str) -> String {
   timezone "UTC"
   catch_up {setting}
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ echo ran > result.txt
       $ touch done.marker

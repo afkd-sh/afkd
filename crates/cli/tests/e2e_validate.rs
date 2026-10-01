@@ -167,7 +167,12 @@ fn at(haystack: &str, needle: &str) -> usize {
 /// holding `settings` (each line indented two spaces) — the shape most fixtures here share,
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
-    format!("{name} :: service({kind}) {{\n{settings}\n  on_run() {{\n{body}  }}\n}}\n")
+    let on_run = match kind {
+        "fswatch" => "on_run(run: afkd.Run, changes: list[string])",
+        "linear" => "on_run(run: afkd.Run, issue: linear.Issue)",
+        _ => "on_run(run: afkd.Run)",
+    };
+    format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
 }
 
 /// A `daemon.afkd` holding `rest`.
@@ -181,7 +186,7 @@ fn a_package_line_fails_validate() {
     // its directory or not: a self-update to this build refuses a config that kept one.
     let dir = dir_with_config(
         "#!/usr/bin/env afkd\n// 監視: the entry\nimport \"shared\"\n\n\
-         welcome :: service(manual) {\n  on_run() {\n    shared.greet()\n  }\n}\n",
+         welcome :: service(manual) {\n  on_run(run: afkd.Run) {\n    shared.greet()\n  }\n}\n",
     );
     write_sibling(
         dir.path(),
@@ -211,6 +216,50 @@ fn a_package_line_fails_validate() {
         "shared/shared.afkd",
         "greet :: proc() {\n  $ echo hi\n}\n",
     );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+}
+
+#[test]
+fn a_slot_short_of_its_signature_fails_validate() {
+    // A slot writes its kind's whole signature, typed: an untyped parameter and a missing
+    // one are each a load error whose hint is the signature to copy, and a self-update to
+    // this build refuses a config that kept the short form.
+    let short = "\n\nwatch :: service(fswatch) {\n  paths [ \"docs/設計 ノート\" ]\n  \
+                 on_run(run) {\n    $ echo rebuilt in #{run.id} → 本番 ✓\n    $ make docs\n  }\n}\n\n\
+                 tick :: service(interval) {\n  every 1h\n  on_run() {\n    $ echo tick\n  }\n}\n";
+    let dir = dir_with_config(short);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(1),
+        "a short slot is a load error\n{stdout}{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "daemon.afkd:5:10: error: parameter \"run\" of on_run under service(fswatch) has \
+             no type\n  on_run(run) {\n         ^^^\n  \
+             hint: write on_run(run: afkd.Run, changes: list[string])\n"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "daemon.afkd:13:9: error: on_run under service(interval) is missing parameter \
+             \"run\"\n  on_run() {\n        ^^\n  hint: write on_run(run: afkd.Run)\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 2 errors, "), "{stdout}");
+
+    // The control: each slot written as its hint says validates.
+    let full = short
+        .replace(
+            "on_run(run) {",
+            "on_run(run: afkd.Run, changes: list[string]) {",
+        )
+        .replace("on_run() {", "on_run(run: afkd.Run) {");
+    write_sibling(dir.path(), "daemon.afkd", &full);
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
@@ -840,7 +889,7 @@ run_helper :: proc() {
 shared_svc :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     run_helper()
   }
 }

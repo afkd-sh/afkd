@@ -48,7 +48,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run() {
+  on_run(run: afkd.Run) {
     sh("./reindex.sh", timeout=45m)
   }
 }
@@ -61,7 +61,7 @@ builder :: service(fswatch) {
   work_dir "/path/to/repo"
   queue    heavy
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     sh("./build.sh", timeout=10m)
   }
 }
@@ -74,7 +74,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run() {
+  on_run(run: afkd.Run) {
     sh("./ship-hotfix.sh", timeout=10m)
   }
 }

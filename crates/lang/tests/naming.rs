@@ -133,12 +133,12 @@ Builder     :: agent(claude) { }
 repoJail    :: sandbox { }
 HEAVY       :: queue
 nightlyDocs :: service(manual) {
-  on_run(Run) {
+  on_run(Run: afkd.Run) {
     DoThing("nightly")
   }
 }
 review :: service(acmeKanban.card) {
-  on_run(_, card) { }
+  on_run(_: afkd.Run, card: acmeKanban.Card) { }
 }
 
 SITES :: { blog: 1 }
@@ -204,7 +204,7 @@ nightlyDocs :: service(manual) {
 ^^^^^^^^^^^
   hint: rename it to "nightly_docs"
 daemon.afkd:23:10: error: parameter "Run" is not lower_snake
-  on_run(Run) {
+  on_run(Run: afkd.Run) {
          ^^^
   hint: rename it to "run"
 daemon.afkd:32:5: error: loop variable "siteName" is not lower_snake
@@ -237,7 +237,7 @@ KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }
 for key, dir in KEYS {
   hooks[key] :: service(manual) {
     work_dir dir
-    on_run() {
+    on_run(run: afkd.Run) {
       $ make deploy
     }
   }
@@ -252,7 +252,7 @@ b :: agent(claude) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run, card: kanban.Card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     kanban.move_to(card, "Review", at=top)
     daemon.run(hooks.Blog)
     daemon.run(hooks["Web-UI"])

@@ -244,7 +244,7 @@ pub enum Timing {
 pub struct SlotSig {
     /// When it runs.
     pub timing: Timing,
-    /// What it is passed, in order; a slot names a prefix of them.
+    /// What it is passed, in order; a slot names every one.
     pub params: Vec<SlotParam>,
 }
 
@@ -254,10 +254,10 @@ impl SlotSig {
         Self { timing, params }
     }
 
-    /// `key(a, b)`, the slot's head naming every parameter, as a hint writes it.
+    /// `key(a: T, b: U)`, the slot's whole signature, as a hint writes it.
     pub fn head(&self, key: &str) -> String {
-        let names: Vec<&str> = self.params.iter().map(|p| p.name.as_str()).collect();
-        format!("{key}({})", names.join(", "))
+        let params: Vec<String> = self.params.iter().map(SlotParam::shown).collect();
+        format!("{key}({})", params.join(", "))
     }
 
     /// `(a: T, b: U)`, or `none` for a slot passed nothing.
@@ -265,11 +265,7 @@ impl SlotSig {
         if self.params.is_empty() {
             return "none".into();
         }
-        let params: Vec<String> = self
-            .params
-            .iter()
-            .map(|p| format!("{}: {}", p.name, p.ty))
-            .collect();
+        let params: Vec<String> = self.params.iter().map(SlotParam::shown).collect();
         format!("({})", params.join(", "))
     }
 }
@@ -290,6 +286,11 @@ impl SlotParam {
             name: name.into(),
             ty,
         }
+    }
+
+    /// `name: T`, as a slot writes it.
+    pub fn shown(&self) -> String {
+        format!("{}: {}", self.name, self.ty)
     }
 }
 
@@ -711,15 +712,9 @@ pub(crate) trait SettingsCx<'a> {
     fn resolves(&self, name: &str) -> bool;
     /// The hint for bare `name`, which names nothing, where a value of `ty` is wanted.
     fn near(&self, name: &str, ty: &ValueType) -> Option<String>;
-    /// Walks code slot `key`'s statements, with the parameters `written`, or with every
-    /// one `sig` passes when the slot was written without its parentheses.
-    fn code(
-        &mut self,
-        key: &Key,
-        sig: &SlotSig,
-        written: Option<&'a [ast::SlotParam]>,
-        block: &'a Block,
-    );
+    /// Walks code slot `key`'s statements, with the parameters slot `written` declares,
+    /// or with every one `sig` passes when the slot was written without its parentheses.
+    fn code(&mut self, key: &Key, sig: &SlotSig, written: Option<&'a ast::Slot>, block: &'a Block);
     /// Types a value whose key is unknown or misshapen, for its own consistency only.
     fn untyped(&mut self, value: &'a SettingValue);
     /// `(path:line)` for `span`.
@@ -815,7 +810,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
     let name = key.name.as_str();
     match (&key.ty, &setting.value) {
         (ValueType::Slot(sig), SettingValue::Slot(slot)) => {
-            cx.code(key, sig, Some(&slot.params), &slot.body);
+            cx.code(key, sig, Some(slot), &slot.body);
         }
         (ValueType::Slot(sig), SettingValue::Block(block)) => {
             cx.push(
@@ -1588,7 +1583,7 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
         &mut self,
         _key: &Key,
         _sig: &SlotSig,
-        _written: Option<&'a [ast::SlotParam]>,
+        _written: Option<&'a ast::Slot>,
         _block: &'a Block,
     ) {
         // The parser rejects code in a settings file, and no file schema has a slot.
@@ -1784,7 +1779,10 @@ mod tests {
         let pre = SlotSig::new(Timing::PreRun, hook_params(Timing::PreRun, card()));
         let post = SlotSig::new(Timing::PostRun, hook_params(Timing::PostRun, card()));
         assert_eq!(pre.shown(), "(run: afkd.Run, item: kanban.Card)");
-        assert_eq!(post.head("on_done"), "on_done(run, item, outcome)");
+        assert_eq!(
+            post.head("on_done"),
+            "on_done(run: afkd.Run, item: kanban.Card, outcome: afkd.Outcome)"
+        );
         assert_eq!(run_params(None), [SlotParam::new("run", Type::Run)]);
     }
 

@@ -208,7 +208,7 @@ for repo, dir in REPOS {
     secret "hook-#{repo}-secret-long-enough-to-pass-the-length-check"
     listen "127.0.0.1:9000"
     work_dir dir
-    on_run() {
+    on_run(run: afkd.Run, request: afkd.Webhook_Request) {
       $ deploy #{repo} → 本番
     }
   }
@@ -283,7 +283,7 @@ b :: agent(claude) {
 m :: service(monthly) {
   day [ 1, first_mon, last ]
   at  [ "09:00" ]
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -338,7 +338,7 @@ import "@test/kanban"
 
 develop :: service(manual) {
   instances 2
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -349,11 +349,11 @@ groom :: service(kanban) {
   token     "t"
   pick_from "Discussion"
 
-  on_claim(_, card) {
+  on_claim(_: afkd.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=top)
     kanban.move_to(card, "In Progress", at="top")
   }
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     label := env.AFKD_LABEL ?? "ラベル"
     other := env.AFKD_OTHER ?? "d"
     daemon.stop(develop.1)
@@ -491,7 +491,7 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         discusser.settings.get("session"),
         Some(&SettingValue::Word("per_claim".into()))
     );
-    // Each slot names what its kind passes, or a prefix of it.
+    // Each slot names everything its kind passes.
     let slot_params = |settings: &Settings, key: &str| match settings.get(key) {
         Some(SettingValue::Code(code)) => code.slot_params.clone(),
         other => panic!("{key} is not a code slot: {other:?}"),
@@ -504,9 +504,9 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         slot_params(develop, "on_done"),
         named(&["run", "card", "outcome"])
     );
-    assert_eq!(slot_params(develop, "on_run"), named(&["run"]));
+    assert_eq!(slot_params(develop, "on_run"), named(&["run", "card"]));
     let discuss = service(&program, "selfdev.discuss");
-    assert_eq!(slot_params(discuss, "on_run"), named(&[]));
+    assert_eq!(slot_params(discuss, "on_run"), named(&["run", "card"]));
     // A post-run hook reads its outcome and passes its card, both slot parameters.
     let StmtKind::Expr(Expr::Call { args, .. }) = &slot(develop, "on_done")[1].kind else {
         panic!("a call");
@@ -602,7 +602,7 @@ w :: service(fswatch) {
   paths    [ "src" ]
   work_dir "#{BASE}/日本"
   sandbox  jail
-  on_run(run, changes: list[string]) {
+  on_run(run: afkd.Run, changes: list[string]) {
     for c in changes {
       $ echo #{run.id} #{c} → 本番
     }
@@ -708,7 +708,7 @@ AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main" }
 
 site :: service(manual) {
   work_dir AFKD_REPO.path
-  on_run() {
+  on_run(run: afkd.Run) {
     r := Repo{ path: AFKD_REPO.path, branch: "next" }
     $ echo #{r.branch}
   }

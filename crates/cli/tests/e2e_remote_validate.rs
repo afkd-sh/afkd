@@ -51,7 +51,7 @@ const CLEAN_ROOT: &str = r#"idle :: queue {
 }
 
 noop :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -64,7 +64,7 @@ deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -79,7 +79,7 @@ deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     nonexistent_agent_name <- "x"
   }
 }
@@ -286,7 +286,7 @@ fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
         FRAGMENT,
         "\n\nimport \"@local/zed\"\n\n\
          deploy :: service(zed) {\n  repo        \"acme/widgets\"\n  \
-         description \"München — 部署\"\n\n  on_run() {\n    $ true\n  }\n}\n",
+         description \"München — 部署\"\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
     );
 
     let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);

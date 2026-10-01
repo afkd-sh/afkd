@@ -86,7 +86,7 @@ weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
   at       [ "06:00" ]
   days     [ mon ]
-  on_run() {
+  on_run(run: afkd.Run) {
     git.fetch("origin", "main")
     bump()
   }
@@ -125,7 +125,7 @@ welcome :: service(interval) {
     $ echo 'afkd is installed and running. Edit your config (~/.config/afkd/daemon.afkd) to define your own agents and services - see the commented examples in that file.'
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }

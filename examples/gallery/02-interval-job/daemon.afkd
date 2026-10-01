@@ -13,7 +13,7 @@ periodic_cleanup :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/cleanup.sh
   }
 }

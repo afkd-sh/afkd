@@ -57,7 +57,7 @@ jail   :: sandbox {
 open   :: sandbox
 coder  :: agent(claude) { model "opus"; effort high }
 board  :: service(kanban.pr) {
-  on_run(run, pr: kanban.Pull_Request) { task(run, pr) }
+  on_run(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
 ship   :: sandbox(jail)
 retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool {
@@ -95,7 +95,7 @@ coder :: agent(claude)
   model "opus"
   effort high
 board :: service(kanban.pr)
-  on_run(run, pr: kanban.Pull_Request)
+  on_run(run: afkd.Run, pr: kanban.Pull_Request)
     task(run, pr)
 ship :: sandbox(jail)
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool
@@ -144,7 +144,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   }
   extra { paths [ "/x" ] + TRUST }
   unset { }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -170,17 +170,18 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   extra {body}
     paths (["/x"] + TRUST)
   unset {code}
-  on_run()
+  on_run(run: afkd.Run)
     $ make
 "##,
     );
 }
 
 #[test]
-fn a_slot_names_its_parameters_and_may_type_them() {
-    // §12.6: `key(params) { … }`, each parameter bare or with a written type, a
-    // qualified one included; `_` skips one. A key followed by a parenthesized value is
-    // still a value.
+fn a_slot_parses_its_parameters_bare_or_typed() {
+    // §12.6: `key(params) { … }`, each parameter with a written type, a qualified one
+    // included; `_` skips one. The parser also reads a bare or missing one, which the
+    // checker reports with the kind's signature. A key followed by a parenthesized value
+    // is still a value.
     let src = r##"s :: service(kanban) {
   on_claim(run, card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=top)

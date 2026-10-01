@@ -111,7 +111,7 @@ remotes :: proc() -> list[shared.Remote] {
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run(run) {
+  on_run(run: afkd.Run) {
     built := nightly(primary(PROD_FLEET), dry=true)
     $ echo "#{built.path} #{built.branch} #{len(remotes())}"
   }
@@ -239,7 +239,7 @@ for r in REPOS {
 site :: service(daily) {
   at [ "09:00" ]
   work_dir AFKD_REPO.path
-  on_run(run) {
+  on_run(run: afkd.Run) {
     local := AFKD_REPO
     local.checks += [ "cargo doc" ]
     $ echo #{local.path} #{ORIGIN.url} #{PATHS.main}
@@ -280,7 +280,7 @@ build :: proc(repo: Repo) {
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run(run) {
+  on_run(run: afkd.Run) {
     build({ path: "/srv", branch: "main" })
     build({ })
   }

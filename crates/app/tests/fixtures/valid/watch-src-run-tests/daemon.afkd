@@ -12,7 +12,7 @@ test_on_change :: service(fswatch) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ cargo test
   }
 }

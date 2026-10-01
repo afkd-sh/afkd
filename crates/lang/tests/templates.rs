@@ -16,12 +16,12 @@ const SPEC_EXAMPLE: &str = r#"REPOS :: {
 for repo, hook in REPOS {
   hooks[repo] :: service(webhook) {
     secret hook
-    on_run() { daemon.run(develop) }
+    on_run(run: afkd.Run, request: afkd.Webhook_Request) { daemon.run(develop) }
   }
 }
 
 develop :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make deploy
   }
 }

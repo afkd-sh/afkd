@@ -47,7 +47,7 @@ const LUNCHBOX: &str = r#"poster :: agent(claude) {
 develop :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     poster <- "post it"
   }
 }

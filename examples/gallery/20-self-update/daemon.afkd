@@ -23,7 +23,7 @@ afkd_selfupdate :: service(interval) {
 
   work_dir "/path/to/afkd-clone"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     // Only pull when the tracked branch actually moved: compare local HEAD against
     // the remote tip first, so a no-op poll never pulls, installs, or restarts.
     if sh("test \"$(git rev-parse HEAD)\" != \"$(git ls-remote origin master | cut -f1)\"").ok {
@@ -43,7 +43,7 @@ afkd_selfrestart :: service(fswatch) {
 
   // Daemon-wide quit: drain every service on the same path `q` uses, then exit 0. The
   // process manager (`Restart=always`) relaunches afkd into the new binary.
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     daemon.quit()
   }
 }

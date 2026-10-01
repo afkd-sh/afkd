@@ -15,7 +15,7 @@ poll_inbox :: service(hourly) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/check-inbox.sh
   }
 }

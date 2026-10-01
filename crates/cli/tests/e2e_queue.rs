@@ -40,7 +40,7 @@ fn ops(slots: u32) -> String {
 fn holder(body: &str) -> String {
     format!(
         "import \"ops\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
-         on_run() {{\n{body}  }}\n}}\n"
+         on_run(run: afkd.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -153,7 +153,7 @@ fn queue_widen_admits_the_waiting_run_and_records_the_change() {
         r#"waiter :: service(manual) {
   queue ops.heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch admitted.marker
   }
 }
@@ -233,14 +233,14 @@ fn queue_widen_admits_the_waiting_run_and_records_the_change() {
 fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
     let holding = |name: &str| {
         format!(
-            "{name} :: service(manual) {{\n  queue ops.heavy\n\n  on_run() {{\n    \
+            "{name} :: service(manual) {{\n  queue ops.heavy\n\n  on_run(run: afkd.Run) {{\n    \
              $ touch {name}.start\n    $ sleep 3\n    $ touch {name}.end\n  }}\n}}\n"
         )
     };
     let (dir, daemon) = daemon_with(
         &format!(
             "{}\n{}\n{}\ndelta :: service(manual) {{\n  queue ops.heavy\n\n  \
-             on_run() {{\n    $ touch delta.start\n  }}\n}}\n",
+             on_run(run: afkd.Run) {{\n    $ touch delta.start\n  }}\n}}\n",
             holding("alpha"),
             holding("beta"),
             holding("gamma"),
@@ -415,7 +415,7 @@ fn queue_lists_every_lane_once_sorted_with_its_width() {
 waiter :: service(manual) {
   queue ops.heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -423,7 +423,7 @@ waiter :: service(manual) {
 packer :: service(manual) {
   queue build
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -458,7 +458,7 @@ fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
         "",
         &[(
             "lunchbox",
-            "develop :: service(interval) {\n  every 1h\n\n  on_run() {\n    $ true\n  }\n}\n"
+            "develop :: service(interval) {\n  every 1h\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n"
                 .to_string(),
         )],
     );
@@ -976,7 +976,7 @@ media_ingest :: service(interval) {
   queue       ops.heavy
   description "媒体 — ingest"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch ran.marker
   }
 }
@@ -1052,7 +1052,7 @@ media_ingest :: service(manual) {
   queue       ops.heavy
   description "媒体 — ingest"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch ingest.marker
   }
 }
@@ -1060,7 +1060,7 @@ media_ingest :: service(manual) {
 sidecar :: service(manual) {
   queue ops.heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch sidecar.marker
   }
 }

@@ -349,7 +349,7 @@ fn package_identities_name_the_model() {
     write("shared/queues.afkd", "\n\ndevelop :: queue { slots 3 }\n");
     write(
         "apps/develop.afkd",
-        "\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run() {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -384,7 +384,7 @@ groom :: service(kanban) {
   pick_from     "Discussion"
   poll_interval 1m to 3m
 
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -417,16 +417,16 @@ fn trigger_hook_slots_lower_to_the_services_hooks() {
 import "@test/kanban"
 
 groom :: service(kanban) {
-  on_done(run, card, outcome) {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
   }
   board     "https://kanban.example/b/42/看板"
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中", at=top)
     $ echo "claimed #{run.id}"
   }
   pick_from "Discussion"
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -483,10 +483,10 @@ import "@test/kanban"
 groom :: service(kanban) {
   board     "b"
   pick_from "Discussion"
-  on_merged() {
+  on_merged(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ true
   }
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -509,7 +509,7 @@ fn text_the_late_binder_would_misread_is_an_error() {
 
 odd :: service(manual) {
   env { NOTE: "keep @{run:name} literal" }
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -525,7 +525,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "\n\ns :: service(manual) {\n  on_run() {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "\n\ns :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace("\n", "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");

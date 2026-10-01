@@ -38,7 +38,7 @@ worker :: service(interval) {
     $ echo seeded > seed.txt
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       if !fs.is_file("seed.txt") {
         fail "on_start never seeded seed.txt"
@@ -85,7 +85,7 @@ fn second_interrupt_forces_shutdown_of_a_wedged_command() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 30
       $ touch finished.marker
@@ -138,7 +138,7 @@ fn graceful_interrupt_while_idle_drains_to_zero() {
 worker :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch never.marker
   }
 }
@@ -185,7 +185,7 @@ fn one_interrupt_runs_every_services_on_stop_once() {
 alpha :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f alpha.done").ok {
       $ touch alpha.done
     }
@@ -199,7 +199,7 @@ alpha :: service(interval) {
 beta :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f beta.done").ok {
       $ touch beta.done
     }
@@ -276,7 +276,7 @@ fn sh_timeout_faults_the_run_but_the_service_keeps_running() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f slept.marker").ok {
       $ touch slept.marker
       sh("sleep 30", timeout=300ms)
@@ -317,7 +317,7 @@ fn daemon_run_forces_a_run_of_a_manual_service() {
         r#"
 
 target :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo ran >> ran.log
   }
 }
@@ -325,7 +325,7 @@ target :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.run(target)
@@ -353,7 +353,7 @@ fn daemon_stop_self_parks_the_service() {
 parker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo tick >> ticks.log
     daemon.stop(self)
   }
@@ -404,7 +404,7 @@ target :: service(manual) {
     $ touch armed.marker
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -412,7 +412,7 @@ target :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.start(target)
@@ -441,7 +441,7 @@ target :: service(manual) {
     $ echo armed >> inits.log
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -449,7 +449,7 @@ target :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.restart(target)
@@ -506,7 +506,7 @@ fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
         r#"
 
 db :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 
@@ -518,7 +518,7 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(db)
@@ -584,7 +584,7 @@ bosse :: service(interval) {
 
   instances 4
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 
@@ -596,7 +596,7 @@ bosse :: service(interval) {
 deploy :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(bosse)
@@ -663,7 +663,7 @@ fn a_wait_that_times_out_faults_the_statement_and_the_daemon_survives() {
         r#"
 
 db :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 
@@ -675,7 +675,7 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(db, wait=true, timeout=300ms)
@@ -725,7 +725,7 @@ fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
         r#"
 
 quiet :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -737,7 +737,7 @@ keeper :: service(interval) {
     $ echo INITMARK >> boot.log
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -805,7 +805,7 @@ broken :: service(interval) {
     $ false
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch never.marker
   }
 }
@@ -813,7 +813,7 @@ broken :: service(interval) {
 driver :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -863,7 +863,7 @@ probe :: service(interval) {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo probed
       $ touch done.marker
@@ -880,7 +880,7 @@ keeper :: service(manual) {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 
@@ -935,7 +935,7 @@ probe :: service(interval) {
 
   keep_runs on_fail
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ printf '%s\n' "$AFKD_SCRATCH_DIR" >> scratch-paths.txt
     if sh("test ! -f ran.marker").ok {
       $ touch ran.marker
@@ -951,7 +951,7 @@ keeper :: service(manual) {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }

@@ -33,7 +33,7 @@ worker :: service(fswatch) {
   events   [ create, modify ]
   debounce 50ms
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -92,7 +92,7 @@ worker :: service(fswatch) {
   events   [ modify ]
   debounce 50ms
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     if sh("test ! -f done.marker").ok {
       $ echo modified > result.txt
       $ touch done.marker
@@ -148,7 +148,7 @@ worker :: service(fswatch) {
   events   [ create, modify ]
   debounce 50ms
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }

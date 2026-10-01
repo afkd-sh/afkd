@@ -149,18 +149,18 @@ develop :: service(kanban) {
   max_attempts  2
   poll_interval 1m to 3m
 
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=top)
   }
-  on_done(run, card, outcome) {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.move_to(card, "Review", at=top)
     kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
   }
-  on_park(run, card, outcome) {
+  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
   }
-  on_fail(run, card, outcome) {
+  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.move_to(card, "Backlog", at=bottom)
     kanban.add_label(card, "Problem")
   }
@@ -175,7 +175,7 @@ develop :: service(kanban) {
     PNPM_CONFIG_STORE_DIR: PNPM_STORE,
   }
 
-  on_run(run) { task(run) }
+  on_run(run: afkd.Run, card: kanban.Card) { task(run) }
 }
 
 DISCUSS_PROMPT :: ``
@@ -224,5 +224,5 @@ discuss :: service(kanban) {
     GH_TOKEN: GH_TOKEN,
   }
 
-  on_run() { discuss_task() }
+  on_run(run: afkd.Run, card: kanban.Card) { discuss_task() }
 }

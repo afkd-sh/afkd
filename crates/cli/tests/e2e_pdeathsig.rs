@@ -32,7 +32,7 @@ const CONFIG: &str = r#"
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }

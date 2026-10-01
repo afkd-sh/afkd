@@ -20,7 +20,7 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo 起動
   }
 }
@@ -31,7 +31,7 @@ fn every_daemon_call_checks_and_lowers() {
     let src = format!(
         r##"{DECLS}
 upkeep :: service(manual) {{
-  on_run() {{
+  on_run(run: afkd.Run) {{
     r := daemon.start(web)
     daemon.stop(self)
     daemon.restart(web, wait=true, timeout=5m)
@@ -97,7 +97,7 @@ fn old_spellings_are_unknown_and_name_daemon() {
     let src = format!(
         r##"{DECLS}
 upkeep :: service(manual) {{
-  on_run() {{
+  on_run(run: afkd.Run) {{
     svc.start(web)
     svc.stop(web)
     svc.restart(web)
@@ -158,7 +158,7 @@ fn svc_is_an_ordinary_name() {
         r#"
 
 upkeep :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     svc := "web — ウェブ"
     $ echo #{svc}
   }

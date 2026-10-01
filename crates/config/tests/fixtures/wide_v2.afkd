@@ -69,7 +69,7 @@ nightly :: service(monthly) {
     LANG:  "ja_JP.UTF-8",
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make all
   }
 }
@@ -84,7 +84,7 @@ watch :: service(fswatch) {
   queue     light
   instances 3
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ cargo check
   }
 }
@@ -95,7 +95,7 @@ hook :: service(webhook) {
 
   instances auto
 
-  on_run() {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     $ ./deploy.sh
   }
 }
@@ -104,13 +104,13 @@ poll :: service(interval) {
   every    2m to 3m
   catch_up true
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./poll.sh
   }
 }
 
 by_hand :: service(manual) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./release.sh
   }
 }

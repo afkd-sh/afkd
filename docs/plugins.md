@@ -439,7 +439,8 @@ declares `on_run` with no `when`, and every other slot runs `when = "pre"` the r
 `on_claim`, or `"post"` it, like `on_done`. afkd passes a slot its arguments by position,
 so its `param` list is fixed: an `afkd.Run`; then, on a kind that `claims`, the item's
 handle; then, after the run, the `afkd.Outcome`. The names are yours, and a config's slot
-names a prefix of them. Every slot of one kind is passed the same handle type.
+writes every one of them, each with its type. Every slot of one kind is passed the same
+handle type.
 
 **Handles** are the items a plugin hands over, opaque to config code: it reads their
 fields, passes them and compares them, and never builds one. Every handle has `id`, the
@@ -748,10 +749,10 @@ intake :: service(inbox) {
   dir           "#{env.HOME}/inbox/queue"
   poll_interval 5s
 
-  on_run(run, item) {
+  on_run(run: afkd.Run, item: inbox.Item) {
     $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM
   }
-  on_done(run, item, outcome) {
+  on_done(run: afkd.Run, item: inbox.Item, outcome: afkd.Outcome) {
     inbox.archive(item)
     inbox.note("#{item.id} handled in #{run.id}", labels=["triaged"])
   }
@@ -927,7 +928,7 @@ nightly :: service(interval) {
   work_dir "#{env.HOME}/repo"
   every    1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     review := reviewer <- "review the デプロイ notes"
     if !review.ok {
       fail "the review did not finish: #{review.error}"
@@ -1055,7 +1056,7 @@ digest :: service(interval) {
   work_dir "#{env.HOME}/inbox/queue"
   every    1h
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     inbox.note("digest ran in #{run.id}", labels=["digest"])
   }
 }

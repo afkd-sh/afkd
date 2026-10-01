@@ -1324,7 +1324,7 @@ mod tests {
         bosse :: service(interval) {
           every     50ms
           instances auto
-          on_run() {
+          on_run(run: afkd.Run) {
             $ true
           }
         }
@@ -1340,7 +1340,7 @@ mod tests {
           every     1h
           instances auto
           queue     hold
-          on_run() {
+          on_run(run: afkd.Run) {
             $ true
           }
         }
@@ -2022,7 +2022,7 @@ mod tests {
             bosse :: service(interval) {
               every     5m
               instances auto
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -2517,21 +2517,21 @@ mod tests {
 
             alpha :: service(interval) {
               every 1h
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ x
               }
             }
 
             bosse :: service(interval) {
               every 1h; instances auto
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ x
               }
             }
 
             zulu :: service(interval) {
               every 1h
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ x
               }
             }
@@ -2613,14 +2613,14 @@ mod tests {
 
             discuss :: service(manual) {
               instances auto
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
 
             implement :: service(interval) {
               every 1h
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -2632,7 +2632,7 @@ mod tests {
 
             nightly_release :: service(interval) {
               every 1h
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -2883,7 +2883,7 @@ mod tests {
             bosse :: service(interval) {
               every     5m
               instances auto
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -2937,7 +2937,7 @@ mod tests {
             bosse :: service(interval) {
               every     5m
               instances auto
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -2959,14 +2959,14 @@ mod tests {
             bosse :: service(interval) {
               every     50ms
               instances auto
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
 
             other :: service(interval) {
               every 9m
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -2992,7 +2992,7 @@ mod tests {
             bosse :: service(interval) {
               every     50ms
               instances 2
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -3022,7 +3022,7 @@ mod tests {
             bosse :: service(interval) {
               every     5m
               instances auto
-              on_run() {
+              on_run(run: afkd.Run) {
                 $ true
               }
             }
@@ -3066,7 +3066,7 @@ mod tests {
         let h = grown();
         reload_onto(
             &h,
-            "\n\nother :: service(interval) {\n  every 9m\n  on_run() {\n    $ true\n  }\n}\n",
+            "\n\nother :: service(interval) {\n  every 9m\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         h.autoscale.tick();
         assert_eq!(h.drain(), vec!["Stop:bosse.1".to_string()]);
@@ -3088,7 +3088,7 @@ mod tests {
         // The fresh pool's `taken` is pre-loaded from the running set and the new config.
         let h = Harness::new(
             "\n\nbosse :: service(interval) {\n  every 50ms\n  instances 2\n  \
-             on_run() {\n    $ true\n  }\n}\n",
+             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         );
         assert!(h.autoscale.pools().is_empty(), "a fixed count is no pool");
         let new = load_src(POOLED);
@@ -4016,7 +4016,7 @@ mod tests {
                   instances auto
                   queue     hold
                   work_dir  "{work}"
-                  on_run() {{
+                  on_run(run: afkd.Run) {{
                     $ true
                   }}
                 }}

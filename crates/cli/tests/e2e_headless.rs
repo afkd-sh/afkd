@@ -32,7 +32,7 @@ fn guarded_service(name: &str) -> String {
         r#"{name} :: service(interval) {{
   every 100ms
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f {name}.marker").ok {{
       $ touch {name}.marker
     }}
@@ -52,7 +52,7 @@ fn counting_service(name: &str, file: &str) -> String {
         r#"{name} :: service(interval) {{
   every 100ms
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ echo ran >> {file}
   }}
 }}
@@ -183,7 +183,7 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
     $ touch init-$AFKD_INSTANCE.marker
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 3
   }
 }
@@ -285,7 +285,7 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
   dir           "{inbox}"
   poll_interval 5m
 
-  on_run() {{
+  on_run(run: afkd.Run, item: inbox.Item) {{
     $ sleep 8
   }}
 }}
@@ -532,7 +532,7 @@ fn a_daemon_reload_call_reloads_the_config_on_the_next_run() {
     let editing_a = r#"a :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f a.marker").ok {
       $ touch a.marker
       $ cp next.afkd .config/afkd/daemon.afkd
@@ -717,7 +717,7 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
   every     100ms
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f b.v1").ok {
       $ touch b.v1
     }
@@ -733,7 +733,7 @@ c :: service(interval) {
     $ false
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f c.v1").ok {
       $ touch c.v1
     }
@@ -753,7 +753,7 @@ c :: service(interval) {
   every     100ms
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f b.v2").ok {
       $ touch b.v2
     }
@@ -768,7 +768,7 @@ c :: service(interval) {
     $ touch c.init2
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f c.v2").ok {
       $ touch c.v2
     }
@@ -931,7 +931,7 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
   {icon_line}
   every {every}
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ echo ran >> {runs}
   }}
 }}
@@ -1120,7 +1120,7 @@ fn a_run_on_a_staged_running_service_runs_its_live_recipe() {
             r#"
 
 discuss :: service(manual) {{
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ echo {generation} >> {runs}
   }}
 }}
@@ -1323,7 +1323,7 @@ b :: service(interval) {{
   every     100ms
   autostart false
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ echo ran >> b.runs
   }}
 }}
@@ -1524,7 +1524,7 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
 demo :: service(interval) {
   every 150ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     fixer <- "fix the bug"
     $ touch ran.marker
   }
@@ -1667,7 +1667,7 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
   every 100ms
   queue ops.heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch waiter.ran; if [ -f holder.begin ] && [ ! -f holder.end ]; then echo overlap >> overlap.log; fi
   }
 }
@@ -1685,7 +1685,7 @@ holder :: service(interval) {
   every 100ms
   queue heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ touch holder.begin; sleep 1; touch holder.end
   }
 }
@@ -1777,7 +1777,7 @@ fn parked_service(name: &str) -> String {
   every     100ms
   autostart false
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f {name}.marker").ok {{
       $ touch {name}.marker
     }}
@@ -1895,7 +1895,7 @@ fn log_format_json_emits_one_json_object_per_line() {
         r#"demo :: service(interval) {
   every 150ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo hello
     $ touch ran.marker
   }
@@ -1995,7 +1995,7 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
 stada_cafe :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo 'bänke — 全角' ; touch done.marker
     }
@@ -2325,7 +2325,7 @@ fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
         r#"a :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo LOG-ON-THE-WIRE
   }
 }
@@ -2599,7 +2599,7 @@ fn a_daemon_quit_call_drains_and_exits_zero() {
         r#"r :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f ran.marker").ok {
       $ touch ran.marker
       daemon.quit()
@@ -2671,7 +2671,7 @@ fn dropping_the_guard_takes_the_daemons_children_with_it() {
         r#"worker :: service(interval) {
   every 200ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 300

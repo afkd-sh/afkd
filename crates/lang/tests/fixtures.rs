@@ -151,7 +151,7 @@ fn the_complete_example_parses_clean() {
         .iter()
         .map(|p| (p.name.name.as_str(), p.ty.is_some()))
         .collect();
-    assert_eq!(params, [("run", false), ("card", false)]);
+    assert_eq!(params, [("run", true), ("card", true)]);
     assert_eq!(on_claim.body.stmts.len(), 2);
     assert!(on_claim
         .body
@@ -245,21 +245,21 @@ fn the_complete_example_reads_as_written() {
         .collect();
     assert_eq!(
         hooks,
-        r##"  on_claim(run, card)
+        r##"  on_claim(run: afkd.Run, card: kanban.Card)
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=top)
-  on_done(run, card, outcome)
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     kanban.move_to(card, "Review", at=top)
     kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
-  on_park(run, card, outcome)
+  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
-  on_fail(run, card, outcome)
+  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     kanban.move_to(card, "Backlog", at=bottom)
     kanban.add_label(card, "Problem")
 "##
     );
     assert!(
-        develop.ends_with("  on_run(run)\n    task(run)\n"),
+        develop.ends_with("  on_run(run: afkd.Run, card: kanban.Card)\n    task(run)\n"),
         "{develop}"
     );
 }

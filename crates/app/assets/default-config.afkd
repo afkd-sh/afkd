@@ -52,7 +52,7 @@ welcome :: service(interval) {
   }
 
   // `on_run` runs once per run: here, the hourly heartbeat.
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }
@@ -148,8 +148,8 @@ welcome :: service(interval) {
 // ===========================================================================
 // SERVICES - a service binds a trigger + up to three code slots: `on_start` (once
 // at start), `on_run` (each run) and `on_stop` (once at stop). Every slot is written
-// with parentheses; a run slot may name what its trigger kind passes it, such as
-// `on_run(run)` for the run itself. The trigger kind is named in the header and its
+// with parentheses and writes its whole signature: every parameter its trigger kind
+// passes, typed, such as `on_run(run: afkd.Run)` for the run itself. The trigger kind is named in the header and its
 // settings sit flat in the block. One service per trigger kind follows, as a complete
 // reference.
 // ===========================================================================
@@ -169,7 +169,7 @@ welcome :: service(interval) {
 //     }
 //   }
 //
-//   on_run() {
+//   on_run(run: afkd.Run) {
 //     ship_task("docs/TODO.md")
 //   }
 //
@@ -188,7 +188,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run() {
+//   on_run(run: afkd.Run) {
 //     reviewer <- "Summarize what changed since the last run and flag anything urgent."
 //   }
 // }
@@ -201,7 +201,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run() {
+//   on_run(run: afkd.Run) {
 //     $ ./scripts/check-inbox.sh
 //   }
 // }
@@ -214,7 +214,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run() {
+//   on_run(run: afkd.Run) {
 //     $ ./scripts/reconcile.sh
 //   }
 // }
@@ -232,7 +232,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run() {
+//   on_run(run: afkd.Run, changes: list[string]) {
 //     $ make docs
 //   }
 // }
@@ -245,7 +245,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run() {
+//   on_run(run: afkd.Run, request: afkd.Webhook_Request) {
 //     $ ./scripts/deploy.sh
 //   }
 // }
@@ -256,7 +256,7 @@ welcome :: service(interval) {
 // deploy :: service(manual) {
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run() {
+//   on_run(run: afkd.Run) {
 //     $ ./scripts/deploy.sh
 //   }
 // }

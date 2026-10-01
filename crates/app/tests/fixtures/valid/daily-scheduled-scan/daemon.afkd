@@ -16,7 +16,7 @@ scheduled_scan :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/refresh-rules.sh
     scanner <- "Run the scan, then review the findings and write up the high-severity ones."
   }

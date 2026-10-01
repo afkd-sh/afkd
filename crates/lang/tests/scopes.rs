@@ -180,7 +180,7 @@ wrapped :: service(manual) {
       $ make setup
     }
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     with sandbox(jail) {
       $ make
     }
@@ -194,12 +194,12 @@ overlaid :: service(kanban) {
       $ make setup
     }
   }
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make
     }
   }
-  on_done() {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make report
     }
@@ -210,7 +210,7 @@ partial :: service(manual) {
   on_start() {
     $ make setup
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     with sandbox(jail) {
       $ make
     }
@@ -223,7 +223,7 @@ different :: service(manual) {
       $ make setup
     }
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     with sandbox(cage) {
       $ make
     }

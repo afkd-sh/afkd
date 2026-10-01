@@ -112,7 +112,7 @@ fn free_loopback_port() -> u16 {
 const LUNCHBOX: &str = r#"develop :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 0.05
   }
 }
@@ -120,7 +120,7 @@ const LUNCHBOX: &str = r#"develop :: service(interval) {
 parked :: service(manual) {
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }

@@ -39,7 +39,7 @@ const SVC: &str = "lunchbox.develop";
 const DEVELOP: &str = r#"develop :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -51,7 +51,7 @@ const DEVELOP: &str = r#"develop :: service(interval) {
 const WEDGED: &str = r#"develop :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 30
     }
@@ -267,7 +267,7 @@ fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
     $ test -f ready
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -335,7 +335,7 @@ fn control_run_at_a_stopped_service_declines_promptly() {
         r#"develop :: service(manual) {
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -390,7 +390,7 @@ fn control_start_of_a_slow_init_reports_in_flight_and_exits_zero() {
     $ sleep 45
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -453,7 +453,7 @@ fn control_restart_of_a_live_service_reports_in_flight_and_exits_zero() {
     $ until [ -f GO_INIT ]; do sleep 0.05; done
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; until [ -f GO_RUN ]; do sleep 0.05; done
     }
@@ -724,7 +724,7 @@ fn control_of_a_base_reaches_every_copy_and_a_copy_name_reaches_one() {
   every     1h
   instances 2
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -1079,7 +1079,7 @@ fn a_control_verbs_target_reads_the_same_either_side_of_the_verb() {
   every     1h
   autostart false
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -1275,7 +1275,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
             "lunchbox",
             &format!(
                 "{DEVELOP}\nreview :: service(interval) {{\n  every 1h\n\n  \
-                 on_run() {{\n    $ true\n  }}\n}}\n"
+                 on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
             ),
         )],
     );
@@ -1428,7 +1428,7 @@ fn reload_at_a_draining_daemon_exits_one_naming_the_shutdown() {
         r#"develop :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ sleep 45
   }
 }

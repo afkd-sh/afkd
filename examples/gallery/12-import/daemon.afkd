@@ -18,7 +18,7 @@ nightly_review :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     shared.reviewer <- "Review yesterday's merged commits and flag anything risky."
   }
 }

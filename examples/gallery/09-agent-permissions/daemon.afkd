@@ -35,7 +35,7 @@ implement_and_review :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
     reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
 

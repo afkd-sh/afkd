@@ -756,7 +756,7 @@ develop :: service(interval) {
   every     1h
   instances 3
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }
@@ -765,7 +765,7 @@ bosse :: service(interval) {
   every     1h
   instances 10
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
   }
 }

@@ -1,6 +1,6 @@
 //! Slots take parameters (lang-v2 §12.6, §14.7, amendment §11): every slot is written
-//! with parentheses, the base service's `on_start()` and `on_stop()` take nothing, the
-//! trigger kind gives its run slots their parameters and types, there is no `run`
+//! with parentheses, the base service's `on_start()` and `on_stop()` take nothing, a run
+//! slot writes the whole typed signature its trigger kind gives, there is no `run`
 //! namespace, `self` is lexical, and `session` is `none | per_claim | shared`. Each
 //! load error is a golden of the full §18.1 text a user reads.
 
@@ -50,12 +50,12 @@ cards :: service(kanban) {
   on_done {
     kanban.comment(card, "landed in #{outcome.duration} ✓")
   }
-  on_run() { }
+  on_run(run: afkd.Run, card: kanban.Card) { }
 }
 
 plain :: service(manual) {
   env(run) { }
-  on_run() { }
+  on_run(run: afkd.Run) { }
 }
 "##,
         r##"daemon.afkd:6:3: error: slot "on_start" needs parentheses
@@ -65,11 +65,11 @@ plain :: service(manual) {
 daemon.afkd:9:3: error: slot "on_run" needs parentheses
   on_run {
   ^^^^^^
-  hint: write on_run(run) { … }
+  hint: write on_run(run: afkd.Run) { … }
 daemon.afkd:16:3: error: slot "on_done" needs parentheses
   on_done {
   ^^^^^^^
-  hint: write on_done(run, card, outcome) { … }
+  hint: write on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) { … }
 daemon.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
   env(run) { }
      ^^^^^
@@ -79,6 +79,7 @@ daemon.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
 
 #[test]
 fn a_written_slot_parameter_type_must_match_the_kind() {
+    // A type the resolver already reports as unknown is not a mismatch too.
     assert_slots(
         r##"
 import "@test/kanban"
@@ -90,14 +91,14 @@ nightly :: service(daily) {
 
 cards :: service(kanban) {
   BOARD
-  on_claim(run, card: kanban.Pull_Request) { }
+  on_claim(run: afkd.Run, card: kanban.Pull_Request) { }
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) { }
   on_run(run: afkd.Run, card: kanban.Card) { }
 }
 
 watch :: service(fswatch) {
   paths [ "src" ]
-  on_run(run, changes: list[int]) { }
+  on_run(run: afkd.Run, changes: list[int]) { }
 }
 
 hook :: service(webhook) {
@@ -125,51 +126,148 @@ daemon.afkd:32:15: error: unknown type "board.Card"
 daemon.afkd:6:15: error: parameter "run" of on_run is afkd.Run under service(daily), not string
   on_run(run: string) { }
               ^^^^^^
-  hint: drop the type, or write afkd.Run
-daemon.afkd:11:23: error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request
-  on_claim(run, card: kanban.Pull_Request) { }
-                      ^^^^^^^^^^^^^^^^^^^
-  hint: drop the type, or write kanban.Card
-daemon.afkd:18:24: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
-  on_run(run, changes: list[int]) { }
-                       ^^^^^^^^^
-  hint: drop the type, or write list[string]
+  hint: write on_run(run: afkd.Run)
+daemon.afkd:11:33: error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request
+  on_claim(run: afkd.Run, card: kanban.Pull_Request) { }
+                                ^^^^^^^^^^^^^^^^^^^
+  hint: write on_claim(run: afkd.Run, card: kanban.Card)
+daemon.afkd:18:34: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
+  on_run(run: afkd.Run, changes: list[int]) { }
+                                 ^^^^^^^^^
+  hint: write on_run(run: afkd.Run, changes: list[string])
 "##,
     );
 }
 
 #[test]
 fn a_slot_names_no_more_parameters_than_the_kind_provides() {
+    // `_` skips a parameter, typed like any other.
     assert_slots(
         r##"
 import "@test/kanban"
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_start(run) { }
-  on_run(run, card) { }
+  on_start(run: afkd.Run) { }
+  on_run(run: afkd.Run, card: kanban.Card) { }
 }
 
 cards :: service(kanban) {
   BOARD
-  on_done(run, card, outcome, extra, more) { }
-  on_fail(_, _, outcome) {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome, extra: string, more: int) { }
+  on_fail(_: afkd.Run, _: kanban.Card, outcome: afkd.Outcome) {
     $ echo "#{outcome.error}"
   }
-  on_run() { }
+  on_run(run: afkd.Run, card: kanban.Card) { }
   on_stop() { }
 }
 "##,
         r##"daemon.afkd:6:12: error: too many parameters: on_start gives none
-  on_start(run) { }
-           ^^^
-  hint: on_start and on_stop are not part of a run
-daemon.afkd:7:15: error: too many parameters: on_run under service(daily) gives (run: afkd.Run)
-  on_run(run, card) { }
-              ^^^^
-daemon.afkd:12:31: error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-  on_done(run, card, outcome, extra, more) { }
-                              ^^^^^
+  on_start(run: afkd.Run) { }
+           ^^^^^^^^^^^^^
+  note: on_start and on_stop are not part of a run
+  hint: write on_start()
+daemon.afkd:7:25: error: too many parameters: on_run under service(daily) gives (run: afkd.Run)
+  on_run(run: afkd.Run, card: kanban.Card) { }
+                        ^^^^^^^^^^^^^^^^^
+  hint: write on_run(run: afkd.Run)
+daemon.afkd:12:68: error: too many parameters: on_done under service(kanban) gives (run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome, extra: string, more: int) { }
+                                                                   ^^^^^^^^^^^^^
+  hint: write on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+"##,
+    );
+}
+
+#[test]
+fn a_slot_writes_its_whole_signature() {
+    // Every parameter its kind passes, in order, each with the kind's type, like a proc:
+    // one error per slot, at its first fault, with the signature to copy. The body is
+    // still checked with the kind's parameters, so what it reads does not report again.
+    assert_slots(
+        r##"
+import "@test/kanban"
+
+tick :: service(interval) {
+  every 1h
+  on_run() {
+    $ echo tick
+  }
+}
+
+nightly :: service(daily) {
+  at [ "02:30" ]
+  on_run(run) {
+    $ echo #{run.id} → 本番 ✓
+  }
+}
+
+cards :: service(kanban) {
+  BOARD
+  on_claim(run: afkd.Run) {
+    $ echo claimed in #{run.id}
+  }
+  on_done(run: afkd.Run) {
+    $ echo done #{run.id}
+  }
+  on_park(run, card: kanban.Card) {
+    $ echo parked #{card.title}
+  }
+  on_run(run: afkd.Run, card: kanban.Card) {
+    $ echo #{card.title}
+  }
+}
+
+by_hand :: service(manual) {
+  on_run(run: string) {
+    $ echo #{run.id}
+  }
+}
+
+watch :: service(fswatch) {
+  paths [ "src", "docs/日本 ノート" ]
+  on_run(_, changes: list[string]) {
+    for c in changes {
+      $ echo changed #{c}
+    }
+  }
+}
+
+hook :: service(webhook) {
+  secret "0123456789abcdef0123456789abcdef"
+  on_run(_: afkd.Run, req: afkd.Webhook_Request) {
+    $ echo #{req.method} #{req.path}
+  }
+}
+"##,
+        r##"daemon.afkd:6:9: error: on_run under service(interval) is missing parameter "run"
+  on_run() {
+        ^^
+  hint: write on_run(run: afkd.Run)
+daemon.afkd:13:10: error: parameter "run" of on_run under service(daily) has no type
+  on_run(run) {
+         ^^^
+  hint: write on_run(run: afkd.Run)
+daemon.afkd:20:11: error: on_claim under service(kanban) is missing parameter "card"
+  on_claim(run: afkd.Run) {
+          ^^^^^^^^^^^^^^^
+  hint: write on_claim(run: afkd.Run, card: kanban.Card)
+daemon.afkd:23:10: error: on_done under service(kanban) is missing parameters "card" and "outcome"
+  on_done(run: afkd.Run) {
+         ^^^^^^^^^^^^^^^
+  hint: write on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+daemon.afkd:26:11: error: parameter "run" of on_park under service(kanban) has no type
+  on_park(run, card: kanban.Card) {
+          ^^^
+  hint: write on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+daemon.afkd:35:15: error: parameter "run" of on_run is afkd.Run under service(manual), not string
+  on_run(run: string) {
+              ^^^^^^
+  hint: write on_run(run: afkd.Run)
+daemon.afkd:42:10: error: parameter "_" of on_run under service(fswatch) has no type
+  on_run(_, changes: list[string]) {
+         ^
+  hint: write on_run(run: afkd.Run, changes: list[string])
 "##,
     );
 }
@@ -205,7 +303,7 @@ nightly :: service(daily) {
   work_dir "/srv/runs/#{run.id}"
   env      { CARD: run.claim, LABEL: "日本 ✓" }
   sandbox  jail
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo #{run.id}
   }
   on_stop() {
@@ -220,7 +318,7 @@ SCRATCH :: "#{run.scratch_dir}/cache"
 daemon.afkd:7:13: error: unknown name "run"
   $ touch #{run.scratch_dir}/started
             ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
 daemon.afkd:15:11: error: unknown name "run"
   session run.claim
           ^^^
@@ -237,14 +335,10 @@ daemon.afkd:25:20: error: unknown name "run"
   env      { CARD: run.claim, LABEL: "日本 ✓" }
                    ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
-daemon.afkd:28:14: error: unknown name "run"
-    $ echo #{run.id}
-             ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
 daemon.afkd:31:10: error: unknown name "run"
     keep(run)
          ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
 daemon.afkd:15:11: error: session takes a bare word
   session run.claim
           ^^^^^^^^^
@@ -276,7 +370,7 @@ nightly :: service(daily) {
   at          [ "09:00" ]
   description "#{self.name} — nightly"
   env         { NAME: self.name }
-  on_run(run) {
+  on_run(run: afkd.Run) {
     report(self)
     daemon.stop(self)
   }
@@ -326,7 +420,7 @@ nightly :: service(daily) {
       outer(run)
     }
   }
-  on_run(run) {
+  on_run(run: afkd.Run) {
     plan(run, "run")
     outer(run)
   }
@@ -335,11 +429,11 @@ nightly :: service(daily) {
         r##"daemon.afkd:14:10: error: unknown name "run"
     plan(run, "start")
          ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
 daemon.afkd:18:13: error: unknown name "run"
       outer(run)
             ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run) { … }, and a proc takes it as run: afkd.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
 daemon.afkd:14:5: error: proc "plan" takes an afkd.Run, and on_start has no run
     plan(run, "start")
     ^^^^
@@ -382,7 +476,7 @@ ask :: proc() {
 
 nightly :: service(daily) {
   at [ "09:00" ]
-  on_run() {
+  on_run(run: afkd.Run) {
     ask()
     shared_bot <- "summarise"
     quiet <- "summarise"
@@ -391,14 +485,14 @@ nightly :: service(daily) {
 
 hourly :: service(hourly) {
   at [ ":15" ]
-  on_run() {
+  on_run(run: afkd.Run) {
     groomer <- "again"
   }
 }
 
 cards :: service(kanban) {
   BOARD
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     ask()
     odd <- "x"
   }
@@ -425,7 +519,7 @@ groomer :: agent(claude) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     groomer <- "groom #{run.id}"
   }
 }
@@ -450,7 +544,7 @@ nightly :: service(daily) {
   at       [ "09:00" ]
   work_dir "/srv/リポ/app"
   sandbox  jail
-  on_run(run) {
+  on_run(run: afkd.Run) {
     $ ls #{run.scratch_dir}
   }
 }
@@ -486,15 +580,15 @@ daemon.afkd:6:16: warning: the run's scratch dir is bound automatically
 }
 
 #[test]
-fn slot_parameters_take_their_types_from_the_kind() {
-    // Each parameter reads as its kind's type, whether or not the slot writes it.
+fn slot_parameters_are_typed_as_the_kind_declares() {
+    // Each parameter reads as its kind's type, under the name the slot gives it.
     assert_slots(
         r##"
 import "@test/kanban"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run(run, changes) {
+  on_run(run: afkd.Run, changes: list[string]) {
     for c in changes {
       $ echo #{run.id} changed #{c} in #{run.scratch_dir}
     }
@@ -503,7 +597,7 @@ watch :: service(fswatch) {
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run(run, request) {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     sig := request.headers["X-Hub ✓"] ?? ""
     if request.method == "POST" && sig != "" {
       $ deploy #{request.path} #{request.body}
@@ -513,10 +607,10 @@ hook :: service(webhook) {
 
 cards :: service(kanban) {
   BOARD
-  on_claim(run, card) {
-    kanban.move_to(card, "進行中 🚧", at=top)
+  on_claim(_: afkd.Run, item: kanban.Card) {
+    kanban.move_to(item, "進行中 🚧", at=top)
   }
-  on_done(run, card, outcome) {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration}: #{outcome.ok}")
     if card == card {
       $ echo #{card}
@@ -525,7 +619,7 @@ cards :: service(kanban) {
     cost := run.cost
     why := outcome.eror
   }
-  on_run(run, card) { }
+  on_run(run: afkd.Run, card: kanban.Card) { }
 }
 "##,
         r##"daemon.afkd:31:16: error: cannot interpolate a kanban.Card

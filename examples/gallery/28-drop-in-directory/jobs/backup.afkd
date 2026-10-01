@@ -6,7 +6,7 @@ nightly_backup :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/backup.sh
   }
 }

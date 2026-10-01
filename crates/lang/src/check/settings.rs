@@ -35,7 +35,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{key, param_local, Checker, Code, DeclKey, Local, Owner, Scope, Site, Slot, VALUE};
+use super::{
+    and_list, key, param_local, Checker, Code, DeclKey, Local, Owner, Scope, Site, Slot, VALUE,
+};
 use crate::ast::{
     self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
     StrPart, Trivia, UnaryOp,
@@ -124,13 +126,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         ))
     }
 
-    fn code(
-        &mut self,
-        key: &Key,
-        sig: &SlotSig,
-        written: Option<&'a [ast::SlotParam]>,
-        block: &'a Block,
-    ) {
+    fn code(&mut self, key: &Key, sig: &SlotSig, written: Option<&'a ast::Slot>, block: &'a Block) {
         let slot = self.service.map(|service| {
             self.checker.slots.push(Slot {
                 service: service.decl,
@@ -783,57 +779,86 @@ impl<'a> Checker<'a> {
     }
 
     /// The locals slot `key` declares for its `written` parameters against `sig`, the
-    /// signature trigger kind `kind` gives it (§12.6): each typed by the kind, a written
-    /// type checked against the kind's, and a parameter past the kind's last reported.
+    /// signature trigger kind `kind` gives it (§12.6): each typed by the kind. The slot
+    /// must write the whole signature, every parameter in order with the kind's type; the
+    /// first fault is reported, with the signature to write.
     pub(super) fn slot_params(
         &mut self,
         file: FileId,
         key: &Key,
         sig: &SlotSig,
-        written: &'a [ast::SlotParam],
+        written: &'a ast::Slot,
         kind: Option<&str>,
     ) -> Vec<Local<'a>> {
         let name = key.name.as_str();
         let under = kind.map_or_else(String::new, |kind| format!(" under service({kind})"));
         let mut locals = Vec::new();
-        for (i, param) in written.iter().enumerate() {
+        let mut fault = None;
+        for (i, param) in written.params.iter().enumerate() {
             let Some(given) = sig.params.get(i) else {
-                let diag = if sig.timing == Timing::Base {
-                    Diagnostic::error(
-                        param.span,
-                        format!("too many parameters: {name} gives none"),
-                    )
-                    .hint("on_start and on_stop are not part of a run")
-                } else {
-                    Diagnostic::error(
-                        param.span,
-                        format!("too many parameters: {name}{under} gives {}", sig.shown()),
-                    )
-                };
-                self.push(file, diag);
+                fault.get_or_insert_with(|| {
+                    if sig.timing == Timing::Base {
+                        Diagnostic::error(
+                            param.span,
+                            format!("too many parameters: {name} gives none"),
+                        )
+                        .note("on_start and on_stop are not part of a run")
+                    } else {
+                        Diagnostic::error(
+                            param.span,
+                            format!("too many parameters: {name}{under} gives {}", sig.shown()),
+                        )
+                    }
+                });
                 break;
             };
-            if let Some(ty) = &param.ty {
-                let found = self.written_type(file, ty);
-                let unknown = found == Type::Unknown || given.ty == Type::Unknown;
-                if !unknown && found != given.ty {
-                    let expected = &given.ty;
-                    self.push(
-                        file,
-                        Diagnostic::error(
-                            ty.span,
-                            format!(
-                                "parameter \"{}\" of {name} is {expected}{under}, not {found}",
-                                param.name.name
-                            ),
-                        )
-                        .hint(format!("drop the type, or write {expected}")),
-                    );
+            match &param.ty {
+                None => {
+                    fault.get_or_insert_with(|| {
+                        let message = format!(
+                            "parameter \"{}\" of {name}{under} has no type",
+                            param.name.name
+                        );
+                        Diagnostic::error(param.span, message)
+                    });
+                }
+                Some(ty) => {
+                    let found = self.written_type(file, ty);
+                    let unknown = found == Type::Unknown || given.ty == Type::Unknown;
+                    if !unknown && found != given.ty {
+                        fault.get_or_insert_with(|| {
+                            let message = format!(
+                                "parameter \"{}\" of {name} is {}{under}, not {found}",
+                                param.name.name, given.ty
+                            );
+                            Diagnostic::error(ty.span, message)
+                        });
+                    }
                 }
             }
             if param.name.name != "_" {
                 locals.push(param_local(&param.name, given.ty.clone()));
             }
+        }
+        let missing = sig.params.get(written.params.len()..).unwrap_or_default();
+        if !missing.is_empty() {
+            fault.get_or_insert_with(|| {
+                let names: Vec<String> =
+                    missing.iter().map(|p| format!("\"{}\"", p.name)).collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let noun = if names.len() == 1 {
+                    "parameter"
+                } else {
+                    "parameters"
+                };
+                Diagnostic::error(
+                    written.params_span,
+                    format!("{name}{under} is missing {noun} {}", and_list(&names)),
+                )
+            });
+        }
+        if let Some(diag) = fault {
+            self.push(file, diag.hint(format!("write {}", sig.head(name))));
         }
         locals
     }

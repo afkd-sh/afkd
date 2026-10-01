@@ -11,7 +11,7 @@ acme :: service(interval) {
     "1bad": "value",
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo hi
   }
 }

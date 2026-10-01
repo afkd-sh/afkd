@@ -387,7 +387,7 @@ pub enum SettingValue {
     /// block too, so the checker takes an empty `Block` for an empty map or body where
     /// its schema wants one; a code slot written this way lacks its parentheses.
     Block(Block),
-    /// A code slot: `on_run(run, card) { … }` (lang-v2 §12.6).
+    /// A code slot: `on_run(run: afkd.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
     Slot(Slot),
     /// A nested settings body: `keys { global { quit [ "ctrl-q" ] } }`.
     Body(Body),
@@ -419,13 +419,13 @@ pub struct Slot {
     pub span: Span,
 }
 
-/// A slot parameter: `name` or `name: T`. The trigger kind gives its type; a written
-/// one must match it.
+/// A slot parameter: `name: T`, its type exactly the one the trigger kind gives. The
+/// parser also reads a bare `name`, so the checker can hint the kind's signature.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotParam {
     /// The parameter's name; `_` skips it.
     pub name: Ident,
-    /// Its type, if written.
+    /// Its type; a slot must write one.
     pub ty: Option<Type>,
     /// From the name to the end of the type.
     pub span: Span,

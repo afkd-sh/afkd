@@ -27,7 +27,7 @@ worker :: service(interval) {
   every 100ms
   env   { GREETING: "hello" }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ printf '%s' "$GREETING" > env.txt
       $ touch done.marker
@@ -60,7 +60,7 @@ fn scratch_dir_exported_to_a_command_on_interval() {
 worker :: service(interval) {
   every 100ms
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       $ printf '%s' "$AFKD_SCRATCH_DIR" > scratch.txt
       if sh("test -d \"$AFKD_SCRATCH_DIR\"").ok {
@@ -106,7 +106,7 @@ worker :: service(interval) {
   every 100ms
   env   { GREETING: "service" }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("test ! -f done.marker").ok {
       with env.vars({ GREETING: "step" }) {
         $ printf '%s' "$GREETING" > inside.txt

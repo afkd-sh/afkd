@@ -115,7 +115,7 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
                 r#"develop :: service(interval) {{
   every 1h
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     $ {RUN_CMD}
   }}
 }}

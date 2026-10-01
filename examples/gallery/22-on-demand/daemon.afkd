@@ -18,7 +18,7 @@ maintainer :: agent(claude) {
 reindex_search :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     maintainer <- "Rebuild the search index from scratch and report the new document count."
   }
 }

@@ -10,7 +10,7 @@ health_check :: service(hourly) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if sh("./scripts/health.sh").ok {
       $ ./scripts/record-ok.sh
     }

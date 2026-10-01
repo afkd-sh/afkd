@@ -76,7 +76,7 @@ acme :: service(interval) {
 
   // An issue tracker (a card on a board becomes a run) is a plugin: install it,
   // import it, and name its kind in the header in place of `interval`.
-  on_run() {
+  on_run(run: afkd.Run) {
     ship_task()
   }
 }
@@ -96,7 +96,7 @@ nightly_docs :: service(interval) {
     }
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     agents.codexer <- "Scan the docs/ folder for anything stale and list the fixes."
   }
 
@@ -119,7 +119,7 @@ standup_prep :: service(daily) {
 
   work_dir REPO
 
-  on_run() {
+  on_run(run: afkd.Run) {
     agents.reviewer <- "Summarize what changed since the last run and flag anything urgent."
   }
 }
@@ -135,7 +135,7 @@ poll_inbox :: service(hourly) {
 
   work_dir REPO
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./scripts/check-inbox.sh
   }
 }
@@ -155,7 +155,7 @@ rebuild_docs :: service(fswatch) {
   work_dir REPO
 
   // `changes` is the list of paths that started this run.
-  on_run(run, changes) {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ make docs
   }
 }

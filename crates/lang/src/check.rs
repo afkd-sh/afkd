@@ -32,11 +32,11 @@
 //! - **The running service** (§14.3) is `self`, and in a slot of a service that is not
 //!   templated, that service's own name. `self` is lexical (§12.6): anywhere but a
 //!   service's own slots the resolver reports it, and it is `Unknown` here.
-//! - **Slot parameters (§12.6)** take their types from the slot's signature: the base
-//!   service's `on_start()` and `on_stop()` are passed nothing, and the trigger kind gives
-//!   its run slots theirs. A slot may name a prefix of them; a written type must be the
-//!   kind's. A slot written without parentheses declares none of them, and its unknown
-//!   names are `Unknown`, since the resolver leaves them to the parentheses error.
+//! - **Slot parameters (§12.6)** are the slot's whole signature: the base service's
+//!   `on_start()` and `on_stop()` are passed nothing, and the trigger kind gives its run
+//!   slots theirs. A slot writes every parameter the kind passes, in order, each with the
+//!   kind's type. A slot written without parentheses declares none of them, and its
+//!   unknown names are `Unknown`, since the resolver leaves them to the parentheses error.
 //! - **A proc taking an `afkd.Run`** cannot be called in `on_start` or `on_stop`, which
 //!   are part of no run. That is judged where the call is written: a proc can hold a run
 //!   only when it was given one.

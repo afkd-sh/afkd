@@ -13,7 +13,7 @@ build_pipeline :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     shared.planner <- "Read TODO.md and write a short plan for the next change."
     shared.builder <- "Implement the plan. Keep changes minimal and tested."
   }

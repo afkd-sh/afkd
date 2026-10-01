@@ -209,7 +209,7 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\n\n\nhello :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
+    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\n\n\nhello :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
@@ -257,7 +257,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
-                "\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run() {\n    sya()\n  }\n}\n",
+                "\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: afkd.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
         let (outcome, _) = collecting(&broken, &providers);
@@ -495,10 +495,10 @@ develop :: service(kanban) {
   review_lst   "Ready — 準備"
   discuss_with nobody
   settle       10s to 20s
-  on_claim(run, card, outcome) {
+  on_claim(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ echo "claimed #{card.title}"
   }
-  on_run() {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -513,13 +513,13 @@ import "@local/legacy"
 
 stray :: service(kanban.pr) {
   repo "acme/web"
-  on_run() {
+  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }
 
 old :: service(legacy) {
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make
   }
 }
@@ -547,9 +547,10 @@ board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s to 20s
                ^^^^^^^^^^
   hint: write one duration
-board/cards.afkd:9:23: error: too many parameters: on_claim under service(kanban) gives (run: afkd.Run, card: kanban.Card)
-  on_claim(run, card, outcome) {
-                      ^^^^^^^
+board/cards.afkd:9:46: error: too many parameters: on_claim under service(kanban) gives (run: afkd.Run, card: kanban.Card)
+  on_claim(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+                                             ^^^^^^^^^^^^^^^^^^^^^
+  hint: write on_claim(run: afkd.Run, card: kanban.Card)
 board/elsewhere.afkd:3:1: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
 ^^^^^^^^^^^^^^^^^^^^^
@@ -562,6 +563,10 @@ import "@local/legacy"
 board/elsewhere.afkd:6:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
                  ^^^^^^^^^
+  hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
+board/elsewhere.afkd:8:29: error: unknown type "kanban.Pull_Request"
+  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
+                            ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
 plugins/@examples/web_ui.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui
 port "8080"
@@ -592,20 +597,20 @@ develop :: service(kanban) {
   board        "Sprint — 監視"
   discuss_with anyone
   min_age      1m to 3m
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     $ echo claimed
   }
-  on_done(run, card, outcome) {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ echo "done in #{outcome.duration}"
   }
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_run() {
+  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
     $ make review
   }
 }
@@ -658,19 +663,19 @@ develop :: service(kanban) {
   board   "Sprint — 監視"
   env     { HOOK_TAG: "hook ✓ 日本" }
   sandbox jail
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
     $ echo "claimed $HOOK_TAG"
   }
-  on_done(run, card, outcome) {
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ echo "done $HOOK_TAG"
   }
-  on_park(run, card, outcome) {
+  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ echo "parked $HOOK_TAG"
   }
-  on_fail(run, card, outcome) {
+  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     $ echo "failed $HOOK_TAG"
   }
-  on_run(run, card) {
+  on_run(run: afkd.Run, card: kanban.Card) {
     $ make
   }
 }

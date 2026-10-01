@@ -61,7 +61,7 @@ const CODEXER: &str = r#"codexer :: agent(codex) {
 fn config_with(agent: &str) -> String {
     format!(
         "\n\n{agent}\ntick :: service(interval) {{\n  every 1h\n\n  \
-         on_run() {{\n    codexer <- \"go\"\n  }}\n}}\n"
+         on_run(run: afkd.Run) {{\n    codexer <- \"go\"\n  }}\n}}\n"
     )
 }
 
@@ -231,7 +231,7 @@ worker :: service(interval) {{
   every    100ms
   work_dir "{root}"
 
-  on_run() {{
+  on_run(run: afkd.Run) {{
     if sh("test ! -f done.marker").ok {{
       codexer <- "post the reply"
       $ touch done.marker

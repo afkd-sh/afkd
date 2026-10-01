@@ -25,7 +25,7 @@ config_reload :: service(fswatch) {
   debounce 2s                               // collapse a save's write burst into one run
 
   // Config-only reload: re-read and reconcile in place, no drain-and-bounce.
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     daemon.reload()
   }
 }

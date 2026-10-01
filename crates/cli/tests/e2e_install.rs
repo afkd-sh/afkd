@@ -49,7 +49,8 @@ fn run_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, Str
 
 /// A config that imports no plugin — the neutral background most of these tests want,
 /// since the in-use refusal is a separate leg with its own config.
-const NEUTRAL_CONFIG: &str = "\n\nnoop :: service(manual) {\n  on_run() {\n    $ true\n  }\n}\n";
+const NEUTRAL_CONFIG: &str =
+    "\n\nnoop :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
 
 /// The shared `linear` manifest, re-badged for a second or third plugin.
 ///
@@ -79,7 +80,7 @@ cards :: service(linear) {
   poll_interval 2m
   label         [ "bug" ]
 
-  on_run(run, issue) {
+  on_run(run: afkd.Run, issue: linear.Issue) {
     coder <- "triage #{issue.key}"
   }
 }
@@ -599,7 +600,7 @@ cards :: service(linear) {
   team    "media"
   sandbox locked
 
-  on_run(run, issue) {
+  on_run(run: afkd.Run, issue: linear.Issue) {
     deep(run)
   }
 }
@@ -1266,7 +1267,7 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             NEUTRAL_CONFIG.replacen("\n\n", "\n\nimport \"ops\"\n\n", 1),
             Some(
                 "\n\nimport \"@local/notes\"\n\n\
-                 standup :: service(manual) {\n  on_run() {\n    \
+                 standup :: service(manual) {\n  on_run(run: afkd.Run) {\n    \
                  notes.scribe <- \"write up the standup\"\n  }\n}\n",
             ),
             package.as_path(),

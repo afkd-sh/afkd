@@ -77,7 +77,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(locked) {
       $ true
@@ -100,7 +100,7 @@ fn with_sandbox_referencing_an_undefined_sandbox_is_rejected() {
 worker :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(missing) {
       $ true
@@ -131,7 +131,7 @@ worker :: service(interval) {
   every    1s
   work_dir "/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(locked) {
       $ true
@@ -166,7 +166,7 @@ open :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(off) {
       $ true
@@ -200,7 +200,7 @@ bad :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(bad) {
       $ true
@@ -233,7 +233,7 @@ bad :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(bad) {
       $ true
@@ -268,7 +268,7 @@ inner :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(outer) {
       with sandbox(inner) {
@@ -300,7 +300,7 @@ worker :: service(interval) {
   every    1s
   work_dir "/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ true
     with sandbox(carve) {
       $ true

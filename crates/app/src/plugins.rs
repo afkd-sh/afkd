@@ -3585,7 +3585,7 @@ homepage = "https://example.com/afkd-notes"
         std::fs::write(
             tmp.path().join("notes").join("20_services.afkd"),
             "\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
-             on_run() {\n    $ true\n  }\n}\n",
+             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
         )
         .expect("fragment");
 

@@ -393,7 +393,7 @@ nightly :: service(daily) {
   work_dir "/srv/reports"
   queue    shared.heavy
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./build-report.sh
   }
 }
@@ -431,8 +431,8 @@ concatenates (`TRUST + [ "/etc/resolv.conf" ]`).
 `key value` settings, one per line or separated by `;`. Each key has a schema type; an
 enum key takes a bare word (`effort high`); an unknown key is an error with a
 did-you-mean, and a repeated one an error naming both lines. The keys a schema names as
-code slots take a parameter list and a block, `on_run() { … }`, and a map key takes a map
-literal: `env { GH_TOKEN: GH_TOKEN }`.
+code slots take a parameter list and a block, `on_run(run: afkd.Run) { … }`, and a map key
+takes a map literal: `env { GH_TOKEN: GH_TOKEN }`.
 
 **Templated definitions.** A top-level `for` over a constant declares definitions once per
 item, at load. Its body holds only declarations, each indexed by a string or an int;
@@ -451,7 +451,7 @@ for name, site in SITES {
 
     work_dir site.dir
 
-    on_run() {
+    on_run(run: afkd.Run) {
       $ rsync -a ./ #{site.host}:/var/www
     }
   }
@@ -563,7 +563,7 @@ check_all :: proc(repos: list[Repo]) -> int {
 nightly :: service(daily) {
   at [ "03:00" ]
 
-  on_run() {
+  on_run(run: afkd.Run) {
     if check_all(REPOS) > 0 {
       fail "some checks are red"
     }
@@ -620,13 +620,13 @@ without `??`, a division by zero, an overflow, a timeout on anything not assigne
 **`$` lines.** A line starting with `$` runs the rest of the line with `/bin/sh -c`, and a
 non-zero exit fails the run. It is a statement only — no result, no options — and the
 rest of the line goes to the shell raw: `//`, `;` and `}` there are the shell's, so a `$`
-line always ends its own line (`on_run() { $ make }` on one line is an error). `#{x}` on a
-`$` line inserts the value **shell-quoted**, as exactly one argument, so `touch #{path}`
-is safe for any `path`; globs, pipes and `$VAR` go in the literal text. A `$` line ending
-in `\` continues on the next line, still one command in one shell. For a timeout, a
-background process, a result, a condition, a per-call `cwd` or `env`, or a command built
-from data, use `sh(…)` — which does **not** quote: `sh("touch #{path}")` inserts `path`
-as it is.
+line always ends its own line (`on_run(run: afkd.Run) { $ make }` on one line is an
+error). `#{x}` on a `$` line inserts the value **shell-quoted**, as exactly one argument, so
+`touch #{path}` is safe for any `path`; globs, pipes and `$VAR` go in the literal text. A
+`$` line ending in `\` continues on the next line, still one command in one shell. For a
+timeout, a background process, a result, a condition, a per-call `cwd` or `env`, or a
+command built from data, use `sh(…)` — which does **not** quote: `sh("touch #{path}")`
+inserts `path` as it is.
 
 **`parallel`.** `parallel { … }` runs each direct statement as a branch (a bare block is
 one branch), `parallel for …` each iteration, and `parallel(max=N)` at most `N` at once.
@@ -657,7 +657,7 @@ CHECKS :: [ "cargo test -p widgets", "cargo test -p gadgets", "cargo clippy" ]
 release :: service(manual) {
   work_dir "/srv/widgets"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     r := sh("git diff --quiet")
     if !r.ok {
       fail "the working tree is dirty (git exited #{r.code})"
@@ -752,7 +752,7 @@ pipeline :: service(interval) {
 
   work_dir "/srv/widgets"
 
-  on_run(run) {
+  on_run(run: afkd.Run) {
     verdict := gate(run, "plan")
     if verdict != "approved" {
       report(self, verdict)
@@ -853,7 +853,7 @@ nightly_review :: service(daily) {
 
   work_dir "/srv/repo"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     reply := reviewer <- `
       Review everything that landed today.
       Flag anything that looks unsafe; answer "clean" if nothing does.
@@ -951,7 +951,7 @@ fix_flaky :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run() {
+  on_run(run: afkd.Run) {
     for _ in 0..<3 {
       fixer <- "Make `cargo test` pass. Keep changes minimal."
       if sh("cargo test", timeout=20m).ok {
@@ -1036,7 +1036,7 @@ builder :: service(fswatch) {
   work_dir "/srv/app"
   queue    heavy
 
-  on_run() {
+  on_run(run: afkd.Run, changes: list[string]) {
     $ ./build.sh
   }
 }
@@ -1048,7 +1048,7 @@ reindexer :: service(interval) {
   queue    heavy
   priority low
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./reindex.sh
   }
 }
@@ -1058,7 +1058,7 @@ hotfix :: service(manual) {
   queue    heavy
   priority high
 
-  on_run() {
+  on_run(run: afkd.Run) {
     daemon.set_slots(heavy, 1)    // hold the lane down for the swap
     $ ./ship-hotfix.sh
     daemon.reset_slots(heavy)     // and put it back
@@ -1070,7 +1070,7 @@ docs :: service(daily) {
 
   queue light
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ make -C /srv/app docs
   }
 }
@@ -1155,24 +1155,26 @@ one.
 nothing, since they are not part of any run. The trigger kind owns the run slots and what
 each is passed:
 
-| Kind                 | Slot                          | Parameters                             |
-|----------------------|-------------------------------|----------------------------------------|
-| every kind           | `on_start`, `on_stop`         | none                                   |
-| the clocks, `manual` | `on_run`                      | `run: afkd.Run`                        |
-| `fswatch`            | `on_run`                      | `run`, `changes: list[string]`         |
-| `webhook`            | `on_run`                      | `run`, `request: afkd.Webhook_Request` |
-| a tracker            | `on_run`, `on_claim`          | `run`, then its handle                 |
-| a tracker            | `on_done` `on_park` `on_fail` | those, then `outcome: afkd.Outcome`    |
+| Kind                 | Slot                  | Parameters                                     |
+|----------------------|-----------------------|------------------------------------------------|
+| every kind           | `on_start`, `on_stop` | none                                           |
+| the clocks, `manual` | `on_run`              | `run: afkd.Run`                                |
+| `fswatch`            | `on_run`              | `run: afkd.Run, changes: list[string]`         |
+| `webhook`            | `on_run`              | `run: afkd.Run, request: afkd.Webhook_Request` |
+| a tracker            | `on_run`, `on_claim`  | `run: afkd.Run`, then its handle               |
+| a tracker            | its post-run hooks    | those, then `outcome: afkd.Outcome`            |
 
-Every slot is written with parentheses, `on_start() { … }`. Parameter types are optional —
-`on_run(run, card)` takes them from the kind, and a written type must match — and a slot
-may name fewer parameters than it is passed, in order (`on_run()` ignores them all), never
-more. The run comes first, as an `afkd.Run`: `run.id` is the run directory's name, what
-`afkd runs` lists, and `run.scratch_dir` its scratch directory. **There is no ambient run**:
-code reads run data from this parameter, and procs take it as an argument. Commands also
-find the scratch directory in `$AFKD_SCRATCH_DIR` — an environment variable the shell or
-the agent expands, never afkd — so write `run.scratch_dir` in code and `$AFKD_SCRATCH_DIR`
-in a command or a prompt.
+A tracker's post-run hooks are `on_done`, `on_park` and `on_fail`. Every slot is written
+with parentheses, `on_start() { … }`, and writes its whole signature like a proc: every
+parameter the kind passes, in order, each with exactly the kind's type —
+`on_run(run: afkd.Run, card: trello.Card)`. Names are free; an unread parameter is simply
+unused. A missing type, a missing or extra parameter, or another type is a load error whose
+hint writes the signature to copy. The run comes first, as an `afkd.Run`: `run.id` is the run
+directory's name, what `afkd runs` lists, and `run.scratch_dir` its scratch directory.
+**There is no ambient run**: code reads run data from this parameter, and procs take it as
+an argument. Commands also find the scratch directory in `$AFKD_SCRATCH_DIR` — an
+environment variable the shell or the agent expands, never afkd — so write `run.scratch_dir`
+in code and `$AFKD_SCRATCH_DIR` in a command or a prompt.
 
 ```conf
 REPO :: "/home/user/Projects/widgets"
@@ -1219,7 +1221,7 @@ nightly :: service(daily) {
   }
 
   on_start() { fs.make_dir("cache/tmp", parents=true) }
-  on_run(run) { ship(run, "production") }
+  on_run(run: afkd.Run) { ship(run, "production") }
   on_stop()  { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
 ```
@@ -1295,8 +1297,9 @@ afkd expands no tilde, so write `"#{env.HOME}/…"`. Depth is the glob's job (`*
 top level, `**/*.md` any depth); there is no `recursive` key. An entry may name a single
 file, which afkd watches through its directory so an atomic save keeps working. A path
 that cannot be watched when the service starts **crashes** it with the reason, rather
-than leaving it idle. `on_run(run, changes)` gets every path that passed the filters,
-relative to `work_dir` when under it, each once, sorted; a run asked for by hand gets `[ ]`.
+than leaving it idle. `on_run(run: afkd.Run, changes: list[string])` gets every path that
+passed the filters, relative to `work_dir` when under it, each once, sorted; a run asked
+for by hand gets `[ ]`.
 
 **`webhook`.** A request to `POST /hook/<secret>` (a `GET` works too) whose secret matches
 runs the service; the comparison is constant-time and anything else is a uniform `404`.
@@ -1304,10 +1307,10 @@ The secret is the whole authentication, so make it long and random
 (`openssl rand -hex 32`) — one under 32 characters warns — and keep it in the environment.
 afkd speaks plain HTTP on `listen` (loopback by default): put a TLS-terminating proxy in
 front that does not log the hook path. Services sharing a `listen` share one server,
-routed by secret. `on_run(run, request)` gets an `afkd.Webhook_Request`: `method`, `path`
-with the secret replaced by `***`, `headers` by lower-cased name, and `body` as text (over
-64 KiB is refused with `413`). The body is untrusted text; a run asked for by hand gets an
-empty request.
+routed by secret. `on_run(run: afkd.Run, request: afkd.Webhook_Request)` gets the
+request: `method`, `path` with the secret replaced by `***`, `headers` by lower-cased name,
+and `body` as text (over 64 KiB is refused with `413`). The body is untrusted text; a run
+asked for by hand gets an empty request.
 
 **`manual`.** No keys: the service runs only on demand — the dashboard's `t`, `afkd run`,
 or `daemon.run(…)`. The `t` key runs **any** started, idle service now, without dropping
@@ -1320,7 +1323,7 @@ heartbeat :: service(interval) {
   every    30m to 40m
   catch_up true
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo still alive
   }
 }
@@ -1331,7 +1334,7 @@ sweep :: service(hourly) {
   days     [ mon, tue, wed, thu, fri ]
   timezone "Europe/Lisbon"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./sweep.sh
   }
 }
@@ -1344,7 +1347,7 @@ reports :: service(daily) {
 
   work_dir "/srv/reports"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./digest.sh
   }
 }
@@ -1354,7 +1357,7 @@ reconcile :: service(monthly) {
   at       [ "18:00" ]
   timezone "UTC"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./reconcile.sh
   }
 }
@@ -1368,7 +1371,7 @@ rebuild_docs :: service(fswatch) {
 
   work_dir "/srv/repo"
 
-  on_run(run, changes) {
+  on_run(run: afkd.Run, changes: list[string]) {
     for path in changes {
       $ ./render.sh #{path}
     }
@@ -1381,7 +1384,7 @@ doorbell :: service(webhook) {
 
   work_dir "/srv/app"
 
-  on_run(run, request) {
+  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
     if request.method == "POST" {
       $ ./rebuild.sh
     }
@@ -1391,7 +1394,7 @@ doorbell :: service(webhook) {
 deploy :: service(manual) {
   work_dir "/srv/app"
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ ./deploy.sh
   }
 }
@@ -1459,16 +1462,16 @@ develop :: service(trello) {
 
   work_dir "/srv/widgets"
 
-  on_claim(run, card) {
+  on_claim(run: afkd.Run, card: trello.Card) {
     trello.add_member(card, trello.me)
     trello.move_to(card, "In Progress", at=top)
   }
-  on_run(run, card) { task(run, card) }
-  on_done(run, card, outcome) {
+  on_run(run: afkd.Run, card: trello.Card) { task(run, card) }
+  on_done(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Review", at=top)
     trello.comment(card, "landed in #{outcome.duration}")
   }
-  on_fail(run, card, outcome) {
+  on_fail(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Backlog", at=bottom)
     trello.comment(card, "failed: #{outcome.error}")
   }
@@ -1577,7 +1580,7 @@ a plugin's name may not equal a package or a std namespace the file uses.
 | values                | `leaf.value`                   | `trello.me`                  |
 | withables             | `with leaf.name(args) { … }`   |                              |
 | handle types          | `leaf.Type`                    | `trello.Card`                |
-| hooks                 | slots of a service of its kind | `on_claim(run, card) { … }`  |
+| hooks                 | slots of a service of its kind | `on_claim`, `on_done`        |
 | skills                | a name under its install name  | `@afkd/trello/trello`        |
 
 Every action returns an `afkd.Result`, and one that acts on an item takes its handle
@@ -1813,7 +1816,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **settings and services**: unknown and duplicate keys, missing required ones, enum
   values, a single value where a list is wanted, relative paths, bad jitter ranges, a
   missing kind or `on_run`, `priority` without `queue`, a slot without parentheses or
-  with too many parameters, `self` outside a service's slots.
+  short of its typed signature or with too many parameters, `self` outside a service's
+  slots.
 - **agents, scopes, daemon and plugins**: a key invalid for the kind, `session per_claim`
   under a trigger that claims nothing, a non-scope after `with`, every slot wrapped in
   one sandbox, a `daemon` block outside `main`, `listen` without `password`, a plugin not
@@ -1835,7 +1839,7 @@ installed, and an `sh` command a std function covers.
 hello :: service(interval) {
   every 1h
 
-  on_run() {
+  on_run(run: afkd.Run) {
     $ echo hello
   }
 }
@@ -1853,7 +1857,7 @@ backup :: service(daily) {
     BACKUP_DEST: "/srv/backups",
   }
 
-  on_run() {
+  on_run(run: afkd.Run) {
     fs.make_dir("/srv/backups/daily", parents=true)
     r := sh("./backup.sh", timeout=30m)
     if !r.ok {
@@ -1877,7 +1881,7 @@ vite :: service(interval) {
     sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
     sleep(2s)
   }
-  on_run() {
+  on_run(run: afkd.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
       fail "vite stopped answering"
     }
@@ -1978,7 +1982,7 @@ roadmap :: service(interval) {
   work_dir REPO
   sandbox  repo_only
 
-  on_run(run) { task(run) }
+  on_run(run: afkd.Run) { task(run) }
 }
 ```
 
@@ -1999,10 +2003,10 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
    (`model "opus"; effort high`), and list, map and argument items need commas — with a
    comma after **every** item of a multi-line list, the last included.
 3. **A `$` line sharing its line.** The rest of a `$` line is the shell's, so
-   `on_run() { $ make }` hands `make }` to the shell and leaves the block unclosed. Give
-   every `$` line its own line.
-4. **A slot without `()`.** `on_run { … }` is an error: write `on_run() { … }`, or
-   `on_run(run) { … }` to read the run.
+   `on_run(run: afkd.Run) { $ make }` hands `make }` to the shell and leaves the block
+   unclosed. Give every `$` line its own line.
+4. **A slot without `()`.** `on_run { … }` is an error: write the kind's whole signature,
+   `on_run(run: afkd.Run) { … }`.
 5. **A plugin used but not imported in that file.** Imports are per file:
    `service(trello)` in a file with no `import "@afkd/trello"` is an unknown kind, even
    when a sibling file imports it.
