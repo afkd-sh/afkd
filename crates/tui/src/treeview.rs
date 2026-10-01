@@ -1928,7 +1928,8 @@ mod tests {
         // Rebinding the tree toggle and the cross-pane back key moves
         // both footer glyphs — the toggle cell and the multi-spelling back cell, which
         // teaches every bound alternative.
-        let keymap = keymap_of("keys { output { back w esc\ntree { toggle v } } }");
+        let keymap =
+            keymap_of("keys { output { back [ \"w\", \"esc\" ]; tree { toggle [ \"v\" ] } } }");
         let footer =
             crate::legend::render_text(&split_footer(Pane::Tree, false, Keys::from(&keymap)));
         assert!(

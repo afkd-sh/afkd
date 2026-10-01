@@ -2153,6 +2153,27 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
 }
 
+/// A backtick block prompt reaches the agent dedented to its closing fence (lang-v2 §2.6):
+/// the opener's and closer's newlines dropped, the indentation they share stripped, deeper
+/// indentation and an interpolation kept, and a blank line surviving as an empty one. The
+/// lexer's own tests pin the dedent; this is the one seam that observes the text a worker
+/// actually receives.
+#[test]
+fn a_backtick_prompt_reaches_the_agent_dedented_to_its_closing_fence() {
+    let h = Harness::new(
+        "attempt := 2\nbuilder <- `\n  alpha, try #{attempt}\n    beta — ünï 日本\n\n  gamma `x`\n  `",
+        AGENTS,
+    );
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    let tasks = h.worker.tasks();
+    assert_eq!(tasks.len(), 1);
+    assert_eq!(
+        tasks[0].prompt,
+        "alpha, try 2\n  beta — ünï 日本\n\ngamma `x`"
+    );
+}
+
 #[test]
 fn reply_ok_is_whether_the_agent_finished() {
     let h = Harness::new(

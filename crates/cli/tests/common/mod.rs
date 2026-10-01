@@ -1389,8 +1389,10 @@ pub(crate) fn manifest_path(home: &Path, name: &str) -> PathBuf {
 /// The interpreter is the absolute `python3` the caller has already gated on
 /// ([`python3_available`]).
 pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
-    plant_inbox(
-        &plugins_root(home).join("@local").join("inbox"),
+    let dir = plugins_root(home).join("@local").join("inbox");
+    std::fs::create_dir_all(&dir).expect("mk the plugin dir");
+    std::fs::write(
+        dir.join("afkd-plugin.toml"),
         "name = \"inbox\"\nversion = \"0.1.0\"\nproto = 2\nshape = \"provider\"\n\
          source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
          \n[[handle]]\nname = \"Item\"\n\
@@ -1398,16 +1400,8 @@ pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
          \n  [[kind.setting]]\n  name = \"dir\"\n  type = \"string\"\n  required = true\n\
          \n  [[kind.slot]]\n  name = \"on_run\"\n  \
          param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"item\", type = \"Item\" } ]\n",
-        2,
-        poll_delay,
-    );
-}
-
-/// Write the `inbox` poller's `manifest` and program into `dir`; the program answers `hello`
-/// with `proto`. The one body behind [`plant_poller_plugin`] and its v1 twin.
-fn plant_inbox(dir: &Path, manifest: &str, proto: u8, poll_delay: Duration) {
-    std::fs::create_dir_all(dir).expect("mk the plugin dir");
-    std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("write the manifest");
+    )
+    .expect("write the manifest");
     let exec = dir.join("afkd-inbox");
     std::fs::write(
         &exec,
@@ -1426,7 +1420,7 @@ for line in sys.stdin:
     call = request["call"]
     if call == "hello":
         watched = pathlib.Path(request["settings"]["dir"]).expanduser()
-        reply({{"ok": True, "proto": {proto}}})
+        reply({{"ok": True, "proto": 2}})
     elif call == "poll":
         time.sleep({delay})
         polls += 1
@@ -1451,9 +1445,12 @@ for line in sys.stdin:
     std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
 }
 
-/// The v1 config language's fixtures, for the suites not converted to v2 yet. The
-/// removal of v1 deletes this module and every caller it still has, so a straggler fails to
-/// compile rather than silently loading a language that no longer exists.
+/// The v1 config language's fixtures, for the tests that pin v1-only behaviour:
+/// `cli.rs`'s `validate_with_only_a_v1_afkd_conf_reads_it_as_v1` (an `afkd.conf` with no
+/// `daemon.afkd` beside it is read as v1) and `e2e_webui_example.rs`'s
+/// `under_a_v1_config_an_unnamed_companion_serves_nothing` (v1's opt-in companion rule, which
+/// v2 reverses). The removal of v1 deletes this module and both callers, so a straggler
+/// fails to compile rather than silently loading a language that no longer exists.
 pub(crate) mod v1 {
     use super::*;
 
@@ -1471,73 +1468,6 @@ pub(crate) mod v1 {
         std::fs::create_dir_all(conf.parent().expect("has parent")).expect("mk the config dir");
         std::fs::write(&conf, config).expect("write default config");
         dir
-    }
-
-    /// The proto 1 [`super::manifest`]: a forge-shaped trigger with a required credential,
-    /// a repeatable filter, a duration-typed poll interval, a host tool and a two-level
-    /// nested lifecycle vocabulary, plus a worker kind and two `run_plugin` command verbs.
-    /// For the v1 `trigger linear` configs still validated against it.
-    pub(crate) fn manifest() -> String {
-        r#"
-name = "linear"
-version = "0.3.1"
-proto = 1
-shape = "provider"
-source = "https://github.com/example/afkd-linear"
-exec = "afkd-linear"
-
-[[trigger]]
-kind = "linear"
-settings = ["api_key", "team", "poll_interval", "label", "on_done"]
-required = ["api_key", "team"]
-repeatable = ["label"]
-durations = ["poll_interval"]
-[[trigger.requires]]
-executable = "linear-cli"
-probe_args = ["--version"]
-
-[[trigger.block]]
-path = "on_done"
-settings = ["add_label", "comment", "move_to"]
-repeatable = ["add_label", "comment"]
-
-[[trigger.block]]
-path = "on_done.move_to"
-settings = ["at"]
-
-[[worker]]
-kind = "linear-bot"
-settings = ["model"]
-
-[[command]]
-verb = "comment"
-settings = ["text", "label", "move_to"]
-required = ["text"]
-repeatable = ["label"]
-
-[[command.block]]
-path = "move_to"
-settings = ["at"]
-
-[[command]]
-verb = "is_stale"
-"#
-        .to_string()
-    }
-
-    /// The proto 1 [`super::plant_poller_plugin`], at `plugins/inbox`, for the v1
-    /// `trigger inbox { dir "…" }` configs still driving it. Its dashboard noun is `Inbox`.
-    pub(crate) fn plant_poller_plugin(home: &Path, poll_delay: Duration) {
-        plant_inbox(
-            &plugins_root(home).join("inbox"),
-            "name = \"inbox\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
-             source = \"https://example.com/afkd-inbox\"\nexec = \"afkd-inbox\"\n\
-             \n[[trigger]]\nkind = \"inbox\"\ndisplay_name = \"Inbox\"\n\
-             settings = [\"dir\", \"poll_interval\", \"max_attempts\"]\n\
-             required = [\"dir\"]\ndurations = [\"poll_interval\"]\n",
-            1,
-            poll_delay,
-        );
     }
 }
 

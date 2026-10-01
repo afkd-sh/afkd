@@ -435,20 +435,20 @@ pub(crate) mod testkit {
     /// both counts: neither the ` or ` sweep nor the composition characters spell one, and no
     /// digit can reach a [`Hint::Key`] cell except through a bound chord — the whole glyph
     /// vocabulary ([`super::named_glyph`], `Ctrl+<letter>`, a printable char) is digit-free.
-    /// A bare digit lexes as a key atom exactly as a letter does (`service_start 0` validates
-    /// and binding `0` twice reports a collision **on `0`**), which is what the unquoted
-    /// `{action} {key}` line [`total_rebind_source`] emits requires.
+    /// A digit is a chord exactly as a letter is (`service_start [ "0" ]` loads), which is
+    /// what the `{action} [ "{key}" ]` line [`total_rebind_source`] emits requires.
     pub(crate) const POOL: &str = "abcdefghijklmnpqstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
 
-    /// Build a lowered keymap from a `keys`-only config source — the seam the rebind tests
-    /// drive display (and, in `shell`, dispatch) through; mirrors `validate.rs`'s
-    /// `keymap_of`. A config with no `keys { }` block yields [`Keymap::default`].
+    /// Build a lowered keymap from a client file holding `src` — the seam the rebind tests
+    /// drive display (and, in `shell`, dispatch) through. `src` is written as a `top.afkd`
+    /// and read through [`afkd_config::load_top`], exactly as `afkd top` reads one (lang-v2
+    /// §17.2). A file with no `keys { }` block yields [`Keymap::default`].
     pub(crate) fn keymap_of(src: &str) -> Keymap {
-        afkd_config::ConfigLoader::builder()
-            .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .unwrap_or_else(|e| panic!("`{src}` should validate: {e:?}"))
+        let dir = tempfile::TempDir::new().expect("tempdir for a top.afkd");
+        let path = dir.path().join("top.afkd");
+        std::fs::write(&path, src).expect("write top.afkd");
+        afkd_config::load_top(&path, &|_| None)
+            .unwrap_or_else(|findings| panic!("`{src}` should load: {findings:?}"))
             .keymap
     }
 
@@ -467,7 +467,7 @@ pub(crate) mod testkit {
     }
 
     /// The `keys { … }` source [`total_rebind`] loads: every [`act::ALL`] row bound to its
-    /// own pool char, grouped into the DSL's scope blocks.
+    /// own pool char, grouped into the client file's scope blocks.
     ///
     /// The skeleton below is **fixed**, so a new [`Scope`] needs a block *and* a `body(…)`
     /// argument here: without them its actions land in `per_scope` and are silently dropped,
@@ -482,8 +482,8 @@ pub(crate) mod testkit {
                 .next()
                 .unwrap_or_else(|| panic!("the {} action pool is exhausted", act::ALL.len()));
             match per_scope.iter_mut().find(|(s, _)| *s == scope) {
-                Some((_, lines)) => lines.push(format!("{action} {key}")),
-                None => per_scope.push((scope, vec![format!("{action} {key}")])),
+                Some((_, lines)) => lines.push(format!("{action} [ \"{key}\" ]")),
+                None => per_scope.push((scope, vec![format!("{action} [ \"{key}\" ]")])),
             }
         }
         let body = |scope| -> String {
@@ -643,7 +643,7 @@ mod tests {
     /// keeps both spellings, so a rebind can never read as the wrong chord.
     #[test]
     fn pair_elides_only_a_shared_ctrl_prefix() {
-        let keys = keymap_of("keys { output { log { half_up u } } }");
+        let keys = keymap_of("keys { output { log { half_up [ \"u\" ] } } }");
         let keys = Keys::from(&keys);
         assert_eq!(
             keys.pair(act::LOG_HALF_UP, act::LOG_HALF_DOWN).as_deref(),
@@ -656,7 +656,7 @@ mod tests {
     /// an empty chord list, which is reachable from a real config.
     #[test]
     fn an_unbound_action_renders_no_hint() {
-        let keymap = keymap_of("keys { global { quit } }");
+        let keymap = keymap_of("keys { global { quit [ ] } }");
         let keys = Keys::from(&keymap);
         assert_eq!(keys.primary(act::QUIT), None);
         assert_eq!(keys.all(act::QUIT), None);

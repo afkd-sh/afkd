@@ -6576,7 +6576,7 @@ from . import helper
         // fallback only while it is the one entry file there. A leftover `main.afkd` has
         // no special meaning (ADR-0069): it neither is the entry nor hides the fallback.
         let dir = tempfile::TempDir::new().expect("tempdir");
-        let (entry, v1) = (dir.path().join("daemon.afkd"), dir.path().join("afkd.conf"));
+        let entry = dir.path().join("daemon.afkd");
         assert_eq!(
             paths::entry_in(dir.path()),
             entry,
@@ -6588,7 +6588,11 @@ from . import helper
             entry,
             "only a leftover main.afkd: still the seed's path"
         );
-        std::fs::write(&v1, "service s {\n  trigger none\n}\n").expect("write v1");
+        let v1 = crate::testconfig::v1::write(
+            dir.path(),
+            "afkd.conf",
+            "service s {\n  trigger none\n}\n",
+        );
         assert_eq!(
             paths::entry_in(dir.path()),
             v1,
@@ -6938,9 +6942,8 @@ from . import helper
         let home = tempfile::TempDir::new().expect("tempdir");
         let p = afkd_paths(home.path());
         std::fs::create_dir_all(&p.config_dir).expect("mk the config dir");
-        let v1 = p.config_dir.join("afkd.conf");
         let text = "# orion — 監視\nservice s {\n  trigger none\n  run { run_cmd \"true\" }\n}\n";
-        std::fs::write(&v1, text).expect("write the v1 config");
+        let v1 = crate::testconfig::v1::write(&p.config_dir, "afkd.conf", text);
 
         bootstrap_into(&p.config_dir).expect("bootstrap over a v1 config");
         assert_eq!(std::fs::read_to_string(&v1).expect("read v1"), text);

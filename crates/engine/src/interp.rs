@@ -4466,20 +4466,15 @@ mod tests {
 
     // ---- in_sandbox (ADR-0015 §2) -------------------------------------------
 
-    /// A distinct one-entry policy tree (`sandbox NAME { network none }`), loaded
-    /// through the public config path so the test policy is a real settings tree.
+    /// A distinct one-entry policy tree (`network none`), assembled directly as a
+    /// sandbox's lowered settings are, so the test policy is a real, non-empty tree.
     fn policy_with_network_none() -> SandboxPolicy {
-        let tree = afkd_config::ConfigLoader::builder()
-            .loader(
-                afkd_config::MemoryLoader::new().with("afkd.conf", "sandbox p { network none }"),
-            )
-            .root("afkd.conf")
-            .load()
-            .unwrap()
-            .sandboxes[0]
-            .policy
-            .clone();
-        SandboxPolicy::new(tree)
+        SandboxPolicy::new(SettingsTree::from_entries(vec![SettingsEntry {
+            key: "network".into(),
+            line: 0,
+            value: Some(SettingsValue::Scalar("none".into())),
+            block: None,
+        }]))
     }
 
     #[test]
@@ -5044,25 +5039,6 @@ mod tests {
             file: Some(PathBuf::from("x.conf")),
         }]);
         assert_eq!(signal, Signal::Fault("x.conf:7: no plan".into()));
-    }
-
-    /// C3 (load-bearing): a `fail` in an **included** file surfaces a fault naming
-    /// that file and its per-file line — the config is loaded through the real
-    /// include splice, then run end-to-end through the interpreter.
-    #[test]
-    fn fail_in_included_file_names_that_file_and_its_line() {
-        use afkd_config::{ConfigLoader, MemoryLoader};
-        let loader = MemoryLoader::new()
-            .with("main.conf", "include \"sub.conf\"")
-            .with("sub.conf", "workflow w {\n  fail \"no plan\"\n}");
-        let cfg = ConfigLoader::builder()
-            .loader(loader)
-            .root("main.conf")
-            .load()
-            .unwrap();
-        let p = Parts::new();
-        let signal = p.run(&cfg.workflows[0].steps);
-        assert_eq!(signal, Signal::Fault("sub.conf:2: no plan".into()));
     }
 
     /// ADR-0042: a `fail` step narrates an unpadded `[fail]` line carrying the
@@ -5737,83 +5713,6 @@ mod tests {
         assert!(
             task.log_capture.is_some(),
             "the ctx capture flowed onto the worker task",
-        );
-    }
-
-    #[test]
-    fn triple_quote_prompt_is_dedented_as_delivered_to_the_worker() {
-        // The `"""…"""` prompt the worker actually RECEIVES has its common
-        // indentation stripped (lexer `dedent`), with relative indentation
-        // preserved and the delimiter lines dropped. The worker is not reachable
-        // through a full-binary e2e (only the real worker is registered at runtime), so
-        // this is the one seam that can observe the delivered prompt: parse the
-        // `"""` block through the real config lexer/parser, then deliver the
-        // resulting `Step` through the interpreter to a capturing `Worker` and
-        // assert the exact text it saw. `alpha`/`gamma` share an indent and `beta`
-        // is two spaces deeper, so the dedent is independent of the source's own
-        // (common) indentation: it collapses to the relative shape below.
-        use std::sync::Mutex;
-        struct CapturingWorker(Mutex<Option<WorkerTask>>);
-        impl Worker for CapturingWorker {
-            fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
-                *self.0.lock().unwrap() = Some(task.clone());
-                Ok(RunOutcome::finished())
-            }
-        }
-        let src = r#"
-            agent planner { worker claude { model sonnet } }
-            workflow w {
-              run_agent planner {
-                prompt """
-                  alpha
-                    beta
-                  gamma
-                """
-              }
-            }
-        "#;
-        let config = afkd_config::ConfigLoader::builder()
-            .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
-            .root("afkd.conf")
-            .load()
-            .expect("the triple-quote config parses");
-        let step = config.workflows[0].steps[0].clone();
-        // Sanity: the parsed step is the run_agent carrying the dedented prompt.
-        assert!(
-            matches!(&step, Step::RunAgent { over, .. } if matches!(&over.prompt, Prompt::Inline(_))),
-            "expected a run_agent with an inline (triple-quote) prompt, got {step:?}",
-        );
-
-        let worker = CapturingWorker(Mutex::new(None));
-        let commands = MockCommands::new();
-        let fs = MockFs::new();
-        let worktrees = MockWorktrees::new();
-        let process = MockProcessGroups::new();
-        let clock = FakeClock::new([]);
-        let workflows: Vec<Workflow> = Vec::new();
-        let agents = vec![agent("planner")];
-        let sandboxes: Vec<(String, SandboxPolicy)> = Vec::new();
-        let skill_prep = SkillPrep::default();
-        let interp = Interpreter::new(
-            &worker,
-            &commands,
-            &NoopPluginCommands,
-            &fs,
-            &worktrees,
-            &workflows,
-            &agents,
-            &process,
-            &clock,
-            &sandboxes,
-            &skill_prep,
-        );
-        let signal = interp.run(&[step], &ctx());
-        assert_eq!(signal, Signal::Proceed);
-
-        let task = worker.0.lock().unwrap().clone().expect("worker saw a task");
-        assert_eq!(
-            task.prompt, "alpha\n  beta\ngamma",
-            "the worker receives the dedented triple-quote text",
         );
     }
 

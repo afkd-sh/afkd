@@ -3386,8 +3386,8 @@ mod tests {
         // a second save after the first must run again. No `glob`, deliberately —
         // that isolates the atomic-save bug from the empty-anchor one.
         let dir = tempfile::tempdir().unwrap();
-        let conf = dir.path().join("afkd.conf");
-        std::fs::write(&conf, "service a { trigger none {} }\n").unwrap();
+        let conf = dir.path().join("daemon.afkd");
+        std::fs::write(&conf, "package main\n").unwrap();
 
         let built = fswatch_trigger_factory(
             &watch_settings(&[&conf], None),
@@ -3399,7 +3399,7 @@ mod tests {
 
         /// One editor save: stage a temp beside the target, then `rename` over it.
         fn save(dir: &std::path::Path, conf: &std::path::Path, body: &str) {
-            let temp = dir.join(".afkd.conf.swp");
+            let temp = dir.join(".daemon.afkd.swp");
             std::fs::write(&temp, body).unwrap();
             std::fs::rename(&temp, conf).unwrap();
         }
@@ -3408,11 +3408,7 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         let mut first = false;
         while std::time::Instant::now() < deadline {
-            save(
-                dir.path(),
-                &conf,
-                "service a { trigger none {} } # sparad\n",
-            );
+            save(dir.path(), &conf, "package main\n// sparad\n");
             if ran.recv_timeout(Duration::from_millis(200)).is_ok() {
                 first = true;
                 break;
@@ -3423,7 +3419,7 @@ mod tests {
         // Save #2 — a single one, no re-issue: the watcher is provably armed now, so a
         // miss here is the dropped inode watch, not a race. This is the assertion that
         // is red on `master`.
-        save(dir.path(), &conf, "service a { trigger none {} } # igen\n");
+        save(dir.path(), &conf, "package main\n// igen\n");
         let second = ran.recv_timeout(Duration::from_secs(10)).is_ok();
         stop.stop();
         driver.join().unwrap();

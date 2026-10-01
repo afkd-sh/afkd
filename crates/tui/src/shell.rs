@@ -4417,7 +4417,7 @@ mod tests {
         // stock `v` goes inert and the new one fires.
         assert_eq!(list(key('v')), Control::Intent(UiIntent::ViewToggle));
         assert_eq!(list(key('f')), Control::Continue);
-        let km = keymap_of("keys { overview { view \"F\" } }");
+        let km = keymap_of("keys { overview { view [ \"F\" ] } }");
         assert_eq!(list_with(&km, key('v')), Control::Continue);
         assert_eq!(
             list_with(&km, key('F')),
@@ -4438,7 +4438,7 @@ mod tests {
             Control::Intent(UiIntent::FilterPush('b')),
             "the needle gets the keystroke, not the lens",
         );
-        let km = keymap_of("keys { overview { filter_busy \"F\" } }");
+        let km = keymap_of("keys { overview { filter_busy [ \"F\" ] } }");
         assert_eq!(list_with(&km, key('b')), Control::Continue);
         assert_eq!(
             list_with(&km, key('F')),
@@ -4462,14 +4462,14 @@ mod tests {
         assert_eq!(typing(key('+')), Control::Intent(UiIntent::FilterPush('+')));
         assert_eq!(typing(key('-')), Control::Intent(UiIntent::FilterPush('-')));
 
-        let km = keymap_of("keys { overview { queue_widen \"W\"; queue_narrow \"N\" } }");
+        let km = keymap_of("keys { overview { queue_widen [ \"W\" ]; queue_narrow [ \"N\" ] } }");
         assert_eq!(list_with(&km, key('+')), Control::Continue);
         assert_eq!(list_with(&km, key('-')), Control::Continue);
         assert_eq!(list_with(&km, key('W')), Control::QueueWiden);
         assert_eq!(list_with(&km, key('N')), Control::QueueNarrow);
 
         // Bound to nothing, the glyph is inert and nothing else picks it up.
-        let none = keymap_of("keys { overview { queue_widen; queue_narrow } }");
+        let none = keymap_of("keys { overview { queue_widen [ ]; queue_narrow [ ] } }");
         assert_eq!(list_with(&none, key('+')), Control::Continue);
         assert_eq!(list_with(&none, key('-')), Control::Continue);
 
@@ -4736,7 +4736,9 @@ mod tests {
         // key no longer does (it is bound nowhere else in the view). Two surfaces: the
         // overview `service_stop` (default `x`, rebound to `d`) and the log pane's `half_up`
         // (default `ctrl-u`, rebound to `u`).
-        let km = keymap_of("keys { overview { service_stop d }\noutput { log { half_up u } } }");
+        let km = keymap_of(
+            "keys { overview { service_stop [ \"d\" ] }; output { log { half_up [ \"u\" ] } } }",
+        );
 
         // Overview: the new `d` stops; the old `x` is now inert (unbound in the overview).
         assert_eq!(list_with(&km, key('d')), Control::StopSelected);
@@ -4779,7 +4781,7 @@ mod tests {
         // AC: rebinding `global.help` moves the help toggle to the new key; the old `?` no
         // longer toggles it, and the built-in `Esc` still closes the overlay (its dismissal
         // is not keymap-governed).
-        let km = keymap_of("keys { global { help ctrl-h } }");
+        let km = keymap_of("keys { global { help [ \"ctrl-h\" ] } }");
         // From the list, the new `ctrl-h` toggles help; the old `?` is now inert.
         assert_eq!(
             list_with(&km, ctrl('h')),
@@ -4804,7 +4806,7 @@ mod tests {
         // AC: the confirm modal is keymap-driven too. Rebinding `confirm.accept` to `a` makes
         // `a` accept and the old `y` inert; the modal stays a hard gate — a `global` key
         // (`q`/quit) never leaks through the capturing overlay.
-        let km = keymap_of("keys { confirm { accept a } }");
+        let km = keymap_of("keys { confirm { accept [ \"a\" ] } }");
         let confirm_with =
             |k| translate_key(&km, true, false, false, false, false, false, false, k);
         assert_eq!(confirm_with(key('a')), Control::ConfirmAccepted);
@@ -4821,7 +4823,7 @@ mod tests {
         // AC: the tree pane is keymap-driven. Rebinding `output.tree.toggle` (default
         // `enter space`) to `x` makes `x` toggle the node; the old `Enter` is now inert in the
         // tree. The `output` frame (`Tab` focus) and `global` (`q` quit) still resolve.
-        let km = keymap_of("keys { output { tree { toggle x } } }");
+        let km = keymap_of("keys { output { tree { toggle [ \"x\" ] } } }");
         assert_eq!(
             treeview_with(&km, key('x')),
             Control::Intent(UiIntent::TreeToggleCollapse)
@@ -11589,7 +11591,7 @@ mod tests {
         // render, and asserted for both verbs — force (`y force`) and run (`y run`).
         use crate::model::{CardModel, DashboardModel};
         use ratatui::backend::TestBackend;
-        let keymap = keymap_of("keys { confirm { accept a\ncancel v } }");
+        let keymap = keymap_of("keys { confirm { accept [ \"a\" ]; cancel [ \"v\" ] } }");
         let (w, h) = (78u16, 24u16);
         let modal = |verb: ConfirmVerb| {
             let mut m = DashboardModel::seed(
@@ -17642,7 +17644,7 @@ mod tests {
         // falls through to `overview.group_collapse` — which a lane row has no group to fold
         // (the model's `selected_group_target` returns `None` there). The fall-through is the
         // whole point of looking `queues` up *first* rather than instead.
-        let km = keymap_of("keys { queues { narrow } }");
+        let km = keymap_of("keys { queues { narrow [ ] } }");
         assert_eq!(
             list_on_lane_with(&km, key('h')),
             Control::Intent(UiIntent::GroupCollapse),
@@ -17650,7 +17652,7 @@ mod tests {
         // Its twin is untouched.
         assert_eq!(list_on_lane_with(&km, key('l')), Control::QueueWiden);
         // And a rebind moves the verb onto the new chord, leaving the old one to `overview`.
-        let km = keymap_of("keys { queues { narrow \",\" ; widen \".\" } }");
+        let km = keymap_of("keys { queues { narrow [ \",\" ]; widen [ \".\" ] } }");
         assert_eq!(list_on_lane_with(&km, key(',')), Control::QueueNarrow);
         assert_eq!(list_on_lane_with(&km, key('.')), Control::QueueWiden);
         assert_eq!(

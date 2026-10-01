@@ -5361,7 +5361,7 @@ mod tests {
     fn a_rebound_view_key_moves_on_both_footer_arms() {
         // `keys { overview { view "F" } }` moves the glyph on every surface
         // that names it — nothing hardcodes `v`.
-        let keymap = keymap_of("keys { overview { view \"F\" } }");
+        let keymap = keymap_of("keys { overview { view [ \"F\" ] } }");
         let mut m = crate::model::testkit::ambiguous_leaves();
         park(&mut m);
         m.apply_intent(crate::model::UiIntent::GroupExpandAll);
@@ -5572,8 +5572,8 @@ mod tests {
         // nothing hardcodes `b` — while `keys { overview { filter_busy } }` leaves the action
         // bound to nothing, and a footer must never advertise an unpressable key, so the cell
         // (and the legend row) vanishes outright rather than printing an empty glyph.
-        let rebound = keymap_of("keys { overview { filter_busy \"F\" } }");
-        let unbound = keymap_of("keys { overview { filter_busy } }");
+        let rebound = keymap_of("keys { overview { filter_busy [ \"F\" ] } }");
+        let unbound = keymap_of("keys { overview { filter_busy [ ] } }");
         let mut m = crate::model::testkit::ambiguous_leaves();
         park(&mut m);
         m.apply_intent(crate::model::UiIntent::GroupExpandAll);
@@ -5682,8 +5682,9 @@ mod tests {
         };
         // Stock, rebound, and bound-to-nothing — the same three questions asked of both
         // surfaces off one table each time.
-        let rebound = keymap_of("keys { overview { queue_widen \"W\"; queue_narrow \"N\" } }");
-        let unbound = keymap_of("keys { overview { queue_widen; queue_narrow } }");
+        let rebound =
+            keymap_of("keys { overview { queue_widen [ \"W\" ]; queue_narrow [ \"N\" ] } }");
+        let unbound = keymap_of("keys { overview { queue_widen [ ]; queue_narrow [ ] } }");
         for (what, keymap) in [
             ("stock", afkd_config::Keymap::default()),
             ("rebound", rebound),
@@ -7217,7 +7218,7 @@ mod tests {
         // A `keys {}` block that moves `service_stop` off `x` moves the
         // footer glyph with it — on the plain stop, on the wedged force-stop, and on the
         // group fan-out — with no stale `x` left anywhere.
-        let keymap = keymap_of("keys { overview { service_stop d } }");
+        let keymap = keymap_of("keys { overview { service_stop [ \"d\" ] } }");
         let keys = Keys::from(&keymap);
         let mut m = model();
         m.apply(
@@ -7260,7 +7261,7 @@ mod tests {
         // `filter_clear`. A prose-embedded key is a key — it tracks a rebind like any cell.
         // The needle is a realistic unicode one, so the prose is exercised with content that
         // is not plain ASCII.
-        let keymap = keymap_of("keys { overview { filter w\nfilter_clear z } }");
+        let keymap = keymap_of("keys { overview { filter [ \"w\" ]; filter_clear [ \"z\" ] } }");
         let keys = Keys::from(&keymap);
         let mut m = model();
         m.apply_intent(crate::model::UiIntent::FilterBegin);
@@ -13075,13 +13076,13 @@ mod tests {
         // advertises an unpressable key).
         let mut m = queue_board();
         m.apply_intent(crate::model::UiIntent::SelectLast);
-        let moved = keymap_of("keys { queues { narrow \",\" ; widen \".\" } }");
+        let moved = keymap_of("keys { queues { narrow [ \",\" ]; widen [ \".\" ] } }");
         let cells = list_view(&m, m.started, Keys::from(&moved)).footer_cells();
         assert!(
             cells.iter().any(|(c, _)| c == ", narrow") && cells.iter().any(|(c, _)| c == ". widen"),
             "the moved glyphs reach the footer: {cells:?}"
         );
-        let unbound = keymap_of("keys { queues { narrow } }");
+        let unbound = keymap_of("keys { queues { narrow [ ] } }");
         let cells = list_view(&m, m.started, Keys::from(&unbound)).footer_cells();
         assert!(
             !cells.iter().any(|(c, _)| c.ends_with("narrow")),

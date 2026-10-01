@@ -1339,14 +1339,14 @@ mod tests {
         // `keys {}` block that moves `info.back` to `b`/`backspace` renders `b/Backspace`
         // — and nothing still advertises the default `i`. An unbound action drops its hint
         // entirely rather than painting a blank key cell.
-        let keymap = keymap_of("keys { info { back b backspace } }");
+        let keymap = keymap_of("keys { info { back [ \"b\", \"backspace\" ] } }");
         let rebound = footer(Keys::from(&keymap));
         assert_eq!(rebound[0], Hint::key("b/Backspace", "back"));
         assert!(
             !crate::legend::render_text(&rebound).contains("i/Esc"),
             "no stale glyph survives: {rebound:?}"
         );
-        let unbound = keymap_of("keys { info { back } }");
+        let unbound = keymap_of("keys { info { back [ ] } }");
         assert_eq!(
             footer(Keys::from(&unbound)),
             vec![Hint::key("?", "help"), Hint::key("q", "quit")],

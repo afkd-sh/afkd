@@ -706,40 +706,98 @@ mod tests {
         }
     }
 
+    /// The service names a `daemon.afkd` importing package `selfdev` (written from `src`)
+    /// lowers to, through the config crate's own v2 load with no plugin installed.
+    fn load_v2_names(src: &str) -> Vec<String> {
+        struct NoPlugins;
+        impl afkd_lang::Schemas for NoPlugins {
+            fn plugin(&self, _: &str) -> Option<&afkd_lang::PluginSchema> {
+                None
+            }
+            fn has_skill(&self, _: &str) -> bool {
+                true
+            }
+        }
+        let dir = tempfile::tempdir().expect("a temp dir");
+        std::fs::write(
+            dir.path().join("daemon.afkd"),
+            "package main\n\nimport \"selfdev\"\n",
+        )
+        .expect("write the entry");
+        std::fs::create_dir(dir.path().join("selfdev")).expect("mk the package dir");
+        std::fs::write(dir.path().join("selfdev").join("selfdev.afkd"), src)
+            .expect("write the package");
+        let env = |_: &str| None;
+        let outcome = afkd_config::load_v2(
+            &dir.path().join("daemon.afkd"),
+            &afkd_config::V2Options {
+                installed: &[],
+                schemas: &NoPlugins,
+                env: &env,
+                runs_dir: None,
+            },
+        );
+        outcome
+            .config
+            .unwrap_or_else(|| panic!("an instances config loads: {:?}", outcome.errors))
+            .services
+            .into_iter()
+            .map(|s| s.name)
+            .collect()
+    }
+
     #[test]
     fn an_instance_copys_name_cuts_a_real_branch() {
         // Real repo, real git: a mock would happily accept an invalid string.
         //
-        // The names come from the config crate's own expansion rather than a hardcoded
-        // list, so the test tracks the naming rule instead of re-encoding it; only the
-        // expected branch is spelled out, so the encoding cannot pass tautologically.
-        let expand = |src: &str| -> Vec<String> {
-            afkd_config::ConfigLoader::builder()
-                .loader(afkd_config::MemoryLoader::new().with("afkd.conf", src))
-                .root("afkd.conf")
-                .load()
-                .expect("an instances config loads")
-                .services
-                .into_iter()
-                .map(|s| s.name)
-                .collect()
-        };
-        let develop = expand(
-            r#"service Afkd::Develop { instances 3; trigger interval { every 1h } run { run_cmd "true" } }"#,
+        // The names come from the config crate's own load of a real tree rather than a
+        // hardcoded list, so the test tracks the naming rule instead of re-encoding it; only
+        // the expected branch is spelled out, so the encoding cannot pass tautologically.
+        let services = load_v2_names(
+            r#"package selfdev
+
+develop :: service(interval) {
+  every     1h
+  instances 3
+
+  on_run() {
+    $ true
+  }
+}
+
+bosse :: service(interval) {
+  every     1h
+  instances 10
+
+  on_run() {
+    $ true
+  }
+}
+"#,
         );
+        let develop: Vec<String> = services
+            .iter()
+            .filter(|name| name.starts_with("selfdev.develop."))
+            .cloned()
+            .collect();
         assert_eq!(
             develop,
-            ["Afkd::Develop.0", "Afkd::Develop.1", "Afkd::Develop.2"]
+            [
+                "selfdev.develop.0",
+                "selfdev.develop.1",
+                "selfdev.develop.2"
+            ]
         );
-        let bosse = expand(
-            r#"service bosse { instances 10; trigger interval { every 1h } run { run_cmd "true" } }"#,
-        );
+        let bosse: Vec<&String> = services
+            .iter()
+            .filter(|name| name.starts_with("selfdev.bosse."))
+            .collect();
         assert_eq!(bosse.len(), 10, "ten copies: {bosse:?}");
 
         let token = RunToken::new("260814-073028-card-c1h2LTPp-1");
         let raw = token.as_str().to_string();
         // Every branch any of these copies would cut is one `check-ref-format` accepts.
-        for name in develop.iter().chain(&bosse) {
+        for name in develop.iter().chain(bosse) {
             assert_check_ref_format(&format!(
                 "afkd/run/{}/{raw}",
                 afkd_config::name_segment(name)
@@ -752,7 +810,7 @@ mod tests {
         let wt = wts
             .create("main", &token)
             .unwrap_or_else(|e| panic!("an instance copy `{}` must cut a branch: {e}", develop[1]));
-        let expected = format!("afkd/run/afkd.develop.1/{raw}");
+        let expected = format!("afkd/run/selfdev.develop.1/{raw}");
         assert_eq!(wt.branch(), expected);
         // Git's own read-back, not just the string afkd built: the ref exists and HEAD
         // resolves to it.

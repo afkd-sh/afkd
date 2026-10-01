@@ -864,7 +864,7 @@ mod tests {
         // scroll cell, whose ` or ` tail names the *alternative* spellings. Dropping the
         // arrow aliases (binding `up`/`down` to one chord each) drops the tail with them,
         // rather than leaving a bare ` or `.
-        let keymap = keymap_of("keys { output { log { half_up v\nup e up\ndown n down } } }");
+        let keymap = keymap_of("keys { output { log { half_up [ \"v\" ]; up [ \"e\", \"up\" ]; down [ \"n\", \"down\" ] } } }");
         let hints = crate::legend::render_text(&log_nav_hints(true, Keys::from(&keymap)));
         assert!(
             hints.starts_with("e/n or ↑↓ scroll"),
@@ -879,7 +879,7 @@ mod tests {
             "no stale glyph survives: {hints}"
         );
         // Both alternatives gone ⇒ no ` or ` tail at all.
-        let bare = keymap_of("keys { output { log { up e\ndown n } } }");
+        let bare = keymap_of("keys { output { log { up [ \"e\" ]; down [ \"n\" ] } } }");
         let hints = crate::legend::render_text(&log_nav_hints(true, Keys::from(&bare)));
         assert!(
             hints.starts_with("e/n scroll"),

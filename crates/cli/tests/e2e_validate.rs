@@ -1,12 +1,11 @@
-//! End-to-end `afkd validate` tests: the aligned findings card — multiple errors
-//! and warnings collected per run, interleaved in source order, with a
-//! severity-coloured glyph and a fault-count verdict — plus the fatal cascade guard,
-//! the required/optional matrix, the regression locks, and the exit codes (AC A–J).
+//! End-to-end `afkd validate` tests: the findings — errors and warnings collected per
+//! run, interleaved by file and line, under a fault-count verdict — plus the package-tree
+//! listing, the regression locks, and the exit codes (AC A–J).
 //!
 //! `validate` is a non-interactive read-only mode, so each case is a straight
-//! spawn-and-capture (no PTY): `afkd validate` resolves the ADR-0020 §2 default under
-//! the controlled `$HOME` [`v1::dir_with_config`] seeds. Captures are piped (non-TTY), so
-//! colour is auto-stripped and the asserted bytes are the plain aligned block.
+//! spawn-and-capture (no PTY): `afkd validate` resolves the default entry under the
+//! controlled `$HOME` [`dir_with_config`] seeds. Captures are piped (non-TTY), so colour is
+//! auto-stripped and the asserted bytes are the plain text.
 
 mod common;
 
@@ -123,7 +122,7 @@ fn every_shipped_example_passes_the_real_validate_binary() {
 
     // The positional path overrides the `$HOME` default, so the seeded config is
     // irrelevant — the temp dir is only there to keep `$HOME` off the developer's own.
-    let dir = v1::dir_with_config("");
+    let dir = dir_with_config("");
     let mut read = std::collections::BTreeSet::new();
     for entry in &entries {
         let out = run_subcommand_args(dir.path(), &["validate", &entry.display().to_string()]);
@@ -165,198 +164,126 @@ fn at(haystack: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("expected to find {needle:?} in:\n{haystack}"))
 }
 
-#[test]
-fn exhaustive_multi_error_reports_every_finding_and_a_count_verdict() {
-    // AC A: several independent recoverable mistakes are ALL reported — a parse-phase
-    // unknown step and a semantic required-block gap — with the fault-count verdict,
-    // exit 1, and NO stopped-early suffix (the scan reached EOF cleanly).
-    let dir = v1::dir_with_config(
-        "workflow w {\n  frobnicate\n  run_cmd \"true\"\n}\n\
-         service s {\n  trigger interval { }\n}\n",
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "any error ⇒ exit 1");
-    // A parse-phase unknown step (the workflow recovers and keeps its other step) and a
-    // semantic required-block gap both surface.
-    assert!(
-        stderr.contains("Unknown step `frobnicate` in workflow `w`"),
-        "{stderr}"
-    );
-    assert!(
-        stderr.contains("`service` `s` has no `run` block"),
-        "{stderr}"
-    );
-    assert!(
-        stdout.contains(": invalid — 2 errors, 0 warnings"),
-        "{stdout}"
-    );
-    assert!(
-        !stdout.contains("stopped early") && !stderr.contains("stopped early"),
-        "a clean-EOF scan is exhaustive, never stopped early: {stdout}{stderr}"
-    );
+/// `body` (already indented for the slot) as the `on_run` of a `service(kind)` named `name`
+/// holding `settings` (each line indented two spaces) — the shape most fixtures here share,
+/// spelled once.
+fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
+    format!("{name} :: service({kind}) {{\n{settings}\n  on_run() {{\n{body}  }}\n}}\n")
+}
+
+/// A `daemon.afkd` of `package main` around `rest`.
+fn main(rest: &str) -> String {
+    format!("package main\n\n{rest}")
 }
 
 #[test]
 fn a_leading_tilde_in_fswatch_paths_fails_the_real_validate_binary() {
-    // afkd expands no tilde, so `paths "~/.local/bin"` is a literal directory named `~`
-    // under the service root and the watch can only ever fail to arm — silently, since a
-    // relative entry is legal. `validate` catches it offline, names the entry, and points
+    // afkd expands no tilde, so `paths [ "~/.local/bin" ]` names a literal directory called
+    // `~` under the service root and the watch can only ever fail to arm — silently, since
+    // a relative entry is legal. `validate` catches it offline, names the entry, and points
     // at the one spelling that works. Two shipped gallery configs had exactly this.
-    let dir = v1::dir_with_config(
-        "service selfrestart {\n\
-         \x20 trigger fswatch { paths \"~/.local/bin\" glob \"afkd\" }\n\
-         \x20 run { run_cmd \"true\" }\n\
-         }\n",
-    );
+    let dir = dir_with_config(&main(&service(
+        "selfrestart",
+        "fswatch",
+        "  paths [ \"~/.local/bin\" ]\n  match [ \"afkd\" ]\n",
+        "    $ true\n",
+    )));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(
         code,
         Some(1),
         "a leading `~` is a load error\n{stdout}{stderr}"
     );
-    assert!(stderr.contains("`~/.local/bin`"), "{stderr}");
-    assert!(stderr.contains("never expands"), "{stderr}");
-    assert!(stderr.contains("`@{env:HOME}/.local/bin`"), "{stderr}");
-    assert!(stderr.contains("`./~`"), "{stderr}");
+    assert!(
+        stderr.contains("daemon.afkd:4:11: error: a path in paths cannot start with ~"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("\"~/.local/bin\""), "{stderr}");
+    assert!(stderr.contains("hint: write \"#{env.HOME}/…\""), "{stderr}");
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
 
     // The control: the spelling the message teaches, and an absolute entry, both
     // validate — and so does an interior `~`, which is an ordinary file-name character.
-    let ok = v1::dir_with_config(
-        "service selfrestart {\n\
-         \x20 trigger fswatch { paths \"@{env:HOME}/.local/bin\" \"/srv/data\" \"docs/backup~\" }\n\
-         \x20 run { run_cmd \"true\" }\n\
-         }\n",
-    );
+    let ok = dir_with_config(&main(&service(
+        "selfrestart",
+        "fswatch",
+        "  paths [ \"#{env.HOME}/.local/bin\", \"/srv/data\", \"docs/backup~\" ]\n  \
+         match [ \"afkd\" ]\n",
+        "    $ true\n",
+    )));
     let (stdout, stderr, code) = validate(ok.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
 }
 
 #[test]
-fn an_included_files_error_is_attributed_to_the_include_not_the_main_config() {
-    // A well-formed main config that `include`s a broken file must locate the
-    // fault at the INCLUDED file (with an `(included by <root>)` trail) and must NOT
-    // brand the main config invalid — the verdict names the include instead. The main
-    // `afkd.conf` here only carries the `include`; the triggerless service lives wholly
-    // in `broken.conf`.
-    let dir = v1::dir_with_config("include \"broken.conf\"\n");
+fn errors_and_warnings_interleave_in_source_order() {
+    // AC C: errors and warnings render in ONE run sorted by `file:line`, NOT "all errors
+    // then all warnings". A paused-queue warning on line 9 sits BETWEEN the two
+    // empty-sandbox errors on lines 5 and 12, and a second package's warning — written in
+    // a file that sorts after the entry — comes last, so the order is by file and then by
+    // line, never by severity or by kind.
+    let dir = dir_with_config(&main(
+        r#"import "extra"
+
+a :: sandbox {
+}
+
+held :: queue {
+  slots 0
+}
+
+b :: sandbox {
+}
+"#,
+    ));
     write_sibling(
         dir.path(),
-        "broken.conf",
-        "service s { run { run_cmd \"true\" } }\n",
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "an include-only break still fails overall");
-    // The card row is located at the included file + its per-file line, with the fault
-    // wording flowing from the config core, and trails `(included by <…>/afkd.conf)`.
-    assert!(stderr.contains("broken.conf:1"), "{stderr}");
-    assert!(stderr.contains("Service `s` has no trigger"), "{stderr}");
-    assert!(
-        stderr.contains("(included by ") && stderr.contains("afkd.conf)"),
-        "the row trails the including root: {stderr}"
-    );
-    // The verdict names the INCLUDE, and never brands the clean main config invalid.
-    assert!(stdout.contains("broken.conf: invalid"), "{stdout}");
-    assert!(
-        !stdout.contains("afkd.conf: invalid"),
-        "the main config is clean and must not be branded invalid: {stdout}"
-    );
-}
-
-#[test]
-fn a_fatal_structural_fault_reports_one_finding_stopped_early() {
-    // AC B: a file missing one `}` reports EXACTLY ONE finding plus `(stopped early;
-    // fix and re-run)`, exit 1 — the card carries a single `✗` (no `expected …`
-    // cascade), and the verdict never reads a bare `1 error`.
-    let dir = v1::dir_with_config("workflow w {\n  run_cmd \"true\"\n");
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1));
-    assert!(stderr.contains("Unclosed block opened here"), "{stderr}");
-    assert!(
-        stdout.contains(": invalid — 1 error (stopped early; fix and re-run)"),
-        "{stdout}"
-    );
-    // The card (stderr) holds exactly one `✗` finding — no cascade of phantoms.
-    assert_eq!(
-        stderr.matches('✗').count(),
-        1,
-        "exactly one finding, no cascade: {stderr}"
-    );
-    assert!(!stderr.contains("expected"), "no phantom errors: {stderr}");
-}
-
-#[test]
-fn errors_and_warnings_interleave_in_source_order() {
-    // AC C: errors (`✗`) and warnings (`⚠`) render in ONE block sorted by `file:line`,
-    // NOT "all errors then all warnings". An empty-workflow warning on line 2 sits
-    // BETWEEN the two empty-sandbox errors on lines 1 and 3.
-    let dir = v1::dir_with_config(
-        "sandbox a { }\n\
-         workflow w { }\n\
-         sandbox b { }\n",
+        "extra/extra.afkd",
+        "package extra\n\nlane :: queue {\n  slots 0\n}\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1));
-    // Interleaved by source line: sandbox a (1) < empty workflow (2) < sandbox b (3).
-    let a = at(&stderr, "Sandbox `a` is empty");
-    let b = at(&stderr, "Workflow `w` has no steps");
-    let c = at(&stderr, "Sandbox `b` is empty");
-    assert!(a < b && b < c, "not interleaved by source order:\n{stderr}");
+    let a = at(
+        &stderr,
+        "daemon.afkd:5:1: error: sandbox \"a\" sets none of network, read_only and read_write",
+    );
+    let held = at(
+        &stderr,
+        "daemon.afkd:9:9: warning: queue \"held\" is paused at slots 0",
+    );
+    let b = at(
+        &stderr,
+        "daemon.afkd:12:1: error: sandbox \"b\" sets none of network, read_only and read_write",
+    );
+    let lane = at(
+        &stderr,
+        "extra/extra.afkd:4:9: warning: queue \"lane\" is paused at slots 0",
+    );
     assert!(
-        stdout.contains(": invalid — 2 errors, 1 warning"),
+        a < held && held < b && b < lane,
+        "not interleaved by file and line:\n{stderr}"
+    );
+    assert!(
+        stdout.contains(": invalid — 2 errors, 2 warnings"),
         "{stdout}"
     );
 }
 
-#[test]
-fn required_block_gaps_are_each_reported() {
-    // AC F: service-without-`run`, agent-without-`worker`, and an empty `sandbox` are
-    // each an error (the sandbox fix names the explicit `network none` deny form).
-    let svc = v1::dir_with_config("service s { trigger interval { } }\n");
-    assert!(validate(svc.path())
-        .1
-        .contains("`service` `s` has no `run` block"));
-
-    let agent = v1::dir_with_config("agent a { }\n");
-    assert!(validate(agent.path())
-        .1
-        .contains("`agent` `a` has no `worker` block"));
-
-    let sandbox = v1::dir_with_config("sandbox x { }\n");
-    let (_out, stderr, code) = validate(sandbox.path());
-    assert_eq!(code, Some(1));
-    assert!(stderr.contains("Sandbox `x` is empty"), "{stderr}");
-    assert!(
-        stderr.contains("write `network none`"),
-        "the fix names the deny form: {stderr}"
-    );
-}
-
-#[test]
-fn an_empty_workflow_is_a_warning_and_the_config_stays_valid() {
-    // AC F: an empty workflow is a NUDGE — a `⚠` line, but the config is still valid
-    // (exit 0, `✓ … valid`).
-    let dir = v1::dir_with_config("workflow w { }\n");
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "a warnings-only config is valid");
-    assert!(
-        stderr.contains(
-            "Workflow `w` has no steps — invoking it does nothing  \
-                         → Add a step, or delete the workflow"
-        ),
-        "{stderr}"
-    );
-    assert!(stdout.contains(": valid"), "{stdout}");
+/// An agent `bot` on `model`, and a manual service sending to it.
+fn agent_on_model(model: &str) -> String {
+    main(&format!(
+        "bot :: agent(claude) {{\n  model \"{model}\"\n}}\n\n{}",
+        service("s", "manual", "", "    bot <- \"x\"\n")
+    ))
 }
 
 #[test]
 fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
-    // An unrecognized `worker claude { model … }` is a NUDGE, not a fault — the
-    // value forwards to claude as-is and earns one aligned `⚠` line with a "did you
-    // mean" hint, but the config is still valid (exit 0, `✓ … valid`).
-    let dir = v1::dir_with_config(
-        "agent bot { worker claude { model opus-4-8 } }\n\
-         service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
-    );
+    // An unrecognized `model` on a claude agent is a NUDGE, not a fault — the
+    // value forwards to claude as-is and earns one aligned `⚠` line with a "did you mean"
+    // hint, but the config is still valid (exit 0, `✓ … valid`). The row is the provider's
+    // own, so it keeps the aligned `⚠` form rather than a §18.1 block.
+    let dir = dir_with_config(&agent_on_model("opus-4-8"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a warning never changes the exit code");
     assert!(
@@ -375,23 +302,36 @@ fn an_unrecognized_model_is_a_warning_and_the_config_stays_valid() {
 
 #[test]
 fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
-    // ADR-0060 §6 amendment + ADR-0074: a `bind { password none }` is legal and
-    // validates (exit 0, `✓ … valid`) but is never silent — EXACTLY ONE aligned `⚠` row
-    // whose body names the unauthenticated endpoint and the sentinel, and whose `→` names
-    // something the reader can do. What it must NOT carry is the product's plaintext
+    // ADR-0060 §6 amendment + ADR-0074: a `password none` endpoint is legal and
+    // validates (exit 0, `✓ … valid`) but is never silent — EXACTLY ONE warning naming the
+    // unauthenticated endpoint, a note on what that means, and a hint that tells the bare
+    // sentinel from a quoted literal. What it must NOT carry is the product's plaintext
     // position or "keep it on a trusted network" advice: that lives in ADR-0060 and
     // `llms.txt`, not stapled to every run. The `listen` here is a routable LAN address;
     // the warning is address-blind, so naming the
     // non-loopback address is the daemon's startup line's job, not this one's.
-    let dir = v1::dir_with_config("bind {\n  listen \"198.51.100.4:7777\"\n  password none\n}\n");
+    let dir = dir_with_config(&main(
+        "daemon {\n  listen   \"198.51.100.4:7777\"\n  password none\n}\n",
+    ));
     let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "an opted-out bind is valid, not a fault");
-    assert_eq!(stderr.matches('⚠').count(), 1, "exactly one row: {stderr}");
+    assert_eq!(code, Some(0), "an opted-out endpoint is valid, not a fault");
+    assert_eq!(
+        stderr.matches("warning:").count() + stderr.matches('⚠').count(),
+        1,
+        "exactly one warning: {stderr}"
+    );
     assert!(
         stderr.contains(
-            "Unauthenticated TCP endpoint — `password none` waives the shared secret  \
-             → Restrict `listen` to a trusted address, or set a `password`"
+            "daemon.afkd:5:12: warning: password none binds the TCP endpoint unauthenticated"
         ),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("note: anyone who reaches the listen address controls afkd"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: a literal password \"none\" is quoted"),
         "{stderr}"
     );
     assert!(
@@ -402,26 +342,22 @@ fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
         !stderr.contains("trusted network"),
         "no network advice: {stderr}"
     );
-    assert!(
-        stderr.trim_start().starts_with('⚠'),
-        "an aligned ⚠ line: {stderr}"
-    );
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 #[test]
 fn a_gated_bind_validates_silently() {
-    // The mirror: a password-ful `bind` — and a quoted `password "none"`, which is a
-    // literal four-letter secret, not the sentinel — validate with NO warning line, so a
-    // gated endpoint's output is byte-for-byte what it was before the opt-out existed.
+    // The mirror: a password-ful endpoint — and a quoted `password "none"`, which is a
+    // literal four-letter secret, not the sentinel — validate with NO warning, so a gated
+    // endpoint's output is byte-for-byte what it was before the opt-out existed.
     for src in [
-        "bind {\n  listen \"127.0.0.1:8787\"\n  password \"s3cret\"\n}\n",
-        "bind {\n  listen \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
+        "daemon {\n  listen   \"127.0.0.1:8787\"\n  password \"s3cret\"\n}\n",
+        "daemon {\n  listen   \"127.0.0.1:8787\"\n  password \"none\"\n}\n",
     ] {
-        let dir = v1::dir_with_config(src);
+        let dir = dir_with_config(&main(src));
         let (stdout, stderr, code) = validate(dir.path());
         assert_eq!(code, Some(0), "{src}: {stderr}");
-        assert!(!stderr.contains('⚠'), "{src} must not warn: {stderr}");
+        assert!(stderr.is_empty(), "{src} must not warn: {stderr}");
         assert!(stdout.contains(": valid"), "{stdout}");
     }
 }
@@ -432,10 +368,7 @@ fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
     // readiness pass — and never turns the exit into an error (a warning alone is not
     // a fault). The readiness verdict may be ready/not-ready depending on the host, so
     // the exit is only asserted to be non-error (never 1).
-    let dir = v1::dir_with_config(
-        "agent bot { worker claude { model opus-4-8 } }\n\
-         service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
-    );
+    let dir = dir_with_config(&agent_on_model("opus-4-8"));
     let out = run_subcommand(dir.path(), "doctor");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -453,29 +386,38 @@ fn doctor_emits_the_unknown_model_warning_without_failing_on_it() {
 
 #[test]
 fn a_recognized_model_prints_no_unknown_model_warning() {
-    // A recognized model (an alias here) loads silently — no `⚠` line, clean
-    // `✓ … valid`, nothing on stderr.
-    let dir = v1::dir_with_config(
-        "agent bot { worker claude { model opus } }\n\
-         service s { trigger interval { } run { run_agent bot { prompt \"x\" } } }\n",
-    );
+    // A recognized model (an alias here) loads silently — clean `✓ … valid`,
+    // nothing on stderr.
+    let dir = dir_with_config(&agent_on_model("opus"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains("Unrecognized model"),
+        stderr.is_empty(),
         "a recognized model is silent: {stderr:?}"
     );
 }
 
+/// A `service(monthly)` named `name` on the `day` list `days`, at nine.
+fn monthly(name: &str, days: &str) -> String {
+    main(&service(
+        name,
+        "monthly",
+        &format!("  day [ {days} ]\n  at  [ \"09:00\" ]\n"),
+        "    $ true\n",
+    ))
+}
+
+// The day-31, fifth-ordinal and `instances auto` overshoots below each print twice today —
+// once as the §18.1 warning and once as the wiring pass's aligned `⚠` row — so these tests
+// pin the §18.1 warning and the verdict, never a row count.
+
 #[test]
 fn monthly_day_31_is_a_warning_and_stays_valid() {
-    // ADR-0048: a `day 31` overshoot is a NUDGE, not a fault — one aligned `⚠`
-    // line naming the overshoot and the skipped months, but the config is still valid
-    // (exit 0, `✓ … valid`). This exercises the no-error render path end-to-end.
-    let dir = v1::dir_with_config(
-        "service month_end { trigger monthly { day 31; at \"09:00\" } run { run_cmd \"true\" } }\n",
-    );
+    // ADR-0048: a `day 31` overshoot is a NUDGE, not a fault — a warning naming the
+    // overshoot and the skipped months, but the config is still valid (exit 0,
+    // `✓ … valid`). This exercises the no-error render path end-to-end.
+    let dir = dir_with_config(&monthly("month_end", "31"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(
         code,
@@ -484,14 +426,13 @@ fn monthly_day_31_is_a_warning_and_stays_valid() {
     );
     assert!(
         stderr.contains(
-            "Monthly `day 31` in `month_end` never runs in Feb/Apr/Jun/Sep/Nov — those \
-             months are shorter  → Use `day last` to run on the final day of every month"
+            "daemon.afkd:4:9: warning: day 31 never runs in a month shorter than 31 days"
         ),
         "{stderr}"
     );
     assert!(
-        stderr.trim_start().starts_with('⚠'),
-        "an aligned ⚠ line: {stderr}"
+        stderr.contains("hint: use last or a last_<weekday> token for the end of every month"),
+        "{stderr}"
     );
     assert!(stdout.contains(": valid"), "{stdout}");
 }
@@ -499,30 +440,52 @@ fn monthly_day_31_is_a_warning_and_stays_valid() {
 #[test]
 fn instances_auto_without_claims_is_a_warning_and_stays_valid() {
     // ADR-0047's `auto` amendment, through the real binary: an elastic pool behind a
-    // trigger that claims no work is a NUDGE, not a fault — one aligned `⚠` line naming
-    // the service and the kind, exit 0, and `✓ … valid`. The pool still loads and runs;
-    // the copies just double the schedule instead of adding capacity.
-    let dir = v1::dir_with_config(
-        "service bosse { instances auto
-  trigger interval { every \"1m\" }
-           run { run_cmd \"true\" } }
-",
-    );
+    // trigger that claims no work is a NUDGE, not a fault — a warning naming the kind,
+    // exit 0, and `✓ … valid`. The pool still loads and runs; the copies just double the
+    // schedule instead of adding capacity.
+    let dir = dir_with_config(&main(&service(
+        "bosse",
+        "interval",
+        "  every     1m\n  instances auto\n",
+        "    $ true\n",
+    )));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a pool warning never changes the exit code");
     assert!(
         stderr.contains(
-            "Service `bosse` grows an `instances auto` pool behind a `interval` trigger — \
-             a minted copy runs its own schedule, adding runs, not capacity  → Drop \
-             `instances auto`, or set a fixed count"
+            "daemon.afkd:5:13: warning: instances auto behind service(interval) adds runs, \
+             not capacity"
         ),
         "{stderr}"
     );
-    assert!(
-        stderr.trim_start().starts_with('⚠'),
-        "an aligned ⚠ line: {stderr}"
-    );
     assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+/// Hand-place the shared `linear` provider manifest under `home`'s plugins root as
+/// `@local/linear`, where `afkd install` puts it, so a `service(linear)` resolves — a
+/// claim-bearing kind, which no compiled-in trigger is.
+fn plant_linear_plugin(home: &Path) {
+    let path = manifest_path(home, "@local/linear");
+    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the plugin dir");
+    std::fs::write(&path, manifest()).expect("write the manifest");
+}
+
+/// A home whose `ops` package holds a `lane` queue at `slots` and an `instances auto`
+/// `linear` pool `bosse` on it, with the plugin placed.
+fn auto_pool_on_lane(slots: u32) -> tempfile::TempDir {
+    let ops = format!(
+        "import \"@local/linear\"\n\nlane :: queue {{\n  slots {slots}\n}}\n\n{}",
+        service(
+            "bosse",
+            "linear",
+            "  instances auto\n  queue     lane\n  api_key   \"REPLACE_ME\"\n  \
+             team      \"Ops — 東京\"\n  label     [ \"ready\" ]\n",
+            "    $ true\n",
+        )
+    );
+    let dir = dir_with_tree("", &[("ops", &ops)]);
+    plant_linear_plugin(dir.path());
+    dir
 }
 
 #[test]
@@ -530,36 +493,22 @@ fn instances_auto_on_a_queue_is_a_warning_and_stays_valid() {
     // The sibling nudge: the lane serializes the pool's runs, and the controller never
     // mints against a copy parked at the lane's door, so the pool stops there rather than
     // walking to the ceiling and buys no capacity. Bad, but it breaks nothing — a warning,
-    // exit 0, still valid. The lane crosses **resolved** (the namespace walk's canonical
-    // name), which is what the operator sees everywhere else.
-    let dir = v1::dir_with_config(
-        "queue ops::lane
-service ops::bosse { instances auto
-  queue lane
-           trigger linear {
-    api_key \"REPLACE_ME\"
-             team \"Ops — 東京\"
-    label \"ready\"
-  }
-           run { run_cmd \"true\" } }
-",
-    );
-    plant_linear_plugin(dir.path());
+    // exit 0, still valid. The note names the lane where it is declared.
+    let dir = auto_pool_on_lane(1);
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a pool warning never changes the exit code");
     assert!(
-        stderr.contains(
-            "Service `ops::bosse` grows an `instances auto` pool on queue `ops::lane` — \
-             the lane serializes the copies, so the pool never grows past its base  → Drop \
-             `queue ops::lane`, or drop `instances auto`"
-        ),
+        stderr.contains("ops/ops.afkd:10:13: warning: instances auto on a 1-slot lane never grows"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("note: queue \"lane\" (ops/ops.afkd:5) admits one run at a time"),
         "{stderr}"
     );
     // The claim-bearing (plugin) trigger earns no second warning: this pool would grow
     // capacity if the lane were not there.
     assert!(
-        !stderr.contains("adding runs, not capacity")
-            && !stderr.contains("adding firing, not capacity"),
+        !stderr.contains("not capacity"),
         "a claim-bearing trigger must not earn the claims warning: {stderr}"
     );
     assert!(stdout.contains(": valid"), "{stdout}");
@@ -567,92 +516,73 @@ service ops::bosse { instances auto
 
 #[test]
 fn instances_auto_on_a_paused_queue_earns_only_the_pause_nudge() {
-    // A lane declared `parallelism 0` is a hold the operator opens at run time (an
-    // `afkd_queue` step), not a narrow lane: the pool waits at its base until then, so
-    // "the lane serializes the copies" would be false. Only the lane's own pause nudge
-    // speaks, and the config stays valid.
-    let dir = v1::dir_with_config(
-        "queue ops::lane { parallelism 0 }
-service ops::bosse { instances auto
-  queue lane
-           trigger linear {
-    api_key \"REPLACE_ME\"
-             team \"Ops — 東京\"
-    label \"ready\"
-  }
-           run { run_cmd \"true\" } }
-",
-    );
-    plant_linear_plugin(dir.path());
+    // A lane declared `slots 0` is a hold the operator opens at run time (a
+    // `daemon.set_slots` call), not a narrow lane: the pool waits at its base until then,
+    // so "the pool never grows" would be false. Only the lane's own pause nudge speaks, and
+    // the config stays valid.
+    let dir = auto_pool_on_lane(0);
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stderr}");
     assert!(
-        !stderr.contains("serializes the copies"),
+        !stderr.contains("never grows"),
         "a paused lane is a hold, not a narrow lane: {stderr}"
     );
     assert!(
-        stderr.contains("Queue `ops::lane` is paused at `parallelism 0`"),
+        stderr.contains("ops/ops.afkd:6:9: warning: queue \"lane\" is paused at slots 0"),
         "{stderr}"
     );
+    assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+/// A `heavy` queue at `slots`, and a wide-described interval service on it.
+fn ingest_on_heavy(slots: u32) -> String {
+    main(&format!(
+        "heavy :: queue {{\n  slots {slots}\n}}\n\n{}",
+        service(
+            "media_ingest",
+            "interval",
+            "  every       1s\n  queue       heavy\n  description \"媒体 — the ingest lane\"\n",
+            "    $ true\n",
+        )
+    ))
 }
 
 #[test]
 fn a_paused_queue_is_a_warning_and_stays_valid() {
-    // `parallelism 0` is a **pause**, not a fault. The config
-    // loads, `afkd validate` exits 0 and prints `: valid`, and one aligned `⚠` line names
-    // the lane and says its runs will wait — a deliberate hold reported, never refused.
-    //
-    // The member on the lane is there so the pause has something to hold; the lane crosses
-    // **resolved** (`ops::heavy`), which is what the operator sees everywhere else.
-    let dir = v1::dir_with_config(
-        "queue ops::heavy { parallelism 0 }
-service ops::媒体-ingest {
-  queue heavy
-  trigger interval { every \"1s\" }
-  run { run_cmd \"true\" }
-}
-",
-    );
+    // `slots 0` is a **pause**, not a fault. The config loads,
+    // `afkd validate` exits 0 and prints `: valid`, and one warning names the lane and says
+    // its runs will wait — a deliberate hold reported, never refused. The member on the
+    // lane is there so the pause has something to hold.
+    let dir = dir_with_config(&ingest_on_heavy(0));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a pause warning never changes the exit code");
     assert!(
-        stderr.contains(
-            "Queue `ops::heavy` is paused at `parallelism 0` — every run on it waits \
-             until the lane is widened  → Set `parallelism` to 1 or more to release it"
-        ),
+        stderr.contains("daemon.afkd:4:9: warning: queue \"heavy\" is paused at slots 0"),
         "{stderr}"
     );
     assert!(
-        stderr.trim_start().starts_with('⚠'),
-        "an aligned ⚠ line: {stderr}"
+        stderr.contains("note: every run on it waits until the lane gets a slot")
+            && stderr
+                .contains("hint: give it a slot, or open it at run time with daemon.set_slots"),
+        "{stderr}"
     );
     assert!(stdout.contains(": valid"), "{stdout}");
 
     // …and a lane of one is not a pause, so it says nothing at all.
-    let running = v1::dir_with_config(
-        "queue ops::heavy { parallelism 1 }
-service ops::媒体-ingest {
-  queue heavy
-  trigger interval { every \"1s\" }
-  run { run_cmd \"true\" }
-}
-",
-    );
+    let running = dir_with_config(&ingest_on_heavy(1));
     let (stdout, stderr, code) = validate(running.path());
     assert_eq!(code, Some(0));
-    assert!(!stderr.contains("is paused at"), "{stderr}");
+    assert!(stderr.is_empty(), "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 #[test]
 fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
-    // ADR-0054: a `fifth-mon` overshoot is a NUDGE, not a fault — one
-    // aligned `⚠` line naming the token and the month-independent skip, and the config
-    // is still valid (exit 0, `✓ … valid`). The sibling of the `day 31` case above.
-    let dir = v1::dir_with_config(
-        "service sweep { trigger monthly { day fifth-mon; at \"09:00\" } run { run_cmd \"true\" } }\n",
-    );
+    // ADR-0054: a `fifth_mon` overshoot is a NUDGE, not a fault — a
+    // warning naming the token and the month-independent skip, and the config is still
+    // valid (exit 0, `✓ … valid`). The sibling of the `day 31` case above.
+    let dir = dir_with_config(&monthly("sweep", "fifth_mon"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(
         code,
@@ -661,29 +591,21 @@ fn monthly_fifth_ordinal_is_a_warning_and_stays_valid() {
     );
     assert!(
         stderr.contains(
-            "Monthly `day fifth-mon` in `sweep` never runs in a month with no fifth \
-             Monday  → Use `day last-mon` to run in every month"
+            "daemon.afkd:4:9: warning: fifth_mon never runs in a month with only four Mondays"
         ),
         "{stderr}"
-    );
-    assert!(
-        stderr.trim_start().starts_with('⚠'),
-        "an aligned ⚠ line: {stderr}"
     );
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
 #[test]
 fn monthly_ordinal_weekdays_parse_and_stay_silent() {
-    let dir = v1::dir_with_config(
-        "service reports { trigger monthly { day 1 last first-mon last-fri; at \"09:00\" } \
-         run { run_cmd \"true\" } }\n",
-    );
+    let dir = dir_with_config(&monthly("reports", "1, last, first_mon, last_fri"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0));
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains("never runs") && !stderr.contains("never fires"),
+        stderr.is_empty(),
         "an ordinal monthly with no fifth is silent: {stderr:?}"
     );
 }
@@ -691,222 +613,156 @@ fn monthly_ordinal_weekdays_parse_and_stay_silent() {
 #[test]
 fn monthly_weekday_class_is_valid_and_never_warns() {
     // ADR-0078: a `weekday`-class `day` list loads and validates, and — unlike
-    // `fifth-mon` above — `fifth-weekday` raises **no** `⚠` at all, because every month
-    // holds 20 business days. The list mixes all four token kinds so the class travels
-    // beside the tokens it is confusable with (`last`, `last-fri`).
-    let dir = v1::dir_with_config(
-        "service kickoff { trigger monthly { day 1 last first-weekday fifth-weekday \
-         last-fri last-weekday; at \"08:30\" } run { run_cmd \"true\" } }\n",
-    );
+    // `fifth_mon` above — `fifth_weekday` raises **no** warning at all, because every
+    // month holds 20 business days. The list mixes all four token kinds so the class
+    // travels beside the tokens it is confusable with (`last`, `last_fri`).
+    let dir = dir_with_config(&monthly(
+        "kickoff",
+        "1, last, first_weekday, fifth_weekday, last_fri, last_weekday",
+    ));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
     assert!(
-        !stderr.contains('⚠'),
+        stderr.is_empty(),
         "a weekday-class monthly warns about nothing: {stderr:?}"
     );
 }
 
 #[test]
-fn monthly_misspelled_weekday_class_is_an_error_with_a_hint() {
-    // ADR-0078: the class spelling is one way only. A two-word `first-business-day`
-    // — three parts once split, the shape the structural suggester would otherwise miss
-    // — faults with an aligned `✗`, exit 1, and a hint naming `first-weekday`.
-    let dir = v1::dir_with_config(
-        "service s { trigger monthly { day first-business-day; at \"09:00\" } \
-         run { run_cmd \"true\" } }\n",
-    );
+fn monthly_misspelled_weekday_class_is_an_error_with_a_note() {
+    // ADR-0078: the class spelling is one way only. A two-word `first_business_day`
+    // faults, exit 1. v2 offers no did-you-mean this far from a value, so the `note:`
+    // listing the values the setting takes is the pointer, and it names the class.
+    let dir = dir_with_config(&monthly("s", "first_business_day"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("did you mean `first-weekday`?"), "{stderr}");
     assert!(
-        stderr.trim_start().starts_with('✗'),
-        "an aligned ✗ line: {stderr}"
+        stderr.contains("daemon.afkd:4:9: error: day has no value \"first_business_day\""),
+        "{stderr}"
     );
-    assert!(!stdout.contains(": valid"), "{stdout}");
+    assert!(
+        stderr.contains("note: day takes int or last, first_mon,")
+            && stderr.contains("first_weekday"),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
 }
 
 #[test]
 fn daily_days_still_rejects_the_monthly_weekday_class() {
-    // ADR-0078: the class word did not leak into `daily`'s shared `days` vocabulary
-    // — `days weekday` is still a load fault, driven end to end through `afkd validate`.
-    let dir = v1::dir_with_config(
-        "service s { trigger daily { at \"09:00\"; days weekday } run { run_cmd \"true\" } }\n",
-    );
+    // ADR-0078: the class word did not leak into `daily`'s `days` vocabulary —
+    // `days [ weekday ]` is still a load fault, driven end to end through `afkd validate`.
+    let dir = dir_with_config(&main(&service(
+        "s",
+        "daily",
+        "  at   [ \"09:00\" ]\n  days [ weekday ]\n",
+        "    $ true\n",
+    )));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "{stderr}");
     assert!(
-        stderr.contains("`weekday` is not a weekday (mon tue wed thu fri sat sun)"),
+        stderr.contains("daemon.afkd:5:10: error: days has no value \"weekday\"")
+            && stderr.contains("note: days takes mon, tue, wed, thu, fri, sat or sun"),
         "{stderr}"
     );
-    assert!(!stdout.contains(": valid"), "{stdout}");
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
 }
 
 #[test]
 fn monthly_misspelled_ordinal_is_an_error_with_a_hint() {
-    // ADR-0054: the spelling is one way only — `1st-mon` faults with an aligned `✗`,
-    // exit 1, and a "did you mean …?" hint naming the valid token.
-    let dir = v1::dir_with_config(
-        "service s { trigger monthly { day 1st-mon; at \"09:00\" } run { run_cmd \"true\" } }\n",
-    );
+    // ADR-0054: the spelling is one way only — `frist_mon` faults, exit 1, with a
+    // "did you mean …?" hint naming the valid token.
+    let dir = dir_with_config(&monthly("s", "frist_mon"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "a misspelled ordinal is a fault");
-    assert!(stderr.contains("did you mean `first-mon`?"), "{stderr}");
-    assert!(stderr.contains('✗'), "an aligned ✗ line: {stderr}");
-    assert!(stdout.contains(": invalid"), "{stdout}");
+    assert!(
+        stderr.contains("daemon.afkd:4:9: error: day has no value \"frist_mon\""),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: did you mean \"first_mon\"?"),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
 }
 
 #[test]
 fn monthly_day_32_is_an_error() {
     // ADR-0048: an out-of-range `day 32` is a hard fault (not an overshoot warning) —
-    // it faults at wiring with an aligned `✗`, exit 1, `✗ … invalid`.
-    let dir = v1::dir_with_config(
-        "service s { trigger monthly { day 32; at \"09:00\" } run { run_cmd \"true\" } }\n",
-    );
+    // exit 1, `✗ … invalid`, naming the range and the value.
+    let dir = dir_with_config(&monthly("s", "32"));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "an out-of-range day is a fault");
-    assert!(stderr.contains("day-of-month"), "{stderr}");
-    assert!(stderr.contains('✗'), "an aligned ✗ line: {stderr}");
-    assert!(stdout.contains(": invalid"), "{stdout}");
+    assert!(
+        stderr.contains("daemon.afkd:4:9: error: day must be 1 to 31 or last,")
+            && stderr.contains(", not 32"),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
+}
+
+/// A manual service `name` running `$ true`.
+fn noop(name: &str) -> String {
+    service(name, "manual", "", "    $ true\n")
 }
 
 #[test]
-fn monthly_day_1_is_silent() {
-    // ADR-0048: a `day 1` monthly (no overshoot) loads silently — no `⚠` line, clean
-    // `✓ … valid`, nothing about a monthly overshoot on stderr.
-    let dir = v1::dir_with_config(
-        "service s { trigger monthly { day 1; at \"09:00\" } run { run_cmd \"true\" } }\n",
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0));
-    assert!(stdout.contains(": valid"), "{stdout}");
-    assert!(
-        !stderr.contains("never runs") && !stderr.contains("never fires"),
-        "a non-overshoot monthly is silent: {stderr:?}"
-    );
-}
-
-/// Hand-place the shared `linear` provider manifest under `home`'s plugins root, so a
-/// `trigger linear { … }` resolves — a claim-bearing kind, which no compiled-in trigger is.
-fn plant_linear_plugin(home: &Path) {
-    let path = manifest_path(home, "linear");
-    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the plugin dir");
-    std::fs::write(&path, v1::manifest()).expect("write the manifest");
-}
-
-/// A realistic tracker block — a board URL, credentials from the environment, a
-/// wide-glyph list name, and a lifecycle body — opening on line 4, under a service on
-/// line 3.
-const TRACKER_CONFIG: &str = "# selfdev board\n\
-agent coder { worker claude { model \"opus\" } }\n\
-service afkd::develop {\n\
-  trigger kanban {\n\
-    board \"https://kanban.test/b/IZBI0GeQ/afkd\"\n\
-    api_key \"REPLACE_ME\"\n\
-    token \"REPLACE_ME\"\n\
-    pick_from \"Up for Grabs — 未着手\"\n\
-    on_done { move_to \"Done\" { at top } }\n\
-  }\n\
-  run { run_agent coder { prompt \"ship it\" } }\n\
-}\n";
-
-#[test]
-fn a_tracker_kind_with_no_plugin_is_an_unknown_kind_at_its_block_line() {
-    // The trackers are plugins now: with none installed, a tracker kind like
-    // `trigger kanban { … }` is an unknown kind like any other, reported on the block's own
-    // line (4) — never at the service header, never at an inner setting — and the config
-    // is invalid.
-    let dir = v1::dir_with_config(TRACKER_CONFIG);
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stderr}");
-    assert!(
-        stderr.contains("afkd.conf:4"),
-        "on the block's line: {stderr}"
-    );
-    assert!(
-        stderr.contains("Unknown trigger kind `kanban`"),
-        "the unknown-kind fault: {stderr}"
-    );
-    assert!(stdout.contains(": invalid — 1 error"), "{stdout}");
-
-    // The control: the same config with a plugin providing the kind installed validates,
-    // so the fault above is the plugin's absence and nothing else in the block.
-    let manifest = "name = \"kanban\"\nversion = \"0.1.0\"\nproto = 1\nshape = \"provider\"\n\
-                    source = \"/srv/kanban\"\nexec = \"afkd-kanban\"\n\
-                    \n[[trigger]]\nkind = \"kanban\"\n\
-                    settings = [\"board\", \"api_key\", \"token\", \"pick_from\", \"on_done\"]\n\
-                    required = [\"board\"]\n\
-                    \n[[trigger.block]]\npath = \"on_done\"\nsettings = [\"move_to\"]\n\
-                    \n[[trigger.block]]\npath = \"on_done.move_to\"\nsettings = [\"at\"]\n";
-    let path = manifest_path(dir.path(), "kanban");
-    std::fs::create_dir_all(path.parent().expect("has parent")).expect("mk the plugin dir");
-    std::fs::write(&path, manifest).expect("write the manifest");
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-}
-
-#[test]
-fn a_clean_config_prints_exactly_the_valid_verdict() {
-    // AC D regression lock: a clean config prints exactly `✓ <path>: valid` to stdout,
-    // nothing to stderr, exit 0.
-    let dir = v1::dir_with_config("workflow w { run_cmd \"true\" }\n");
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0));
-    assert!(
-        stdout.starts_with("✓ ") && stdout.trim_end().ends_with(": valid"),
-        "{stdout}"
-    );
-    assert!(
-        stderr.is_empty(),
-        "no notices on a clean config: {stderr:?}"
-    );
-}
-
-#[test]
-fn a_config_with_includes_names_every_file_it_checked() {
-    // The verdict names the root, but the check covered the whole include closure. Every
-    // file is named under a `Checked N files under <dir>:` header — the root config's own
-    // directory, said ONCE — so an edit to a fragment the root does not include can no
+fn a_package_tree_names_every_file_it_checked() {
+    // The verdict names the entry, but the check covered the whole package tree. Every
+    // file is named under a `Checked N files under <dir>:` header — the entry's own
+    // directory, said ONCE — so an edit to a package the entry does not reach can no
     // longer hide behind a `✓ valid`, without 26 repetitions of the same prefix. The
-    // nested fragment keeps its directories, so two same-named copies stay distinct.
-    // Exit 0.
-    let dir = v1::dir_with_config(
-        "include \"extra.conf\"\ninclude \"services/nested.conf\"\nworkflow w { run_cmd \"true\" }\n",
+    // nested package keeps its directories, so two same-named files stay distinct.
+    //
+    // Written against a real `read_dir` (which on ext4 hands entries back in hash order):
+    // the packages are created in an order that disagrees with the listing's, so the
+    // scan's own sort is the only thing that can produce it, and a hidden `.afkd` file and a
+    // non-`.afkd` file sit beside them, neither of which may ever be read. Exit 0.
+    let dir = dir_with_config(&main(&format!(
+        "import \"extra\"\nimport \"nested\"\n\n{}",
+        noop("w")
+    )));
+    write_sibling(
+        dir.path(),
+        "services/nested/nested.afkd",
+        &format!("package nested\n\n{}", noop("y")),
     );
     write_sibling(
         dir.path(),
-        "extra.conf",
-        "workflow x { run_cmd \"true\" }\n",
+        "extra/extra.afkd",
+        &format!("package extra\n\n{}", noop("x")),
     );
     write_sibling(
         dir.path(),
-        "services/nested.conf",
-        "workflow y { run_cmd \"true\" }\n",
+        ".draft.afkd",
+        &format!("package draft\n\n{}", noop("d")),
     );
+    write_sibling(dir.path(), "notes.md", "not a config at all\n");
+
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "the listing is purely additive: {stdout}");
     let afkd_dir = config_dir(dir.path());
-    let root = afkd_dir.join("afkd.conf");
+    let root = afkd_dir.join("daemon.afkd");
     assert!(
         stdout.starts_with(&format!("✓ {}: valid\n", root.display())),
         "the verdict line is unchanged: {stdout}"
     );
-    assert!(
-        stdout.contains(&format!(
-            "  Checked 3 files under {}:\n",
-            afkd_dir.display()
-        )),
-        "{stdout}"
+    // The whole listing, in order: the entry, then each package relative to that dir.
+    let listing = format!(
+        "  Checked 3 files under {}:\n    daemon.afkd\n    extra/extra.afkd\n    \
+         services/nested/nested.afkd\n",
+        afkd_dir.display()
     );
-    // Each entry is relative to that dir — the root, the sibling, and the nested
-    // fragment with its directory kept.
-    for entry in [
-        "    afkd.conf\n",
-        "    extra.conf\n",
-        "    services/nested.conf\n",
-    ] {
-        assert!(stdout.contains(entry), "missing {entry:?} in: {stdout}");
+    assert!(
+        stdout.contains(&listing),
+        "expected the sorted closure\n{listing}\nin:\n{stdout}"
+    );
+    for skipped in ["draft", "notes.md"] {
+        assert!(
+            !stdout.contains(skipped) && !stderr.contains(skipped),
+            "`{skipped}` must never be read: {stdout}{stderr}"
+        );
     }
     assert!(
         !stdout.contains(&format!("    {}\n", root.display())),
@@ -919,42 +775,91 @@ fn a_config_with_includes_names_every_file_it_checked() {
 }
 
 #[test]
-fn an_unreadable_include_is_never_listed_as_checked() {
-    // A missing include is a recoverable *error*, so the run renders the findings card
-    // (exit 1) — and no `Checked` header, because nothing may claim coverage of a file
-    // that was never read. The closure carries a *readable* include as well, so it holds
-    // two files: the single-file guard cannot be what suppresses the listing here, and
-    // the assertion below discriminates on the `✗` path alone.
-    let dir = v1::dir_with_config(
-        "include \"extra.conf\"\ninclude \"gone.conf\"\nworkflow w { run_cmd \"true\" }\n",
-    );
+fn a_package_imported_from_two_packages_loads_once() {
+    // A diamond over a shared package — `main` imports `a` and `b`, and both import
+    // `shared` — loads it ONCE: its constant and its definitions never collide with
+    // themselves, and the listing names it once. Reached twice, read once, `✓ valid`.
+    let dir = dir_with_config(&main(&format!(
+        "import \"a\"\nimport \"b\"\n\n{}",
+        noop("w")
+    )));
+    for leaf in ["a", "b"] {
+        write_sibling(
+            dir.path(),
+            &format!("{leaf}/{leaf}.afkd"),
+            &format!("package {leaf}\n\nimport \"shared\"\n"),
+        );
+    }
     write_sibling(
         dir.path(),
-        "extra.conf",
-        "workflow x { run_cmd \"true\" }\n",
+        "shared/shared.afkd",
+        r#"package shared
+
+HELPER :: "/opt/helper"
+
+run_helper :: proc() {
+  $ #{HELPER}
+}
+
+shared_svc :: service(interval) {
+  every 1h
+
+  on_run() {
+    run_helper()
+  }
+}
+"#,
+    );
+
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "the diamond loads clean: {stderr}");
+    assert!(
+        stderr.is_empty(),
+        "the shared package must load once: {stderr}"
+    );
+    assert!(
+        stdout.contains("Checked 4 files") && stdout.matches("shared/shared.afkd").count() == 1,
+        "the shared package is listed once: {stdout}"
+    );
+}
+
+#[test]
+fn an_unknown_import_is_never_listed_as_checked() {
+    // An import of a package the scan never found is a recoverable *error*, so the run
+    // renders the findings (exit 1) — and no `Checked` header, because nothing may claim
+    // coverage of a file that was never read. The tree carries a *readable* package as
+    // well, so it holds two files: the single-file guard cannot be what suppresses the
+    // listing here, and the assertion below discriminates on the error path alone.
+    let dir = dir_with_config(&main(&format!(
+        "import \"extra\"\nimport \"gone\"\n\n{}",
+        noop("w")
+    )));
+    write_sibling(
+        dir.path(),
+        "extra/extra.afkd",
+        &format!("package extra\n\n{}", noop("x")),
     );
     let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "a missing include is still an error");
-    assert!(stderr.contains("gone.conf"), "{stderr}");
+    assert_eq!(code, Some(1), "an unknown import is an error");
+    assert!(
+        stderr.contains("daemon.afkd:4:1: error: unknown package \"gone\"")
+            && stderr.contains("hint: the scan found: extra"),
+        "{stderr}"
+    );
     assert!(stdout.contains(": invalid"), "{stdout}");
     assert!(
         !stdout.contains("Checked ") && !stderr.contains("Checked "),
-        "the ✗ path grew no file listing: {stdout}{stderr}"
+        "the error path grew no file listing: {stdout}{stderr}"
     );
 }
 
 #[test]
 fn doctor_reports_host_readiness_only_without_the_config_verdict() {
     // The card's split: `doctor` no longer shares `validate`'s config verdict/closure
-    // listing — that block is `validate`'s alone. Even a multi-file config that
-    // `validate` WOULD list drops straight to the host readiness section under `doctor`:
-    // no `✓ valid`, no `Checked N files`. Exit 0: a probe-free config is vacuously ready.
-    let dir = v1::dir_with_config("include \"extra.conf\"\nworkflow w { run_cmd \"true\" }\n");
-    write_sibling(
-        dir.path(),
-        "extra.conf",
-        "workflow x { run_cmd \"true\" }\n",
-    );
+    // listing — that block is `validate`'s alone. Even a two-package tree that `validate`
+    // WOULD list drops straight to the host readiness section under `doctor`: no
+    // `✓ valid`, no `Checked N files`. Exit 0: a probe-free config is vacuously ready.
+    let dir = dir_with_tree(&noop("w"), &[("extra", &noop("x"))]);
     let out = run_subcommand(dir.path(), "doctor");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{stdout}");
@@ -970,20 +875,32 @@ fn doctor_reports_host_readiness_only_without_the_config_verdict() {
         !stdout.contains("Checked "),
         "no checked-files listing under doctor: {stdout}"
     );
+    // …while `validate` over the very same tree does list it, so the absence is doctor's.
+    assert!(validate(dir.path()).0.contains("Checked 2 files"));
+}
+
+/// The `digest` package's one service, described by `description`.
+fn described(description: &str) -> String {
+    service(
+        "digest",
+        "interval",
+        &format!("  every       1h\n  description \"{description}\"\n  icon        \"📬\"\n"),
+        "    $ true\n",
+    )
 }
 
 #[test]
 fn validate_and_doctor_accept_a_described_service() {
     // `afkd validate` and `afkd doctor` accept a
     // service carrying a `description`, and a band-hostile value is a load error naming
-    // the property, the value and the line, with a fix note — never a silent trim.
-    let described = "service ops::digest {\n  \
-                       description \"mails the 每日 listing summary ✓ to the ops list\"\n  \
-                       icon \"📬\"\n  \
-                       trigger interval { every \"1h\" }\n  \
-                       run { run_cmd \"true\" }\n\
-                     }\n";
-    let dir = v1::dir_with_config(described);
+    // the setting, the offending character and the line — never a silent trim.
+    let dir = dir_with_tree(
+        "",
+        &[(
+            "digest",
+            &described("mails the 每日 listing summary ✓ to the ops list"),
+        )],
+    );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a described service loads: {stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
@@ -993,120 +910,32 @@ fn validate_and_doctor_accept_a_described_service() {
     );
 
     // `doctor` reads the same config through the same loader — a probe-free config is
-    // vacuously ready, so the new key must not make it fault.
+    // vacuously ready, so the setting must not make it fault.
     let out = run_subcommand(dir.path(), "doctor");
     let doctor = String::from_utf8_lossy(&out.stdout);
     assert_eq!(out.status.code(), Some(0), "{doctor}");
     assert!(doctor.contains("ready — 0 of 0 checks passed"), "{doctor}");
 
     // A tab inside the sentence is a control character: the band is one wrapped line, not
-    // a document. Exit 1, with the property, the offending value and the line all named.
-    let dir = v1::dir_with_config(
-        "service ops::digest {\n  \
-           description \"mails the digest\\tto the ops list\"\n  \
-           trigger interval { every \"1h\" }\n  \
-           run { run_cmd \"true\" }\n\
-         }\n",
+    // a document. Exit 1, with the setting, the character and the line all named, in the
+    // package's own file.
+    let dir = dir_with_tree(
+        "",
+        &[("digest", &described("mails the digest\\tto the ops list"))],
     );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "a control char is a load error: {stdout}");
     assert!(
-        stderr.contains("Description") && stderr.contains("control character"),
-        "the card names the property and the fault: {stderr}"
+        stderr.contains(
+            "digest/digest.afkd:5:15: error: description holds the control character \\t"
+        ),
+        "the error names the setting, the character and the line: {stderr}"
     );
     assert!(
         stderr.contains("mails the digest"),
         "…and echoes the value as written: {stderr}"
     );
-    assert!(
-        stderr.contains(":1") || stderr.contains("line 1"),
-        "…and locates it at the service's line: {stderr}"
-    );
-    assert!(
-        stderr.contains("Write one sentence"),
-        "…and carries the fix note: {stderr}"
-    );
-}
-
-#[test]
-fn a_warnings_only_config_keeps_the_warning_card_and_stays_valid() {
-    // A warnings-only config still verdicts `✓ valid` (exit 0) with the `⚠` card on
-    // stderr. An empty workflow is a non-fatal nudge, so the load stays clean of errors.
-    let dir = v1::dir_with_config("workflow w { }\n");
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0));
-    assert!(stdout.contains(": valid"), "{stdout}");
-    assert!(
-        stderr.contains("⚠") && stderr.contains("Workflow `w` has no steps"),
-        "{stderr}"
-    );
-}
-
-#[test]
-fn a_warnings_only_config_prints_one_aligned_source_sorted_card() {
-    // ADR-0074 AC: with zero errors the warnings render through the SAME aligned card the
-    // `✗` path renders — sorted by `file:line` and sharing one `→` column across the whole
-    // set — where they used to be grouped by enum variant and unaligned. Three different
-    // kinds, deliberately written out of "variant order": a `map env` shadow (line 1), an
-    // empty workflow (line 2) and an open bind (line 3), plus a sandbox that never names
-    // the run scratch dir, defined in an included file so its row trails
-    // `(included by <root>)` like any other card row.
-    let dir = v1::dir_with_config(
-        "map env { a b }\n         workflow w { }\n         bind {\n  listen \"127.0.0.1:8787\"\n  password none\n}\n         include \"extra.conf\"\n",
-    );
-    write_sibling(
-        dir.path(),
-        "extra.conf",
-        "sandbox tight { network none; read_only \"/repo\" }\n",
-    );
-    let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(
-        code,
-        Some(0),
-        "warnings never change the exit code: {stderr}"
-    );
-    assert!(stdout.contains(": valid"), "{stdout}");
-
-    let rows: Vec<&str> = stderr.lines().collect();
-    assert_eq!(rows.len(), 4, "one row per warning: {stderr}");
-    assert!(
-        rows.iter().all(|r| r.starts_with("  ⚠ ")),
-        "every row carries the glyph in a fixed column: {stderr}"
-    );
-
-    // Source order by `file:line`, NOT enum-variant order (which would have put the
-    // widening-family rows first and the bind last).
-    let order = [
-        "Map `env` shadows",
-        "Workflow `w` has no steps",
-        "Unauthenticated TCP endpoint",
-    ];
-    let positions: Vec<usize> = order.iter().map(|needle| at(&stderr, needle)).collect();
-    assert!(
-        positions.windows(2).all(|w| w[0] < w[1]),
-        "rows are not in source order:\n{stderr}"
-    );
-
-    // One shared `→` column across the whole set, measured the way a terminal lays it
-    // out (the rows carry em dashes and non-ASCII glyphs, so bytes would disagree).
-    let arrow_columns: Vec<usize> = rows
-        .iter()
-        .map(|row| {
-            let (head, _) = row.split_once('→').expect("each row carries a fix");
-            head.chars().count()
-        })
-        .collect();
-    assert!(
-        arrow_columns.windows(2).all(|w| w[0] == w[1]),
-        "the `→` column is ragged across the warnings-only card:\n{stderr}"
-    );
-
-    // The sandbox nudge comes from the include, so its row trails the root — the same
-    // trail an error row from an include carries.
-    assert!(
-        stderr.contains("(included by ") && stderr.contains("afkd.conf)"),
-        "an included warning names its root: {stderr}"
-    );
+    assert!(stdout.contains("digest/digest.afkd: invalid"), "{stdout}");
 }
 
 #[test]
@@ -1114,15 +943,19 @@ fn exit_codes_are_zero_clean_one_on_error_and_doctor_still_surfaces_faults() {
     // AC I: 0 on a clean config, 1 on any error; and `doctor` (which shares the load
     // front-half, unchanged) still surfaces a structured fault and exits non-zero on an
     // invalid config.
-    let clean = v1::dir_with_config("workflow w { run_cmd \"true\" }\n");
+    let clean = dir_with_config(&main(&noop("w")));
     assert_eq!(validate(clean.path()).2, Some(0));
 
-    let broken = v1::dir_with_config("service s { trigger interval { } }\n");
-    assert_eq!(validate(broken.path()).2, Some(1));
+    let broken = dir_with_config(&main(&service("s", "bogus", "", "    $ true\n")));
+    let (_, stderr, code) = validate(broken.path());
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(
+        stderr.contains("daemon.afkd:3:14: error: unknown service kind \"bogus\""),
+        "{stderr}"
+    );
 
-    // `doctor` over a wire-time-invalid config (an unknown trigger kind) still fails.
-    let doc = v1::dir_with_config("service s { trigger bogus { } run { run_cmd \"true\" } }\n");
-    let out = run_subcommand(doc.path(), "doctor");
+    // `doctor` over the same invalid config still fails, and names the fault.
+    let out = run_subcommand(broken.path(), "doctor");
     assert_ne!(
         out.status.code(),
         Some(0),
@@ -1134,7 +967,7 @@ fn exit_codes_are_zero_clean_one_on_error_and_doctor_still_surfaces_faults() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(
-        combined.contains("bogus"),
+        combined.contains("unknown service kind \"bogus\""),
         "doctor names the fault: {combined}"
     );
 }
@@ -1143,9 +976,12 @@ fn exit_codes_are_zero_clean_one_on_error_and_doctor_still_surfaces_faults() {
 fn validate_is_static_and_creates_no_run_artifacts() {
     // ADR-0050 §4 (as amended) / ADR-0068: the per-run file-log tee AND the JSONL trace
     // sink both ride the run path only.
-    let dir = v1::dir_with_config(
-        "service worker { trigger interval { every 1s } run { run_cmd \"true\" } }\n",
-    );
+    let dir = dir_with_config(&main(&service(
+        "worker",
+        "interval",
+        "  every 1s\n",
+        "    $ true\n",
+    )));
     let (_, _, code) = validate(dir.path());
     assert_eq!(code, Some(0), "the config is valid");
     assert!(

@@ -3507,8 +3507,9 @@ homepage = "https://example.com/afkd-notes"
         // The fragments a pack actually ships, beside the manifest: they are data, and
         // discovery neither reads nor validates them.
         std::fs::write(
-            tmp.path().join("notes").join("20-services.conf"),
-            "service 会議ノート { trigger none {}; run { run_cmd \"true\" } }\n",
+            tmp.path().join("notes").join("20_services.afkd"),
+            "package notes\n\nminutes :: service(manual) {\n  description \"会議ノート\"\n\n  \
+             on_run() {\n    $ true\n  }\n}\n",
         )
         .expect("fragment");
 

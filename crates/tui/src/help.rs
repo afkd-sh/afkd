@@ -634,7 +634,7 @@ mod tests {
     fn a_rebound_key_shows_in_the_help_overlay() {
         // A `keys {}` block that moves `service_stop` off `x` moves the
         // help overlay's glyph with it — and leaves no row still advertising `x`.
-        let keymap = keymap_of("keys { overview { service_stop d } }");
+        let keymap = keymap_of("keys { overview { service_stop [ \"d\" ] } }");
         let legend = joined_with(&ViewMode::List, Keys::from(&keymap));
         assert!(
             legend.contains("d Stop service"),
@@ -688,7 +688,7 @@ mod tests {
         // The legend's view row is keymap-sourced in **both** labels, so a
         // `keys {}` block that moves the action moves the glyph on the grouped and flat legends
         // alike, and the default `v` survives on neither.
-        let keymap = keymap_of("keys { overview { view \"F\" } }");
+        let keymap = keymap_of("keys { overview { view [ \"F\" ] } }");
         let grouped = joined_grouped_with(&ViewMode::List, Keys::from(&keymap));
         assert!(
             grouped.contains("F Flat view (no group headers)"),
@@ -707,8 +707,8 @@ mod tests {
         // of the restart rather than an adopt action of its own. So the note reads the same
         // whatever `service_restart` is bound to — including not bound at all, and including
         // a drain that refuses the action outright.
-        let rebound = keymap_of("keys { overview { service_restart w } }");
-        let unbound = keymap_of("keys { overview { service_restart } }");
+        let rebound = keymap_of("keys { overview { service_restart [ \"w\" ] } }");
+        let unbound = keymap_of("keys { overview { service_restart [ ] } }");
         let total = total_rebind();
         for (what, keys) in [
             ("stock", stock()),
@@ -807,7 +807,7 @@ mod tests {
         }
         // A `queues` rebind moves the glyphs the overlay teaches, and an
         // unbound verb drops its row rather than advertising an unpressable key.
-        let moved = keymap_of("keys { queues { narrow \",\" ; widen \".\" } }");
+        let moved = keymap_of("keys { queues { narrow [ \",\" ]; widen [ \".\" ] } }");
         let legend = joined_with(&ViewMode::List, Keys::from(&moved));
         assert!(
             legend.contains(", Narrow the queue lane at the cursor"),
@@ -818,7 +818,7 @@ mod tests {
             "{legend}"
         );
         assert!(!legend.contains("h Narrow the queue lane"), "{legend}");
-        let unbound = keymap_of("keys { queues { narrow } }");
+        let unbound = keymap_of("keys { queues { narrow [ ] } }");
         let legend = joined_with(&ViewMode::List, Keys::from(&unbound));
         assert!(
             !legend.contains("Narrow the queue lane at the cursor"),
