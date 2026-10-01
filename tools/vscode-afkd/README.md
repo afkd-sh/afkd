@@ -1,8 +1,9 @@
-# afkd config — VS Code syntax highlighting
+# afkd language — VS Code syntax highlighting
 
-TextMate grammar for the afkd config language, v2 (`docs/lang-v2.md`). No language server
-or compiler — pure regex→scope highlighting, by syntax and case only: a grammar cannot
-know whether `foo.bar` is a package proc or a local's field.
+TextMate grammar for the afkd language, afkd's hybrid scripting language
+(`docs/lang-v2.md`). No language server or compiler — pure regex→scope highlighting, by
+syntax and case only: a grammar cannot know whether `foo.bar` is a package proc or a
+local's field.
 
 It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords, definition
 kinds, std namespaces, `afkd`, the prelude), the kind in `service(kind)` / `agent(kind)`

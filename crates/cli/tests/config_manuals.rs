@@ -3147,6 +3147,96 @@ fn neither_manual_spells_v1_syntax() {
     assert_eq!(v1_spellings(conf_workflow), [(2, "workflow")]);
 }
 
+/// The phrases that shrink afkd's language to a config format, matched case-insensitively.
+/// "Config" keeps its narrow meaning — the package tree the daemon loads is still "your
+/// config", and `afkd validate` checks one — so only a phrase naming the *language* is
+/// refused.
+const SHRINKING_PHRASES: &[&str] = &[
+    "config language",
+    "configuration language",
+    "config-language",
+    "small config",
+    "config dsl",
+    "language v2",
+];
+
+/// Every [`SHRINKING_PHRASES`] hit in `doc`, as `(1-based line, phrase)`. A markdown link
+/// target is a path, not prose: `adr/0083-config-language-v2.md` keeps the name the record
+/// was filed under.
+fn shrinking_phrases(doc: &str) -> Vec<(usize, &'static str)> {
+    let mut hits = Vec::new();
+    for (idx, line) in doc.lines().enumerate() {
+        let mut prose = line.to_lowercase();
+        while let Some(open) = prose.find("](") {
+            let close = prose[open..]
+                .find(')')
+                .map_or(prose.len(), |at| open + at + 1);
+            prose.replace_range(open + 1..close, "");
+        }
+        hits.extend(
+            SHRINKING_PHRASES
+                .iter()
+                .filter(|phrase| prose.contains(**phrase))
+                .map(|phrase| (idx + 1, *phrase)),
+        );
+    }
+    hits
+}
+
+#[test]
+fn no_page_calls_the_language_a_config_language() {
+    // The language runs one-off scripts, scheduled services, agent sends and shell lines,
+    // with types, procs and packages: it is a hybrid scripting language, and every page a
+    // reader (or a model) is handed says so rather than selling it as a small config format.
+    let mut offenders = Vec::new();
+    for (name, doc, _) in SNIPPET_PAGES {
+        for (line, phrase) in shrinking_phrases(doc) {
+            offenders.push(format!("{name}:{line}: {phrase:?}"));
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "a page still calls afkd's language a config language:\n  {}",
+        offenders.join("\n  ")
+    );
+
+    // The openings lead with the framing: the text above each page's first section, read as
+    // prose so a phrase the wrap splits across two lines still counts.
+    for (name, doc) in [
+        ("README.md", README),
+        ("docs/configuration.md", CONFIGURATION_MD),
+        ("llms.txt", LLMS_TXT),
+    ] {
+        let opening = doc.split("\n## ").next().unwrap_or(doc);
+        let opening = opening.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            opening.contains("hybrid scripting language"),
+            "{name}'s opening must present the afkd language as a hybrid scripting language"
+        );
+    }
+
+    // Non-vacuity: each phrase is found in any casing, a link target is not prose, and the
+    // narrow "config" is left alone.
+    let sample = "afkd is configured in its own Small Config language.\n\
+                  See [Config language v2](lang-v2.md).\n\
+                  One row per config-language surface, not a Config DSL.\n\
+                  Written in [the afkd language](adr/0083-config-language-v2.md).\n\
+                  Your config is a tree of packages; `afkd validate` checks a config.\n\
+                  The Configuration Language is gone.\n";
+    assert_eq!(
+        shrinking_phrases(sample),
+        [
+            (1, "config language"),
+            (1, "small config"),
+            (2, "config language"),
+            (2, "language v2"),
+            (3, "config-language"),
+            (3, "config dsl"),
+            (6, "configuration language"),
+        ]
+    );
+}
+
 #[test]
 fn no_secrets_and_no_stray_home_paths() {
     // Every credential value in a snippet is the placeholder. Still

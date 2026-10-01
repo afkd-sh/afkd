@@ -1,6 +1,6 @@
 # Concepts
 
-The seven words afkd's config language is built out of — service, trigger, run,
+The seven words the afkd language is built out of — service, trigger, run,
 step, agent, sandbox, daemon — and how they fit together.
 
 The [configuration reference](configuration.md) is the grammar; this page is the

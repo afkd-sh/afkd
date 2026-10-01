@@ -1,4 +1,4 @@
-//! afkd's config language v2 (`docs/lang-v2.md`, ADR-0083).
+//! The afkd language, a hybrid scripting language (`docs/lang-v2.md`, ADR-0083).
 //!
 //! v2 is built here, beside the v1 pipeline in `afkd-config`; the app loads an entry file
 //! whose name ends in `.afkd` through it (lang-v2 §21.3). The crate holds:

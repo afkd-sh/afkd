@@ -6,12 +6,15 @@
 
 </div>
 
-afkd is a daemon that supervises AI agents — systemd for AI agents. You describe
-a job once — when it fires, what it does, and which agent does it — in a single
-config language, and afkd runs it while you are away from keyboard: on a clock,
-on a file change, on an inbound webhook, or on a card landing in a tracker's
-list. Every command it runs on your behalf goes through one confinement seam,
-and every fire leaves a log and a replayable trace behind.
+afkd is a daemon that supervises AI agents — systemd for AI agents — and it is
+programmed in the afkd language, a hybrid scripting language: one language for
+scripts you run now, services the daemon runs on a schedule, agents you send
+prompts to, and the shell lines between them. You describe a job once — when it
+fires, what it does, and which agent does it — and afkd runs it while you are
+away from keyboard: on a clock, on a file change, on an inbound webhook, or on a
+card landing in a tracker's list. Every command it runs on your behalf goes
+through one confinement seam, and every fire leaves a log and a replayable trace
+behind.
 
 Before you read further: afkd is Linux-only (its confinement backend is
 Bubblewrap), it is built from source rather than installed from a package, it is
@@ -181,7 +184,7 @@ flowchart TD
 |---|---|
 | [`config`](crates/config) | the DSL: lex → grammar → resolve → validate |
 | [`config-derive`](crates/config-derive) | proc-macro: derives `StripSpans` over the config model |
-| [`lang`](crates/lang) | config language v2 ([spec](docs/lang-v2.md)): the lexer, parser and diagnostics so far; not wired into the daemon yet |
+| [`lang`](crates/lang) | the afkd language ([spec](docs/lang-v2.md)): the lexer, parser and diagnostics so far; not wired into the daemon yet |
 | [`engine`](crates/engine) | the step interpreter, the trigger seam, the supervisor |
 | [`sandbox`](crates/sandbox) | the `ResolvedPolicy` algebra and the `Confiner` port (ADR-0011) |
 | [`system`](crates/system) | effectful adapters: command, fs, git worktree, clock, signal |

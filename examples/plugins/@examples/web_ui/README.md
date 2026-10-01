@@ -11,7 +11,7 @@ standard library only, one file, no build step and no toolchain on the host.
 
 ## Install it
 
-One step: installing a companion is its opt-in. Under a config in afkd's config language
+One step: installing a companion is its opt-in. Under a config in the afkd language
 (`daemon.afkd`), every installed companion runs at startup and on every reload, and
 uninstalling it is how to stop it.
 

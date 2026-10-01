@@ -1,9 +1,13 @@
 # Configuration / DSL reference
 
-afkd is configured in its own small config language. A config is a tree of **packages**
-rooted at one entry file, `~/.config/afkd/daemon.afkd` by default; any entry file can be
-passed positionally to the bare invocation, `validate`, or `doctor`. Every file ends in
-`.afkd`, and a package is a directory: the directory a file sits in names its package.
+afkd is programmed in the afkd language, a hybrid scripting language: one language for
+scripts you run now, services the daemon runs on a schedule, agents you send prompts to,
+and the shell lines between them. This page is its full reference.
+
+Your config is a tree of **packages** rooted at one entry file,
+`~/.config/afkd/daemon.afkd` by default; any entry file can be passed positionally to the
+bare invocation, `validate`, or `doctor`. Every file ends in `.afkd`, and a package is a
+directory: the directory a file sits in names its package.
 
 afkd keeps its files in two XDG base directories (ADR-0075): the **config**
 directory (`$XDG_CONFIG_HOME/afkd`, else `~/.config/afkd`) holds `daemon.afkd`, the

@@ -1,7 +1,7 @@
 {
   "name": "afkd",
-  "displayName": "afkd config",
-  "description": "Syntax highlighting for the afkd config language (v2).",
+  "displayName": "afkd language",
+  "description": "Syntax highlighting for the afkd language, afkd's hybrid scripting language.",
   "version": "0.1.0",
   "publisher": "afkd",
   "engines": { "vscode": "^1.75.0" },
@@ -12,7 +12,7 @@
     "languages": [
       {
         "id": "afkd",
-        "aliases": ["afkd", "afkd config"],
+        "aliases": ["afkd", "afkd language"],
         "extensions": [".afkd"],
         "firstLine": "^#!.*\\bafkd\\b",
         "configuration": "./language-configuration.json"

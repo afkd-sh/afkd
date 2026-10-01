@@ -256,7 +256,7 @@ declares no `[config]` takes no settings at all, so it runs on `{}`.
 
 ## Manifest v2
 
-A config written in [config language v2](lang-v2.md) — an entry file whose first line is
+A config written in [the afkd language](lang-v2.md) — an entry file whose first line is
 `package main` — reads a plugin from its **`proto = 2`** manifest. It keeps the header above
 (`name`, `version`, `shape`, `source`, `exec`, `build`) and declares what the plugin
 provides as **typed** tables: which kind is the main one, every setting's type, its handle
@@ -953,7 +953,7 @@ imports your plugin as: `inbox.archive(item)`.
 An action returns an `afkd.Result`. Your plugin does the work, with its own API and its
 own credentials, and afkd never retries it: your implementation owns its retries.
 
-The config language's shape does not depend on what is installed. An action call is an
+The afkd language's shape does not depend on what is installed. An action call is an
 ordinary call, so a file naming a plugin this host has not installed **parses** here
 exactly as it does where it is installed, and is refused at *load*, as is an action of a
 plugin the file does not import. A declared action's arguments are checked against its
@@ -1421,7 +1421,7 @@ uninstall and install by name again.
 
 - [Configuration](configuration.md#a-kind-can-come-from-a-plugin) — the operator's side:
   importing your plugin and writing the service that names your kind.
-- [Config language v2](lang-v2.md) — the spec: imports and leaf names (§16), slots (§12.6),
+- [The afkd language](lang-v2.md) — the spec: imports and leaf names (§16), slots (§12.6),
   hooks (§13.8) and failure (§7.9).
 - [CLI](cli.md#afkd-plugins--what-is-installed) — the four verbs as an operator runs them.
 - [Concepts](concepts.md) — service, trigger, run, step, agent, sandbox, daemon.

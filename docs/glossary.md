@@ -1,7 +1,7 @@
 # Glossary — one word per concept
 
 afkd uses one canonical word for each concept, in code, comments, docs, CLI help,
-dashboard labels, log lines and the config language. This page pins those words so a
+dashboard labels, log lines and the afkd language. This page pins those words so a
 reader never has to hold a translation table. When two words look interchangeable, the
 distinction is real and recorded here; use the canonical word. The **Retires** column
 names the words a term replaced: they do not appear in new text or new code.

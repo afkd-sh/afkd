@@ -1,6 +1,8 @@
 # afkd — writing a config
 
-This file is a **self-contained** manual for afkd's configuration language. It
+This file is a **self-contained** manual for the afkd language, afkd's hybrid
+scripting language: one language for scripts you run now, services the daemon runs
+on a schedule, agents you send prompts to, and the shell lines between them. It
 deliberately departs from the [llms.txt convention](https://llmstxt.org/), which
 asks for a short index of links, because it has three readers and an index would
 fail all three: an agent reading this from a checkout, and one in a sandbox with no
@@ -30,7 +32,7 @@ agent, bounds it with a deadline, and can confine everything it does inside an O
 **procs** (named, typed pieces of code) they share; afkd does the scheduling,
 serialization, logging and teardown.
 
-The config language has two halves. **Definitions** say what exists, as blocks of
+The afkd language has two halves. **Definitions** say what exists, as blocks of
 `key value` settings evaluated once at load. **Code** says what happens: the statements
 of a `proc` and of a service's **slots** (`on_start`, `on_run`, `on_stop`, and a
 tracker's hooks), run when they are called or their event happens. Every name is
@@ -2079,7 +2081,7 @@ needs the checkout — there is no public copy of it to fetch.
 
 - `docs/getting-started.md` — from a bare Linux box to a supervised service: install
   afkd, watch the service it seeds, and find its files. Web: `https://afkd.sh/docs`.
-- `docs/concepts.md` — the words the config language is built out of and how they fit
+- `docs/concepts.md` — the words the afkd language is built out of and how they fit
   together. Web: `https://afkd.sh/docs/concepts`.
 - `docs/configuration.md` — the same language with more rationale and prose.
   Web: `https://afkd.sh/docs/configuration`.
