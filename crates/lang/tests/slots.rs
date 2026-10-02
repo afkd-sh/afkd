@@ -73,6 +73,7 @@ daemon.afkd:16:3: error: slot "on_done" needs parentheses
 daemon.afkd:23:6: error: "env" is not a code slot: only a slot takes parameters
   env(run) { }
      ^^^^^
+  hint: drop the parameters: env …
 "##,
     );
 }
@@ -342,11 +343,12 @@ daemon.afkd:31:10: error: unknown name "run"
 daemon.afkd:15:11: error: session takes a bare word
   session run.claim
           ^^^^^^^^^
-  note: session takes none, per_claim or shared
+  hint: write one of none, per_claim or shared
 daemon.afkd:31:5: error: proc "keep" takes an afkd.Run, and on_stop has no run
     keep(run)
     ^^^^
   note: on_start and on_stop are not part of any run (lang-v2 §12.6)
+  hint: call it from a run slot, such as on_run
 "##,
     );
 }
@@ -438,10 +440,12 @@ daemon.afkd:14:5: error: proc "plan" takes an afkd.Run, and on_start has no run
     plan(run, "start")
     ^^^^
   note: on_start and on_stop are not part of any run (lang-v2 §12.6)
+  hint: call it from a run slot, such as on_run
 daemon.afkd:18:7: error: proc "outer" takes an afkd.Run, and on_stop has no run
       outer(run)
       ^^^^^
   note: on_start and on_stop are not part of any run (lang-v2 §12.6)
+  hint: call it from a run slot, such as on_run
 "##,
     );
 }
@@ -502,6 +506,7 @@ cards :: service(kanban) {
   session per_claim
           ^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afkd:24), and service(daily) claims nothing
+  hint: drop session per_claim, or use the agent only under a claiming trigger
 daemon.afkd:17:11: error: per_claim is a bare word here
   session "per_claim"
           ^^^^^^^^^^^
@@ -629,9 +634,11 @@ cards :: service(kanban) {
 daemon.afkd:33:10: error: cannot apply + to afkd.Outcome and int
     n := outcome + 1
          ^^^^^^^^^^^
+  hint: + takes two ints, two floats, two durations or two lists
 daemon.afkd:34:17: error: afkd.Run has no field "cost"
     cost := run.cost
                 ^^^^
+  hint: its fields are id and scratch_dir
 daemon.afkd:35:20: error: afkd.Outcome has no field "eror"
     why := outcome.eror
                    ^^^^

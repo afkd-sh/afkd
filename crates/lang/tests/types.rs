@@ -78,6 +78,7 @@ plan :: proc() {
         r#"apps/gate.afkd:4:27: error: "maybe" is not one of "approved" | "blocked" | "rejected"
   if phase == "" { return "maybe" }
                           ^^^^^^^
+  hint: write one of "approved", "blocked" or "rejected"
 apps/gate.afkd:16:17: error: "blcoked" is not one of "approved" | "blocked" | "rejected"
   if verdict == "blcoked" {
                 ^^^^^^^^^
@@ -94,11 +95,13 @@ apps/gate.afkd:26:8: error: expected "canary" | "production" | "staging", found 
   ship(target)
        ^^^^^^
   note: parameter target of ship is declared here (apps/gate.afkd:10)
+  note: "target" is a string, declared here (apps/gate.afkd:25)
   hint: only a literal of the choice, or a value of the same or a narrower choice type, fits
 apps/gate.afkd:27:8: error: expected "canary" | "production" | "staging", found "approved" | "blocked" | "rejected"
   ship(verdict)
        ^^^^^^^
   note: parameter target of ship is declared here (apps/gate.afkd:10)
+  note: "verdict" is one of "approved" | "blocked" | "rejected", declared here (apps/gate.afkd:15)
 "#,
     );
 }
@@ -137,31 +140,39 @@ sums :: proc(n: int, d: duration, xs: list[string], name: string) {
         r##"apps/exprs.afkd:7:8: error: cannot apply + to string and string
   e := name + "-suffix"
        ^^^^^^^^^^^^^^^^
-  hint: build strings with interpolation: "#{a}#{b}"
+  hint: write "#{name}-suffix"
 apps/exprs.afkd:8:8: error: cannot apply + to int and duration
   f := n + d
        ^^^^^
+  hint: + takes two ints, two floats, two durations or two lists
 apps/exprs.afkd:10:8: error: cannot apply - to string
   h := -name
        ^^^^^
+  hint: - negates an int, float or duration
 apps/exprs.afkd:11:8: error: cannot apply + to list[string] and list[int]
   i := xs + [ 1 ]
        ^^^^^^^^^^
+  hint: + takes two ints, two floats, two durations or two lists
 apps/exprs.afkd:13:8: error: cannot compare int with string
   k := n == name
        ^^^^^^^^^
+  hint: compare values of one type
 apps/exprs.afkd:14:8: error: afkd.Process_Result values cannot be compared
   l := sh("true") == sh("false")
        ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: compare their fields one by one
 apps/exprs.afkd:15:16: error: in needs a list or map on the right, found string
   m := name in "abc"
                ^^^^^
+  hint: put the list or map to look in on the right
 apps/exprs.afkd:16:8: error: cannot order list[string]
   o := xs < xs
        ^^^^^^^
+  hint: <, <=, > and >= take ints, floats, durations and strings
 apps/exprs.afkd:17:8: error: cannot apply * to duration and int
   p := d * 2
        ^^^^^
+  hint: * takes two ints or two floats
 "##,
     );
 }
@@ -258,15 +269,22 @@ apps/mixes.afkd:9:8: error: cannot apply * to int and float
 apps/mixes.afkd:10:12: error: expected float, found int
   v := int(1)
            ^
+  note: parameter x of int takes a float
+  hint: write 1.0
 apps/mixes.afkd:11:14: error: expected int, found float
   w := float(1.5)
              ^^^
-apps/mixes.afkd:12:8: error: prelude function "int" is not a value: call it
+  note: parameter x of float takes an int
+  hint: write int(1.5), which drops the fraction
+apps/mixes.afkd:12:8: error: prelude function "int" is not a value
   z := int
        ^^^
+  hint: call it: int(…)
 apps/mixes.afkd:14:8: error: expected float, found int
   y += 1
        ^
+  note: y is declared here (apps/mixes.afkd:13)
+  hint: write 1.0
 apps/mixes.afkd:15:9: error: cannot apply + to int and float
   k := (n +
         ^^^
@@ -380,6 +398,7 @@ BAD   :: false ?? true
 apps/coalesce.afkd:7:26: error: expected string, found int
 MIXED :: env.HOOK_API ?? 1
                          ^
+  hint: write "1"
 apps/coalesce.afkd:15:8: error: the left side of ?? can never be absent
   f := n ?? 3
        ^
@@ -387,6 +406,7 @@ apps/coalesce.afkd:15:8: error: the left side of ?? can never be absent
 apps/coalesce.afkd:16:18: error: expected string, found int
   g := m.blog ?? 3
                  ^
+  hint: write "3"
 "#,
     );
 }
@@ -422,15 +442,19 @@ join :: proc() {
         r#"apps/lists.afkd:3:33: error: list items share one type: expected string, found int
 MIXED  :: [ "Bash(git push *)", 3, true ]
                                 ^
+  hint: write "3"
 apps/lists.afkd:3:36: error: list items share one type: expected string, found bool
 MIXED  :: [ "Bash(git push *)", 3, true ]
                                    ^^^^
+  hint: write "true"
 apps/lists.afkd:4:23: error: list items share one type: expected list[int], found list[string]
 NESTED :: [ [ 1, 2 ], [ "a" ] ]
                       ^^^^^^^
+  hint: every item has the first item's type, list[int]
 apps/lists.afkd:5:37: error: map values share one type: expected string, found int
 ROOTS  :: { blog: "/srv/blog", api: 8789 }
                                     ^^^^
+  hint: write "8789"
 "#,
     );
 }
@@ -576,18 +600,22 @@ roots :: proc(m: map[string], repo: string) {
         dir.path(),
         &[],
         &[],
-        r#"apps/keys.afkd:4:10: error: a plain key is read with a dot: write m.blog
+        r#"apps/keys.afkd:4:10: error: a plain key is read with a dot
   a := m["blog"]
          ^^^^^^
-apps/keys.afkd:5:12: error: a plain key is read with a dot: write env.HOME
+  hint: write m.blog
+apps/keys.afkd:5:12: error: a plain key is read with a dot
   b := env["HOME"]
            ^^^^^^
+  hint: write env.HOME
 apps/keys.afkd:9:10: error: expected string, found int
   f := m[1]
          ^
+  hint: write "1"
 apps/keys.afkd:10:12: error: expected string, found int
   g := env[3]
            ^
+  hint: write "3"
 "#,
     );
 }
@@ -634,16 +662,20 @@ ask :: proc(a: afkd.Agent, prompt: string, m: map[string]) -> string {
         r#"apps/fields.afkd:10:24: error: afkd.Process_Result has no field "exit"
     code := r.code + r.exit
                        ^^^^
+  hint: its fields are ok, code, stdout, stderr, error and duration
 apps/fields.afkd:12:19: error: afkd.Codex_Reply has no field "cost"
     cost := reply.cost
                   ^^^^
   note: cost is a field of afkd.Claude_Reply
+  hint: read it from an afkd.Claude_Reply
 apps/fields.afkd:14:15: error: std namespace fs has no member "scrtch_dir"
     dir := fs.scrtch_dir
               ^^^^^^^^^^
-apps/fields.afkd:15:13: error: fs.read is a function: call it
+  hint: its members are read, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+apps/fields.afkd:15:13: error: fs.read is a function
     read := fs.read
             ^^^^^^^
+  hint: call it: fs.read(…)
 apps/fields.afkd:17:19: error: afkd.Service has no field "names"
     other := self.names
                   ^^^^^
@@ -657,6 +689,7 @@ apps/fields.afkd:24:10: error: .1 selects a service's instance copy
   x := m.1
          ^
   note: this is a map[string]
+  hint: drop .1
 "#,
     );
 }
@@ -767,18 +800,22 @@ daemon.afkd:23:12: error: package shared is not a value
   n := len(shared)
            ^^^^^^
   hint: name one of its members, as in shared.<name>
-daemon.afkd:24:8: error: proc "some_proc" is not a value: call it
+daemon.afkd:24:8: error: proc "some_proc" is not a value
   p := some_proc
        ^^^^^^^^^
-daemon.afkd:25:8: error: prelude function "sh" is not a value: call it
+  hint: call it: some_proc(…)
+daemon.afkd:25:8: error: prelude function "sh" is not a value
   q := sh
        ^^
+  hint: call it: sh(…)
 daemon.afkd:26:11: error: std namespace fs has no member "nope"
   t := fs.nope
           ^^^^
-daemon.afkd:27:8: error: fs.read is a function: call it
+  hint: its members are read, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+daemon.afkd:27:8: error: fs.read is a function
   r := fs.read
        ^^^^^^^
+  hint: call it: fs.read(…)
 daemon.afkd:28:8: error: std namespace fs is not a value
   s := fs["x"]
        ^^
@@ -868,22 +905,27 @@ deploy :: proc(n: int) {
         r##"apps/templates.afkd:7:14: error: expected int, found string
 for i in 0..<"3" {
              ^^^
+  hint: write 3 without quotes
 apps/templates.afkd:16:11: error: cannot apply + to string and string
   root := ROOTS["api"] + ROOTS[n]
           ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: build strings with interpolation: "#{a}#{b}"
+  hint: write "#{ROOTS["api"]}#{ROOTS[n]}"
 apps/templates.afkd:17:16: error: the index of ROOTS[…] must be a string or an int, found list[int]
   bad := ROOTS[[ 1 ]]
                ^^^^^
+  hint: index it with a string or an int
 apps/templates.afkd:18:15: error: expected afkd.Service, found string
   daemon.stop(ROOTS.blog)
               ^^^^^^^^^^
+  note: parameter s of daemon.stop takes an afkd.Service
 apps/templates.afkd:19:12: error: cannot iterate an int
   for x in n {
            ^
+  hint: a for iterates a list, a map or a range such as 0..<n
 apps/templates.afkd:22:10: error: a range binds one name
   for i, j in 0..<n {
          ^
+  hint: bind one name: for i in …
 "##,
     );
 }

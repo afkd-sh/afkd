@@ -38,13 +38,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
+use crate::check::mismatch_hint;
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
 use crate::ir;
 use crate::package::SettingsFile;
 use crate::suggest::nearest;
-use crate::types::Type;
+use crate::types::{with_article, Type};
 
 /// The most instances a service runs (§12.1, §12.5).
 pub const MAX_INSTANCES: i64 = 10;
@@ -714,6 +715,9 @@ pub(crate) trait SettingsCx<'a> {
     fn value(&mut self, expr: &'a Expr) -> Option<Value>;
     /// Whether bare `name` names something here, so it is not an unknown word.
     fn resolves(&self, name: &str) -> bool;
+    /// Reports `expr`, a value of setting `key` or an item or entry of one, as of type
+    /// `found` where `want` is.
+    fn mismatch(&mut self, expr: &'a Expr, key: &Key, want: &Type, found: &Type);
     /// The hint for bare `name`, which names nothing, where a value of `ty` is wanted.
     fn near(&self, name: &str, ty: &ValueType) -> Option<String>;
     /// Walks code slot `key`'s statements, with the parameters slot `written` declares,
@@ -748,9 +752,13 @@ pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
     site: &BodySite<'b>,
 ) -> HashMap<&'a str, &'a Setting> {
     let mut seen: HashMap<&'a str, &'a Setting> = HashMap::new();
+    let names = schema.names();
+    // The keys a misspelt one is nearest to, which it stands for.
+    let mut misspelt: Vec<&str> = Vec::new();
     for setting in &body.settings {
         let name = setting.key.name.as_str();
         let Some(key) = schema.key(name) else {
+            misspelt.extend(nearest(name, &names));
             unknown_key(cx, setting, schema, site);
             cx.untyped(&setting.value);
             continue;
@@ -759,7 +767,8 @@ pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
             let note = format!("the first is here {}", cx.at(first.key.span));
             cx.push(
                 Diagnostic::error(setting.key.span, format!("setting \"{name}\" is set twice"))
-                    .note(note),
+                    .note(note)
+                    .hint("remove one of them"),
             );
         } else {
             seen.insert(name, setting);
@@ -767,20 +776,21 @@ pub(crate) fn check_body<'a, 'b, C: SettingsCx<'a>>(
         check_setting(cx, key, setting);
     }
     for key in schema.keys.iter().filter(|k| k.required) {
-        if seen.contains_key(key.name.as_str()) {
+        let name = key.name.as_str();
+        if seen.contains_key(name) || misspelt.contains(&name) {
             continue;
         }
-        let mut diag = Diagnostic::error(
-            site.span,
-            format!(
-                "missing required setting \"{}\" for {}",
-                key.name, site.what
-            ),
+        let hint = match &key.ty {
+            ValueType::Slot(sig) => format!("add {} {{ … }}", sig.head(name)),
+            ty => format!("add {name} {}", example(ty)),
+        };
+        cx.push(
+            Diagnostic::error(
+                site.span,
+                format!("missing required setting \"{name}\" for {}", site.what),
+            )
+            .hint(hint),
         );
-        if let ValueType::Slot(sig) = &key.ty {
-            diag = diag.hint(format!("add {} {{ … }}", sig.head(&key.name)));
-        }
-        cx.push(diag);
     }
     seen
 }
@@ -796,16 +806,21 @@ fn unknown_key<'a, C: SettingsCx<'a>>(
         setting.key.span,
         format!("unknown setting \"{name}\" for {}", site.what),
     );
-    match site.other {
-        Some((kind, other)) if other.key(name).is_some() => {
-            diag = diag.note(format!("{name} is a setting of {kind}"));
-        }
+    diag = match site.other {
+        Some((kind, other)) if other.key(name).is_some() => diag
+            .note(format!("{name} is a setting of {kind}"))
+            .hint(format!("remove it, or declare agent({kind})")),
         _ => {
-            if let Some(near) = nearest(name, &schema.names()) {
-                diag = diag.hint(format!("did you mean \"{near}\"?"));
+            let names = schema.names();
+            match nearest(name, &names) {
+                Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
+                None => {
+                    let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+                    diag.hint(format!("its settings are {}", or_list(&names)))
+                }
             }
         }
-    }
+    };
     cx.push(diag);
 }
 
@@ -834,10 +849,13 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             cx.untyped(value);
         }
         (_, value @ SettingValue::Slot(slot)) => {
-            cx.push(Diagnostic::error(
-                slot.params_span,
-                format!("\"{name}\" is not a code slot: only a slot takes parameters"),
-            ));
+            cx.push(
+                Diagnostic::error(
+                    slot.params_span,
+                    format!("\"{name}\" is not a code slot: only a slot takes parameters"),
+                )
+                .hint(format!("drop the parameters: {name} …")),
+            );
             cx.untyped(value);
         }
         (ValueType::Tree(leaf), SettingValue::Body(body)) => tree(cx, key, body, leaf),
@@ -850,40 +868,43 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
             );
             cx.untyped(value);
         }
-        (_, SettingValue::Block(_) | SettingValue::Body(_)) => {
+        (ty, SettingValue::Block(_) | SettingValue::Body(_)) => {
             let value = &setting.value;
-            cx.push(Diagnostic::error(
-                value.span(),
-                format!("{name} takes a value, not a {{ … }} block"),
-            ));
+            cx.push(
+                Diagnostic::error(
+                    value.span(),
+                    format!("{name} takes a value, not a {{ … }} block"),
+                )
+                .hint(format!("write {name} {}", example(ty))),
+            );
             cx.untyped(value);
         }
         (_, SettingValue::Jitter { lo, hi, span }) => {
             if !key.jitter {
-                let mut diag = Diagnostic::error(*span, format!("{name} takes no jitter range"));
-                if key.ty == ValueType::Duration {
-                    diag = diag.hint("write one duration");
-                }
-                cx.push(diag);
+                let hint = if key.ty == ValueType::Duration {
+                    "write one duration"
+                } else {
+                    "write one value"
+                };
+                cx.push(
+                    Diagnostic::error(*span, format!("{name} takes no jitter range")).hint(hint),
+                );
                 cx.untyped(&setting.value);
                 return;
             }
-            jitter(cx, lo, hi, *span);
+            jitter(cx, key, lo, hi, *span);
         }
         (ty, SettingValue::Expr(expr)) => check_value(cx, key, expr, ty),
     }
 }
 
-/// `lo to hi`: two durations, `lo < hi` (§2.6).
-fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, lo: &'a Expr, hi: &'a Expr, span: Span) {
+/// `lo to hi` of setting `key`: two durations, `lo < hi` (§2.6).
+fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Expr, span: Span) {
     let mut fits = true;
     for end in [lo, hi] {
         let ty = cx.ty(end, Some(&Type::Duration));
         if !ty.fits(&Type::Duration) {
-            cx.push(Diagnostic::error(
-                end.span,
-                format!("expected duration, found {ty}"),
-            ));
+            cx.mismatch(end, key, &Type::Duration, &ty);
             fits = false;
         }
     }
@@ -919,13 +940,9 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
                     return;
                 }
                 if !cx.resolves(word) {
-                    let mut diag =
-                        Diagnostic::error(expr.span, format!("{name} has no value \"{word}\""));
-                    if let Some(near) = nearest(word, &strs(words)) {
-                        diag = diag.hint(format!("did you mean \"{near}\"?"));
-                    }
                     let base = base.ty().map_or_else(String::new, |ty| format!("{ty} or "));
-                    cx.push(diag.note(format!("{name} takes {base}{}", or_list(words))));
+                    let takes = format!("{name} takes {base}{}", or_list(words));
+                    cx.push(word_error(expr.span, name, word, words, takes));
                     return;
                 }
             }
@@ -960,7 +977,8 @@ fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty:
                                     entry.key.name
                                 ),
                             )
-                            .note("a name is letters, digits and _, not starting with a digit"),
+                            .note("a name is letters, digits and _, not starting with a digit")
+                            .hint(format!("write {}", env_name(&entry.key.name))),
                         );
                     }
                     check_value(cx, key, &entry.value, item);
@@ -1004,7 +1022,8 @@ fn list_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, item
                 expr.span,
                 format!("{name} takes bare words in a [ … ] list"),
             )
-            .note(format!("{name} takes {}", or_list(words))),
+            .note(format!("{name} takes {}", or_list(words)))
+            .hint(format!("write {name} [ {} ]", example(item))),
         );
         return;
     }
@@ -1018,10 +1037,7 @@ fn list_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, item
     } else if !matches!(found, Type::List(_)) && item.ty().is_some_and(|t| found.fits(&t)) {
         bracket(cx);
     } else {
-        cx.push(Diagnostic::error(
-            expr.span,
-            format!("expected {want}, found {found}"),
-        ));
+        cx.mismatch(expr, key, &want, &found);
     }
 }
 
@@ -1043,10 +1059,7 @@ fn scalar<'a, C: SettingsCx<'a>>(
     let want = ty.ty().unwrap_or(Type::Unknown);
     let found = cx.ty(expr, Some(&want));
     if !found.fits(&want) {
-        cx.push(Diagnostic::error(
-            expr.span,
-            format!("expected {want}, found {found}"),
-        ));
+        cx.mismatch(expr, key, &want, &found);
         return;
     }
     if let Some(value) = cx.value(expr) {
@@ -1118,11 +1131,8 @@ fn enum_word<'a, C: SettingsCx<'a>>(cx: &mut C, key: &str, expr: &'a Expr, words
     match &expr.kind {
         ExprKind::Name(word) if words.contains(word) => {}
         ExprKind::Name(word) if !cx.resolves(word) => {
-            let mut diag = Diagnostic::error(expr.span, format!("{key} has no value \"{word}\""));
-            if let Some(near) = nearest(word, &strs(words)) {
-                diag = diag.hint(format!("did you mean \"{near}\"?"));
-            }
-            cx.push(diag.note(format!("{key} takes {}", or_list(words))));
+            let takes = format!("{key} takes {}", or_list(words));
+            cx.push(word_error(expr.span, key, word, words, takes));
         }
         _ => {
             if let Some(word) = quoted_word(expr, words) {
@@ -1137,7 +1147,7 @@ fn enum_word<'a, C: SettingsCx<'a>>(cx: &mut C, key: &str, expr: &'a Expr, words
             }
             cx.push(
                 Diagnostic::error(expr.span, format!("{key} takes a bare word"))
-                    .note(format!("{key} takes {}", or_list(words))),
+                    .hint(format!("write one of {}", or_list(words))),
             );
         }
     }
@@ -1152,9 +1162,11 @@ fn unknown_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span, ty: &
         (ValueType::Bool, "no" | "off") => Some("did you mean \"false\"?".to_string()),
         _ => cx.near(word, ty),
     };
-    if let Some(hint) = hint {
-        diag = diag.hint(hint);
-    }
+    diag = diag.hint(hint.unwrap_or_else(|| match ty {
+        ValueType::Sandbox => format!("declare it: {word} :: sandbox {{ … }}"),
+        ValueType::Queue => format!("declare it: {word} :: queue {{ … }}"),
+        ty => format!("write {}", example(ty)),
+    }));
     cx.push(diag);
 }
 
@@ -1168,6 +1180,7 @@ fn tree<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, body: &'a Body, leaf: &Val
             SettingValue::Expr(expr) => {
                 let named = Key {
                     name: setting.key.name.clone(),
+                    ty: leaf.clone(),
                     ..key.clone()
                 };
                 check_value(cx, &named, expr, leaf);
@@ -1194,6 +1207,61 @@ fn quoted_word<'w>(expr: &Expr, words: &'w [String]) -> Option<&'w str> {
 
 fn strs(words: &[String]) -> Vec<&str> {
     words.iter().map(String::as_str).collect()
+}
+
+/// `key has no value "word"` at `span`, where one of `words` is wanted: the nearest of
+/// them, or the first written out, with the note `takes` saying what `key` takes.
+pub(crate) fn word_error(
+    span: Span,
+    key: &str,
+    word: &str,
+    words: &[String],
+    takes: String,
+) -> Diagnostic {
+    let hint = match (nearest(word, &strs(words)), words.first()) {
+        (Some(near), _) => format!("did you mean \"{near}\"?"),
+        (None, Some(first)) => format!("write one of its words, such as {key} {first}"),
+        (None, None) => format!("{key} takes no bare word"),
+    };
+    Diagnostic::error(span, format!("{key} has no value \"{word}\""))
+        .hint(hint)
+        .note(takes)
+}
+
+/// A value of `ty`, as a hint writes one: `"…"`, `1`, `5m`, `[ … ]`, an enum's first
+/// word.
+fn example(ty: &ValueType) -> String {
+    match ty {
+        ValueType::Int { min, max } if (min..=max).contains(&&1) => "1".into(),
+        ValueType::Int { min, .. } => min.to_string(),
+        ValueType::Float => "1.5".into(),
+        ValueType::Bool => "true".into(),
+        ValueType::Str(StrRule::Absolute) => "\"/…\"".into(),
+        ValueType::Str(_) => "\"…\"".into(),
+        ValueType::Duration => "5m".into(),
+        ValueType::Enum(words) | ValueType::Or(_, words) => {
+            words.first().cloned().unwrap_or_else(|| "…".into())
+        }
+        ValueType::List(_) => "[ … ]".into(),
+        ValueType::Map(..) | ValueType::Tree(_) => "{ … }".into(),
+        ValueType::Sandbox => "<sandbox>".into(),
+        ValueType::Queue => "<queue>".into(),
+        ValueType::Slot(sig) => format!("{} {{ … }}", sig.head("")),
+    }
+}
+
+/// `name` as an environment variable name: every other character `_`, and `_` before a
+/// leading digit.
+fn env_name(name: &str) -> String {
+    let fixed: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    if fixed.starts_with(|c: char| c.is_ascii_digit()) {
+        format!("_{fixed}")
+    } else {
+        fixed
+    }
 }
 
 /// `a, b or c`; a long list is cut short.
@@ -1361,10 +1429,13 @@ impl FileCx<'_> {
                     if let StrPart::Interp(inner) = part {
                         let ty = self.typed(inner, None, false);
                         if !ty.interpolates() {
-                            self.diags.push(Diagnostic::error(
-                                inner.span,
-                                format!("cannot interpolate a {ty}"),
-                            ));
+                            self.diags.push(
+                                Diagnostic::error(
+                                    inner.span,
+                                    format!("cannot interpolate {}", with_article(&ty)),
+                                )
+                                .hint("#{…} takes a string, int, duration or bool"),
+                            );
                         }
                     }
                 }
@@ -1386,22 +1457,16 @@ impl FileCx<'_> {
                     Some(Type::List(item)) => Some((**item).clone()),
                     _ => None,
                 };
+                // Items of more than one type are not reported: a list typed whole here
+                // is never where a list fits (a list key checks item by item), so the value
+                // holding it is reported instead.
                 let mut common: Option<Type> = None;
                 for value in items {
                     let ty = self.typed(value, item.as_ref(), false);
-                    common = match common {
-                        None => Some(ty),
-                        Some(c) => match c.join(&ty) {
-                            Some(joined) => Some(joined),
-                            None => {
-                                self.diags.push(Diagnostic::error(
-                                    value.span,
-                                    format!("list items share one type: expected {c}, found {ty}"),
-                                ));
-                                Some(c)
-                            }
-                        },
-                    };
+                    common = Some(match common {
+                        None => ty,
+                        Some(c) => c.join(&ty).unwrap_or(c),
+                    });
                 }
                 match (common, expected) {
                     (Some(ty), _) => Type::List(Box::new(ty)),
@@ -1437,10 +1502,11 @@ impl FileCx<'_> {
                 self.typed(lhs, None, true);
                 let ty = self.typed(rhs, Some(&Type::String), absent_ok);
                 if !ty.fits(&Type::String) {
-                    self.diags.push(Diagnostic::error(
-                        rhs.span,
-                        format!("expected string, found {ty}"),
-                    ));
+                    let var = Self::env_name(lhs).unwrap_or_default();
+                    self.diags.push(
+                        Diagnostic::error(rhs.span, format!("expected string, found {ty}"))
+                            .hint(format!("the default of env.{var} is a string: write \"…\"")),
+                    );
                 }
                 Type::String
             }
@@ -1464,7 +1530,11 @@ impl FileCx<'_> {
             }
             ExprKind::Error => Type::Unknown,
             _ => {
-                self.diags.push(Diagnostic::error(expr.span, FILE_VALUE));
+                self.diags.push(
+                    Diagnostic::error(expr.span, FILE_VALUE).hint(
+                        "write the value itself, or env.NAME to read it from the environment",
+                    ),
+                );
                 Type::Unknown
             }
         }
@@ -1584,6 +1654,21 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
 
     fn resolves(&self, _name: &str) -> bool {
         false
+    }
+
+    fn mismatch(&mut self, expr: &'a Expr, key: &Key, want: &Type, found: &Type) {
+        let shown = &self.file.source.text()[expr.span.start..expr.span.end];
+        let takes = key.ty.ty().unwrap_or_else(|| want.clone());
+        let mut diag = Diagnostic::error(expr.span, format!("expected {want}, found {found}"))
+            .note(format!(
+                "setting \"{}\" takes {}",
+                key.name,
+                with_article(&takes)
+            ));
+        if let Some(hint) = mismatch_hint(shown, expr, want, found) {
+            diag = diag.hint(hint);
+        }
+        self.diags.push(diag);
     }
 
     fn near(&self, _name: &str, _ty: &ValueType) -> Option<String> {

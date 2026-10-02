@@ -108,13 +108,16 @@ nightly :: service(manual) {
 apps/returns.afkd:9:3: error: return needs a value of type int
   return
   ^^^^^^
+  hint: return an int: return …
 apps/returns.afkd:13:10: error: expected string, found int
   return 42
          ^^
-  note: label returns string
+  note: label returns string (apps/returns.afkd:12)
+  hint: write "42"
 apps/returns.afkd:18:12: error: a slot returns no value
     return 1
            ^
+  hint: write return alone
 "#,
     );
 }
@@ -165,9 +168,11 @@ defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir
 apps/params.afkd:6:50: error: positional parameter force follows a named-only one
 ship :: proc(target: string, ~dry: bool = false, force: bool) { }
                                                  ^^^^^
+  hint: move force before the ~ parameters
 apps/params.afkd:7:26: error: required parameter cmd follows a defaulted one
 poll :: proc(tries := 3, cmd: string) { }
                          ^^^
+  hint: move cmd before the defaulted parameters, or give it a default
 apps/params.afkd:8:47: error: proc "outcome" can reach its end without returning afkd.Result
 outcome :: proc(cmd: string) -> afkd.Result { }
                                               ^
@@ -175,9 +180,11 @@ outcome :: proc(cmd: string) -> afkd.Result { }
 apps/params.afkd:10:32: error: expected int, found string
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                ^^^^^^^
+  note: parameter tries is declared here (apps/params.afkd:10)
 apps/params.afkd:10:51: error: a default is a load-time value: literals and constants
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                                   ^^^^^^^^^^
+  hint: use a literal or a constant; compute anything else in the body
 "#,
     );
 }
@@ -257,7 +264,7 @@ notify :: proc(msg: string) {
   $ echo #{msg}
 }
 
-checks :: proc(xs: list[string], path: string) {
+checks :: proc(xs: list[string], path: string, card: kanban.Card) {
   len(xs)
   n := 1
   n + 1
@@ -271,7 +278,7 @@ checks :: proc(xs: list[string], path: string) {
     Review the tree. 日本語でも可。
     `
   notify("x")
-  kanban.archive("done")
+  kanban.comment(card, "done")
   (sleep(1s))
   y := notify("x")
   z := sleep(1s)
@@ -291,6 +298,7 @@ checks :: proc(xs: list[string], path: string) {
 apps/stmts.afkd:14:3: error: an expression statement must be a call or a send
   n + 1
   ^^^^^
+  hint: assign it to a local with :=, or remove it
 apps/stmts.afkd:15:3: error: the bool that fs.is_file returns is discarded
   fs.is_file(path)
   ^^^^^^^^^^^^^^^^
@@ -306,12 +314,15 @@ apps/stmts.afkd:17:3: error: the bool that git.is_merged returns is discarded
 apps/stmts.afkd:18:3: error: an expression statement must be a call or a send
   "literal"
   ^^^^^^^^^
+  hint: assign it to a local with :=, or remove it
 apps/stmts.afkd:27:8: error: notify returns nothing, so it is a statement only
   y := notify("x")
        ^^^^^^^^^^^
+  hint: call it on a line of its own
 apps/stmts.afkd:28:8: error: sleep returns nothing, so it is a statement only
   z := sleep(1s)
        ^^^^^^^^^
+  hint: call it on a line of its own
 "#,
     );
 }

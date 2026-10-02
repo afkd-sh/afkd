@@ -546,7 +546,9 @@ reviews :: service(kanban.pr) {
     assert_eq!(
         err,
         "daemon.afkd:9:20: error: expected kanban.Card, found kanban.Pull_Request\n    \
-         kanban.move_to(pr, \"Review — 査読\")\n                   ^^\n",
+         kanban.move_to(pr, \"Review — 査読\")\n                   ^^\n  \
+         note: parameter card of kanban.move_to takes a kanban.Card\n  \
+         note: \"pr\" is a kanban.Pull_Request, declared here (daemon.afkd:8)\n",
         "{out}"
     );
     assert!(recorded(dir).is_empty(), "validate never spawns the plugin");

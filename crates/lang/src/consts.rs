@@ -598,7 +598,8 @@ impl<'p> Resolver<'p, '_> {
                                             "the index of {base}[…] must be a string or an int"
                                         ),
                                     )
-                                    .note(format!("it is {other}")),
+                                    .note(format!("it is {other}"))
+                                    .hint("index it with a string or an int, such as the for's variable"),
                                 );
                                 acc.failed = true;
                                 continue;
@@ -642,9 +643,11 @@ impl<'p> Resolver<'p, '_> {
         let pairs: Vec<(Value, Value)> = match &head.iter {
             ForIter::Range { lo, hi } => {
                 if let Some(second) = head.binds.get(1) {
+                    let first = &head.binds[0].name;
                     self.push(
                         file,
-                        Diagnostic::error(second.span, "a range binds one name"),
+                        Diagnostic::error(second.span, "a range binds one name")
+                            .hint(format!("bind one name: for {first} in …")),
                     );
                     return Iterated::Failed;
                 }
@@ -733,6 +736,7 @@ impl<'p> Resolver<'p, '_> {
                 MAX_ITEMS - left
             ));
         }
+        let diag = diag.hint("split it into several fors, or iterate fewer items");
         self.push(file, diag);
     }
 
@@ -821,6 +825,11 @@ impl<'p> Resolver<'p, '_> {
         if let Some(binds) = binds_text(&again.binds) {
             diag = diag.note(format!("again when {binds}"));
         }
+        let diag = diag.hint(if case_only {
+            "make the indexes differ by more than case"
+        } else {
+            "make each expansion's index distinct"
+        });
         let file = again.file;
         self.push(file, diag);
     }
@@ -992,7 +1001,8 @@ impl<'p> Resolver<'p, '_> {
                 span,
                 format!("the index of {base}[…] must be known at load"),
             )
-            .note(format!("this is {what}")),
+            .note(format!("this is {what}"))
+            .hint("index it with a constant or the for's variable"),
         };
         self.push(cx.file, diag);
         None
@@ -1252,6 +1262,10 @@ impl<'p> Resolver<'p, '_> {
                     Some(item) => Ev::Value(item.clone()),
                     None => {
                         let noun = if items.len() == 1 { "item" } else { "items" };
+                        let hint = match items.len() {
+                            0 => "the list is empty".to_string(),
+                            n => format!("its indexes are 0 to {}", n - 1),
+                        };
                         self.push(
                             cx.file,
                             Diagnostic::error(
@@ -1260,7 +1274,8 @@ impl<'p> Resolver<'p, '_> {
                                     "index {at} is out of range for a list of {} {noun}",
                                     items.len()
                                 ),
-                            ),
+                            )
+                            .hint(hint),
                         );
                         Ev::Failed
                     }

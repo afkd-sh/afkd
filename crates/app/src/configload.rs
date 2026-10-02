@@ -535,6 +535,7 @@ old :: service(legacy) {
             r##"board/cards.afkd:5:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
+  hint: add board "…"
 board/cards.afkd:6:3: error: unknown setting "review_lst" for service(kanban)
   review_lst   "Ready — 準備"
   ^^^^^^^^^^
@@ -542,6 +543,7 @@ board/cards.afkd:6:3: error: unknown setting "review_lst" for service(kanban)
 board/cards.afkd:7:16: error: discuss_with has no value "nobody"
   discuss_with nobody
                ^^^^^^
+  hint: write one of its words, such as discuss_with owner
   note: discuss_with takes owner or anyone
 board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s to 20s
@@ -568,12 +570,11 @@ board/elsewhere.afkd:8:29: error: unknown type "kanban.Pull_Request"
   on_run(run: afkd.Run, pr: kanban.Pull_Request) {
                             ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
-plugins/@examples/web_ui.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui
-port "8080"
-^
 plugins/@examples/web_ui.afkd:1:6: error: expected int, found string
 port "8080"
      ^^^^^^
+  note: setting "port" takes an int
+  hint: write 8080 without quotes
 plugins/@examples/web_ui.afkd:2:1: error: unknown setting "tokn" for plugin @examples/web_ui
 tokn "s3cret"
 ^^^^

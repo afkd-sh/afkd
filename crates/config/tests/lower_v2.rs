@@ -13,8 +13,8 @@ use afkd_config::{
 };
 use afkd_lang::ir::{Arg, Callee, Expr, SettingValue, StmtKind};
 use afkd_lang::schema::{
-    hook_params, run_params, Key, KindSchema, PluginSchema, Schema, Schemas, SlotSig, Timing,
-    ValueType,
+    hook_params, run_params, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
+    PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
 };
 use afkd_lang::types::Type;
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions};
@@ -26,9 +26,10 @@ const WIDE_V2: &str = include_str!("fixtures/wide_v2.afkd");
 const WIDE_V1: &str = include_str!("fixtures/wide_v1.conf");
 
 /// The plugins these tests install: `@test/kanban`, a tracker whose main trigger kind
-/// `card` claims, with a worker kind `fast`. `card` declares a hook afkd runs at no
-/// moment, `on_merged`, beside two it does. `@acme/webui` is a companion with a config
-/// schema, for the tests that install it.
+/// `card` claims a `kanban.Card`, with a worker kind `fast` and the actions
+/// `comment(card, text)` and `move_to(card, list, ~at)`. `card` declares a hook afkd runs
+/// at no moment, `on_merged`, beside two it does. `@acme/webui` is a companion with a
+/// config schema, for the tests that install it.
 struct TestSchemas {
     plugins: BTreeMap<String, PluginSchema>,
 }
@@ -62,10 +63,39 @@ impl TestSchemas {
             claims: false,
             ..KindSchema::default()
         };
+        let param = |name: &str, ty: ParamType, named_only: bool| ParamSchema {
+            name: name.into(),
+            ty,
+            named_only,
+            required: !named_only,
+            default: None,
+        };
+        let card_param = || param("card", ParamType::Handle(item().unwrap()), false);
+        let text = |name: &str| param(name, ParamType::Value(ValueType::string()), false);
+        let at = param(
+            "at",
+            ParamType::Value(ValueType::words(&["top", "bottom"])),
+            true,
+        );
         let kanban = PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card)]),
             workers: BTreeMap::from([("fast".into(), fast)]),
+            actions: BTreeMap::from([
+                (
+                    "comment".into(),
+                    CallSchema {
+                        params: vec![card_param(), text("text")],
+                    },
+                ),
+                (
+                    "move_to".into(),
+                    CallSchema {
+                        params: vec![card_param(), text("list"), at],
+                    },
+                ),
+            ]),
+            handles: BTreeMap::from([("Card".into(), HandleSchema::default())]),
             ..PluginSchema::default()
         };
         let webui = PluginSchema {

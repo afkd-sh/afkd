@@ -962,8 +962,8 @@ The afkd language's shape does not depend on what is installed. An action call i
 ordinary call, so a file naming a plugin this host has not installed **parses** here
 exactly as it does where it is installed, and is refused at *load*, as is an action of a
 plugin the file does not import. A declared action's arguments are checked against its
-`[[action.param]]`s at load too; a name your manifest does not declare is refused when the
-call runs, naming the plugin and the name.
+`[[action.param]]`s at load too, and an action, value or handle type your manifest does
+not declare is refused at load, naming the plugin and the names it does declare.
 
 ### Calling one from a hook
 

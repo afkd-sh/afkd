@@ -36,7 +36,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    and_list, key, param_local, Checker, Code, DeclKey, Local, Owner, Scope, Site, Slot, VALUE,
+    and_list, key, param_local, Checker, Code, DeclKey, Local, Owner, Scope, Site, Slot, Why, VALUE,
 };
 use crate::ast::{
     self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
@@ -97,11 +97,20 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         self.sc.local(name).is_some() || self.checker.lookup(self.sc.file, name).is_some()
     }
 
+    fn mismatch(&mut self, expr: &'a Expr, key: &Key, want: &Type, found: &Type) {
+        let takes = key.ty.ty().unwrap_or_else(|| want.clone());
+        let why = Why::Setting {
+            key: &key.name,
+            takes: &takes,
+        };
+        self.checker.mismatch(self.sc, expr, want, found, why);
+    }
+
     fn near(&self, name: &str, ty: &ValueType) -> Option<String> {
         let kind = match ty {
             ValueType::Sandbox => DefKind::Sandbox,
             ValueType::Queue => DefKind::Queue,
-            _ => return None,
+            _ => return self.checker.near_name(self.sc, name),
         };
         let checker = &*self.checker;
         let pkg = checker.file_pkg(self.sc.file)?;
@@ -313,7 +322,8 @@ impl<'a> Checker<'a> {
                 if ms <= 0 {
                     self.push(
                         sc.file,
-                        Diagnostic::error(timeout.span, "timeout must be longer than 0s"),
+                        Diagnostic::error(timeout.span, "timeout must be longer than 0s")
+                            .hint("write a duration above 0s, such as 30m"),
                     );
                 }
             }
@@ -456,37 +466,54 @@ impl<'a> Checker<'a> {
     /// §12.1: 1 to 200 characters, none of them a control character.
     fn description(&mut self, sc: &Scope<'a>, span: Span, text: &str) {
         let n = text.chars().count();
-        let message = if n == 0 {
-            "description is empty".to_string()
+        let diag = if n == 0 {
+            Diagnostic::error(span, "description is empty")
+                .hint("describe the service, or drop the setting")
         } else if n > MAX_DESCRIPTION_LEN {
-            format!("description is {n} characters long, over the {MAX_DESCRIPTION_LEN} allowed")
-        } else if let Some(c) = text.chars().find(|c| c.is_control()) {
-            format!(
-                "description holds the control character {}",
-                c.escape_debug()
+            Diagnostic::error(
+                span,
+                format!(
+                    "description is {n} characters long, over the {MAX_DESCRIPTION_LEN} allowed"
+                ),
             )
+        } else if let Some(c) = text.chars().find(|c| c.is_control()) {
+            Diagnostic::error(
+                span,
+                format!(
+                    "description holds the control character {}",
+                    c.escape_debug()
+                ),
+            )
+            .hint("remove it: a description is one line of text")
         } else {
             return;
         };
-        self.push(sc.file, Diagnostic::error(span, message));
+        self.push(sc.file, diag);
     }
 
     /// §12.1: 1 to 8 display cells, none of them a control character.
     fn icon(&mut self, sc: &Scope<'a>, span: Span, text: &str) {
         use unicode_width::UnicodeWidthStr;
-        let message = if text.is_empty() {
-            "icon is empty".to_string()
+        let diag = if text.is_empty() {
+            Diagnostic::error(span, "icon is empty")
+                .hint("write an emoji or a short word, or drop the setting")
         } else if let Some(c) = text.chars().find(|c| c.is_control()) {
-            format!("icon holds the control character {}", c.escape_debug())
+            Diagnostic::error(
+                span,
+                format!("icon holds the control character {}", c.escape_debug()),
+            )
         } else if text.width() > MAX_ICON_WIDTH {
-            format!(
-                "icon is {} cells wide, over the {MAX_ICON_WIDTH} allowed",
-                text.width()
+            Diagnostic::error(
+                span,
+                format!(
+                    "icon is {} cells wide, over the {MAX_ICON_WIDTH} allowed",
+                    text.width()
+                ),
             )
         } else {
             return;
         };
-        self.push(sc.file, Diagnostic::error(span, message));
+        self.push(sc.file, diag);
     }
 
     /// §12.5, §18.3: `instances auto` grows with claimed work, one copy per free slot.
@@ -739,6 +766,10 @@ impl<'a> Checker<'a> {
                 );
                 if kinds.is_empty() {
                     diag.note(format!("{install} provides no {what} kinds"))
+                        .hint(format!(
+                            "import a plugin that provides {} kind",
+                            article(what)
+                        ))
                 } else {
                     let named: Vec<String> = kinds
                         .iter()
@@ -824,6 +855,7 @@ impl<'a> Checker<'a> {
                     });
                 }
                 Some(ty) => {
+                    self.plugin_types(file, ty);
                     let found = self.written_type(file, ty);
                     let unknown = found == Type::Unknown || given.ty == Type::Unknown;
                     if !unknown && found != given.ty {
@@ -961,7 +993,7 @@ impl<'a> Checker<'a> {
     }
 
     /// The package `file` belongs to.
-    fn file_pkg(&self, file: FileId) -> Option<&'a str> {
+    pub(super) fn file_pkg(&self, file: FileId) -> Option<&'a str> {
         self.program
             .packages
             .iter()
@@ -1012,7 +1044,8 @@ impl<'a> Checker<'a> {
                         service.name,
                         self.at(slot.file, service.span),
                         slot.kind
-                    ));
+                    ))
+                    .hint("drop session per_claim, or use the agent only under a claiming trigger");
                 diags.push((file, diag));
             }
         }
@@ -1065,7 +1098,8 @@ impl<'a> Checker<'a> {
                         "service \"{identity}\" takes a name reserved for a copy of \"{base}\""
                     ),
                 )
-                .note(note),
+                .note(note)
+                .hint("rename one of the two services"),
             );
         }
     }
@@ -1131,7 +1165,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §16.4: each installed companion's config file against its manifest's schema.
+    /// §16.4: each installed companion's config file against its manifest's schema. A
+    /// file that does not parse is not read, and is not judged again.
     pub(super) fn plugin_configs(&mut self) {
         let program = self.program;
         let entry = program
@@ -1151,7 +1186,16 @@ impl<'a> Checker<'a> {
                 .schemas
                 .plugin(name)
                 .and_then(|p| p.config.as_ref());
-            match (program.plugin_configs.get(name), schema) {
+            let config = program.plugin_configs.get(name);
+            let unparsed = config.is_some_and(|file| {
+                file.diagnostics
+                    .iter()
+                    .any(|d| d.severity == crate::diag::Severity::Error)
+            });
+            if unparsed {
+                continue;
+            }
+            match (config, schema) {
                 (Some(file), None) => {
                     if let Some(id) = file.file {
                         self.push(
@@ -1343,12 +1387,17 @@ fn unknown_plugin_kind(
 ) -> Diagnostic {
     let diag = Diagnostic::error(span, format!("unknown {what} kind \"{written}\""));
     if names.is_empty() {
-        return diag.note(format!("plugin {install} provides no {what} kinds"));
+        return diag
+            .note(format!("plugin {install} provides no {what} kinds"))
+            .hint(format!(
+                "import a plugin that provides {} kind",
+                article(what)
+            ));
     }
     let spellings: Vec<&str> = names.iter().map(String::as_str).collect();
     match nearest(written, &spellings) {
         Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
-        None => diag.note(format!("its {what} kinds are {}", names.join(", "))),
+        None => diag.hint(format!("write one of {}", schema::or_list(names))),
     }
 }
 

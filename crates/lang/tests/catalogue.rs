@@ -1,12 +1,13 @@
-//! The catalogue: every diagnostic the lexer, parser, package loader and resolver raise
-//! (lang-v2 §18.1, §18.2), each raised once by the smallest tree that shows it, rendered
-//! into one golden, `catalogue.txt`, so a reviewer reads every message in one place and a
-//! changed message shows up as a diff. `AFKD_BLESS=1 cargo test -p afkd-lang --test
-//! catalogue` rewrites the golden.
+//! The catalogue: every diagnostic the lexer, parser, package loader, resolver, naming
+//! check, constant evaluator and type checker raise (lang-v2 §18.1, §18.2, §18.3), each
+//! raised once by the smallest tree that shows it, rendered into one golden,
+//! `catalogue.txt`, so a reviewer reads every message in one place and a changed message
+//! shows up as a diff. `AFKD_BLESS=1 cargo test -p afkd-lang --test catalogue` rewrites
+//! the golden.
 //!
 //! Alongside the golden, every error must say what to do: a `hint:` line, unless its case
 //! is marked bare because the message alone is the fix. A drift guard counts the
-//! diagnostic sites in the five sources, so a new one cannot land without its case.
+//! diagnostic sites in the nine sources, so a new one cannot land without its case.
 
 mod support;
 
@@ -15,9 +16,10 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::{
-    load, resolve, Diagnostic, InstalledPlugin, LabelKind, LoadOptions, PluginShape, Severity,
+    check, check_top, load, parse_settings, resolve, CheckOptions, Diagnostic, InstalledPlugin,
+    LabelKind, LoadOptions, PluginShape, SettingsFile, Severity, SourceFile,
 };
-use support::{config_dir, env_of, with_env};
+use support::{config_dir, env_of, with_env, TestSchemas};
 
 /// The entry file every case's tree has.
 const D: &str = "daemon.afkd";
@@ -39,6 +41,8 @@ struct Case {
     env: Vec<(&'static str, &'static str)>,
     /// Why its error carries no hint, when the message alone is the fix.
     bare: Option<&'static str>,
+    /// A `top.afkd` checked alone, in place of the tree.
+    top: Option<&'static str>,
 }
 
 /// The case `name`, whose tree is `files`.
@@ -51,12 +55,21 @@ fn case(name: &'static str, expect: &'static str, files: &[(&'static str, &str)]
         installed: Vec::new(),
         env: Vec::new(),
         bare: None,
+        top: None,
     }
 }
 
 /// The case `name`, whose tree is the entry file `text` alone.
 fn main_case(name: &'static str, expect: &'static str, text: &str) -> Case {
     case(name, expect, &[(D, text)])
+}
+
+/// The case `name`, the client's `top.afkd` (§17.2) holding `text`.
+fn top_case(name: &'static str, expect: &'static str, text: &'static str) -> Case {
+    Case {
+        top: Some(text),
+        ..case(name, expect, &[])
+    }
 }
 
 impl Case {
@@ -80,9 +93,30 @@ impl Case {
         self
     }
 
-    /// Writes the tree, then loads and resolves it: the plugins as installed, and every
-    /// diagnostic, the loader's then the resolver's, each rendered.
+    /// Writes the tree, then loads, resolves and checks it: the plugins as installed,
+    /// with [`TestSchemas`], and every diagnostic, the loader's, the resolver's then the
+    /// checker's, each rendered. A `top.afkd` case is parsed and checked alone.
     fn run(&self) -> Run {
+        let env = env_of(&self.env);
+        if let Some(text) = self.top {
+            let parsed = parse_settings(text);
+            let file = SettingsFile {
+                file: None,
+                source: SourceFile::new("top.afkd", text),
+                body: parsed.body,
+                diagnostics: parsed.diagnostics,
+            };
+            let diagnostics: Vec<Diagnostic> = file
+                .diagnostics
+                .iter()
+                .cloned()
+                .chain(check_top(&file, &env))
+                .collect();
+            return Run {
+                text: diagnostics.iter().map(|d| d.render(&file.source)).collect(),
+                diagnostics,
+            };
+        }
         let files: Vec<(&str, &str)> = self.files.iter().map(|(p, t)| (*p, t.as_str())).collect();
         let dir = config_dir(&files);
         for (path, bytes) in &self.raw {
@@ -105,16 +139,25 @@ impl Case {
                 installed: &installed,
             },
         );
-        let env = env_of(&self.env);
         let resolved = resolve(&program, &with_env(&installed, &env));
+        let schemas = TestSchemas::new();
+        let opts = CheckOptions {
+            installed: &installed,
+            schemas: &schemas,
+            env: &env,
+        };
+        let checked = check(&program, &resolved, &opts);
         let diagnostics = program
             .diagnostics
             .iter()
             .chain(&resolved.diagnostics)
+            .chain(&checked.diagnostics)
             .map(|d| d.diagnostic.clone())
             .collect();
         Run {
-            text: program.render_diagnostics() + &resolved.render_diagnostics(&program),
+            text: program.render_diagnostics()
+                + &resolved.render_diagnostics(&program)
+                + &checked.render_diagnostics(&program),
             diagnostics,
         }
     }
@@ -128,7 +171,8 @@ struct Run {
 }
 
 /// Every in-scope diagnostic kind, in the order of the sources: lexer, parser, package
-/// loader, resolver, naming.
+/// loader, resolver, naming, then the constant evaluator, the checker and its settings
+/// checks.
 fn cases() -> Vec<Case> {
     use PluginShape::{Companion, ConfPack, Provider};
     let deep = format!("X :: {}1\n", "-".repeat(129));
@@ -507,10 +551,13 @@ fn cases() -> Vec<Case> {
             "is not installed",
             "import \"@test/kanban\"\n",
         ),
-        main_case(
+        case(
             "package/companion_import",
             "cannot be imported",
-            "import \"@examples/web_ui\"\n",
+            &[
+                (D, "import \"@examples/web_ui\"\n"),
+                ("plugins/@examples/web_ui.afkd", "token \"t\"\n"),
+            ],
         )
         .installed(&[("@examples/web_ui", Companion)]),
         case(
@@ -875,6 +922,903 @@ fn cases() -> Vec<Case> {
             "is not lower_snake",
             "Go :: proc() {\n}\n",
         ),
+        // --- Constants and templates --------------------------------------------------
+        main_case(
+            "consts/cycle",
+            "constant cycle",
+            "ROOT :: \"#{HOME}/リポ\"\nHOME :: ROOT\n",
+        ),
+        main_case(
+            "consts/template_index_not_a_string_or_int",
+            "must be a string or an int",
+            "for r in [ [ \"blog\" ] ] { lanes[r] :: queue }\n",
+        ),
+        main_case(
+            "consts/range_binds_one_name",
+            "a range binds one name",
+            "for i, j in 0..<3 { lanes[i] :: queue }\n",
+        ),
+        main_case(
+            "consts/template_iterates_too_many",
+            "iterates at most 10000 items",
+            "for i in 0..<20000 { lanes[i] :: queue }\n",
+        ),
+        main_case(
+            "consts/template_iterates_a_non_constant",
+            "iterates a value known at load",
+            "for x in 3 { lanes[x] :: queue }\n",
+        ),
+        main_case(
+            "consts/expansion_declared_twice",
+            "is declared twice",
+            "for r in [ \"日本\", \"日本\" ] { lanes[r] :: queue }\n",
+        ),
+        main_case(
+            "consts/expansions_differ_only_in_case",
+            "differ only in case",
+            "for r in [ \"Blog\", \"blog\" ] { lanes[r] :: queue }\n",
+        ),
+        main_case(
+            "consts/not_known_at_load",
+            "a constant must be known at load",
+            "STAMP :: sh(\"date\")\n",
+        ),
+        main_case(
+            "consts/template_index_not_known_at_load",
+            "must be known at load",
+            "for r in [ \"blog\" ] { lanes[len(r)] :: queue }\n",
+        ),
+        main_case(
+            "consts/index_out_of_range",
+            "out of range",
+            "PORTS :: [ 8787, 8788, 8789 ]\nAT :: PORTS[5]\n",
+        ),
+        main_case(
+            "consts/map_has_no_key",
+            "has no key",
+            "ROOTS :: { blog: \"/srv/ブログ\" }\nAPI :: ROOTS.blgo\n",
+        ),
+        main_case(
+            "consts/integer_overflow",
+            "integer overflow",
+            "BIG :: 9223372036854775807 + 1\n",
+        )
+        .bare("the message names the fault; the fix is a smaller value"),
+        main_case(
+            "consts/duration_overflow",
+            "duration overflow",
+            "LONG :: 2562047788015h + 2562047788015h\n",
+        )
+        .bare("the message names the fault; the fix is a shorter duration"),
+        main_case(
+            "consts/float_overflow",
+            "float overflow",
+            "E50 :: 100_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000.0\nHUGE :: E50 * E50 * E50 * E50 * E50 * E50 * E50\n",
+        )
+        .bare("the message names the fault; the fix is a smaller value"),
+        main_case(
+            "consts/duration_literal_overflow",
+            "duration overflow",
+            "LONG :: 2562047788016h\n",
+        )
+        .bare("the message names the fault; the fix is a shorter duration"),
+        main_case(
+            "consts/division_by_zero",
+            "division by zero",
+            "SHARE :: 100 / 0\n",
+        )
+        .bare("the message names the fault"),
+        // --- Types --------------------------------------------------------------------
+        main_case(
+            "check/mismatch_interpolate",
+            "expected string, found int",
+            "greet :: proc(name: string) {\n  $ echo #{name}\n}\n\ncount :: proc(n: int) {\n  greet(n)\n}\n",
+        ),
+        main_case(
+            "check/mismatch_quoted_literal",
+            "expected int, found string",
+            "go :: proc() {\n  tries := 1\n  tries = \"3\"\n}\n",
+        ),
+        main_case(
+            "check/mismatch_int_for_float",
+            "expected float, found int",
+            "scale :: proc(f: float) {\n}\n\ngo :: proc() {\n  scale(2)\n}\n",
+        ),
+        main_case(
+            "check/mismatch_float_for_int",
+            "expected int, found float",
+            "pick :: proc(n: int) {\n}\n\ngo :: proc() {\n  pick(1.5)\n}\n",
+        ),
+        main_case(
+            "check/mismatch_duration_unit",
+            "expected duration, found int",
+            "go :: proc() {\n  sleep(30)\n}\n",
+        ),
+        main_case(
+            "check/mismatch_one_item_list",
+            "expected list[string], found string",
+            "run_all :: proc(cmds: list[string]) {\n}\n\ngo :: proc() {\n  run_all(\"cargo test — 日本\")\n}\n",
+        ),
+        main_case(
+            "check/mismatch_choice",
+            "expected \"production\" | \"staging\", found string",
+            "ship :: proc(target: \"staging\" | \"production\") {\n}\n\ngo :: proc(name: string) {\n  ship(name)\n}\n",
+        ),
+        main_case(
+            "check/mismatch_struct_from_map",
+            "expected Repo, found map[string]",
+            "Repo :: struct { url: string, branch: string }\n\nbuild :: proc(r: Repo) {\n}\n\ngo :: proc() {\n  build({ url: \"/srv/リポ\", branch: \"main\" })\n}\n",
+        ),
+        main_case(
+            "check/mismatch_return",
+            "expected bool, found afkd.Result",
+            "made :: proc() -> bool {\n  return fs.make_dir(\"/srv/キャッシュ\")\n}\n",
+        )
+        .bare("the message names both types; no one change turns one into the other"),
+        main_case(
+            "check/default_not_known_at_load",
+            "a default is a load-time value",
+            "stamp :: proc(~at := sh(\"date\")) {\n}\n",
+        ),
+        main_case(
+            "check/every_slot_in_one_scope",
+            "runs inside the same",
+            "jail :: sandbox { network none }\n\nsite :: service(manual) {\n  on_run(run: afkd.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
+        ),
+        main_case(
+            "check/proc_not_a_value",
+            "proc \"notify\" is not a value",
+            "notify :: proc() {\n}\n\ngo :: proc() {\n  f := notify\n}\n",
+        ),
+        main_case(
+            "check/prelude_not_a_value",
+            "prelude function \"sh\" is not a value",
+            "go :: proc() {\n  run_it := sh\n}\n",
+        ),
+        main_case(
+            "check/range_binds_one_name",
+            "a range binds one name",
+            "go :: proc() {\n  for i, j in 0..<3 {\n    $ echo #{i}\n  }\n}\n",
+        ),
+        main_case(
+            "check/cannot_iterate",
+            "cannot iterate an int",
+            "go :: proc(n: int) {\n  for x in n {\n    $ echo #{x}\n  }\n}\n",
+        ),
+        main_case(
+            "check/positional_after_named_only",
+            "follows a named-only one",
+            "ship :: proc(~dry: bool = false, target: string) {\n}\n",
+        ),
+        main_case(
+            "check/required_after_defaulted",
+            "follows a defaulted one",
+            "poll :: proc(tries := 3, cmd: string) {\n}\n",
+        ),
+        main_case(
+            "check/proc_can_reach_its_end",
+            "can reach its end without returning string",
+            "label :: proc(ok: bool) -> string {\n  if ok {\n    return \"✓ 完了\"\n  }\n}\n",
+        ),
+        main_case(
+            "check/recursive_call",
+            "recursive call",
+            "plan :: proc() {\n  review()\n}\n\nreview :: proc() {\n  plan()\n}\n",
+        ),
+        main_case(
+            "check/with_takes_a_scope",
+            "with takes an afkd.Scope",
+            "go :: proc() {\n  with sh(\"make\") {\n    $ make test\n  }\n}\n",
+        ),
+        main_case(
+            "check/break_leaves_a_branch",
+            "break cannot leave a parallel branch",
+            "go :: proc() {\n  for x in [ 1, 2 ] {\n    parallel {\n      break\n    }\n  }\n}\n",
+        ),
+        main_case(
+            "check/break_outside_a_for",
+            "break outside a for",
+            "go :: proc() {\n  break\n}\n",
+        ),
+        main_case(
+            "check/discarded_return",
+            "is discarded",
+            "go :: proc() {\n  fs.is_file(\"/srv/日本/README.md\")\n}\n",
+        ),
+        main_case(
+            "check/expression_statement",
+            "must be a call or a send",
+            "go :: proc(n: int) {\n  n + 1\n}\n",
+        ),
+        main_case(
+            "check/branch_assigns_outer",
+            "a parallel branch cannot assign",
+            "go :: proc() {\n  total := 0\n  parallel {\n    total = 1\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "check/compound_assignment",
+            "+= needs",
+            "go :: proc() {\n  label := \"ビルド\"\n  label += \" ✓\"\n}\n",
+        ),
+        main_case(
+            "check/read_only_fields",
+            "are read-only",
+            "go :: proc(r: afkd.Run) {\n  r.id = \"x\"\n}\n",
+        ),
+        main_case(
+            "check/parallel_max",
+            "max must be at least 1",
+            "go :: proc() {\n  parallel(max=0) {\n    $ make a\n    $ make b\n  }\n}\n",
+        ),
+        main_case(
+            "check/return_leaves_a_branch",
+            "return cannot leave a parallel branch",
+            "go :: proc() {\n  parallel {\n    return\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "check/return_needs_a_value",
+            "return needs a value of type int",
+            "count :: proc() -> int {\n  return\n}\n",
+        ),
+        main_case(
+            "check/no_return_type",
+            "declares no return type",
+            "go :: proc() {\n  return 1\n}\n",
+        ),
+        main_case(
+            "check/slot_returns_no_value",
+            "a slot returns no value",
+            "site :: service(manual) {\n  on_run(run: afkd.Run) {\n    return 1\n  }\n}\n",
+        ),
+        main_case(
+            "check/condition_not_a_bool",
+            "a condition is a bool, found string",
+            "go :: proc(name: string) {\n  if name {\n    $ echo #{name}\n  }\n}\n",
+        ),
+        main_case(
+            "check/cannot_negate",
+            "cannot apply - to string",
+            "go :: proc(name: string) {\n  n := -name\n}\n",
+        ),
+        main_case(
+            "check/returns_nothing",
+            "returns nothing",
+            "notify :: proc(msg: string) {\n  $ echo #{msg}\n}\n\ngo :: proc() {\n  x := notify(\"日本 ✓\")\n}\n",
+        ),
+        main_case(
+            "check/handle_from_a_literal",
+            "a kanban.Card cannot be built from a literal",
+            "import \"@test/kanban\"\n\ngo :: proc() {\n  kanban.comment(\"card-1\", \"landed ✓\")\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/afkd_value_from_a_literal",
+            "cannot be built from a literal",
+            "go :: proc() {\n  r := afkd.Run{ id: \"1\" }\n}\n",
+        ),
+        main_case(
+            "check/field_set_twice",
+            "is set twice",
+            "Repo :: struct { url: string, branch: string }\n\nMAIN_REPO :: Repo{ url: \"/srv/a\", url: \"/srv/リポ\", branch: \"main\" }\n",
+        ),
+        main_case(
+            "check/missing_field",
+            "is missing field \"branch\"",
+            "Repo :: struct { url: string, branch: string }\n\nMAIN_REPO :: Repo{\n  url: \"/srv/リポ\",\n}\n",
+        ),
+        main_case(
+            "check/no_field",
+            "has no field \"zzz\"",
+            "Repo :: struct { url: string, branch: string }\n\nMAIN_REPO :: Repo{ url: \"/srv/リポ\", branch: \"main\", zzz: 1 }\n",
+        ),
+        main_case(
+            "check/no_builtin_field",
+            "afkd.Run has no field \"cost\"",
+            "go :: proc(run: afkd.Run) {\n  $ echo #{run.cost}\n}\n",
+        ),
+        main_case(
+            "check/reply_field_of_another_kind",
+            "afkd.Codex_Reply has no field \"cost\"",
+            "reviewer :: agent(codex) {\n}\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n  $ echo #{reply.cost}\n}\n",
+        ),
+        main_case(
+            "check/unknown_bare_word",
+            "unknown name \"yes\"",
+            "go :: proc() {\n  fs.make_dir(\"/srv/キャッシュ\", parents=yes)\n}\n",
+        ),
+        main_case(
+            "check/unknown_bare_word_near_a_local",
+            "unknown name \"txt\"",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  text := \"landed — 着地 ✓\"\n  kanban.comment(card, txt)\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/string_only_an_interpolation",
+            "a string that is only",
+            "go :: proc(name: string) {\n  label := \"#{name}\"\n}\n",
+        ),
+        main_case(
+            "check/not_one_of_the_choice",
+            "is not one of",
+            "ship :: proc(target: \"staging\" | \"production\") {\n}\n\ngo :: proc() {\n  ship(\"canary\")\n}\n",
+        ),
+        main_case(
+            "check/cannot_interpolate",
+            "cannot interpolate a list[string]",
+            "go :: proc(xs: list[string]) {\n  $ echo #{xs}\n}\n",
+        ),
+        main_case(
+            "check/empty_literal",
+            "cannot infer the item type of an empty list",
+            "go :: proc() {\n  xs := [ ]\n}\n",
+        ),
+        main_case(
+            "check/empty_map_literal",
+            "cannot infer the value type of an empty map",
+            "go :: proc() {\n  ports := { }\n}\n",
+        ),
+        main_case(
+            "check/list_items_share_one_type",
+            "list items share one type",
+            "ALLOW :: [ \"Bash(git push *)\", 3 ]\n",
+        ),
+        main_case(
+            "check/cannot_add_strings",
+            "cannot apply + to string and string",
+            "go :: proc(name: string) {\n  label := name + \"-日本\"\n}\n",
+        ),
+        main_case(
+            "check/cannot_apply",
+            "cannot apply + to int and duration",
+            "go :: proc(n: int, d: duration) {\n  t := n + d\n}\n",
+        ),
+        main_case(
+            "check/cannot_compare",
+            "cannot compare int with string",
+            "go :: proc(n: int, name: string) {\n  same := n == name\n}\n",
+        ),
+        main_case(
+            "check/values_cannot_be_compared",
+            "values cannot be compared",
+            "go :: proc() {\n  same := sh(\"true\") == sh(\"false\")\n}\n",
+        ),
+        main_case(
+            "check/cannot_order",
+            "cannot order list[string]",
+            "go :: proc(xs: list[string]) {\n  less := xs < xs\n}\n",
+        ),
+        main_case(
+            "check/in_item_type",
+            "cannot compare int with string",
+            "go :: proc() {\n  found := 3 in [ \"a\", \"日本\" ]\n}\n",
+        ),
+        main_case(
+            "check/in_needs_a_container",
+            "in needs a list or map",
+            "go :: proc(name: string) {\n  found := name in \"abc\"\n}\n",
+        ),
+        main_case(
+            "check/never_absent",
+            "can never be absent",
+            "go :: proc(n: int) {\n  m := n ?? 3\n}\n",
+        ),
+        main_case(
+            "check/copy_selector",
+            "selects a service's instance copy",
+            "go :: proc(m: map[string]) {\n  x := m.1\n}\n",
+        ),
+        main_case(
+            "check/std_namespace_not_a_value",
+            "std namespace fs is not a value",
+            "go :: proc() {\n  s := fs[\"read\"]\n}\n",
+        ),
+        main_case(
+            "check/std_namespace_has_no_member",
+            "std namespace fs has no member",
+            "go :: proc() {\n  dir := fs.scrtch_dir\n}\n",
+        ),
+        main_case(
+            "check/std_function_not_a_value",
+            "fs.read is a function",
+            "go :: proc() {\n  read := fs.read\n}\n",
+        ),
+        main_case(
+            "check/template_index_type",
+            "the index of ROOTS[…] must be a string or an int",
+            "for r in [ \"blog\" ] { ROOTS[r] :: \"/srv/#{r}\" }\n\ngo :: proc() {\n  root := ROOTS[[ 1 ]]\n}\n",
+        ),
+        main_case(
+            "check/cannot_index",
+            "cannot index an int",
+            "go :: proc(n: int) {\n  x := n[0]\n}\n",
+        ),
+        main_case(
+            "check/plain_key_with_a_dot",
+            "a plain key is read with a dot",
+            "go :: proc(m: map[string]) {\n  blog := m[\"blog\"]\n}\n",
+        ),
+        // --- Calls and scopes ---------------------------------------------------------
+        main_case(
+            "check/scope_outside_with",
+            "valid only directly after with",
+            "go :: proc() {\n  git.worktree(\"origin/master\")\n}\n",
+        ),
+        main_case(
+            "check/run_outside_a_run",
+            "takes an afkd.Run, and on_start has no run",
+            "LABEL :: \"日本\"\n\nkeep :: proc(run: afkd.Run, label: string) {\n}\n\nsite :: service(manual) {\n  on_start() {\n    keep(LABEL, LABEL)\n  }\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "check/agent_called",
+            "is sent to, not called",
+            "reviewer :: agent(claude) {\n}\n\ngo :: proc() {\n  reviewer(\"review the diff\")\n}\n",
+        ),
+        main_case(
+            "check/not_callable",
+            "constant \"LIMIT\" is not callable",
+            "LIMIT :: 3\n\ngo :: proc() {\n  n := LIMIT()\n}\n",
+        ),
+        main_case(
+            "check/positional_after_named",
+            "a positional argument cannot follow a named one",
+            "go :: proc() {\n  sh(cwd=\"/tmp/日本\", \"ls\")\n}\n",
+        ),
+        main_case(
+            "check/named_only",
+            "timeout is named-only",
+            "go :: proc() {\n  sh(\"cargo test\", 5m)\n}\n",
+        ),
+        main_case(
+            "check/too_many_positional",
+            "takes 1 positional argument",
+            "go :: proc() {\n  text := fs.read(\"a.md\", \"b.md\")\n}\n",
+        ),
+        main_case(
+            "check/no_parameter",
+            "has no parameter \"versoin\"",
+            "deploy :: proc(target: string, ~version: string = \"latest\") {\n}\n\ngo :: proc() {\n  deploy(\"prod\", versoin=\"2.0 — 日本\")\n}\n",
+        ),
+        main_case(
+            "check/passed_twice",
+            "cmd is passed twice",
+            "retry :: proc(cmd: string) {\n}\n\ngo :: proc() {\n  retry(\"cargo test\", cmd=\"cargo build\")\n}\n",
+        ),
+        main_case(
+            "check/positional_by_name",
+            "cmd is positional",
+            "retry :: proc(cmd: string) {\n}\n\ngo :: proc() {\n  retry(cmd=\"cargo test — 日本\")\n}\n",
+        ),
+        main_case(
+            "check/expected_a_sized_value",
+            "expected a list, map or string, found int",
+            "go :: proc() {\n  n := len(3)\n}\n",
+        )
+        .bare("the message names what is wanted and what was found"),
+        main_case(
+            "check/missing_argument",
+            "missing argument target of deploy",
+            "deploy :: proc(target: string) {\n}\n\ngo :: proc() {\n  deploy()\n}\n",
+        )
+        .bare("the message names the argument to pass"),
+        main_case(
+            "check/detached_with_a_timeout",
+            "detached=true cannot take a timeout",
+            "go :: proc() {\n  sh(\"./server --port 8788\", detached=true, timeout=1m)\n}\n",
+        ),
+        main_case(
+            "check/service_starts_itself",
+            "a service cannot start itself",
+            "site :: service(manual) {\n  on_run(run: afkd.Run) {\n    daemon.start(self)\n  }\n}\n",
+        ),
+        main_case(
+            "check/service_waits_on_itself",
+            "a service cannot wait on itself",
+            "site :: service(manual) {\n  on_run(run: afkd.Run) {\n    daemon.stop(self, wait=true)\n  }\n}\n",
+        ),
+        main_case(
+            "check/timeout_without_a_wait",
+            "timeout bounds a wait",
+            "other :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run(run: afkd.Run) {\n    daemon.stop(other, wait=false, timeout=1m)\n  }\n}\n",
+        ),
+        main_case(
+            "check/set_slots_range",
+            "slots must be 0 to 32",
+            "heavy :: queue { slots 1 }\n\ngo :: proc() {\n  daemon.set_slots(heavy, 33)\n}\n",
+        )
+        .bare("the message names the range"),
+        main_case(
+            "check/send_to_a_non_agent",
+            "only an afkd.Agent can be sent to",
+            "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",
+        ),
+        // --- Daemon and plugins -------------------------------------------------------
+        main_case(
+            "check/plugin_has_no_action",
+            "plugin kanban has no action \"archive\"",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  kanban.archive(card)\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/plugin_member_of_another_role",
+            "kanban.comment is an action of plugin kanban, not a value",
+            "import \"@test/kanban\"\n\ngo :: proc() {\n  post := kanban.comment\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/plugin_has_no_value",
+            "plugin kanban has no value \"mee\"",
+            "import \"@test/kanban\"\n\ngo :: proc() {\n  $ echo #{kanban.mee}\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/plugin_has_no_handle_type",
+            "plugin kanban has no handle type \"Crad\"",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Crad) {\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        // --- Settings -----------------------------------------------------------------
+        main_case(
+            "settings/set_twice",
+            "setting \"slots\" is set twice",
+            "heavy :: queue {\n  slots 1\n  slots 2\n}\n",
+        ),
+        main_case(
+            "settings/missing_required",
+            "missing required setting \"at\" for service(daily)",
+            "nightly :: service(daily) {\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/unknown_setting",
+            "unknown setting \"lanes\" for queue",
+            "heavy :: queue {\n  lanes 2\n}\n",
+        ),
+        main_case(
+            "settings/setting_of_the_other_kind",
+            "unknown setting \"tools\" for agent(codex)",
+            "fixer :: agent(codex) {\n  tools [ \"Read\" ]\n}\n",
+        ),
+        main_case(
+            "settings/slot_needs_parentheses",
+            "needs parentheses",
+            "site :: service(manual) {\n  on_run {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/value_for_a_slot",
+            "on_run is a code slot",
+            "site :: service(manual) {\n  on_run \"make\"\n}\n",
+        ),
+        main_case(
+            "settings/parameters_on_a_value",
+            "is not a code slot",
+            "site :: service(manual) {\n  env(run) {\n  }\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/block_for_a_value",
+            "takes a value, not a { … } block",
+            "site :: service(manual) {\n  autostart {\n  }\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/no_jitter_range",
+            "takes no jitter range",
+            "docs :: service(fswatch) {\n  paths    [ \"docs/日本\" ]\n  debounce 1s to 2s\n  on_run(run: afkd.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
+        ),
+        main_case(
+            "settings/jitter_end_not_a_duration",
+            "expected duration, found int",
+            "poll :: service(interval) {\n  every 1m to 5\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/jitter_of_one_duration",
+            "needs two different durations",
+            "poll :: service(interval) {\n  every 2m to 2m\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/jitter_runs_backwards",
+            "runs from low to high",
+            "poll :: service(interval) {\n  every 5m to 1m\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/enum_has_no_value",
+            "priority has no value \"urgent\"",
+            "heavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/quoted_enum_word",
+            "high is a bare word here",
+            "heavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/quoted_word_of_a_value",
+            "auto is a bare word here",
+            "site :: service(manual) {\n  instances \"auto\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/list_of_one",
+            "takes a list, even of one item",
+            "nightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/env_name",
+            "is not an environment variable name",
+            "site :: service(manual) {\n  env {\n    \"GH-TOKEN\": \"ghp_日本\",\n  }\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/bare_words_in_a_list",
+            "takes bare words in a [ … ] list",
+            "EVENTS :: [ \"create\" ]\n\ndocs :: service(fswatch) {\n  paths  [ \"docs\" ]\n  events EVENTS\n  on_run(run: afkd.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
+        ),
+        main_case(
+            "settings/mismatch",
+            "expected int, found string",
+            "heavy :: queue {\n  slots \"4\"\n}\n",
+        ),
+        main_case(
+            "settings/list_mismatch",
+            "expected list[string], found int",
+            "PORT :: 8787\n\nnightly :: service(daily) {\n  at PORT\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message names both types; no one change turns one into the other"),
+        main_case(
+            "settings/int_out_of_range",
+            "slots must be 0 to 32, not 33",
+            "heavy :: queue {\n  slots 33\n}\n",
+        )
+        .bare("the message names the range"),
+        main_case(
+            "settings/relative_path",
+            "takes an absolute path",
+            "site :: service(manual) {\n  work_dir \"srv/リポ\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/home_path",
+            "cannot start with ~",
+            "docs :: service(fswatch) {\n  paths [ \"~/src/日本\" ]\n  on_run(run: afkd.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
+        ),
+        main_case(
+            "settings/takes_a_bare_word",
+            "priority takes a bare word",
+            "heavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/unknown_bare_word",
+            "unknown name \"hevy\"",
+            "heavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue hevy\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/unknown_word_near_a_constant",
+            "unknown name \"LIMTI\"",
+            "LIMIT :: 4\n\nheavy :: queue {\n  slots LIMTI\n}\n",
+        ),
+        main_case(
+            "settings/unknown_word_differing_in_case",
+            "unknown name \"limit\"",
+            "LIMIT :: 4\n\nheavy :: queue {\n  slots limit\n}\n",
+        ),
+        // --- Services, agents and the daemon block ------------------------------------
+        main_case(
+            "settings/sandbox_sets_nothing",
+            "sets none of network, read_only and read_write",
+            "jail :: sandbox\n",
+        ),
+        main_case(
+            "settings/agent_timeout",
+            "timeout must be longer than 0s",
+            "reviewer :: agent(claude) {\n  timeout 0s\n}\n",
+        ),
+        main_case(
+            "settings/priority_needs_a_queue",
+            "priority needs a queue",
+            "site :: service(manual) {\n  priority high\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/description_empty",
+            "description is empty",
+            "site :: service(manual) {\n  description \"\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        case(
+            "settings/description_too_long",
+            "characters long, over the 200 allowed",
+            &[(D, &format!(
+                "site :: service(manual) {{\n  description \"{}\"\n  on_run(run: afkd.Run) {{\n    $ make\n  }}\n}}\n",
+                "日本".repeat(101)
+            ))],
+        )
+        .bare("the message names the limit"),
+        main_case(
+            "settings/description_control_character",
+            "description holds the control character",
+            "site :: service(manual) {\n  description \"builds\\tand ships ✓\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/icon_empty",
+            "icon is empty",
+            "site :: service(manual) {\n  icon \"\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/icon_control_character",
+            "icon holds the control character",
+            "site :: service(manual) {\n  icon \"\\t🚀\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message names the character to remove"),
+        main_case(
+            "settings/icon_too_wide",
+            "cells wide, over the 8 allowed",
+            "site :: service(manual) {\n  icon \"🚀🚀🚀🚀🚀\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .bare("the message names the limit"),
+        main_case(
+            "settings/listen_needs_a_password",
+            "listen needs a password",
+            "daemon {\n  listen \"0.0.0.0:8788\"\n}\n",
+        ),
+        main_case(
+            "settings/no_main_kind",
+            "marks no main agent kind",
+            "import \"@test/kanban\"\n\nfixer :: agent(kanban) {\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "settings/main_kind_spelled_out",
+            "is the main kind of plugin kanban",
+            "import \"@test/kanban\"\n\nsite :: service(kanban.card) {\n  on_run(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "settings/kind_of_the_other_role",
+            "is an agent kind, not a service kind",
+            "import \"@test/kanban\"\n\nsite :: service(kanban.fast) {\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "settings/unknown_plugin_kind",
+            "unknown service kind \"kanban.prs\"",
+            "import \"@test/kanban\"\n\nsite :: service(kanban.prs) {\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "settings/slot_gives_no_parameters",
+            "too many parameters: on_start gives none",
+            "site :: service(manual) {\n  on_start(run: afkd.Run) {\n    $ make\n  }\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/slot_too_many_parameters",
+            "too many parameters: on_run under service(manual)",
+            "site :: service(manual) {\n  on_run(run: afkd.Run, item: string) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/slot_parameter_without_a_type",
+            "has no type",
+            "site :: service(manual) {\n  on_run(run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/slot_parameter_type",
+            "is afkd.Run under service(manual), not string",
+            "site :: service(manual) {\n  on_run(run: string) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/slot_missing_parameters",
+            "is missing parameter \"card\"",
+            "import \"@test/kanban\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "settings/session_per_claim",
+            "session per_claim needs a trigger that claims work",
+            "groomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at [ \"03:00\" ]\n  on_run(run: afkd.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
+        ),
+        main_case(
+            "settings/name_of_a_copy",
+            "takes a name reserved for a copy",
+            "for key in [ \"x\", \"x.0\" ] {\n  hooks[key] :: service(manual) {\n    instances 2\n    on_run(run: afkd.Run) {\n      $ make\n    }\n  }\n}\n",
+        ),
+        main_case(
+            "settings/plugin_without_a_manifest",
+            "has no proto 2 manifest",
+            "import \"@acme/legacy\"\n",
+        )
+        .installed(&[("@acme/legacy", Provider)]),
+        main_case(
+            "settings/plugin_setting_without_a_file",
+            "missing required setting \"token\" for plugin @examples/web_ui",
+            "LABEL :: \"日本\"\n",
+        )
+        .installed(&[("@examples/web_ui", Companion)]),
+        // --- Settings files -----------------------------------------------------------
+        case(
+            "settings/plugin_config_file",
+            "expected int, found string",
+            &[
+                (D, "LABEL :: \"日本\"\n"),
+                (
+                    "plugins/@examples/web_ui.afkd",
+                    "// the web UI — ウェブ\ntoken \"t\"\nport  \"8080\"\n",
+                ),
+            ],
+        )
+        .installed(&[("@examples/web_ui", Companion)]),
+        top_case(
+            "top/takes_a_settings_body",
+            "keys takes a settings body",
+            "keys \"ctrl-q\"\n",
+        ),
+        top_case(
+            "top/takes_a_list_of_chords",
+            "quit takes a list of chords",
+            "keys {\n  global {\n    quit 1s to 2s\n  }\n}\n",
+        ),
+        top_case(
+            "top/cannot_interpolate",
+            "cannot interpolate a list[int]",
+            "endpoint \"#{[ 1 ]}:8788\"\n",
+        ),
+        top_case(
+            "top/env_default",
+            "expected string, found int",
+            "password env.AFKD_PASSWORD ?? 3\n",
+        ),
+        top_case(
+            "top/env_not_set",
+            "environment variable AFKD_PASSWORD is not set",
+            "endpoint \"orion:8788\"\npassword env.AFKD_PASSWORD\n",
+        ),
+        top_case(
+            "top/not_a_literal",
+            "a settings file value is a literal or env.NAME",
+            "endpoint \"orion:8788\"\npassword sh(\"pass show afkd\")\n",
+        ),
+        // --- Warnings -----------------------------------------------------------------
+        main_case(
+            "warn/queue_paused",
+            "is paused at slots 0",
+            "heavy :: queue {\n  slots 0\n}\n",
+        ),
+        main_case(
+            "warn/unresolved_skill",
+            "is not bundled or provided",
+            "reviewer :: agent(claude) {\n  skills [ \"review-日本\" ]\n}\n",
+        ),
+        main_case(
+            "warn/weak_webhook_secret",
+            "webhook secret is shorter than 32 characters",
+            "hook :: service(webhook) {\n  secret \"短い\"\n  on_run(run: afkd.Run, request: afkd.Webhook_Request) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "warn/auto_instances_without_claims",
+            "adds runs, not capacity",
+            "site :: service(manual) {\n  instances auto\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "warn/auto_instances_on_one_slot",
+            "on a 1-slot lane never grows",
+            "import \"@test/kanban\"\n\nlane :: queue { slots 1 }\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  queue     lane\n  instances auto\n  on_run(run: afkd.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "warn/monthly_day",
+            "never runs in a month shorter than 31 days",
+            "report :: service(monthly) {\n  day [ 31 ]\n  at  [ \"09:00\" ]\n  on_run(run: afkd.Run) {\n    $ make report\n  }\n}\n",
+        ),
+        main_case(
+            "warn/work_dir_not_bound",
+            "is not under a path the sandbox binds",
+            "jail :: sandbox {\n  read_write [ \"/srv/ブログ\" ]\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "warn/password_none",
+            "password none binds the TCP endpoint unauthenticated",
+            "daemon {\n  listen   \"0.0.0.0:8788\"\n  password none\n}\n",
+        ),
+        main_case(
+            "warn/sh_duplicates_std",
+            "this sh command duplicates fs.make_dir",
+            "go :: proc() {\n  sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
+        ),
+        case(
+            "warn/config_file_without_a_schema",
+            "has no config schema",
+            &[(D, "LABEL :: \"日本\"\n"), ("plugins/@local/quiet.afkd", "volume 3\n")],
+        )
+        .installed(&[("@local/quiet", Companion)]),
     ]
 }
 
@@ -948,7 +1892,7 @@ fn case_names_are_unique() {
     assert_eq!(names.len(), before, "two cases share a name");
 }
 
-/// The diagnostic sites of the five in-scope sources: each `Diagnostic::error(` and
+/// The diagnostic sites of the nine in-scope sources: each `Diagnostic::error(` and
 /// `Diagnostic::warning(` in them. A new site needs a catalogue case, and then this bump.
 ///
 /// One site raises more than one kind and is not catalogued whole: `Unread::diagnostic`
@@ -957,7 +1901,14 @@ fn case_names_are_unique() {
 /// root, and `the file is not UTF-8 text`, which is catalogued. Package.rs's `cannot read
 /// the directory: <error>` is uncatalogued for the same reason; both are exempt from the
 /// hint rule, since the message alone is the fix.
-const SITES: usize = 115;
+///
+/// Three sites in schema.rs are guards no tree reaches, so they are uncatalogued and
+/// exempt from the hint rule: `FileCx::settings` reads a settings file only once it
+/// checked clean, so its `cannot read this value at load` and its two `a settings file
+/// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
+/// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
+/// checked clean.
+const SITES: usize = 265;
 
 #[test]
 fn the_catalogue_covers_every_site() {
@@ -967,6 +1918,10 @@ fn the_catalogue_covers_every_site() {
         include_str!("../src/package.rs"),
         include_str!("../src/resolve.rs"),
         include_str!("../src/naming.rs"),
+        include_str!("../src/consts.rs"),
+        include_str!("../src/check.rs"),
+        include_str!("../src/check/settings.rs"),
+        include_str!("../src/schema.rs"),
     ];
     let sites: usize = sources
         .iter()

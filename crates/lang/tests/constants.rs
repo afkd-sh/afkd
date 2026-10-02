@@ -423,9 +423,11 @@ QUOTE :: SITES["nope"]
 daemon.afkd:11:10: error: index 5 is out of range for a list of 3 items
 AT    :: [ 1, 2, 3 ][5]
          ^^^^^^^^^^^^^^
+  hint: its indexes are 0 to 2
 daemon.afkd:12:10: error: index -1 is out of range for a list of 1 item
 NEG   :: [ 1 ][-1]
          ^^^^^^^^^
+  hint: its indexes are 0 to 0
 "#,
     );
     // A failed constant has no value, nor does anything that reads it.

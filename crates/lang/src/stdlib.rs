@@ -94,6 +94,7 @@ impl StdFn {
         Signature {
             params,
             ret: self.ret.map(StdTy::ty),
+            at: None,
         }
     }
 }
@@ -290,6 +291,19 @@ pub(crate) fn members(ns: &str) -> Vec<&'static str> {
         .iter()
         .filter(|f| f.ns == Some(ns))
         .map(|f| f.name)
+        .collect()
+}
+
+/// The functions `with` enters a scope of (§15), each as a call is written:
+/// `sandbox(…)`, `env.vars(…)`.
+pub(crate) fn withables() -> Vec<String> {
+    FUNCTIONS
+        .iter()
+        .filter(|f| matches!(f.ret, Some(StdTy::Scope)))
+        .map(|f| match f.ns {
+            Some(ns) => format!("{ns}.{}(…)", f.name),
+            None => format!("{}(…)", f.name),
+        })
         .collect()
 }
 

@@ -43,9 +43,11 @@ scoped :: proc() {
         r#"apps/with.afkd:6:8: error: with takes an afkd.Scope, found int
   with 3 {
        ^
+  hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
 apps/with.afkd:9:8: error: with takes an afkd.Scope, found afkd.Process_Result
   with sh("make") {
        ^^^^^^^^^^
+  hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
 apps/with.afkd:12:3: error: an afkd.Scope is valid only directly after with
   git.worktree("origin/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -149,15 +151,19 @@ early :: proc(xs: list[string]) {
         r#"apps/leave.afkd:6:7: error: break cannot leave a parallel branch
       break
       ^^^^^
+  hint: a branch ends at the end of its block; skip the rest with if
 apps/leave.afkd:7:7: error: return cannot leave a parallel branch
       return
       ^^^^^^
+  hint: return after the parallel
 apps/leave.afkd:14:5: error: break cannot leave a parallel branch
     break
     ^^^^^
+  hint: a branch ends at the end of its block; skip the rest with if
 apps/leave.afkd:16:3: error: break outside a for
   break
   ^^^^^
+  hint: remove it: break ends the innermost for
 "#,
     );
 }

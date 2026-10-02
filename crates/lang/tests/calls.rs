@@ -74,14 +74,17 @@ apps/callees.afkd:11:3: error: constant "LIMIT" is not callable
   LIMIT()
   ^^^^^
   note: only procs, prelude functions, std functions and plugin actions are called
+  hint: remove the ( ) to read it: LIMIT
 apps/callees.afkd:12:3: error: queue "heavy" is not callable
   heavy()
   ^^^^^
   note: only procs, prelude functions, std functions and plugin actions are called
+  hint: remove the ( ) to read it: heavy
 apps/callees.afkd:14:3: error: local "n" is not callable
   n()
   ^
   note: only procs, prelude functions, std functions and plugin actions are called
+  hint: remove the ( ) to read it: n
 "#,
     );
 }
@@ -124,9 +127,11 @@ calls :: proc() {
 apps/args.afkd:6:3: error: missing arguments target and version of deploy
   deploy()
   ^^^^^^^^
+  note: deploy is declared here (apps/procs.afkd:11)
 apps/args.afkd:7:3: error: missing argument version of deploy
   deploy("staging")
   ^^^^^^^^^^^^^^^^^
+  note: deploy is declared here (apps/procs.afkd:11)
 apps/args.afkd:8:8: error: missing argument into of git.is_merged
   ok = git.is_merged("HEAD")
        ^^^^^^^^^^^^^^^^^^^^^
@@ -134,26 +139,33 @@ apps/args.afkd:9:21: error: cwd is passed twice
   sh("ls", cwd=".", cwd="/tmp")
                     ^^^
   note: the first is here (apps/args.afkd:9)
+  hint: remove one of them
 apps/args.afkd:10:28: error: cmd is passed twice
   ok = retry("cargo test", cmd="cargo build")
                            ^^^
   note: the first is here (apps/args.afkd:10)
-apps/args.afkd:11:14: error: cmd is positional: pass it without the name
+  hint: remove one of them
+apps/args.afkd:11:14: error: cmd is positional
   ok = retry(cmd="cargo test")
              ^^^
-apps/args.afkd:12:20: error: timeout is named-only: pass it as timeout=…
+  hint: pass it without the name: "cargo test"
+apps/args.afkd:12:20: error: timeout is named-only
   sh("cargo test", 5m)
                    ^^
+  hint: pass it by name: timeout=5m
 apps/args.afkd:13:18: error: a positional argument cannot follow a named one
   sh(cwd="/tmp", "ls")
                  ^^^^
+  hint: pass positional arguments first
 apps/args.afkd:14:27: error: fs.read takes 1 positional argument
   text := fs.read("a.md", "b.md")
                           ^^^^^^
+  hint: remove the extra argument
 apps/args.afkd:15:14: error: expected string, found int
   ok = retry(5)
              ^
   note: parameter cmd of retry is declared here (apps/procs.afkd:3)
+  hint: write "5"
 "#,
     );
 }
@@ -217,15 +229,19 @@ develop :: service(manual) {
         r#"apps/std.afkd:17:47: error: detached=true cannot take a timeout
     sh("./server --port 8788", detached=true, timeout=1m)
                                               ^^^^^^^^^^
+  hint: drop the timeout, or set detached=false
 apps/std.afkd:18:18: error: a service cannot start itself: it is already running
     daemon.start(self)
                  ^^^^
+  hint: restart it with daemon.restart(self)
 apps/std.afkd:19:23: error: a service cannot wait on itself
     daemon.stop(self, wait=true)
                       ^^^^^^^^^
+  hint: drop wait=true: the call happens after this slot returns
 apps/std.afkd:20:29: error: a service cannot wait on itself
     daemon.restart(develop, wait=true)
                             ^^^^^^^^^
+  hint: drop wait=true: the call happens after this slot returns
 apps/std.afkd:21:22: error: timeout bounds a wait, and this call does not wait
     daemon.run(self, timeout=1m)
                      ^^^^^^^^^^
@@ -246,13 +262,20 @@ apps/std.afkd:27:29: error: slots must be 0 to 32, not 40
 apps/std.afkd:30:18: error: max must be at least 1, not 0
     parallel(max=0) {
                  ^
+  hint: give max 1 or more, or drop it to start every branch at once
 apps/std.afkd:33:18: error: max must be at least 1, not 0
     parallel(max=NONE) {
                  ^^^^
+  hint: give max 1 or more, or drop it to start every branch at once
 apps/std.afkd:39:37: error: unknown name "yes"
     fs.make_dir("cache/日本", parents=yes)
                                       ^^^
   note: std functions take no bare enum words
+  hint: did you mean "true"?
+apps/std.afkd:40:12: error: plugin kanban has no action "archive"
+    kanban.archive("Review", at=top)
+           ^^^^^^^
+  hint: its actions are add_label, add_member, comment or move_to
 "#,
     );
 }
@@ -261,7 +284,7 @@ apps/std.afkd:39:37: error: unknown name "yes"
 fn a_plugin_action_binds_against_its_manifest() {
     // `@test/kanban` declares `move_to(card: kanban.Card, list: string, ~at: top|bottom = top)`
     // and `comment(card: kanban.Card, text: string)`, each returning an afkd.Result; an
-    // action it does not declare stays open.
+    // action it does not declare is an error.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
@@ -307,9 +330,15 @@ reviews :: service(kanban.pr) {
         dir.path(),
         &installed,
         &[],
-        r##"daemon.afkd:13:20: error: expected kanban.Card, found afkd.Run
+        r##"daemon.afkd:12:12: error: plugin kanban has no action "archive"
+    kanban.archive(card, "anything", at=whatever)
+           ^^^^^^^
+  hint: its actions are add_label, add_member, comment or move_to
+daemon.afkd:13:20: error: expected kanban.Card, found afkd.Run
     kanban.move_to(run, "x")
                    ^^^
+  note: parameter card of kanban.move_to takes a kanban.Card
+  note: "run" is an afkd.Run, declared here (daemon.afkd:9)
 daemon.afkd:14:5: error: missing argument list of kanban.move_to
     kanban.move_to("Review — 査読")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -320,28 +349,35 @@ daemon.afkd:14:20: error: a kanban.Card cannot be built from a literal
 daemon.afkd:15:31: error: kanban.move_to has no parameter "colour"
     kanban.move_to(card, "x", colour=red)
                               ^^^^^^
+  hint: its parameters are card, list and at
 daemon.afkd:16:26: error: unknown name "crad"
     kanban.move_to(card, crad)
                          ^^^^
   note: only an enum parameter of a plugin action takes a bare word
+  hint: did you mean "card" (daemon.afkd:9)?
 daemon.afkd:17:34: error: "middle" is not one of "bottom" | "top"
     kanban.move_to(card, "x", at="middle")
                                  ^^^^^^^^
+  hint: write one of "bottom" or "top"
 daemon.afkd:18:34: error: at has no value "tpo"
     kanban.move_to(card, "x", at=tpo)
                                  ^^^
   hint: did you mean "top"?
   note: at takes bottom or top
-daemon.afkd:19:26: error: list is positional: pass it without the name
+daemon.afkd:19:26: error: list is positional
     kanban.move_to(card, list="x")
                          ^^^^
+  hint: pass it without the name: "x"
 daemon.afkd:21:24: error: afkd.Result has no field "code"
     $ echo #{r.ok} #{r.code}
                        ^^^^
   note: code is a field of afkd.Process_Result, which sh and git.fetch return
+  hint: its fields are ok, error and duration
 daemon.afkd:31:20: error: expected kanban.Card, found kanban.Pull_Request
     kanban.move_to(pr, "Review — 査読")
                    ^^
+  note: parameter card of kanban.move_to takes a kanban.Card
+  note: "pr" is a kanban.Pull_Request, declared here (daemon.afkd:30)
 "##,
     );
 }

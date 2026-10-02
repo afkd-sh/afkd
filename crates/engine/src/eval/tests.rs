@@ -12,8 +12,8 @@ use std::time::{Duration, Instant};
 use afkd_config::{Config, Queue, Step};
 use afkd_lang::ir::{self, Callee};
 use afkd_lang::schema::{
-    hook_params, run_params, Key, KindSchema, PluginSchema, Schema, Schemas, SlotSig, Timing,
-    ValueType,
+    hook_params, run_params, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,
+    PluginSchema, Schema, Schemas, SlotSig, Timing, ValueType,
 };
 use afkd_lang::types::Type;
 use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, ResolveOptions, Value};
@@ -54,7 +54,11 @@ use super::{Evaluator, Fault, Seams};
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
 /// pre-run hook `on_claim` and post-run hooks `on_done` and `on_fail`, each passed the run
 /// and the card, and the post-run ones the outcome too. Its worker kind `scorer` replies
-/// four fields beyond the core ones, one of them a `turns` of its own.
+/// four fields beyond the core ones, one of them a `turns` of its own. It declares the
+/// handle type `Card`, the value `me`, the withable `lock`, and the actions the tests
+/// call: `move_to(list, ~at)`, `add_member(member)`, `comment(text, count, ids)` with the
+/// last two optional, `note(text, ~labels)` and `frobnicate()`, which the running plugin
+/// refuses.
 struct Kanban(PluginSchema);
 
 impl Kanban {
@@ -97,10 +101,55 @@ impl Kanban {
             ]),
             ..KindSchema::default()
         };
+        let param = |name: &str, ty: ValueType, required: bool, named_only: bool| ParamSchema {
+            name: name.into(),
+            ty: ParamType::Value(ty),
+            named_only,
+            required,
+            default: None,
+        };
+        let int = || ValueType::Int {
+            min: i64::MIN,
+            max: i64::MAX,
+        };
+        let call = |params: Vec<ParamSchema>| CallSchema { params };
+        let actions = BTreeMap::from([
+            (
+                "move_to".into(),
+                call(vec![
+                    param("list", ValueType::string(), true, false),
+                    param("at", ValueType::words(&["top", "bottom"]), false, true),
+                ]),
+            ),
+            (
+                "add_member".into(),
+                call(vec![param("member", ValueType::string(), true, false)]),
+            ),
+            (
+                "comment".into(),
+                call(vec![
+                    param("text", ValueType::string(), true, false),
+                    param("count", int(), false, false),
+                    param("ids", ValueType::list(int()), false, false),
+                ]),
+            ),
+            (
+                "note".into(),
+                call(vec![
+                    param("text", ValueType::string(), true, false),
+                    param("labels", ValueType::list(ValueType::string()), false, true),
+                ]),
+            ),
+            ("frobnicate".into(), call(Vec::new())),
+        ]);
         Self(PluginSchema {
             main: Some("card".into()),
             triggers: BTreeMap::from([("card".into(), card)]),
             workers: BTreeMap::from([("scorer".into(), scorer)]),
+            actions,
+            values: BTreeMap::from([("me".into(), ValueType::string())]),
+            withables: BTreeMap::from([("lock".into(), call(Vec::new()))]),
+            handles: BTreeMap::from([("Card".into(), HandleSchema::default())]),
             ..PluginSchema::default()
         })
     }
@@ -3371,7 +3420,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
     kanban.add_member(kanban.me)
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
     if !r.ok {
-      $ echo #{r.error} #{r.code} #{r.duration} #{r.stdout}
+      $ echo #{r.error} #{r.duration}
     }
   }"#,
         ),
@@ -3410,7 +3459,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
     // A failed action the code reads is a result, and fails nothing.
     assert_eq!(
         h.commands.seen(),
-        ["echo 'board is read-only — 読み取り専用' '-1' '1500ms' ''"]
+        ["echo 'board is read-only — 読み取り専用' '1500ms'"]
     );
 }
 
@@ -3434,11 +3483,14 @@ fn an_unused_failed_action_fails_the_hook_naming_it() {
 
 #[test]
 fn what_the_plugin_cannot_take_fails_the_hook() {
+    // The manifest declares `frobnicate`, which the running plugin refuses; and a value
+    // the checker leaves open, here what the withable `lock` returns when called outside
+    // `with`, can be one no plugin takes.
     let h = Harness::files(&[(
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    r := sh(\"true\")\n    kanban.comment(r)\n  }",
+            "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    r := kanban.lock()\n    kanban.comment(r)\n  }",
         ),
     )]);
     let plugin = Arc::new(RecordingActions::default());
@@ -3454,7 +3506,8 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
             "@test/kanban.comment: a call's result is not a value a plugin takes"
         )
     );
-    assert!(plugin.calls().is_empty());
+    let calls: Vec<String> = plugin.calls().into_iter().map(|c| c.1).collect();
+    assert_eq!(calls, ["lock"]);
 }
 
 #[test]
@@ -3632,7 +3685,7 @@ import "@test/kanban"
 site :: service(manual) {
   on_run(run: afkd.Run) {
     r := kanban.note("read ✓")
-    $ echo #{r.ok} #{r.error} #{r.code}
+    $ echo #{r.ok} #{r.error} #{r.duration}
     kanban.note("unread ✓")
     $ echo after
   }
@@ -3652,7 +3705,7 @@ site :: service(manual) {
     );
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' 'the board is archived — 保管済み' '-1'"]
+        ["echo 'false' 'the board is archived — 保管済み' '250ms'"]
     );
     assert_eq!(h.per_calls().len(), 2);
 }

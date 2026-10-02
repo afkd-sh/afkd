@@ -187,6 +187,7 @@ for r in 0..<run.turns { e[r] :: queue }
 daemon.afkd:10:8: error: a range binds one name
 for i, j in 0..<3 { f[i] :: queue }
        ^
+  hint: bind one name: for i in …
 daemon.afkd:11:12: error: unknown name "run"
 for r in [ run.id ] { g[r] :: queue }
            ^^^
@@ -223,6 +224,7 @@ daemon.afkd:5:9: error: the index of lanes[…] must be a string or an int
   lanes[[ repo ]] :: queue
         ^^^^^^^^
   note: it is [ "blog" ]
+  hint: index it with a string or an int, such as the for's variable
 daemon.afkd:7:5: error: a template for declares only indexed names
     inner :: queue
     ^^^^^
@@ -263,21 +265,25 @@ for r in [ "blog", "blog" ] { dup[r] :: queue }
                               ^^^^^^
   note: first when r = "blog" (apps/a.afkd:3)
   note: again when r = "blog"
+  hint: make each expansion's index distinct
 apps/a.afkd:4:34: error: apps.by_value.x is declared twice
 for k, v in { a: "x", b: "x" } { by_value[v] :: queue }
                                  ^^^^^^^^^^^
   note: first when k = "a", v = "x" (apps/a.afkd:4)
   note: again when k = "b", v = "x"
+  hint: make each expansion's index distinct
 apps/a.afkd:5:31: error: apps.case.blog and apps.case.Blog differ only in case
 for r in [ "Blog", "blog" ] { case[r] :: queue }
                               ^^^^^^^
   note: first when r = "Blog" (apps/a.afkd:5)
   note: again when r = "blog"
+  hint: make the indexes differ by more than case
 apps/b.afkd:3:21: error: apps.lanes.日本 is declared twice
 for r in [ "日本" ] { lanes[r] :: queue }
                       ^^^^^^^^
   note: first when r = "日本" (apps/a.afkd:6)
   note: again when r = "日本"
+  hint: make each expansion's index distinct
 "#,
     );
 }
@@ -358,11 +364,13 @@ FIRST :: huge.0
 for i in 0..<9223372036854775807 { huge[i] :: queue }
          ^^^^^^^^^^^^^^^^^^^^^^^
   note: this range has 9223372036854775807 items
+  hint: split it into several fors, or iterate fewer items
 daemon.afkd:5:12: error: a template for iterates at most 10000 items
   for b in 0..<100 { grid["#{a}-#{b}"] :: queue }
            ^^^^^^^
   note: this range has 100 items
   note: the for around it has iterated 10000 items already
+  hint: split it into several fors, or iterate fewer items
 "##,
     );
     let program = load_dir(dir.path(), &[]);

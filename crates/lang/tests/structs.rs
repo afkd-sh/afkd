@@ -290,9 +290,13 @@ site :: service(daily) {
         r##"apps/repos.afkd:5:20: error: expected string, found int
 BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
                    ^^
+  note: field path of Repo is declared here (apps/repos.afkd:20)
+  hint: write "42"
 apps/repos.afkd:5:48: error: expected list[string], found string
 BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
                                                ^^^^^^^^^^^^
+  note: field checks of Repo is declared here (apps/repos.afkd:22)
+  hint: write [ "cargo test" ]
 apps/repos.afkd:14:11: error: expected Repo, found map[string]
     build({ path: "/srv", branch: "main" })
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -323,19 +327,19 @@ remote :: proc() -> shared.Remote {
         r##"apps/repos.afkd:4:9: error: Repo is missing field "checks"
 ONE  :: Repo{ path: "/srv/日本", branch: "main" }
         ^^^^
-  hint: every field is required; struct fields have no defaults
+  hint: add checks: … to the literal; struct fields have no defaults
 apps/repos.afkd:5:9: error: Repo is missing fields "branch" and "checks"
 TWO  :: Repo{
         ^^^^
-  hint: every field is required; struct fields have no defaults
+  hint: add branch: …, checks: … to the literal; struct fields have no defaults
 apps/repos.afkd:8:9: error: Repo is missing fields "path", "branch" and "checks"
 NONE :: Repo{}
         ^^^^
-  hint: every field is required; struct fields have no defaults
+  hint: add path: …, branch: …, checks: … to the literal; struct fields have no defaults
 apps/repos.afkd:11:10: error: Remote is missing field "url"
   return shared.Remote{ name: "origin" }
          ^^^^^^^^^^^^^
-  hint: every field is required; struct fields have no defaults
+  hint: add url: … to the literal; struct fields have no defaults
 "##,
     );
 }
@@ -351,22 +355,19 @@ branch :: proc(repo: Repo) -> string {
   return repo.brnch
 }
 "#,
-        r##"apps/repos.afkd:4:9: error: Repo is missing field "path"
-NEAR :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
-        ^^^^
-  hint: every field is required; struct fields have no defaults
-apps/repos.afkd:4:15: error: Repo has no field "pth"
+        r##"apps/repos.afkd:4:15: error: Repo has no field "pth"
 NEAR :: Repo{ pth: "/srv", branch: "main", checks: [ ] }
               ^^^
   hint: did you mean "path"?
 apps/repos.afkd:5:58: error: Repo has no field "zzzzzz"
 FAR  :: Repo{ path: "/srv", branch: "main", checks: [ ], zzzzzz: 1 }
                                                          ^^^^^^
-  note: its fields are path, branch, checks
+  hint: its fields are path, branch and checks
 apps/repos.afkd:6:29: error: field "path" is set twice
 DUP  :: Repo{ path: "/srv", path: "/srv/2", branch: "main", checks: [ ] }
                             ^^^^
   note: the first is here (apps/repos.afkd:6)
+  hint: remove one of them
 apps/repos.afkd:9:15: error: Repo has no field "brnch"
   return repo.brnch
               ^^^^^
@@ -430,12 +431,15 @@ compare :: proc(a: Repo, o: Other, j: Job, k: Job) {
         r##"apps/repos.afkd:8:6: error: cannot compare Repo with string
   if a == "x" {
      ^^^^^^^^
+  hint: compare values of one type
 apps/repos.afkd:11:6: error: cannot compare Repo with Other
   if a == o {
      ^^^^^^
+  hint: compare values of one type
 apps/repos.afkd:14:6: error: Job values cannot be compared
   if j == k {
      ^^^^^^
+  hint: compare their fields one by one
 "##,
     );
 }
@@ -504,6 +508,7 @@ apps/repos.afkd:12:3: error: struct "Repo" is not callable
   Repo(AFKD_REPO)
   ^^^^
   note: only procs, prelude functions, std functions and plugin actions are called
+  hint: build one with a literal: Repo{ … }
 "##,
     );
 }

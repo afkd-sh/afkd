@@ -98,6 +98,7 @@ cards :: service(kanban) {
     merge(card)
           ^^^^
   note: parameter pr of merge is declared here (daemon.afkd:4)
+  note: "card" is a kanban.Card, declared here (daemon.afkd:10)
 "##,
     );
 }
@@ -258,6 +259,7 @@ daemon.afkd:16:28: error: afkd.Codex_Reply has no field "cost"
     $ echo "#{c.turns} #{c.cost}"
                            ^^^^
   note: cost is a field of afkd.Claude_Reply
+  hint: read it from an afkd.Claude_Reply
 "##,
     );
 }
@@ -326,10 +328,12 @@ site :: service(manual) {
     $ echo #{d.code}
                ^^^^
   note: code is a field of afkd.Process_Result, which sh and git.fetch return
+  hint: its fields are ok, error and duration
 daemon.afkd:13:16: error: afkd.Result has no field "stdout"
     $ echo #{q.stdout}
                ^^^^^^
   note: stdout is a field of afkd.Process_Result, which sh and git.fetch return
+  hint: its fields are ok, error and duration
 "##,
     );
 }
@@ -439,14 +443,15 @@ site :: service(manual) {
         r##"daemon.afkd:6:10: error: expected int, found afkd.Process_Result
   return sh("make")
          ^^^^^^^^^^
-  note: code returns int
+  note: code returns int (daemon.afkd:5)
 daemon.afkd:10:10: error: expected bool, found afkd.Result
   return fs.make_dir("d")
          ^^^^^^^^^^^^^^^^
-  note: made returns bool
+  note: made returns bool (daemon.afkd:9)
 daemon.afkd:15:17: error: expected afkd.Service, found afkd.Agent
     daemon.stop(builder)
                 ^^^^^^^
+  note: parameter s of daemon.stop takes an afkd.Service
 daemon.afkd:16:10: error: an afkd.Scope is valid only directly after with
     x := git.worktree("main")
          ^^^^^^^^^^^^^^^^^^^^
@@ -454,6 +459,7 @@ daemon.afkd:16:10: error: an afkd.Scope is valid only directly after with
 daemon.afkd:17:10: error: with takes an afkd.Scope, found int
     with 3 {
          ^
+  hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
 "##,
     );
 }
@@ -502,11 +508,12 @@ reviews :: service(kanban.pr) {
 daemon.afkd:13:19: error: kanban.Card has no field "number"
     $ echo #{card.number}
                   ^^^^^^
-  note: its fields are id, key, title, url
+  hint: its fields are id, key, title and url
 daemon.afkd:25:16: error: expected string, found int
     n := limit(pr.number)
                ^^^^^^^^^
   note: parameter text of limit is declared here (daemon.afkd:4)
+  hint: interpolate it: "#{pr.number}"
 "##,
     );
 }

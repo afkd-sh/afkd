@@ -915,9 +915,12 @@ pub(crate) fn assert_check(
 ///   a `kanban.Pull_Request` (`number`), a worker kind `fast`, and the skill
 ///   `@test/kanban/kanban`. Each run slot takes the run and the item, and each post-run
 ///   hook the outcome too, written out as a manifest would. Its actions each take a
-///   `kanban.Card` first: `add_member(card, member)`, `move_to(card, list, ~at)` with `at`
-///   `top` or `bottom`, defaulting to `top`, and `comment(card, text)`;
+///   `kanban.Card` first: `add_label(card, label)`, `add_member(card, member)`,
+///   `move_to(card, list, ~at)` with `at` `top` or `bottom`, defaulting to `top`, and
+///   `comment(card, text)`; its one value is `me`, a string, as the real tracker's;
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
+/// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
+///   `@test/kanban`'s;
 /// - `@examples/web_ui`, a companion with a config schema, and `@local/quiet`, one
 ///   without.
 pub(crate) struct TestSchemas {
@@ -1015,6 +1018,10 @@ impl TestSchemas {
             workers: BTreeMap::from([("fast".into(), fast)]),
             actions: BTreeMap::from([
                 (
+                    "add_label".into(),
+                    action(vec![card_param(), text_param("label")]),
+                ),
+                (
                     "add_member".into(),
                     action(vec![card_param(), text_param("member")]),
                 ),
@@ -1034,6 +1041,7 @@ impl TestSchemas {
                 ),
                 ("Pull_Request".into(), fields(&[("number", int)])),
             ]),
+            values: BTreeMap::from([("me".into(), string())]),
             ..PluginSchema::default()
         };
         let plain = PluginSchema {
@@ -1067,6 +1075,7 @@ impl TestSchemas {
         let plugins = BTreeMap::from([
             ("@test/kanban".into(), kanban),
             ("@test/plain".into(), plain),
+            ("@acme/kanban".into(), PluginSchema::default()),
             ("@examples/web_ui".into(), web_ui),
             ("@local/quiet".into(), PluginSchema::default()),
         ]);

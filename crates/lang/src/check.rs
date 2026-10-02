@@ -14,15 +14,20 @@
 //!   undefined name, a package or plugin used as a value, a missing member or
 //!   expansion, what a constant cannot hold at load), the checker gives
 //!   [`Type::Unknown`] and adds nothing, and `Unknown` fits everything.
+//! - **One mistake, one error.** A constant, local or parameter whose value has the
+//!   wrong type is reported at its first use only, per expected type, with a note at its
+//!   declaration. A misspelt field, setting or named argument does not also report the
+//!   one it is nearest to as missing.
 //! - **Settings are checked against their schema** (`check/settings.rs` picks it, per
 //!   definition and kind): a value is typed against its key's type, and an empty `[ ]`
 //!   or `{ }` takes that type. A key the schema does not know, or a body whose kind is
 //!   not known, is typed for its own consistency only.
-//! - **Plugin actions bind against the manifest.** An action the plugin's schema
+//! - **Plugin members bind against the manifest.** An action the plugin's schema
 //!   declares is bound like a std call and returns `afkd.Result`; its enum parameter is a
 //!   choice of its words, which takes a bare word, and every other parameter takes none.
-//!   An action the schema does not declare, a withable and a plugin's values stay open
-//!   (`Unknown`), and a plugin agent's reply has typed core fields only.
+//!   A withable and a plugin's values are known but stay open (`Unknown`), and a plugin
+//!   agent's reply has typed core fields only. A member or handle type the schema does
+//!   not declare is an error; a plugin with no schema stays open, its import reported.
 //! - **Arguments bind by kind** (§6.6, §8.1): a parameter without `~` only
 //!   positionally, defaulted or not, and one with `~` only by name.
 //! - **Choices.** A plain string literal where a choice is wanted, or compared with a
@@ -43,7 +48,7 @@
 //! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, and a
 //!   provider plugin's handle types, `kanban.Card`, whose fields are `id` and `key`,
 //!   strings, and the ones its manifest declares. A handle type the manifest does not
-//!   declare is open.
+//!   declare is reported, and open.
 //! - **Structs (§5.8)** are nominal: a literal sets every field of its type once, each to
 //!   a value of the field's type, and a missing field has no default. A struct compares
 //!   with `==` when every field type does, recursively. Its fields are assignable where a
@@ -66,17 +71,20 @@ use crate::ast::{
 };
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
-use crate::lexer::is_identifier;
+use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::resolve::{
-    flatten, identity, member_key, member_span, type_not_value, Resolved, Target, TopName,
+    flatten, identity, member_key, member_span, type_not_value, Origin, Resolved, Target, TopName,
+    PRELUDE, STD,
 };
-use crate::schema::{or_list, CallSchema, ParamType, Schemas, ValueType, HANDLE_CORE};
+use crate::schema::{
+    or_list, word_error, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
+};
 use crate::stdlib::{self, StdFn};
 use crate::suggest::nearest;
 use crate::types::{
-    builtin_field, kind_text, reply_field, ParamTy, Presence, ReplyField, SigParam, Signature,
-    Type, REPLY_FIELDS,
+    builtin_field, kind_text, reply_field, with_article as a, ParamTy, Presence, ReplyField,
+    SigParam, Signature, Type, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -221,6 +229,9 @@ struct Checker<'a> {
     agent_refs: Vec<(Owner, DeclKey)>,
     /// Each agent whose `session` is `per_claim`, and where that word is.
     agent_per_claim: HashMap<DeclKey, (FileId, Span)>,
+    /// The constants, locals and parameters already reported as the wrong type for a
+    /// use, by declaration file and start and the type the use expected.
+    mistyped: HashSet<(FileId, usize, String)>,
     diags: Vec<FileDiagnostic>,
 }
 
@@ -366,10 +377,39 @@ enum Why<'s> {
         param: &'s SigParam,
         callee: &'s str,
     },
+    /// The return type of `proc`, written at `at` of the file being walked.
     Return {
         proc: &'s str,
         ty: &'s Type,
+        at: Span,
     },
+    /// `what`, declared with the type at `at`: a parameter, a struct's field, a local.
+    Declared {
+        what: String,
+        at: (FileId, Span),
+    },
+    /// A setting's schema: `key` takes a `takes`.
+    Setting {
+        key: &'s str,
+        takes: &'s Type,
+    },
+}
+
+/// A provider plugin as one file imports it, with its manifest's schema.
+#[derive(Clone, Copy)]
+struct PluginOf<'a> {
+    /// The name the file uses: the leaf, or the `as` name.
+    name: &'a str,
+    /// The install name, `@scope/name`.
+    install: &'a str,
+    schema: &'a PluginSchema,
+}
+
+/// How a plugin's member is used, for what it must be.
+#[derive(Clone, Copy)]
+enum Use {
+    Call,
+    Value,
 }
 
 /// What a call calls.
@@ -378,8 +418,8 @@ enum Callee<'a> {
     Std(&'static StdFn),
     /// A plugin action its manifest declares.
     Action(Rc<Signature>),
-    /// An undeclared plugin action, or a callee already reported: its arguments are only
-    /// typed.
+    /// A plugin's withable, a member of a plugin with no schema, or a callee already
+    /// reported: its arguments are only typed.
     Open,
 }
 
@@ -427,6 +467,7 @@ impl<'a> Checker<'a> {
             calls: Vec::new(),
             agent_refs: Vec::new(),
             agent_per_claim: HashMap::new(),
+            mistyped: HashSet::new(),
             diags: Vec::new(),
         };
         for (pkg, package) in &program.packages {
@@ -485,42 +526,150 @@ impl<'a> Checker<'a> {
         &self.program.source(file).text()[span.start..span.end]
     }
 
-    fn error(&mut self, sc: &Scope<'a>, span: Span, message: impl Into<String>) {
-        self.push(sc.file, Diagnostic::error(span, message));
-    }
-
-    fn mismatch(&mut self, sc: &Scope<'a>, span: Span, expected: &Type, found: &Type, why: Why) {
-        let mut diag = Diagnostic::error(span, format!("expected {expected}, found {found}"));
-        match why {
-            Why::Plain => {}
-            Why::Param { param, callee } => {
-                if let Some((file, at)) = param.at {
-                    diag = diag.note(format!(
-                        "parameter {} of {callee} is declared here {}",
-                        param.name,
-                        self.at(file, at)
-                    ));
-                }
+    /// `expected {expected}, found {found}` at `expr`, with the note `why` gives and the
+    /// hint the two types call for. A constant, local or parameter already reported as
+    /// the wrong type for `expected` is not reported again (§18.1).
+    fn mismatch(&mut self, sc: &Scope<'a>, expr: &Expr, expected: &Type, found: &Type, why: Why) {
+        let binding = self.binding(sc, expr);
+        if let Some((file, at, _)) = &binding {
+            if !self
+                .mistyped
+                .insert((*file, at.start, expected.to_string()))
+            {
+                return;
             }
-            Why::Return { proc, ty } => diag = diag.note(format!("{proc} returns {ty}")),
         }
-        if matches!(expected, Type::Choice(_)) && *found == Type::String {
-            diag = diag.hint(
-                "only a literal of the choice, or a value of the same or a narrower choice type, fits",
-            );
+        let mut diag = Diagnostic::error(expr.span, format!("expected {expected}, found {found}"));
+        let note = match why {
+            Why::Plain => None,
+            Why::Param { param, callee } => Some(match param.at {
+                Some((file, at)) => format!(
+                    "parameter {} of {callee} is declared here {}",
+                    param.name,
+                    self.at(file, at)
+                ),
+                None => format!("parameter {} of {callee} takes {}", param.name, a(expected)),
+            }),
+            Why::Return { proc, ty, at } => {
+                Some(format!("{proc} returns {ty} {}", self.at(sc.file, at)))
+            }
+            Why::Declared {
+                what,
+                at: (file, at),
+            } => Some(format!("{what} is declared here {}", self.at(file, at))),
+            Why::Setting { key, takes } => Some(format!("setting \"{key}\" takes {}", a(takes))),
+        };
+        if let Some(note) = note {
+            diag = diag.note(note);
         }
-        if let (Type::Struct { .. }, Type::Map(_)) = (expected, found) {
-            diag = diag.hint(format!("build a {expected} with {expected}{{ … }}"));
+        if let Some((file, at, name)) = binding {
+            diag = diag.note(format!(
+                "\"{name}\" is {}, declared here {}",
+                a(found),
+                self.at(file, at)
+            ));
+        }
+        let shown = self.text(sc.file, expr.span);
+        if let Some(hint) = mismatch_hint(shown, expr, expected, found) {
+            diag = diag.hint(hint);
         }
         self.push(sc.file, diag);
     }
 
+    /// The constant, local or parameter `expr` names, with its declaration's file and
+    /// name: a bare name, or `pkg.NAME` of a constant.
+    fn binding(&self, sc: &Scope<'a>, expr: &Expr) -> Option<(FileId, Span, String)> {
+        let expr = strip_parens(expr);
+        let constant = |declared: &crate::resolve::Declared<'a>, name: String| {
+            matches!(declared.decl.value, DeclValue::Const(_))
+                .then(|| (declared.file, declared.decl.name.ident.span, name))
+        };
+        match &expr.kind {
+            ExprKind::Name(name) => {
+                if let Some(local) = sc.local(name) {
+                    return Some((sc.file, local.span, name.clone()));
+                }
+                let Target::Decl { pkg, decl } = self.lookup(sc.file, name)? else {
+                    return None;
+                };
+                match self.resolved.packages.get(pkg)?.names.get(name)? {
+                    TopName::Decl(declared) if std::ptr::eq(declared.decl, decl) => {
+                        constant(declared, name.clone())
+                    }
+                    _ => None,
+                }
+            }
+            ExprKind::Field {
+                base,
+                member: Member::Name(member),
+            } => {
+                let ExprKind::Name(root) = &base.kind else {
+                    return None;
+                };
+                if sc.local(root).is_some() {
+                    return None;
+                }
+                let Target::Package(pkg) = self.lookup(sc.file, root)? else {
+                    return None;
+                };
+                match self.resolved.packages.get(pkg)?.names.get(&member.name)? {
+                    TopName::Decl(declared) => {
+                        constant(declared, self.text(sc.file, expr.span).to_string())
+                    }
+                    TopName::Group(_) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The nearest name visible in `sc` to `name`, which names nothing, as a hint: a
+    /// local, a name of the file's package, an import, a std namespace or a prelude
+    /// function (§18.1).
+    fn near_name(&self, sc: &Scope<'a>, name: &str) -> Option<String> {
+        let mut candidates: Vec<(&str, Origin)> = sc
+            .frames
+            .iter()
+            .rev()
+            .flat_map(|frame| frame.iter().rev())
+            .map(|local| (local.name, Origin::At(self.at(sc.file, local.span))))
+            .collect();
+        let resolved = self.resolved;
+        if let Some(package) = self
+            .file_pkg(sc.file)
+            .and_then(|p| resolved.packages.get(p))
+        {
+            for (top, names) in &package.names {
+                let first = match names {
+                    TopName::Decl(declared) => Some(declared),
+                    TopName::Group(expansions) => expansions.values().next(),
+                };
+                if let Some(declared) = first {
+                    let at = self.at(declared.file, declared.decl.name.ident.span);
+                    candidates.push((top.as_str(), Origin::At(at)));
+                }
+            }
+        }
+        if let Some(scope) = resolved.files.get(&sc.file) {
+            let imported = scope.packages.iter().chain(scope.plugins.keys());
+            candidates.extend(imported.map(|n| (n.as_str(), Origin::Visible)));
+        }
+        candidates.extend(STD.iter().chain(&PRELUDE).map(|n| (*n, Origin::Visible)));
+        let spellings: Vec<&str> = candidates.iter().map(|(n, _)| *n).collect();
+        let near = nearest(name, &spellings)?;
+        let (_, origin) = candidates.iter().find(|(n, _)| *n == near)?;
+        Some(origin.did_you_mean(near))
+    }
+
     /// A call or send in a parameter's default (§8.1).
     fn not_default(&mut self, sc: &Scope<'a>, span: Span) {
-        self.error(
-            sc,
-            span,
-            "a default is a load-time value: literals and constants",
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                span,
+                "a default is a load-time value: literals and constants",
+            )
+            .hint("use a literal or a constant; compute anything else in the body"),
         );
     }
 
@@ -560,8 +709,13 @@ impl<'a> Checker<'a> {
                         }
                     }
                     DeclValue::Proc(proc) => self.proc(sc, decl, proc),
-                    // Its field types are the resolver's; literals and reads type them.
-                    DeclValue::Struct(_) => {}
+                    // Its field types are the resolver's, but for a plugin's handle types;
+                    // literals and reads type them.
+                    DeclValue::Struct(decl) => {
+                        for ty in decl.fields.iter().filter_map(|f| f.ty.as_ref()) {
+                            self.plugin_types(sc.file, ty);
+                        }
+                    }
                 }
             }
             Item::For(tfor) => {
@@ -787,7 +941,8 @@ impl<'a> Checker<'a> {
                 let shown = self.text(sc.file, span);
                 self.push(
                     sc.file,
-                    Diagnostic::error(span, format!("proc \"{shown}\" is not a value: call it")),
+                    Diagnostic::error(span, format!("proc \"{shown}\" is not a value"))
+                        .hint(format!("call it: {shown}(…)")),
                 );
                 Type::Unknown
             }
@@ -853,7 +1008,12 @@ impl<'a> Checker<'a> {
                 self.expect(sc, lo, &Type::Int, VALUE, Why::Plain);
                 self.expect(sc, hi, &Type::Int, VALUE, Why::Plain);
                 if let (Some(second), false) = (head.binds.get(1), template) {
-                    self.error(sc, second.span, "a range binds one name");
+                    let first = &head.binds[0].name;
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(second.span, "a range binds one name")
+                            .hint(format!("bind one name: for {first} in …")),
+                    );
                 }
                 let mut types = vec![Type::Int];
                 types.resize(n, Type::Unknown);
@@ -865,7 +1025,11 @@ impl<'a> Checker<'a> {
                     (Some(types), _) => types,
                     (None, true) => vec![Type::Unknown; n],
                     (None, false) => {
-                        self.error(sc, iter.span, format!("cannot iterate {}", a(&ty)));
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(iter.span, format!("cannot iterate {}", a(&ty)))
+                                .hint("a for iterates a list, a map or a range such as 0..<n"),
+                        );
                         vec![Type::Unknown; n]
                     }
                 }
@@ -888,22 +1052,39 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if named {
-                self.error(
-                    sc,
-                    name.span,
-                    format!(
-                        "positional parameter {} follows a named-only one",
-                        name.name
-                    ),
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        name.span,
+                        format!(
+                            "positional parameter {} follows a named-only one",
+                            name.name
+                        ),
+                    )
+                    .hint(format!("move {} before the ~ parameters", name.name)),
                 );
             } else if param.default.is_none() && param.ty.is_some() && defaulted {
-                self.error(
-                    sc,
-                    name.span,
-                    format!("required parameter {} follows a defaulted one", name.name),
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        name.span,
+                        format!("required parameter {} follows a defaulted one", name.name),
+                    )
+                    .hint(format!(
+                        "move {} before the defaulted parameters, or give it a default",
+                        name.name
+                    )),
                 );
             }
             defaulted |= param.default.is_some();
+        }
+        for ty in proc
+            .params
+            .iter()
+            .filter_map(|p| p.ty.as_ref())
+            .chain(&proc.ret)
+        {
+            self.plugin_types(sc.file, ty);
         }
         let sig = self.proc_sig(decl);
         let ret = proc.ret.as_ref().map(|ty| self.written_type(sc.file, ty));
@@ -932,6 +1113,8 @@ impl<'a> Checker<'a> {
             this.block(sc, &proc.body);
             sc.frames.pop();
         });
+        // An unknown return type is the resolver's.
+        let ret = ret.filter(|ty| *ty != Type::Unknown);
         if let Some(ret) = ret.filter(|_| !terminates(&proc.body)) {
             let end = proc.body.span.end;
             self.push(
@@ -965,7 +1148,11 @@ impl<'a> Checker<'a> {
                 let written = param.ty.as_ref().map(|ty| self.written_type(sc.file, ty));
                 let ty = match (written, &param.default) {
                     (Some(ty), Some(default)) => {
-                        self.expect(&mut sc, default, &ty, VALUE, Why::Plain);
+                        let why = Why::Declared {
+                            what: format!("parameter {}", param.name.name),
+                            at: (sc.file, param.ty.as_ref().map_or(param.span, |t| t.span)),
+                        };
+                        self.expect(&mut sc, default, &ty, VALUE, why);
                         ty
                     }
                     (Some(ty), None) => ty,
@@ -989,6 +1176,7 @@ impl<'a> Checker<'a> {
         let sig = Rc::new(Signature {
             params,
             ret: proc.ret.as_ref().map(|ty| self.written_type(sc.file, ty)),
+            at: Some((sc.file, decl.name.ident.span)),
         });
         self.sigs.insert(key(decl), Rc::clone(&sig));
         sig
@@ -1030,8 +1218,8 @@ impl<'a> Checker<'a> {
     }
 
     /// The fields of struct type `ty`, in declaration order, each typed in the
-    /// declaration's file; `None` when `ty` is not a struct.
-    fn struct_fields(&self, ty: &Type) -> Option<Vec<(&'a str, Type)>> {
+    /// declaration's file, with where it is declared; `None` when `ty` is not a struct.
+    fn struct_fields(&self, ty: &Type) -> Option<Vec<(&'a str, Type, FileId, Span)>> {
         let Type::Struct { pkg, name } = ty else {
             return None;
         };
@@ -1051,7 +1239,8 @@ impl<'a> Checker<'a> {
                     // Reported by the parser.
                     None => Type::Unknown,
                 };
-                (field.name.name.as_str(), ty)
+                let at = field.ty.as_ref().map_or(field.span, |ty| ty.span);
+                (field.name.name.as_str(), ty, declared.file, at)
             })
             .collect();
         Some(fields)
@@ -1075,7 +1264,7 @@ impl<'a> Checker<'a> {
                 self.struct_fields(ty)
                     .unwrap_or_default()
                     .iter()
-                    .all(|(_, field)| self.comparable_in(field, seen))
+                    .all(|(_, field, ..)| self.comparable_in(field, seen))
             }
             Type::List(item) | Type::Map(item) => self.comparable_in(item, seen),
             ty => ty.comparable(),
@@ -1166,10 +1355,13 @@ impl<'a> Checker<'a> {
                 };
                 let ty = self.expr(sc, strip_parens(scope), None, pos);
                 if !ty.fits(&Type::Scope) {
-                    self.error(
-                        sc,
-                        scope.span,
-                        format!("with takes an afkd.Scope, found {ty}"),
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            scope.span,
+                            format!("with takes an afkd.Scope, found {ty}"),
+                        )
+                        .hint(format!("with enters a scope, such as {}", scopes())),
                     );
                 }
                 self.block(sc, body);
@@ -1180,12 +1372,18 @@ impl<'a> Checker<'a> {
                     return;
                 }
                 // A `parallel for`'s `for` is the branch, not a loop its body breaks.
-                let message = if sc.branch > 0 {
-                    "break cannot leave a parallel branch"
+                let (message, hint) = if sc.branch > 0 {
+                    (
+                        "break cannot leave a parallel branch",
+                        "a branch ends at the end of its block; skip the rest with if",
+                    )
                 } else {
-                    "break outside a for"
+                    (
+                        "break outside a for",
+                        "remove it: break ends the innermost for",
+                    )
                 };
-                self.error(sc, stmt.span, message);
+                self.push(sc.file, Diagnostic::error(stmt.span, message).hint(hint));
             }
             StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => {
                 self.interps(sc, lit);
@@ -1248,16 +1446,24 @@ impl<'a> Checker<'a> {
             }
             _ => {
                 self.expr(sc, value, None, VALUE);
-                self.error(
-                    sc,
-                    value.span,
-                    "an expression statement must be a call or a send",
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        value.span,
+                        "an expression statement must be a call or a send",
+                    )
+                    .hint("assign it to a local with :=, or remove it"),
                 );
             }
         }
     }
 
     fn assign(&mut self, sc: &mut Scope<'a>, target: &'a Expr, op: ast::AssignOp, value: &'a Expr) {
+        // A bare local or parameter is noted where it is declared, with its type.
+        let declared = match &target.kind {
+            ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
+            _ => None,
+        };
         let (ty, root) = self.place(sc, target);
         if let Some((name, span)) = root {
             let note = format!("{name} is declared here {}", self.at(sc.file, span));
@@ -1282,17 +1488,34 @@ impl<'a> Checker<'a> {
             }
         };
         if takes {
-            self.expect(sc, value, &ty, VALUE, Why::Plain);
+            let why = match declared {
+                Some((name, span)) => Why::Declared {
+                    what: name.to_string(),
+                    at: (sc.file, span),
+                },
+                None => Why::Plain,
+            };
+            self.expect(sc, value, &ty, VALUE, why);
             return;
         }
         let needs = match op {
             ast::AssignOp::Add => "an int, float, duration or list",
             _ => "an int, float or duration",
         };
-        self.error(
-            sc,
-            target.span,
-            format!("{} needs {needs}, found {ty}", op.as_str()),
+        let shown = self.text(sc.file, target.span);
+        let hint = match (op, &ty) {
+            (ast::AssignOp::Add, ty) if ty.is_string() => {
+                format!("build it with interpolation: {shown} = \"#{{{shown}}}…\"")
+            }
+            _ => "use = to replace the value".to_string(),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                target.span,
+                format!("{} needs {needs}, found {ty}", op.as_str()),
+            )
+            .hint(hint),
         );
         self.expr(sc, value, None, VALUE);
     }
@@ -1343,7 +1566,11 @@ impl<'a> Checker<'a> {
         if let Some(max) = max {
             self.expect(sc, max, &Type::Int, VALUE, Why::Plain);
             if let Some(n) = self.load_int(sc, max).filter(|n| *n < 1) {
-                self.error(sc, max.span, format!("max must be at least 1, not {n}"));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(max.span, format!("max must be at least 1, not {n}"))
+                        .hint("give max 1 or more, or drop it to start every branch at once"),
+                );
             }
         }
         match body {
@@ -1380,7 +1607,11 @@ impl<'a> Checker<'a> {
             if let Some(value) = value {
                 self.expr(sc, value, None, VALUE);
             }
-            self.error(sc, span, "return cannot leave a parallel branch");
+            self.push(
+                sc.file,
+                Diagnostic::error(span, "return cannot leave a parallel branch")
+                    .hint("return after the parallel"),
+            );
             return;
         }
         match (sc.code.clone(), value) {
@@ -1392,10 +1623,26 @@ impl<'a> Checker<'a> {
                 Some(value),
             ) => {
                 let proc = decl.name.ident.name.as_str();
-                self.expect(sc, value, &ty, VALUE, Why::Return { proc, ty: &ty });
+                let at = match &decl.value {
+                    DeclValue::Proc(Proc { ret: Some(ret), .. }) => ret.span,
+                    _ => decl.name.ident.span,
+                };
+                self.expect(sc, value, &ty, VALUE, Why::Return { proc, ty: &ty, at });
             }
+            // An unknown return type is the resolver's.
+            (
+                Code::Proc {
+                    ret: Some(Type::Unknown),
+                    ..
+                },
+                None,
+            ) => {}
             (Code::Proc { ret: Some(ty), .. }, None) => {
-                self.error(sc, span, format!("return needs a value of type {ty}"));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(span, format!("return needs a value of type {ty}"))
+                        .hint(format!("return {}: return …", a(&ty))),
+                );
             }
             (Code::Proc { decl, ret: None }, Some(value)) => {
                 self.expr(sc, value, None, VALUE);
@@ -1413,7 +1660,11 @@ impl<'a> Checker<'a> {
             }
             (Code::Slot { .. }, Some(value)) => {
                 self.expr(sc, value, None, VALUE);
-                self.error(sc, value.span, "a slot returns no value");
+                self.push(
+                    sc.file,
+                    Diagnostic::error(value.span, "a slot returns no value")
+                        .hint("write return alone"),
+                );
             }
             _ => {}
         }
@@ -1428,18 +1679,19 @@ impl<'a> Checker<'a> {
         let shown = self.text(sc.file, cond.span);
         let hint = match &ty {
             Type::Result | Type::ProcessResult | Type::Reply(_) => {
-                Some(format!("test whether it succeeded: {shown}.ok"))
+                format!("test whether it succeeded: {shown}.ok")
             }
-            Type::String | Type::Choice(_) => Some(format!("compare it: {shown} != \"\"")),
-            Type::Int => Some(format!("compare it: {shown} > 0")),
-            Type::List(_) | Type::Map(_) => Some(format!("test its length: len({shown}) > 0")),
-            _ => None,
+            Type::String | Type::Choice(_) => format!("compare it: {shown} != \"\""),
+            Type::Int => format!("compare it: {shown} > 0"),
+            Type::Float => format!("compare it: {shown} > 0.0"),
+            Type::Duration => format!("compare it: {shown} > 0s"),
+            Type::List(_) | Type::Map(_) => format!("test its length: len({shown}) > 0"),
+            _ => "write a comparison, such as a == b".to_string(),
         };
-        let mut diag = Diagnostic::error(cond.span, format!("a condition is a bool, found {ty}"));
-        if let Some(hint) = hint {
-            diag = diag.hint(hint);
-        }
-        self.push(sc.file, diag);
+        self.push(
+            sc.file,
+            Diagnostic::error(cond.span, format!("a condition is a bool, found {ty}")).hint(hint),
+        );
     }
 
     // --- Expressions (§6) -------------------------------------------------------------
@@ -1488,7 +1740,11 @@ impl<'a> Checker<'a> {
                     if matches!(ty, Type::Int | Type::Float | Type::Duration | Type::Unknown) {
                         return ty;
                     }
-                    self.error(sc, expr.span, format!("cannot apply - to {ty}"));
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(expr.span, format!("cannot apply - to {ty}"))
+                            .hint("- negates an int, float or duration"),
+                    );
                     Type::Unknown
                 }
             },
@@ -1504,7 +1760,8 @@ impl<'a> Checker<'a> {
                         Diagnostic::error(
                             expr.span,
                             format!("{shown} returns nothing, so it is a statement only"),
-                        ),
+                        )
+                        .hint("call it on a line of its own"),
                     );
                     Type::Unknown
                 }
@@ -1540,7 +1797,7 @@ impl<'a> Checker<'a> {
         }
         let ty = self.expr(sc, expr, Some(expected), pos);
         if !ty.fits(expected) {
-            self.mismatch(sc, expr.span, expected, &ty, why);
+            self.mismatch(sc, expr, expected, &ty, why);
         }
         ty
     }
@@ -1579,11 +1836,16 @@ impl<'a> Checker<'a> {
             }
             return Type::Unknown;
         };
-        let names: Vec<&str> = declared.iter().map(|(name, _)| *name).collect();
+        let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
         let mut set: HashMap<&str, Span> = HashMap::new();
+        // The fields a misspelt one is nearest to, which it stands for.
+        let mut misspelt: HashSet<&str> = HashSet::new();
         for field in fields {
             let field_name = field.name.name.as_str();
-            let Some((_, field_ty)) = declared.iter().find(|(name, _)| *name == field_name) else {
+            let Some((_, field_ty, file, at)) =
+                declared.iter().find(|(name, ..)| *name == field_name)
+            else {
+                misspelt.extend(nearest(field_name, &names));
                 let diag = no_field(field.name.span, &ty, field_name, &names);
                 self.push(sc.file, diag);
                 self.expr(sc, &field.value, None, VALUE);
@@ -1597,18 +1859,23 @@ impl<'a> Checker<'a> {
                         field.name.span,
                         format!("field \"{field_name}\" is set twice"),
                     )
-                    .note(note),
+                    .note(note)
+                    .hint("remove one of them"),
                 );
                 self.expr(sc, &field.value, None, VALUE);
                 continue;
             }
             set.insert(field_name, field.name.span);
-            self.expect(sc, &field.value, field_ty, VALUE, Why::Plain);
+            let why = Why::Declared {
+                what: format!("field {field_name} of {ty}"),
+                at: (*file, *at),
+            };
+            self.expect(sc, &field.value, field_ty, VALUE, why);
         }
-        let missing: Vec<String> = names
+        let missing: Vec<&str> = names
             .iter()
-            .filter(|name| !set.contains_key(*name))
-            .map(|name| format!("\"{name}\""))
+            .copied()
+            .filter(|name| !set.contains_key(name) && !misspelt.contains(name))
             .collect();
         if !missing.is_empty() {
             let noun = if missing.len() == 1 {
@@ -1616,14 +1883,19 @@ impl<'a> Checker<'a> {
             } else {
                 "fields"
             };
-            let missing: Vec<&str> = missing.iter().map(String::as_str).collect();
+            let quoted: Vec<String> = missing.iter().map(|name| format!("\"{name}\"")).collect();
+            let quoted: Vec<&str> = quoted.iter().map(String::as_str).collect();
+            let written: Vec<String> = missing.iter().map(|name| format!("{name}: …")).collect();
             self.push(
                 sc.file,
                 Diagnostic::error(
                     name.span,
-                    format!("{ty} is missing {noun} {}", and_list(&missing)),
+                    format!("{ty} is missing {noun} {}", and_list(&quoted)),
                 )
-                .hint("every field is required; struct fields have no defaults"),
+                .hint(format!(
+                    "add {} to the literal; struct fields have no defaults",
+                    written.join(", ")
+                )),
             );
         }
         ty
@@ -1642,9 +1914,18 @@ impl<'a> Checker<'a> {
                 // The resolver left a bare word here to the schema, which this parameter
                 // does not take one from.
                 if let Some(note) = pos.bare_word.filter(|_| !sc.no_parens()) {
+                    let hint = match name {
+                        "yes" | "on" => "did you mean \"true\"?".to_string(),
+                        "no" | "off" => "did you mean \"false\"?".to_string(),
+                        _ => self
+                            .near_name(sc, name)
+                            .unwrap_or_else(|| format!("a string is quoted: \"{name}\"")),
+                    };
                     self.push(
                         sc.file,
-                        Diagnostic::error(span, format!("unknown name \"{name}\"")).note(note),
+                        Diagnostic::error(span, format!("unknown name \"{name}\""))
+                            .note(note)
+                            .hint(hint),
                     );
                 }
                 Type::Unknown
@@ -1660,10 +1941,8 @@ impl<'a> Checker<'a> {
                 if sc.site != Site::LoadTime {
                     self.push(
                         sc.file,
-                        Diagnostic::error(
-                            span,
-                            format!("prelude function \"{p}\" is not a value: call it"),
-                        ),
+                        Diagnostic::error(span, format!("prelude function \"{p}\" is not a value"))
+                            .hint(format!("call it: {p}(…)")),
                     );
                 }
                 Type::Unknown
@@ -1685,6 +1964,12 @@ impl<'a> Checker<'a> {
         expected: Option<&Type>,
     ) -> Type {
         let types = self.interps(sc, lit);
+        // An unterminated literal is the lexer's error; it fits wherever it stands.
+        if lit.kind == ast::StrKind::Quoted
+            && quoted_contents(self.text(sc.file, lit.span)).is_none()
+        {
+            return Type::Unknown;
+        }
         if let ([StrPart::Interp(inner)], [ty]) = (lit.parts.as_slice(), types.as_slice()) {
             if ty.is_string() {
                 let shown = self.text(sc.file, inner.span);
@@ -1707,9 +1992,14 @@ impl<'a> Checker<'a> {
                 let mut diag =
                     Diagnostic::error(expr.span, format!("\"{text}\" is not one of {set}"));
                 let spellings: Vec<&str> = choices.iter().map(String::as_str).collect();
-                if let Some(near) = nearest(&text, &spellings) {
-                    diag = diag.hint(format!("did you mean \"{near}\"?"));
-                }
+                diag = diag.hint(match nearest(&text, &spellings) {
+                    Some(near) => format!("did you mean \"{near}\"?"),
+                    None => {
+                        let quoted: Vec<String> =
+                            choices.iter().map(|c| format!("\"{c}\"")).collect();
+                        format!("write one of {}", or_list(&quoted))
+                    }
+                });
                 self.push(sc.file, diag);
                 Type::Unknown
             }
@@ -1821,11 +2111,20 @@ impl<'a> Checker<'a> {
             let ty = self.expr(sc, value, context.as_ref(), VALUE);
             match common.join(&ty) {
                 Some(joined) => common = joined,
-                None => self.error(
-                    sc,
-                    value.span,
-                    format!("{what} share one type: expected {common}, found {ty}"),
-                ),
+                None => {
+                    let shown = self.text(sc.file, value.span);
+                    let hint = mismatch_hint(shown, value, &common, &ty).unwrap_or_else(|| {
+                        format!("every item has the first item's type, {common}")
+                    });
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            value.span,
+                            format!("{what} share one type: expected {common}, found {ty}"),
+                        )
+                        .hint(hint),
+                    );
+                }
             }
         }
         common
@@ -1861,36 +2160,61 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 ty.unwrap_or_else(|| {
-                    let mut diag = Diagnostic::error(
-                        expr.span,
-                        format!("cannot apply {} to {l} and {r}", op.as_str()),
+                    let hint = if op == Add && (l.is_string() || r.is_string()) {
+                        self.concat_hint(sc.file, lhs, rhs)
+                    } else if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
+                        hint
+                    } else {
+                        let takes = match op {
+                            Add => "two ints, two floats, two durations or two lists",
+                            Sub => "two ints, two floats or two durations",
+                            _ => "two ints or two floats",
+                        };
+                        format!("{} takes {takes}", op.as_str())
+                    };
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            expr.span,
+                            format!("cannot apply {} to {l} and {r}", op.as_str()),
+                        )
+                        .hint(hint),
                     );
-                    if op == Add && (l.is_string() || r.is_string()) {
-                        diag = diag.hint("build strings with interpolation: \"#{a}#{b}\"");
-                    }
-                    if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
-                        diag = diag.hint(hint);
-                    }
-                    self.push(sc.file, diag);
                     Type::Unknown
                 })
+            }
+            // `a < b < c`, which the parser reports.
+            Eq | Ne | Lt | Le | Gt | Ge if is_comparison(lhs) => {
+                self.expr(sc, lhs, None, VALUE);
+                self.expr(sc, rhs, None, VALUE);
+                Type::Bool
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
                 let (l, r) = self.operands(sc, lhs, rhs, None, matches!(op, Eq | Ne));
                 match l.join(&r) {
                     None => {
-                        let mut diag =
-                            Diagnostic::error(expr.span, format!("cannot compare {l} with {r}"));
-                        if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
-                            diag = diag.hint(hint);
-                        }
-                        self.push(sc.file, diag);
+                        let hint = self
+                            .mixing_hint(sc.file, expr, lhs, rhs, &l, &r)
+                            .unwrap_or_else(|| "compare values of one type".to_string());
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(expr.span, format!("cannot compare {l} with {r}"))
+                                .hint(hint),
+                        );
                     }
                     Some(ty) if matches!(op, Eq | Ne) && !self.comparable(&ty) => {
-                        self.error(sc, expr.span, format!("{ty} values cannot be compared"));
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(expr.span, format!("{ty} values cannot be compared"))
+                                .hint("compare their fields one by one"),
+                        );
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
-                        self.error(sc, expr.span, format!("cannot order {ty}"));
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(expr.span, format!("cannot order {ty}"))
+                                .hint("<, <=, > and >= take ints, floats, durations and strings"),
+                        );
                     }
                     Some(_) => {}
                 }
@@ -1907,7 +2231,14 @@ impl<'a> Checker<'a> {
                     Type::List(item) => {
                         let ty = self.expr(sc, lhs, Some(item), VALUE);
                         if ty.join(item).is_none() {
-                            self.error(sc, expr.span, format!("cannot compare {ty} with {item}"));
+                            self.push(
+                                sc.file,
+                                Diagnostic::error(
+                                    expr.span,
+                                    format!("cannot compare {ty} with {item}"),
+                                )
+                                .hint("the left side of in is one item of the list"),
+                            );
                         }
                     }
                     Type::Map(_) => {
@@ -1918,10 +2249,13 @@ impl<'a> Checker<'a> {
                     }
                     other => {
                         self.expr(sc, lhs, None, VALUE);
-                        self.error(
-                            sc,
-                            rhs.span,
-                            format!("in needs a list or map on the right, found {other}"),
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                rhs.span,
+                                format!("in needs a list or map on the right, found {other}"),
+                            )
+                            .hint("put the list or map to look in on the right"),
                         );
                     }
                 }
@@ -1960,6 +2294,33 @@ impl<'a> Checker<'a> {
             &whole[..start],
             &whole[end..]
         ))
+    }
+
+    /// The hint for `+` on a string (§2.6): `lhs` and `rhs` spliced into one
+    /// interpolated string, a quoted literal's text and a number's or bool's as they
+    /// are, and any other side as `#{…}`. An unterminated literal, which the lexer
+    /// reports, has no text to splice, so it gets the plain hint.
+    fn concat_hint(&self, file: FileId, lhs: &Expr, rhs: &Expr) -> String {
+        let part = |side: &Expr| -> Option<String> {
+            let shown = self.text(file, side.span);
+            if shown.contains('\n') {
+                return None;
+            }
+            Some(match &strip_parens(side).kind {
+                ExprKind::Str(lit) if lit.kind == ast::StrKind::Quoted => {
+                    quoted_contents(self.text(file, lit.span))?.to_string()
+                }
+                ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::Duration { .. }
+                | ExprKind::Bool(_) => self.text(file, strip_parens(side).span).to_string(),
+                _ => format!("#{{{}}}", self.text(file, strip_parens(side).span)),
+            })
+        };
+        match (part(lhs), part(rhs)) {
+            (Some(l), Some(r)) => format!("write \"{l}{r}\""),
+            _ => "build strings with interpolation: \"#{a}#{b}\"".to_string(),
+        }
     }
 
     /// The two sides of a binary operator. An empty literal or a plain string literal
@@ -2128,17 +2489,24 @@ impl<'a> Checker<'a> {
                 }
                 let key = member_key(member);
                 if stdlib::lookup(Some(ns), &key).is_some() {
-                    self.error(
-                        sc,
-                        through(member),
-                        format!("{ns}.{key} is a function: call it"),
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(through(member), format!("{ns}.{key} is a function"))
+                            .hint(format!("call it: {ns}.{key}(…)")),
                     );
                 } else {
                     self.no_member(sc, member_span(member), ns, &key);
                 }
                 Head::done(all)
             }
-            Target::Plugin | Target::Unknown => Head::done(all),
+            Target::Plugin => {
+                // Not known at load, which the evaluator reports.
+                if let (Member::Name(member), false) = (member, sc.site == Site::LoadTime) {
+                    self.plugin_value(sc, root, member);
+                }
+                Head::done(all)
+            }
+            Target::Unknown => Head::done(all),
             Target::Decl { .. } | Target::Prelude(_) => {
                 Head::value(self.expr(sc, root, None, VALUE), 0)
             }
@@ -2146,14 +2514,20 @@ impl<'a> Checker<'a> {
     }
 
     fn no_member(&mut self, sc: &Scope<'a>, span: Span, ns: &str, member: &str) {
-        let mut diag = Diagnostic::error(
-            span,
-            format!("std namespace {ns} has no member \"{member}\""),
+        let members = stdlib::members(ns);
+        let hint = match nearest(member, &members) {
+            Some(near) => format!("did you mean \"{near}\"?"),
+            None if ns == "env" => "read a variable as env.NAME or env[name]".to_string(),
+            None => format!("its members are {}", and_list(&members)),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                span,
+                format!("std namespace {ns} has no member \"{member}\""),
+            )
+            .hint(hint),
         );
-        if let Some(near) = nearest(member, &stdlib::members(ns)) {
-            diag = diag.hint(format!("did you mean \"{near}\"?"));
-        }
-        self.push(sc.file, diag);
     }
 
     /// Field `member` of a value of type `ty`, and whether it read a map key, which
@@ -2168,7 +2542,8 @@ impl<'a> Checker<'a> {
                 self.push(
                     sc.file,
                     Diagnostic::error(*span, format!(".{index} selects a service's instance copy"))
-                        .note(format!("this is {}", a(ty))),
+                        .note(format!("this is {}", a(ty)))
+                        .hint(format!("drop .{index}")),
                 );
                 return (Type::Unknown, false);
             }
@@ -2205,10 +2580,10 @@ impl<'a> Checker<'a> {
             Type::Map(item) => return ((**item).clone(), true),
             Type::Struct { .. } => {
                 let declared = self.struct_fields(ty).unwrap_or_default();
-                if let Some((_, found)) = declared.iter().find(|(name, _)| *name == field) {
+                if let Some((_, found, ..)) = declared.iter().find(|(name, ..)| *name == field) {
                     return (found.clone(), false);
                 }
-                let names: Vec<&str> = declared.iter().map(|(name, _)| *name).collect();
+                let names: Vec<&str> = declared.iter().map(|(name, ..)| *name).collect();
                 self.push(sc.file, no_field(name.span, ty, field, &names));
                 return (Type::Unknown, false);
             }
@@ -2224,13 +2599,14 @@ impl<'a> Checker<'a> {
                     let mut diag =
                         Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""))
                             .note(format!("{field} is a field of {owners}"));
-                    if kind.is_none() {
-                        diag = diag.hint(
+                    diag = match kind {
+                        None => diag.hint(
                             "only a send straight to a declared agent returns its kind's reply; \
                              a send through a parameter or local returns afkd.Reply, which has \
                              only ok, text, duration and error (no subtyping)",
-                        );
-                    }
+                        ),
+                        Some(_) => diag.hint(format!("read it from an {owners}")),
+                    };
                     self.push(sc.file, diag);
                     return (Type::Unknown, false);
                 }
@@ -2248,9 +2624,13 @@ impl<'a> Checker<'a> {
                 "{field} is a field of afkd.Process_Result, which sh and git.fetch return"
             ));
         }
-        if let Some(near) = nearest(field, fields) {
-            diag = diag.hint(format!("did you mean \"{near}\"?"));
-        }
+        diag = diag.hint(match nearest(field, fields) {
+            Some(near) => format!("did you mean \"{near}\"?"),
+            None if fields.is_empty() => {
+                "a field is read off a struct, a handle, a map or an afkd value".to_string()
+            }
+            None => format!("its fields are {}", and_list(fields)),
+        });
         self.push(sc.file, diag);
         (Type::Unknown, false)
     }
@@ -2293,12 +2673,15 @@ impl<'a> Checker<'a> {
                         ty,
                         Type::Int | Type::String | Type::Choice(_) | Type::Unknown
                     ) {
-                        self.error(
-                            sc,
-                            index.span,
-                            format!(
-                                "the index of {group}[…] must be a string or an int, found {ty}"
-                            ),
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                index.span,
+                                format!(
+                                    "the index of {group}[…] must be a string or an int, found {ty}"
+                                ),
+                            )
+                            .hint("index it with a string or an int"),
                         );
                     }
                     return self.group_item(sc, pkg, group);
@@ -2341,7 +2724,11 @@ impl<'a> Checker<'a> {
                 Type::Service
             }
             other => {
-                self.error(sc, base.span, format!("cannot index {}", a(other)));
+                self.push(
+                    sc.file,
+                    Diagnostic::error(base.span, format!("cannot index {}", a(other)))
+                        .hint("[…] indexes a list, a map or a service's copies"),
+                );
                 self.expr(sc, index, None, VALUE);
                 Type::Unknown
             }
@@ -2356,10 +2743,8 @@ impl<'a> Checker<'a> {
             if let Some(key) = lit.plain().filter(|k| is_identifier(k)) {
                 self.push(
                     sc.file,
-                    Diagnostic::error(
-                        index.span,
-                        format!("a plain key is read with a dot: write {shown}.{key}"),
-                    ),
+                    Diagnostic::error(index.span, "a plain key is read with a dot")
+                        .hint(format!("write {shown}.{key}")),
                 );
             }
         }
@@ -2466,10 +2851,7 @@ impl<'a> Checker<'a> {
         if let Some(target) = target {
             match (target, members.as_slice()) {
                 (Some(Target::Plugin), [(Member::Name(member), _)]) => {
-                    return match self.plugin_action(sc.file, root, &member.name) {
-                        Some(sig) => Callee::Action(sig),
-                        None => Callee::Open,
-                    };
+                    return self.plugin_call(sc, root, member);
                 }
                 // Undefined, a failed import, or a package, plugin or std namespace
                 // itself: the resolver's or the loader's.
@@ -2481,7 +2863,13 @@ impl<'a> Checker<'a> {
                 }
                 (Some(Target::Decl { decl, .. }), []) => return self.decl_callee(sc, decl, callee),
                 (Some(Target::Group { base, .. }), []) => {
-                    return self.not_callable(sc, callee.span, format!("template \"{base}\""));
+                    let hint = format!("pick one: {base}[key](…)");
+                    return self.not_callable(
+                        sc,
+                        callee.span,
+                        format!("template \"{base}\""),
+                        hint,
+                    );
                 }
                 (Some(Target::Group { pkg, base }), [(member, _)]) => {
                     let Some(TopName::Group(expansions)) = resolved.packages[pkg].names.get(base)
@@ -2507,7 +2895,8 @@ impl<'a> Checker<'a> {
                         (Some(TopName::Group(_)), []) => {
                             let shown = self.text(sc.file, callee.span);
                             let what = format!("template \"{shown}\"");
-                            return self.not_callable(sc, callee.span, what);
+                            let hint = format!("pick one: {shown}[key](…)");
+                            return self.not_callable(sc, callee.span, what, hint);
                         }
                         // Missing, which the resolver reports.
                         _ => return Callee::Open,
@@ -2538,25 +2927,174 @@ impl<'a> Checker<'a> {
                     ExprKind::Name(name) if sc.local(name).is_some() => format!("local \"{name}\""),
                     _ => format!("\"{shown}\", {},", a(&ty)),
                 };
-                self.not_callable(sc, callee.span, what)
+                let hint = format!("remove the ( ) to read it: {shown}");
+                self.not_callable(sc, callee.span, what, hint)
             }
         }
     }
 
-    /// What a call of action `action` of the plugin `root` names in `file` binds against,
-    /// when the plugin's manifest declares it (§16.3).
-    fn plugin_action(&self, file: FileId, root: &Expr, action: &str) -> Option<Rc<Signature>> {
-        let ExprKind::Name(name) = &root.kind else {
+    /// The provider plugin `file` imports as `name`, when its manifest has a schema.
+    fn plugin_of(&self, file: FileId, name: &str) -> Option<PluginOf<'a>> {
+        let resolved = self.resolved;
+        let (name, plugin) = resolved.files.get(&file)?.plugins.get_key_value(name)?;
+        if plugin.shape != Some(PluginShape::Provider) {
             return None;
+        }
+        Some(PluginOf {
+            name,
+            install: &plugin.install,
+            schema: self.opts.schemas.plugin(&plugin.install)?,
+        })
+    }
+
+    /// What a call of member `member` of the plugin `root` names binds against (§16.3):
+    /// an action the manifest declares binds as declared, and a withable is open. Any
+    /// other member is reported. A plugin with no schema is open.
+    fn plugin_call(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) -> Callee<'a> {
+        let ExprKind::Name(name) = &root.kind else {
+            return Callee::Open;
         };
-        let plugin = self.resolved.files.get(&file)?.plugins.get(name)?;
-        let call = self
-            .opts
-            .schemas
-            .plugin(&plugin.install)?
-            .actions
-            .get(action)?;
-        Some(Rc::new(action_sig(call)))
+        let Some(plugin) = self.plugin_of(sc.file, name) else {
+            return Callee::Open;
+        };
+        if let Some(call) = plugin.schema.actions.get(&member.name) {
+            return Callee::Action(Rc::new(action_sig(call)));
+        }
+        if !plugin.schema.withables.contains_key(&member.name) {
+            self.no_plugin_member(sc, root, plugin, member, Use::Call);
+        }
+        Callee::Open
+    }
+
+    /// Member `member` of the plugin `root`, read as a value: one of the values its
+    /// manifest declares, or reported. A plugin with no schema is open.
+    fn plugin_value(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) {
+        let ExprKind::Name(name) = &root.kind else {
+            return;
+        };
+        let Some(plugin) = self.plugin_of(sc.file, name) else {
+            return;
+        };
+        if !plugin.schema.values.contains_key(&member.name) {
+            self.no_plugin_member(sc, root, plugin, member, Use::Value);
+        }
+    }
+
+    /// Reports member `member` of `plugin`, read off `root` and used as `used`, which its
+    /// manifest declares as no such member: one of another role, or none.
+    fn no_plugin_member(
+        &mut self,
+        sc: &Scope<'a>,
+        root: &Expr,
+        plugin: PluginOf<'a>,
+        member: &Ident,
+        used: Use,
+    ) {
+        let PluginOf {
+            name,
+            install,
+            schema,
+        } = plugin;
+        let m = member.name.as_str();
+        let (noun, wanted) = match used {
+            Use::Call => ("action", "an action"),
+            Use::Value => ("value", "a value"),
+        };
+        let main = schema.main.as_deref() == Some(m);
+        let kind = |role: &str| {
+            if main {
+                format!("write {role}({name})")
+            } else {
+                format!("write {role}({name}.{m})")
+            }
+        };
+        let role = if schema.actions.contains_key(m) {
+            Some(("an action", format!("call it: {name}.{m}(…)")))
+        } else if schema.withables.contains_key(m) {
+            Some(("a withable", format!("call it: {name}.{m}(…)")))
+        } else if schema.values.contains_key(m) {
+            Some(("a value", format!("read it without calling it: {name}.{m}")))
+        } else if schema.triggers.contains_key(m) {
+            Some(("a trigger kind", kind("service")))
+        } else if schema.workers.contains_key(m) {
+            Some(("a worker kind", kind("agent")))
+        } else if schema.handles.contains_key(m) {
+            Some(("a handle type", format!("use it as a type: {name}.{m}")))
+        } else {
+            None
+        };
+        let diag = match role {
+            Some((role, hint)) => Diagnostic::error(
+                Span::new(root.span.start, member.span.end),
+                format!("{name}.{m} is {role} of plugin {name}, not {wanted}"),
+            )
+            .hint(hint),
+            None => {
+                let names: Vec<String> = match used {
+                    Use::Call => schema
+                        .actions
+                        .keys()
+                        .chain(schema.withables.keys())
+                        .cloned()
+                        .collect(),
+                    Use::Value => schema.values.keys().cloned().collect(),
+                };
+                let spellings: Vec<&str> = names.iter().map(String::as_str).collect();
+                let hint = match nearest(m, &spellings) {
+                    Some(near) => format!("did you mean \"{near}\"?"),
+                    None if names.is_empty() => format!("plugin {install} declares no {noun}s"),
+                    None => format!("its {noun}s are {}", or_list(&names)),
+                };
+                Diagnostic::error(member.span, format!("plugin {name} has no {noun} \"{m}\""))
+                    .hint(hint)
+            }
+        };
+        self.push(sc.file, diag);
+    }
+
+    /// Each handle type `ty`, written in `file`, names: a provider plugin's that its
+    /// manifest does not declare is reported (§5.9, §16.4).
+    fn plugin_types(&mut self, file: FileId, ty: &ast::Type) {
+        match &ty.kind {
+            ast::TypeKind::List(item) | ast::TypeKind::Map(item) => self.plugin_types(file, item),
+            ast::TypeKind::Named(name) => {
+                let [plugin, handle] = name.segments.as_slice() else {
+                    return;
+                };
+                let Some(PluginOf {
+                    name: leaf,
+                    install,
+                    schema,
+                }) = self.plugin_of(file, &plugin.name)
+                else {
+                    return;
+                };
+                if schema.handles.contains_key(&handle.name) {
+                    return;
+                }
+                let names: Vec<&str> = schema.handles.keys().map(String::as_str).collect();
+                let hint = match nearest(&handle.name, &names) {
+                    Some(near) => format!("did you mean \"{leaf}.{near}\"?"),
+                    None if names.is_empty() => {
+                        format!("plugin {install} declares no handle types")
+                    }
+                    None => {
+                        let written: Vec<String> =
+                            names.iter().map(|n| format!("{leaf}.{n}")).collect();
+                        format!("its handle types are {}", or_list(&written))
+                    }
+                };
+                self.push(
+                    file,
+                    Diagnostic::error(
+                        name.span,
+                        format!("plugin {leaf} has no handle type \"{}\"", handle.name),
+                    )
+                    .hint(hint),
+                );
+            }
+            _ => {}
+        }
     }
 
     /// §12.6: a proc taking an `afkd.Run`, called at `callee` in base slot `slot`.
@@ -2567,7 +3105,8 @@ impl<'a> Checker<'a> {
             callee.span,
             format!("proc \"{shown}\" takes an afkd.Run, and {key} has no run"),
         )
-        .note("on_start and on_stop are not part of any run (lang-v2 §12.6)");
+        .note("on_start and on_stop are not part of any run (lang-v2 §12.6)")
+        .hint("call it from a run slot, such as on_run");
         self.push(sc.file, diag);
     }
 
@@ -2582,13 +3121,20 @@ impl<'a> Checker<'a> {
                 sc,
                 callee.span,
                 format!("{} \"{shown}\"", def.kind.as_str()),
+                format!("remove the ( ) to read it: {shown}"),
             ),
-            DeclValue::Const(_) => {
-                self.not_callable(sc, callee.span, format!("constant \"{shown}\""))
-            }
-            DeclValue::Struct(_) => {
-                self.not_callable(sc, callee.span, format!("struct \"{shown}\""))
-            }
+            DeclValue::Const(_) => self.not_callable(
+                sc,
+                callee.span,
+                format!("constant \"{shown}\""),
+                format!("remove the ( ) to read it: {shown}"),
+            ),
+            DeclValue::Struct(_) => self.not_callable(
+                sc,
+                callee.span,
+                format!("struct \"{shown}\""),
+                format!("build one with a literal: {shown}{{ … }}"),
+            ),
         }
     }
 
@@ -2601,11 +3147,18 @@ impl<'a> Checker<'a> {
         Callee::Open
     }
 
-    fn not_callable(&mut self, sc: &Scope<'a>, span: Span, what: String) -> Callee<'a> {
+    fn not_callable(
+        &mut self,
+        sc: &Scope<'a>,
+        span: Span,
+        what: String,
+        hint: String,
+    ) -> Callee<'a> {
         self.push(
             sc.file,
             Diagnostic::error(span, format!("{what} is not callable"))
-                .note("only procs, prelude functions, std functions and plugin actions are called"),
+                .note("only procs, prelude functions, std functions and plugin actions are called")
+                .hint(hint),
         );
         Callee::Open
     }
@@ -2622,19 +3175,25 @@ impl<'a> Checker<'a> {
         words: Words,
     ) -> Vec<Option<&'a Arg>> {
         let params = &sig.params;
+        let spellings: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let mut bound: Vec<Option<&'a Arg>> = vec![None; params.len()];
         let positional: Vec<usize> = (0..params.len())
             .filter(|&i| !params[i].named_only)
             .collect();
         let (mut next, mut named) = (0, false);
+        // The parameters a misspelt name is nearest to, which it stands for.
+        let mut misspelt: HashSet<usize> = HashSet::new();
         for arg in args {
             let slot = match &arg.name {
                 None => {
                     if named {
-                        self.error(
-                            sc,
-                            arg.span,
-                            "a positional argument cannot follow a named one",
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                arg.span,
+                                "a positional argument cannot follow a named one",
+                            )
+                            .hint("pass positional arguments first"),
                         );
                     }
                     // Still bound where it can be, so its parameter is not reported
@@ -2647,67 +3206,86 @@ impl<'a> Checker<'a> {
                     if slot.is_none() && !named {
                         let named_only =
                             (0..params.len()).find(|&i| params[i].named_only && bound[i].is_none());
-                        let message = match named_only {
+                        let diag = match named_only {
                             Some(i) => {
                                 let p = &params[i].name;
-                                format!("{p} is named-only: pass it as {p}=…")
+                                let value = self.text(sc.file, arg.value.span);
+                                Diagnostic::error(arg.span, format!("{p} is named-only"))
+                                    .hint(format!("pass it by name: {p}={value}"))
                             }
                             None => {
                                 let n = positional.len();
                                 let noun = if n == 1 { "argument" } else { "arguments" };
-                                format!("{shown} takes {n} positional {noun}")
+                                Diagnostic::error(
+                                    arg.span,
+                                    format!("{shown} takes {n} positional {noun}"),
+                                )
+                                .hint("remove the extra argument")
                             }
                         };
-                        self.error(sc, arg.span, message);
+                        self.push(sc.file, diag);
                     }
                     slot
                 }
-                Some(name) => {
-                    named = true;
-                    match params.iter().position(|p| p.name == name.name) {
-                        None => {
-                            let mut diag = Diagnostic::error(
+                Some(name) => match params.iter().position(|p| p.name == name.name) {
+                    None => {
+                        named = true;
+                        let near = nearest(&name.name, &spellings);
+                        misspelt.extend(near.and_then(|n| spellings.iter().position(|s| *s == n)));
+                        let hint = match near {
+                            Some(near) => format!("did you mean \"{near}\"?"),
+                            None if spellings.is_empty() => format!("{shown} takes no arguments"),
+                            None => format!("its parameters are {}", and_list(&spellings)),
+                        };
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
                                 name.span,
                                 format!("{shown} has no parameter \"{}\"", name.name),
+                            )
+                            .hint(hint),
+                        );
+                        None
+                    }
+                    Some(i) => match bound[i] {
+                        Some(first) => {
+                            named = true;
+                            let note =
+                                format!("the first is here {}", self.at(sc.file, first.span));
+                            self.push(
+                                sc.file,
+                                Diagnostic::error(
+                                    name.span,
+                                    format!("{} is passed twice", name.name),
+                                )
+                                .note(note)
+                                .hint("remove one of them"),
                             );
-                            let spellings: Vec<&str> =
-                                params.iter().map(|p| p.name.as_str()).collect();
-                            if let Some(near) = nearest(&name.name, &spellings) {
-                                diag = diag.hint(format!("did you mean \"{near}\"?"));
-                            }
-                            self.push(sc.file, diag);
                             None
                         }
-                        Some(i) => match bound[i] {
-                            Some(first) => {
-                                let note =
-                                    format!("the first is here {}", self.at(sc.file, first.span));
-                                self.push(
-                                    sc.file,
-                                    Diagnostic::error(
-                                        name.span,
-                                        format!("{} is passed twice", name.name),
-                                    )
-                                    .note(note),
-                                );
-                                None
+                        None if params[i].named_only => {
+                            named = true;
+                            Some(i)
+                        }
+                        None => {
+                            // Bound as the positional argument it is, so a positional
+                            // one after it is not reported as well.
+                            let value = self.text(sc.file, arg.value.span);
+                            self.push(
+                                sc.file,
+                                Diagnostic::error(
+                                    name.span,
+                                    format!("{} is positional", name.name),
+                                )
+                                .hint(format!("pass it without the name: {value}")),
+                            );
+                            if positional.get(next) == Some(&i) {
+                                next += 1;
                             }
-                            None => {
-                                if !params[i].named_only {
-                                    self.error(
-                                        sc,
-                                        name.span,
-                                        format!(
-                                            "{} is positional: pass it without the name",
-                                            name.name
-                                        ),
-                                    );
-                                }
-                                Some(i)
-                            }
-                        },
-                    }
-                }
+                            Some(i)
+                        }
+                    },
+                },
             };
             let Some(i) = slot else {
                 let pos = Pos {
@@ -2750,7 +3328,13 @@ impl<'a> Checker<'a> {
                         _ => (matches!(ty, Type::Map(_) | Type::Unknown), "a map"),
                     };
                     if !fits {
-                        self.error(sc, arg.value.span, format!("expected {wanted}, found {ty}"));
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                arg.value.span,
+                                format!("expected {wanted}, found {ty}"),
+                            ),
+                        );
                     }
                 }
             }
@@ -2758,8 +3342,11 @@ impl<'a> Checker<'a> {
         let missing: Vec<&str> = params
             .iter()
             .zip(&bound)
-            .filter(|(p, arg)| p.presence == Presence::Required && arg.is_none())
-            .map(|(p, _)| p.name.as_str())
+            .enumerate()
+            .filter(|(i, (p, arg))| {
+                p.presence == Presence::Required && arg.is_none() && !misspelt.contains(i)
+            })
+            .map(|(_, (p, _))| p.name.as_str())
             .collect();
         if !missing.is_empty() {
             let noun = if missing.len() == 1 {
@@ -2767,11 +3354,14 @@ impl<'a> Checker<'a> {
             } else {
                 "arguments"
             };
-            self.error(
-                sc,
+            let mut diag = Diagnostic::error(
                 span,
                 format!("missing {noun} {} of {shown}", and_list(&missing)),
             );
+            if let Some((file, at)) = sig.at {
+                diag = diag.note(format!("{shown} is declared here {}", self.at(file, at)));
+            }
+            self.push(sc.file, diag);
         }
         bound
     }
@@ -2791,13 +3381,8 @@ impl<'a> Checker<'a> {
                 if !choices.contains(word) && !sc.no_parens() {
                     let name = &param.name;
                     let words: Vec<String> = choices.iter().cloned().collect();
-                    let spellings: Vec<&str> = words.iter().map(String::as_str).collect();
-                    let mut diag =
-                        Diagnostic::error(value.span, format!("{name} has no value \"{word}\""));
-                    if let Some(near) = nearest(word, &spellings) {
-                        diag = diag.hint(format!("did you mean \"{near}\"?"));
-                    }
-                    let diag = diag.note(format!("{name} takes {}", or_list(&words)));
+                    let takes = format!("{name} takes {}", or_list(&words));
+                    let diag = word_error(value.span, name, word, &words, takes);
                     self.push(sc.file, diag);
                 }
                 return;
@@ -2819,7 +3404,11 @@ impl<'a> Checker<'a> {
             (None, "sh") => {
                 if let (Some(detached), Some(timeout)) = (arg("detached"), arg("timeout")) {
                     if literal_bool(&detached.value) == Some(true) {
-                        self.error(sc, timeout.span, "detached=true cannot take a timeout");
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(timeout.span, "detached=true cannot take a timeout")
+                                .hint("drop the timeout, or set detached=false"),
+                        );
                     }
                 }
                 if let Some(cmd) = arg("cmd") {
@@ -2831,10 +3420,13 @@ impl<'a> Checker<'a> {
                 let running = service.is_some_and(|s| self.is_running(sc, &s.value));
                 let wait = arg("wait");
                 if let (true, "start", Some(service)) = (running, name, service) {
-                    self.error(
-                        sc,
-                        service.span,
-                        "a service cannot start itself: it is already running",
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            service.span,
+                            "a service cannot start itself: it is already running",
+                        )
+                        .hint("restart it with daemon.restart(self)"),
                     );
                 }
                 let waits = match wait.map(|w| literal_bool(&w.value)) {
@@ -2845,7 +3437,11 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(wait) = wait.filter(|w| running && literal_bool(&w.value) == Some(true))
                 {
-                    self.error(sc, wait.span, "a service cannot wait on itself");
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(wait.span, "a service cannot wait on itself")
+                            .hint("drop wait=true: the call happens after this slot returns"),
+                    );
                 }
                 if let (false, Some(timeout)) = (waits, arg("timeout")) {
                     self.push(
@@ -2868,10 +3464,12 @@ impl<'a> Checker<'a> {
                         .load_int(sc, &slots.value)
                         .filter(|n| !(0..=32).contains(n))
                     {
-                        self.error(
-                            sc,
-                            slots.value.span,
-                            format!("slots must be 0 to 32, not {n}"),
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                slots.value.span,
+                                format!("slots must be 0 to 32, not {n}"),
+                            ),
                         );
                     }
                 }
@@ -2986,10 +3584,13 @@ impl<'a> Checker<'a> {
             Type::Agent(kind) => Type::Reply(kind),
             Type::Unknown => Type::Unknown,
             other => {
-                self.error(
-                    sc,
-                    agent.span,
-                    format!("only an afkd.Agent can be sent to, found {other}"),
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        agent.span,
+                        format!("only an afkd.Agent can be sent to, found {other}"),
+                    )
+                    .hint("send to an agent definition: <agent> <- prompt"),
                 );
                 Type::Unknown
             }
@@ -3014,15 +3615,77 @@ impl<'a> Checker<'a> {
 
 // --- Helpers --------------------------------------------------------------------------
 
-/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`, `an Item`.
-fn a(ty: &Type) -> String {
-    let shown = ty.to_string();
-    let article = if shown.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
-        "an"
+/// The hint under `expected {expected}, found {found}` for the value written `shown` at
+/// `expr`: what to write instead, when the fix is mechanical; `None` when the message
+/// alone says it. The settings check of a settings file shares it.
+pub(crate) fn mismatch_hint(
+    shown: &str,
+    expr: &Expr,
+    expected: &Type,
+    found: &Type,
+) -> Option<String> {
+    let inner = strip_parens(expr);
+    // A snippet that runs over lines is not spliced into a one-line hint.
+    let text = if shown.contains('\n') {
+        "…"
     } else {
-        "a"
+        &shown[inner.span.start - expr.span.start..inner.span.end - expr.span.start]
     };
-    format!("{article} {shown}")
+    Some(match (expected, found) {
+        (Type::Choice(_), Type::String) => {
+            "only a literal of the choice, or a value of the same or a narrower choice type, fits"
+                .to_string()
+        }
+        (Type::Struct { .. }, Type::Map(_)) => format!("build a {expected} with {expected}{{ … }}"),
+        (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool) => {
+            if is_literal(inner) {
+                format!("write \"{text}\"")
+            } else {
+                format!("interpolate it: \"#{{{text}}}\"")
+            }
+        }
+        (Type::Int | Type::Float | Type::Duration | Type::Bool, Type::String) => {
+            let ExprKind::Str(lit) = &inner.kind else {
+                return None;
+            };
+            let unquoted = lit.plain().filter(|t| lexes_as(t, expected))?;
+            format!("write {unquoted} without quotes")
+        }
+        (Type::Float, Type::Int) => match inner.kind {
+            ExprKind::Int(_) => format!("write {text}.0"),
+            _ => format!("write float({text})"),
+        },
+        (Type::Int, Type::Float) => format!("write int({text}), which drops the fraction"),
+        (Type::Duration, Type::Int) => match inner.kind {
+            ExprKind::Int(_) => format!("a duration has a unit: write {text}s or {text}m"),
+            _ => return None,
+        },
+        (Type::List(item), found) if found.fits(item) => format!("write [ {text} ]"),
+        _ => return None,
+    })
+}
+
+/// The scopes `with` enters, as a hint lists them: `sandbox(…), git.worktree(…) or …`.
+fn scopes() -> String {
+    or_list(&stdlib::withables())
+}
+
+/// Whether `text` is one literal of `ty`, as the lexer reads it: `3`, `1.5`, `30s`,
+/// `true`.
+fn lexes_as(text: &str, ty: &Type) -> bool {
+    let lexed = lexer::lex(text);
+    let [token, _eof] = lexed.tokens.as_slice() else {
+        return false;
+    };
+    lexed.diagnostics.is_empty()
+        && token.span == Span::new(0, text.len())
+        && matches!(
+            (&token.kind, ty),
+            (TokenKind::Int(_), Type::Int)
+                | (TokenKind::Float(_), Type::Float)
+                | (TokenKind::Duration { .. }, Type::Duration)
+                | (TokenKind::Kw(Keyword::True | Keyword::False), Type::Bool)
+        )
 }
 
 /// A definition's type (§5.1).
@@ -3086,6 +3749,14 @@ fn strip_parens(mut expr: &Expr) -> &Expr {
     expr
 }
 
+/// A quoted literal's source between its quotes, escapes as written. `None` when
+/// it is unterminated: a lone `"`, or no closing quote that is not itself escaped.
+fn quoted_contents(quoted: &str) -> Option<&str> {
+    let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    let escapes = inner.bytes().rev().take_while(|&b| b == b'\\').count();
+    (escapes % 2 == 0).then_some(inner)
+}
+
 /// A literal: an int, float, duration, bool, string, list, map or struct, parentheses
 /// aside.
 fn is_literal(expr: &Expr) -> bool {
@@ -3126,6 +3797,7 @@ fn action_sig(call: &CallSchema) -> Signature {
     Signature {
         params,
         ret: Some(Type::Result),
+        at: None,
     }
 }
 
@@ -3145,8 +3817,20 @@ fn no_field(span: Span, ty: &Type, field: &str, fields: &[&str]) -> Diagnostic {
     let diag = Diagnostic::error(span, format!("{ty} has no field \"{field}\""));
     match nearest(field, fields) {
         Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
-        None => diag.note(format!("its fields are {}", fields.join(", "))),
+        None => diag.hint(format!("its fields are {}", and_list(fields))),
     }
+}
+
+/// A comparison, unparenthesized: the left side of a chain such as `a < b < c`.
+fn is_comparison(expr: &Expr) -> bool {
+    use BinaryOp::*;
+    matches!(
+        expr.kind,
+        ExprKind::Binary {
+            op: Eq | Ne | Lt | Le | Gt | Ge,
+            ..
+        }
+    )
 }
 
 /// `[ ]` or `{ }`.

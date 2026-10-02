@@ -60,6 +60,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         r##"selfdev/selfdev.afkd:149:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
+  hint: add board "…"
 "##,
     );
 }
@@ -193,9 +194,11 @@ apps/settings.afkd:21:3: error: setting "days" is set twice
   days     [ sat ]
   ^^^^
   note: the first is here (apps/settings.afkd:19)
+  hint: remove one of them
 apps/settings.afkd:22:12: error: priority has no value "urgent"
   priority urgent
            ^^^^^^
+  hint: write one of its words, such as priority low
   note: priority takes low, normal or high
 apps/settings.afkd:23:12: error: unknown name "lnae"
   queue    lnae
@@ -208,6 +211,7 @@ apps/settings.afkd:24:12: error: work_dir takes an absolute path, not "."
 apps/settings.afkd:31:1: error: missing required setting "at" for service(hourly)
 hourly_job :: service(hourly) {
 ^^^^^^^^^^
+  hint: add at [ … ]
 apps/settings.afkd:39:14: error: a path in paths cannot start with ~
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
              ^^^^^^^
@@ -232,6 +236,7 @@ apps/settings.afkd:49:13: error: unknown name "yes"
 apps/settings.afkd:50:13: error: autostart takes a value, not a { … } block
   autostart { }
             ^^^
+  hint: write autostart true
 apps/settings.afkd:57:10: error: a jitter range needs two different durations
   every  2m to 2m
          ^^^^^^^^
@@ -256,6 +261,7 @@ apps/settings.afkd:69:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "x",
     ^^^^^^^^^^
   note: a name is letters, digits and _, not starting with a digit
+  hint: write GH_TOKEN
 "##,
     );
 }
@@ -426,9 +432,11 @@ apps/services.afkd:27:13: error: auto is a bare word here
 apps/services.afkd:34:15: error: description is empty
   description ""
               ^^
+  hint: describe the service, or drop the setting
 apps/services.afkd:35:15: error: icon is empty
   icon        ""
               ^^
+  hint: write an emoji or a short word, or drop the setting
 apps/services.afkd:42:15: error: description is 201 characters long, over the 200 allowed
   description "ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -438,6 +446,7 @@ apps/services.afkd:43:15: error: icon is 10 cells wide, over the 8 allowed
 apps/services.afkd:50:15: error: description holds the control character \t
   description "builds\tand ships"
               ^^^^^^^^^^^^^^^^^^^
+  hint: remove it: a description is one line of text
 apps/services.afkd:51:15: error: icon holds the control character \t
   icon        "\t🚀"
               ^^^^^^
@@ -461,6 +470,7 @@ apps/services.afkd:97:3: error: service "apps.hooks.x.0" takes a name reserved f
   hooks[key] :: service(manual) {
   ^^^^^
   note: "apps.hooks.x" (apps/services.afkd:97) runs several instances, named apps.hooks.x.0 to apps.hooks.x.9
+  hint: rename one of the two services
 "#,
     );
 }
@@ -560,6 +570,7 @@ cards :: service(kanban) {
   tools   [ "Bash" ]
   ^^^^^
   note: tools is a setting of claude
+  hint: remove it, or declare agent(claude)
 apps/agents.afkd:9:3: error: unknown setting "modle" for agent(codex)
   modle   "gpt-5.1-codex"
   ^^^^^
@@ -567,20 +578,26 @@ apps/agents.afkd:9:3: error: unknown setting "modle" for agent(codex)
 apps/agents.afkd:10:11: error: effort has no value "max"
   effort  max
           ^^^
+  hint: write one of its words, such as effort minimal
   note: effort takes minimal, low, medium, high or xhigh
 apps/agents.afkd:11:11: error: expected duration, found string
   timeout "4h"
           ^^^^
+  note: setting "timeout" takes a duration
+  hint: write 4h without quotes
 apps/agents.afkd:15:11: error: timeout must be longer than 0s
   timeout 0s
           ^^
+  hint: write a duration above 0s, such as 30m
 apps/agents.afkd:19:11: error: session per_claim needs a trigger that claims work
   session per_claim
           ^^^^^^^^^
   note: agent "sessioned" is used by service "ticker" (apps/agents.afkd:53), and service(interval) claims nothing
+  hint: drop session per_claim, or use the agent only under a claiming trigger
 apps/agents.afkd:25:3: error: unknown setting "model" for agent(kanban.fast)
   model   "fast-1"
   ^^^^^
+  hint: its settings are timeout, skills, session or tier
 apps/agents.afkd:28:22: error: plugin kanban marks no main agent kind
 main_worker :: agent(kanban) {
                      ^^^^^^
@@ -619,12 +636,16 @@ daemon.afkd:5:3: error: listen needs a password
 plugins/@examples/web_ui.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui
 // ~/.config/afkd/plugins/@examples/web_ui.afkd
 ^
+  hint: add token "…"
 plugins/@examples/web_ui.afkd:2:7: error: expected int, found string
 port  "8080"
       ^^^^^^
+  note: setting "port" takes an int
+  hint: write 8080 without quotes
 plugins/@examples/web_ui.afkd:3:7: error: theme has no value "blue"
 theme blue
       ^^^^
+  hint: write one of its words, such as theme light
   note: theme takes light or dark
 plugins/@examples/web_ui.afkd:4:1: error: unknown setting "thme" for plugin @examples/web_ui
 thme  dark
@@ -669,6 +690,7 @@ port  env.WEB_UI_PORT
 plugins/@examples/web_ui.afkd:2:10: error: a settings file value is a literal or env.NAME
 token "#{run.id}"
          ^^^^^^
+  hint: write the value itself, or env.NAME to read it from the environment
 plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
 volume 3
 ^
@@ -975,10 +997,12 @@ colour   truecolor
 top.afkd:3:10: error: color has no value "rainbow"
 color    rainbow
          ^^^^^^^
+  hint: write one of its words, such as color ansi
   note: color takes ansi, truecolor or auto
 top.afkd:4:10: error: a settings file value is a literal or env.NAME
 password run.id
          ^^^^^^
+  hint: write the value itself, or env.NAME to read it from the environment
 top.afkd:6:17: error: quit takes a list, even of one item
   global { quit "ctrl-q" }
                 ^^^^^^^^
@@ -986,10 +1010,13 @@ top.afkd:6:17: error: quit takes a list, even of one item
 top.afkd:7:30: error: expected string, found int
   output { focus_next [ "w", 1 ] }
                              ^
+  note: setting "focus_next" takes a list[string]
+  hint: write "1"
 top.afkd:9:1: error: setting "keys" is set twice
 keys { }
 ^^^^
   note: the first is here (top.afkd:5)
+  hint: remove one of them
 "#,
     );
 }
@@ -1132,9 +1159,12 @@ fn an_error_outside_color_drops_the_whole_file() {
         r#"top.afkd:1:10: error: expected string, found int
 endpoint 5
          ^
+  note: setting "endpoint" takes a string
+  hint: write "5"
 top.afkd:2:7: error: color has no value "neon"
 color neon
       ^^^^
+  hint: write one of its words, such as color ansi
   note: color takes ansi, truecolor or auto
 "#,
     );

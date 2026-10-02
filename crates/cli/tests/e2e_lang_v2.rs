@@ -177,7 +177,7 @@ fn validate_prints_every_v2_error_in_the_18_1_shape() {
             "daemon.afkd:10:14: error: cannot apply + to int and string\n",
             "    count := 1 + \"日本\"\n",
             "             ^^^^^^^^^^\n",
-            "  hint: build strings with interpolation: \"#{a}#{b}\"\n",
+            "  hint: write \"1日本\"\n",
             "daemon.afkd:16:3: error: listen needs a password\n",
             "  listen \"127.0.0.1:0\"\n",
             "  ^^^^^^\n",

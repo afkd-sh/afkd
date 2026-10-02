@@ -280,6 +280,21 @@ impl fmt::Display for Type {
     }
 }
 
+/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`, `an Item`, and
+/// a choice `one of "a" | "b"`.
+pub(crate) fn with_article(ty: &Type) -> String {
+    let shown = ty.to_string();
+    if let Type::Choice(_) = ty {
+        return format!("one of {shown}");
+    }
+    let article = if shown.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
+        "an"
+    } else {
+        "a"
+    };
+    format!("{article} {shown}")
+}
+
 /// A kind as written, its segments joined with `.`.
 pub(crate) fn kind_text(kind: &ast::QName) -> String {
     let segments: Vec<&str> = kind.segments.iter().map(|s| s.name.as_str()).collect();
@@ -426,6 +441,8 @@ pub(crate) struct Signature {
     pub(crate) params: Vec<SigParam>,
     /// The return type; `None` returns nothing.
     pub(crate) ret: Option<Type>,
+    /// Where a proc is declared: its name.
+    pub(crate) at: Option<(FileId, Span)>,
 }
 
 /// One parameter of a [`Signature`].

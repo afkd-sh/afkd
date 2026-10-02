@@ -70,10 +70,10 @@ use crate::suggest::nearest;
 use crate::types::{Type, AFKD_TYPES};
 
 /// The std namespaces (§2.5, §14).
-const STD: [&str; 4] = ["fs", "daemon", "git", "env"];
+pub(crate) const STD: [&str; 4] = ["fs", "daemon", "git", "env"];
 
 /// The prelude functions (§14.1).
-const PRELUDE: [&str; 7] = [
+pub(crate) const PRELUDE: [&str; 7] = [
     "sh",
     "sleep",
     "sandbox",
@@ -2107,7 +2107,7 @@ fn alias_for(install: &str) -> String {
 }
 
 /// Where a did-you-mean candidate for an unknown name comes from, which its hint says.
-enum Origin<'a> {
+pub(crate) enum Origin<'a> {
     /// A local or top-level name, declared at this `(path:line)`.
     At(String),
     /// An import, a std namespace or a prelude function.
@@ -2118,7 +2118,7 @@ enum Origin<'a> {
 
 impl Origin<'_> {
     /// The hint suggesting `near`, the candidate from here.
-    fn did_you_mean(&self, near: &str) -> String {
+    pub(crate) fn did_you_mean(&self, near: &str) -> String {
         match self {
             Origin::At(at) => format!("did you mean \"{near}\" {at}?"),
             Origin::Visible => format!("did you mean \"{near}\"?"),
