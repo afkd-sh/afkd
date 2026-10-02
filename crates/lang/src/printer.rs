@@ -7,10 +7,12 @@
 //! - **Layout.** Two-space indent; at most one blank line in a row, none at the start
 //!   or end of a block; one blank line between top-level declarations of different
 //!   kinds (a constant, a struct, a proc, each definition kind, a template `for`, the
-//!   `daemon` block), the author's otherwise. The imports come first, packages then
-//!   plugins, each sorted, then one blank line; a comment before an import travels with
-//!   it, but the first import's comments up to its last blank line are the file's
-//!   header and stay on top.
+//!   `daemon` block), the author's otherwise. One blank line around each code slot in a
+//!   settings body, between two slots and between a slot and a setting; the author's,
+//!   capped at one, between settings. The imports come first, packages then plugins,
+//!   each sorted, then one blank line; a comment before an import travels with it, but
+//!   the first import's comments up to its last blank line are the file's header and
+//!   stay on top.
 //! - **Alignment.** In a run of consecutive one-line items, with no blank line or
 //!   own-line comment between them, settings align their values, constants their `::`,
 //!   and trailing comments start in one column. A setting holding a block, a slot or a

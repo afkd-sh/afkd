@@ -3,7 +3,8 @@
 //! struct's fields.
 //!
 //! The block printer owns what sits between the line-level items: blank lines, at most
-//! one in a row and one between top-level declarations of different kinds; the
+//! one in a row, one between top-level declarations of different kinds and one around
+//! each code slot in a settings body; the
 //! comments on their own lines before an item or a closing `}`; and alignment runs,
 //! consecutive one-line items with no blank line or own-line comment between them,
 //! which align the values of settings, the `::` of constants and trailing comments.
@@ -249,6 +250,8 @@ impl<'s> Printer<'s> {
             .map(|(i, setting)| {
                 let blank = if i == 0 {
                     0
+                } else if is_slot(setting) || is_slot(&settings[i - 1]) {
+                    1
                 } else {
                     first_gap(&setting.trivia)
                 };
@@ -1048,6 +1051,12 @@ fn first_gap(trivia: &Trivia) -> u32 {
         .first()
         .map_or(trivia.blank_lines(), |c| c.blank_lines)
         .min(1)
+}
+
+/// Whether a setting holds a code slot, which a settings body sets apart with blank
+/// lines.
+fn is_slot(setting: &Setting) -> bool {
+    matches!(setting.value, SettingValue::Slot(_))
 }
 
 fn item_trivia(item: &Item) -> &Trivia {

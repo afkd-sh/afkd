@@ -13,12 +13,15 @@ reindexer :: service(interval) {
   every    30m
   work_dir "/home/user/Projects/acme"
   queue    heavy
+
   on_start() {
     $ ./scripts/warm-index.sh
   }
+
   on_run(run: afkd.Run) {
     $ ./scripts/reindex.sh
   }
+
   on_stop() {
     $ ./scripts/drop-index-lock.sh
   }
@@ -30,6 +33,7 @@ builder :: service(fswatch) {
   debounce 1s
   work_dir "/home/user/Projects/acme"
   queue    heavy
+
   on_run(run: afkd.Run, changes: list[string]) {
     $ ./scripts/build.sh
   }

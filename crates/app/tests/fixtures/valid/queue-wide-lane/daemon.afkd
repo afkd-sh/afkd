@@ -16,6 +16,7 @@ builder :: service(fswatch) {
   debounce 1s
   work_dir "/home/user/Projects/acme"
   queue    heavy
+
   on_run(run: afkd.Run, changes: list[string]) {
     $ ./scripts/build.sh
   }
@@ -26,6 +27,7 @@ reindexer :: service(interval) {
   work_dir "/home/user/Projects/acme"
   queue    heavy
   priority low
+
   on_run(run: afkd.Run) {
     $ ./scripts/reindex.sh
   }
@@ -35,6 +37,7 @@ hotfix :: service(manual) {
   work_dir "/home/user/Projects/acme"
   queue    heavy
   priority high
+
   on_run(run: afkd.Run) {
     $ ./scripts/ship-hotfix.sh
   }

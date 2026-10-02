@@ -220,6 +220,141 @@ heavy :: queue {
 }
 
 #[test]
+fn slots_get_one_blank_line_between_them_and_after_the_settings() {
+    let back_to_back = r##"REPO :: "/srv/リポジトリ"
+
+nightly :: service(daily) {
+  at [ "02:30" ]
+  work_dir REPO
+  description "夜間ビルド 🌙"
+  on_start() { fs.make_dir("cache", parents=true) }
+  on_run(run: afkd.Run) {
+    ship(run)
+  }
+  on_stop() { fs.remove_dir("cache", recursive=true, force=true) }
+}
+
+develop :: service(kanban) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
+    kanban.move_to(card, "In Progress", at=top)
+  }
+  // back for review: 再確認 ✅
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    kanban.comment(card, "landed in #{outcome.duration} 🚀")
+  }
+  pick_from "Up for Grabs"
+  min_age 1m
+
+  max_attempts 2
+  on_run(run: afkd.Run, card: kanban.Card) { ship(run) }
+}
+"##;
+    let spread_out = r##"REPO :: "/srv/リポジトリ"
+
+nightly :: service(daily) {
+  at [ "02:30" ]
+  work_dir REPO
+  description "夜間ビルド 🌙"
+
+
+
+  on_start() { fs.make_dir("cache", parents=true) }
+
+
+
+  on_run(run: afkd.Run) {
+    ship(run)
+  }
+
+
+
+  on_stop() { fs.remove_dir("cache", recursive=true, force=true) }
+}
+
+develop :: service(kanban) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
+    kanban.move_to(card, "In Progress", at=top)
+  }
+
+
+
+  // back for review: 再確認 ✅
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    kanban.comment(card, "landed in #{outcome.duration} 🚀")
+  }
+
+
+
+  pick_from "Up for Grabs"
+  min_age 1m
+
+
+
+  max_attempts 2
+
+
+
+  on_run(run: afkd.Run, card: kanban.Card) { ship(run) }
+}
+"##;
+    let after = r##"REPO :: "/srv/リポジトリ"
+
+nightly :: service(daily) {
+  at          [ "02:30" ]
+  work_dir    REPO
+  description "夜間ビルド 🌙"
+
+  on_start() { fs.make_dir("cache", parents=true) }
+
+  on_run(run: afkd.Run) {
+    ship(run)
+  }
+
+  on_stop() { fs.remove_dir("cache", recursive=true, force=true) }
+}
+
+develop :: service(kanban) {
+  on_claim(run: afkd.Run, card: kanban.Card) {
+    kanban.move_to(card, "In Progress", at=top)
+  }
+
+  // back for review: 再確認 ✅
+  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+    kanban.comment(card, "landed in #{outcome.duration} 🚀")
+  }
+
+  pick_from "Up for Grabs"
+  min_age   1m
+
+  max_attempts 2
+
+  on_run(run: afkd.Run, card: kanban.Card) { ship(run) }
+}
+"##;
+    assert_format_keeps_values(back_to_back, after);
+    assert_format_keeps_values(spread_out, after);
+}
+
+#[test]
+fn a_block_or_body_value_keeps_the_authors_spacing() {
+    let before = r##"svc :: service(interval) {
+  every 1h
+  env { }
+  keys { global { quit [ "ctrl-q" ] } }
+  queue heavy
+}
+"##;
+    let after = r##"svc :: service(interval) {
+  every 1h
+  env { }
+  keys { global { quit [ "ctrl-q" ] } }
+  queue heavy
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn different_kinds_get_one_blank_line_same_kind_keeps_the_authors() {
     let before = r##"MODEL :: "opus"
 builder :: agent(claude) { model MODEL }
@@ -361,7 +496,9 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   // on its own line
   timeout 30m           // d
   tags    [ "nightly" ] // e
+
   on_run(run: afkd.Run) { task(run) } // f
+
   keep_runs   on_fail             // g
   description "the nightly build" // h
   env {
