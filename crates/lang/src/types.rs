@@ -37,6 +37,8 @@ use crate::package::FileId;
 pub enum Type {
     /// `int`
     Int,
+    /// `float`
+    Float,
     /// `bool`
     Bool,
     /// `string`
@@ -100,6 +102,7 @@ impl Type {
     pub fn from_ast(ty: &ast::Type, named: &dyn Fn(&ast::QName) -> Type) -> Self {
         match &ty.kind {
             TypeKind::Int => Type::Int,
+            TypeKind::Float => Type::Float,
             TypeKind::Bool => Type::Bool,
             TypeKind::String => Type::String,
             TypeKind::Duration => Type::Duration,
@@ -200,7 +203,12 @@ impl Type {
     pub fn ordered(&self) -> bool {
         matches!(
             self,
-            Type::Int | Type::Duration | Type::String | Type::Choice(_) | Type::Unknown
+            Type::Int
+                | Type::Float
+                | Type::Duration
+                | Type::String
+                | Type::Choice(_)
+                | Type::Unknown
         )
     }
 
@@ -209,6 +217,7 @@ impl Type {
         matches!(
             self,
             Type::Int
+                | Type::Float
                 | Type::Bool
                 | Type::String
                 | Type::Choice(_)
@@ -228,6 +237,7 @@ impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Type::Int => f.write_str("int"),
+            Type::Float => f.write_str("float"),
             Type::Bool => f.write_str("bool"),
             Type::String => f.write_str("string"),
             Type::Duration => f.write_str("duration"),
@@ -548,6 +558,17 @@ mod tests {
             Type::Reply(Some("codex".into())).to_string(),
             "afkd.Codex_Reply"
         );
+    }
+
+    #[test]
+    fn a_float_is_its_own_type_never_an_int() {
+        assert_eq!(Type::Float.to_string(), "float");
+        assert_eq!(list(Type::Float).to_string(), "list[float]");
+        assert!(Type::Float.ordered() && Type::Float.interpolates() && Type::Float.comparable());
+        assert!(!Type::Float.fits(&Type::Int) && !Type::Int.fits(&Type::Float));
+        assert_eq!(Type::Int.join(&Type::Float), None);
+        assert_eq!(list(Type::Float).join(&list(Type::Int)), None);
+        assert_eq!(Type::Float.join(&Type::Unknown), Some(Type::Float));
     }
 
     #[test]

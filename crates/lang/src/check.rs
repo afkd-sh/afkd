@@ -1275,17 +1275,19 @@ impl<'a> Checker<'a> {
             ast::AssignOp::Set => true,
             ast::AssignOp::Add => matches!(
                 ty,
-                Type::Int | Type::Duration | Type::List(_) | Type::Unknown
+                Type::Int | Type::Float | Type::Duration | Type::List(_) | Type::Unknown
             ),
-            ast::AssignOp::Sub => matches!(ty, Type::Int | Type::Duration | Type::Unknown),
+            ast::AssignOp::Sub => {
+                matches!(ty, Type::Int | Type::Float | Type::Duration | Type::Unknown)
+            }
         };
         if takes {
             self.expect(sc, value, &ty, VALUE, Why::Plain);
             return;
         }
         let needs = match op {
-            ast::AssignOp::Add => "an int, duration or list",
-            _ => "an int or duration",
+            ast::AssignOp::Add => "an int, float, duration or list",
+            _ => "an int, float or duration",
         };
         self.error(
             sc,
@@ -1454,6 +1456,7 @@ impl<'a> Checker<'a> {
     ) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
+            ExprKind::Float(_) => Type::Float,
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(lit) => self.string(sc, expr, lit, expected),
@@ -1482,7 +1485,7 @@ impl<'a> Checker<'a> {
                 }
                 UnaryOp::Neg => {
                     let ty = self.expr(sc, operand, None, VALUE);
-                    if matches!(ty, Type::Int | Type::Duration | Type::Unknown) {
+                    if matches!(ty, Type::Int | Type::Float | Type::Duration | Type::Unknown) {
                         return ty;
                     }
                     self.error(sc, expr.span, format!("cannot apply - to {ty}"));
@@ -1850,6 +1853,7 @@ impl<'a> Checker<'a> {
                 let ty = match (op, &l, &r) {
                     (_, Type::Unknown, _) | (_, _, Type::Unknown) => Some(Type::Unknown),
                     (_, Type::Int, Type::Int) => Some(Type::Int),
+                    (_, Type::Float, Type::Float) => Some(Type::Float),
                     (Add | Sub, Type::Duration, Type::Duration) => Some(Type::Duration),
                     (Add, Type::List(a), Type::List(b)) => {
                         a.join(b).map(|item| Type::List(Box::new(item)))
@@ -1864,6 +1868,9 @@ impl<'a> Checker<'a> {
                     if op == Add && (l.is_string() || r.is_string()) {
                         diag = diag.hint("build strings with interpolation: \"#{a}#{b}\"");
                     }
+                    if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
+                        diag = diag.hint(hint);
+                    }
                     self.push(sc.file, diag);
                     Type::Unknown
                 })
@@ -1871,7 +1878,14 @@ impl<'a> Checker<'a> {
             Eq | Ne | Lt | Le | Gt | Ge => {
                 let (l, r) = self.operands(sc, lhs, rhs, None, matches!(op, Eq | Ne));
                 match l.join(&r) {
-                    None => self.error(sc, expr.span, format!("cannot compare {l} with {r}")),
+                    None => {
+                        let mut diag =
+                            Diagnostic::error(expr.span, format!("cannot compare {l} with {r}"));
+                        if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
+                            diag = diag.hint(hint);
+                        }
+                        self.push(sc.file, diag);
+                    }
                     Some(ty) if matches!(op, Eq | Ne) && !self.comparable(&ty) => {
                         self.error(sc, expr.span, format!("{ty} values cannot be compared"));
                     }
@@ -1914,6 +1928,38 @@ impl<'a> Checker<'a> {
                 Type::Bool
             }
         }
+    }
+
+    /// The hint for an int and a float meeting at `expr`'s operator, which never mix
+    /// (§6.2): `expr` as written, its int side wrapped in `float(…)`, so the hint is
+    /// always valid source. `None` unless one side is an int and the other a float.
+    fn mixing_hint(
+        &self,
+        file: FileId,
+        expr: &Expr,
+        lhs: &Expr,
+        rhs: &Expr,
+        l: &Type,
+        r: &Type,
+    ) -> Option<String> {
+        let int_side = match (l, r) {
+            (Type::Int, Type::Float) => lhs,
+            (Type::Float, Type::Int) => rhs,
+            _ => return None,
+        };
+        let whole = self.text(file, expr.span);
+        if whole.contains('\n') {
+            return Some("convert the int side with `float(…)`".into());
+        }
+        let start = int_side.span.start - expr.span.start;
+        let end = int_side.span.end - expr.span.start;
+        // A call's argument is a whole expression, so the int side needs no parens.
+        let int_text = self.text(file, strip_parens(int_side).span);
+        Some(format!(
+            "write `{}float({int_text}){}`",
+            &whole[..start],
+            &whole[end..]
+        ))
     }
 
     /// The two sides of a binary operator. An empty literal or a plain string literal
@@ -3040,11 +3086,13 @@ fn strip_parens(mut expr: &Expr) -> &Expr {
     expr
 }
 
-/// A literal: an int, duration, bool, string, list, map or struct, parentheses aside.
+/// A literal: an int, float, duration, bool, string, list, map or struct, parentheses
+/// aside.
 fn is_literal(expr: &Expr) -> bool {
     matches!(
         strip_parens(expr).kind,
         ExprKind::Int(_)
+            | ExprKind::Float(_)
             | ExprKind::Duration { .. }
             | ExprKind::Bool(_)
             | ExprKind::Str(_)

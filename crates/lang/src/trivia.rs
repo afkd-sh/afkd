@@ -254,6 +254,7 @@ impl<'t> Tree<'t> {
                 self.expr(prompt);
             }
             ExprKind::Int(_)
+            | ExprKind::Float(_)
             | ExprKind::Duration { .. }
             | ExprKind::Str(_)
             | ExprKind::Bool(_)

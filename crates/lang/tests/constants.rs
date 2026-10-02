@@ -101,6 +101,57 @@ WHO [shared.WHO] = "world"
 }
 
 #[test]
+fn float_constants_evaluate_and_fault() {
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+
+PARK_AT :: 0.92
+BUDGET  :: 1_250.50
+SUM     :: 0.1 + 0.2
+NEG     :: -0.5 * 3.0
+HALVES  :: [ 7.0 / 2.0, 1.0 / 3.0 ]
+ORDER   :: [ PARK_AT >= 0.92, 0.5 in [ 0.25, 0.5 ], -0.0 == 0.0 ]
+TEXT    :: "#{2.0} #{PARK_AT} #{BUDGET} #{SUM}"
+E50     :: 100_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000.0
+FDIV    :: 1.0 / 0.0
+NAN     :: 0.0 / 0.0
+OVER    :: E50 * E50 * E50 * E50 * E50 * E50 * E50
+"##,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:11:12: error: division by zero
+FDIV    :: 1.0 / 0.0
+           ^^^^^^^^^
+daemon.afkd:12:12: error: division by zero
+NAN     :: 0.0 / 0.0
+           ^^^^^^^^^
+daemon.afkd:13:12: error: float overflow
+OVER    :: E50 * E50 * E50 * E50 * E50 * E50 * E50
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+"#,
+    );
+    assert_text(
+        &evaluated(dir.path(), &[], &[], "main"),
+        r#"BUDGET [BUDGET] = 1250.5
+E50 [E50] = 100000000000000000000000000000000000000000000000000.0
+FDIV [FDIV] = -
+HALVES [HALVES] = [ 3.5, 0.3333333333333333 ]
+NAN [NAN] = -
+NEG [NEG] = -1.5
+ORDER [ORDER] = [ true, true, true ]
+OVER [OVER] = -
+PARK_AT [PARK_AT] = 0.92
+SUM [SUM] = 0.30000000000000004
+TEXT [TEXT] = "2.0 0.92 1250.5 0.30000000000000004"
+"#,
+    );
+}
+
+#[test]
 fn a_constant_holds_no_run_data() {
     // Run data is a slot's parameter; a constant is read at load, before any run.
     let dir = config_dir(&[(

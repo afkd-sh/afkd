@@ -104,6 +104,7 @@ fn dump_token(file: &SourceFile, token: &Token, depth: usize, out: &mut String) 
         TokenKind::Ident(name) => (format!("Ident({name})"), None),
         TokenKind::Kw(kw) => (format!("Kw({})", kw.as_str()), None),
         TokenKind::Int(value) => (format!("Int({value})"), None),
+        TokenKind::Float(value) => (format!("Float({value})"), None),
         TokenKind::Duration { value, unit } => {
             (format!("Duration({value}{})", unit.as_str()), None)
         }
@@ -344,6 +345,7 @@ fn slot_param(param: &SlotParam) -> String {
 fn ty(ty: &Type) -> String {
     match &ty.kind {
         TypeKind::Int => "int".into(),
+        TypeKind::Float => "float".into(),
         TypeKind::Bool => "bool".into(),
         TypeKind::String => "string".into(),
         TypeKind::Duration => "duration".into(),
@@ -366,6 +368,7 @@ fn qname(name: &QName) -> String {
 fn expr(e: &Expr) -> String {
     match &e.kind {
         ExprKind::Int(value) => value.to_string(),
+        ExprKind::Float(value) => value.to_string(),
         ExprKind::Duration { value, unit } => format!("{value}{}", unit.as_str()),
         ExprKind::Str(lit) => string(lit),
         ExprKind::Bool(value) => value.to_string(),
@@ -790,6 +793,7 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
             }
         }
         ExprKind::Int(_)
+        | ExprKind::Float(_)
         | ExprKind::Duration { .. }
         | ExprKind::Str(_)
         | ExprKind::Bool(_)

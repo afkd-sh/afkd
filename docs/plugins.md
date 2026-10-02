@@ -416,7 +416,7 @@ A `type` is one of:
 
 | `type` | What a config writes |
 |---|---|
-| `int`, `bool`, `string` | a value of that type |
+| `int`, `float`, `bool`, `string` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
 | `enum` | one of `values`, written bare: `discuss_with anyone` |
 | `list[T]` | `[ a, b ]` of `T`, a scalar or `enum` |

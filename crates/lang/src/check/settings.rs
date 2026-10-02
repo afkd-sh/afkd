@@ -44,6 +44,7 @@ use crate::ast::{
 };
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Span};
+use crate::float::Float;
 use crate::ir;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target, TopName};
@@ -871,6 +872,7 @@ impl<'a> Checker<'a> {
         let expr = super::strip_parens(expr);
         Some(match &expr.kind {
             ExprKind::Int(n) => Value::Int(*n),
+            ExprKind::Float(n) => Value::Float(*n),
             ExprKind::Duration { value, unit } => {
                 Value::Duration(i64::try_from(value.checked_mul(unit.millis())?).ok()?)
             }
@@ -892,6 +894,7 @@ impl<'a> Checker<'a> {
                 operand,
             } => match self.load_value(sc, operand)? {
                 Value::Int(n) => Value::Int(n.checked_neg()?),
+                Value::Float(n) => Value::Float(Float::new(-n.get())?),
                 Value::Duration(ms) => Value::Duration(ms.checked_neg()?),
                 _ => return None,
             },

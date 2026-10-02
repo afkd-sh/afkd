@@ -37,6 +37,7 @@ use crate::ast::{
     StrLit, StrPart, TemplateFor, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
+use crate::float::Float;
 use crate::lexer::is_identifier;
 use crate::package::FileId;
 use crate::resolve::{
@@ -50,6 +51,8 @@ use crate::suggest::nearest;
 pub enum Value {
     /// An `int`.
     Int(i64),
+    /// A `float`.
+    Float(Float),
     /// A `bool`.
     Bool(bool),
     /// A `string`.
@@ -71,12 +74,13 @@ pub enum Value {
 
 impl Value {
     /// The text `#{…}` inserts for this value (§2.6): a string as is, an int in
-    /// decimal, a bool as `true` or `false`, a duration in its largest whole unit.
+    /// decimal, a float as its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a duration in its largest whole unit.
     /// `None` for a value that does not interpolate.
     pub fn interp_text(&self) -> Option<String> {
         match self {
             Value::Str(text) => Some(text.clone()),
             Value::Int(value) => Some(value.to_string()),
+            Value::Float(value) => Some(value.to_string()),
             Value::Bool(value) => Some(value.to_string()),
             Value::Duration(ms) => Some(duration_text(*ms)),
             Value::List(_) | Value::Map(_) | Value::Struct { .. } => None,
@@ -87,6 +91,7 @@ impl Value {
     fn describe(&self) -> &'static str {
         match self {
             Value::Int(_) => "an int",
+            Value::Float(_) => "a float",
             Value::Bool(_) => "a bool",
             Value::Str(_) => "a string",
             Value::Duration(_) => "a duration",
@@ -127,12 +132,13 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
     Ok(())
 }
 
-/// The v2 source form: `"a\"b"`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
+/// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
 /// `Repo{ branch: "main", path: "/srv" }`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Value::Int(value) => write!(f, "{value}"),
+            Value::Float(value) => write!(f, "{value}"),
             Value::Bool(value) => write!(f, "{value}"),
             Value::Str(text) => {
                 f.write_str("\"")?;
@@ -884,6 +890,7 @@ impl<'p> Resolver<'p, '_> {
         let span = expr.span;
         match &expr.kind {
             ExprKind::Int(value) => Some(Value::Int(*value)),
+            ExprKind::Float(value) => Some(Value::Float(*value)),
             ExprKind::Duration { value, unit } => {
                 let ms = value
                     .checked_mul(unit.millis())
@@ -1348,9 +1355,10 @@ impl<'p> Resolver<'p, '_> {
 /// shares it, so a fault reads the same at load and at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpFault {
-    /// The result does not fit: `integer overflow` or `duration overflow`.
+    /// The result does not fit: `integer overflow`, `duration overflow`, or `float
+    /// overflow` for a float result that would be infinite.
     Overflow(&'static str),
-    /// An int divided by zero.
+    /// An int or a float divided by zero.
     DivZero,
 }
 
@@ -1371,6 +1379,7 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
     match (op, value) {
         (UnaryOp::Neg, Value::Int(v)) => checked(v.checked_neg(), Value::Int),
         (UnaryOp::Neg, Value::Duration(v)) => checked(v.checked_neg(), Value::Duration),
+        (UnaryOp::Neg, Value::Float(v)) => float_op(-v.get()),
         (UnaryOp::Not, Value::Bool(v)) => Ok(Some(Value::Bool(!v))),
         // Another operand is the checker's.
         _ => Ok(None),
@@ -1381,7 +1390,7 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
 /// which is the checker's. The engine's evaluator applies the same function at run
 /// time, so the two cannot disagree.
 pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
-    use Value::{Bool, Duration, Int, List, Map, Str};
+    use Value::{Bool, Duration, Float, Int, List, Map, Str};
     let value = match (op, lhs, rhs) {
         (BinaryOp::Add, Int(a), Int(b)) => return checked(a.checked_add(b), Int),
         (BinaryOp::Sub, Int(a), Int(b)) => return checked(a.checked_sub(b), Int),
@@ -1390,6 +1399,12 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
         (BinaryOp::Div, Int(a), Int(b)) => return checked(a.checked_div(b), Int),
         (BinaryOp::Add, Duration(a), Duration(b)) => return checked(a.checked_add(b), Duration),
         (BinaryOp::Sub, Duration(a), Duration(b)) => return checked(a.checked_sub(b), Duration),
+        (BinaryOp::Add, Float(a), Float(b)) => return float_op(a.get() + b.get()),
+        (BinaryOp::Sub, Float(a), Float(b)) => return float_op(a.get() - b.get()),
+        (BinaryOp::Mul, Float(a), Float(b)) => return float_op(a.get() * b.get()),
+        // `0.0 / 0.0` too: a float is never NaN.
+        (BinaryOp::Div, Float(_), Float(b)) if b.get() == 0.0 => return Err(OpFault::DivZero),
+        (BinaryOp::Div, Float(a), Float(b)) => return float_op(a.get() / b.get()),
         (BinaryOp::Add, List(mut a), List(b)) => {
             a.extend(b);
             List(a)
@@ -1402,6 +1417,7 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
         (BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge, a, b) => {
             let ordering = match (a, b) {
                 (Int(a), Int(b)) | (Duration(a), Duration(b)) => a.cmp(&b),
+                (Float(a), Float(b)) => a.cmp(&b),
                 (Str(a), Str(b)) => a.cmp(&b),
                 _ => return Ok(None),
             };
@@ -1431,6 +1447,13 @@ fn checked(result: Option<i64>, wrap: fn(i64) -> Value) -> Result<Option<Value>,
         }
         None => Err(OpFault::Overflow("integer overflow")),
     }
+}
+
+/// A float operator's result, or a `float overflow` when it is not finite.
+fn float_op(result: f64) -> Result<Option<Value>, OpFault> {
+    Float::new(result)
+        .map(|value| Some(Value::Float(value)))
+        .ok_or(OpFault::Overflow("float overflow"))
 }
 
 /// `repo = "blog", hook = "h1"`, or `None` for no bindings.
@@ -1501,6 +1524,9 @@ mod tests {
             Some("90m")
         );
         assert_eq!(Value::Int(-3).interp_text().as_deref(), Some("-3"));
+        let two = Value::Float(Float::new(2.0).unwrap());
+        assert_eq!(two.interp_text().as_deref(), Some("2.0"));
+        assert_eq!(two.to_string(), "2.0");
         assert_eq!(Value::Bool(false).interp_text().as_deref(), Some("false"));
         assert_eq!(text("a\"b").interp_text().as_deref(), Some("a\"b"));
         assert_eq!(Value::List(vec![]).interp_text(), None);

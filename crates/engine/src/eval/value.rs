@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 use afkd_lang::ast::{BinaryOp, UnaryOp};
 use afkd_lang::consts::{apply_binary, apply_unary, OpFault};
 use afkd_lang::ir::DefRef;
-use afkd_lang::Value;
+use afkd_lang::{Float, Value};
 
 /// A value at run time. `Clone` is the deep copy §5.6 asks for: reading a local
 /// yields its own copy, so nothing is shared between names.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Val {
     Int(i64),
+    Float(Float),
     Bool(bool),
     Str(String),
     /// Milliseconds.
@@ -67,6 +68,7 @@ impl Val {
     pub(crate) fn from_value(value: &Value) -> Val {
         match value {
             Value::Int(v) => Val::Int(*v),
+            Value::Float(v) => Val::Float(*v),
             Value::Bool(v) => Val::Bool(*v),
             Value::Str(v) => Val::Str(v.clone()),
             Value::Duration(v) => Val::Duration(*v),
@@ -89,6 +91,7 @@ impl Val {
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
             Val::Int(v) => Value::Int(*v),
+            Val::Float(v) => Value::Float(*v),
             Val::Bool(v) => Value::Bool(*v),
             Val::Str(v) => Value::Str(v.clone()),
             Val::Duration(v) => Value::Duration(*v),
@@ -103,11 +106,12 @@ impl Val {
         })
     }
 
-    /// The text `#{…}` inserts (§2.6): a string as is, an int in decimal, a bool as
-    /// `true` or `false`, a duration in its largest whole unit.
+    /// The text `#{…}` inserts (§2.6): a string as is, an int in decimal, a float as
+    /// its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a
+    /// duration in its largest whole unit.
     pub(crate) fn interp_text(&self) -> Result<String, String> {
         match self {
-            Val::Int(_) | Val::Bool(_) | Val::Str(_) | Val::Duration(_) => self
+            Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Str(_) | Val::Duration(_) => self
                 .to_data()
                 .and_then(|value| value.interp_text())
                 .ok_or_else(|| format!("{} does not interpolate", self.describe())),
@@ -119,6 +123,7 @@ impl Val {
     pub(crate) fn describe(&self) -> &'static str {
         match self {
             Val::Int(_) => "an int",
+            Val::Float(_) => "a float",
             Val::Bool(_) => "a bool",
             Val::Str(_) => "a string",
             Val::Duration(_) => "a duration",

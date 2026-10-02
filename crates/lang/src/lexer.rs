@@ -34,13 +34,17 @@
 //!   closing fence's, so a tab where the fence has spaces is under-indented; a
 //!   whitespace-only line is an empty line. Blanks may trail an opening fence and
 //!   surround a closing one.
-//! - **Numbers.** Integers are `i64`. `_` sits between two digits; `1.5`, `0x1f` and a
-//!   duration with a unit other than `ms`, `s`, `m`, `h` are errors, and a compound
-//!   duration's hint names its single-unit spelling (`1h30m` → `90m`).
+//! - **Numbers.** Integers are `i64` and floats a finite [`Float`]: digits, `.`,
+//!   digits. `_` sits between two digits, on either side of a float's `.`. `1.`, `1e5`,
+//!   `1.5s`, `0x1f` and a duration with a unit other than `ms`, `s`, `m`, `h` are
+//!   errors, and a compound duration's hint names its single-unit spelling (`1h30m` →
+//!   `90m`). A `.` then a letter after digits is a field, not a float (`svc.0.name`);
+//!   `.5` is the parser's to report, since only it knows an operand starts there.
 //! - **v1 habits** that are cheap to spot here get their own error: a `#` comment, a
 //!   `..` range, a `\` continuation off a `$` line.
 
 use crate::diag::{Diagnostic, Span};
+use crate::float::Float;
 
 /// One lexed token and the bytes it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,6 +64,8 @@ pub enum TokenKind {
     Kw(Keyword),
     /// A decimal integer, `_` separators removed.
     Int(i64),
+    /// A decimal float, `_` separators removed.
+    Float(Float),
     /// An integer with one unit: `500ms`, `15m`.
     Duration {
         /// The number as written.
@@ -817,15 +823,20 @@ impl<'a> Lexer<'a> {
         self.pos = closer_end;
     }
 
-    /// An integer or duration, or the malformed literal it was meant to be: digits and
-    /// `_`, then any word characters glued on.
+    /// An integer, float or duration, or the malformed literal it was meant to be:
+    /// digits and `_`, then any word characters glued on.
     fn number(&mut self, start: usize) {
         let digits_end = self.scan(start, |b| b.is_ascii_digit() || b == b'_');
-        // A `.` then a digit is a float, not a field access.
-        let float = self.bytes[digits_end..self.end].starts_with(b".")
-            && digits_end + 1 < self.end
-            && self.bytes[digits_end + 1].is_ascii_digit();
-        let end = self.scan(digits_end + usize::from(float), is_word_byte);
+        // A `.` then a letter is a field (`0.name` after a copy index) and `..<` a
+        // range; after any other `.` the literal was meant to be a float.
+        if self.bytes[digits_end..self.end].starts_with(b".")
+            && !self.bytes[digits_end + 1..self.end]
+                .first()
+                .is_some_and(|&b| b == b'.' || b.is_ascii_alphabetic())
+        {
+            return self.float(start, digits_end);
+        }
+        let end = self.scan(digits_end, is_word_byte);
         self.pos = end;
         let span = Span::new(start, end);
         let literal = &self.src[start..end];
@@ -835,12 +846,10 @@ impl<'a> Lexer<'a> {
             Diagnostic::error(span, format!("invalid number `{literal}`")).hint(hint)
         };
 
-        let kind = if float {
-            Err(invalid("numbers are integers; there are no floats".into()))
-        } else if digits == "0" && suffix.starts_with(['x', 'X']) {
+        let kind = if digits == "0" && suffix.starts_with(['x', 'X']) {
             Err(invalid("numbers are decimal; there is no hex".into()))
-        } else if digits.ends_with('_') || digits.contains("__") {
-            Err(invalid("`_` goes between two digits, as in `1_000`".into()))
+        } else if misplaced_underscore(digits) {
+            Err(invalid(UNDERSCORE_HINT.into()))
         } else if suffix.is_empty() {
             digits
                 .replace('_', "")
@@ -852,6 +861,50 @@ impl<'a> Lexer<'a> {
                 Diagnostic::error(span, format!("invalid duration `{literal}`")).hint(hint)
             })
         };
+        self.push_number(kind, start);
+    }
+
+    /// A float, `digits_end` being the `.` after its whole part: digits and `_`, then
+    /// any word characters glued on, all of it one literal.
+    fn float(&mut self, start: usize, digits_end: usize) {
+        let fraction_end = self.scan(digits_end + 1, |b| b.is_ascii_digit() || b == b'_');
+        let end = self.scan(fraction_end, is_word_byte);
+        self.pos = end;
+        let span = Span::new(start, end);
+        let literal = &self.src[start..end];
+        let whole = &self.src[start..digits_end];
+        let fraction = &self.src[digits_end + 1..fraction_end];
+        let suffix = &self.src[fraction_end..end];
+        let invalid = |hint: String| {
+            Diagnostic::error(span, format!("invalid number `{literal}`")).hint(hint)
+        };
+
+        let kind = if misplaced_underscore(whole) || misplaced_underscore(fraction) {
+            Err(invalid(UNDERSCORE_HINT.into()))
+        } else if fraction.is_empty() {
+            Err(invalid(format!("write `{literal}0`")))
+        } else if DurationUnit::prefix_of(suffix).is_some() {
+            Err(invalid(
+                "a duration is a whole number and one unit, as in `1500ms`".into(),
+            ))
+        } else if !suffix.is_empty() {
+            Err(invalid(
+                "a float is digits, `.` and digits, as in `1.5`; there is no exponent".into(),
+            ))
+        } else {
+            let text = literal.replace('_', "");
+            let value = text
+                .parse()
+                .expect("digits, `.` and digits read as a double");
+            Float::new(value)
+                .map(TokenKind::Float)
+                .ok_or_else(|| invalid("the float is too large".into()))
+        };
+        self.push_number(kind, start);
+    }
+
+    /// Pushes a number's token, or [`TokenKind::Invalid`] and the reason it is not one.
+    fn push_number(&mut self, kind: Result<TokenKind, Diagnostic>, start: usize) {
         match kind {
             Ok(kind) => self.push(kind, start),
             Err(diag) => {
@@ -973,6 +1026,14 @@ impl<'a> Lexer<'a> {
         self.pos = start + len;
         self.push(kind, start);
     }
+}
+
+/// The hint for a `_` that is not between two digits.
+const UNDERSCORE_HINT: &str = "`_` goes between two digits, as in `1_000`";
+
+/// Whether a run of digits and `_` has a `_` that is not between two digits.
+fn misplaced_underscore(digits: &str) -> bool {
+    digits.starts_with('_') || digits.ends_with('_') || digits.contains("__")
 }
 
 /// Reads a duration whose digits are well-formed and whose suffix is not empty, or

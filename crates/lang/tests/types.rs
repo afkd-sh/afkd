@@ -167,6 +167,127 @@ apps/exprs.afkd:17:8: error: cannot apply * to duration and int
 }
 
 #[test]
+fn floats_are_typed_everywhere_a_type_goes() {
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/floats.afkd",
+            r##"
+
+Ratio :: struct { value: float, parts: list[float] }
+
+LIMITS :: { soft: 0.87, hard: 0.92 }
+
+scale :: proc(x: float, ~by: float = 2.0) -> float {
+  return x * by
+}
+
+floats :: proc(n: int, x: float, xs: list[float], m: map[float]) {
+  a := x + 0.5 - x * 2.0 / 1_000.25
+  b := -x
+  c := x < 1.5 && x >= 0.0 && x == 2.0 && x != -0.5 && 0.5 in xs
+  d := scale(x, by = 0.5)
+  e := float(n) + x
+  f := int(x) + n
+  r := Ratio{ value: x, parts: xs + [ 0.25 ] }
+  y := x
+  y += 1.5
+  y -= 0.5
+  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m.k} #{LIMITS.hard}
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn an_int_and_a_float_never_mix() {
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/mixes.afkd",
+            r##"
+
+mixes :: proc(n: int, a: int, b: int, x: float) {
+  p := 1 + 0.5
+  q := n < 0.5
+  r := 0.5 * 2
+  s := a + b + 0.5
+  t := (a + b) * 0.5
+  u := n * (x + 0.5)
+  v := int(1)
+  w := float(1.5)
+  z := int
+  y := x
+  y += 1
+  k := (n +
+    x)
+  $ echo #{p} #{q} #{r} #{s} #{t} #{u} #{v} #{w} #{z} #{y} #{k}
+}
+"##,
+        ),
+    ]);
+    let found = support::typecheck(dir.path(), &[], &[]);
+    support::assert_text(
+        &found,
+        r##"apps/mixes.afkd:4:8: error: cannot apply + to int and float
+  p := 1 + 0.5
+       ^^^^^^^
+  hint: write `float(1) + 0.5`
+apps/mixes.afkd:5:8: error: cannot compare int with float
+  q := n < 0.5
+       ^^^^^^^
+  hint: write `float(n) < 0.5`
+apps/mixes.afkd:6:8: error: cannot apply * to float and int
+  r := 0.5 * 2
+       ^^^^^^^
+  hint: write `0.5 * float(2)`
+apps/mixes.afkd:7:8: error: cannot apply + to int and float
+  s := a + b + 0.5
+       ^^^^^^^^^^^
+  hint: write `float(a + b) + 0.5`
+apps/mixes.afkd:8:8: error: cannot apply * to int and float
+  t := (a + b) * 0.5
+       ^^^^^^^^^^^^^
+  hint: write `float(a + b) * 0.5`
+apps/mixes.afkd:9:8: error: cannot apply * to int and float
+  u := n * (x + 0.5)
+       ^^^^^^^^^^^^^
+  hint: write `float(n) * (x + 0.5)`
+apps/mixes.afkd:10:12: error: expected float, found int
+  v := int(1)
+           ^
+apps/mixes.afkd:11:14: error: expected int, found float
+  w := float(1.5)
+             ^^^
+apps/mixes.afkd:12:8: error: prelude function "int" is not a value: call it
+  z := int
+       ^^^
+apps/mixes.afkd:14:8: error: expected float, found int
+  y += 1
+       ^
+apps/mixes.afkd:15:9: error: cannot apply + to int and float
+  k := (n +
+        ^^^
+  hint: convert the int side with `float(…)`
+"##,
+    );
+
+    // Each hint is valid source that type-checks clean.
+    let fixed: String = found
+        .lines()
+        .filter_map(|line| line.strip_prefix("  hint: write `")?.strip_suffix('`'))
+        .enumerate()
+        .map(|(i, hint)| format!("  h{i} := {hint}\n  $ echo #{{h{i}}}\n"))
+        .collect();
+    assert_eq!(fixed.lines().count(), 2 * 6, "{fixed}");
+    let src = format!("\nfixed :: proc(n: int, a: int, b: int, x: float) {{\n{fixed}}}\n");
+    let dir = config_dir(&[MAIN, ("apps/mixes.afkd", &src)]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
 fn conditions_take_bool_only() {
     let dir = config_dir(&[
         MAIN,

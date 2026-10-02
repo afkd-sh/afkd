@@ -568,6 +568,7 @@ impl<'a> Builder<'a> {
         let file = cx.file;
         let value = match &expr.kind {
             ExprKind::Int(value) => Value::Int(*value),
+            ExprKind::Float(value) => Value::Float(*value),
             ExprKind::Duration { value, unit } => self.duration(file, expr.span, *value, *unit)?,
             ExprKind::Bool(value) => Value::Bool(*value),
             ExprKind::Str(lit) => self.fold_str(cx, lit)?,
@@ -918,6 +919,7 @@ impl<'a> Builder<'a> {
     fn expr(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, pos: Pos) -> Expr {
         match &expr.kind {
             ExprKind::Int(value) => Expr::Value(Value::Int(*value)),
+            ExprKind::Float(value) => Expr::Value(Value::Float(*value)),
             ExprKind::Duration { value, unit } => {
                 let value = self.duration(cx.file, expr.span, *value, *unit);
                 Expr::Value(value.unwrap_or_else(poisoned))

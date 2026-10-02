@@ -204,7 +204,7 @@ checked. `_` alone is the discard name, legal only as a `for` binding.
 | definition kinds | `agent` `sandbox` `queue` `service` `daemon`                                                       |
 | std namespaces   | `fs` `daemon` `git` `env`                                                                          |
 | built-in types   | `afkd`                                                                                             |
-| prelude          | `sh` `sleep` `sandbox` `len` `delete_key`                                                          |
+| prelude          | `sh` `sleep` `sandbox` `len` `delete_key` `int` `float`                                            |
 
 `sandbox` and `queue` deliberately serve several roles (a definition kind, a service
 setting, and for `sandbox` a prelude function), and `daemon` is both the settings block
@@ -213,7 +213,10 @@ and the std namespace.
 ### Literals
 
 - **Integers**: decimal digits, `_` allowed between them: `3`, `1_000`. A negative value
-  is unary `-`. No floats, no hex.
+  is unary `-`. No hex.
+- **Floats**: digits, a `.` and digits: `0.92`, `3.0`, `1_250.50`, with `_` between digits
+  on either side of the point. `.5` and `1.` are errors (write `0.5`, `1.0`); there is no
+  exponent form, and a duration is never a float (`1500ms`, not `1.5s`).
 - **Durations**: an integer and one unit, `ms`, `s`, `m` or `h`: `500ms`, `30s`, `15m`,
   `4h`. No day unit and no compound form — write `90m`, not `1h30m`.
 - **Jitter ranges**: `lo to hi`, two durations with `lo < hi`, legal only where a setting
@@ -369,6 +372,7 @@ return types are written.
 | Type             | Values                                  | Written                                   |
 |------------------|-----------------------------------------|-------------------------------------------|
 | `int`            | whole numbers, 64-bit                   | `3`, `-1`, `1_000`                        |
+| `float`          | IEEE doubles, 64-bit, never NaN or ∞    | `0.92`, `-1.5`, `1_250.50`                |
 | `bool`           | truth values                            | `true`, `false`                           |
 | `string`         | text                                    | `"…"`, a multi-line backtick string       |
 | `duration`       | lengths of time                         | `500ms`, `30s`, `4h`                      |
@@ -379,11 +383,14 @@ return types are written.
 | handle types     | items a plugin declares                 | `trello.Card`                             |
 | `afkd.*` types   | built-in values                         | `afkd.Run`, `afkd.Process_Result`         |
 
-`int`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and only the
-primitives are global: every declared type lives in a namespace — `afkd` for the
-built-in ones, a plugin's name for its handles, a package for its structs. An empty list or
-map literal takes its element type from context, and where there is none (`x := [ ]`) it
-is an error.
+`int`, `float`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and only
+the primitives are global: every declared type lives in a namespace — `afkd` for the
+built-in ones, a plugin's name for its handles, a package for its structs. An empty list
+or map literal takes its element type from context, and where there is none (`x := [ ]`)
+it is an error. An `int` and a `float` never mix: `1 + 0.5` is an error whose hint writes
+`float(1) + 0.5`, and `int(x)` drops a float's fraction, rounding toward zero. `#{x}`
+writes a float as the shortest decimal that reads back the same, always with a `.`:
+`2.0`, `0.92`.
 
 **Choice types** are sets of strings written only in a signature
 (`target: "staging" | "production"`). A choice value is a string, but passing, returning or
@@ -549,7 +556,8 @@ not**:
 
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, a missing map key
-without `??`, a division by zero, an overflow, and a timeout on anything not assigned.
+without `??`, a division by zero, an overflow (a float that would be infinite too), and a
+timeout on anything not assigned.
 
 <!-- validate: steps -->
 ```conf
@@ -1892,6 +1900,8 @@ a default is optional where its notes say so.
 | `sandbox(s: afkd.Sandbox) -> afkd.Scope` | the withable that confines a block ([Sandboxes](#sandboxes)) |
 | `len(x) -> int` | the items in a list, entries in a map, or characters in a string |
 | `delete_key(m, key: string)` | removes a key from a local map; a missing key is a no-op. A statement only. |
+| `float(x: int) -> float` | the nearest double to `x`, which is `x` exactly up to 2^53 |
+| `int(x: float) -> int` | drops the fraction, rounding toward zero; outside the 64-bit integer range it fails the run |
 
 Validate warns when an `sh` command duplicates a std function: a string with no shell
 features (`$`, `*`, `?`, `|`, `&&`, `||`, `;`, `<`, `>`, backticks) that starts with a

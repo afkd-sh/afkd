@@ -1,6 +1,6 @@
-//! The std namespaces (lang-v2 §14.2-§14.5) and `sleep` (§14.1): each over the seam
-//! or the v1 step that already does the same, its outcome a value, an `afkd.Result` or an
-//! `afkd.Process_Result`.
+//! The std namespaces (lang-v2 §14.2-§14.5) and `sleep`, `float` and `int` (§14.1): each
+//! over the seam or the v1 step that already does the same, its outcome a value, an
+//! `afkd.Result` or an `afkd.Process_Result`.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -10,6 +10,7 @@ use afkd_config::{
 };
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{Arg, DefRef};
+use afkd_lang::Float;
 
 use super::frame::Frame;
 use super::value::{shell_quote, CallResult, Val};
@@ -35,6 +36,16 @@ impl Evaluator<'_, '_> {
     ) -> Result<Val, Fault> {
         match (ns, name) {
             (None, "sleep") => self.sleep(frame, args, ctx),
+            (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
+                [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
+                [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
+            },
+            (None, "int") => match self.bind(frame, args, ["x"], ctx)? {
+                [Some(Val::Float(f))] => f.to_int().map(Val::Int).ok_or_else(|| {
+                    frame.fault(format!("int: {f} is outside the 64-bit integer range"))
+                }),
+                [other] => Err(frame.fault(expected_opt("int's argument", "a float", other))),
+            },
             (Some("fs"), "read") => {
                 let [path] = self.bind(frame, args, ["path"], ctx)?;
                 let path = ctx.resolve_path(&string(frame, path, "fs.read's path")?);

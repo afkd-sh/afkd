@@ -681,7 +681,15 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
         ("lang-v2 §2.5: built-in types", &["afkd"]),
         (
             "lang-v2 §2.5: prelude",
-            &["sh", "sleep", "sandbox", "len", "delete_key"],
+            &[
+                "sh",
+                "sleep",
+                "sandbox",
+                "len",
+                "delete_key",
+                "int",
+                "float",
+            ],
         ),
     ] {
         for word in reserved {
@@ -696,7 +704,7 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
         // lang-v2 §5.1: the primitive type words, which a type position reads bare.
         (
             "lang-v2 §5.1: primitive types".to_string(),
-            words(&["int", "bool", "string", "duration", "list", "map"]),
+            words(&["int", "float", "bool", "string", "duration", "list", "map"]),
         ),
         // `crates/config/src/keymap.rs` — the scope block names a `keys { … }` body resolves
         // (`scope_from_dsl`) plus the two `output` sub-blocks (`sub_scope_from_dsl`). An

@@ -1636,6 +1636,7 @@ fn other_failures_always_fail() {
     assert_eq!(h.commands.seen(), ["echo in"]);
     assert_eq!(h.closed("boom").0, NodeStatus::Failed);
 
+    let max = format!("big := {}.0\n$ echo #{{big + big}}", f64::MAX);
     let cases = [
         (
             "xs := [ 1, 2 ]\n$ echo #{xs[5]}",
@@ -1650,6 +1651,22 @@ fn other_failures_always_fail() {
         (
             "big := 9223372036854775807\n$ echo #{big + 1}",
             "integer overflow",
+        ),
+        ("zero := 0.0\n$ echo #{1.0 / zero}", "division by zero"),
+        ("zero := -0.0\n$ echo #{zero / zero}", "division by zero"),
+        (max.as_str(), "float overflow"),
+        (
+            "f := 10_000_000_000_000_000_000.5\n$ echo #{int(f)}",
+            "int: 10000000000000000000.0 is outside the 64-bit integer range",
+        ),
+        // 2^63, the first float past the greatest int, and the first below the least.
+        (
+            "f := 9223372036854775808.0\n$ echo #{int(f)}",
+            "int: 9223372036854776000.0 is outside the 64-bit integer range",
+        ),
+        (
+            "f := -9223372036854777856.0\n$ echo #{int(f)}",
+            "int: -9223372036854778000.0 is outside the 64-bit integer range",
         ),
     ];
     for (body, message) in cases {
@@ -1869,9 +1886,44 @@ fn coalesce_supplies_a_missing_key() {
     );
 }
 
+#[test]
+fn floats_compute_and_interpolate() {
+    // The card's quota check: ratios as floats, converted to and from ints explicitly.
+    let consts = "PARK_AT :: 0.92\nREARM_AT :: 0.87\nBUDGET :: 1_250.50\n";
+    let body = |done: i64, total: i64| {
+        format!(
+            "done := {done}\ntotal := {total}\nratio := float(done) / float(total)\n\
+             if ratio >= PARK_AT {{ fail \"over budget: #{{ratio}}\" }}\n\
+             slots := int(ratio * 7.0)\n\
+             $ echo #{{0.92}} #{{2.0}} #{{ratio}} #{{slots}} #{{BUDGET}} #{{-REARM_AT}}"
+        )
+    };
+    let h = Harness::new(&body(3, 4), consts);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '0.92' '2.0' '0.75' '5' '1250.5' '-0.87'"]
+    );
+
+    let over = Harness::new(&body(19, 20), consts);
+    assert_eq!(over.run(), over.fault("fail ", "over budget: 0.95"));
+    assert!(over.commands.seen().is_empty());
+
+    // `int` drops the fraction toward zero, down to the least int.
+    let h = Harness::new(
+        "f := -2.9\nleast := -9223372036854775808.0\n$ echo #{int(f)} #{int(least)} #{float(-3)}",
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '-2' '-9223372036854775808' '-3.0'"]
+    );
+}
+
 /// Expressions the constant evaluator folds at load and the evaluator computes at
 /// run time, from one fixture: the two must read the same.
-const PARITY: [&str; 16] = [
+const PARITY: [&str; 26] = [
     "7 / -2",
     "-7 / 2",
     "9223372036854775806 + 1",
@@ -1888,6 +1940,16 @@ const PARITY: [&str; 16] = [
     "\"x\" in { x: 1 }",
     "3 in [ 1, 2, 3 ]",
     "!(2 * 3 == 6) || 2 <= 2 && 3 > 4",
+    "7.0 / 2.0",
+    "0.1 + 0.2",
+    "1.0 / 3.0",
+    "-(0.92)",
+    "1_250.50 * 2.0",
+    "0.0 * -1.0",
+    "1_000_000_000.0 * 1_000_000_000_000.0",
+    "1.5 < 2.0",
+    "2.0 == 2.0",
+    "[ 0.5 ] + [ 1.0 ] == [ 0.5, 1.0 ]",
 ];
 
 #[test]
@@ -1911,8 +1973,13 @@ fn runtime_arithmetic_matches_the_constant_folder() {
     }
     assert_eq!(seen[0], "echo '-3'");
     assert_eq!(seen[10], "echo '5430s'");
+    assert_eq!(seen[2 * 17], "echo '0.30000000000000004'");
+    assert_eq!(seen[2 * 21], "echo '-0.0'");
+    assert_eq!(seen[2 * 22], "echo '1000000000000000000000.0'");
 
     // The faults read the same at load and at run time.
+    let huge = format!("1{}.0", "0".repeat(308));
+    let (overflow_fold, overflow_local) = (format!("{huge} * 10.0"), format!("huge := {huge}"));
     for (fold, local, run) in [
         (
             "9223372036854775807 + 1",
@@ -1924,6 +1991,12 @@ fn runtime_arithmetic_matches_the_constant_folder() {
             "2562047788015h + 2562047788015h",
             "long := 2562047788015h",
             "long + long",
+        ),
+        ("1.0 / 0.0", "zero := 0.0", "1.0 / zero"),
+        (
+            overflow_fold.as_str(),
+            overflow_local.as_str(),
+            "huge * 10.0",
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();

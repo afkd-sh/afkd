@@ -22,12 +22,13 @@
 //!
 //! A setting is `name`, `type`, and optionally `values` (enum only), `jitter` (duration
 //! only), `required` and `default` (never both). A param takes the same keys but `jitter`,
-//! plus `named_only`, §8.1's `~`. A `type` is `int`, `bool`, `string`, `duration`, `enum`,
-//! `list[T]` (T a scalar or `enum`) or `map[T]` (T a scalar); a value's and a reply
+//! plus `named_only`, §8.1's `~`. A `type` is `int`, `float`, `bool`, `string`, `duration`,
+//! `enum`, `list[T]` (T a scalar or `enum`) or `map[T]` (T a scalar); a value's and a reply
 //! field's and a handle field's `type` takes the same grammar without `enum`. A param's
 //! `type` may also name a handle type the manifest declares, bare (`Card`). A slot param's
 //! `type` is `afkd.Run`, `afkd.Outcome` or a declared handle type. A duration default is
-//! written as a v2 duration literal in a string, `"30s"`.
+//! written as a v2 duration literal in a string, `"30s"`; a float default is a TOML float,
+//! `1.5`, never an integer, as a float and an int never mix in a config.
 //!
 //! [`read`] also holds the rules that make a manifest one a v2 config can use. Discovery
 //! runs it, and install validates a staged tree through discovery, so each rule is an
@@ -62,7 +63,7 @@ use afkd_lang::schema::{
     Timing, HANDLE_CORE,
 };
 use afkd_lang::types::Type;
-use afkd_lang::{schema, Case, Keyword, PluginSchema, Schema, TokenKind, Value, ValueType};
+use afkd_lang::{schema, Case, Float, Keyword, PluginSchema, Schema, TokenKind, Value, ValueType};
 
 use crate::plugins::Shape;
 
@@ -194,7 +195,7 @@ pub(crate) struct ConfigVocab {
 const CORE_REPLY: [&str; 4] = ["ok", "text", "duration", "error"];
 
 /// The `type` spellings, for the fault naming them.
-const TYPES: &str = "int, bool, string, duration, enum, list[T] or map[T]";
+const TYPES: &str = "int, float, bool, string, duration, enum, list[T] or map[T]";
 
 /// Read the v2 tables of the manifest `text` of plugin `install` (`@scope/leaf`), whose
 /// header declares `shape`, or return the one-line problem that refuses it.
@@ -884,6 +885,7 @@ fn value_type(
                 min: i64::MIN,
                 max: i64::MAX,
             },
+            "float" => ValueType::Float,
             "bool" => ValueType::Bool,
             "string" => ValueType::string(),
             "duration" => ValueType::Duration,
@@ -940,6 +942,7 @@ fn value_type(
 fn default_value(default: &toml::Value, ty: &ValueType) -> Option<Value> {
     Some(match (ty, default) {
         (ValueType::Int { .. }, toml::Value::Integer(n)) => Value::Int(*n),
+        (ValueType::Float, toml::Value::Float(f)) => Value::Float(Float::new(*f)?),
         (ValueType::Bool, toml::Value::Boolean(b)) => Value::Bool(*b),
         (ValueType::Str(_), toml::Value::String(s)) => Value::Str(s.clone()),
         (ValueType::Duration, toml::Value::String(s)) => Value::Duration(duration_ms(s)?),
@@ -1853,6 +1856,61 @@ name = "lock"
     }
 
     #[test]
+    fn a_float_is_a_scalar_whose_default_is_a_toml_float() {
+        let tables = format!(
+            "{}{}",
+            handle("Card", &[("score", "float"), ("weights", "map[float]")]),
+            action(
+                "rank",
+                &format!(
+                    "{}{}",
+                    param("cutoffs", "type = \"list[float]\"\nrequired = true"),
+                    param("by", "type = \"float\"\nnamed_only = true\ndefault = -0.92"),
+                )
+            ),
+        );
+        let read = read(
+            &format!("{HEADER}{tables}"),
+            "@acme/kanban",
+            Shape::Provider,
+        )
+        .expect("float types read");
+        assert_eq!(
+            read.schema.handles["Card"].fields,
+            BTreeMap::from([
+                ("score".into(), ValueType::Float),
+                (
+                    "weights".into(),
+                    ValueType::Map(Box::new(ValueType::Float), MapKeys::Any)
+                ),
+            ])
+        );
+        let float = |value| Value::Float(Float::new(value).unwrap());
+        assert_eq!(
+            read.schema.actions["rank"].params,
+            [
+                param_schema(
+                    "cutoffs",
+                    ValueType::list(ValueType::Float),
+                    false,
+                    true,
+                    None
+                ),
+                param_schema("by", ValueType::Float, true, false, Some(float(-0.92))),
+            ]
+        );
+        // A whole-number default is an int, which a float never takes.
+        assert_eq!(
+            problem(&action(
+                "rank",
+                &param("by", "type = \"float\"\ndefault = 1")
+            )),
+            "declares parameter `by` on action `rank` with a `default` that is not of type \
+             `float`"
+        );
+    }
+
+    #[test]
     fn handle_types_are_declared_with_their_fields() {
         let read = read(
             &format!(
@@ -1911,8 +1969,8 @@ name = "lock"
             ),
             (
                 handle("Card", &[("list", "enum")]),
-                "declares field `list` on handle `Card` with type `enum`; a type is int, bool, \
-                 string, duration, list[T] or map[T]",
+                "declares field `list` on handle `Card` with type `enum`; a type is int, float, \
+                 bool, string, duration, list[T] or map[T]",
             ),
             (
                 handle("for", &[]),
@@ -1993,16 +2051,16 @@ name = "lock"
                     &param("card", "type = \"kanban.Card\"\nrequired = true"),
                 ),
                 "declares parameter `card` on action `move_to` with type `kanban.Card`; a type \
-                 is int, bool, string, duration, enum, list[T], map[T] or a handle type it \
-                 declares (Card, Pull_Request)",
+                 is int, float, bool, string, duration, enum, list[T], map[T] or a handle type \
+                 it declares (Card, Pull_Request)",
             ),
             (
                 "[[withable]]\nname = \"lock\"\n[[withable.param]]\nname = \"card\"\n\
                  type = \"Issue\"\nrequired = true\n"
                     .to_string(),
                 "declares parameter `card` on withable `lock` with type `Issue`; a type is \
-                 int, bool, string, duration, enum, list[T], map[T] or a handle type it \
-                 declares (Card, Pull_Request)",
+                 int, float, bool, string, duration, enum, list[T], map[T] or a handle type \
+                 it declares (Card, Pull_Request)",
             ),
         ];
         for (tables, expected) in cases {
@@ -2026,7 +2084,7 @@ name = "lock"
                 &param("card", "type = \"Card\"\nrequired = true")
             )),
             "declares parameter `card` on action `move_to` with type `Card`; a type is int, \
-             bool, string, duration, enum, list[T] or map[T]"
+             float, bool, string, duration, enum, list[T] or map[T]"
         );
     }
 
@@ -2191,7 +2249,7 @@ name = "lock"
             (
                 "type = \"text\"",
                 "declares setting `pick_from` on kind `card` with type `text`; a type is int, \
-                 bool, string, duration, enum, list[T] or map[T]",
+                 float, bool, string, duration, enum, list[T] or map[T]",
             ),
             (
                 "type = \"map[enum]\"\nvalues = [\"a\"]",
@@ -2201,7 +2259,7 @@ name = "lock"
             (
                 "type = \"list[list[int]]\"",
                 "declares setting `pick_from` on kind `card` with type `list[list[int]]`; a \
-                 type is int, bool, string, duration, enum, list[T] or map[T]",
+                 type is int, float, bool, string, duration, enum, list[T] or map[T]",
             ),
             (
                 "type = \"enum\"",
@@ -2274,8 +2332,8 @@ name = "lock"
         // A value's and a reply field's type has no `enum`.
         assert_eq!(
             problem("[[value]]\nname = \"me\"\ntype = \"enum\"\n"),
-            "declares value `me` with type `enum`; a type is int, bool, string, duration, \
-             list[T] or map[T]"
+            "declares value `me` with type `enum`; a type is int, float, bool, string, \
+             duration, list[T] or map[T]"
         );
     }
 

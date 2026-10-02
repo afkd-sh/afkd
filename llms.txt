@@ -286,11 +286,13 @@ only as a `for` binding.
 `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct`
 `true` `false` `self`; the definition kinds `agent` `sandbox` `queue` `service` `daemon`;
 the std namespaces `fs` `daemon` `git` `env`; `afkd`, the built-in types' namespace; and
-the prelude `sh` `sleep` `sandbox` `len` `delete_key`.
+the prelude `sh` `sleep` `sandbox` `len` `delete_key` `int` `float`.
 
 **Literals.**
 
-- Integers: `3`, `1_000`, negative with unary `-`. No floats, no hex.
+- Integers: `3`, `1_000`, negative with unary `-`. No hex.
+- Floats: digits, `.`, digits — `0.92`, `3.0`, `1_250.50`. `.5` and `1.` are errors; no
+  exponent form, and no float durations (`1500ms`, not `1.5s`).
 - Durations: an integer and one unit, `ms` `s` `m` `h` — `500ms`, `30s`, `15m`, `4h`. No
   day unit and no compound form: `90m`, never `1h30m`.
 - Jitter ranges: `lo to hi`, two durations, `lo < hi`, only where a setting allows one
@@ -468,6 +470,7 @@ side and are never annotated; parameters and return types are written.
 | Type             | Values                            | Written                           |
 |------------------|-----------------------------------|-----------------------------------|
 | `int`            | whole numbers, 64-bit             | `3`, `-1`, `1_000`                |
+| `float`          | IEEE doubles, never NaN or ∞      | `0.92`, `-1.5`, `1_250.50`        |
 | `bool`           | truth values                      | `true`, `false`                   |
 | `string`         | text                              | `"…"`, a multi-line string        |
 | `duration`       | lengths of time                   | `500ms`, `4h`                     |
@@ -478,9 +481,11 @@ side and are never annotated; parameters and return types are written.
 | a handle type    | an item a plugin declares         | `trello.Card`                     |
 | an `afkd.*` type | a built-in value                  | `afkd.Run`, `afkd.Process_Result` |
 
-`int`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and the only
-global type names: every other type lives in a namespace. An empty literal takes its type
-from context, and `x := [ ]` with none is an error.
+`int`, `float`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and the
+only global type names: every other type lives in a namespace. An empty literal takes its
+type from context, and `x := [ ]` with none is an error. An `int` and a `float` never mix:
+write `float(n) + 0.5`, and `int(x)` to drop a fraction (toward zero). `#{x}` writes a
+float as its shortest round-trip decimal, always with a `.`: `2.0`, `0.92`.
 
 **Choice types** are written only in signatures: `target: "staging" | "production"`. A
 choice value is a string, but comparing or passing a literal outside the set is a load
@@ -615,7 +620,8 @@ used one does not**:
 
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's
 failure reaches its caller and cannot be caught), an index out of range, a missing map key
-without `??`, a division by zero, an overflow, a timeout on anything not assigned.
+without `??`, a division by zero, an overflow (a float that would be infinite too), a
+timeout on anything not assigned.
 
 **`$` lines.** A line starting with `$` runs the rest of the line with `/bin/sh -c`, and a
 non-zero exit fails the run. It is a statement only — no result, no options — and the
@@ -1495,6 +1501,9 @@ sandbox(s: afkd.Sandbox) -> afkd.Scope             the withable that confines a 
 len(x) -> int                                      items of a list, entries of a map,
                                                    characters of a string
 delete_key(m, key: string)                         remove a local map's key; a statement
+float(x: int) -> float                             the nearest double to x
+int(x: float) -> int                               drop the fraction, toward zero; outside
+                                                   the 64-bit range fails the run
 
 fs.read(path: string) -> string                    read a text file at run time; missing fails
 fs.is_file(path: string) -> bool

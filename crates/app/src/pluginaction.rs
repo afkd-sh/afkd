@@ -29,7 +29,7 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 
 use afkd_lang::schema::{CallSchema, ParamSchema, ParamType};
-use afkd_lang::{PluginSchema, Value, ValueType};
+use afkd_lang::{Float, PluginSchema, Value, ValueType};
 
 /// The `args` object of a `call` request for action `action` of plugin `plugin`, installed
 /// as `install`: `args` bound against the action `schema` declares.
@@ -161,6 +161,7 @@ pub(crate) fn to_json(value: &Value, ty: &ValueType) -> Option<serde_json::Value
         }
         (ValueType::Or(base, _), value) => to_json(value, base)?,
         (ValueType::Int { min, max }, Value::Int(n)) if (min..=max).contains(&n) => Json::from(*n),
+        (ValueType::Float, Value::Float(f)) => Json::Number(serde_json::Number::from_f64(f.get())?),
         (ValueType::Bool, Value::Bool(b)) => Json::Bool(*b),
         (ValueType::Duration, Value::Duration(ms)) => Json::from(*ms),
         (ValueType::List(item), Value::List(items)) => Json::Array(
@@ -195,6 +196,8 @@ pub(crate) fn from_json(json: &serde_json::Value, ty: &ValueType) -> Option<Valu
         (ValueType::Int { min, max }, Json::Number(n)) => {
             Value::Int(n.as_i64().filter(|n| (min..=max).contains(&n))?)
         }
+        // JSON has one number type, so a whole number reads as a float too: `4` is `4.0`.
+        (ValueType::Float, Json::Number(n)) => Value::Float(Float::new(n.as_f64()?)?),
         (ValueType::Bool, Json::Bool(b)) => Value::Bool(*b),
         (ValueType::Duration, Json::Number(n)) => {
             Value::Duration(n.as_i64().filter(|ms| *ms >= 0)?)
@@ -450,11 +453,19 @@ mod tests {
     #[test]
     fn each_type_has_one_json_spelling_that_reads_back() {
         let int = ValueType::Int { min: 0, max: 10 };
+        let float = |value| Value::Float(Float::new(value).unwrap());
         let cases = [
             (ValueType::string(), text("看板 ✓"), json!("看板 ✓")),
             (ValueType::string(), text(""), json!("")),
             (int.clone(), Value::Int(7), json!(7)),
             (ValueType::Bool, Value::Bool(false), json!(false)),
+            (ValueType::Float, float(0.92), json!(0.92)),
+            (ValueType::Float, float(-1250.5), json!(-1250.5)),
+            (
+                ValueType::list(ValueType::Float),
+                Value::List(vec![float(0.1 + 0.2), float(1e21)]),
+                json!([0.30000000000000004, 1e21]),
+            ),
             // Whole milliseconds, never a spelled duration.
             (
                 ValueType::Duration,
@@ -488,5 +499,9 @@ mod tests {
         assert_eq!(from_json(&json!(42), &ValueType::string()), None);
         assert_eq!(from_json(&json!(-1), &ValueType::Duration), None);
         assert_eq!(from_json(&json!(1.5), &int), None);
+        // JSON has one number type: a whole number reads as a float, a string does not.
+        assert_eq!(from_json(&json!(4), &ValueType::Float), Some(float(4.0)));
+        assert_eq!(from_json(&json!("0.92"), &ValueType::Float), None);
+        assert_eq!(to_json(&Value::Int(4), &ValueType::Float), None);
     }
 }

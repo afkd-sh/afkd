@@ -73,12 +73,20 @@ use crate::types::{Type, AFKD_TYPES};
 const STD: [&str; 4] = ["fs", "daemon", "git", "env"];
 
 /// The prelude functions (§14.1).
-const PRELUDE: [&str; 5] = ["sh", "sleep", "sandbox", "len", "delete_key"];
+const PRELUDE: [&str; 7] = [
+    "sh",
+    "sleep",
+    "sandbox",
+    "len",
+    "delete_key",
+    "int",
+    "float",
+];
 
 /// §2.5's reserved words: the keywords, the definition kinds and `daemon`, which is also
 /// a std namespace, the std namespaces, `afkd`, which holds the built-in types, and the
 /// prelude.
-const RESERVED: [&str; 30] = [
+const RESERVED: [&str; 32] = [
     "package",
     "import",
     "proc",
@@ -109,6 +117,8 @@ const RESERVED: [&str; 30] = [
     "sleep",
     "len",
     "delete_key",
+    "int",
+    "float",
 ];
 
 const MAIN: &str = "main";
@@ -117,7 +127,7 @@ const MAIN: &str = "main";
 pub(crate) const AFKD_HINT: &str = "afkd holds the built-in types";
 
 /// The primitive types, which a bare word in a type position may also name (§5.1).
-const PRIMITIVES: [&str; 4] = ["int", "bool", "string", "duration"];
+const PRIMITIVES: [&str; 5] = ["int", "float", "bool", "string", "duration"];
 
 /// Why a name cannot be a local, parameter or loop variable (§7.2).
 const SHADOW_HINT: &str =
@@ -1324,7 +1334,7 @@ impl<'p> Resolver<'p, '_> {
                 candidates.extend(self.struct_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
-                    None => "the types are int, bool, string, duration, list[T], map[T], a choice \
+                    None => "the types are int, float, bool, string, duration, list[T], map[T], a choice \
                              such as \"a\" | \"b\", a struct of this package or an imported one, \
                              and qualified types: afkd types such as afkd.Agent, and a plugin's \
                              handle types such as kanban.Card"
@@ -1504,7 +1514,11 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_expr(&mut self, w: &mut Walk<'p>, expr: &'p Expr, pos: Pos) {
         match &expr.kind {
-            ExprKind::Int(_) | ExprKind::Duration { .. } | ExprKind::Bool(_) | ExprKind::Error => {}
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Duration { .. }
+            | ExprKind::Bool(_)
+            | ExprKind::Error => {}
             ExprKind::SelfRef => match w.at {
                 In::Slot | In::Bare => {}
                 In::Proc => self.push(w.file, self_outside(expr.span, true)),

@@ -16,6 +16,7 @@
 //! the file) of the braces it ends; nothing past the parser reads it.
 
 use crate::diag::Span;
+use crate::float::Float;
 use crate::lexer::DurationUnit;
 
 /// An identifier and where it was written.
@@ -267,6 +268,8 @@ pub struct Type {
 pub enum TypeKind {
     /// `int`
     Int,
+    /// `float`
+    Float,
     /// `bool`
     Bool,
     /// `string`
@@ -610,6 +613,8 @@ impl Expr {
 pub enum ExprKind {
     /// An integer literal.
     Int(i64),
+    /// A float literal.
+    Float(Float),
     /// A duration literal.
     Duration {
         /// The number as written.

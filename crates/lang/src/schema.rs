@@ -40,6 +40,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::float::Float;
 use crate::ir;
 use crate::package::SettingsFile;
 use crate::suggest::nearest;
@@ -147,6 +148,8 @@ pub enum ValueType {
         /// The greatest value.
         max: i64,
     },
+    /// A `float`.
+    Float,
     /// A `bool`.
     Bool,
     /// A `string`, with what a path must look like.
@@ -193,6 +196,7 @@ impl ValueType {
     pub fn ty(&self) -> Option<Type> {
         Some(match self {
             ValueType::Int { .. } => Type::Int,
+            ValueType::Float => Type::Float,
             ValueType::Bool => Type::Bool,
             ValueType::Str(_) => Type::String,
             ValueType::Duration => Type::Duration,
@@ -1349,6 +1353,7 @@ impl FileCx<'_> {
     fn typed(&mut self, expr: &Expr, expected: Option<&Type>, absent_ok: bool) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
+            ExprKind::Float(_) => Type::Float,
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Str(lit) => {
@@ -1369,7 +1374,11 @@ impl FileCx<'_> {
             ExprKind::Unary {
                 op: crate::ast::UnaryOp::Neg,
                 operand,
-            } if matches!(operand.kind, ExprKind::Int(_) | ExprKind::Duration { .. }) => {
+            } if matches!(
+                operand.kind,
+                ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Duration { .. }
+            ) =>
+            {
                 self.typed(operand, None, false)
             }
             ExprKind::List(items) => {
@@ -1464,6 +1473,7 @@ impl FileCx<'_> {
     fn evaluate(&self, expr: &Expr) -> Option<Value> {
         Some(match &expr.kind {
             ExprKind::Int(n) => Value::Int(*n),
+            ExprKind::Float(n) => Value::Float(*n),
             ExprKind::Duration { value, unit } => {
                 Value::Duration(i64::try_from(value.checked_mul(unit.millis())?).ok()?)
             }
@@ -1486,6 +1496,7 @@ impl FileCx<'_> {
                 operand,
             } => match self.evaluate(operand)? {
                 Value::Int(n) => Value::Int(n.checked_neg()?),
+                Value::Float(n) => Value::Float(Float::new(-n.get())?),
                 Value::Duration(ms) => Value::Duration(ms.checked_neg()?),
                 _ => return None,
             },
@@ -1650,7 +1661,8 @@ mod tests {
     fn admits(ty: &ValueType, value: &Value) -> bool {
         match (ty, value) {
             (ValueType::Int { min, max }, Value::Int(n)) => (min..=max).contains(&n),
-            (ValueType::Bool, Value::Bool(_))
+            (ValueType::Float, Value::Float(_))
+            | (ValueType::Bool, Value::Bool(_))
             | (ValueType::Str(_), Value::Str(_))
             | (ValueType::Duration, Value::Duration(_)) => true,
             (ValueType::Enum(words), Value::Str(word)) => words.contains(word),

@@ -121,8 +121,10 @@ kanban/kanban.afkd:4:1: error: line indented less than its closing fence
 
 #[test]
 fn invalid_numbers() {
+    let src = "a :: 1_\nb :: 1__0\nc :: 1_.0\nd :: 1._5\ne :: 1.0_\nf :: 1.0__5\ng :: 1.\n\
+               h :: [ 1_000. ]\ni :: 1.5s\nj :: 1.0e5\nk :: 0x1f\nl :: 9223372036854775808\n";
     assert_diagnostics(
-        "a :: 1_\nb :: 1__0\nc :: 1.5\nd :: 0x1f\ne :: 9223372036854775808\n",
+        src,
         "kanban/kanban.afkd:1:6: error: invalid number `1_`
 a :: 1_
      ^^
@@ -131,27 +133,65 @@ kanban/kanban.afkd:2:6: error: invalid number `1__0`
 b :: 1__0
      ^^^^
   hint: `_` goes between two digits, as in `1_000`
-kanban/kanban.afkd:3:6: error: invalid number `1.5`
-c :: 1.5
-     ^^^
-  hint: numbers are integers; there are no floats
-kanban/kanban.afkd:4:6: error: invalid number `0x1f`
-d :: 0x1f
+kanban/kanban.afkd:3:6: error: invalid number `1_.0`
+c :: 1_.0
+     ^^^^
+  hint: `_` goes between two digits, as in `1_000`
+kanban/kanban.afkd:4:6: error: invalid number `1._5`
+d :: 1._5
+     ^^^^
+  hint: `_` goes between two digits, as in `1_000`
+kanban/kanban.afkd:5:6: error: invalid number `1.0_`
+e :: 1.0_
+     ^^^^
+  hint: `_` goes between two digits, as in `1_000`
+kanban/kanban.afkd:6:6: error: invalid number `1.0__5`
+f :: 1.0__5
+     ^^^^^^
+  hint: `_` goes between two digits, as in `1_000`
+kanban/kanban.afkd:7:6: error: invalid number `1.`
+g :: 1.
+     ^^
+  hint: write `1.0`
+kanban/kanban.afkd:8:8: error: invalid number `1_000.`
+h :: [ 1_000. ]
+       ^^^^^^
+  hint: write `1_000.0`
+kanban/kanban.afkd:9:6: error: invalid number `1.5s`
+i :: 1.5s
+     ^^^^
+  hint: a duration is a whole number and one unit, as in `1500ms`
+kanban/kanban.afkd:10:6: error: invalid number `1.0e5`
+j :: 1.0e5
+     ^^^^^
+  hint: a float is digits, `.` and digits, as in `1.5`; there is no exponent
+kanban/kanban.afkd:11:6: error: invalid number `0x1f`
+k :: 0x1f
      ^^^^
   hint: numbers are decimal; there is no hex
-kanban/kanban.afkd:5:6: error: invalid number `9223372036854775808`
-e :: 9223372036854775808
+kanban/kanban.afkd:12:6: error: invalid number `9223372036854775808`
+l :: 9223372036854775808
      ^^^^^^^^^^^^^^^^^^^
   hint: the largest integer is 9223372036854775807
 ",
     );
+    // A literal past the largest double.
+    let huge = format!("{}.0", "9".repeat(400));
+    let lexed = lex(&huge);
+    assert_eq!(lexed.tokens[0].kind, TokenKind::Invalid);
+    assert_eq!(
+        lexed.diagnostics[0].labels[0].message,
+        "the float is too large"
+    );
     // Each stands in as one operand.
-    let kinds = support::kinds("1_ + 1.5");
+    let kinds = support::kinds("1_ + 1._5 * 1.");
     assert_eq!(
         kinds,
         [
             TokenKind::Invalid,
             TokenKind::Plus,
+            TokenKind::Invalid,
+            TokenKind::Star,
             TokenKind::Invalid,
             TokenKind::Eof
         ]

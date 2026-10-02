@@ -2,7 +2,7 @@
 
 mod support;
 
-use afkd_lang::{lex, DurationUnit, Keyword, Segment, SourceFile, Token, TokenKind};
+use afkd_lang::{lex, DurationUnit, Float, Keyword, Segment, SourceFile, Token, TokenKind};
 use proptest::prelude::*;
 
 /// A file that holds every token kind the lexer produces for well-formed input: each
@@ -16,7 +16,7 @@ import "kanban/tools"
 LIMIT :: 1_000
 poll :: 500ms to 4h
 gate :: proc(phase: string, ~build: string = "b", tries := 3) -> "ok" | "no" {
-  x := tries * 2 / 1 + 1 - 1
+  x := tries * 2 / 1 + 1 - 1_000.25
   x += 1; x -= 1
   for i in 0..<3 {
     if !(x == i) && x != 1 || x < 2 || x <= 3 || x > 4 || x >= 5 {
@@ -94,8 +94,8 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 9:22 Plus "+"
 9:24 Int(1) "1"
 9:26 Minus "-"
-9:28 Int(1) "1"
-9:29 Newline "\n"
+9:28 Float(1000.25) "1_000.25"
+9:36 Newline "\n"
 10:3 Ident(x) "x"
 10:5 PlusEq "+="
 10:8 Int(1) "1"
@@ -238,6 +238,7 @@ fn name(kind: &TokenKind) -> &'static str {
         TokenKind::Ident(_) => "Ident",
         TokenKind::Kw(_) => "Kw",
         TokenKind::Int(_) => "Int",
+        TokenKind::Float(_) => "Float",
         TokenKind::Duration { .. } => "Duration",
         TokenKind::Str(_) => "Str",
         TokenKind::Fenced(_) => "Fenced",
@@ -283,10 +284,11 @@ fn name(kind: &TokenKind) -> &'static str {
 }
 
 /// Every name `name` can return, in its order.
-const ALL_NAMES: [&str; 44] = [
+const ALL_NAMES: [&str; 45] = [
     "Ident",
     "Kw",
     "Int",
+    "Float",
     "Duration",
     "Str",
     "Fenced",
@@ -381,6 +383,8 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         "sleep",
         "len",
         "delete_key",
+        "int",
+        "float",
         "Package",
         "packages",
         "_",
@@ -460,12 +464,59 @@ fn the_longest_operator_wins() {
         support::kinds("0..<len"),
         [Int(0), DotDotLt, Ident("len".into()), Eof]
     );
-    // A `.` after digits is a field access unless a digit follows it.
+    // A `.` after digits is a field access when a letter follows it.
     assert_eq!(
         support::kinds("x.y.z"),
         [x(), Dot, Ident("y".into()), Dot, Ident("z".into()), Eof]
     );
     assert_eq!(support::kinds("1.x"), [Int(1), Dot, x(), Eof]);
+    assert_eq!(
+        support::kinds("svc.0.name"),
+        [
+            Ident("svc".into()),
+            Dot,
+            Int(0),
+            Dot,
+            Ident("name".into()),
+            Eof
+        ]
+    );
+}
+
+#[test]
+fn floats_lex_with_separators_on_either_side_of_the_point() {
+    let f = |value: f64| TokenKind::Float(Float::new(value).unwrap());
+    assert_eq!(
+        support::kinds("0.5 3.0 1_000.25 0.000_1 9_007_199_254_740_993.0"),
+        [
+            f(0.5),
+            f(3.0),
+            f(1000.25),
+            f(0.0001),
+            // Past 2^53 a literal reads as its nearest double, as Rust's own do.
+            f(9_007_199_254_740_992.0),
+            TokenKind::Eof,
+        ]
+    );
+    // A float inside an interpolation, and right before a range's `..<`.
+    let lexed = lex("\"#{1.5}\"");
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    let TokenKind::Str(segments) = &lexed.tokens[0].kind else {
+        panic!("a string")
+    };
+    let [Segment::Interp(interp)] = segments.as_slice() else {
+        panic!("one interpolation: {segments:?}")
+    };
+    assert_eq!(interp.tokens[0].kind, f(1.5));
+    assert_eq!(
+        support::kinds("0..<5"),
+        [
+            TokenKind::Int(0),
+            TokenKind::DotDotLt,
+            TokenKind::Int(5),
+            TokenKind::Eof
+        ]
+    );
 }
 
 #[test]

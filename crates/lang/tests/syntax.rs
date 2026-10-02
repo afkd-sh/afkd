@@ -396,6 +396,12 @@ fn literals_and_interpolation() {
     );
     assert_expr("{ }", "{}");
     assert_expr(
+        "[ 0.5, 3.0, 1_000.25, -0.92, 0.1 + 2.0 ]",
+        "[0.5, 3.0, 1000.25, (-0.92), (0.1 + 2.0)]",
+    );
+    // `.` then a number after an expression is a copy index, never a float.
+    assert_expr("svc.0.name", "svc.0.name");
+    assert_expr(
         "\"try #{attempt + 1} of #{sh(\"n\").ok}, ##{x}\"",
         "\"try #{(attempt + 1)} of #{sh(\"n\").ok}, #{x}\"",
     );

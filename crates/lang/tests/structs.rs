@@ -520,7 +520,7 @@ import "shared"
 Repo :: struct { path: string }
 Wrap :: struct { result: afkd.Result, scopes: map[afkd.Scope] }
 
-a :: proc(x: float) { }
+a :: proc(x: decimal) { }
 b :: proc(x: strng) { }
 c :: proc(x: Rpo) { }
 d :: proc(x: shared.Rmote) { }
@@ -532,7 +532,7 @@ H :: afkd.Run{ id: "r-1" }
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run(run: float) { }
+  on_run(run: decimal) { }
 }
 "#,
         ),
@@ -550,10 +550,10 @@ daemon.afkd:5:51: error: afkd.Scope cannot be a struct field's type
 Wrap :: struct { result: afkd.Result, scopes: map[afkd.Scope] }
                                                   ^^^^^^^^^^
   hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-daemon.afkd:7:14: error: unknown type "float"
-a :: proc(x: float) { }
-             ^^^^^
-  hint: the types are int, bool, string, duration, list[T], map[T], a choice such as "a" | "b", a struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
+daemon.afkd:7:14: error: unknown type "decimal"
+a :: proc(x: decimal) { }
+             ^^^^^^^
+  hint: the types are int, float, bool, string, duration, list[T], map[T], a choice such as "a" | "b", a struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
 daemon.afkd:8:14: error: unknown type "strng"
 b :: proc(x: strng) { }
              ^^^^^
@@ -578,10 +578,10 @@ daemon.afkd:14:6: error: int is not a struct
 G :: int{ x: 1 }
      ^^^
   hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
-daemon.afkd:19:15: error: unknown type "float"
-  on_run(run: float) { }
-              ^^^^^
-  hint: the types are int, bool, string, duration, list[T], map[T], a choice such as "a" | "b", a struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
+daemon.afkd:19:15: error: unknown type "decimal"
+  on_run(run: decimal) { }
+              ^^^^^^^
+  hint: the types are int, float, bool, string, duration, list[T], map[T], a choice such as "a" | "b", a struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
 daemon.afkd:15:6: error: an afkd.Run cannot be built from a literal
 H :: afkd.Run{ id: "r-1" }
      ^^^^^^^^^^^^^^^^^^^^^

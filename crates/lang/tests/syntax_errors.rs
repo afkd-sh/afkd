@@ -687,6 +687,34 @@ for a, b, c in xs { }
 }
 
 #[test]
+fn a_float_without_its_whole_part() {
+    assert_diagnostics(
+        "x :: .5\ny :: [ 1.5, .25 ]\nz :: 2.0 * .5_0\n",
+        r##"kanban/kanban.afkd:1:6: error: invalid number `.5`
+x :: .5
+     ^^
+  hint: write `0.5`
+kanban/kanban.afkd:2:13: error: invalid number `.25`
+y :: [ 1.5, .25 ]
+            ^^^
+  hint: write `0.25`
+kanban/kanban.afkd:3:12: error: invalid number `.5_0`
+z :: 2.0 * .5_0
+           ^^^^
+  hint: write `0.5_0`
+"##,
+    );
+    // Spaced apart, it is a stray `.`, not a number.
+    assert_diagnostics(
+        "x :: . 5\n",
+        r##"kanban/kanban.afkd:1:6: error: expected an expression, found `.`
+x :: . 5
+     ^
+"##,
+    );
+}
+
+#[test]
 fn a_range_or_jitter_operator_out_of_place() {
     assert_diagnostics(
         "x :: 0..<3\ny :: 1m to 2m\n",

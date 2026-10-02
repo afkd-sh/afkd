@@ -1025,6 +1025,7 @@ impl<'s> Parser<'s> {
                 let span = self.bump().span;
                 match word.as_str() {
                     "int" => TypeKind::Int,
+                    "float" => TypeKind::Float,
                     "bool" => TypeKind::Bool,
                     "string" => TypeKind::String,
                     "duration" => TypeKind::Duration,
@@ -1737,10 +1738,14 @@ impl<'s> Parser<'s> {
     }
 
     fn primary(&mut self) -> PResult<Expr> {
+        if let Some(fraction) = self.bare_fraction() {
+            return Ok(fraction);
+        }
         let token = self.peek();
         let span = token.span;
         let kind = match &token.kind {
             &TokenKind::Int(value) => ExprKind::Int(value),
+            &TokenKind::Float(value) => ExprKind::Float(value),
             &TokenKind::Duration { value, unit } => ExprKind::Duration { value, unit },
             TokenKind::Kw(Keyword::True) => ExprKind::Bool(true),
             TokenKind::Kw(Keyword::False) => ExprKind::Bool(false),
@@ -1774,6 +1779,29 @@ impl<'s> Parser<'s> {
         };
         self.bump();
         Ok(Expr::new(kind, span))
+    }
+
+    /// `.5` where an operand starts: a float missing its whole part, reported and
+    /// consumed as one operand. Elsewhere `.` then a number is a copy index (`svc.0`),
+    /// so only here can the parser tell.
+    fn bare_fraction(&mut self) -> Option<Expr> {
+        let dot = self.peek().span;
+        let number = &self.tokens[self.index(1)];
+        let glued = *self.peek_kind() == TokenKind::Dot
+            && matches!(number.kind, TokenKind::Int(_) | TokenKind::Float(_))
+            && number.span.start == dot.end;
+        if !glued {
+            return None;
+        }
+        let span = Span::new(dot.start, number.span.end);
+        let literal = &self.src[span.start..span.end];
+        self.diags.push(
+            Diagnostic::error(span, format!("invalid number `{literal}`"))
+                .hint(format!("write `0{literal}`")),
+        );
+        self.bump();
+        self.bump();
+        Some(Expr::new(ExprKind::Error, span))
     }
 
     /// The expression inside `( )` or `[ ]` whose opener (at `open`) is consumed,
@@ -2094,6 +2122,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
         kind,
         TokenKind::Ident(_)
             | TokenKind::Int(_)
+            | TokenKind::Float(_)
             | TokenKind::Duration { .. }
             | TokenKind::Str(_)
             | TokenKind::Fenced(_)
@@ -2113,6 +2142,7 @@ fn starts_value(kind: &TokenKind) -> bool {
         kind,
         TokenKind::Ident(_)
             | TokenKind::Int(_)
+            | TokenKind::Float(_)
             | TokenKind::Duration { .. }
             | TokenKind::Str(_)
             | TokenKind::Fenced(_)

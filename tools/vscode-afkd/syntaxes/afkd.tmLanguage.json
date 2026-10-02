@@ -144,7 +144,7 @@
     "prelude": {
       "comment": "Painted by the word and the next character only, so a dotted pkg.len call is painted as the prelude function.",
       "patterns": [
-        { "match": "\\b(sh|sleep|len|delete_key)\\b", "name": "support.function.afkd" },
+        { "match": "\\b(sh|sleep|len|delete_key|int|float)\\b", "name": "support.function.afkd" },
         { "match": "\\b(sandbox)(?=\\s*\\()", "name": "support.function.afkd" }
       ]
     },
@@ -186,7 +186,8 @@
     },
 
     "number": {
-      "match": "\\b\\d(?:_?\\d)*\\b",
+      "comment": "An int, or a float: digits, a point and digits, as in 1_000.25.",
+      "match": "\\b\\d(?:_?\\d)*(?:\\.\\d(?:_?\\d)*)?\\b",
       "name": "constant.numeric.afkd"
     },
 

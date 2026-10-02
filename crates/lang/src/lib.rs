@@ -28,6 +28,7 @@
 //! - [`ir`] gives a program that checked clean back as owned data, its settings
 //!   evaluated and its code resolved (lang-v2 §19.1), which `afkd-config` lowers onto
 //!   its runtime model;
+//! - [`float`] holds the `float` value, a double that is never NaN or infinite;
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
 //!   as one JSON object per diagnostic.
 //!
@@ -63,6 +64,7 @@ pub mod ast;
 pub mod check;
 pub mod consts;
 pub mod diag;
+pub mod float;
 pub mod ir;
 pub mod lexer;
 pub mod naming;
@@ -82,6 +84,7 @@ pub use ast::{
 pub use check::{check, CheckOptions, Checked};
 pub use consts::Value;
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
+pub use float::Float;
 pub use ir::build;
 pub use lexer::{
     is_identifier, lex, DurationUnit, Interp, Keyword, Lexed, Segment, Token, TokenKind,

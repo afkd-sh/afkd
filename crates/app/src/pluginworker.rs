@@ -72,7 +72,7 @@ use afkd_config::{SettingsTree, SettingsValue};
 use afkd_engine::log::LogStream;
 use afkd_engine::worker::{RunOutcome, Worker, WorkerError, WorkerTask};
 use afkd_lang::schema::ValueType;
-use afkd_lang::Value;
+use afkd_lang::{Float, Value};
 use afkd_system::{drain_capturing, source_prefix, ChildProcessGroups, SpawnSpec, SpawnStdio};
 
 use crate::pluginaction;
@@ -181,6 +181,7 @@ impl PluginWorker {
 fn blank(ty: &ValueType) -> Value {
     match ty {
         ValueType::Int { .. } => Value::Int(0),
+        ValueType::Float => Value::Float(Float::from_int(0)),
         ValueType::Bool => Value::Bool(false),
         ValueType::Duration => Value::Duration(0),
         ValueType::List(_) => Value::List(Vec::new()),
@@ -1463,6 +1464,10 @@ main = true
   type = "int"
 
   [[kind.reply]]
+  name = "confidence"
+  type = "float"
+
+  [[kind.reply]]
   name = "blocking"
   type = "bool"
 
@@ -1515,6 +1520,7 @@ main = true
         let mut all = BTreeMap::from([
             ("verdict".to_string(), Value::Str(String::new())),
             ("score".to_string(), Value::Int(0)),
+            ("confidence".to_string(), Value::Float(Float::from_int(0))),
             ("blocking".to_string(), Value::Bool(false)),
             ("spent".to_string(), Value::Duration(0)),
             ("tags".to_string(), Value::List(Vec::new())),
@@ -1536,7 +1542,7 @@ main = true
         let decl = v2_plugin_dir(
             tmp.path(),
             &answering(
-                r#"{"outcome":"finished","proto":2,"turns":2,"text":"LGTM — デプロイ ok\n  \"quoted\" second line","fields":{"verdict":"approve","score":-4,"spent":90000,"tags":["ünï","日本"],"lines":{"src/デプロイ.rs":12},"extra":{"nested":true}}}"#,
+                r#"{"outcome":"finished","proto":2,"turns":2,"text":"LGTM — デプロイ ok\n  \"quoted\" second line","fields":{"verdict":"approve","score":-4,"confidence":0.875,"spent":90000,"tags":["ünï","日本"],"lines":{"src/デプロイ.rs":12},"extra":{"nested":true}}}"#,
             ),
         );
         assert_eq!(
@@ -1552,6 +1558,10 @@ main = true
                 fields: v2_fields(&[
                     ("verdict", Value::Str("approve".into())),
                     ("score", Value::Int(-4)),
+                    (
+                        "confidence",
+                        Value::Float(Float::new(0.875).expect("finite")),
+                    ),
                     ("spent", Value::Duration(90_000)),
                     (
                         "tags",

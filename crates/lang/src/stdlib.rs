@@ -11,6 +11,7 @@ use crate::types::{ParamTy, Presence, SigParam, Signature, Type};
 #[derive(Debug, Clone, Copy)]
 enum StdTy {
     Int,
+    Float,
     Bool,
     Str,
     Duration,
@@ -40,6 +41,7 @@ impl StdTy {
     fn ty(self) -> Type {
         match self {
             StdTy::Int => Type::Int,
+            StdTy::Float => Type::Float,
             StdTy::Bool => Type::Bool,
             StdTy::Str => Type::String,
             StdTy::Duration => Type::Duration,
@@ -166,6 +168,8 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("m", StdTy::AnyMap), pos("key", StdTy::Str)],
         None,
     ),
+    fun(None, "int", &[pos("x", StdTy::Float)], Some(StdTy::Int)),
+    fun(None, "float", &[pos("x", StdTy::Int)], Some(StdTy::Float)),
     // §14.2
     fun(
         Some("fs"),
