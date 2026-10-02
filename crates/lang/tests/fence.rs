@@ -390,9 +390,9 @@ fn a_tokenize_answer_tiles_the_source() {
             "plain",
             "structure",
             "plain",
-            "literal",
+            "string",
             "deferred",
-            "literal",
+            "string",
             "plain",
             "aside",
             "plain"

@@ -39,7 +39,7 @@ fn assert_tiles(src: &str) {
 
 /// A realistic source with every construct the grammar paints, and the ones it trips on:
 /// a shebang, a nested block comment over lines, a plugin import, a templated declaration,
-/// kinds, durations, a backtick prompt with wide glyphs and an interpolation holding a
+/// kinds, numbers and durations, a backtick prompt with wide glyphs and an interpolation holding a
 /// string, a `$` line with an interpolation, an escape and a continuation, and keywords used
 /// as words.
 const SOURCE: &str = r##"#!/usr/bin/env afkd
@@ -71,6 +71,7 @@ nightly :: service(kanban.board) {
     with sandbox(repo_only) { sh("ls") }
     for i in 0..<len(hooks) { sleep(1s) }
     x := self.name ?? "1.5"
+    ratio := 0.92
     return true
   }
 }
@@ -88,7 +89,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("\"@acme/kanban\"", 0, Identity),
         ("as", 0, Plain),
         ("board", 0, Plain),
-        ("\"shared/agents\"", 0, Literal),
+        ("\"shared/agents\"", 0, String),
         ("RETRIES", 0, Identity),
         ("::", 0, Structure),
         ("3", 0, Literal),
@@ -101,7 +102,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("agent", 1, Structure),
         ("claude", 0, Identity),
         ("model", 0, Plain),
-        ("\"opus\"", 0, Literal),
+        ("\"opus\"", 0, String),
         ("sandbox", 0, Structure),
         ("nightly", 1, Identity),
         ("service", 0, Structure),
@@ -114,19 +115,19 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("Run", 0, Identity),
         (":=", 0, Structure),
         ("<-", 0, Structure),
-        ("Build ", 0, Literal),
-        ("日本語 ✓", 0, Literal),
+        ("Build ", 0, String),
+        ("日本語 ✓", 0, String),
         ("#{run.id}", 0, Deferred),
-        ("\"notes.md\"", 0, Literal),
-        ("\"none\"", 0, Literal),
+        ("\"notes.md\"", 0, String),
+        ("\"none\"", 0, String),
         ("$", 0, Structure),
         ("cargo build --release", 0, Deferred),
         ("#{run.id}", 1, Deferred),
-        ("##{", 0, Literal),
+        ("##{", 0, String),
         ("&& echo done", 0, Deferred),
         ("if", 0, Structure),
         ("fail", 0, Structure),
-        ("\"build failed: ", 0, Literal),
+        ("\"build failed: ", 0, String),
         ("#{reply.error}", 0, Deferred),
         ("daemon", 0, Identity),
         ("set_slots", 0, Plain),
@@ -143,7 +144,8 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("1s", 0, Literal),
         ("self", 0, Structure),
         ("??", 1, Structure),
-        ("\"1.5\"", 0, Literal),
+        ("\"1.5\"", 0, String),
+        ("0.92", 0, Literal),
         ("return", 0, Structure),
         ("true", 0, Literal),
     ] {
@@ -170,9 +172,9 @@ fn a_piece_is_cut_where_a_token_or_its_role_ends() {
             (" ", Role::Plain),
             ("::", Role::Structure),
             (" ", Role::Plain),
-            ("\"a ", Role::Literal),
+            ("\"a ", Role::String),
             ("#{b}", Role::Deferred),
-            (" c\"", Role::Literal),
+            (" c\"", Role::String),
             (" ", Role::Plain),
             ("// ✓", Role::Aside),
             ("\n", Role::Plain),
@@ -186,6 +188,7 @@ fn a_piece_is_cut_where_a_token_or_its_role_ends() {
             "aside",
             "structure",
             "identity",
+            "string",
             "literal",
             "deferred",
             "plain"

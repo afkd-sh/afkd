@@ -1,9 +1,10 @@
 //!
 //! It transcribes the grammar's rules in the grammar's precedence order:
 //! - comments and a line-1 `#!` are the aside;
-//! - strings, backtick strings, numbers, durations and `true`/`false` are literals, and
-//!   a `##{` escape on a `$` line too;
-//! - a `#{…}` interpolation (a string inside it a literal again) and the raw rest of a
+//! - strings and backtick strings, with their escapes, are strings, and a `##{` escape on
+//!   a `$` line too;
+//! - numbers, durations and `true`/`false` are literals;
+//! - a `#{…}` interpolation (a string inside it a string again) and the raw rest of a
 //!   `$` line are deferred, the `$` itself structure;
 //! - keywords, `self`, `::`, `:=`, `<-`, `??`, `->` and the definition kinds `agent`,
 //!   `sandbox`, `queue`, `service`, `daemon` are structure;
@@ -28,7 +29,9 @@ pub enum Role {
     Structure,
     /// A name, and the classes it names.
     Identity,
-    /// A value: in a config the values are the content.
+    /// A string or a backtick string, and its escapes: text written as is.
+    String,
+    /// A number, a duration, `true`/`false`.
     Literal,
     /// Resolved at run time or handed on: an interpolation, a `$` line.
     Deferred,
@@ -38,21 +41,23 @@ pub enum Role {
 
 impl Role {
     /// Every role.
-    pub const ALL: [Role; 6] = [
+    pub const ALL: [Role; 7] = [
         Role::Aside,
         Role::Structure,
         Role::Identity,
+        Role::String,
         Role::Literal,
         Role::Deferred,
         Role::Plain,
     ];
 
-    /// The role's name: the theme's for the five, `plain` for its ink.
+    /// The role's name: the theme's for the six, `plain` for its ink.
     pub fn as_str(self) -> &'static str {
         match self {
             Role::Aside => "aside",
             Role::Structure => "structure",
             Role::Identity => "identity",
+            Role::String => "string",
             Role::Literal => "literal",
             Role::Deferred => "deferred",
             Role::Plain => "plain",
@@ -80,7 +85,7 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
     for (index, token) in tokens.iter().enumerate() {
         match &token.kind {
             TokenKind::Str(segments) | TokenKind::Fenced(segments) => {
-                paint.span(token.span, Role::Literal);
+                paint.span(token.span, Role::String);
                 paint.interpolations(segments);
             }
             TokenKind::Shell(segments) => paint.shell(token.span, segments),
@@ -191,7 +196,7 @@ impl<'a> Painter<'a> {
         self.cuts[end] = true;
     }
 
-    /// Paints each `#{…}` of `segments` deferred, and each string inside one a literal.
+    /// Paints each `#{…}` of `segments` deferred, and each string inside one a string.
     fn interpolations(&mut self, segments: &[Segment]) {
         for segment in segments {
             let Segment::Interp(interp) = segment else {
@@ -200,7 +205,7 @@ impl<'a> Painter<'a> {
             self.span(interp.span, Role::Deferred);
             for token in &interp.tokens {
                 if let TokenKind::Str(inner) | TokenKind::Fenced(inner) = &token.kind {
-                    self.span(token.span, Role::Literal);
+                    self.span(token.span, Role::String);
                     self.interpolations(inner);
                 }
             }
@@ -208,7 +213,7 @@ impl<'a> Painter<'a> {
     }
 
     /// Paints a `$` line spanning `span`: the `$` structure, the rest deferred, a `##{`
-    /// escape in it a literal.
+    /// escape in it a string.
     fn shell(&mut self, span: Span, segments: &[Segment]) {
         let body = Span::new(span.start + 1, span.end.max(span.start + 1));
         self.span(Span::new(span.start, span.start + 1), Role::Structure);
@@ -217,7 +222,7 @@ impl<'a> Painter<'a> {
         let escapes: Vec<usize> = text.match_indices("##{").map(|(at, _)| at).collect();
         for at in escapes {
             let start = body.start + at;
-            self.span(Span::new(start, start + 3), Role::Literal);
+            self.span(Span::new(start, start + 3), Role::String);
         }
         self.interpolations(segments);
     }
