@@ -614,7 +614,7 @@ fn queue_of_an_unknown_lane_is_refused_and_mints_no_lane() {
     );
     assert_eq!(out, "", "a refusal says nothing on stdout");
     assert_eq!(
-        err, "afkd queue: There is no queue `nosuchlane`",
+        err, "afkd queue: Queue nosuchlane does not exist",
         "the daemon's own refusal text, prefixed as a statement about the invocation"
     );
 

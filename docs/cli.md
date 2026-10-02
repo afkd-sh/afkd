@@ -497,14 +497,14 @@ It prints the one line the dashboard footer flashes, and the exit code says
 whether the new config is **live**. A clean apply is `0`:
 
 ```text
-Config reloaded: 1 added (parked), 1 orphaned
+Config reloaded · 1 added, 1 orphaned
 ```
 
 A config that did not build is `1`, on stderr, with the loader's own diagnostic —
 and the previous config keeps running:
 
 ```text
-Reload failed: unknown property in service block: bogus_key (line 4) - previous config still active
+Reload failed · unknown property in service block: bogus_key (line 4) · previous config still active
 ```
 
 A config that loads with warnings has them printed on stderr, one line apiece,
@@ -521,7 +521,7 @@ afkd reload || { echo "config did not load; the old one is still running" >&2; e
 ```
 
 A reload that changes nothing is not a failure — it exits `0` and says so
-(`Config reloaded (no changes)`). A daemon that is draining refuses the reload
+(`Config reloaded · no changes`). A daemon that is draining refuses the reload
 and the verb exits `1` naming the shutdown, as it does for every other verb.
 
 Reloading is otherwise unchanged: added services arrive **parked** (a `start`

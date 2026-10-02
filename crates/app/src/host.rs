@@ -2591,7 +2591,7 @@ fn handle_connection(
                                     let refusal: Arc<str> = format!(
                                         "{}\n",
                                         proto::to_line(&Frame::Meta(Meta::Error {
-                                            message: format!("There is no queue `{queue}`"),
+                                            message: format!("Queue {queue} does not exist"),
                                         }))
                                     )
                                     .into();
@@ -4107,7 +4107,7 @@ mod tests {
             ..service_state_seed("web")
         };
         host.broadcast_reload_result(
-            "Config reloaded: 1 added".to_string(),
+            "Config reloaded · 1 added".to_string(),
             vec![readded.clone()],
             Vec::new(),
             Vec::new(),
@@ -4156,7 +4156,7 @@ mod tests {
 
         host.broadcast_reload(
             ReloadOutcome::Failed,
-            "Reload failed: unclosed block opened at line 1 - previous config still active"
+            "Reload failed · unclosed block opened at line 1 · previous config still active"
                 .to_string(),
             Vec::new(),
         );
@@ -4165,7 +4165,7 @@ mod tests {
                 client.read::<Frame>(),
                 Frame::Meta(Meta::reloaded(
                     ReloadOutcome::Failed,
-                    "Reload failed: unclosed block opened at line 1 - previous config still active"
+                    "Reload failed · unclosed block opened at line 1 · previous config still active"
                         .into()
                 )),
                 "the relay carries the caller's outcome, not one of its own"
@@ -4538,7 +4538,7 @@ mod tests {
             .map(|n| (*n).to_string())
             .collect();
         host.broadcast_reload_result(
-            "Config reloaded: 1 added (parked), 1 orphaned".to_string(),
+            "Config reloaded · 1 added, 1 orphaned".to_string(),
             vec![added],
             Vec::new(),
             vec!["older::chore".into()],
@@ -5710,7 +5710,7 @@ mod tests {
             inner.last_activity_at.insert("worker".into(), rewound(5));
         }
         host.broadcast_reload_result(
-            "Config reloaded: 1 dropped".to_string(),
+            "Config reloaded · 1 removed".to_string(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -8269,7 +8269,7 @@ mod tests {
         assert_eq!(
             asker.read::<Frame>(),
             Frame::Meta(Meta::Error {
-                message: "There is no queue `ops::ghost`".into(),
+                message: "Queue ops::ghost does not exist".into(),
             })
         );
         assert!(

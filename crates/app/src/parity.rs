@@ -1508,7 +1508,7 @@ fn a_stop_edge_drop_folds_like_a_reload_drop_on_both_surfaces() {
         service: STOPPED_ORPHAN.to_string(),
     }));
     let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
-        message: "Config reloaded (1 change(s) applied)".into(),
+        message: "Config reloaded · 1 removed".into(),
         outcome: ReloadOutcome::Applied,
         added: Vec::new(),
         changed: Vec::new(),
@@ -1611,7 +1611,7 @@ fn a_pool_spawn_folds_like_a_reload_add_on_both_surfaces() {
         order: order.clone(),
     }));
     let (reload, _) = fold(Frame::Meta(Meta::Reloaded {
-        message: "Config reloaded: 1 added (parked)".into(),
+        message: "Config reloaded · 1 added".into(),
         outcome: ReloadOutcome::Applied,
         added: vec![copy.clone()],
         changed: Vec::new(),
@@ -2242,7 +2242,7 @@ fn the_local_and_remote_status_reports_render_one_document_the_same_way() {
 ///   name shared across two groups), and its summary names five non-zero verdicts. It also
 ///   carries the loaded config's [`reload_warnings`], which neither surface may let into the
 ///   verdict line.
-/// - `Failed` carries the loader's own single-line fault inside the `Reload failed: … -
+/// - `Failed` carries the loader's own single-line fault inside the `Reload failed · … ·
 ///   previous config still active` sentence, with **no** verdicts and no warnings — which is
 ///   the shape that used to be indistinguishable on the wire from the no-change reload.
 /// - `Unknown` is an **older** daemon's applied reload: the verdicts and the success-shaped
@@ -2260,13 +2260,13 @@ pub(crate) fn reload_fixture(outcome: ReloadOutcome) -> (Frame, String) {
     };
     let message = match outcome {
         ReloadOutcome::Failed => {
-            "Reload failed: unknown property in service block: bogus_key (line 4) \
-             - previous config still active"
+            "Reload failed · unknown property in service block: bogus_key (line 4) \
+             · previous config still active"
         }
         // The same success-shaped summary for both the honest apply and the older daemon's
         // silent one: what separates them is the outcome field, never the prose.
         ReloadOutcome::Applied | ReloadOutcome::Unknown => {
-            "Config reloaded: 1 added (parked), 1 changed, 1 removed, 1 orphaned, 1 adopted"
+            "Config reloaded · 1 added, 1 changed, 1 removed, 1 orphaned, 1 adopted"
         }
     }
     .to_string();
@@ -2340,7 +2340,9 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
     // Criterion 17: `afkd reload`'s contract is that a script reads the one-line outcome the
     // dashboard footer flashes — so the two are read off the *same* frame, through each
     // surface's own real code path (`apply_frame` → `flash_message` for the footer,
-    // `reloadclient::classify` for the verb), and compared to each other.
+    // `reloadclient::classify` for the verb), and compared to each other. The footer's line
+    // is the script's sentence behind the status line's class glyph, so the comparison goes
+    // through the one renderer that adds it (`Notice::text`) rather than a hand-typed `✕ `.
     use afkd_engine::log::LogSink;
     use std::collections::HashMap;
     use std::sync::Arc;
@@ -2358,9 +2360,19 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
 
         let (report, _) = crate::reloadclient::classify(&frame, ENDPOINT)
             .expect("a reload frame resolves the command");
+        let rendered = afkd_tui::Notice::Reload {
+            message: report.line.clone(),
+            failed: !report.ok,
+        }
+        .text();
         assert_eq!(
-            report.line, flashed,
+            rendered, flashed,
             "the {outcome:?} reload reads differently to a script than to the footer"
+        );
+        assert_eq!(
+            flashed.starts_with("✕ "),
+            outcome == ReloadOutcome::Failed,
+            "only a failed reload is a refusal on the status line: {flashed:?}"
         );
         // Not vacuous on either side: both really carry the daemon's own sentence, and the
         // bit the two surfaces *do* differ on is the exit code — which only the verb has.
@@ -2386,8 +2398,9 @@ fn the_reload_line_a_script_prints_equals_the_one_the_footer_flashes() {
     crate::top::apply_frame(frame.clone(), &mut model, &sink_for, &mut sinks);
     assert_eq!(
         model.flash_message(now),
-        Some(message.as_str()),
-        "the footer flashes an older daemon's prose exactly as it always did"
+        Some(message.clone()),
+        "the footer flashes an older daemon's prose exactly as it always did, claiming it \
+         neither a success nor a refusal"
     );
     let (report, _) = crate::reloadclient::classify(&frame, ENDPOINT)
         .expect("a reload frame resolves the command");

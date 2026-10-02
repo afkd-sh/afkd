@@ -2523,8 +2523,10 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 ///
 /// 1. **filter-typing** (`Filter::Typing`): the filter prompt, e.g. `/ filter: dep_`
 ///    — so the user sees what they are typing and that a filter is on.
-/// 2. **transient flash** (`model.flash_message(now)`): a live one-line message (a reload
-///    summary, a parse/refusal error). It sits at the
+/// 2. **transient flash** (`model.flash_message(now)`): a live one-line
+///    [`Notice`](crate::notice::Notice) (an ack, a refusal, a reload verdict), composed by
+///    [`legend::flash_footer`](crate::legend::flash_footer) exactly as the run
+///    and info views compose theirs. It sits at the
 ///    contextual level — it replaces the contextual footer but loses to the live
 ///    filter-typing prompt. A flash auto-expires, at which point the
 ///    footer reverts to the byte-for-byte same contextual string below.
@@ -2586,7 +2588,7 @@ fn footer(
     // Precedence 2 — a live transient flash replaces the contextual footer. Placed before
     // the contextual build so expiry reverts to the byte-for-byte same contextual footer.
     if let Some(msg) = model.flash_message(now) {
-        return vec![Hint::bare(msg.to_string())];
+        return crate::legend::flash_footer(&msg);
     }
     // Off / Active: the contextual footer, with a compact Esc-clear affordance when
     // Active (kept short to stay near the 74-col target frame). The affordance is a glued
@@ -3033,6 +3035,7 @@ mod tests {
     use crate::keys::testkit::{assert_no_literal_key_survives, keymap_of, stock, total_rebind};
     use crate::model::testkit::queue_board;
     use crate::model::CardModel;
+    use crate::notice::Notice;
     use std::time::Duration;
     use unicode_width::UnicodeWidthStr;
 
@@ -8575,9 +8578,16 @@ mod tests {
     fn a_flash_shows_in_the_footer_without_flipping_the_header() {
         let mut m = model();
         let t0 = m.started;
-        m.flash("refused: bad sandbox", t0);
+        let refused = Notice::Reload {
+            message: "sandbox `bwrap` is not executable · previous config still active".into(),
+            failed: true,
+        };
+        m.flash(refused, t0);
         let v = view(&m, t0);
-        assert_eq!(v.footer_text(), "refused: bad sandbox");
+        assert_eq!(
+            v.footer_text(),
+            "✕ sandbox `bwrap` is not executable · previous config still active"
+        );
         // A transient flash does NOT flip the header to stopped — the run-state is
         // explicit (`Running`), not inferred from a flash.
         assert_eq!(v.header.state_word, "Running");
@@ -8585,16 +8595,12 @@ mod tests {
 
     #[test]
     fn flash_replaces_then_reverts_to_the_exact_footer() {
-        // Run over every kind of message that reaches this channel: the daemon's reload
-        // summary, and the client's operator ack for the two keys that fold no optimistic
-        // edge (`afkd top`'s `ack_flash` — `[t]`/`[r]`), including a wide-glyph namespaced
-        // service name and the plural fan-out form.
-        for message in [
-            "Config unchanged",
-            "Run sent to lunchbox::デプロイ",
-            "Restarting lunchbox::デプロイ",
-            "Run sent to 3 services",
-        ] {
+        // Run over every line shape that reaches this channel — the notice census: every
+        // ack, report and refusal, with wide-glyph and combining-mark names, the plural
+        // fan-out and the daemon's own multi-clause prose.
+        for notice in crate::notice::census() {
+            let message = notice.text();
+            let message = message.as_str();
             let mut m = model();
             let t0 = m.started;
             // The baseline is the *same* model with no flash set, read at the **same** instant
@@ -8602,7 +8608,7 @@ mod tests {
             // that expiry leaves nothing of the flash behind, not that a hand-typed contextual
             // footer still matches.
             let unflashed = m.clone();
-            m.flash(message, t0);
+            m.flash(notice, t0);
             // Live for the whole window, reverting byte-for-byte at the boundary (A3/A4).
             assert_eq!(view(&m, t0).footer_text(), message);
             assert_eq!(
@@ -8625,15 +8631,31 @@ mod tests {
     fn a_new_flash_resets_the_timer() {
         let mut m = model();
         let t0 = m.started;
-        m.flash("first", t0);
+        m.flash(Notice::Ack(crate::notice::Ack::Reload), t0);
         let t1 = t0 + Duration::from_secs(2);
-        m.flash("second", t1);
+        let verdict = Notice::Reload {
+            message: "Config reloaded · 2 changed".into(),
+            failed: false,
+        };
+        m.flash(verdict, t1);
         // Past the first post's window, but inside the second's, the second is live (A5).
         assert_eq!(
             view(&m, t0 + crate::model::FLASH_TIMEOUT).footer_text(),
-            "second"
+            "Config reloaded · 2 changed"
         );
     }
+
+    /// The flash the precedence tests post: a refusal naming a wide-glyph service, as a gated
+    /// `s` would post it.
+    fn a_flash() -> Notice {
+        Notice::Refused(crate::notice::Refusal::CardState {
+            service: "lunchbox::デプロイ".into(),
+            badge: Badge::Idle,
+        })
+    }
+
+    /// [`a_flash`]'s line.
+    const A_FLASH: &str = "✕ lunchbox::デプロイ is idle";
 
     #[test]
     fn flash_loses_to_typing() {
@@ -8641,16 +8663,16 @@ mod tests {
         // filter-typing prompt. A drain no longer owns a precedence level of its own, so a
         // flash raised on the way into one still owns the line.
         let mut m = model();
-        m.flash("a flash", m.started);
+        m.flash(a_flash(), m.started);
         m.begin_quitting(m.started);
         assert_eq!(
             view(&m, m.started).footer_text(),
-            "a flash",
+            A_FLASH,
             "a flash still beats the quitting contextual footer"
         );
 
         let mut m = model();
-        m.flash("a flash", m.started);
+        m.flash(a_flash(), m.started);
         m.apply_intent(crate::model::UiIntent::FilterBegin);
         for c in "dep".chars() {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
@@ -9334,7 +9356,7 @@ mod tests {
         // Precedence (slice 5), now three levels deep: filter-typing > transient flash >
         // normal contextual. Quitting owns no level — the drain is the header's report.
         let mut m = model();
-        m.flash("a flash", m.started);
+        m.flash(a_flash(), m.started);
         m.apply_intent(crate::model::UiIntent::FilterBegin);
         for c in "dep".chars() {
             m.apply_intent(crate::model::UiIntent::FilterPush(c));
@@ -9348,14 +9370,14 @@ mod tests {
         m.apply_intent(crate::model::UiIntent::FilterConfirm);
         assert_eq!(
             view(&m, m.started).footer_text(),
-            "a flash",
+            A_FLASH,
             "a flash beats the contextual footer"
         );
 
         // Quitting changes none of that: with a live flash the flash still owns the footer,
         // and once it expires the contextual legend returns rather than a drain banner.
         m.begin_quitting(m.started);
-        assert_eq!(view(&m, m.started).footer_text(), "a flash");
+        assert_eq!(view(&m, m.started).footer_text(), A_FLASH);
         let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT);
         let ft = expired.footer_text();
         assert!(

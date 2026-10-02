@@ -50,6 +50,7 @@ use crate::layout::{
 use crate::legend::{self, Hint};
 use crate::logview::{log_view, LogView, Scrollbar};
 use crate::model::{Badge, ConfirmVerb, DashboardModel, Pane, RunState, UiIntent, SEP};
+use crate::notice::Verb;
 use crate::palette::{Hue, Palette};
 use crate::tracetree::NodeStatus;
 use crate::treeview::{
@@ -905,13 +906,8 @@ impl Shell {
         let Some(focus) = model.run_focus() else {
             return self.draw_list(model, now, civil);
         };
-        // One focus-aware footer: the **focused** pane's follow state lights its `f ●/○`.
-        let following = match focus {
-            Pane::Tree => model.ui.tree_scroll().is_following(),
-            Pane::Log => model.ui.log_scroll().is_following(),
-        };
         let keys = Keys::from(&self.keymap);
-        let footer = treeview::split_footer(focus, following, keys);
+        let footer = run_footer(model, focus, now, keys);
         let footer_h = footer_rows(&footer, size.width, size.height).len() as u16;
 
         // The three bands' geometry, computed once from the terminal size (which equals
@@ -1689,6 +1685,18 @@ struct SplitGeometry {
     log_content_w: usize,
 }
 
+/// The combined run view's footer as [`Shell::draw_split`] composes it: the **focused**
+/// pane's follow state lights its `f ●/○`, and a live flash replaces the whole footer for its
+/// window, exactly as it does on the list ([`treeview::split_footer`]). One fn, so the render
+/// tests read the footer through the same wiring the shell paints with.
+fn run_footer(model: &DashboardModel, focus: Pane, now: Instant, keys: Keys<'_>) -> Vec<Hint> {
+    let following = match focus {
+        Pane::Tree => model.ui.tree_scroll().is_following(),
+        Pane::Log => model.ui.log_scroll().is_following(),
+    };
+    treeview::split_footer(focus, following, model.flash_message(now).as_deref(), keys)
+}
+
 /// Lay the combined run view out into its bands (ADR-0071/ADR-0076): header · the one shown
 /// pane · footer. **Pure** — a `ratatui` `Layout` over the given `area`, unit-tested without a
 /// terminal (the run view's geometry twin of [`tree_content_width`]).
@@ -2349,10 +2357,16 @@ fn render_overlays(
                 // service stays poisoned until that thread finishes on its own, and only then
                 // reclaims. Both halves are present so a future edit that drops either
                 // honesty half fails the render test.
+                // The `{Verb} {count} {noun}` shape off the one `Verb` table the footer's
+                // `Force-stopping 2 stuck services` ack reads, so the two cannot drift.
+                let verb = pending.verb.verb();
                 let count = pending.targets.len();
-                let noun = if count == 1 { "service" } else { "services" };
                 let mut lines: Vec<Line> = vec![
-                    Line::from(format!("Force-stop {count} stuck {noun}?")),
+                    Line::from(format!(
+                        "{} {count} {}?",
+                        verb.imperative(),
+                        verb.noun(count)
+                    )),
                     Line::from(""),
                 ];
                 for name in &pending.targets {
@@ -2375,42 +2389,18 @@ fn render_overlays(
             }
             // The four operator fan-out gates (`t`/`s`/`x`/`r` over >1 member) share one body —
             // same title shape, same capped list, same skipped line — so the verb only picks
-            // its two words and the four modals cannot drift apart.
-            ConfirmVerb::Run { skipped } => fanout_confirm_modal(
+            // its words, off the one `Verb` table the footer's ack reads, and the four modals
+            // cannot drift apart.
+            ConfirmVerb::Run { skipped }
+            | ConfirmVerb::Start { skipped }
+            | ConfirmVerb::Stop { skipped }
+            | ConfirmVerb::Restart { skipped } => fanout_confirm_modal(
                 model,
                 keys,
                 palette,
                 &pending.targets,
                 *skipped,
-                "Run",
-                "run",
-            ),
-            ConfirmVerb::Start { skipped } => fanout_confirm_modal(
-                model,
-                keys,
-                palette,
-                &pending.targets,
-                *skipped,
-                "Start",
-                "start",
-            ),
-            ConfirmVerb::Stop { skipped } => fanout_confirm_modal(
-                model,
-                keys,
-                palette,
-                &pending.targets,
-                *skipped,
-                "Stop",
-                "stop",
-            ),
-            ConfirmVerb::Restart { skipped } => fanout_confirm_modal(
-                model,
-                keys,
-                palette,
-                &pending.targets,
-                *skipped,
-                "Restart",
-                "restart",
+                pending.verb.verb(),
             ),
         };
         render_popup(frame, &title, lines, palette);
@@ -2452,8 +2442,8 @@ fn confirm_hints(keys: Keys<'_>, accept_label: &str) -> Vec<Hint> {
 /// `NAME_CAP` names + a `… and N more` tail (the cap must live in the content, not be left
 /// to `Paragraph` clipping), a bare `N skipped` line when some selected members were
 /// ineligible so the shorter list doesn't read as a bug, and the `y <verb> / n cancel`
-/// legend. `verb` is the sentence-cased title word; `accept` the lower-case one the hint
-/// uses. The body opens and closes on **content**: the blank row inside each border belongs
+/// legend. `verb` spells both: its sentence-cased [`imperative`](Verb::imperative) titles,
+/// its lower-case [`infinitive`](Verb::infinitive) labels the hint. The body opens and closes on **content**: the blank row inside each border belongs
 /// to [`render_popup`]'s `Padding`, never to a call site.
 ///
 /// The title carries the **question mark** because the modal is a gate and the title is its
@@ -2467,12 +2457,10 @@ fn fanout_confirm_modal<'a>(
     palette: Palette,
     targets: &'a [String],
     skipped: usize,
-    verb: &str,
-    accept: &str,
+    verb: Verb,
 ) -> (std::borrow::Cow<'a, str>, Vec<Line<'a>>) {
     const NAME_CAP: usize = 10;
     let count = targets.len();
-    let noun = if count == 1 { "service" } else { "services" };
     let mut lines: Vec<Line> = Vec::new();
     for name in targets.iter().take(NAME_CAP) {
         lines.push(confirm_target_line(model, name));
@@ -2486,11 +2474,14 @@ fn fanout_confirm_modal<'a>(
     }
     lines.push(Line::from(""));
     lines.push(hint_line(
-        &confirm_hints(keys, accept),
+        &confirm_hints(keys, verb.infinitive()),
         Style::default(),
         palette,
     ));
-    (format!("{verb} {count} {noun}?").into(), lines)
+    (
+        format!("{} {count} {}?", verb.imperative(), verb.noun(count)).into(),
+        lines,
+    )
 }
 
 /// Render the `?` help overlay legend: each [`Hint`] is one aligned row — the `Key`/`Note`
@@ -6215,7 +6206,7 @@ mod tests {
         unmatched.apply_intent(crate::model::UiIntent::FilterConfirm);
         footers.push(crate::layout::list_view(&unmatched, unmatched.started, stock()).footer);
         for focus in [Pane::Tree, Pane::Log] {
-            footers.push(treeview::split_footer(focus, true, stock()));
+            footers.push(treeview::split_footer(focus, true, None, stock()));
         }
         for footer in &footers {
             for h in [6u16, 7, 8, 24, 40] {
@@ -6425,7 +6416,7 @@ mod tests {
         // of that header row (`the_confirmed_filter_needle_is_the_grids_header_row`).
         let (w, h) = (80u16, 24u16);
         for focus in [Pane::Tree, Pane::Log] {
-            let footer = treeview::split_footer(focus, true, stock());
+            let footer = treeview::split_footer(focus, true, None, stock());
             let rows = footer_rows(&footer, w, h);
             assert_eq!(
                 rows,
@@ -7837,7 +7828,7 @@ mod tests {
         // AC "applies to the run view": the log-focus split footer wraps at 80 cols with
         // `q quit` still visible on some row (the wrap keeps every `keys label` hint intact).
         let (w, h) = (80u16, 24u16);
-        let footer = treeview::split_footer(Pane::Log, true, stock());
+        let footer = treeview::split_footer(Pane::Log, true, None, stock());
         let rows = footer_rows(&footer, w, h);
         assert!(
             rows.len() >= 2,
@@ -14282,6 +14273,7 @@ mod tests {
             crate::legend::render_text(&treeview::split_footer(
                 Pane::Tree,
                 m.ui.tree_scroll().is_following(),
+                None,
                 stock(),
             ))
         };
@@ -17000,20 +16992,32 @@ mod tests {
         m
     }
 
-    /// The run view's `focus`-aware footer for `m` — the one [`Shell::draw_split`] composes,
-    /// so a test's geometry and its needles read the same source the render does.
-    fn run_footer_of(m: &crate::model::DashboardModel) -> Vec<Hint> {
+    /// The run view's `focus`-aware footer for `m` as of `now` — [`run_footer`], the one
+    /// [`Shell::draw_split`] composes, so a test's geometry and its needles read the same
+    /// source the render does.
+    fn run_footer_at(m: &crate::model::DashboardModel, now: Instant) -> Vec<Hint> {
         let focus = m.run_focus().expect("the run view is open");
-        let following = match focus {
-            Pane::Tree => m.ui.tree_scroll().is_following(),
-            Pane::Log => m.ui.log_scroll().is_following(),
-        };
-        treeview::split_footer(focus, following, stock())
+        run_footer(m, focus, now, stock())
+    }
+
+    /// [`run_footer_at`] now — the footer of a model with no flash posted.
+    fn run_footer_of(m: &crate::model::DashboardModel) -> Vec<Hint> {
+        run_footer_at(m, Instant::now())
     }
 
     /// The bands [`render_split_buf`] draws into at `w`×`h` — the shown pane owns the body.
     fn split_geom(m: &crate::model::DashboardModel, w: u16, h: u16) -> SplitGeometry {
-        let footer_h = footer_rows(&run_footer_of(m), w, h).len() as u16;
+        split_geom_at(m, Instant::now(), w, h)
+    }
+
+    /// [`split_geom`] as of `now`, whose live flash (if any) sizes the footer band.
+    fn split_geom_at(
+        m: &crate::model::DashboardModel,
+        now: Instant,
+        w: u16,
+        h: u16,
+    ) -> SplitGeometry {
+        let footer_h = footer_rows(&run_footer_at(m, now), w, h).len() as u16;
         split_geometry(
             Rect::new(0, 0, w, h),
             footer_h,
@@ -17029,15 +17033,26 @@ mod tests {
         h: u16,
         palette: Palette,
     ) -> Terminal<ratatui::backend::TestBackend> {
+        render_split_buf_at(m, Instant::now(), w, h, palette)
+    }
+
+    /// [`render_split_buf`] at a caller-chosen `now` — the clock [`run_footer`] reads a flash's
+    /// expiry against, threaded through the footer, the geometry and the log pane alike.
+    fn render_split_buf_at(
+        m: &crate::model::DashboardModel,
+        now: Instant,
+        w: u16,
+        h: u16,
+        palette: Palette,
+    ) -> Terminal<ratatui::backend::TestBackend> {
         use ratatui::backend::TestBackend;
         let mut m = m.clone();
         let focus = m.run_focus().expect("the run view is open");
-        let footer = run_footer_of(&m);
-        let geom = split_geom(&m, w, h);
+        let footer = run_footer_at(&m, now);
+        let geom = split_geom_at(&m, now, w, h);
         m.set_tree_viewport(geom.tree_body_h);
         m.set_log_viewport(geom.log_body_h);
         m.set_log_content_width(geom.log_content_w);
-        let now = Instant::now();
         let tree = treeview::tree_view(&m, geom.tree_body_h, tree_stamp(), geom.tree_content_w)
             .expect("a tree view");
         let log = log_view(&m, now, geom.log_body_h, geom.log_content_w).expect("a log view");
@@ -17049,6 +17064,269 @@ mod tests {
             .draw(|frame| render_split(frame, &header, &cols, &tree, &log, &footer, focus, palette))
             .unwrap();
         terminal
+    }
+
+    /// The model the status-line render tests drive: a namespaced wide-glyph card parked
+    /// `Stopped` (the one `s` arms) beside a second card, so a fan-out ack has two to count.
+    fn status_line_model() -> DashboardModel {
+        use crate::model::CardModel;
+        let mut m = DashboardModel::seed(
+            "afkd.conf",
+            Instant::now(),
+            vec![
+                CardModel::seed("lunchbox::デプロイ", "manual", false),
+                CardModel::seed("lunchbox::café_wörker", "manual", false),
+            ],
+        );
+        for card in &mut m.cards {
+            card.badge = Badge::Stopped;
+        }
+        m
+    }
+
+    /// The bottom row of a rendered buffer — the footer's last line, where a flash sits —
+    /// trimmed of the padding the row carries past the text.
+    fn bottom_row(buf: &ratatui::buffer::Buffer, w: u16, h: u16) -> String {
+        row_text(buf, h - 1, w).trim_end().to_string()
+    }
+
+    /// `line` as [`bottom_row`] reads it back: [`as_painted`]'s filler after each wide glyph,
+    /// trimmed like the row (a line ending on a wide glyph loses that filler too).
+    fn painted_line(line: &str) -> String {
+        as_painted(line).trim_end().to_string()
+    }
+
+    #[test]
+    fn every_silent_path_paints_its_line_on_the_bottom_row() {
+        // The four paths that used to say nothing — the `s`/`x`/force ack, a gated
+        // refusal, a `ControlNoOp` revert and the drain refusal — each paint a readable line,
+        // read off the **rendered** list view (`list_view` → `render_list`, the path
+        // `draw_list` paints), on a wide-glyph namespaced name. The acks and refusals are the
+        // `Notice`s `afkd top`'s `dispatch_commands` posts (pinned there); the `ControlNoOp`
+        // leg is driven through the reducer, not hand-flashed.
+        use crate::event::ServiceEvent;
+        use crate::notice::{Ack, Notice, Refusal, Verb};
+        let (w, h) = (120u16, 30u16);
+        let mut m = status_line_model();
+        let t0 = m.started;
+        let name = "lunchbox::デプロイ";
+        let painted = |m: &DashboardModel, at: Instant| {
+            bottom_row(
+                render_list_buf_at(m, at, w, h, Palette::Plain)
+                    .backend()
+                    .buffer(),
+                w,
+                h,
+            )
+        };
+
+        // (a) The acks: one service, then the force fan-out's qualified count.
+        m.flash(
+            Notice::Ack(Ack::Service {
+                verb: Verb::Stop,
+                service: name.into(),
+            }),
+            t0,
+        );
+        assert_eq!(painted(&m, t0), painted_line("Stopping lunchbox::デプロイ"));
+        m.flash(
+            Notice::Ack(Ack::Fanout {
+                verb: Verb::ForceStop,
+                count: 2,
+            }),
+            t0,
+        );
+        assert_eq!(painted(&m, t0), "Force-stopping 2 stuck services");
+
+        // (b) A gated refusal: `x` on the stopped card.
+        m.flash(
+            Notice::Refused(Refusal::CardState {
+                service: name.into(),
+                badge: Badge::Stopped,
+            }),
+            t0,
+        );
+        assert_eq!(
+            painted(&m, t0),
+            painted_line("✕ lunchbox::デプロイ is stopped")
+        );
+
+        // (c) `ControlNoOp` through the reducer: the optimistic `Starting` edge `s` folds,
+        // then the daemon's no-op takes it back and names the badge it restored…
+        let t1 = t0 + Duration::from_millis(40);
+        m.apply(
+            ServiceEvent::Starting {
+                service: name.into(),
+            },
+            t1,
+        );
+        m.apply(
+            ServiceEvent::ControlNoOp {
+                service: name.into(),
+            },
+            t1,
+        );
+        assert_eq!(m.cards[0].badge, Badge::Stopped, "the edge was taken back");
+        assert_eq!(
+            painted(&m, t1),
+            painted_line("✕ lunchbox::デプロイ is already stopped")
+        );
+        // …and a second no-op, with no edge left to revert, has no badge to name.
+        let t2 = t1 + Duration::from_millis(40);
+        m.apply(
+            ServiceEvent::ControlNoOp {
+                service: name.into(),
+            },
+            t2,
+        );
+        assert_eq!(
+            painted(&m, t2),
+            painted_line("✕ lunchbox::デプロイ has nothing to do")
+        );
+
+        // (d) The drain refusal.
+        m.flash(Notice::Refused(Refusal::Draining), t2);
+        assert_eq!(painted(&m, t2), "✕ The daemon is shutting down");
+        // Non-vacuity: once the window closes, the bottom row is the contextual legend again.
+        assert!(
+            !painted(&m, t2 + crate::model::FLASH_TIMEOUT).contains('✕'),
+            "an expired flash leaves the bottom row"
+        );
+    }
+
+    #[test]
+    fn a_flash_paints_and_expires_on_the_run_and_info_views() {
+        // A flash posted while the run view or the info view is on screen is painted in
+        // that view's footer and expires there on the list's 4 s clock. The run view renders
+        // through `run_footer` (what `draw_split` calls); the info view through `info_view` +
+        // `render_info` (what `draw_info` calls). At the boundary the bottom row equals an
+        // unflashed clone's at the same instant — the contextual legend, byte for byte.
+        use crate::notice::{Ack, Notice, Refusal, Verb};
+        let notices = [
+            Notice::Ack(Ack::Service {
+                verb: Verb::Restart,
+                service: "lunchbox::デプロイ".into(),
+            }),
+            Notice::Refused(Refusal::NothingToDo {
+                service: "lunchbox::café_wörker".into(),
+            }),
+        ];
+        let timeout = crate::model::FLASH_TIMEOUT;
+        for notice in notices {
+            let line = painted_line(&notice.text());
+
+            // --- The run view, at a size where the line fits one row. ---
+            let (w, h) = (120u16, 40u16);
+            let run = split_fixture(Pane::Log);
+            let t0 = Instant::now();
+            let mut flashed = run.clone();
+            flashed.flash(notice.clone(), t0);
+            let at = |m: &DashboardModel, t: Instant| {
+                bottom_row(
+                    render_split_buf_at(m, t, w, h, Palette::Plain)
+                        .backend()
+                        .buffer(),
+                    w,
+                    h,
+                )
+            };
+            assert_eq!(at(&flashed, t0), line, "run view, at the post");
+            assert_eq!(
+                at(&flashed, t0 + timeout - Duration::from_millis(1)),
+                line,
+                "run view, the last instant of the window"
+            );
+            let expired = at(&flashed, t0 + timeout);
+            assert_eq!(expired, at(&run, t0 + timeout), "run view, expired");
+            assert_ne!(expired, line);
+
+            // --- The info view. ---
+            let (w, h) = (160u16, 30u16);
+            let mut info = status_line_model();
+            info.apply_intent(UiIntent::InfoToggle);
+            let mut flashed = info.clone();
+            flashed.flash(notice.clone(), t0);
+            let at = |m: &DashboardModel, t: Instant| {
+                let view = info_view(m, t, stock()).expect("the info view is open");
+                let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+                terminal
+                    .draw(|frame| render_info(frame, &view, Palette::Plain))
+                    .unwrap();
+                bottom_row(terminal.backend().buffer(), w, h)
+            };
+            assert_eq!(at(&flashed, t0), line, "info view, at the post");
+            assert_eq!(
+                at(&flashed, t0 + timeout - Duration::from_millis(1)),
+                line,
+                "info view, the last instant of the window"
+            );
+            let expired = at(&flashed, t0 + timeout);
+            assert_eq!(expired, at(&info, t0 + timeout), "info view, expired");
+            assert_ne!(expired, line);
+        }
+    }
+
+    #[test]
+    fn a_flash_composes_one_footer_on_all_three_views() {
+        // Parity: the list, run and info views read **one** value for a live flash — the
+        // shared `legend::flash_footer` over the notice's text — across the whole notice
+        // census, rather than three hand-written expectations that could drift apart.
+        let t0 = Instant::now();
+        for notice in crate::notice::census() {
+            let want = legend::flash_footer(&notice.text());
+
+            let mut list = status_line_model();
+            list.flash(notice.clone(), t0);
+            assert_eq!(
+                list_view(&list, t0, stock()).footer,
+                want,
+                "list: {notice:?}"
+            );
+
+            let mut run = split_fixture(Pane::Tree);
+            run.flash(notice.clone(), t0);
+            assert_eq!(run_footer_at(&run, t0), want, "run: {notice:?}");
+
+            let mut info = status_line_model();
+            info.apply_intent(UiIntent::InfoToggle);
+            info.flash(notice.clone(), t0);
+            assert_eq!(
+                info_view(&info, t0, stock()).expect("open").footer,
+                want,
+                "info: {notice:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ack_and_the_confirm_modal_spell_one_verb_table() {
+        // AC: the ack keeps the confirm modal's `{Verb} {count} {noun}` shape. For every
+        // modal, the painted title is `{imperative} {n} {noun(n)}?` and the ack the `y` posts
+        // is `{participle} {n} {noun(n)}` — both off `ConfirmVerb::verb()`.
+        use crate::notice::{Ack, Notice};
+        let names: Vec<String> = ["alpha", "beta", "gamma"].map(String::from).to_vec();
+        for verb in [
+            ConfirmVerb::Force,
+            ConfirmVerb::Run { skipped: 0 },
+            ConfirmVerb::Start { skipped: 0 },
+            ConfirmVerb::Stop { skipped: 0 },
+            ConfirmVerb::Restart { skipped: 0 },
+        ] {
+            let v = verb.verb();
+            let n = names.len();
+            let mut m = one_service_model();
+            m.request_confirm(verb.clone(), names.clone());
+            let (w, h) = (100u16, 30u16);
+            let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+            terminal
+                .draw(|frame| render_overlays(frame, &m, Palette::Plain, stock()))
+                .unwrap();
+            let screen = whole_buf(terminal.backend().buffer(), w, h);
+            let title = format!("{} {n} {}?", v.imperative(), v.noun(n));
+            assert!(screen.contains(&title), "{verb:?}: {title:?} in {screen}");
+            let ack = Notice::Ack(Ack::Fanout { verb: v, count: n }).text();
+            assert_eq!(ack, format!("{} {n} {}", v.participle(), v.noun(n)));
+        }
     }
 
     #[test]

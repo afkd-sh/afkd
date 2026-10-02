@@ -126,7 +126,7 @@ takes **no** service and refuses a positional. It prints the one line the dashbo
 footer flashes and exits 0 only when the new config is **live** — 1 when it did not
 build (the loader's own fault is the line, and the previous config keeps running), 1
 when the daemon is draining, and 0 for a reload that changed nothing
-(`Config reloaded (no changes)`). That bit is why the verb exists: `SIGHUP` returns the
+(`Config reloaded · no changes`). That bit is why the verb exists: `SIGHUP` returns the
 moment the signal is delivered, before the reload is even built, so `kill -HUP` exits 0
 for a config that is broken. `SIGHUP` still works; it is just not the only scripted
 reload.

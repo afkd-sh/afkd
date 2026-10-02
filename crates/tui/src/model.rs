@@ -14,6 +14,7 @@ use crate::event::ServiceEvent;
 use crate::logring::{LogEntry, LogRing, LogSeam};
 use crate::logsink::LogLine;
 use crate::logview::{civil_date, wrap_rows_of};
+use crate::notice::{Notice, Refusal, Verb};
 use crate::ring::Ring;
 use crate::tracetree::TraceTree;
 use crate::treeview::{self, TreeRow};
@@ -635,18 +636,19 @@ impl CardModel {
     ///
     /// A no-op unless the card still wears the badge that was applied: a real daemon event
     /// that already settled the card is the truth, and a late no-op frame must not drag it
-    /// back.
-    fn revert_optimistic(&mut self) {
-        let Some(edge) = self.optimistic.take() else {
-            return;
-        };
+    /// back. Returns the badge it put back, `None` when it put nothing back (no pending
+    /// edge, or one a real event already settled) — so the status line names a revert only
+    /// when one really happened.
+    fn revert_optimistic(&mut self) -> Option<Badge> {
+        let edge = self.optimistic.take()?;
         if self.badge != edge.applied {
-            return;
+            return None;
         }
         self.badge = edge.badge;
         self.state_entered_at = edge.state_entered_at;
         self.started_at = edge.started_at;
         self.next_run_at = edge.next_run_at;
+        Some(edge.badge)
     }
 
     /// Seed a card from config (badges/counters start empty; the service is `Starting`
@@ -1916,15 +1918,15 @@ pub struct ViewState {
 /// way.
 pub(crate) const FLASH_TIMEOUT: Duration = Duration::from_secs(4);
 
-/// A transient one-line message surfaced in the footer (a reload summary, a parse
-/// failure). Feature-agnostic: the flash names nothing reload-specific, it is merely the
-/// channel those callers post to.
+/// A transient one-line message surfaced in the footer (an ack, a refusal, a reload
+/// verdict). The line itself is a [`Notice`] — data, rendered by its one renderer — so no
+/// poster can mint a raw status string.
 ///
 /// A flash auto-expires once [`FLASH_TIMEOUT`] has elapsed since `posted_at`.
 #[derive(Debug, Clone)]
 pub struct Flash {
     /// The line to show.
-    pub message: String,
+    pub notice: Notice,
     /// When it was posted.
     pub posted_at: Instant,
 }
@@ -1960,6 +1962,21 @@ pub enum ConfirmVerb {
         /// The count of selected members that were **not** eligible, as on [`Run`](Self::Run).
         skipped: usize,
     },
+}
+
+impl ConfirmVerb {
+    /// The operator [`Verb`] this modal carries out — the one table both the modal's title
+    /// (`{imperative} {count} {noun}?`) and the ack the `y` posts (`{participle} {count}
+    /// {noun}`) spell from, so the two cannot drift.
+    pub fn verb(&self) -> Verb {
+        match self {
+            ConfirmVerb::Force => Verb::ForceStop,
+            ConfirmVerb::Run { .. } => Verb::Run,
+            ConfirmVerb::Start { .. } => Verb::Start,
+            ConfirmVerb::Stop { .. } => Verb::Stop,
+            ConfirmVerb::Restart { .. } => Verb::Restart,
+        }
+    }
 }
 
 /// A raised confirm modal's captured state: the [`verb`](ConfirmVerb) it would carry out and
@@ -2986,6 +3003,17 @@ impl DashboardModel {
             Some(VisibleRow::Queue {
                 lane, parallelism, ..
             }) => Some((lane, parallelism)),
+            _ => None,
+        }
+    }
+
+    /// The selected row's group path, when the selection is a **group header** — the
+    /// group-row twin of [`selected_queue`](Self::selected_queue), and the name a group
+    /// fan-out that found no eligible member refuses in (`Nothing in ops to start`). `None`
+    /// on every other row.
+    pub fn selected_group(&self) -> Option<&str> {
+        match self.visible_rows().into_iter().nth(self.selected_index()) {
+            Some(VisibleRow::Group { name, .. }) => Some(name),
             _ => None,
         }
     }
@@ -4500,10 +4528,25 @@ impl DashboardModel {
                 }
             }
             ServiceEvent::ControlNoOp { service } => {
-                if let Some(card) = self.card_mut(&service) {
-                    // The daemon did nothing, so no settle event is coming: take the
-                    // optimistic edge back rather than tick a transitional badge forever.
-                    card.revert_optimistic();
+                // The daemon did nothing, so no settle event is coming: take the optimistic
+                // edge back rather than tick a transitional badge forever, and say so. With
+                // no edge pending (a run, a force, a restart of a terminal card mint none)
+                // there is no badge to name; with one a real event already settled, the
+                // command *did* land and the late frame is inert — nothing is posted.
+                let refusal = self.card_mut(&service).and_then(|card| {
+                    if card.optimistic.is_none() {
+                        return Some(Refusal::NothingToDo {
+                            service: service.clone(),
+                        });
+                    }
+                    card.revert_optimistic()
+                        .map(|badge| Refusal::AlreadyInState {
+                            service: service.clone(),
+                            badge,
+                        })
+                });
+                if let Some(refusal) = refusal {
+                    self.flash(Notice::Refused(refusal), at);
                 }
             }
             // --- reconcile group (ADR-0028): app-synthesized, folded here so every
@@ -4668,22 +4711,23 @@ impl DashboardModel {
 
     /// Post a transient flash, stamped at `now`. Posting always overwrites, so a new
     /// message replaces the old one and resets its expiry window (A5). Clock-free: the
-    /// instant arrives as data.
-    pub fn flash(&mut self, message: impl Into<String>, now: Instant) {
+    /// instant arrives as data. Takes a [`Notice`] and nothing else: every status line is
+    /// composed by [`Notice::text`].
+    pub fn flash(&mut self, notice: Notice, now: Instant) {
         self.flash = Some(Flash {
-            message: message.into(),
+            notice,
             posted_at: now,
         });
     }
 
-    /// The live flash message as of `now`, or `None` if there is none or it has expired.
-    /// The pure expiry decision (A2): a flash is live while `now` is within
+    /// The live flash's rendered line as of `now`, or `None` if there is none or it has
+    /// expired. The pure expiry decision (A2): a flash is live while `now` is within
     /// [`FLASH_TIMEOUT`] of its post. Read-only — an expired flash simply stops being
     /// reported, it is not mutated on read.
-    pub fn flash_message(&self, now: Instant) -> Option<&str> {
+    pub fn flash_message(&self, now: Instant) -> Option<String> {
         let flash = self.flash.as_ref()?;
         (now.saturating_duration_since(flash.posted_at) < FLASH_TIMEOUT)
-            .then_some(flash.message.as_str())
+            .then(|| flash.notice.text())
     }
 }
 
@@ -12148,6 +12192,13 @@ mod tests {
             after.started_at, before.started_at,
             "the `Started` row must not claim a restart that never happened",
         );
+        // …and the status line says why the row flickered back: the restored badge, the one
+        // fact the `{ service }` frame leaves the reducer.
+        assert_eq!(
+            m.flash_message(pressed_at + Duration::from_millis(3))
+                .as_deref(),
+            Some("✕ lunchbox::develop is already crashed"),
+        );
     }
 
     #[test]
@@ -12192,6 +12243,11 @@ mod tests {
             Some(next),
             "the `Next` countdown survives a command that did nothing",
         );
+        assert_eq!(
+            m.flash_message(pressed_at + Duration::from_millis(3))
+                .as_deref(),
+            Some("✕ lunchbox::develop is already idle"),
+        );
     }
 
     #[test]
@@ -12234,6 +12290,8 @@ mod tests {
             Badge::Stopped,
             "a settled card keeps the daemon's truth",
         );
+        // The stop *did* happen, so the inert frame posts no refusal claiming otherwise.
+        assert_eq!(m.flash_message(at + Duration::from_secs(3)), None);
     }
 
     #[test]
@@ -12251,19 +12309,30 @@ mod tests {
         let before = card(&m, "lunchbox::develop").clone();
         m.apply(
             ServiceEvent::ControlNoOp {
-                service: "lunchbox::develop".into(),
+                service: "lunchbox::staging".into(),
             },
             at + Duration::from_secs(1),
         );
+        assert_eq!(
+            m.flash_message(at + Duration::from_secs(1)),
+            None,
+            "an unknown service names no card, so nothing is said about it"
+        );
         m.apply(
             ServiceEvent::ControlNoOp {
-                service: "lunchbox::staging".into(),
+                service: "lunchbox::develop".into(),
             },
             at + Duration::from_secs(1),
         );
         let after = card(&m, "lunchbox::develop");
         assert_eq!(after.badge, before.badge);
         assert_eq!(after.state_entered_at, before.state_entered_at);
+        // With no edge there is no badge to name: the line says the daemon found nothing to
+        // do, stamped at the frame's instant.
+        assert_eq!(
+            m.flash_message(at + Duration::from_secs(1)).as_deref(),
+            Some("✕ lunchbox::develop has nothing to do"),
+        );
     }
 
     #[test]
@@ -12912,23 +12981,34 @@ mod tests {
     fn flash_posts_resets_timer_and_expires() {
         let mut m = model();
         let t0 = Instant::now();
-        m.flash("Config unchanged", t0);
+        let lane = || Notice::Lane {
+            queue: "ops::heavy".into(),
+            parallelism: 0,
+        };
+        m.flash(lane(), t0);
         // Live for the whole window, gone at the boundary (R1: boundary behaviour, not a
         // hard-coded duration literal).
-        assert_eq!(m.flash_message(t0), Some("Config unchanged"));
+        assert_eq!(
+            m.flash_message(t0).as_deref(),
+            Some("Queue ops::heavy paused")
+        );
         assert_eq!(
             m.flash_message(t0 + FLASH_TIMEOUT - Duration::from_millis(1)),
-            Some("Config unchanged")
+            Some(lane().text())
         );
         assert_eq!(m.flash_message(t0 + FLASH_TIMEOUT), None);
 
         // Posting again resets the window: a flash at t0+2s is still live well past the
         // first post's expiry (A5).
         let t1 = t0 + Duration::from_secs(2);
-        m.flash("Config reloaded: no changes", t1);
+        let verdict = Notice::Reload {
+            message: "Config reloaded · no changes".into(),
+            failed: false,
+        };
+        m.flash(verdict, t1);
         assert_eq!(
-            m.flash_message(t0 + FLASH_TIMEOUT),
-            Some("Config reloaded: no changes")
+            m.flash_message(t0 + FLASH_TIMEOUT).as_deref(),
+            Some("Config reloaded · no changes")
         );
         assert_eq!(m.flash_message(t1 + FLASH_TIMEOUT), None);
         // Once expired it never resurrects, however far ahead the read is: there is no

@@ -972,8 +972,21 @@ pub(crate) fn tree_nav_hints(following: bool, keys: Keys<'_>) -> Vec<Hint> {
 ///
 /// Two [`Hint::Break`] markers cut it into the categories the shell's column grid lays out
 /// ([`crate::legend::grid_rows`]): the shown pane's nav keys · the frame · the globals. The
-/// footer composes no [`Hint::bare`] at all, so it contributes no grid header row.
-pub(crate) fn split_footer(focus: Pane, following: bool, keys: Keys<'_>) -> Vec<Hint> {
+/// contextual footer composes no [`Hint::bare`] at all, so it contributes no grid header row.
+///
+/// A live `flash` (the model's [`flash_message`](crate::model::DashboardModel::flash_message))
+/// replaces the whole footer for its window, exactly as it does on the list
+/// ([`crate::legend::flash_footer`], the one composer) — so a reload verdict or a refusal
+/// posted while the run view is up is read here rather than lost.
+pub(crate) fn split_footer(
+    focus: Pane,
+    following: bool,
+    flash: Option<&str>,
+    keys: Keys<'_>,
+) -> Vec<Hint> {
+    if let Some(message) = flash {
+        return crate::legend::flash_footer(message);
+    }
     let mut hints = match focus {
         Pane::Tree => tree_nav_hints(following, keys),
         Pane::Log => crate::logview::log_nav_hints(following, keys),
@@ -1812,7 +1825,7 @@ mod tests {
         // a switch key and a scope key that each name where they go, then the shared
         // `o/Esc back · ? help · q quit` tail — each a `Hint::Key` the shell whitens
         // structurally, so no bracket survives.
-        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, stock()));
+        let tree = crate::legend::render_text(&split_footer(Pane::Tree, false, None, stock()));
         for needle in [
             "j/k move",
             "Enter toggle",
@@ -1841,7 +1854,7 @@ mod tests {
         // The log footer names the log nav keys (scroll/page) + the same shared tail. `Tab`
         // names the tree; `s` toggles in place here, so it is the plain stateless `s scope`
         // (the live scope lives in the log pane's own title).
-        let log = crate::legend::render_text(&split_footer(Pane::Log, false, stock()));
+        let log = crate::legend::render_text(&split_footer(Pane::Log, false, None, stock()));
         for needle in [
             "scroll",
             // Half-page paging stays on the log pane — long, scrollable output is where it pays.
@@ -1885,6 +1898,7 @@ mod tests {
                 crate::legend::assert_canonical_key_glyphs(&split_footer(
                     focus,
                     following,
+                    None,
                     stock(),
                 ));
             }
@@ -1903,7 +1917,7 @@ mod tests {
                 .collect()
         };
         assert_eq!(
-            categories(&split_footer(Pane::Tree, false, stock())),
+            categories(&split_footer(Pane::Tree, false, None, stock())),
             [
                 "j/k move  Enter toggle  h/l collapse/expand  g/G top/frontier  f follow ○",
                 "Tab log  s node output",
@@ -1914,7 +1928,7 @@ mod tests {
         // to their own destinations. Nothing trails the last global — the run footer composes
         // no `Hint::bare`, so it contributes no grid header row.
         assert_eq!(
-            categories(&split_footer(Pane::Log, true, stock())),
+            categories(&split_footer(Pane::Log, true, None, stock())),
             [
                 "k/j or ↑↓ scroll  Ctrl+U/D ½page  PgUp/PgDn page  g/G top/bot  f follow ●",
                 "Tab tree  s scope",
@@ -1931,7 +1945,7 @@ mod tests {
         let keymap =
             keymap_of("keys { output { back [ \"w\", \"esc\" ]; tree { toggle [ \"v\" ] } } }");
         let footer =
-            crate::legend::render_text(&split_footer(Pane::Tree, false, Keys::from(&keymap)));
+            crate::legend::render_text(&split_footer(Pane::Tree, false, None, Keys::from(&keymap)));
         assert!(
             footer.contains("v toggle") && footer.contains("w/Esc back"),
             "the bound keys are shown: {footer}"
@@ -1950,7 +1964,7 @@ mod tests {
         let keys = Keys::from(&keymap);
         for focus in [Pane::Tree, Pane::Log] {
             for following in [false, true] {
-                assert_no_literal_key_survives(&split_footer(focus, following, keys));
+                assert_no_literal_key_survives(&split_footer(focus, following, None, keys));
             }
         }
     }
@@ -1958,19 +1972,19 @@ mod tests {
     #[test]
     fn split_footer_shows_the_shown_panes_follow_indicator() {
         assert!(
-            split_footer(Pane::Tree, true, stock()).contains(&Hint::key("f", "follow ●")),
+            split_footer(Pane::Tree, true, None, stock()).contains(&Hint::key("f", "follow ●")),
             "tree engaged"
         );
         assert!(
-            split_footer(Pane::Tree, false, stock()).contains(&Hint::key("f", "follow ○")),
+            split_footer(Pane::Tree, false, None, stock()).contains(&Hint::key("f", "follow ○")),
             "tree disengaged"
         );
         assert!(
-            split_footer(Pane::Log, true, stock()).contains(&Hint::key("f", "follow ●")),
+            split_footer(Pane::Log, true, None, stock()).contains(&Hint::key("f", "follow ●")),
             "log engaged"
         );
         assert!(
-            split_footer(Pane::Log, false, stock()).contains(&Hint::key("f", "follow ○")),
+            split_footer(Pane::Log, false, None, stock()).contains(&Hint::key("f", "follow ○")),
             "log disengaged"
         );
     }

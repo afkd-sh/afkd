@@ -410,8 +410,8 @@ fn sighup_adds_a_service_parked_not_started() {
         "the reloaded supervisor still drains cleanly on SIGINT"
     );
 
-    // The summary names the add as parked, so the operator reading the log sees a
-    // follow-up action rather than "nothing happened".
+    // The per-service line names the add as parked, so the operator reading the log sees a
+    // follow-up action rather than "nothing happened"; the summary counts it.
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
         log.contains("signal: SIGHUP"),
@@ -422,8 +422,8 @@ fn sighup_adds_a_service_parked_not_started() {
         "the reload outcome is recorded in the log: {log}"
     );
     assert!(
-        log.contains("Config reloaded: 1 added (parked)"),
-        "the reload summary marks the add parked: {log}"
+        log.contains("Config reloaded · 1 added"),
+        "the reload summary counts the add: {log}"
     );
 
     // The other half of the rule, on the same `b`, the same config, the same dir: boot
@@ -894,7 +894,7 @@ c :: service(interval) {
     // new detail line names what actually happened to them.
     let log = std::fs::read_to_string(daemon_log(dir.path())).expect("the daemon log exists");
     assert!(
-        log.contains("Config reloaded: 2 changed"),
+        log.contains("Config reloaded · 2 changed"),
         "the reload summary still counts both changed services: {log}"
     );
     assert!(
@@ -1034,7 +1034,7 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
         recoloured["message"]
             .as_str()
             .expect("a message")
-            .contains("Config reloaded: 1 changed"),
+            .contains("Config reloaded · 1 changed"),
         "the summary must count the recolour: {recoloured}"
     );
     assert!(
@@ -1047,7 +1047,7 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
     //    config would re-report the icon here.
     let commented_frame = reload(&commented);
     assert_eq!(
-        commented_frame["message"], "Config reloaded (no changes)",
+        commented_frame["message"], "Config reloaded · no changes",
         "a genuine no-op still short-circuits, and the icon is not re-reported: \
          {commented_frame}"
     );
@@ -1056,7 +1056,7 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
     //    changed and the fast path holds.
     let respelled_frame = reload(&respelled);
     assert_eq!(
-        respelled_frame["message"], "Config reloaded (no changes)",
+        respelled_frame["message"], "Config reloaded · no changes",
         "`1000ms` for `1s` is the same cadence: {respelled_frame}"
     );
 
@@ -1064,7 +1064,7 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
     //    still swaps the config-of-record, so it must not claim nothing changed.
     let spare_frame = reload(&with_spare);
     assert_eq!(
-        spare_frame["message"], "Config reloaded (no service changes)",
+        spare_frame["message"], "Config reloaded · no service changes",
         "a top-level-only edit is applied, so the summary must not deny it: {spare_frame}"
     );
 

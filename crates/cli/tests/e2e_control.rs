@@ -1203,7 +1203,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
         local.2
     );
     assert_eq!(
-        local.1, "Config reloaded (no changes)",
+        local.1, "Config reloaded · no changes",
         "the no-change wording is the daemon's own, printed verbatim"
     );
     assert_eq!(local.2, "", "a successful reload says nothing on stderr");
@@ -1309,7 +1309,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
         "a warned reload still applies; stderr=\n{err}"
     );
     assert_eq!(
-        out, "Config reloaded (no changes)",
+        out, "Config reloaded · no changes",
         "stdout is the verdict alone"
     );
     let lines = stderr_lines(&err);
@@ -1340,7 +1340,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
     let (code, out, err) = control(dir.path(), &["reload"]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
     assert!(
-        out.starts_with("Config reloaded: 1 added"),
+        out.starts_with("Config reloaded · 1 added"),
         "stdout=\n{out}"
     );
     let lines = stderr_lines(&err);
@@ -1382,7 +1382,7 @@ fn a_remote_reload_prints_the_daemons_warnings_not_the_clients() {
     let target = format!("@127.0.0.1:{port}");
     let (code, out, err) = control(client.path(), &[&target, "reload"]);
     assert_eq!(code, Some(0), "stderr=\n{err}");
-    assert_eq!(out, "Config reloaded (no changes)");
+    assert_eq!(out, "Config reloaded · no changes");
     let lines = stderr_lines(&err);
     assert_eq!(
         lines.len(),
@@ -1440,11 +1440,11 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
         "a failed reload says nothing on stdout — a `$(afkd reload)` must capture nothing"
     );
     assert!(
-        err.starts_with("Reload failed: daemon.afkd:") && err.contains(": error: "),
+        err.starts_with("Reload failed · daemon.afkd:") && err.contains(": error: "),
         "the loader's own diagnostic reaches the operator; stderr=\n{err}"
     );
     assert!(
-        err.ends_with("- previous config still active"),
+        err.ends_with(" · previous config still active"),
         "the line says which config is running; stderr=\n{err}"
     );
     // Last-good really is still active: the daemon it left behind drains cleanly.

@@ -295,12 +295,12 @@ mod tests {
     fn a_reload_frame_without_the_warnings_key_carries_none() {
         // §3 skew: an older daemon's applied frame spells no `warnings` key at all. It decodes
         // to none, and the verdict is read exactly as before.
-        let line = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded (no changes)","outcome":"applied"}"#;
+        let line = r#"{"type":"meta","meta":"reloaded","message":"Config reloaded · no changes","outcome":"applied"}"#;
         let frame: Frame = proto::from_line(line).expect("an older daemon's frame decodes");
         assert_eq!(
             classify(&frame, ENDPOINT),
             Some((
-                Report::ok("Config reloaded (no changes)".to_string()),
+                Report::ok("Config reloaded · no changes".to_string()),
                 Vec::new()
             ))
         );
@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn a_failed_reload_carries_the_build_fault_and_fails() {
-        // The property this verb exists for. The message is the real `Reload failed: …`
+        // The property this verb exists for. The message is the real `Reload failed · …`
         // shape, with the loader's own line-numbered diagnostic embedded, and it must reach
         // the operator **verbatim** while the exit code says the config is not live.
         let (frame, message) = reload_fixture(ReloadOutcome::Failed);
@@ -317,8 +317,8 @@ mod tests {
         assert!(warnings.is_empty(), "a failed build hands out no warnings");
         assert_eq!(report.line, message, "the fault crosses verbatim");
         assert!(
-            report.line.starts_with("Reload failed: ")
-                && report.line.ends_with(" - previous config still active"),
+            report.line.starts_with("Reload failed · ")
+                && report.line.ends_with(" · previous config still active"),
             "the fixture is the sentence the daemon really broadcasts: {:?}",
             report.line
         );

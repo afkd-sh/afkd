@@ -68,6 +68,24 @@ values remain lowercase" clause. The config words it replaces (`daily`,
 `github_pr`) were data; the phrase that names the schedule is a label. Only
 the facet inside it — the time or duration — stays verbatim from config.
 
+**The status line** — the transient line a flash puts in the footer — has one grammar and
+three classes, told apart at a glance. An **ack** says the press reached the daemon: verb
+first, present participle, the confirm modal's `{Verb} {count} {noun}` shape counting what
+reached the wire (`Starting deploy`, `Force-stopping 2 stuck services`, `Reloading config`).
+A **report** is a fact about the daemon, subject first in Title case (`Queue ops ·
+parallelism set to 4`, `Queue ops paused`, `Config reloaded · 1 added, 2 changed`). A
+**refusal** says nothing happened: it opens with `✕ `, then sentence case — unless it opens
+on a service or lane name, which is data and stays verbatim (`✕ Nothing is selected`, `✕
+deploy is stopped`). Daemon-minted prose rides behind the glyph as it arrives (`✕ Queue ops
+does not exist`). A state word *inside* a refusal is the badge's word **lowercased** (`is
+stopped`, `is already idle`): there it is the sentence's complement, not a status value in a
+cell — the one exception to the Title-case state word above. No line ends in a period, none
+carries a parenthetical, and `·` is the one separator.
+
+*Enforced by* `notice::tests::the_grammar_holds_for_every_notice`, which walks the
+`NoticeKind::ALL` census (a new `Notice` variant fails to compile until it is listed), and,
+at the daemon's end, `headless::tests::reload_summary_speaks_the_status_line_grammar`.
+
 ## 2. Key-hint rendering
 
 Keys whiten **structurally** via the `Hint` enum (`legend.rs`) — the key *is*
@@ -486,6 +504,15 @@ group op's blast radius is stated in the confirm modal's title. Every footer hin
 whitening a live key cell, and receding an unavailable one (key **and** label) to
 `DarkGray` + `DIM` (§5). Nothing else on the line carries a colour, and dynamic text
 carries neither.
+
+**A live flash owns the whole footer on all three views.** The list, the run view and the info
+view each hand a live flash to one composer (`legend::flash_footer`), which replaces the
+contextual footer for the flash's 4 s window and gives it back byte for byte when it expires —
+so a reload verdict or a refusal posted while the operator is in a log tail or a detail page is
+read there, not lost. The contextual (non-flash) footer stays hotkeys only; the flash is the
+only transient line, and the status-line grammar (§1) is its wording. *Enforced by*
+`shell::tests::a_flash_composes_one_footer_on_all_three_views` (parity over the whole notice
+census) and `shell::tests::a_flash_paints_and_expires_on_the_run_and_info_views`.
 
 **A toggle that has no destination to name reports its state in its own label**, as a
 trailing `●` (on) / `○` (off): the run view's `f follow ●`/`f follow ○`

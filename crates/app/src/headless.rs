@@ -715,7 +715,7 @@ fn headless_reload(
         Err(err) => {
             return narrate(
                 ReloadOutcome::Failed,
-                format!("Reload failed: {err} - previous config still active"),
+                format!("Reload failed · {err} · previous config still active"),
                 Vec::new(),
             );
         }
@@ -735,13 +735,13 @@ fn headless_reload(
         // A malformed reload: keep last-good, surface the structured fault.
         Err(err) => narrate(
             ReloadOutcome::Failed,
-            format!("Reload failed: {err} - previous config still active"),
+            format!("Reload failed · {err} · previous config still active"),
             Vec::new(),
         ),
         // An unhonorable sandbox / confiner-presence refusal: keep last-good.
         Ok(ReloadBuild::Refused(why)) => narrate(
             ReloadOutcome::Failed,
-            format!("{why} - previous config still active"),
+            format!("{why} · previous config still active"),
             Vec::new(),
         ),
         Ok(ReloadBuild::Ready {
@@ -764,7 +764,7 @@ fn headless_reload(
             // reload that is meant to undo it is exactly the one that behaves and renders
             // identically. It stays out of `build_reload` for the original reason — a
             // build may be refused, or fail to load, and neither may move a live lane.
-            reassert_lanes(queues, &new.queues, host, log_detail);
+            let lanes = reassert_lanes(queues, &new.queues, host, log_detail);
 
             // No-op: this reload changes nothing *for anyone*, which is two questions, not
             // one. Does the config still **behave** the same — a comment or a reflow, judged
@@ -789,7 +789,7 @@ fn headless_reload(
                 // precisely because the two behave and render identically.
                 narrate(
                     ReloadOutcome::Applied,
-                    reload_summary(0, 0, 0, 0, 0, false),
+                    reload_summary(0, 0, 0, 0, 0, lanes, false),
                     warnings,
                 );
                 return;
@@ -961,6 +961,7 @@ fn headless_reload(
                 result.dropped.len(),
                 result.orphaned.len(),
                 result.adopted.len(),
+                lanes,
                 true,
             );
             // Hand the pool controller the new config and the verdict **before** the
@@ -1023,17 +1024,20 @@ fn headless_reload(
 /// each routine reload; and a lane no service has minted a slot for yet counts as *not*
 /// moved — nothing was diverging, and a card for a slot-less lane reads `0` either way.
 ///
-/// The moved lanes are deliberately **not** folded into [`reload_summary`]'s counters: those
-/// five are *service* verdicts, and a lane is not a service. The operator is told through the
-/// two channels that suit a lane instead — a `log_detail` line (stderr + daemon log, where
-/// [`BIND_RESTART_NOTICE`] already puts "the reload did a thing the verdicts do not count")
-/// and the client's own footer flash — so the reset is never silent.
+/// Returns how many lanes moved. They are deliberately **not** folded into
+/// [`reload_summary`]'s counters — those five are *service* verdicts, and a lane is not a
+/// service — but the count rides the verdict as its own trailing clause (`· 1 queue restored
+/// to declared parallelism`). It has to: the verdict is broadcast in the same millisecond as
+/// the lane frames and every client's footer holds one line, so the lane flash is overwritten
+/// before anyone reads it, and only the verdict survives. The per-lane `log_detail` lines
+/// (stderr + daemon log, where [`BIND_RESTART_NOTICE`] already puts "the reload did a thing
+/// the verdicts do not count") still name each lane and its widths.
 fn reassert_lanes(
     queues: &QueueRegistry,
     declared: &[afkd_config::Queue],
     host: Option<&SocketHost>,
     log_detail: impl Fn(&str),
-) {
+) -> usize {
     // Read the live widths *before* the apply: "did this lane move" is then a fact about the
     // registry, not a comparison against the number it is being set to.
     let before: Vec<(&str, usize)> = declared
@@ -1041,6 +1045,7 @@ fn reassert_lanes(
         .filter_map(|q| Some((q.name.as_str(), queues.existing(&q.name)?.parallelism())))
         .collect();
     queues.apply_parallelism(declared);
+    let mut moved = 0;
     for (name, was) in before {
         let Some(now) = queues.existing(name).map(|slot| slot.parallelism()) else {
             continue;
@@ -1048,6 +1053,7 @@ fn reassert_lanes(
         if now == was {
             continue;
         }
+        moved += 1;
         log_detail(&format!(
             "queue `{name}` parallelism back to the declared {now} (was {was})"
         ));
@@ -1055,6 +1061,7 @@ fn reassert_lanes(
             host.broadcast_queue_parallelism(name, now as u32);
         }
     }
+    moved
 }
 
 /// The reload detail line a drifted `bind { … }` block earns: the honest minimum for the
@@ -1080,8 +1087,9 @@ fn bind_drifted(old: &Config, new: &Config) -> bool {
 
 /// Render the one-line reload verdict summary that lands in the daemon log and the
 /// `afkd top` footer flash. Names the non-zero verdicts instead of one opaque total, so
-/// a pure metadata edit reads `Config reloaded: 1 changed` rather than the old (and, for
-/// a `changed`-class drift, misleadingly zero) `(N change(s) applied)`.
+/// a pure metadata edit reads `Config reloaded · 1 changed` rather than one opaque count.
+/// It speaks the status line's grammar (`docs/tui-style.md` §1, `afkd_tui::Notice`): a
+/// subject-first report, `·` as the one separator, no parenthetical and no period.
 ///
 /// The counts fold the reconcile verdicts into operator-legible words: `stale` is the
 /// *running* subset of `changed` (`stale ⊆ changed`), so it is not named separately —
@@ -1092,27 +1100,30 @@ fn bind_drifted(old: &Config, new: &Config) -> bool {
 /// running) stays its own verdict. Verdicts are listed in a fixed order and zero ones are
 /// dropped.
 ///
+/// `lanes` is how many declared lanes the reload put back to their declared width
+/// ([`reassert_lanes`]). It is not a service verdict, so it follows the verdicts as its own
+/// clause — `Config reloaded · 2 changed · 1 queue restored to declared parallelism` — and
+/// stands alone when no service moved: `Config reloaded · 2 queues restored to declared
+/// parallelism`.
+///
 /// All-zero splits on `applied`, because "nothing happened" and "nothing happened *to a
-/// service*" are different facts. The fast path (`applied: false`) reads `Config reloaded
-/// (no changes)`: nothing was even swapped. The applied arm (`applied: true`) reads `Config
-/// reloaded (no service changes)`: the config-of-record *did* swap — a top-level edit no
+/// service*" are different facts. The fast path (`applied: false`) reads `Config reloaded ·
+/// no changes`: nothing was even swapped. The applied arm (`applied: true`) reads `Config
+/// reloaded · no service changes`: the config-of-record *did* swap — a top-level edit no
 /// service's effective definition reaches, a `bind` block, a `top` block — and saying "no
 /// changes" there would deny an edit that is now live. This is the single owner of both
 /// texts.
-///
-/// `added` reads `N added (parked)`: a hot reload inserts but never arms, so the operator
-/// has a follow-up action to take, and this one line is the only reload text an attached
-/// `afkd top` sees (the per-service details never reach the footer).
 fn reload_summary(
     added: usize,
     changed: usize,
     removed: usize,
     orphaned: usize,
     adopted: usize,
+    lanes: usize,
     applied: bool,
 ) -> String {
     let parts: Vec<String> = [
-        (added, "added (parked)"),
+        (added, "added"),
         (changed, "changed"),
         (removed, "removed"),
         (orphaned, "orphaned"),
@@ -1122,14 +1133,17 @@ fn reload_summary(
     .filter(|(n, _)| *n > 0)
     .map(|(n, word)| format!("{n} {word}"))
     .collect();
-    if parts.is_empty() {
-        if applied {
-            "Config reloaded (no service changes)".to_string()
-        } else {
-            "Config reloaded (no changes)".to_string()
-        }
-    } else {
-        format!("Config reloaded: {}", parts.join(", "))
+    let lanes = match lanes {
+        0 => None,
+        1 => Some("1 queue restored to declared parallelism".to_string()),
+        n => Some(format!("{n} queues restored to declared parallelism")),
+    };
+    match (parts.is_empty(), lanes) {
+        (false, Some(lanes)) => format!("Config reloaded · {} · {lanes}", parts.join(", ")),
+        (false, None) => format!("Config reloaded · {}", parts.join(", ")),
+        (true, Some(lanes)) => format!("Config reloaded · {lanes}"),
+        (true, None) if applied => "Config reloaded · no service changes".to_string(),
+        (true, None) => "Config reloaded · no changes".to_string(),
     }
 }
 
@@ -3352,9 +3366,10 @@ mod tests {
             result.dropped.len(),
             result.orphaned.len(),
             result.adopted.len(),
+            0,
             true,
         );
-        assert_eq!(msg, "Config reloaded: 1 changed");
+        assert_eq!(msg, "Config reloaded · 1 changed");
     }
 
     #[test]
@@ -3363,8 +3378,8 @@ mod tests {
         // changes". The two all-zero routes say *different* things, and this is the one
         // that means "nothing happened at all"; its sibling below is the applied arm's.
         assert_eq!(
-            reload_summary(0, 0, 0, 0, 0, false),
-            "Config reloaded (no changes)"
+            reload_summary(0, 0, 0, 0, 0, 0, false),
+            "Config reloaded · no changes"
         );
     }
 
@@ -3376,12 +3391,12 @@ mod tests {
         // config-of-record, so "no changes" would deny a live edit; it reads "no service
         // changes" instead. The fast path, which swapped nothing, keeps the old sentence.
         assert_eq!(
-            reload_summary(0, 0, 0, 0, 0, true),
-            "Config reloaded (no service changes)"
+            reload_summary(0, 0, 0, 0, 0, 0, true),
+            "Config reloaded · no service changes"
         );
         assert_ne!(
-            reload_summary(0, 0, 0, 0, 0, true),
-            reload_summary(0, 0, 0, 0, 0, false),
+            reload_summary(0, 0, 0, 0, 0, 0, true),
+            reload_summary(0, 0, 0, 0, 0, 0, false),
             "the two no-op routes must not report the same thing",
         );
     }
@@ -3391,33 +3406,76 @@ mod tests {
         // A mixed reload names each non-zero verdict in fixed order and drops the zero
         // ones — a leading `added` present, a middle `orphaned`/`adopted` absent.
         assert_eq!(
-            reload_summary(1, 2, 1, 0, 0, true),
-            "Config reloaded: 1 added (parked), 2 changed, 1 removed"
+            reload_summary(1, 2, 1, 0, 0, 0, true),
+            "Config reloaded · 1 added, 2 changed, 1 removed"
         );
         // The trailing verdicts, with all the leading ones dropped: proves the order holds
         // and zeros are elided regardless of position.
         assert_eq!(
-            reload_summary(0, 0, 0, 1, 1, true),
-            "Config reloaded: 1 orphaned, 1 adopted"
+            reload_summary(0, 0, 0, 1, 1, 0, true),
+            "Config reloaded · 1 orphaned, 1 adopted"
         );
     }
 
     #[test]
-    fn reload_summary_marks_added_as_parked() {
-        // A hot reload inserts but never arms, so the summary — the only reload text an
-        // attached `afkd top` operator sees — names the follow-up action's premise. The
-        // rename's own summary: the new name added (parked) beside the still-live orphan.
+    fn reload_summary_names_an_add_without_a_parenthetical() {
+        // A hot reload inserts but never arms; that is manual material (`docs/cli.md`), not
+        // status-line material, so the verdict is the bare count like every other one. The
+        // rename's own summary: the new name added beside the still-live orphan.
         assert_eq!(
-            reload_summary(1, 0, 0, 1, 0, true),
-            "Config reloaded: 1 added (parked), 1 orphaned"
+            reload_summary(1, 0, 0, 1, 0, 0, true),
+            "Config reloaded · 1 added, 1 orphaned"
         );
     }
 
     #[test]
-    fn reload_summary_output_is_one_line() {
-        // The summary feeds a one-line daemon-log line and the `afkd top` footer flash,
-        // so it must never carry a newline for any verdict mix.
-        assert!(!reload_summary(1, 2, 1, 1, 1, true).contains('\n'));
+    fn reload_summary_keeps_the_lanes_it_put_back() {
+        // A lane put back to its declared width is not a service verdict, so it trails the
+        // verdicts as its own clause — and stands alone when no service moved, on either
+        // arm, rather than reading "no changes" over a reload that undid a runtime `+`.
+        assert_eq!(
+            reload_summary(0, 2, 0, 0, 0, 1, true),
+            "Config reloaded · 2 changed · 1 queue restored to declared parallelism"
+        );
+        assert_eq!(
+            reload_summary(0, 0, 0, 0, 0, 2, true),
+            "Config reloaded · 2 queues restored to declared parallelism"
+        );
+        assert_eq!(
+            reload_summary(0, 0, 0, 0, 0, 1, false),
+            "Config reloaded · 1 queue restored to declared parallelism"
+        );
+    }
+
+    #[test]
+    fn reload_summary_speaks_the_status_line_grammar() {
+        // The daemon mints this line and `afkd top` passes it through verbatim, so it is held
+        // to the status line's grammar at its source (`afkd_tui::notice`): a subject-first
+        // report, `·` the one separator, no parenthetical, no period, one line — over every
+        // branch: each verdict alone and all together, lanes 0/1/2, both arms.
+        let mixes = [
+            [0, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0],
+            [0, 1, 0, 0, 0],
+            [0, 0, 1, 0, 0],
+            [0, 0, 0, 1, 0],
+            [0, 0, 0, 0, 1],
+            [3, 12, 1, 2, 1],
+        ];
+        for [added, changed, removed, orphaned, adopted] in mixes {
+            for lanes in [0, 1, 2] {
+                for applied in [false, true] {
+                    let line =
+                        reload_summary(added, changed, removed, orphaned, adopted, lanes, applied);
+                    assert!(line.starts_with("Config reloaded · "), "{line:?}");
+                    assert!(!line.contains('('), "no parenthetical: {line:?}");
+                    assert!(!line.contains(" - "), "`·` is the one separator: {line:?}");
+                    assert!(!line.contains(':'), "no colon separator: {line:?}");
+                    assert!(!line.ends_with('.'), "no period: {line:?}");
+                    assert!(!line.contains('\n'), "one line: {line:?}");
+                }
+            }
+        }
     }
 
     /// How many runs of `service` have ended, on either verdict — the one-shot guard's
@@ -4093,11 +4151,12 @@ mod tests {
     #[test]
     fn a_no_op_reload_tells_the_operator_and_the_clients_which_lane_it_reset() {
         // The reset is never *silent*. The reload's own verdict counters
-        // stay all-zero and honest — they count **services**, and a lane is not a service —
-        // so the two channels that suit a lane carry it instead: a `log_detail` line (stderr
-        // + the daemon log, where `BIND_RESTART_NOTICE` already puts "the reload did a thing
+        // stay honest — they count **services**, and a lane is not a service — so the lane
+        // rides the verdict as its own trailing clause, beside a `log_detail` line (stderr +
+        // the daemon log, where `BIND_RESTART_NOTICE` already puts "the reload did a thing
         // the verdicts do not count") and one `Meta::QueueParallelism` per moved lane to
-        // every attached client.
+        // every attached client. The clause is what an operator actually reads: the verdict
+        // lands in the same millisecond as the lane frame, and a footer holds one line.
         //
         // Driven through a real `SocketHost` with a real client attached, over the retained
         // registry, on the **no-op fast path** — the arm the runtime widen introduced.
@@ -4191,10 +4250,11 @@ mod tests {
         assert_eq!(queues.slot("heavy").parallelism(), 2, "the reload reset it");
 
         // Exactly one lane frame, naming the lane and the width it now holds — and it
-        // arrives **before** the reload's own verdict, which is still the all-zero no-op
-        // wording: a lane is not a service, so no counter moved.
+        // arrives **before** the reload's own verdict, which counts no service (none moved)
+        // but says the lane was put back.
+        let lane_frame = next();
         assert_eq!(
-            next(),
+            lane_frame,
             crate::proto::to_line(&crate::proto::Frame::Meta(
                 crate::proto::Meta::QueueParallelism {
                     queue: "heavy".into(),
@@ -4205,9 +4265,34 @@ mod tests {
         );
         let verdict = next();
         assert!(
-            verdict.contains(&reload_summary(0, 0, 0, 0, 0, false)),
-            "the reload's own verdict is unchanged and still all-zero: {verdict}"
+            verdict.contains(
+                "\"message\":\"Config reloaded · 1 queue restored to declared parallelism\""
+            ),
+            "the verdict carries the lane fact: {verdict}"
         );
+        // …and that fact survives on the client: folded through `afkd top`'s own frame
+        // reducer in wire order, the verdict overwrites the lane line in the one footer slot,
+        // and what is left on screen still says a queue was put back.
+        {
+            use afkd_engine::log::LogSink;
+            let sink_for =
+                |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+            let mut sinks = HashMap::new();
+            let mut model = afkd_tui::DashboardModel::seed(
+                "daemon.afkd",
+                std::time::Instant::now(),
+                Vec::new(),
+            );
+            for line in [&lane_frame, &verdict] {
+                let frame = crate::proto::from_line(line).expect("a frame the client decodes");
+                crate::top::apply_frame(frame, &mut model, &sink_for, &mut sinks);
+            }
+            assert_eq!(
+                model.flash_message(std::time::Instant::now()).as_deref(),
+                Some("Config reloaded · 1 queue restored to declared parallelism"),
+                "the lane fact outlives the lane frame's own flash"
+            );
+        }
         let lines = daemon_log_lines(home.path());
         assert!(
             lines
@@ -4226,6 +4311,10 @@ mod tests {
         assert!(
             verdict.contains("\"meta\":\"reloaded\""),
             "nothing was broadcast between the two verdicts: {verdict}"
+        );
+        assert!(
+            verdict.contains(&reload_summary(0, 0, 0, 0, 0, 0, false)),
+            "with nothing moved, the verdict is the all-zero no-op wording: {verdict}"
         );
         let after = daemon_log_lines(home.path());
         assert!(
@@ -4261,8 +4350,8 @@ mod tests {
         );
         let verdict = next();
         assert!(
-            verdict.contains(&reload_summary(0, 0, 0, 0, 0, false)),
-            "releasing a lane is not a service verdict either: {verdict}"
+            verdict.contains(&reload_summary(0, 0, 0, 0, 0, 1, false)),
+            "releasing a lane is not a service verdict either, but it is said: {verdict}"
         );
         let after = daemon_log_lines(home.path());
         assert!(
@@ -4271,6 +4360,46 @@ mod tests {
                 .any(|l| l.contains("queue `heavy` parallelism back to the declared 2 (was 0)")),
             "the operator is told the lane was released and from what: {:?}",
             &after[before..]
+        );
+
+        // …and the reverse: a lane *declared* paused (`slots 0`) puts the pause back. The
+        // lane frame the reload broadcasts is the same one a `-` to zero earns, so a client
+        // folding it reads the pause by name, not as a width of nothing — one arm
+        // (`Notice::Lane`) for both paths.
+        std::fs::write(&path, lane_src("heavy :: queue { slots 0 }")).expect("rewrite");
+        reload(&queues, &mut cor);
+        assert_eq!(queues.slot("heavy").parallelism(), 0, "the declared pause");
+        let lane_frame = next();
+        assert_eq!(
+            lane_frame,
+            crate::proto::to_line(&crate::proto::Frame::Meta(
+                crate::proto::Meta::QueueParallelism {
+                    queue: "heavy".into(),
+                    parallelism: 0,
+                }
+            )),
+        );
+        {
+            use afkd_engine::log::LogSink;
+            let sink_for =
+                |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+            let mut sinks = HashMap::new();
+            let mut model = afkd_tui::DashboardModel::seed(
+                "daemon.afkd",
+                std::time::Instant::now(),
+                Vec::new(),
+            );
+            let frame = crate::proto::from_line(&lane_frame).expect("a frame the client decodes");
+            crate::top::apply_frame(frame, &mut model, &sink_for, &mut sinks);
+            assert_eq!(
+                model.flash_message(std::time::Instant::now()).as_deref(),
+                Some("Queue heavy paused"),
+            );
+        }
+        let verdict = next();
+        assert!(
+            verdict.contains("1 queue restored to declared parallelism"),
+            "the re-paused lane is in the verdict too: {verdict}"
         );
         drop(host);
     }
@@ -4714,7 +4843,8 @@ mod tests {
                 "{what} must name the service it repainted; log={log:?}",
             );
             assert!(
-                log.iter().any(|l| l.contains("Config reloaded: 1 changed")),
+                log.iter()
+                    .any(|l| l.contains("Config reloaded · 1 changed")),
                 "{what} must be counted — the summary is what claimed nothing happened; \
                  log={log:?}",
             );
@@ -4740,7 +4870,7 @@ mod tests {
         );
         assert!(
             log.iter()
-                .any(|l| l.contains("Config reloaded (no changes)")),
+                .any(|l| l.contains("Config reloaded · no changes")),
             "a comment-only edit still takes the fast path; log={log:?}",
         );
         assert!(
@@ -4761,7 +4891,7 @@ mod tests {
         );
         assert!(
             log.iter()
-                .any(|l| l.contains("Config reloaded (no service changes)")),
+                .any(|l| l.contains("Config reloaded · no service changes")),
             "a top-level-only edit reached the applied arm, so it must not deny the edit; \
              log={log:?}",
         );

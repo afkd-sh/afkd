@@ -239,7 +239,7 @@ pub(crate) fn info_view(model: &DashboardModel, now: Instant, keys: Keys<'_>) ->
         about: (!card.description.is_empty()).then(|| card.description.clone()),
         sections: vec![overview, trigger, activity, usage, health],
         state_badge: card.badge,
-        footer: footer(keys),
+        footer: footer(keys, model.flash_message(now).as_deref()),
     })
 }
 
@@ -596,7 +596,13 @@ fn format_hm(tod: u32) -> String {
 /// Stateless — the info view is a detail page with no scroll/follow surface — but not
 /// static: each glyph comes from the effective keymap through [`Keys`], so a rebind shows
 /// here too (an unbound action drops its hint).
-fn footer(keys: Keys<'_>) -> Vec<Hint> {
+///
+/// A live `flash` replaces the whole footer for its window, as on the list and the run view
+/// ([`crate::legend::flash_footer`], the one composer).
+fn footer(keys: Keys<'_>, flash: Option<&str>) -> Vec<Hint> {
+    if let Some(message) = flash {
+        return crate::legend::flash_footer(message);
+    }
     [
         keys.hint_all(act::INFO_BACK, "back"),
         keys.hint(act::HELP, "help"),
@@ -1330,7 +1336,7 @@ mod tests {
     fn footer_key_glyphs_stay_canonical() {
         // Drift guard: the info footer's named/modifier keys stay in the canonical
         // Title-case form (`i/Esc`) — no lowercase glyph creeps back into a `Hint::Key`.
-        crate::legend::assert_canonical_key_glyphs(&footer(stock()));
+        crate::legend::assert_canonical_key_glyphs(&footer(stock(), None));
     }
 
     #[test]
@@ -1340,7 +1346,7 @@ mod tests {
         // — and nothing still advertises the default `i`. An unbound action drops its hint
         // entirely rather than painting a blank key cell.
         let keymap = keymap_of("keys { info { back [ \"b\", \"backspace\" ] } }");
-        let rebound = footer(Keys::from(&keymap));
+        let rebound = footer(Keys::from(&keymap), None);
         assert_eq!(rebound[0], Hint::key("b/Backspace", "back"));
         assert!(
             !crate::legend::render_text(&rebound).contains("i/Esc"),
@@ -1348,13 +1354,13 @@ mod tests {
         );
         let unbound = keymap_of("keys { info { back [ ] } }");
         assert_eq!(
-            footer(Keys::from(&unbound)),
+            footer(Keys::from(&unbound), None),
             vec![Hint::key("?", "help"), Hint::key("q", "quit")],
             "an unbound action advertises no key"
         );
         // Against a total rebind no default glyph survives anywhere in the footer.
         let total = total_rebind();
-        assert_no_literal_key_survives(&footer(Keys::from(&total)));
+        assert_no_literal_key_survives(&footer(Keys::from(&total), None));
     }
 
     // ---- ADR-0034 timing rows: State / Started / Last run ---------------------

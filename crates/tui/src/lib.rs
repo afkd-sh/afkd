@@ -42,6 +42,7 @@ pub mod logring;
 pub(crate) mod logsink;
 pub(crate) mod logview;
 pub mod model;
+pub mod notice;
 pub mod palette;
 pub mod ring;
 pub mod scrollbar;
@@ -65,6 +66,7 @@ pub use model::{
     config_order_rank, Badge, CardModel, ConfirmVerb, DashboardModel, Filter, HostLoad, Pane,
     PendingConfirm, RunState, UiIntent, UiState, ViewMode, ViewState,
 };
+pub use notice::{Ack, Notice, Refusal, Verb};
 pub use palette::Palette;
 pub use shell::{quitting_refuses, Control, Shell};
 pub use tracetree::{TraceTree, TRACE_TREE_CAPACITY};

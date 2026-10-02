@@ -51,8 +51,8 @@ use afkd_engine::wallclock::WallClock;
 use afkd_system::{SystemLogClock, SystemWallClock};
 use afkd_tui::palette::{self, Palette};
 use afkd_tui::{
-    Badge, CardModel, ConfirmVerb, Control, DashboardModel, HostLoad, LogLine, PendingConfirm,
-    ServiceEvent, Shell, ViewState,
+    Ack, Badge, CardModel, ConfirmVerb, Control, DashboardModel, HostLoad, LogLine, Notice,
+    PendingConfirm, Refusal, ServiceEvent, Shell, Verb, ViewState,
 };
 
 use crate::endpoint::with_default_port;
@@ -1206,13 +1206,13 @@ where
             Repaint::Now
         }
         Frame::Meta(Meta::Error { message }) => {
-            model.flash(message, Instant::now());
+            model.flash(Notice::DaemonError(message), Instant::now());
             Repaint::Now
         }
-        // The daemon no-op'd a `start`/`stop`/`restart` this client sent: the settle event
-        // the optimistic edge was waiting for will never come, so revert the card instead of
-        // leaving it mid-transition with a ticking clock. A lifecycle edge like the other
-        // `Meta` arms — repaint now.
+        // The daemon no-op'd a command this client sent: the settle event the optimistic edge
+        // was waiting for will never come, so revert the card instead of leaving it
+        // mid-transition with a ticking clock — the reducer also posts the refusal that says
+        // so. A lifecycle edge like the other `Meta` arms — repaint now.
         Frame::Meta(Meta::ControlNoOp { service }) => {
             model.apply(ServiceEvent::ControlNoOp { service }, Instant::now());
             Repaint::Now
@@ -1253,9 +1253,11 @@ where
         }
         Frame::Meta(Meta::Reloaded {
             message,
-            // The dashboard flashes the prose and nothing else: the machine-readable
-            // outcome exists for the one-shot `afkd reload`, which needs an exit code.
-            outcome: _,
+            // The dashboard flashes the daemon's prose, and reads the machine-readable outcome
+            // only for the line's class: a `Failed` reload kept the previous config, so it is
+            // a refusal and wears the `✕`. An `Unknown` one (an older daemon) is not claimed
+            // as either and reads as a plain report.
+            outcome,
             added,
             changed,
             orphaned,
@@ -1268,7 +1270,8 @@ where
             warnings: _,
         }) => {
             let now = Instant::now();
-            model.flash(message, now);
+            let failed = outcome == proto::ReloadOutcome::Failed;
+            model.flash(Notice::Reload { message, failed }, now);
             // Render the reconcile outcome across the split: an added service becomes a
             // card carrying its full trigger label/detail + sandbox flag (not a husk), a
             // changed one has its existing card's metadata overwritten in place (a regroup
@@ -1343,13 +1346,20 @@ where
         }
         // A lane's parallelism moved — this dashboard's own `+`/`-`, another dashboard's, or
         // a reload putting the declared width back. The flash comes from *here* rather than
-        // from the send (`ack_flash` has no arm for the verb) for three reasons that are one
+        // from the send (`ack_for` has no arm for the verb) for three reasons that are one
         // reason: the daemon's answer is the effective value, so a press at either bound still
-        // flashes the number the lane actually holds, two dashboards' footers agree, and the
-        // operator who did not press is told the lane moved under them.
+        // flashes the number the lane actually holds — `0` reading as the pause it is — two
+        // dashboards' footers agree, and the operator who did not press is told the lane
+        // moved under them.
         Frame::Meta(Meta::QueueParallelism { queue, parallelism }) => {
             let now = Instant::now();
-            model.flash(format!("Queue {queue} · parallelism {parallelism}"), now);
+            model.flash(
+                Notice::Lane {
+                    queue: queue.clone(),
+                    parallelism,
+                },
+                now,
+            );
             model.apply(ServiceEvent::QueueParallelism { queue, parallelism }, now);
             Repaint::Now
         }
@@ -1463,6 +1473,39 @@ struct Dispatched {
     redraw: bool,
 }
 
+/// Whether `control` is refused *right now*: a drain is in flight and it is one of the verbs
+/// [`afkd_tui::quitting_refuses`] names. That predicate is the display side's own table, so
+/// the keys the footer stops advertising while quitting are exactly the ones gated here.
+fn refused_now(model: &DashboardModel, control: &Control) -> bool {
+    model.is_quitting() && afkd_tui::quitting_refuses(control)
+}
+
+/// One wire command plus the optimistic model edge it folds, if any.
+type Dispatch = (proto::Command, Option<ServiceEvent>);
+
+/// What [`top_command`] decided for one operator key: the batch to write, or why nothing
+/// will be written. An enum rather than a `(commands, refusal)` pair, so "a refusal exactly
+/// when nothing is sent" is the type's, not a convention — `Send` is never empty.
+#[derive(Debug, Clone, PartialEq)]
+enum TopCommand {
+    /// The non-empty batch the key dispatches.
+    Send(Vec<Dispatch>),
+    /// Nothing reaches the wire, and this is the gate that swallowed the key.
+    Refused(Refusal),
+}
+
+impl TopCommand {
+    /// The batch this decision writes — empty for a refusal. Test-only: production matches,
+    /// so it cannot drop the refusal on the floor.
+    #[cfg(test)]
+    fn sent(self) -> Vec<Dispatch> {
+        match self {
+            TopCommand::Send(batch) => batch,
+            TopCommand::Refused(_) => Vec::new(),
+        }
+    }
+}
+
 /// Map a polled [`Control`] to the wire [`Command`]s it sends plus each optimistic model
 /// edge to fold, gated by the selected row's state — the **decision** half, pure and
 /// testable (no socket, no shell).
@@ -1473,35 +1516,27 @@ struct Dispatched {
 /// selection (it is daemon-global). Every other verb fans out over
 /// [`selected_targets`](DashboardModel::selected_targets) — one card for a service row, or
 /// every member for a group header (ADR-0064) — keeping only the eligible members
-/// ([`command_for_card`] drops the rest). An empty `Vec` is a gated no-op.
+/// ([`command_for_card`] drops the rest).
 ///
-/// [`selected_targets`]: DashboardModel::selected_targets
-/// Whether `control` is refused *right now*: a drain is in flight and it is one of the verbs
-/// [`afkd_tui::quitting_refuses`] names. That predicate is the display side's own table, so
-/// the keys the footer stops advertising while quitting are exactly the ones gated here.
-fn refused_now(model: &DashboardModel, control: &Control) -> bool {
-    model.is_quitting() && afkd_tui::quitting_refuses(control)
-}
-
-fn top_command(
-    control: &Control,
-    model: &DashboardModel,
-) -> Vec<(proto::Command, Option<ServiceEvent>)> {
+/// A key that sends nothing comes back [`TopCommand::Refused`] with the reason minted by the
+/// gate that swallowed it — the drain, the selection, or the card's own state — so the
+/// status line says why without a second predicate re-deciding it.
+fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
     // While the daemon is draining, refuse every operator verb — Start/Stop/Run/Restart
     // *and* the global Reload: a draining daemon has nothing useful to do with any of them,
     // and forwarding one would only earn a `Meta::Error` (or a dropped ack). The refusal is
     // read from the shared table, which the footer and `?` legend consult to hide exactly
     // these keys — one source of truth, so the two sides cannot drift.
     if refused_now(model, control) {
-        return Vec::new();
+        return TopCommand::Refused(Refusal::Draining);
     }
     // Reload is the one global verb — no selected row required.
     if matches!(control, Control::Reload) {
-        return vec![(Command::Reload, None)];
+        return TopCommand::Send(vec![(Command::Reload, None)]);
     }
     // The two lane verbs, ahead of the fan-out: they act on **a lane** — the one the selected
     // card names, or the one the selected `Queues` row *is* — never on a set of services, so a
-    // group header (neither a card nor a lane) is a no-op and never raises a confirm modal.
+    // group header (neither a card nor a lane) is refused and never raises a confirm modal.
     // The target is **absolute** — `current ± 1` off the parallelism the selected row is
     // showing — so two dashboards pressing `+` in the same second
     // converge instead of stacking two deltas. No bound is applied here and none is checked:
@@ -1517,30 +1552,81 @@ fn top_command(
         // section (`h`/`l`), the fallback. Both read the width the row in front of the
         // operator is showing — a card's own, or the lane's `max` over its members — so the
         // absolute target is computed off the number on screen either way. Neither resolving
-        // is a no-op.
-        let lane = match model.selected_card().filter(|c| !c.queue.is_empty()) {
-            Some(card) => Some((card.queue.clone(), card.queue_parallelism)),
-            None => model
-                .selected_queue()
-                .map(|(lane, parallelism)| (lane.to_string(), parallelism)),
+        // is refused, naming what the selection is instead.
+        let lane = match model.selected_card() {
+            Some(card) if !card.queue.is_empty() => {
+                Ok((card.queue.clone(), card.queue_parallelism))
+            }
+            Some(card) => Err(Refusal::NotOnAQueue {
+                service: card.name.clone(),
+            }),
+            None => match (model.selected_queue(), model.selected_group()) {
+                (Some((lane, parallelism)), _) => Ok((lane.to_string(), parallelism)),
+                (None, Some(_)) => Err(Refusal::GroupNotQueue),
+                (None, None) => Err(Refusal::NothingSelected),
+            },
         };
-        let Some((queue, parallelism)) = lane else {
-            return Vec::new();
+        let (queue, parallelism) = match lane {
+            Ok(lane) => lane,
+            Err(refusal) => return TopCommand::Refused(refusal),
         };
         let base = parallelism.unwrap_or(1);
         let parallelism = match control {
             Control::QueueWiden => base.saturating_add(1),
             _ => base.saturating_sub(1),
         };
-        return vec![(Command::QueueParallelism { queue, parallelism }, None)];
+        return TopCommand::Send(vec![(
+            Command::QueueParallelism { queue, parallelism },
+            None,
+        )]);
     }
     // Fan out to each targeted card, dropping the ineligible ones (the "skip the rest"
     // rule); the returned commands own their names, so the vec holds no borrow of `model`.
-    model
-        .selected_targets()
-        .into_iter()
-        .filter_map(|card| command_for_card(control, card))
-        .collect()
+    let targets = model.selected_targets();
+    if targets.is_empty() {
+        // A lane row names no set of services, and an empty board names nothing at all.
+        return TopCommand::Refused(match model.selected_queue() {
+            Some((lane, _)) => Refusal::LaneNotService {
+                lane: lane.to_string(),
+            },
+            None => Refusal::NothingSelected,
+        });
+    }
+    let mut refusals = Vec::new();
+    let mut batch = Vec::new();
+    for card in targets {
+        match command_for_card(control, card) {
+            Ok(dispatch) => batch.push(dispatch),
+            Err(refusal) => refusals.push(refusal),
+        }
+    }
+    if !batch.is_empty() {
+        return TopCommand::Send(batch);
+    }
+    // Nothing eligible. A group header refuses as the group — its members' reasons differ
+    // and the operator pressed the key on the header — while a service row passes its one
+    // card's own reason through.
+    TopCommand::Refused(match (model.selected_group(), verb_for(control)) {
+        (Some(group), Some(verb)) => Refusal::NothingInGroup {
+            group: group.to_string(),
+            verb,
+        },
+        // `targets` was non-empty and nothing was sent, so every card left its reason here.
+        _ => refusals.pop().unwrap_or(Refusal::NothingSelected),
+    })
+}
+
+/// The operator [`Verb`] a fan-out control carries out — the word its ack leads with and a
+/// group refusal tails with. `None` for the controls that are not one of the five verbs.
+fn verb_for(control: &Control) -> Option<Verb> {
+    match control {
+        Control::StartSelected => Some(Verb::Start),
+        Control::StopSelected => Some(Verb::Stop),
+        Control::ForceConfirmed => Some(Verb::ForceStop),
+        Control::RunSelected => Some(Verb::Run),
+        Control::RestartSelected => Some(Verb::Restart),
+        _ => None,
+    }
 }
 
 /// The confirm an operator fan-out key would raise over the current selection, or `None`
@@ -1551,10 +1637,13 @@ fn top_command(
 /// The displayed set is derived from [`top_command`]'s own output — the same source of truth
 /// the dispatch writes from, not a re-implemented predicate — so the names shown == the names
 /// dispatched, and `skipped` is the selected members `command_for_card` dropped as ineligible.
-/// A refused key needs no separate check: `top_command` returns an empty `Vec` while the
-/// daemon is draining, so it yields no confirm and falls through to the gated no-op.
+/// A refused key needs no separate check: `top_command` refuses while the daemon is
+/// draining, so it yields no confirm and falls through to the operator arm's refusal.
 fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmVerb, Vec<String>)> {
-    let targets: Vec<String> = top_command(control, model)
+    let TopCommand::Send(batch) = top_command(control, model) else {
+        return None;
+    };
+    let targets: Vec<String> = batch
         .into_iter()
         .filter_map(|(command, _)| match command {
             Command::Start { service }
@@ -1580,26 +1669,24 @@ fn fanout_confirm(control: &Control, model: &DashboardModel) -> Option<(ConfirmV
 }
 
 /// Gate one card's state against a polled operator [`Control`], emitting the wire
-/// [`Command`] plus the optimistic edge to fold — or `None` when the card cannot take the
-/// op. The per-badge gating (`can_start`/`can_stop`/`can_run`, and the `Restart`
-/// running/terminal split) is the exact per-service rule the footer advertises, so a
-/// group op reuses one member-eligibility source of truth.
-fn command_for_card(
-    control: &Control,
-    card: &CardModel,
-) -> Option<(proto::Command, Option<ServiceEvent>)> {
+/// [`Command`] plus the optimistic edge to fold — or the [`Refusal`] naming why the card
+/// cannot take the op. The per-badge gating (`can_start`/`can_stop`/`can_run`, and the
+/// `Restart` running/terminal split) is the exact per-service rule the footer advertises, so
+/// a group op reuses one member-eligibility source of truth, and the refusal is read off the
+/// same arm that swallowed the key.
+fn command_for_card(control: &Control, card: &CardModel) -> Result<Dispatch, Refusal> {
     let name = card.name.clone();
     match control {
         // A **poisoned** (force-abandoned) card refuses a re-arm (Decision 2): its leaked
         // thread may still hold the trigger's claim, so `[s]` is gated off here as well as
         // suppressed in the footer — the client never sends a `Start` the daemon would no-op.
-        Control::StartSelected if card.badge.can_start() && !card.poisoned => Some((
+        Control::StartSelected if card.badge.can_start() && !card.poisoned => Ok((
             Command::Start {
                 service: name.clone(),
             },
             Some(ServiceEvent::Starting { service: name }),
         )),
-        Control::StopSelected if card.badge.can_stop() => Some((
+        Control::StopSelected if card.badge.can_stop() => Ok((
             Command::Stop {
                 service: name.clone(),
             },
@@ -1609,18 +1696,16 @@ fn command_for_card(
         // members actually wedged in `Stopping` (Decision 5) — a mixed group forces just the
         // stuck ones. No optimistic edge: the poisoned `Crashed` settles from the event.
         Control::ForceConfirmed if matches!(card.badge, Badge::Stopping) => {
-            Some((Command::Abandon { service: name }, None))
+            Ok((Command::Abandon { service: name }, None))
         }
-        Control::RunSelected if card.badge.can_run() => {
-            Some((Command::Run { service: name }, None))
-        }
+        Control::RunSelected if card.badge.can_run() => Ok((Command::Run { service: name }, None)),
         // A live service restarts through the stop edge (optimistic `Stopping`); a
         // stopped/crashed one re-arms with no local edge (the daemon settles it via
-        // events). A draining card (`Stopping`) is a gated no-op, as on the run side — its
+        // events). A draining card (`Stopping`) is refused, as on the run side — its
         // thread is already joining and the supervisor drops the restart. No poison gate on
         // this arm: `can_stop()` refuses a `Crashed` card, which is what a poisoned one
         // always is, so it can only reach the terminal arm below.
-        Control::RestartSelected if card.badge.can_stop() => Some((
+        Control::RestartSelected if card.badge.can_stop() => Ok((
             Command::Restart {
                 service: name.clone(),
             },
@@ -1628,14 +1713,22 @@ fn command_for_card(
         )),
         // …which carries the same poison gate `[s]` does: the daemon no-ops a `Restart` on a
         // force-abandoned service, and this arm mints no optimistic edge, so an ungated
-        // dispatch would leave `ack_flash` asserting a `Restarting <name>` that never
-        // happened. With nothing dispatched its `[] => None` arm suppresses the flash.
+        // dispatch would leave the ack asserting a `Restarting <name>` that never happened.
         Control::RestartSelected
             if matches!(card.badge, Badge::Stopped | Badge::Crashed) && !card.poisoned =>
         {
-            Some((Command::Restart { service: name }, None))
+            Ok((Command::Restart { service: name }, None))
         }
-        _ => None,
+        // The two poison gates above refuse on the flag, not the badge — a poisoned card is
+        // `Crashed`, which `s`/`r` would otherwise take — so they name the flag.
+        Control::StartSelected | Control::RestartSelected if card.poisoned => {
+            Err(Refusal::Poisoned { service: name })
+        }
+        // Every other refusal is the badge's: the card is in a state the verb cannot leave.
+        _ => Err(Refusal::CardState {
+            service: name,
+            badge: card.badge,
+        }),
     }
 }
 
@@ -1658,59 +1751,62 @@ fn command_service(command: &proto::Command) -> Option<&str> {
     }
 }
 
-/// The footer acknowledgement one dispatched batch owes the operator, or `None` when
-/// something else on screen already says the key landed.
+/// The footer acknowledgement one dispatched batch owes the operator: every verb that reached
+/// the wire says so, whether or not its optimistic edge also flipped a badge — a badge flip is
+/// invisible for a fan-out whose members are collapsed out of view, and a row that flickers is
+/// not a sentence.
 ///
-/// `s`/`x` acknowledge themselves: their optimistic edge flips the row's badge in the frame
-/// that handled the keypress. `t` mints no edge on purpose (the client cannot know whether
-/// the beat will claim anything, so there is no honest badge for it to fold — the daemon's
-/// own `checking` lands within a beat and moves the row then), and neither does
-/// `r` on a `Stopped`/`Crashed` card — so those two say it in the footer instead:
-///
-/// - `RunSelected` — always, it never folds an edge.
-/// - `RestartSelected` — only when *no* dispatched command folded one. A group holding a
-///   running member already flipped rows to `Stopping`, and a flash would displace a footer
-///   that is telling the truth.
-/// - everything else — never. `Reload`'s line is the daemon's `Meta::Reloaded`, the confirm
-///   modal already acknowledged `ForceConfirmed`, and an empty batch (a gated no-op, or a
-///   verb refused while the daemon drains) acknowledges nothing because nothing happened.
-///
-/// The wording follows the confirm modal's `{verb} {count} {noun}` shape, with the singular
-/// naming the service. `batch` is the **dispatched**, post-gate set, so the count is what
-/// reached the wire rather than what was selected.
-fn ack_flash(
-    control: &Control,
-    batch: &[(proto::Command, Option<ServiceEvent>)],
-) -> Option<String> {
-    let verb = match control {
-        Control::RunSelected => "Run sent to",
-        Control::RestartSelected if batch.iter().all(|(_, edge)| edge.is_none()) => "Restarting",
-        _ => return None,
-    };
+/// - the five operator verbs (the confirmed force included) — `{participle} {service}` for
+///   one, `{participle} {count} {noun}` for a fan-out, the confirm modal's shape off the same
+///   [`Verb`] table. `batch` is the **dispatched**, post-gate set, so the count is what
+///   reached the wire rather than what was selected;
+/// - `Reload` — `Reloading config`, until the daemon's own verdict replaces it;
+/// - the two lane verbs — `None`: their report is the daemon's `Meta::QueueParallelism`,
+///   which carries the width the lane really holds after the clamp.
+fn ack_for(control: &Control, batch: &[Dispatch]) -> Option<Notice> {
+    if matches!(control, Control::Reload) {
+        return Some(Notice::Ack(Ack::Reload));
+    }
+    let verb = verb_for(control)?;
     match batch {
         [] => None,
-        [(command, _)] => command_service(command).map(|name| format!("{verb} {name}")),
-        _ => Some(format!("{verb} {} services", batch.len())),
+        [(command, _)] => command_service(command).map(|service| {
+            Notice::Ack(Ack::Service {
+                verb,
+                service: service.to_string(),
+            })
+        }),
+        _ => Some(Notice::Ack(Ack::Fanout {
+            verb,
+            count: batch.len(),
+        })),
     }
 }
 
-/// Write one dispatched batch to the wire, folding each optimistic edge, and acknowledge the
-/// keystroke in the footer when nothing else on screen will ([`ack_flash`]). `Err(())` is a
-/// broken write — the caller's [`Step::Lost`].
+/// Carry out one [`top_command`] decision: a refusal is posted to the footer and nothing is
+/// written; a batch is written to the wire, folding each optimistic edge, and acknowledged in
+/// the footer ([`ack_for`]). `Err(())` is a broken write — the caller's [`Step::Lost`].
 ///
 /// Both dispatch sites route through here: a single-row verb comes off the operator arm, a
 /// group verb only ever reaches the wire through the confirm modal's `y`, so one helper is
 /// what keeps the two from drifting. The ack is computed before the loop (which moves the
 /// commands into frames) but posted after it, so a fan-out that died mid-write leaves no
-/// `Run sent to 3 services` on screen for a session that just ended.
+/// `Running 3 services` on screen for a session that just ended.
 fn dispatch_commands(
     control: &Control,
-    commands: Vec<(proto::Command, Option<ServiceEvent>)>,
+    decision: TopCommand,
     model: &mut DashboardModel,
     writer: &mut dyn FnMut(&Frame) -> io::Result<()>,
     now: Instant,
 ) -> Result<(), ()> {
-    let ack = ack_flash(control, &commands);
+    let commands = match decision {
+        TopCommand::Send(commands) => commands,
+        TopCommand::Refused(refusal) => {
+            model.flash(Notice::Refused(refusal), now);
+            return Ok(());
+        }
+    };
+    let ack = ack_for(control, &commands);
     for (command, edge) in commands {
         if writer(&Frame::Command(command)).is_err() {
             return Err(());
@@ -1719,8 +1815,8 @@ fn dispatch_commands(
             model.apply(edge, now);
         }
     }
-    if let Some(message) = ack {
-        model.flash(message, now);
+    if let Some(notice) = ack {
+        model.flash(notice, now);
     }
     Ok(())
 }
@@ -1836,14 +1932,15 @@ fn dispatch_top_control(
                     }
                 }
             };
-            let commands = top_command(&control, model);
-            if dispatch_commands(&control, commands, model, &mut *writer, now).is_err() {
+            let decision = top_command(&control, model);
+            if dispatch_commands(&control, decision, model, &mut *writer, now).is_err() {
                 return Dispatched {
                     step: Step::Lost,
                     redraw: false,
                 };
             }
-            // The modal closed, so the frame moved even when the re-gate dispatched nothing.
+            // The modal closed, so the frame moved even when the re-gate dispatched nothing —
+            // and then the footer says why.
             true
         }
         // The confirm modal's `n`/`Esc`: dismiss it, nothing reaches the wire.
@@ -1866,24 +1963,19 @@ fn dispatch_top_control(
             | Control::QueueWiden
             | Control::QueueNarrow),
         ) => {
-            let commands = top_command(control, model);
-            if commands.is_empty() {
-                // A gated no-op (no selection, or no eligible member on a group): nothing
-                // reaches the wire and nothing to repaint.
-                false
-            } else {
-                // A group op fans out to N per-service commands; write each, fold each
-                // optimistic edge, and ack in the footer when none moved a badge. A broken
-                // write on *any* of them is a *lost connection* (the daemon went away), not a
-                // quit: signal `Lost` so the loop reconnects rather than exiting.
-                if dispatch_commands(control, commands, model, &mut *writer, now).is_err() {
-                    return Dispatched {
-                        step: Step::Lost,
-                        redraw: false,
-                    };
-                }
-                true
+            // A group op fans out to N per-service commands; write each, fold each optimistic
+            // edge, and ack in the footer. A refused key writes nothing and says why there
+            // instead — either way the footer moved, so repaint. A broken write on *any*
+            // command is a *lost connection* (the daemon went away), not a quit: signal `Lost`
+            // so the loop reconnects rather than exiting.
+            let decision = top_command(control, model);
+            if dispatch_commands(control, decision, model, &mut *writer, now).is_err() {
+                return Dispatched {
+                    step: Step::Lost,
+                    redraw: false,
+                };
             }
+            true
         }
         // `ForceConfirmed` is synthesized inside the `ConfirmAccepted` arm (the force-emit
         // control) and handed straight to `top_command` — no key polls it, so it never reaches
@@ -2703,21 +2795,28 @@ mod tests {
 
     #[test]
     fn a_reload_meta_frame_flashes_in_the_footer() {
-        // A bare `Meta::Reloaded` frame (no verdicts) lands in the flash exactly like a
-        // `Meta::Error` — the client is message- *and* outcome-agnostic, so this covers
-        // every reload outcome (no-op, change count, malformed fault) uniformly. The
-        // machine-readable outcome is the one-shot `afkd reload`'s business, never the
-        // footer's: a `Failed` frame flashes its text exactly as an applied one does.
+        // A bare `Meta::Reloaded` frame (no verdicts) lands in the flash with the daemon's
+        // prose verbatim — the client is message-agnostic, so this covers every reload
+        // outcome (no-op, change count, malformed fault) uniformly. The outcome picks only
+        // the line's class: a `Failed` reload kept the previous config, so it is a refusal
+        // behind the `✕`; an applied one, and an older daemon's `Unknown`, are plain reports.
         let mut model = model_with(vec![card("web", Badge::Idle)]);
         let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         let now = Instant::now();
-        for (outcome, message) in [
-            (ReloadOutcome::Applied, "Config reloaded - no changes"),
+        let failure = "Reload failed · unknown property in service block: bogus_key (line 4) \
+                       · previous config still active";
+        for (outcome, message, line) in [
             (
-                ReloadOutcome::Failed,
-                "Reload failed: unknown property in service block: bogus_key (line 4) \
-                 - previous config still active",
+                ReloadOutcome::Applied,
+                "Config reloaded · no changes",
+                "Config reloaded · no changes".to_string(),
+            ),
+            (ReloadOutcome::Failed, failure, format!("✕ {failure}")),
+            (
+                ReloadOutcome::Unknown,
+                "Config reloaded · 1 added",
+                "Config reloaded · 1 added".to_string(),
             ),
         ] {
             apply_frame(
@@ -2726,7 +2825,7 @@ mod tests {
                 &sink_for,
                 &mut sinks,
             );
-            assert_eq!(model.flash_message(now), Some(message));
+            assert_eq!(model.flash_message(now), Some(line), "{outcome:?}");
         }
     }
 
@@ -2817,7 +2916,7 @@ mod tests {
         for member in ["媒体::encode", "媒体::thumbs", "媒体::render"] {
             select_row(&mut model, member);
             assert_eq!(
-                top_command(&Control::QueueWiden, &model),
+                top_command(&Control::QueueWiden, &model).sent(),
                 vec![(
                     Command::QueueParallelism {
                         queue: "ops::媒体-gpu".into(),
@@ -2828,7 +2927,7 @@ mod tests {
                 "`+` on {member}"
             );
             assert_eq!(
-                top_command(&Control::QueueNarrow, &model),
+                top_command(&Control::QueueNarrow, &model).sent(),
                 vec![(
                     Command::QueueParallelism {
                         queue: "ops::媒体-gpu".into(),
@@ -2849,7 +2948,7 @@ mod tests {
             let mut model = lane_board(showing);
             select_row(&mut model, "媒体::encode");
             for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
-                let sent = top_command(&control, &model);
+                let sent = top_command(&control, &model).sent();
                 assert_eq!(
                     sent,
                     vec![(
@@ -2893,7 +2992,7 @@ mod tests {
         );
         for (control, want) in [(Control::QueueWiden, 3), (Control::QueueNarrow, 1)] {
             assert_eq!(
-                top_command(&control, &model),
+                top_command(&control, &model).sent(),
                 vec![(
                     Command::QueueParallelism {
                         queue: "ops::媒体-gpu".into(),
@@ -2914,7 +3013,7 @@ mod tests {
             select_lane(&mut model, "ops::媒体-gpu");
             for (control, want) in [(Control::QueueWiden, widen), (Control::QueueNarrow, narrow)] {
                 assert_eq!(
-                    top_command(&control, &model),
+                    top_command(&control, &model).sent(),
                     vec![(
                         Command::QueueParallelism {
                             queue: "ops::媒体-gpu".into(),
@@ -2933,7 +3032,7 @@ mod tests {
         select_row(&mut model, "媒体::thumbs");
         assert!(model.selected_queue().is_none(), "not on a lane row");
         assert_eq!(
-            top_command(&Control::QueueWiden, &model),
+            top_command(&Control::QueueWiden, &model).sent(),
             vec![(
                 Command::QueueParallelism {
                     queue: "ops::媒体-gpu".into(),
@@ -2947,9 +3046,9 @@ mod tests {
     #[test]
     fn no_operator_verb_reaches_the_wire_from_a_lane_row() {
         // A lane row names no card and no set of services, so every
-        // operator verb is a gated no-op — nothing on the wire, no optimistic edge, no flash,
-        // and (the sharp one) no fan-out confirm modal, which would otherwise be the one way a
-        // key on a non-card row could still act.
+        // operator verb is refused — nothing on the wire, no optimistic edge, no fan-out
+        // confirm modal (the sharp one: it would otherwise be the one way a key on a non-card
+        // row could still act) — and the footer says the row is a queue, by name.
         let mut model = lane_board(Some(2));
         select_lane(&mut model, "ops::媒体-gpu");
         for control in [
@@ -2960,7 +3059,9 @@ mod tests {
         ] {
             assert_eq!(
                 top_command(&control, &model),
-                vec![],
+                TopCommand::Refused(Refusal::LaneNotService {
+                    lane: "ops::媒体-gpu".into()
+                }),
                 "{control:?} resolves to nothing on a lane row"
             );
             assert_eq!(
@@ -2972,7 +3073,11 @@ mod tests {
             let (_, recorded) = dispatch_at(control.clone(), &mut model, now);
             assert!(recorded.is_empty(), "{control:?} wrote nothing");
             assert!(model.pending_confirm().is_none(), "{control:?}: no modal");
-            assert_eq!(model.flash_message(now), None, "{control:?}: no flash");
+            assert_eq!(
+                model.flash_message(now).as_deref(),
+                Some("✕ ops::媒体-gpu is a queue, not a service"),
+                "{control:?}: the refusal names the lane"
+            );
         }
     }
 
@@ -3008,7 +3113,7 @@ mod tests {
         }
         // …and the next press computes from it.
         assert_eq!(
-            top_command(&Control::QueueWiden, &model),
+            top_command(&Control::QueueWiden, &model).sent(),
             vec![(
                 Command::QueueParallelism {
                     queue: "ops::媒体-gpu".into(),
@@ -3022,16 +3127,18 @@ mod tests {
     #[test]
     fn a_selection_that_names_no_lane_sends_nothing() {
         // The footer dims both cells for a lane-less selection, and the
-        // dispatch agrees — a gated no-op writes nothing, mints no optimistic edge, raises no
-        // flash and opens no confirm modal (the lane keys never fan out over a group's
-        // members, so a header has no blast radius to state).
+        // dispatch agrees — a refused key writes nothing, mints no optimistic edge and opens
+        // no confirm modal (the lane keys never fan out over a group's members, so a header
+        // has no blast radius to state); the footer says what the selection is instead.
         let mut model = lane_board(Some(2));
         for (what, name) in [("a lane-less service", "solo")] {
             select_row(&mut model, name);
             for control in [Control::QueueWiden, Control::QueueNarrow] {
                 assert_eq!(
                     top_command(&control, &model),
-                    vec![],
+                    TopCommand::Refused(Refusal::NotOnAQueue {
+                        service: name.into()
+                    }),
                     "{what}: {control:?} resolves to nothing"
                 );
             }
@@ -3054,7 +3161,10 @@ mod tests {
             "the fixture's cursor is on the group header"
         );
         for control in [Control::QueueWiden, Control::QueueNarrow] {
-            assert_eq!(top_command(&control, &grouped), vec![]);
+            assert_eq!(
+                top_command(&control, &grouped),
+                TopCommand::Refused(Refusal::GroupNotQueue)
+            );
             let now = Instant::now();
             let (_, recorded) = dispatch_at(control.clone(), &mut grouped, now);
             assert!(recorded.is_empty(), "{control:?} wrote nothing");
@@ -3063,9 +3173,9 @@ mod tests {
                 "{control:?} raised no confirm modal"
             );
             assert_eq!(
-                grouped.flash_message(now),
-                None,
-                "{control:?} raised no flash"
+                grouped.flash_message(now).as_deref(),
+                Some("✕ A group is not a queue"),
+                "{control:?} says why"
             );
         }
     }
@@ -3093,8 +3203,8 @@ mod tests {
         );
         assert_eq!(repaint, Repaint::Now);
         assert_eq!(
-            model.flash_message(now),
-            Some("Queue ops::媒体-gpu · parallelism 3"),
+            model.flash_message(now).as_deref(),
+            Some("Queue ops::媒体-gpu · parallelism set to 3"),
             "the footer names the lane and the width it now holds"
         );
         for member in ["媒体::encode", "媒体::thumbs", "媒体::render"] {
@@ -3121,7 +3231,7 @@ mod tests {
         // The receiving dashboard's next press starts from 3, not from the 1 it was showing.
         select_row(&mut model, "媒体::render");
         assert_eq!(
-            top_command(&Control::QueueWiden, &model),
+            top_command(&Control::QueueWiden, &model).sent(),
             vec![(
                 Command::QueueParallelism {
                     queue: "ops::媒体-gpu".into(),
@@ -3172,7 +3282,7 @@ mod tests {
         // client half of the daemon's own refusal).
         model.begin_quitting(now);
         for control in [Control::QueueWiden, Control::QueueNarrow] {
-            assert_eq!(top_command(&control, &model), vec![], "{control:?}");
+            assert_eq!(top_command(&control, &model).sent(), vec![], "{control:?}");
         }
     }
 
@@ -3201,7 +3311,7 @@ mod tests {
         let now = Instant::now();
         apply_frame(
             Frame::Meta(Meta::Reloaded {
-                message: "Config reloaded (2 change(s) applied)".into(),
+                message: "Config reloaded · 2 changed".into(),
                 outcome: ReloadOutcome::Applied,
                 added: vec![ServiceState {
                     name: "fresh".into(),
@@ -3273,8 +3383,8 @@ mod tests {
             &mut sinks,
         );
         assert_eq!(
-            model.flash_message(now),
-            Some("Config reloaded (2 change(s) applied)")
+            model.flash_message(now).as_deref(),
+            Some("Config reloaded · 2 changed")
         );
         // The added service is a full card, not a blank husk.
         let fresh = model
@@ -3346,7 +3456,7 @@ mod tests {
         // A later reload re-adopts it: the orphan flag clears.
         apply_frame(
             Frame::Meta(Meta::Reloaded {
-                message: "config reloaded (1 change(s) applied)".into(),
+                message: "Config reloaded · 1 changed".into(),
                 outcome: ReloadOutcome::Applied,
                 added: Vec::new(),
                 changed: Vec::new(),
@@ -4146,7 +4256,7 @@ mod tests {
                 poisoned: false,
             }),
             Frame::Meta(Meta::Reloaded {
-                message: "Config reloaded (1 change(s) applied)".into(),
+                message: "Config reloaded · 1 changed".into(),
                 outcome: ReloadOutcome::Applied,
                 added: vec![appeared],
                 changed: Vec::new(),
@@ -4315,7 +4425,7 @@ mod tests {
         let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
         apply_frame(
             Frame::Meta(Meta::Reloaded {
-                message: "Config reloaded: 3 added".into(),
+                message: "Config reloaded · 3 added".into(),
                 outcome: ReloadOutcome::Applied,
                 added,
                 changed: Vec::new(),
@@ -6064,7 +6174,7 @@ mod tests {
         // An Idle selected card: stop + run now; start is gated out.
         let idle = model_with(vec![card("a", Badge::Idle)]);
         assert_eq!(
-            top_command(&Control::StopSelected, &idle),
+            top_command(&Control::StopSelected, &idle).sent(),
             vec![(
                 Command::Stop {
                     service: "a".into()
@@ -6075,7 +6185,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            top_command(&Control::RunSelected, &idle),
+            top_command(&Control::RunSelected, &idle).sent(),
             vec![(
                 Command::Run {
                     service: "a".into()
@@ -6083,10 +6193,10 @@ mod tests {
                 None
             )]
         );
-        assert_eq!(top_command(&Control::StartSelected, &idle), vec![]);
+        assert_eq!(top_command(&Control::StartSelected, &idle).sent(), vec![]);
         // A running Idle card restarts through the stop edge.
         assert_eq!(
-            top_command(&Control::RestartSelected, &idle),
+            top_command(&Control::RestartSelected, &idle).sent(),
             vec![(
                 Command::Restart {
                     service: "a".into()
@@ -6101,7 +6211,7 @@ mod tests {
         // with no local edge; stop/run are gated out.
         let stopped = model_with(vec![card("a", Badge::Stopped)]);
         assert_eq!(
-            top_command(&Control::StartSelected, &stopped),
+            top_command(&Control::StartSelected, &stopped).sent(),
             vec![(
                 Command::Start {
                     service: "a".into()
@@ -6112,7 +6222,7 @@ mod tests {
             )]
         );
         assert_eq!(
-            top_command(&Control::RestartSelected, &stopped),
+            top_command(&Control::RestartSelected, &stopped).sent(),
             vec![(
                 Command::Restart {
                     service: "a".into()
@@ -6120,17 +6230,17 @@ mod tests {
                 None
             )]
         );
-        assert_eq!(top_command(&Control::StopSelected, &stopped), vec![]);
-        assert_eq!(top_command(&Control::RunSelected, &stopped), vec![]);
+        assert_eq!(top_command(&Control::StopSelected, &stopped).sent(), vec![]);
+        assert_eq!(top_command(&Control::RunSelected, &stopped).sent(), vec![]);
 
         // Reload is global — it runs regardless of selection (even with no cards).
         assert_eq!(
-            top_command(&Control::Reload, &idle),
+            top_command(&Control::Reload, &idle).sent(),
             vec![(Command::Reload, None)]
         );
         let empty = model_with(vec![]);
         assert_eq!(
-            top_command(&Control::Reload, &empty),
+            top_command(&Control::Reload, &empty).sent(),
             vec![(Command::Reload, None)]
         );
     }
@@ -6233,17 +6343,18 @@ mod tests {
                     "{name}: `{keys} {label}` reads live={live} but pressing it {}",
                     if acted { "acted" } else { "did nothing" }
                 );
-                // A dim key is inert *and* silent: no wire command, no modal, no flash.
+                // A dim key is inert, and says so: no wire command, no modal, and the only line
+                // it may post is a refusal — never an ack.
                 if !live {
                     assert!(
                         recorded.is_empty(),
                         "{name}: `{keys} {label}` wrote a command"
                     );
                     assert!(modal.is_none(), "{name}: `{keys} {label}` opened a modal");
-                    assert_eq!(
-                        probe.flash_message(now),
-                        None,
-                        "{name}: `{keys} {label}` raised a flash"
+                    let flash = probe.flash_message(now);
+                    assert!(
+                        flash.as_deref().is_some_and(|f| f.starts_with("✕ ")),
+                        "{name}: `{keys} {label}` must post a refusal, got {flash:?}"
                     );
                 }
                 // The one `x` cell's label is the same fact as the force modal.
@@ -6300,7 +6411,7 @@ mod tests {
             Control::Reload,
         ] {
             assert_eq!(
-                top_command(&control, &model),
+                top_command(&control, &model).sent(),
                 vec![],
                 "{control:?} must be refused while quitting"
             );
@@ -6331,7 +6442,7 @@ mod tests {
             );
             // Falling through the gate still resolves to nothing on the wire: these are not
             // operator verbs, so `command_for_card` drops them.
-            assert_eq!(top_command(&control, &model), vec![]);
+            assert_eq!(top_command(&control, &model).sent(), vec![]);
         }
     }
 
@@ -6345,7 +6456,7 @@ mod tests {
             card("c", Badge::Crashed),
         ]);
         assert_eq!(
-            top_command(&Control::StopSelected, &m),
+            top_command(&Control::StopSelected, &m).sent(),
             vec![
                 (
                     Command::Stop {
@@ -6366,7 +6477,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            top_command(&Control::RunSelected, &m),
+            top_command(&Control::RunSelected, &m).sent(),
             vec![
                 (
                     Command::Run {
@@ -6389,7 +6500,7 @@ mod tests {
             card("c", Badge::Crashed),
         ]);
         assert_eq!(
-            top_command(&Control::StartSelected, &m),
+            top_command(&Control::StartSelected, &m).sent(),
             vec![
                 (
                     Command::Start {
@@ -6412,10 +6523,10 @@ mod tests {
 
         // `Stopping` is the one badge every verb refuses: a `Starting` card takes `x`/`r`.
         let m = grouped_model(vec![card("a", Badge::Stopping), card("b", Badge::Stopping)]);
-        assert_eq!(top_command(&Control::StopSelected, &m), vec![]);
-        assert_eq!(top_command(&Control::StartSelected, &m), vec![]);
-        assert_eq!(top_command(&Control::RunSelected, &m), vec![]);
-        assert_eq!(top_command(&Control::RestartSelected, &m), vec![]);
+        assert_eq!(top_command(&Control::StopSelected, &m).sent(), vec![]);
+        assert_eq!(top_command(&Control::StartSelected, &m).sent(), vec![]);
+        assert_eq!(top_command(&Control::RunSelected, &m).sent(), vec![]);
+        assert_eq!(top_command(&Control::RestartSelected, &m).sent(), vec![]);
     }
 
     #[test]
@@ -6551,7 +6662,7 @@ mod tests {
             card("b", Badge::Idle),
             card("c", Badge::Stopping),
         ]);
-        let commands = top_command(&Control::ForceConfirmed, &model);
+        let commands = top_command(&Control::ForceConfirmed, &model).sent();
         assert_eq!(
             commands.into_iter().map(|(c, _)| c).collect::<Vec<_>>(),
             vec![
@@ -6680,6 +6791,7 @@ mod tests {
             card("d", Badge::Busy),
         ]);
         let dispatched: Vec<String> = top_command(&Control::RunSelected, &model)
+            .sent()
             .into_iter()
             .filter_map(|(command, _)| match command {
                 Command::Run { service } => Some(service),
@@ -6722,6 +6834,7 @@ mod tests {
         model.apply_intent(UiIntent::FilterConfirm);
         model.apply_intent(UiIntent::SelectFirst);
         let dispatched: Vec<String> = top_command(&Control::RunSelected, &model)
+            .sent()
             .into_iter()
             .filter_map(|(command, _)| match command {
                 Command::Run { service } => Some(service),
@@ -6824,8 +6937,8 @@ mod tests {
             "the keypress reached the wire"
         );
         assert_eq!(
-            model.flash_message(now),
-            Some("Run sent to lunchbox::デプロイ"),
+            model.flash_message(now).as_deref(),
+            Some("Running lunchbox::デプロイ"),
             "…and acked itself in the frame that handled it"
         );
         assert!(dispatched.redraw, "the ack is something to paint");
@@ -6841,11 +6954,11 @@ mod tests {
     }
 
     #[test]
-    fn restarting_acks_only_when_no_badge_moved() {
+    fn restarting_acks_whether_or_not_a_badge_moved() {
         // `[r]` on a terminal card re-arms with no local edge and waits on `ServiceArmed`,
         // which the supervisor emits only after `init` returns — so it acks in the footer. On a
-        // *running* card the same key folds `Stopping`, and the badge is the acknowledgement:
-        // a flash there would displace a footer already telling the truth.
+        // *running* card the same key folds `Stopping`, and it acks all the same: a badge flip
+        // is a row that flickers, not a sentence, and every dispatched batch says it landed.
         for badge in [Badge::Stopped, Badge::Crashed] {
             let mut model = selected_row(badge);
             let now = Instant::now();
@@ -6858,9 +6971,9 @@ mod tests {
                 "{badge:?}: the re-arm reached the wire"
             );
             assert_eq!(
-                model.flash_message(now),
+                model.flash_message(now).as_deref(),
                 Some("Restarting lunchbox::デプロイ"),
-                "{badge:?}: no edge folded, so the footer acks"
+                "{badge:?}: no edge folded, and the footer acks"
             );
             assert_eq!(model.cards[0].badge, badge, "{badge:?}: the badge held");
         }
@@ -6879,19 +6992,19 @@ mod tests {
             "the optimistic edge folded"
         );
         assert_eq!(
-            model.flash_message(now),
-            None,
-            "…and that badge is the acknowledgement"
+            model.flash_message(now).as_deref(),
+            Some("Restarting lunchbox::デプロイ"),
+            "…and the footer acks beside it"
         );
     }
 
     #[test]
-    fn restart_on_a_poisoned_card_writes_nothing_and_flashes_nothing() {
+    fn restart_on_a_poisoned_card_writes_nothing_and_says_why() {
         // The lie the poison gate removes: `[r]` on a force-abandoned card used to dispatch a
-        // `Command::Restart` the daemon no-ops, and because that arm mints no optimistic edge
-        // the "no badge moved" ack flashed anyway — so the footer positively asserted
-        // `Restarting <name>` for a restart that never happened. Both halves are asserted (the
-        // written frames AND the footer), because either alone would still pass a half-fix.
+        // `Command::Restart` the daemon no-ops, and the ack flashed anyway — so the footer
+        // positively asserted `Restarting <name>` for a restart that never happened. Both
+        // halves are asserted (the written frames AND the footer), because either alone would
+        // still pass a half-fix: nothing is written, and the footer names the poison.
         let mut model = selected_row(Badge::Crashed);
         model.cards[0].poisoned = true;
         let now = Instant::now();
@@ -6901,9 +7014,9 @@ mod tests {
             "a poisoned card's restart never reaches the wire; wrote {recorded:?}"
         );
         assert_eq!(
-            model.flash_message(now),
-            None,
-            "…so nothing acks a restart that did not happen",
+            model.flash_message(now).as_deref(),
+            Some("✕ lunchbox::デプロイ was force-abandoned"),
+            "…so nothing acks a restart that did not happen, and the refusal says why",
         );
         assert_eq!(
             model.cards[0].badge,
@@ -6917,7 +7030,7 @@ mod tests {
         // A group `[t]` reaches the wire only through the confirm modal's `y`, which
         // re-gates — so the ack must count what was *dispatched*. Four selected, three
         // displayed in the modal (one is `Starting`), and a daemon event flips a fourth to
-        // `Busy` while the modal is up: only the post-gate count can produce "Run sent to 2".
+        // `Busy` while the modal is up: only the post-gate count can produce "Running 2".
         let mut model = grouped_model(vec![
             card("lunchbox::デプロイ", Badge::Idle),
             card("lunchbox::reindex", Badge::Idle),
@@ -6952,8 +7065,8 @@ mod tests {
             "the busy member fell out of the re-gate"
         );
         assert_eq!(
-            model.flash_message(now),
-            Some("Run sent to 2 services"),
+            model.flash_message(now).as_deref(),
+            Some("Running 2 services"),
             "selected 4, displayed 3, dispatched 2"
         );
     }
@@ -6973,7 +7086,7 @@ mod tests {
         let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut all_terminal, now);
         assert_eq!(recorded.len(), 3, "every member re-armed");
         assert_eq!(
-            all_terminal.flash_message(now),
+            all_terminal.flash_message(now).as_deref(),
             Some("Restarting 3 services")
         );
 
@@ -6996,61 +7109,298 @@ mod tests {
             "the running member's row flipped"
         );
         assert_eq!(
-            mixed.flash_message(now),
-            None,
-            "a moved badge already says the key landed"
+            mixed.flash_message(now).as_deref(),
+            Some("Restarting 3 services"),
+            "a moved badge does not stand the ack down"
         );
     }
 
     #[test]
-    fn an_ack_less_dispatch_flashes_nothing() {
+    fn a_refused_key_says_why_and_a_reload_acks() {
+        // No key is swallowed silently any more.
         //
         // (a) A gated no-op: `[t]` on a `Starting` row resolves to no command at all — nothing
-        // reaches the wire, nothing repaints, and there is nothing to acknowledge.
+        // reaches the wire, and the footer names the state that refused it, so it repaints.
         let mut model = selected_row(Badge::Starting);
         let now = Instant::now();
         let (dispatched, recorded) = dispatch_at(Control::RunSelected, &mut model, now);
         assert!(recorded.is_empty(), "a Starting card cannot run");
-        assert!(!dispatched.redraw, "a gated no-op paints nothing");
-        assert_eq!(model.flash_message(now), None);
+        assert!(dispatched.redraw, "the refusal is something to paint");
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("✕ lunchbox::デプロイ is starting")
+        );
 
-        // (b) Every operator verb refused while the daemon drains: the batch is empty before
-        // it reaches the ack rule, so a refusal never reads as an acknowledgement.
+        // (b) Every refused verb while the daemon drains, `Ctrl+R` included: nothing reaches
+        // the wire, and the refusal reads as one — never as an acknowledgement. `x` on a live
+        // card is in the set too: the force arm stands aside while draining, so the stop
+        // reaches the operator arm and is refused there.
         let mut draining = selected_row(Badge::Idle);
         draining.begin_quitting(Instant::now());
         for control in [
+            Control::StartSelected,
+            Control::StopSelected,
             Control::RunSelected,
             Control::RestartSelected,
             Control::Reload,
         ] {
             let now = Instant::now();
-            let (_, recorded) = dispatch_at(control.clone(), &mut draining, now);
+            let (dispatched, recorded) = dispatch_at(control.clone(), &mut draining, now);
             assert!(recorded.is_empty(), "{control:?} is refused while draining");
+            assert!(dispatched.redraw, "{control:?}: the refusal repaints");
             assert_eq!(
-                draining.flash_message(now),
-                None,
+                draining.flash_message(now).as_deref(),
+                Some("✕ The daemon is shutting down"),
                 "{control:?}: a refusal acks nothing"
             );
         }
 
-        // (c) `Ctrl+R` on a live model does reach the wire — and still flashes nothing: the
-        // daemon's `Meta::Reloaded` owns that footer line, and a local ack would be overwritten
-        // by (or, worse, mistaken for) the real reload summary.
+        // (c) `Ctrl+R` on a live model reaches the wire and acks the press; the daemon's own
+        // `Meta::Reloaded` verdict then takes the line over when it lands.
         let mut live = selected_row(Badge::Idle);
         let now = Instant::now();
         let (_, recorded) = dispatch_at(Control::Reload, &mut live, now);
         assert_eq!(recorded, vec![Command::Reload]);
+        assert_eq!(live.flash_message(now).as_deref(), Some("Reloading config"),);
+    }
+
+    #[test]
+    fn start_stop_and_force_ack_in_the_footer() {
+        // `s`/`x` used to acknowledge themselves through the badge flip alone,
+        // and the force confirm said nothing at all. Each now posts the confirm modal's
+        // `{Verb} {count} {noun}` shape, counting what reached the wire.
+        let mut model = selected_row(Badge::Stopped);
+        let now = Instant::now();
+        let (_, recorded) = dispatch_at(Control::StartSelected, &mut model, now);
+        assert_eq!(recorded.len(), 1);
         assert_eq!(
-            live.flash_message(now),
-            None,
-            "Meta::Reloaded still owns the reload line"
+            model.flash_message(now).as_deref(),
+            Some("Starting lunchbox::デプロイ")
+        );
+
+        let mut model = selected_row(Badge::Idle);
+        let (_, recorded) = dispatch_at(Control::StopSelected, &mut model, now);
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("Stopping lunchbox::デプロイ")
+        );
+
+        // The second `x` raises the force modal; its `y` acks the force by name…
+        let (_, recorded) = dispatch_at(Control::StopSelected, &mut model, now);
+        assert!(recorded.is_empty(), "the second x only raises the modal");
+        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut model, now);
+        assert_eq!(
+            recorded,
+            vec![Command::Abandon {
+                service: "lunchbox::デプロイ".into()
+            }]
+        );
+        assert_eq!(
+            model.flash_message(now).as_deref(),
+            Some("Force-stopping lunchbox::デプロイ")
+        );
+
+        // …and over a group, counts only the wedged members it really forced.
+        let mut group = grouped_model(vec![
+            card("lunchbox::デプロイ", Badge::Stopping),
+            card("lunchbox::café_wörker", Badge::Stopping),
+            card("lunchbox::reindex", Badge::Idle),
+        ]);
+        dispatch_recording(Control::StopSelected, &mut group);
+        let (_, recorded) = dispatch_at(Control::ConfirmAccepted, &mut group, now);
+        assert_eq!(recorded.len(), 2, "only the two wedged members are forced");
+        assert_eq!(
+            group.flash_message(now).as_deref(),
+            Some("Force-stopping 2 stuck services")
+        );
+    }
+
+    #[test]
+    fn every_gate_that_swallows_a_key_says_why() {
+        // One row per gate in the card's refusal table, each read
+        // off the footer the dispatch actually posted — the refusal comes from the gate that
+        // swallowed the key, never from a second predicate.
+        let now = Instant::now();
+        let refused = |model: &mut DashboardModel, control: Control| {
+            let (dispatched, recorded) = dispatch_at(control.clone(), model, now);
+            assert!(recorded.is_empty(), "{control:?} wrote {recorded:?}");
+            assert!(dispatched.redraw, "{control:?}: a refusal repaints");
+            model.flash_message(now).unwrap_or_default()
+        };
+
+        for (badge, control, want) in [
+            (
+                Badge::Idle,
+                Control::StartSelected,
+                "✕ lunchbox::デプロイ is idle",
+            ),
+            (
+                Badge::Stopped,
+                Control::StopSelected,
+                "✕ lunchbox::デプロイ is stopped",
+            ),
+            (
+                Badge::Stopped,
+                Control::RunSelected,
+                "✕ lunchbox::デプロイ is stopped",
+            ),
+            (
+                Badge::Busy,
+                Control::RunSelected,
+                "✕ lunchbox::デプロイ is busy",
+            ),
+            (
+                Badge::Stopping,
+                Control::RestartSelected,
+                "✕ lunchbox::デプロイ is stopping",
+            ),
+        ] {
+            let mut model = selected_row(badge);
+            assert_eq!(
+                refused(&mut model, control.clone()),
+                want,
+                "{control:?} on {badge:?}"
+            );
+        }
+
+        // The poison gate names the flag on both of its keys, not the `Crashed` badge.
+        for control in [Control::StartSelected, Control::RestartSelected] {
+            let mut model = selected_row(Badge::Crashed);
+            model.cards[0].poisoned = true;
+            assert_eq!(
+                refused(&mut model, control),
+                "✕ lunchbox::デプロイ was force-abandoned"
+            );
+        }
+
+        // A group with no eligible member refuses as the group, with the verb it found
+        // nothing to do for.
+        let mut group = model_with(
+            ["lunchbox::nightly::デプロイ", "lunchbox::nightly::reindex"]
+                .map(|n| {
+                    let mut c = card(n, Badge::Idle);
+                    c.group = "lunchbox::nightly".to_string();
+                    c
+                })
+                .to_vec(),
+        );
+        group.apply_intent(UiIntent::ViewToggle);
+        group.apply_intent(UiIntent::GroupCollapseAll);
+        group.apply_intent(UiIntent::SelectFirst);
+        // Collapsed, the cursor rests on the outermost header, whose subtree is the target.
+        assert_eq!(group.selected_group(), Some("lunchbox"));
+        assert_eq!(
+            refused(&mut group, Control::StartSelected),
+            "✕ Nothing in lunchbox to start"
+        );
+        assert!(!group.is_confirming(), "no modal over an empty set");
+
+        // The lane verbs on a card with no lane name the card.
+        let mut solo = lane_board(Some(2));
+        select_row(&mut solo, "solo");
+        assert_eq!(
+            refused(&mut solo, Control::QueueWiden),
+            "✕ solo is not on a queue"
+        );
+
+        // Any verb with nothing selected at all.
+        for control in [
+            Control::StartSelected,
+            Control::StopSelected,
+            Control::RunSelected,
+            Control::RestartSelected,
+            Control::QueueWiden,
+            Control::QueueNarrow,
+        ] {
+            let mut empty = model_with(Vec::new());
+            assert_eq!(
+                refused(&mut empty, control.clone()),
+                "✕ Nothing is selected",
+                "{control:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_control_no_op_frame_names_what_the_daemon_left() {
+        // The line names the badge the revert restored — the one fact the `{ service }` frame
+        // leaves — or, for a verb that minted no edge, that there was nothing to do.
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let no_op = || {
+            Frame::Meta(Meta::ControlNoOp {
+                service: "lunchbox::デプロイ".into(),
+            })
+        };
+
+        let mut model = selected_row(Badge::Stopped);
+        dispatch_recording(Control::StartSelected, &mut model);
+        assert_eq!(model.cards[0].badge, Badge::Starting, "the edge folded");
+        apply_frame(no_op(), &mut model, &sink_for, &mut sinks);
+        assert_eq!(model.cards[0].badge, Badge::Stopped, "and was taken back");
+        assert_eq!(
+            model.flash_message(Instant::now()).as_deref(),
+            Some("✕ lunchbox::デプロイ is already stopped")
+        );
+
+        let mut model = selected_row(Badge::Idle);
+        dispatch_recording(Control::RunSelected, &mut model);
+        apply_frame(no_op(), &mut model, &sink_for, &mut sinks);
+        assert_eq!(
+            model.flash_message(Instant::now()).as_deref(),
+            Some("✕ lunchbox::デプロイ has nothing to do")
+        );
+    }
+
+    #[test]
+    fn a_lane_at_zero_reads_as_a_pause() {
+        // The lane report's one arm, which the keypress path (`-` to zero) and the reload's
+        // re-assert both land on: `0` is a declared pause, not a width of nothing.
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let mut model = lane_board(Some(1));
+        for (parallelism, want) in [
+            (0, "Queue ops::媒体-gpu paused"),
+            (1, "Queue ops::媒体-gpu · parallelism set to 1"),
+        ] {
+            apply_frame(
+                Frame::Meta(Meta::QueueParallelism {
+                    queue: "ops::媒体-gpu".into(),
+                    parallelism,
+                }),
+                &mut model,
+                &sink_for,
+                &mut sinks,
+            );
+            assert_eq!(model.flash_message(Instant::now()).as_deref(), Some(want));
+        }
+    }
+
+    #[test]
+    fn a_daemon_error_frame_flashes_behind_the_refusal_glyph() {
+        // The daemon's own sentence, passed through: only the class glyph is the client's.
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let mut model = lane_board(Some(1));
+        apply_frame(
+            Frame::Meta(Meta::Error {
+                message: "Queue ops::ghost does not exist".into(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(
+            model.flash_message(Instant::now()).as_deref(),
+            Some("✕ Queue ops::ghost does not exist")
         );
     }
 
     #[test]
     fn a_lost_write_on_a_run_flashes_nothing() {
         // The ack is posted only after every write landed, so a fan-out that died
-        // mid-write leaves no "Run sent to 3 services" on screen for a session that just ended.
+        // mid-write leaves no "Running 3 services" on screen for a session that just ended.
         let mut model = grouped_model(vec![
             card("lunchbox::デプロイ", Badge::Idle),
             card("lunchbox::reindex", Badge::Idle),
@@ -7398,6 +7748,7 @@ mod tests {
             card("d", Badge::Crashed),
         ]);
         let dispatched: Vec<String> = top_command(&Control::StopSelected, &model)
+            .sent()
             .into_iter()
             .filter_map(|(command, _)| match command {
                 Command::Stop { service } => Some(service),
@@ -7439,7 +7790,9 @@ mod tests {
         assert!(card.poisoned, "the reconnect re-seeds the poison bit");
         assert_eq!(
             command_for_card(&Control::StartSelected, card),
-            None,
+            Err(Refusal::Poisoned {
+                service: "web".into()
+            }),
             "a re-seeded poisoned card still refuses Start"
         );
     }
@@ -7480,12 +7833,22 @@ mod tests {
         // `RestartSelected` — the client never sends a re-arm the daemon would no-op.
         let mut poisoned = card("a", Badge::Crashed);
         poisoned.poisoned = true;
-        assert_eq!(command_for_card(&Control::StartSelected, &poisoned), None);
-        assert_eq!(command_for_card(&Control::RestartSelected, &poisoned), None);
+        // The refusal names the flag, not the badge: `Crashed` is a state `s`/`r` take.
+        let refused = Err(Refusal::Poisoned {
+            service: "a".into(),
+        });
+        assert_eq!(
+            command_for_card(&Control::StartSelected, &poisoned),
+            refused
+        );
+        assert_eq!(
+            command_for_card(&Control::RestartSelected, &poisoned),
+            refused
+        );
         // A plain (non-poisoned) Crashed card still starts and still restarts.
         let plain = card("a", Badge::Crashed);
-        assert!(command_for_card(&Control::StartSelected, &plain).is_some());
-        assert!(command_for_card(&Control::RestartSelected, &plain).is_some());
+        assert!(command_for_card(&Control::StartSelected, &plain).is_ok());
+        assert!(command_for_card(&Control::RestartSelected, &plain).is_ok());
     }
 
     #[test]
@@ -7499,22 +7862,22 @@ mod tests {
         let stopping = card("lunchbox::develop", Badge::Stopping);
         let edge = command_for_card;
         assert!(
-            matches!(edge(&Control::RunSelected, &idle), Some((_, None))),
+            matches!(edge(&Control::RunSelected, &idle), Ok((_, None))),
             "`t` sends a run and folds nothing"
         );
         assert!(
-            matches!(edge(&Control::ForceConfirmed, &stopping), Some((_, None))),
+            matches!(edge(&Control::ForceConfirmed, &stopping), Ok((_, None))),
             "the force confirm sends a force and folds nothing"
         );
         assert!(
             matches!(
                 edge(&Control::StartSelected, &card("a", Badge::Stopped)),
-                Some((_, Some(_)))
+                Ok((_, Some(_)))
             ),
             "`s` still mints its optimistic edge"
         );
         assert!(
-            matches!(edge(&Control::StopSelected, &idle), Some((_, Some(_)))),
+            matches!(edge(&Control::StopSelected, &idle), Ok((_, Some(_)))),
             "`x` still mints its optimistic edge"
         );
     }

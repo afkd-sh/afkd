@@ -521,6 +521,17 @@ pub(crate) fn shed_dim(hints: &[Hint]) -> Vec<Hint> {
         .collect()
 }
 
+/// The footer a live flash composes: the notice's whole line as one [`Hint::bare`], which
+/// replaces the view's contextual footer for its [`FLASH_TIMEOUT`] window. The **one**
+/// composer the list, run and info views all call, so "a flash owns the footer" cannot read
+/// differently on one of them (`docs/tui-style.md` §7). A `Bare` never whitens, and a footer
+/// with no seam wraps flat through [`wrap_hints`], so a long line wraps rather than clips.
+///
+/// [`FLASH_TIMEOUT`]: crate::model::FLASH_TIMEOUT
+pub(crate) fn flash_footer(message: &str) -> Vec<Hint> {
+    vec![Hint::bare(message)]
+}
+
 /// Render a footer's hints to plain text — the styled `hint_line` output stripped of
 /// styling (and, by construction, of brackets): `keys label` / `glyph label` joined by the
 /// [`gap`] rule (two spaces between keys, glued around a `Bare`). Lets the pure footer
@@ -722,7 +733,7 @@ mod tests {
             };
             arms.push((
                 format!("run {focus:?}"),
-                crate::treeview::split_footer(focus, false, stock()),
+                crate::treeview::split_footer(focus, false, None, stock()),
                 edges,
             ));
         }
@@ -913,7 +924,7 @@ mod tests {
                 m.apply_intent(UiIntent::FilterConfirm);
             }),
             group_footer(),
-            crate::treeview::split_footer(Pane::Log, true, stock()),
+            crate::treeview::split_footer(Pane::Log, true, None, stock()),
         ] {
             assert!(
                 footer.iter().any(|h| matches!(h, Hint::Break)),
@@ -1347,7 +1358,7 @@ mod tests {
         // The run view's nav category is five hints, one more than a column holds, so it
         // continues in a sibling column at the ordinary 2-space gap — the 4-space gutter is
         // reserved for the seam to the *next* category.
-        let split = crate::treeview::split_footer(Pane::Log, false, stock());
+        let split = crate::treeview::split_footer(Pane::Log, false, None, stock());
         assert_eq!(
             grid_text(&split, 70),
             [
@@ -1383,7 +1394,7 @@ mod tests {
         // The tree pane's nav category spills the same way, and its footer opens straight on a
         // hotkey row — the run footer composes no `Hint::bare`, so there is no header row (the
         // confirmed filter's needle is the surviving example of that row).
-        let tree = crate::treeview::split_footer(Pane::Tree, false, stock());
+        let tree = crate::treeview::split_footer(Pane::Tree, false, None, stock());
         assert_eq!(
             grid_text(&tree, 80),
             [

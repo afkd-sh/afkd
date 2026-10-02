@@ -635,10 +635,17 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
     );
 
     // The card is back on the badge the press found it on — while `on_stop` is provably still
-    // blocked, so the park cannot be what cleared it.
+    // blocked, so the park cannot be what cleared it — and the footer says the daemon did
+    // nothing, naming the badge the revert put back (the frame carries no verb, so the
+    // restored badge is the one fact there is to name). That line replaces the `Starting`
+    // ack, so no row of the screen still reads `Starting`.
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Crashed") && !s.contains("Starting")),
-        "the no-op'd `Start` left the card wedged in Starting; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s.contains("Crashed")
+            && !s.contains("Starting")
+            && s.lines()
+                .any(|l| l.trim() == "✕ grp.svc is already crashed")),
+        "the no-op'd `Start` left the card wedged in Starting, or said nothing; last \
+         screen:\n{}",
         tui.screen()
     );
     assert!(
@@ -789,20 +796,98 @@ fn top_footer_and_help_show_the_rebound_key() {
     );
 }
 
-/// The operator **ack flash** for the two keys that fold no optimistic edge, on a real screen.
+/// The status line follows the operator into the **run** and **info** views: a reload verdict
+/// posted while either is on screen paints that view's footer — it used to be lost, since
+/// neither footer could render a flash — and gives the contextual legend back when it expires.
 ///
-/// `s`/`x` acknowledge themselves — their optimistic `Starting`/`Stopping` edge flips the row in
-/// the frame that handled the keypress. `t` mints none on purpose (a run may claim nothing and
-/// start no run, so there is no honest badge to invent) and neither does `r` on a `Stopped`
-/// card, which then waits on `ServiceArmed` — emitted only after `on_start` returns. Both used to
-/// repaint a byte-identical board. Here the daemon is real, the keys ride the wire, and the
-/// observable is the footer: `t` **replaces** the contextual `x stop …` legend with
-/// `Run sent to <name>`, which expires back to that legend, and `r` on the stopped row reads
-/// `Restarting <name>`. The service sits in a package, so the message names its qualified
-/// `pkg.name` identity. (It used to carry a wide-glyph leaf through the footer's width
-/// accounting too; a v2 name is ASCII (lang-v2 §2.4), so that input is gone.)
+/// Only `Scope::Global` keys are live in those views, so `Ctrl-R` from *inside* each one is
+/// the race-free poster; each leg makes a real config delta, so the verdict is a known
+/// sentence. The waits are on the verdict, never on the absence of the `Reloading config`
+/// ack the verdict overwrites within milliseconds.
 #[test]
-fn top_t_and_r_ack_the_keystroke_in_the_footer() {
+fn top_a_flash_shows_in_the_run_and_info_views() {
+    let deploy = "deploy :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    let dir = dir_with_tree("", &[("lunchbox", deploy)]);
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+    let tui = attach_and_wait_for_board(dir.path());
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Idle") && s.contains("x stop")),
+        "the board never settled Idle; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The run view: add a service under the operator's feet and reload from inside it.
+    tui.send(b"o");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log ·") && s.contains("o/Esc back")),
+        "`o` never opened the run view; last screen:\n{}",
+        tui.screen()
+    );
+    rewrite_tree(
+        dir.path(),
+        "",
+        &[("lunchbox", &format!("{deploy}\n{}", hourly("reindex")))],
+    );
+    tui.send(b"\x12");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log ·")
+            && s.lines().any(|l| l.trim() == "Config reloaded · 1 added")),
+        "the reload verdict never reached the run view's footer; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Log ·")
+            && s.contains("o/Esc back")
+            && !s.contains("Config reloaded")),
+        "the run view's flash never expired back to its legend; last screen:\n{}",
+        tui.screen()
+    );
+
+    // The info view: back to the list, `i`, and reload the add away again from inside it.
+    tui.send(b"o");
+    tui.send(b"i");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › lunchbox.deploy")
+            && s.contains("i/Esc back")),
+        "`i` never opened the info view; last screen:\n{}",
+        tui.screen()
+    );
+    rewrite_tree(dir.path(), "", &[("lunchbox", deploy)]);
+    tui.send(b"\x12");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › lunchbox.deploy")
+            && s.lines().any(|l| l.trim() == "Config reloaded · 1 removed")),
+        "the reload verdict never reached the info view's footer; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("afkd › lunchbox.deploy")
+            && s.contains("i/Esc back")
+            && !s.contains("Config reloaded")),
+        "the info view's flash never expired back to its legend; last screen:\n{}",
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
+/// The operator **status line** on a real screen: every key acks in the footer, and a key a
+/// gate swallows says why.
+///
+/// `s`/`x` used to acknowledge themselves through the badge flip alone, and a refused key said
+/// nothing at all. Here the daemon is real, the keys ride the wire, and the observable is the
+/// footer: `t` **replaces** the contextual `x stop …` legend with `Running <name>`, which
+/// expires back to that legend; `x` reads `Stopping <name>`; a second `x` on the now stopped
+/// card writes nothing and reads `✕ <name> is stopped`; `s` reads `Starting <name>` and `r`
+/// on the stopped row `Restarting <name>`. The service sits in a package, so the message
+/// names its qualified `pkg.name` identity. (It used to carry a wide-glyph leaf through the
+/// footer's width accounting too; a v2 name is ASCII (lang-v2 §2.4), so that input is gone.)
+#[test]
+fn top_operator_keys_ack_or_refuse_in_the_footer() {
     // `service(manual)` never runs on its own, so the row is `Idle` and quiet until `t`; the run
     // is a silent `true`, so the run settles straight back without a log line stealing the frame.
     let dir = dir_with_tree(
@@ -831,7 +916,7 @@ fn top_t_and_r_ack_the_keystroke_in_the_footer() {
     // `t`: the run reaches the wire and the footer says so, in place of the legend.
     tui.send(b"t");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Run sent to lunchbox.deploy")),
+        tui.wait_until(BUDGET, |s| s.contains("Running lunchbox.deploy")),
         "`t` never acked itself in the footer; last screen:\n{}",
         tui.screen()
     );
@@ -845,17 +930,54 @@ fn top_t_and_r_ack_the_keystroke_in_the_footer() {
     // the ack is left behind.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("x stop")
-            && !s.contains("Run sent")
-            && !s.contains("Fired")),
+            && !s.contains("Running lunchbox.deploy")),
         "the ack never expired back to the contextual footer; last screen:\n{}",
         tui.screen()
     );
 
-    // `x` parks it, so `r` takes the edge-less re-arm branch.
+    // `x` parks it, and says so.
     tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Stopping lunchbox.deploy")),
+        "`x` never acked itself in the footer; last screen:\n{}",
+        tui.screen()
+    );
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("Stopped")),
         "the service never parked; last screen:\n{}",
+        tui.screen()
+    );
+    // A second `x` on the stopped card is swallowed by the gate — and the footer says why,
+    // on its own last row, in place of the legend.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.trim() == "✕ lunchbox.deploy is stopped")),
+        "the refused `x` never said why; last screen:\n{}",
+        tui.screen()
+    );
+    // `s` re-arms it: the ack, then the row back to `Idle`.
+    tui.send(b"s");
+    assert!(
+        tui.wait_until(BUDGET, |s| s.contains("Starting lunchbox.deploy")),
+        "`s` never acked itself in the footer; last screen:\n{}",
+        tui.screen()
+    );
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("deploy") && l.contains("Idle"))),
+        "the service never re-armed; last screen:\n{}",
+        tui.screen()
+    );
+    // …and `x` again, so `r` takes the edge-less re-arm branch of a stopped row.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.contains("deploy") && l.contains("Stopped"))),
+        "the service never parked again; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"r");
@@ -2370,7 +2492,7 @@ archive :: service(interval) {
     // the row moves with it — bar included.
     tui.send(b"h");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism 1")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism set to 1")),
         "`h` never flashed the daemon's narrowed lane; last screen:\n{}",
         tui.screen()
     );
@@ -2408,7 +2530,7 @@ archive :: service(interval) {
     );
     tui.send(b"h");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism 0")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy paused")),
         "`h` at 1 never paused the lane; last screen:\n{}",
         tui.screen()
     );
@@ -2500,7 +2622,7 @@ archive :: service(interval) {
     // is the asymmetry the pause creates. `k` steps up to the 32-wide `bulk` lane and `l`
     // there flashes 32 again without moving it — the daemon's clamp, not a client bound.
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("Queue heavy · parallelism")),
+        tui.wait_until(BUDGET, |s| !s.contains("Queue heavy paused")),
         "the lane flash never expired; last screen:\n{}",
         tui.screen()
     );
@@ -2513,7 +2635,7 @@ archive :: service(interval) {
     );
     tui.send(b"l");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue bulk · parallelism 32")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue bulk · parallelism set to 32")),
         "`l` at the ceiling never flashed the width the lane already held; last screen:\n{}",
         tui.screen()
     );
@@ -2533,13 +2655,13 @@ archive :: service(interval) {
     tui.send(b"j");
     tui.send(b"l");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism 1")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism set to 1")),
         "`l` never released the paused lane; last screen:\n{}",
         tui.screen()
     );
     tui.send(b"l");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism 2")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue heavy · parallelism set to 2")),
         "`l` never widened the lane past the default; last screen:\n{}",
         tui.screen()
     );
@@ -2696,7 +2818,7 @@ waiter :: service(interval) {
         lane_line(&tui.screen(), "heavy"),
         tui.screen()
     );
-    // The cursor is on `waiter`, so the contextual footer is its own: once the `Run sent to waiter`
+    // The cursor is on `waiter`, so the contextual footer is its own: once the `Running waiter`
     // ack flash expires off the hint row, `[t]` must read **dim** (its turn is already
     // pending, and a second press was the inert keystroke this whole card is about) while
     // `[x]` — the key that abandons the wait — stays live. The cell is still printed, so the
@@ -4893,7 +5015,7 @@ b :: service(interval) {
         tui.screen()
     );
     // The reload outcome flashes the verdict summary in the footer (the AC end-to-end over
-    // the real socket): adding one service `b` reads `Config reloaded: 1 added (parked)`,
+    // the real socket): adding one service `b` reads `Config reloaded · 1 added`,
     // and its leading span is what the vt100 grid keeps when it truncates to width.
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("1 added")),
@@ -6703,10 +6825,16 @@ zulu :: service(interval) {
     // that path): step the cursor onto the copy and press `x`. The card is pulled live, out
     // of band from any reload, while `zulu` stays put — proving the pull is name-exact and
     // not a prefix or segment match.
+    // The `x` acks as `Stopping bosse.1` on the footer row for its 4 s, so the name is read
+    // off every *other* row: a card for the copy is what must vanish, not the sentence that
+    // says it was stopped.
     tui.send(b"j");
     tui.send(b"x");
     assert!(
-        tui.wait_until(BUDGET, |s| !s.contains("bosse.1") && s.contains("zulu")),
+        tui.wait_until(BUDGET, |s| !s
+            .lines()
+            .any(|l| l.contains("bosse.1") && l.trim() != "Stopping bosse.1")
+            && s.contains("zulu")),
         "the stopped copy's card was never pulled; last screen:\n{}",
         tui.screen()
     );
@@ -7994,6 +8122,17 @@ fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     assert!(
         top.wait_until(BUDGET, |s| !s.contains("Move selection")),
         "the help overlay never closed; last screen:\n{}",
+        top.screen()
+    );
+    // A refused verb is not swallowed silently: pressed anyway, it writes nothing and the
+    // footer says why — on its own row, for its 4 s, in place of the legend checked above
+    // (which is why that check runs first).
+    top.send(b"s");
+    assert!(
+        top.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.trim() == "✕ The daemon is shutting down")),
+        "a refused `s` during the drain never said why; last screen:\n{}",
         top.screen()
     );
     top.send(b"q");
@@ -9972,7 +10111,8 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     // flashes it, so the footer states the lane and the number it now holds.
     tui.send(b"+");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue ops.heavy · parallelism 2")),
+        tui.wait_until(BUDGET, |s| s
+            .contains("Queue ops.heavy · parallelism set to 2")),
         "`+` never flashed the lane's new parallelism; last screen:\n{}",
         tui.screen()
     );
@@ -9984,7 +10124,8 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     tui.send(b"j");
     tui.send(b"+");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue ops.heavy · parallelism 3")),
+        tui.wait_until(BUDGET, |s| s
+            .contains("Queue ops.heavy · parallelism set to 3")),
         "`+` on the second member never counted on from the first's change; last screen:\n{}",
         tui.screen()
     );
@@ -10010,7 +10151,7 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
         tui.send(b"-");
         assert!(
             tui.wait_until(BUDGET, |s| s
-                .contains(&format!("Queue ops.heavy · parallelism {want}"))),
+                .contains(&format!("Queue ops.heavy · parallelism set to {want}"))),
             "`-` never narrowed the lane to {want}; last screen:\n{}",
             tui.screen()
         );
@@ -10023,13 +10164,13 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     );
     tui.send(b"-");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("Queue ops.heavy · parallelism 0")),
+        tui.wait_until(BUDGET, |s| s.contains("Queue ops.heavy paused")),
         "`-` at 1 never paused the lane; last screen:\n{}",
         tui.screen()
     );
 
     // (4) The lane-less service: both hints render **dim** — the keys exist, this selection
-    // withholds them — and pressing either sends nothing, so no flash ever appears.
+    // withholds them — and pressing either sends nothing; the footer says why instead.
     tui.send(b"k");
     assert!(
         tui.wait_until(BUDGET, |s| s.contains("+ widen")
@@ -10042,8 +10183,10 @@ fn top_widens_and_narrows_a_queue_lane_from_the_dashboard() {
     tui.send(b"+");
     tui.send(b"-");
     assert!(
-        tui.wait_until(BUDGET, |s| s.contains("loner")),
-        "the board stopped painting; last screen:\n{}",
+        tui.wait_until(BUDGET, |s| s
+            .lines()
+            .any(|l| l.trim() == "✕ loner is not on a queue")),
+        "the gated lane keys never said why; last screen:\n{}",
         tui.screen()
     );
     assert!(

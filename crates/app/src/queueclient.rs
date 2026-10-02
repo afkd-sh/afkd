@@ -600,7 +600,7 @@ mod tests {
         );
         // The two refusals the daemon really sends, each reaching the operator in its own
         // words and resolving at once rather than burning the wait.
-        for message in ["There is no queue `hevy`", "The daemon is shutting down"] {
+        for message in ["Queue hevy does not exist", "The daemon is shutting down"] {
             let (_tx, rx) = channel(vec![Frame::Meta(Meta::Error {
                 message: message.to_string(),
             })]);
