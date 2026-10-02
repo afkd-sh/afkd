@@ -54,8 +54,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 
 use crate::ast::{
-    self, Block, Body, DeclValue, DefKind, Else, Expr, ExprKind, ForIter, ForStmt, Ident, Item,
-    Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, TemplateFor,
+    self, AssignOp, Block, Body, DeclValue, DefKind, Else, Expr, ExprKind, ForIter, ForStmt, Ident,
+    Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, TemplateFor,
     TypeKind,
 };
 use crate::consts::{Bind, Memo, Value};
@@ -66,7 +66,7 @@ use crate::package::{
 };
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::stdlib;
-use crate::suggest::nearest;
+use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{Type, AFKD_TYPES};
 
 /// The std namespaces (§2.5, §14).
@@ -987,7 +987,8 @@ impl Resolved<'_> {
 impl<'p> Resolver<'p, '_> {
     /// Reports `name`, read at `span` of `file`, as undefined, with the best hint:
     /// the plugin or package import it lacks, else the one std function named like
-    /// `member`, the member read off it, else the nearest visible name. `locals` are the
+    /// `member`, the member read off it, else the v2 spelling of another language's
+    /// boolean or null, else the nearest visible name. `locals` are the
     /// visible locals, innermost first, all in `file`.
     pub(crate) fn undefined(
         &mut self,
@@ -1022,6 +1023,8 @@ impl<'p> Resolver<'p, '_> {
                 format!("package {name} is not imported in this file: add import \"{path}\"")
             });
         } else if let Some(hint) = member.and_then(std_member_hint) {
+            diag = diag.hint(hint);
+        } else if let Some(hint) = habit_hint(name) {
             diag = diag.hint(hint);
         } else {
             let mut candidates: Vec<(&str, Origin)> = locals
@@ -1469,9 +1472,10 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, value, VALUE);
                 self.declare(w, name, Role::Local);
             }
-            StmtKind::Assign { target, value, .. } => {
-                self.walk_assign(w, target);
+            StmtKind::Assign { target, op, value } => {
+                // The value first: an undeclared target is bound once reported.
                 self.walk_expr(w, value, VALUE);
+                self.walk_assign(w, target, *op, value);
             }
             StmtKind::If(stmt) => {
                 let mut next = Some(stmt);
@@ -1768,7 +1772,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    fn walk_assign(&mut self, w: &mut Walk<'p>, target: &'p Expr) {
+    fn walk_assign(&mut self, w: &mut Walk<'p>, target: &'p Expr, op: AssignOp, value: &Expr) {
         let mut root = target;
         loop {
             match &root.kind {
@@ -1800,6 +1804,14 @@ impl<'p> Resolver<'p, '_> {
             let fixed = "definitions are fixed at load";
             let local = "declare a local with := and assign to that";
             match self.lookup(w.file, name) {
+                None if matches!(target.kind, ExprKind::Name(_))
+                    && op == AssignOp::Set
+                    && name != "run"
+                    && w.at != In::Bare =>
+                {
+                    self.undeclared(w, root.span, name, value);
+                    return;
+                }
                 None => {
                     self.unbound(w, root.span, name, None);
                     return;
@@ -1841,6 +1853,26 @@ impl<'p> Resolver<'p, '_> {
             }
         };
         self.push(w.file, Diagnostic::error(target.span, message).hint(hint));
+    }
+
+    /// Reports `name = value` at `span`, `name` naming nothing yet, as the declaration
+    /// another language would read it as, then binds `name` as a local so its later
+    /// reads do not report again.
+    fn undeclared(&mut self, w: &mut Walk<'p>, span: Span, name: &'p str, value: &Expr) {
+        let value = snippet(self.text(w.file, value.span));
+        self.push(
+            w.file,
+            Diagnostic::error(span, format!("\"{name}\" is not declared"))
+                .hint(format!("declare it with `:=`: write `{name} := {value}`")),
+        );
+        w.frames
+            .last_mut()
+            .expect("an assignment is inside a frame")
+            .push(Local {
+                name,
+                span,
+                role: Role::Local,
+            });
     }
 
     /// Declares `ident` in the innermost frame as a `role`, after the §2.4, §2.5 and

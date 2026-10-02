@@ -296,6 +296,36 @@ daemon.afkd:4:3: error: `else` must follow `}` on the same line
   else {
   ^^^^
   hint: write `} else {`
+== parser/else_if_on_the_next_line ==
+daemon.afkd:4:3: error: `else` must follow `}` on the same line
+  else if !a {
+  ^^^^
+  hint: write `} else if … {`
+== parser/let_in_a_body ==
+daemon.afkd:2:3: error: `let` is not a keyword
+  let label = "日本 ✓"
+  ^^^
+  hint: a local is declared with `:=`: write `label := "日本 ✓"`
+== parser/const_at_top_level ==
+daemon.afkd:1:1: error: `const` is not a keyword
+const limit = 3
+^^^^^
+  hint: a constant is declared with `::`: write `LIMIT :: 3`
+== parser/fn_at_top_level ==
+daemon.afkd:1:1: error: `fn` is not a keyword
+fn go() {
+^^
+  hint: a proc is declared with `::`: write `go :: proc(…) { … }`
+== parser/elif ==
+daemon.afkd:4:3: error: `elif` is not a keyword
+  elif !a {
+  ^^^^
+  hint: write `} else if … {` on the closing brace's line
+== parser/while ==
+daemon.afkd:2:3: error: `while` is not a keyword
+  while n > 0 {
+  ^^^^^
+  hint: loops are bounded: write `for _ in 0..<n { … }`
 == parser/parallel_argument ==
 daemon.afkd:2:11: error: `parallel` takes only `max=N`
   parallel(limit=2) {
@@ -590,6 +620,21 @@ X :: BUILDR
 daemon.afkd:1:6: error: unknown name "nope"
 X :: nope
      ^^^^
+== resolve/null_word ==
+daemon.afkd:1:6: error: unknown name "nil"
+X :: nil
+     ^^^
+  hint: afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? ""`
+== resolve/boolean_word ==
+daemon.afkd:1:6: error: unknown name "True"
+X :: True
+     ^^^^
+  hint: did you mean "true"?
+== resolve/assign_undeclared ==
+daemon.afkd:2:3: error: "label" is not declared
+  label = "日本"
+  ^^^^^
+  hint: declare it with `:=`: write `label := "日本"`
 == resolve/unknown_name_near_an_unimported_plugin ==
 daemon.afkd:2:3: error: unknown name "kanbn"
   kanbn.comment("媒体")
@@ -1000,7 +1045,7 @@ daemon.afkd:2:10: error: proc "go" declares no return type, so return takes no v
 daemon.afkd:3:12: error: a slot returns no value
     return 1
            ^
-  hint: write return alone
+  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`
 == check/condition_not_a_bool ==
 daemon.afkd:2:6: error: a condition is a bool, found string
   if name {

@@ -42,6 +42,13 @@
 //!   left to right, `??` included.
 //! - **`else`** must follow `}` on the same line (§7.4). One on the next line is
 //!   reported and still attached, so the branch is not lost.
+//! - **Other languages' keywords** get one error each, with a hint writing the v2 form:
+//!   `let`, `var` or `const` then a name (a local `x := v` in a block, where it is read
+//!   as one; a constant `X :: v` at the top level, where it is dropped), `fn`, `def`,
+//!   `function` or `func` then a name at the top level, `while` then a condition, and
+//!   `elif` or `elsif` then a condition after an `if`'s block, read as `else if`. Each
+//!   needs a shape no v2 code has, a word right before a name or value, so a local
+//!   named `while` keeps working.
 //! - **Nesting** deeper than [`MAX_DEPTH`] levels of brackets, blocks, bodies,
 //!   template `for`s, `else if`s and operator chains is one error, so neither the
 //!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
@@ -65,6 +72,8 @@ use crate::ast::{
 };
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind};
+use crate::naming::Case;
+use crate::suggest::{shortened, snippet};
 use crate::trivia;
 
 /// How deep brackets, blocks, bodies and operator chains may nest. At this depth the
@@ -166,6 +175,14 @@ fn reject_code(body: &Body, diags: &mut Vec<Diagnostic>) {
 struct Bail;
 
 type PResult<T> = Result<T, Bail>;
+
+/// What follows an `if`'s block.
+enum Follows {
+    Nothing,
+    Else,
+    /// Another language's `elif` or `elsif`, already reported, standing for `else if`.
+    Elif,
+}
 
 /// The bracketed, comma-separated lists, which share the §2.6 comma rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -793,6 +810,18 @@ impl<'s> Parser<'s> {
                     span: self.since(start),
                     trivia: Trivia::NONE,
                 }))
+            }
+            TokenKind::Ident(word)
+                if matches!(word.as_str(), "let" | "var" | "const")
+                    && matches!(self.nth(1), TokenKind::Ident(_)) =>
+            {
+                Err(self.foreign_constant())
+            }
+            TokenKind::Ident(word)
+                if matches!(word.as_str(), "fn" | "def" | "function" | "func")
+                    && matches!(self.nth(1), TokenKind::Ident(_)) =>
+            {
+                Err(self.foreign_proc())
             }
             TokenKind::Ident(_) => self.decl().map(Item::Decl),
             TokenKind::Kw(Keyword::Package) => Err(self.package_line()),
@@ -1450,6 +1479,20 @@ impl<'s> Parser<'s> {
                 );
                 return Err(Bail);
             }
+            TokenKind::Ident(word)
+                if matches!(word.as_str(), "let" | "var" | "const")
+                    && matches!(self.nth(1), TokenKind::Ident(_)) =>
+            {
+                self.foreign_local()?
+            }
+            TokenKind::Ident(word) if word == "while" && self.at_condition(1) => {
+                let span = self.peek().span;
+                self.foreign_keyword(
+                    span,
+                    "loops are bounded: write `for _ in 0..<n { … }`".to_string(),
+                );
+                return Err(Bail);
+            }
             _ => self.expr_stmt()?,
         };
         Ok(Stmt::new(kind, self.since(start)))
@@ -1502,18 +1545,27 @@ impl<'s> Parser<'s> {
         let start = self.bump().span.start;
         let cond = self.expr()?;
         let then = self.block()?;
-        let else_ = if self.at_else() {
-            self.bump();
-            if self.at_kw(Keyword::If) {
+        let else_ = match self.at_else() {
+            Follows::Else => {
+                self.bump();
+                if self.at_kw(Keyword::If) {
+                    self.enter()?;
+                    let nested = self.if_stmt();
+                    self.leave();
+                    Some(Else::If(Box::new(nested?)))
+                } else {
+                    Some(Else::Block(self.block()?))
+                }
+            }
+            // Read as `else if`, its `elif` standing for the `if`, so the branch is
+            // still checked.
+            Follows::Elif => {
                 self.enter()?;
                 let nested = self.if_stmt();
                 self.leave();
                 Some(Else::If(Box::new(nested?)))
-            } else {
-                Some(Else::Block(self.block()?))
             }
-        } else {
-            None
+            Follows::Nothing => None,
         };
         Ok(IfStmt {
             cond,
@@ -1523,22 +1575,42 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// Whether an `else` follows. One on the next line is reported, and the line
-    /// break stepped over so it still attaches (§7.4).
-    fn at_else(&mut self) -> bool {
+    /// What follows an `if`'s block. An `else` on the next line is reported, and the
+    /// line break stepped over so it still attaches (§7.4); so is an `elif` or `elsif`,
+    /// on this line or the next, which reads as `else if`.
+    fn at_else(&mut self) -> Follows {
         if self.at_kw(Keyword::Else) {
-            return true;
+            return Follows::Else;
         }
-        if self.at(&TokenKind::Newline) && self.nth(1) == &TokenKind::Kw(Keyword::Else) {
+        let next_line = self.at(&TokenKind::Newline);
+        let after = usize::from(next_line);
+        if next_line && self.nth(1) == &TokenKind::Kw(Keyword::Else) {
+            let hint = if self.nth(2) == &TokenKind::Kw(Keyword::If) {
+                "write `} else if … {`"
+            } else {
+                "write `} else {`"
+            };
             self.bump();
             let span = self.peek().span;
             self.diags.push(
-                Diagnostic::error(span, "`else` must follow `}` on the same line")
-                    .hint("write `} else {`"),
+                Diagnostic::error(span, "`else` must follow `}` on the same line").hint(hint),
             );
-            return true;
+            return Follows::Else;
         }
-        false
+        let elif =
+            matches!(self.nth(after), TokenKind::Ident(word) if word == "elif" || word == "elsif");
+        if elif && self.at_condition(after + 1) {
+            if next_line {
+                self.bump();
+            }
+            let span = self.peek().span;
+            self.foreign_keyword(
+                span,
+                "write `} else if … {` on the closing brace's line".to_string(),
+            );
+            return Follows::Elif;
+        }
+        Follows::Nothing
     }
 
     fn for_stmt(&mut self) -> PResult<ForStmt> {
@@ -1581,6 +1653,130 @@ impl<'s> Parser<'s> {
             ParallelBody::Block(self.block()?)
         };
         Ok(StmtKind::Parallel { max, body })
+    }
+
+    // --- Other languages' habits ----------------------------------------------------
+
+    /// Reports the word at `span`, another language's keyword, with `hint` writing its
+    /// v2 form.
+    fn foreign_keyword(&mut self, span: Span, hint: String) {
+        let word = &self.src[span.start..span.end];
+        self.diags
+            .push(Diagnostic::error(span, format!("`{word}` is not a keyword")).hint(hint));
+    }
+
+    /// Whether the `n`th token from here starts a condition, so the word before it is
+    /// another language's keyword rather than a name: a value that cannot go on an
+    /// expression after a name, or a parenthesized one with a `{` after it.
+    fn at_condition(&self, n: usize) -> bool {
+        match self.nth(n) {
+            TokenKind::Ident(_)
+            | TokenKind::Int(_)
+            | TokenKind::Float(_)
+            | TokenKind::Duration { .. }
+            | TokenKind::Str(_)
+            | TokenKind::Fenced(_)
+            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::SelfKw)
+            | TokenKind::Bang => true,
+            TokenKind::LParen => self.after_brackets(self.index(n)) == Some(&TokenKind::LBrace),
+            _ => false,
+        }
+    }
+
+    /// `let x = v`, `var x = v` or `const x = v` in a block, at the keyword: reported,
+    /// and read as the local `x := v` when it has that shape and ends its line, so the
+    /// local's uses still resolve. Any other shape is skipped. The hint names the local
+    /// only when `=` or `:=` follows the name, and quotes the value only when it parsed
+    /// cleanly to the end of its line.
+    fn foreign_local(&mut self) -> PResult<StmtKind> {
+        let keyword = self.bump().span;
+        let local = match (self.peek_kind(), self.nth(1)) {
+            (TokenKind::Ident(name), TokenKind::Eq | TokenKind::ColonEq) => {
+                Some(Case::Lower.fix(name).unwrap_or_else(|| name.clone()))
+            }
+            _ => None,
+        };
+        let mark = self.diags.len();
+        let stmt = match self.expr_stmt() {
+            Ok(stmt @ StmtKind::Let { .. }) => Some(stmt),
+            Ok(StmtKind::Assign {
+                target:
+                    Expr {
+                        kind: ExprKind::Name(name),
+                        span,
+                        ..
+                    },
+                op: AssignOp::Set,
+                value,
+            }) => Some(StmtKind::Let {
+                name: Ident { name, span },
+                value,
+            }),
+            _ => None,
+        };
+        let ends = self.at_terminator();
+        let value = match &stmt {
+            Some(StmtKind::Let { value, .. }) if ends && self.diags.len() == mark => {
+                snippet(&self.src[value.span.start..value.span.end])
+            }
+            _ => "…".to_string(),
+        };
+        let fix = match local {
+            Some(local) => format!("{local} := {value}"),
+            None => "name := value".to_string(),
+        };
+        self.foreign_keyword(
+            keyword,
+            format!("a local is declared with `:=`: write `{fix}`"),
+        );
+        stmt.filter(|_| ends).ok_or(Bail)
+    }
+
+    /// `let X = v`, `var X = v` or `const X = v` at the top level, at the keyword:
+    /// reported with the constant it means, and dropped. The value is read only to
+    /// quote it back, when it parses cleanly to the end of its line; then the parser
+    /// steps back to the `=`.
+    fn foreign_constant(&mut self) -> Bail {
+        let keyword = self.bump().span;
+        let TokenKind::Ident(name) = self.bump().kind else {
+            unreachable!("the caller saw a name after the keyword");
+        };
+        let constant = Case::Upper.fix(&name).unwrap_or(name);
+        let mut value = "…".to_string();
+        if matches!(self.peek_kind(), TokenKind::Eq | TokenKind::ColonEq) {
+            let (pos, last_end, too_deep, diags) =
+                (self.pos, self.last_end, self.too_deep, self.diags.len());
+            self.bump();
+            if let Ok(expr) = self.expr() {
+                if self.diags.len() == diags && self.at_terminator() {
+                    value = snippet(&self.src[expr.span.start..expr.span.end]);
+                }
+            }
+            (self.pos, self.last_end, self.too_deep) = (pos, last_end, too_deep);
+            self.diags.truncate(diags);
+        }
+        self.foreign_keyword(
+            keyword,
+            format!("a constant is declared with `::`: write `{constant} :: {value}`"),
+        );
+        Bail
+    }
+
+    /// `fn name`, `def name`, `function name` or `func name` at the top level, at the
+    /// keyword: reported with the proc it means, and dropped with its braced body. A
+    /// body without braces, Python's indented one, is not stepped over, so its lines
+    /// report as they parse.
+    fn foreign_proc(&mut self) -> Bail {
+        let keyword = self.peek().span;
+        let TokenKind::Ident(name) = self.nth(1) else {
+            unreachable!("the caller saw a name after the keyword");
+        };
+        let proc = Case::Lower.fix(name).unwrap_or_else(|| name.clone());
+        self.foreign_keyword(
+            keyword,
+            format!("a proc is declared with `::`: write `{proc} :: proc(…) {{ … }}`"),
+        );
+        Bail
     }
 
     // --- Expressions --------------------------------------------------------------
@@ -2238,15 +2434,6 @@ fn after_package_line(src: &str, end: usize) -> Option<(Span, &str)> {
         }
     }
     None
-}
-
-/// `text` cut to its first 60 characters, ending in `…` if it was longer.
-fn shortened(text: &str) -> String {
-    const MAX: usize = 60;
-    match text.char_indices().nth(MAX) {
-        Some((cut, _)) => format!("{}…", &text[..cut]),
-        None => text.to_owned(),
-    }
 }
 
 /// `expr` as a struct's name, when it is a name or a dotted name: `Repo`, `shared.Repo`.

@@ -44,7 +44,7 @@ use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
 use crate::ir;
 use crate::package::SettingsFile;
-use crate::suggest::nearest;
+use crate::suggest::{boolean_spelling, nearest, null_word, NO_NULL};
 use crate::types::{with_article, Type};
 
 /// The most instances a service runs (§12.1, §12.5).
@@ -1157,9 +1157,11 @@ fn enum_word<'a, C: SettingsCx<'a>>(cx: &mut C, key: &str, expr: &'a Expr, words
 fn unknown_word<'a, C: SettingsCx<'a>>(cx: &mut C, word: &str, span: Span, ty: &ValueType) {
     let mut diag = Diagnostic::error(span, format!("unknown name \"{word}\""));
     let hint = match (ty, word) {
+        (_, word) if null_word(word) => Some(NO_NULL.to_string()),
         (ValueType::Str(_), _) => Some(format!("a string is quoted: \"{word}\"")),
-        (ValueType::Bool, "yes" | "on") => Some("did you mean \"true\"?".to_string()),
-        (ValueType::Bool, "no" | "off") => Some("did you mean \"false\"?".to_string()),
+        (ValueType::Bool, word) => boolean_spelling(word)
+            .map(|b| format!("did you mean \"{b}\"?"))
+            .or_else(|| cx.near(word, ty)),
         _ => cx.near(word, ty),
     };
     diag = diag.hint(hint.unwrap_or_else(|| match ty {

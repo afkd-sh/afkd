@@ -117,7 +117,7 @@ apps/returns.afkd:13:10: error: expected string, found int
 apps/returns.afkd:18:12: error: a slot returns no value
     return 1
            ^
-  hint: write return alone
+  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`
 "#,
     );
 }

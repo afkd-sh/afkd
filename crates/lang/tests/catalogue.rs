@@ -444,6 +444,36 @@ fn cases() -> Vec<Case> {
             "go :: proc(a: bool) {\n  if a {\n  }\n  else {\n  }\n}\n",
         ),
         main_case(
+            "parser/else_if_on_the_next_line",
+            "must follow `}` on the same line",
+            "go :: proc(a: bool) {\n  if a {\n  }\n  else if !a {\n  }\n}\n",
+        ),
+        main_case(
+            "parser/let_in_a_body",
+            "`let` is not a keyword",
+            "go :: proc() {\n  let label = \"日本 ✓\"\n  $ echo #{label}\n}\n",
+        ),
+        main_case(
+            "parser/const_at_top_level",
+            "`const` is not a keyword",
+            "const limit = 3\n",
+        ),
+        main_case(
+            "parser/fn_at_top_level",
+            "`fn` is not a keyword",
+            "fn go() {\n}\n",
+        ),
+        main_case(
+            "parser/elif",
+            "`elif` is not a keyword",
+            "go :: proc(a: bool) {\n  if a {\n  }\n  elif !a {\n  }\n}\n",
+        ),
+        main_case(
+            "parser/while",
+            "`while` is not a keyword",
+            "go :: proc(n: int) {\n  while n > 0 {\n  }\n}\n",
+        ),
+        main_case(
             "parser/parallel_argument",
             "takes only `max=N`",
             "go :: proc() {\n  parallel(limit=2) {\n  }\n}\n",
@@ -755,6 +785,21 @@ fn cases() -> Vec<Case> {
             "X :: nope\n",
         )
         .bare("nothing visible is near it, and a guess would mislead"),
+        main_case(
+            "resolve/null_word",
+            "unknown name \"nil\"",
+            "X :: nil\n",
+        ),
+        main_case(
+            "resolve/boolean_word",
+            "unknown name \"True\"",
+            "X :: True\n",
+        ),
+        main_case(
+            "resolve/assign_undeclared",
+            "\"label\" is not declared",
+            "go :: proc() {\n  label = \"日本\"\n  $ echo #{label}\n}\n",
+        ),
         main_case(
             "resolve/unknown_name_near_an_unimported_plugin",
             "unknown name \"kanbn\"",
@@ -1908,7 +1953,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 265;
+const SITES: usize = 267;
 
 #[test]
 fn the_catalogue_covers_every_site() {

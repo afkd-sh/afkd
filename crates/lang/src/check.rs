@@ -81,7 +81,7 @@ use crate::schema::{
     or_list, word_error, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
 };
 use crate::stdlib::{self, StdFn};
-use crate::suggest::nearest;
+use crate::suggest::{habit_hint, nearest};
 use crate::types::{
     builtin_field, kind_text, reply_field, with_article as a, ParamTy, Presence, ReplyField,
     SigParam, Signature, Type, REPLY_FIELDS,
@@ -1662,8 +1662,9 @@ impl<'a> Checker<'a> {
                 self.expr(sc, value, None, VALUE);
                 self.push(
                     sc.file,
-                    Diagnostic::error(value.span, "a slot returns no value")
-                        .hint("write return alone"),
+                    Diagnostic::error(value.span, "a slot returns no value").hint(
+                        "a slot returns nothing: write `return` alone, keep the value in a local, or `fail \"reason\"`",
+                    ),
                 );
             }
             _ => {}
@@ -1914,13 +1915,9 @@ impl<'a> Checker<'a> {
                 // The resolver left a bare word here to the schema, which this parameter
                 // does not take one from.
                 if let Some(note) = pos.bare_word.filter(|_| !sc.no_parens()) {
-                    let hint = match name {
-                        "yes" | "on" => "did you mean \"true\"?".to_string(),
-                        "no" | "off" => "did you mean \"false\"?".to_string(),
-                        _ => self
-                            .near_name(sc, name)
-                            .unwrap_or_else(|| format!("a string is quoted: \"{name}\"")),
-                    };
+                    let hint = habit_hint(name)
+                        .or_else(|| self.near_name(sc, name))
+                        .unwrap_or_else(|| format!("a string is quoted: \"{name}\""));
                     self.push(
                         sc.file,
                         Diagnostic::error(span, format!("unknown name \"{name}\""))

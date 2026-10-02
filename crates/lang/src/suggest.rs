@@ -4,6 +4,9 @@
 //! v2 names have no `::` segments, so only the flat Levenshtein distance is kept, and
 //! one rule is added in front of it: a candidate that differs only in case wins
 //! outright, since §2.4 makes `repo` for `REPO` the likeliest slip of all.
+//!
+//! Beside it sit the habits other languages leave: `null` and `nil`, `True` and `yes`,
+//! each with the hint naming its v2 form, and the short quote of source a hint echoes.
 
 /// The largest edit distance still treated as a plausible typo.
 const MAX_DISTANCE: usize = 2;
@@ -29,6 +32,52 @@ pub(crate) fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str
         .filter(|&(_, distance)| distance <= limit)
         .min_by_key(|&(_, distance)| distance)
         .map(|(candidate, _)| candidate)
+}
+
+/// The hint for a word another language uses for "no value": v2 has none.
+pub(crate) const NO_NULL: &str =
+    "afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? \"\"`";
+
+/// Whether `word` is another language's spelling of "no value".
+pub(crate) fn null_word(word: &str) -> bool {
+    matches!(word, "null" | "nil" | "None" | "undefined")
+}
+
+/// The boolean `word` spells in a config format or another language: `yes`, `on`,
+/// `True` for `true`, `no`, `off`, `False` for `false`.
+pub(crate) fn boolean_spelling(word: &str) -> Option<&'static str> {
+    match word {
+        "yes" | "on" | "True" => Some("true"),
+        "no" | "off" | "False" => Some("false"),
+        _ => None,
+    }
+}
+
+/// The hint for `word`, an unknown name, when another language's habit explains it: a
+/// boolean or a null spelled the way that language spells it.
+pub(crate) fn habit_hint(word: &str) -> Option<String> {
+    if let Some(b) = boolean_spelling(word) {
+        return Some(format!("did you mean \"{b}\"?"));
+    }
+    null_word(word).then(|| NO_NULL.to_string())
+}
+
+/// `text` cut to its first 60 characters, ending in `…` if it was longer.
+pub(crate) fn shortened(text: &str) -> String {
+    const MAX: usize = 60;
+    match text.char_indices().nth(MAX) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
+}
+
+/// Source `text` a hint quotes back: [`shortened`] when it is one line, else `…`.
+pub(crate) fn snippet(text: &str) -> String {
+    if text.contains('\n') {
+        "…".to_string()
+    } else {
+        shortened(text)
+    }
 }
 
 /// The Levenshtein edit distance between `a` and `b` over `char`s, with a rolling
@@ -81,6 +130,29 @@ mod tests {
         // Two characters allow one edit only.
         assert_eq!(nearest("ga", NAMES), None);
         assert_eq!(nearest("ab", &["abc"]), Some("abc"));
+    }
+
+    #[test]
+    fn habit_words_get_their_v2_spelling() {
+        assert_eq!(
+            habit_hint("True").as_deref(),
+            Some("did you mean \"true\"?")
+        );
+        assert_eq!(
+            habit_hint("off").as_deref(),
+            Some("did you mean \"false\"?")
+        );
+        assert_eq!(habit_hint("undefined").as_deref(), Some(NO_NULL));
+        assert_eq!(habit_hint("TRUE"), None);
+        assert_eq!(habit_hint("nothing"), None);
+    }
+
+    #[test]
+    fn a_snippet_is_one_short_line() {
+        assert_eq!(snippet("\"日本 ✓\""), "\"日本 ✓\"");
+        assert_eq!(snippet("[\n  1,\n]"), "…");
+        let long = "é".repeat(61);
+        assert_eq!(snippet(&long), format!("{}…", "é".repeat(60)));
     }
 
     #[test]
