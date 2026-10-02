@@ -23,22 +23,24 @@ use crate::clock::WaitOutcome;
 // An `in_parallel` runs its branches under a child stop so a flip on the run's
 // stop propagates into the branches, while the block can *also* flip the child
 // itself to cancel the remaining siblings on the first branch fault. The token
-// carries two levels — a drain's wind-down and a service stop's cancel — and the
-// child cascades each separately.
+// carries two levels — a drain's or a service stop's wind-down and an abandon's
+// cancel — and the child cascades each separately.
 
 /// A cooperative stop flag shared between the supervisor and a service loop.
 ///
-/// It carries **two levels**, because a daemon going down and a service being
-/// stopped ask for different things:
+/// It carries **two levels**, because a service going down and a service being
+/// abandoned ask for different things:
 ///
 /// - **Wind-down** ([`StopToken::wind_down`], read by [`StopToken::is_stopped`]):
-///   take no new work. A drain flips only this. The trigger loop, its clock
-///   waits, the queue-lane wait, a claim commit point and the attempt loop read
-///   it, and so does every interruptible wait inside a run, so a `sleep` returns
-///   early on a drain while the run in flight carries on to its end.
+///   take no new work. A drain, a service stop and a restart flip only this. The
+///   trigger loop, its clock waits, the queue-lane wait, a claim commit point and
+///   the attempt loop read it, and so does every interruptible wait inside a run,
+///   so a `sleep` returns early on a drain or a stop while the run in flight
+///   carries on to its end.
 /// - **Cancel** ([`StopToken::stop`], read by [`StopToken::is_cancelled`]):
-///   abandon the work in hand. A service stop flips it, and the wind-down with
-///   it. The evaluator's per-statement check reads it, so only a service stop
+///   abandon the work in hand. An abandon (`afkd stop --abandon`) flips it, and
+///   the wind-down with it, and so does `parallel`'s fail-fast on its branch
+///   child. The evaluator's per-statement check reads it, so only an abandon
 ///   cuts a run at its next statement.
 ///
 /// Either flip wakes any [`crate::clock::Clock::wait`] blocked on it immediately,
@@ -70,9 +72,9 @@ struct StopInner {
 
 #[derive(Default)]
 struct StopState {
-    /// Whether this token is winding down: flipped by a wind-down or a stop.
+    /// Whether this token is winding down: flipped by a wind-down or a cancel.
     stopped: bool,
-    /// Whether this token is cancelled: flipped by a stop only. Implies `stopped`.
+    /// Whether this token is cancelled: flipped by a cancel only. Implies `stopped`.
     cancelled: bool,
     /// Children linked to this token (ADR-0009 §8). A flip here flips each of
     /// them at the same level and wakes their waiters, so a parent flip
@@ -92,32 +94,33 @@ impl StopToken {
         Self::default()
     }
 
-    /// Cancel the token — a service stop — and wake every waiter: both levels
-    /// flip, so [`StopToken::is_stopped`] and [`StopToken::is_cancelled`] both
-    /// hold. Cascades into every linked child, so a parent-stop propagates into
-    /// each scoped child (ADR-0009 §8).
+    /// Cancel the token — an abandon, or a `parallel` sibling cancel — and wake
+    /// every waiter: both levels flip, so [`StopToken::is_stopped`] and
+    /// [`StopToken::is_cancelled`] both hold. Cascades into every linked child,
+    /// so a parent-stop propagates into each scoped child (ADR-0009 §8).
     pub fn stop(&self) {
         flip(&self.inner, true);
     }
 
-    /// Wind the token down — a daemon drain — and wake every waiter: only
-    /// [`StopToken::is_stopped`] flips, so nothing new starts and every
-    /// interruptible wait returns early, while the code in flight is not
-    /// cancelled. Cascades into every linked child at the same level, and keeps
-    /// the links, so a later [`StopToken::stop`] still cancels them.
+    /// Wind the token down — a daemon drain, or a service stop or restart — and
+    /// wake every waiter: only [`StopToken::is_stopped`] flips, so nothing new
+    /// starts and every interruptible wait returns early, while the code in
+    /// flight is not cancelled. Cascades into every linked child at the same
+    /// level, and keeps the links, so a later [`StopToken::stop`] still cancels
+    /// them.
     pub fn wind_down(&self) {
         flip(&self.inner, false);
     }
 
-    /// Whether the token is winding down — by a wind-down or a stop. The level a
+    /// Whether the token is winding down — by a wind-down or a cancel. The level a
     /// reader wants when it decides whether to *start* something: a poll, a
     /// claim, an attempt, a round, or another turn of an interruptible wait.
     pub fn is_stopped(&self) -> bool {
         lock(&self.inner.state).stopped
     }
 
-    /// Whether the token is cancelled — by a stop only, never by a wind-down. The
-    /// level a reader wants when it decides whether to *abandon* the work in
+    /// Whether the token is cancelled — by a cancel only, never by a wind-down.
+    /// The level a reader wants when it decides whether to *abandon* the work in
     /// hand: the evaluator's per-statement check and `parallel`'s launch loop.
     pub fn is_cancelled(&self) -> bool {
         lock(&self.inner.state).cancelled
@@ -442,7 +445,7 @@ mod tests {
 
     #[test]
     fn stop_flips_both_levels() {
-        // A service stop abandons the work in hand: it winds down and cancels.
+        // An abandon gives up the work in hand: it winds down and cancels.
         let token = StopToken::new();
         assert!(!token.is_cancelled());
         token.stop();
@@ -483,9 +486,9 @@ mod tests {
 
     #[test]
     fn a_wind_down_cascades_into_a_child_and_a_later_stop_still_cancels_it() {
-        // A drain on the run's stop winds a `parallel` block's branches down too,
-        // and a service stop after it must still reach them: the link survives
-        // the wind-down.
+        // A drain or a service stop on the run's token winds a `parallel` block's
+        // branches down too, and an abandon after it must still reach them: the
+        // link survives the wind-down.
         let parent = StopToken::new();
         let child = parent.child();
         let grandchild = child.child();
@@ -512,7 +515,7 @@ mod tests {
     fn a_child_of_a_wound_down_parent_is_born_wound_down_not_cancelled() {
         // A `parallel` block that starts during a drain: its branches launch
         // (not cancelled), but their waits return early (wound down), and the
-        // child is linked so the parent's later stop cancels it.
+        // child is linked so the parent's later cancel reaches it.
         let parent = StopToken::new();
         parent.wind_down();
         let child = parent.child();

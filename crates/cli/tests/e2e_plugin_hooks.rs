@@ -13,10 +13,11 @@
 //! gated fourth runs a hook under the service's `env` and `sandbox`, where bwrap and
 //! unprivileged user namespaces are usable.
 //!
-//! The rest stop the daemon while a run is in flight. A graceful quit — SIGINT, or
-//! `daemon.quit()` from another service — lets the run and its post-run hook finish and
-//! starts no further attempt or poll. A service stop still cuts the run at its next
-//! statement, and its `on_fail` still runs in full. Only a second interrupt cuts a hook.
+//! The rest stop the daemon or the service while a run is in flight. A graceful quit —
+//! SIGINT, or `daemon.quit()` from another service — and a service stop — `afkd stop`, or
+//! `daemon.stop` from another service — both drain: the run and its post-run hook finish,
+//! no further attempt or poll starts, and a stop's `on_stop` runs in full. Only an abandon
+//! (`e2e_control.rs`) cuts a run, and only a second interrupt cuts a hook.
 
 mod common;
 
@@ -160,6 +161,10 @@ type = "string"
 const HELLO: &str =
     r#"{"ok":true,"proto":2,"calls":["release","classify"],"values":{"me":"afkd-bot ✓"}}"#;
 
+/// [`HELLO`], also asking for the per-attempt `attempt_failed` mark — which [`exec`] holds
+/// until the test touches `go2`, so a test can land a stop between two attempts.
+const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify","attempt_failed"],"values":{"me":"afkd-bot ✓"}}"#;
+
 /// The v2 config: `develop` fills all four hooks, or the three post-run ones when
 /// `on_claim` is false, each naming the parameters its kind passes (lang-v2 §12.6) and
 /// passing the card it is handed to each action. `on_run` records the unit it ran for,
@@ -208,8 +213,10 @@ develop :: service(kanban) {{
 /// off. Its `call` answers by action and the key of the card it names, the one `"key"` in
 /// the request: `add_member` refuses `kanban:1`, `comment` refuses `kanban:2`, everything
 /// else is done, and the `comment` for `last` also touches `done.marker`. `classify` parks
-/// `kanban:4` and otherwise keeps afkd's own verdict.
-fn exec(home: &Path, units: &[&str], last: &str) -> String {
+/// `kanban:4` and otherwise keeps afkd's own verdict. It answers `hello` with `hello`; an
+/// `attempt_failed` mark, sent only when `hello` asks for it, touches `between` and is
+/// answered once the test touches `go2`.
+fn exec(home: &Path, units: &[&str], last: &str, hello: &str) -> String {
     let mut polls = String::new();
     for (i, key) in units.iter().enumerate() {
         let env = if *key == "kanban:3" {
@@ -230,7 +237,7 @@ while IFS= read -r request; do
   printf '%s\n' "$request" >> "$dir/calls.jsonl"
   call=$(printf '%s\n' "$request" | sed -n 's/^{{"call":"\([a-z_]*\)".*/\1/p')
   case "$call" in
-    hello) reply '{HELLO}' ;;
+    hello) reply '{hello}' ;;
     poll)
       n=$(( $(cat "$dir/polls" 2>/dev/null || echo 0) + 1 ))
       echo "$n" > "$dir/polls"
@@ -250,6 +257,10 @@ while IFS= read -r request; do
         *) reply "{{\"outcome\":\"$(field outcome)\"}}" ;;
       esac ;;
     release) reply '{{"released":true}}' ;;
+    attempt_failed)
+      touch "$dir/between"
+      while [ ! -e "$dir/go2" ]; do sleep 0.05; done
+      reply '{{"ok":true}}' ;;
     *) reply '{{"ok":true}}' ;;
   esac
 done
@@ -285,6 +296,16 @@ fn home_configured(
     last: &str,
     config: impl FnOnce(&Path) -> String,
 ) -> tempfile::TempDir {
+    home_configured_with_hello(units, last, HELLO, config)
+}
+
+/// [`home_configured`], with the plugin answering `hello` with `hello`.
+fn home_configured_with_hello(
+    units: &[&str],
+    last: &str,
+    hello: &str,
+    config: impl FnOnce(&Path) -> String,
+) -> tempfile::TempDir {
     let home = tempfile::TempDir::new().expect("tempdir");
     std::fs::create_dir_all(config_dir(home.path())).expect("mk the config dir");
     std::fs::write(daemon_afkd(home.path()), config(home.path())).expect("write config");
@@ -292,7 +313,7 @@ fn home_configured(
     std::fs::create_dir_all(&plugin).expect("mk the plugin dir");
     std::fs::write(plugin.join("afkd-plugin.toml"), MANIFEST).expect("write the manifest");
     let exec_path = plugin.join("afkd-kanban");
-    std::fs::write(&exec_path, exec(home.path(), units, last)).expect("write the plugin");
+    std::fs::write(&exec_path, exec(home.path(), units, last, hello)).expect("write the plugin");
     set_executable(&exec_path);
     home
 }
@@ -929,74 +950,325 @@ fn an_attempt_failing_in_a_drain_gets_no_retry_and_on_fail_runs_in_full() {
     );
 }
 
-/// A service stop mid-run still cuts the run at its next statement: the shell line after
-/// the wait never runs. The cut attempt is the deciding one, though the unit has a second
-/// to spend, and `on_fail` runs in full with the fault `stopped`, so the card lands where
-/// `on_fail` puts it.
-///
-/// `stopper` sends the stop with a bounded wait, which times out — `develop` cannot settle
-/// while its run is blocked — and only then touches `go`. The timeout is the barrier that
-/// the supervisor has dispatched the stop before the run moves on.
-#[test]
-fn a_service_stop_cuts_the_run_and_on_fail_runs_in_full() {
-    let home = home_configured(&["kanban:1"], "kanban:1", |home| {
-        let tail = format!("    $ touch '{after}'\n", after = at(home, "after.txt"));
-        let stopper = format!(
-            r#"
+/// An `on_stop` of three statements — a shell line writing `on_stop.txt`, a binding and an
+/// `if`, and `on_stop.done` touched last — so a slot cut at a statement boundary, as a
+/// cancelled token cuts it at its first, leaves the sentinel out.
+fn on_stop_hook(home: &Path) -> String {
+    format!(
+        "  on_stop() {{\n    $ echo 'parked — 停止 ✓' > '{on_stop}'\n    note := \"on_stop ran to its end\"\n    if len(note) > 0 {{\n      $ touch '{done}'\n    }}\n  }}\n",
+        on_stop = at(home, "on_stop.txt"),
+        done = at(home, "on_stop.done"),
+    )
+}
+
+/// `stopper`, beside `develop`: once `key` appears under `home` it sends `develop` a stop
+/// with a bounded wait, which times out — `develop` cannot settle while it is held — and
+/// only then writes the wait's `ok` into `release`, letting `develop` move on. The timeout
+/// is the barrier that the supervisor has dispatched the stop first.
+fn stopper(home: &Path, key: &str, release: &str) -> String {
+    format!(
+        r#"
 stopper :: service(interval) {{
   every 100ms
 
   on_run(run: afkd.Run) {{
-    if fs.is_file("{started}") && !fs.is_file("{sent}") {{
+    if fs.is_file("{key}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
       r := daemon.stop(develop, wait=true, timeout=1s)
-      $ echo #{{r.ok}} > '{go}'
+      $ echo #{{r.ok}} > '{release}'
     }}
   }}
 }}
 "#,
-            started = at(home, "started"),
-            sent = at(home, "stop_sent"),
-            go = at(home, "go"),
-        );
-        drain_config(home, 2, &tail, &on_fail_hook(home), &stopper)
+        key = at(home, key),
+        sent = at(home, "stop_sent"),
+        release = at(home, release),
+    )
+}
+
+/// Assert `on_stop` ran every statement: its file is whole and its last line touched the
+/// sentinel.
+fn assert_on_stop_ran_in_full(home: &Path, said: &str) {
+    assert_eq!(
+        std::fs::read_to_string(home.join("on_stop.txt"))
+            .ok()
+            .as_deref(),
+        Some("parked — 停止 ✓\n"),
+        "on_stop ran:\n{said}"
+    );
+    assert!(
+        home.join("on_stop.done").exists(),
+        "on_stop ran to its end:\n{said}"
+    );
+}
+
+/// `release`'s content, which [`stopper`] writes from its stop's `ok`.
+fn stop_wait(home: &Path, release: &str) -> Option<String> {
+    std::fs::read_to_string(home.join(release)).ok()
+}
+
+/// `stopper` stops `develop` while its run is blocked — a `daemon.stop(other)`, through
+/// the supervisor seam `afkd stop` and the dashboard's `x` share — and the stop drains
+/// like a quit: every statement after the wait still runs, `on_done` runs once with the
+/// run's own success, no second attempt, poll or claim starts though the unit had a
+/// second attempt to spend, and `on_stop` runs in full.
+#[test]
+fn a_service_stop_lets_the_run_in_flight_its_on_done_and_on_stop_finish() {
+    let home = home_configured(&["kanban:1"], "kanban:1", |home| {
+        let hooks = format!("{}{}", on_done_hook(home), on_stop_hook(home));
+        let stopper = stopper(home, "started", "go");
+        drain_config(home, 2, &run_to_end_tail(home), &hooks, &stopper)
     });
     let dir = home.path();
     let (out, err, code) = run(dir, &["validate"]);
     assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
 
-    let daemon = run_observing(dir, "on_fail.done");
+    let daemon = run_observing(dir, "on_stop.done");
     let said = narration(dir, &daemon.stderr);
 
     assert_eq!(daemon.status.code(), Some(0), "{said}");
     assert_eq!(
-        std::fs::read_to_string(dir.join("go")).ok().as_deref(),
+        stop_wait(dir, "go").as_deref(),
         Some("false\n"),
         "the stop's wait timed out while the run was blocked:\n{said}"
     );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("run_end.txt"))
+            .ok()
+            .as_deref(),
+        Some("after the quit — 終了後 ✓\n"),
+        "the run ran to its end after the stop:\n{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("on_done.txt"))
+            .ok()
+            .as_deref(),
+        Some("done kanban:1 ok=true\n"),
+        "on_done ran with the run's own success:\n{said}"
+    );
+    assert_one_attempt(dir, &said);
+    assert_eq!(
+        every_step(dir),
+        [
+            "hello",
+            "poll",
+            "classify kanban:1 clean",
+            "finish kanban:1 clean",
+            "call comment kanban:1",
+        ],
+        "on_done's action reached the plugin and nothing was polled after:\n{said}"
+    );
+    assert_on_stop_ran_in_full(dir, &said);
     assert!(
-        !dir.join("after.txt").exists(),
-        "the run was cut at its next statement:\n{said}"
+        !faulted_stopped(&said),
+        "nothing faulted `stopped`:\n{said}"
+    );
+}
+
+/// The stop lands while the run is blocked and the run then fails on its own: the fault
+/// `on_fail` is passed is the run's, not a cut, `on_fail` runs once and in full, no retry
+/// starts though two attempts are left, and `on_stop` still runs in full.
+#[test]
+fn a_service_stop_then_a_fault_runs_on_fail_once_with_no_retry() {
+    let home = home_configured(&["kanban:1"], "kanban:1", |home| {
+        let hooks = format!("{}{}", on_fail_hook(home), on_stop_hook(home));
+        let stopper = stopper(home, "started", "go");
+        drain_config(home, 3, "    fail \"cut short ✗\"\n", &hooks, &stopper)
+    });
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = run_observing(dir, "on_stop.done");
+    let said = narration(dir, &daemon.stderr);
+
+    assert_eq!(daemon.status.code(), Some(0), "{said}");
+    assert_eq!(
+        stop_wait(dir, "go").as_deref(),
+        Some("false\n"),
+        "the stop's wait timed out while the run was blocked:\n{said}"
     );
     assert_one_attempt(dir, &said);
     let error = std::fs::read_to_string(dir.join("on_fail.txt")).unwrap_or_default();
     assert!(
-        error.trim_end().ends_with("stopped"),
-        "on_fail is passed the cut: {error:?}\n{said}"
+        error.contains("cut short ✗"),
+        "on_fail is passed the run's own fault: {error:?}\n{said}"
     );
-    let steps = every_step(dir);
-    let finish = steps
-        .iter()
-        .position(|s| s == "finish kanban:1 failed")
-        .unwrap_or_else(|| panic!("no failed finish: {steps:?}\n{said}"));
     assert_eq!(
-        steps[finish..],
+        every_step(dir),
         [
+            "hello",
+            "poll",
+            "classify kanban:1 failed",
             "finish kanban:1 failed",
             "call move_to kanban:1",
-            "call comment kanban:1"
+            "call comment kanban:1",
         ],
-        "{said}"
+        "one failed finish, then on_fail's actions, and nothing after:\n{said}"
+    );
+    assert!(
+        dir.join("on_fail.done").exists(),
+        "on_fail ran in full:\n{said}"
+    );
+    assert_on_stop_ran_in_full(dir, &said);
+    assert!(
+        !faulted_stopped(&said),
+        "nothing faulted `stopped`:\n{said}"
+    );
+}
+
+/// The first attempt fails at once and the drive is held in the plugin's
+/// `attempt_failed` mark, between that attempt and the second; the stop lands there. The
+/// second attempt never starts, the first decides the outcome, and `on_fail` runs once
+/// with its fault — then `on_stop` runs in full.
+#[test]
+fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
+    let home = home_configured_with_hello(&["kanban:1"], "kanban:1", HELLO_MARKS, |home| {
+        let hooks = format!("{}{}", on_fail_hook(home), on_stop_hook(home));
+        let stopper = stopper(home, "between", "go2");
+        drain_config(home, 2, "    fail \"first attempt ✗\"\n", &hooks, &stopper)
+    });
+    let dir = home.path();
+    // The run does not block: the hold is the plugin's, between the attempts.
+    release_the_run(dir);
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = run_observing(dir, "on_stop.done");
+    let said = narration(dir, &daemon.stderr);
+
+    assert_eq!(daemon.status.code(), Some(0), "{said}");
+    assert_eq!(
+        stop_wait(dir, "go2").as_deref(),
+        Some("false\n"),
+        "the stop's wait timed out while the drive was held between attempts:\n{said}"
+    );
+    assert_one_attempt(dir, &said);
+    let steps = every_step(dir);
+    for once in ["attempt_failed kanban:1", "finish kanban:1 failed"] {
+        assert_eq!(
+            steps.iter().filter(|s| *s == once).count(),
+            1,
+            "{once}: {steps:?}\n{said}"
+        );
+    }
+    let error = std::fs::read_to_string(dir.join("on_fail.txt")).unwrap_or_default();
+    assert!(
+        error.contains("first attempt ✗"),
+        "on_fail is passed the last attempt's fault: {error:?}\n{said}"
+    );
+    assert!(
+        dir.join("on_fail.done").exists(),
+        "on_fail ran in full:\n{said}"
+    );
+    assert_on_stop_ran_in_full(dir, &said);
+    assert!(
+        !faulted_stopped(&said),
+        "nothing faulted `stopped`:\n{said}"
+    );
+}
+
+/// A tracker-claimed run is in flight — `on_claim` moved its card to `Pågående` — when the operator
+/// types `afkd stop develop`. The verb reports the drain in flight; the step then finishes, every
+/// statement after it runs, and `on_done` still moves the card to review and comments its landing.
+/// No second attempt or claim starts, and `on_stop` runs in full before the service parks — on the
+/// stop's own edge, before any interrupt.
+#[test]
+fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
+    let home = home_configured(&["kanban:1"], "kanban:1", |home| {
+        let hooks = format!(
+            "  on_claim(run: afkd.Run, card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=top)\n  }}\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            on_done = at(home, "on_done.txt"),
+            on_stop = on_stop_hook(home),
+        );
+        drain_config(home, 2, &run_to_end_tail(home), &hooks, "")
+    });
+    let dir = home.path();
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = spawn_headless_streaming(dir, &[]);
+    assert!(
+        wait_for(&dir.join("started"), BUDGET),
+        "the run never started"
+    );
+    let stop = run_subcommand_args_with_env(
+        dir,
+        &["stop", "develop"],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    let (out, err) = (
+        String::from_utf8_lossy(&stop.stdout),
+        String::from_utf8_lossy(&stop.stderr),
+    );
+    assert_eq!(
+        stop.status.code(),
+        Some(0),
+        "the stop was accepted:\n{out}{err}"
+    );
+    assert_eq!(out.trim_end(), "develop: draining a run in flight", "{err}");
+    release_the_run(dir);
+    let parked = {
+        let deadline = std::time::Instant::now() + BUDGET;
+        loop {
+            let log = std::fs::read_to_string(daemon_log(dir)).unwrap_or_default();
+            if log.contains("service develop: stopped") {
+                break true;
+            }
+            if std::time::Instant::now() >= deadline {
+                break false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    daemon.signal(libc::SIGINT);
+    let out = daemon.reap(BUDGET);
+    let said = narration(dir, &out.stderr);
+
+    assert!(parked, "the stop parked the service:\n{said}");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0:\n{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("run_end.txt"))
+            .ok()
+            .as_deref(),
+        Some("after the quit — 終了後 ✓\n"),
+        "the run ran to its end after the stop:\n{said}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.join("on_done.txt"))
+            .ok()
+            .as_deref(),
+        Some("done kanban:1 ok=true\n"),
+        "on_done ran with the run's own success:\n{said}"
+    );
+    assert_one_attempt(dir, &said);
+    assert_eq!(
+        every_step(dir),
+        [
+            "hello",
+            "poll",
+            "call move_to kanban:1",
+            "classify kanban:1 clean",
+            "finish kanban:1 clean",
+            "call move_to kanban:1",
+            "call comment kanban:1",
+        ],
+        "on_done moved the card and nothing was polled or claimed after:\n{said}"
+    );
+    let lists: Vec<String> = recorded(dir)
+        .iter()
+        .filter(|r| r["action"] == "move_to")
+        .map(|r| r["args"]["list"].as_str().unwrap_or_default().to_string())
+        .collect();
+    assert_eq!(lists, ["Pågående", "Review — 着地"], "{said}");
+    assert_on_stop_ran_in_full(dir, &said);
+    assert!(
+        !faulted_stopped(&said),
+        "nothing faulted `stopped`:\n{said}"
     );
 }
 

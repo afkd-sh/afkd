@@ -125,10 +125,10 @@ pub struct RunContext {
     /// (`new`) carries a fresh, un-flipped token — never `None`, so a step never
     /// has to handle an absent stop.
     ///
-    /// The token has two levels ([`StopToken`]): a daemon drain only winds it
-    /// down, so the run carries on to its end while its waits return early; a
-    /// service stop cancels it too, so the evaluator ends the run at its next
-    /// statement.
+    /// The token has two levels ([`StopToken`]): a daemon drain or a service
+    /// stop only winds it down, so the run carries on to its end while its waits
+    /// return early; an abandon cancels it too, so the evaluator ends the run at
+    /// its next statement.
     pub stop: StopToken,
     /// The run's observer handle (ADR-0024), beside `stop` as another leaf seam
     /// carried in the context. Defaults to a zero-cost [`ReportHandle::noop`]; the
@@ -442,11 +442,11 @@ impl RunContext {
     }
 
     /// A copy of this context carrying a **live** stop: a fresh token linked to
-    /// nothing, so neither a drain nor a service stop reaches it. For a lifecycle
-    /// hook that must run to its end — a tracker's `on_claim`, `on_done`,
+    /// nothing, so neither a drain, a service stop nor an abandon reaches it. For a
+    /// lifecycle hook that must run to its end — a tracker's `on_claim`, `on_done`,
     /// `on_park` and `on_fail` — whatever stopped the run it brackets. Only the
-    /// force quit's `kill_all` cuts such a hook short. Gap O's `on_stop` under a
-    /// service stop is meant to adopt it too.
+    /// force quit's `kill_all` cuts such a hook short. `on_stop` does not need it:
+    /// a drain or a service stop only winds its token down.
     pub fn with_live_stop(self) -> Self {
         self.with_stop(StopToken::new())
     }

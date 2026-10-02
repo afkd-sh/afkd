@@ -467,9 +467,11 @@ A config file named `run` is spelled `./run`: the bare word is this verb, and
 ### `afkd stop --abandon SERVICE` — abandon a wedged stop
 
 The escape hatch for a service stuck draining because its own work will not stop:
-the daemon force-settles it, kills the run's process group, and leaks the wedged
-thread rather than waiting on it. Reports `abandoned`. It is valid **only** on a
-service that is mid-stop; anywhere else the daemon declines and it exits `1`.
+the daemon force-settles it, kills the run's process group — so the run stops at its
+next statement rather than carrying on — and leaks the wedged thread rather than
+waiting on it. A plain `stop` never cuts a run; this is the only verb that does.
+Reports `abandoned`. It is valid **only** on a service that is mid-stop; anywhere
+else the daemon declines and it exits `1`.
 `--abandon` is a flag on `stop` and nothing else, so it may sit anywhere in the
 arguments (`afkd stop lunchbox.develop --abandon` is the same invocation).
 

@@ -59,6 +59,21 @@ const WEDGED: &str = r#"develop :: service(interval) {
 }
 "#;
 
+/// [`WEDGED`] with a statement after the wedge: the wedge is an `sh()` call, so a killed
+/// step does not fault the run on its own, and only a cancelled token keeps the run from
+/// touching `after.marker` once the step returns.
+const WEDGED_THEN_MORE: &str = r#"develop :: service(interval) {
+  every 100ms
+
+  on_run(run: afkd.Run) {
+    if sh("test ! -f started.marker").ok {
+      r := sh("touch started.marker; sleep 30")
+      $ touch after.marker
+    }
+  }
+}
+"#;
+
 /// The entry's `daemon { }` block binding a TCP endpoint on `port` behind `password "s3cret"`.
 fn gated_block(port: u16) -> String {
     format!("daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"s3cret\"\n}}\n")
@@ -638,6 +653,49 @@ fn control_stop_abandon_settles_a_wedged_stop() {
     // Not `force_quit`: the abandon killed the run's process group and settled the service,
     // so nothing is wedged any more and a single interrupt drains the daemon cleanly — the
     // teardown is itself the proof the stop is no longer stuck.
+    daemon.signal(libc::SIGINT);
+    assert_eq!(
+        daemon.reap(BUDGET).status.code(),
+        Some(0),
+        "an abandoned service no longer holds the drain"
+    );
+}
+
+/// A plain `stop` drains: the run in flight runs on to its end. `afkd stop --abandon` is the
+/// hard cut — it kills the run's process group **and** cancels the run, so the statement
+/// after the killed step never runs, rather than the rest of the run carrying on after the
+/// operator cut it. The reclaim, well inside the wedge's 30s, proves the group died.
+#[test]
+fn control_stop_abandon_cuts_the_rest_of_a_draining_run() {
+    let (dir, daemon) = wedged_daemon_with(WEDGED_THEN_MORE);
+    assert!(
+        wait_for(&dir.path().join("started.marker"), BUDGET),
+        "the wedged run never started; log=\n{}",
+        log(dir.path())
+    );
+
+    let (code, out, err) = control_with_env(
+        dir.path(),
+        &["stop", SVC],
+        &[("AFKD_CONTROL_SETTLE_MS", "1500")],
+    );
+    assert_eq!(code, Some(0), "the drain was accepted; stderr=\n{err}");
+    assert_eq!(out, format!("{SVC}: draining a run in flight"));
+
+    let (code, out, err) = control(dir.path(), &["stop", "--abandon", SVC]);
+    assert_eq!(code, Some(0), "the abandon was accepted; stderr=\n{err}");
+    assert_eq!(out, format!("{SVC}: abandoned"));
+    assert!(
+        wait_for_log(dir.path(), &format!("service {SVC}: stopped")),
+        "the leaked thread exited and its join reclaimed the service; log=\n{}",
+        log(dir.path())
+    );
+    assert!(
+        !dir.path().join("after.marker").exists(),
+        "the abandon cut the run: the statement after the killed step never ran; log=\n{}",
+        log(dir.path())
+    );
+
     daemon.signal(libc::SIGINT);
     assert_eq!(
         daemon.reap(BUDGET).status.code(),

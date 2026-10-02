@@ -395,8 +395,8 @@ enum ServiceState {
         stop: StopToken,
         handle: thread::JoinHandle<()>,
     },
-    /// A control `Stop` is in flight: its token is flipped and a joiner thread owns the
-    /// join; the loop is not blocked on it. `service_paused(true)` is deferred until the
+    /// A control `Stop` is in flight: its token is wound down and a joiner thread owns
+    /// the join; the loop is not blocked on it. `service_paused(true)` is deferred until the
     /// joiner reports back via [`Event::Stopped`]. A `Start` arriving while `Stopping`
     /// is rejected (it re-arms only from a fully `Stopped` state) — the safe option,
     /// since the old thread's `cleanup` has not yet finished.
@@ -412,17 +412,26 @@ enum ServiceState {
     /// enforces no join deadline — abandoning a live thread and lying `Stopped` is strictly
     /// worse than waiting (ADR-0026). The only stop bound in the system is `TimeoutStopSec`
     /// in the systemd unit, and that governs an *external* stop only.
-    Stopping { acks: Vec<AckSender> },
-    /// A control `Restart` is in flight: exactly as `Stopping` — the token is flipped and
-    /// a joiner owns the join — except that the terminal [`Event::Stopped`] **re-arms**
-    /// the service instead of parking it. Like `Stopping` it holds no handle (the joiner
+    ///
+    /// `stop` is the token that stop wound down — not cancelled, so the run in flight
+    /// runs to its end — kept so a [`Force`](ServiceControl::Force) can cancel it.
+    Stopping {
+        acks: Vec<AckSender>,
+        stop: StopToken,
+    },
+    /// A control `Restart` is in flight: exactly as `Stopping` — the token is wound down
+    /// (and kept for an abandon) and a joiner owns the join — except that the terminal
+    /// [`Event::Stopped`] **re-arms** the service instead of parking it. Like `Stopping` it holds no handle (the joiner
     /// took it), and rejects a racing `Start`. A `Stop` landing here cancels the pending
     /// re-arm (last writer wins, and parking is the safe outcome) and resolves these
     /// `acks` `Superseded`; a drain landing here downgrades it to `Stopping` the same way,
     /// so a shutdown never spawns a fresh service thread. A second `Restart` **joins**
     /// these `acks` (its terminal state is the same re-arm). Like `Stopping`, it is
     /// unbounded — the re-arm waits for the in-flight stop's join however long it takes.
-    Restarting { acks: Vec<AckSender> },
+    Restarting {
+        acks: Vec<AckSender>,
+        stop: StopToken,
+    },
     /// This arm's thread **crashed on `init`** and announced itself via
     /// [`Crashed`](ServiceControl::Crashed): its join is off-loaded to a joiner exactly as
     /// `Stopping`'s is, and the terminal [`Event::Stopped`] parks the service `Stopped`
@@ -998,15 +1007,13 @@ fn drain_or_force(
     // settles (the "who settles which card" job the old `remaining` map held).
     let mut draining: usize = 0;
     for service in services.values_mut() {
-        // Take the state out, leaving a `Stopping` placeholder with **no** waiters; each
-        // arm then decides what becomes of the previous state and of the acks it held.
-        match std::mem::replace(
-            &mut service.state,
-            ServiceState::Stopping { acks: Vec::new() },
-        ) {
+        // Take the state out, leaving a transient `Stopped` placeholder that every arm
+        // overwrites; each arm then decides what becomes of the previous state and of
+        // the acks it held.
+        match std::mem::replace(&mut service.state, ServiceState::Stopped) {
             ServiceState::Running { stop, handle } => {
-                // Wind this service's token down — not cancel it, as a control `Stop`
-                // does: the trigger starts nothing new and every interruptible wait
+                // Wind this service's token down — never cancel it, exactly as a control
+                // `Stop` does: the trigger starts nothing new and every interruptible wait
                 // wakes, but the run in flight carries on to its end — then off-load its
                 // join to a per-service joiner thread that posts `Event::Stopped(name)`
                 // when the thread (and its cleanup) has finished. One joiner per service keeps each card's settle
@@ -1027,6 +1034,10 @@ fn drain_or_force(
                     joined_name,
                     tx,
                 );
+                service.state = ServiceState::Stopping {
+                    acks: Vec::new(),
+                    stop,
+                };
                 draining += 1;
             }
             // A control-`Stop` is in flight: its token is already flipped and its handle was
@@ -1036,8 +1047,8 @@ fn drain_or_force(
             // so the loop below settles its card via `finish_stop` and decrements uniformly
             // with the drained `Running` services. Its waiters are restored untouched and
             // settle `Completed` at their own edge — the drain does not cancel a stop.
-            ServiceState::Stopping { acks } => {
-                service.state = ServiceState::Stopping { acks };
+            ServiceState::Stopping { acks, stop } => {
+                service.state = ServiceState::Stopping { acks, stop };
                 draining += 1;
             }
             // A control-`Restart` is in flight. Count it like a `Stopping` (its
@@ -1049,13 +1060,16 @@ fn drain_or_force(
             // ignores every control), so the drain meets it only here; the downgrade parks
             // it `Stopped` — the drain intent wins over the pending restart, consistent
             // with "nothing re-arms". The downgrade **cancels** the pending re-arm, so its
-            // waiters resolve `Superseded` (ADR-0052 §5a); the placeholder standing in its
-            // place starts with none.
-            ServiceState::Restarting { acks } => {
+            // waiters resolve `Superseded` (ADR-0052 §5a); the `Stopping` written in its
+            // place starts with none and keeps the restart's token for an abandon.
+            ServiceState::Restarting { acks, stop } => {
                 resolve_acks(acks, LifecycleOutcome::Superseded);
                 // Downgrade to `Stopping`: the drain intent wins over the pending restart,
                 // so the terminal `Stopped` parks the service instead of re-arming it.
-                service.state = ServiceState::Stopping { acks: Vec::new() };
+                service.state = ServiceState::Stopping {
+                    acks: Vec::new(),
+                    stop,
+                };
                 draining += 1;
             }
             // An init-crashed arm is being joined by its dispatch-time joiner, which posts
@@ -1592,23 +1606,24 @@ fn dispatch_control(
                 resolve_ack(ack, LifecycleOutcome::NoOp); // no live stop to join
                 return;
             };
-            // Take the previous state out, leaving a Stopping placeholder with no waiters;
-            // a state with nothing to stop is restored unchanged (the ack no-op).
-            match std::mem::replace(
-                &mut service.state,
-                ServiceState::Stopping { acks: Vec::new() },
-            ) {
+            // Take the previous state out, leaving a transient `Stopped` placeholder that
+            // every arm overwrites; a state with nothing to stop is restored unchanged (the
+            // ack no-op).
+            match std::mem::replace(&mut service.state, ServiceState::Stopped) {
                 ServiceState::Running { stop, handle } => {
-                    // Flip ONLY this service's token: the in-flight run drains, the
-                    // trigger's `drive` returns, and `cleanup` runs on the service thread
-                    // under the just-flipped token (the lifecycle bracket). Then off-load
-                    // the join so the select loop is never blocked on it; when the join
-                    // completes the joiner posts `Event::Stopped(name)` back, which
+                    // Wind down ONLY this service's token — exactly as the graceful drain
+                    // does, never a cancel: the run in flight runs every statement to its
+                    // end and decides its own outcome, no further attempt, round, poll or
+                    // claim starts, the trigger's `drive` returns, and `cleanup` runs on
+                    // the service thread under the wound-down token (the lifecycle
+                    // bracket), so `on_stop` runs in full. Only a `Force` cancels it. Then
+                    // off-load the join so the select loop is never blocked on it; when the
+                    // join completes the joiner posts `Event::Stopped(name)` back, which
                     // transitions Stopping → Stopped and emits `service_paused(true)` THEN
                     // (mirrors the global-drain joiner). `service_paused(true)` is
                     // deliberately NOT emitted here — only after the thread (and its
                     // cleanup) has finished. The waiter parks until that same edge.
-                    stop.stop();
+                    stop.wind_down();
                     // The token flip is the real `Running → Stopping` transition — announce it
                     // exactly as the graceful drain announces its own (`drain_or_force`). The DSL
                     // `afkd_stop` path has no client to paint an optimistic `Stopping` badge, so
@@ -1619,30 +1634,33 @@ fn dispatch_control(
                     spawn_join_notifier(format!("supervisor-stop-{name}"), handle, name, tx);
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
+                        stop,
                     };
-                    // The run this token just interrupted may still re-anchor the record on
+                    // The run this token just wound down may still re-anchor the record on
                     // its way out; carry the park intent to the join, which wins.
                     service.forget_due_on_settle = true;
                 }
                 // A stop is already in flight and this one asks the same question ("is it
                 // stopped?"), unanswered so far: join its waiters and settle together.
-                ServiceState::Stopping { mut acks } => {
+                ServiceState::Stopping { mut acks, stop } => {
                     acks.extend(ack);
-                    service.state = ServiceState::Stopping { acks };
+                    service.state = ServiceState::Stopping { acks, stop };
                     // Idempotent with the first stop's own flag: whichever joiner reports,
                     // the settle forgets the record exactly once.
                     service.forget_due_on_settle = true;
                 }
-                // A `Restart` is in flight: its token is already flipped and its joiner
-                // already owns the join. Leaving the `Stopping` placeholder standing (i.e.
-                // NOT restoring `Restarting`) cancels the pending re-arm — that joiner's
+                // A `Restart` is in flight: its token is already wound down and its joiner
+                // already owns the join. Writing `Stopping` (i.e. NOT restoring
+                // `Restarting`) cancels the pending re-arm — that joiner's
                 // `Event::Stopped` now finds a `Stopping` service and parks it. Last
                 // writer wins, and stopped is the safe outcome; the restart's waiters are
-                // `Superseded`, and this stop's waiter parks on the surviving `Stopping`.
-                ServiceState::Restarting { acks } => {
+                // `Superseded`, and this stop's waiter parks on the surviving `Stopping`,
+                // which keeps the restart's token for an abandon.
+                ServiceState::Restarting { acks, stop } => {
                     resolve_acks(acks, LifecycleOutcome::Superseded);
                     service.state = ServiceState::Stopping {
                         acks: ack.into_iter().collect(),
+                        stop,
                     };
                     // Silent, deliberately: a `Restarting` entry is reachable only from the
                     // `Restart` `Running` arm below, which announces its drain at the token
@@ -1680,15 +1698,13 @@ fn dispatch_control(
                 resolve_ack(ack, LifecycleOutcome::NoOp); // unknown service: no-op
                 return;
             };
-            // The same take-and-replace idiom as `Stop`, with `Restarting` as the
+            // The same take-and-replace idiom as `Stop`, with the same transient `Stopped`
             // placeholder — the only difference is what the `Stopped` edge then does.
-            match std::mem::replace(
-                &mut service.state,
-                ServiceState::Restarting { acks: Vec::new() },
-            ) {
+            match std::mem::replace(&mut service.state, ServiceState::Stopped) {
                 ServiceState::Running { stop, handle } => {
-                    // Drain exactly as `Stop` does; `finish_stop` re-arms on the edge.
-                    stop.stop();
+                    // Drain exactly as `Stop` does — wind down, never cancel, so the run in
+                    // flight finishes before the re-arm; `finish_stop` re-arms on the edge.
+                    stop.wind_down();
                     // …and announce it exactly as `Stop` does, so the coarse state a
                     // reconnecting client seeds from reads `Stopping` for the whole drain
                     // rather than whatever the service was doing before the restart.
@@ -1696,16 +1712,17 @@ fn dispatch_control(
                     spawn_join_notifier(format!("supervisor-restart-{name}"), handle, name, tx);
                     service.state = ServiceState::Restarting {
                         acks: ack.into_iter().collect(),
+                        stop,
                     };
                 }
                 // A restart is already in flight, and its terminal state is the very
                 // re-arm this one asks for: join its waiters.
-                ServiceState::Restarting { mut acks } => {
+                ServiceState::Restarting { mut acks, stop } => {
                     acks.extend(ack);
-                    service.state = ServiceState::Restarting { acks };
+                    service.state = ServiceState::Restarting { acks, stop };
                 }
                 // Nothing to drain — its thread is already joined — so restart *is* start
-                // (ADR-0052 §8). `rearm` overwrites the `Restarting` placeholder.
+                // (ADR-0052 §8). `rearm` overwrites the `Stopped` placeholder.
                 ServiceState::Stopped => {
                     rearm(service);
                     resolve_ack(ack, LifecycleOutcome::Completed);
@@ -1760,8 +1777,14 @@ fn dispatch_control(
                 // lands on `Abandoned` and `finish_stop` **reclaims** it to `Stopped`, lifting
                 // the poison. Announce the poisoned terminal so the front-end paints it until
                 // then.
-                ServiceState::Stopping { acks } | ServiceState::Restarting { acks } => {
+                ServiceState::Stopping { acks, stop } | ServiceState::Restarting { acks, stop } => {
                     resolve_acks(acks, LifecycleOutcome::Undelivered);
+                    // Cancel the token the stop only wound down, BEFORE the kill below: the
+                    // killed step returns into a cancelled evaluator, so the leaked thread
+                    // faults `stopped` at its next statement instead of carrying on with the
+                    // rest of the run after the operator cut it. The cancel cascades into
+                    // every child the run took (a wound-down token keeps its links).
+                    stop.stop();
                     // Resolve the token(s) via `active_runs` (the run path registered them for
                     // the run's extent, and a wedge never deregistered) and SIGKILL each
                     // **now** through the same `ProcessGroups` registry `kill_all` reaps — no
@@ -1952,14 +1975,17 @@ fn dispatch_control(
 /// before the join completes**. Two consequences, both load-bearing here:
 ///
 ///   1. **`cleanup` runs under the *run* `StopToken`, already wound down.** The
-///     `stop` stamped onto the lifecycle base below is *this loop's* token — the
-///     same one the supervisor flips and `drive` waits on (all clones share one
-///     `Arc<StopInner>` flag, [`StopToken`]). So by the time `cleanup` runs on a
-///     graceful drain, its context's `stop` *is already wound down, not
-///     cancelled*: every statement of a v2 `on_stop` runs, and an interruptible
-///     wait inside `cleanup` (a `sleep`, ADR-0009 §7) returns at once rather than
-///     parking the drain thread for its full nominal duration. Only a foreground
-///     command can hold the drain, as lang-v2 §12.3 says.
+///      `stop` stamped onto the lifecycle base below is *this loop's* token — the
+///      same one the supervisor flips and `drive` waits on (all clones share one
+///      `Arc<StopInner>` flag, [`StopToken`]). So by the time `cleanup` runs on a
+///      graceful drain, its context's `stop` *is already wound down, not
+///      cancelled*: every statement of a v2 `on_stop` runs, and an interruptible
+///      wait inside `cleanup` (a `sleep`, ADR-0009 §7) returns at once rather than
+///      parking the drain thread for its full nominal duration. Only a foreground
+///      command can hold the drain, as lang-v2 §12.3 says. A control `Stop` or
+///      `Restart` only winds the token down too, so `on_stop` runs in full there as
+///      well; only an abandon ([`ServiceControl::Force`]) cancels it, and then a v2
+///      `on_stop` faults `stopped` at its first statement.
 ///   2. **`cleanup` is best-effort within the drain window, backstopped by the
 ///      second interrupt.** It is a courtesy on the way down, not a barrier: a
 ///      `cleanup` that runs long is hard-cut by the second-interrupt escalation in
@@ -1985,8 +2011,8 @@ fn run_service_lifecycle(
     // one flag). On a graceful drain this token is already wound down (not
     // cancelled) by the time `cleanup` runs after `drive` returns, so `cleanup`
     // runs every statement while its interruptible waits (`sleep`) wake
-    // immediately and cannot park the drain thread (§6). A control stop cancels
-    // it, so a v2 `on_stop` still faults at its first statement (Gap O).
+    // immediately and cannot park the drain thread (§6). A control stop or restart
+    // winds it down the same way; only an abandon cancels it.
     let lifecycle_base = lifecycle_base.clone().with_stop(stop.clone());
 
     // init → only drive if it succeeded (§5: an init fault skips the drive loop
@@ -3737,8 +3763,8 @@ mod tests {
     /// A [`StepsRunner`] that reads the two levels of its stop (ADR-0009 §8). Its run
     /// records `run: live` on entry, blocks until the service's stop flips, then records
     /// the level it found; each lifecycle step records the level it ran under. So a test
-    /// reads whether a drain or a control stop *cancelled* the work in hand, or only
-    /// wound it down.
+    /// reads whether a drain, a control stop or a restart *cancelled* the work in hand,
+    /// or only wound it down.
     struct StopLevelRunner {
         seen: Arc<Mutex<Vec<String>>>,
     }
@@ -3830,12 +3856,12 @@ mod tests {
     }
 
     #[test]
-    fn a_control_stop_cancels_the_run_and_cleanup() {
-        // A service stop keeps v2's semantics (lang-v2 §19.7): the run in flight is
-        // cancelled, so the evaluator cuts it at its next statement. `cleanup` runs under
-        // the same cancelled token, so a v2 `on_stop` still faults at its first statement
-        // on a control stop — the remaining half of Gap O, pinned here as
-        // today's behaviour so its fix flips this one assertion.
+    fn a_control_stop_winds_the_run_and_cleanup_down_without_cancelling_them() {
+        // A service stop drains exactly as a quit does (lang-v2 §19.7): the run in flight
+        // wakes from its interruptible wait but is **not cancelled**, so the evaluator runs
+        // it to its end and it decides its own outcome; `cleanup` (a v2 `on_stop`) runs
+        // under the same wound-down token, so every statement of it runs too. The one seam
+        // `afkd stop`, the dashboard's `x` and `daemon.stop(other)` share.
         let runner = StopLevelRunner::new();
         let log = runner.log();
         let reporter = Arc::new(RecordingReporter::new());
@@ -3857,10 +3883,44 @@ mod tests {
         wait_for(&events, "paused:svc:true");
         assert_eq!(
             *log.lock().unwrap(),
-            ["run: live", "run: cancelled", "cleanup: cancelled"],
+            ["run: live", "run: wound down", "cleanup: wound down"],
         );
         signals.release();
         assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+    }
+
+    #[test]
+    fn a_control_restart_winds_the_run_down_then_re_arms() {
+        // `afkd restart` drains exactly as a stop does: the run in flight is wound down,
+        // not cancelled, so it runs to its end, and `cleanup` runs every statement before
+        // the service re-arms. The log reads the whole drain before the second arm, so the
+        // run finished first.
+        let runner = StopLevelRunner::new();
+        let log = runner.log();
+        let reporter = Arc::new(RecordingReporter::new());
+        let events = reporter.events();
+        let (sender, inbox) = control_channel();
+        let supervisor = Supervisor::new(vec![stop_level_service(runner)])
+            .with_reporter(reporter)
+            .with_control(Some(inbox));
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+
+        wait_for(&log, "run: live");
+        sender.send(ServiceControl::Restart { name: "svc".into() });
+        wait_for_count(&events, "armed:svc", 2);
+        assert_eq!(
+            log.lock().unwrap()[..3],
+            ["run: live", "run: wound down", "cleanup: wound down"],
+        );
+        signals.release();
+        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert!(!groups.killed());
     }
 
     #[test]
@@ -8422,7 +8482,10 @@ mod tests {
                 forget_due_on_settle: false,
                 spec: build_retained(self_terminating_service("slow"), &reporter, &sender),
                 staged: None,
-                state: ServiceState::Stopping { acks: Vec::new() },
+                state: ServiceState::Stopping {
+                    acks: Vec::new(),
+                    stop: StopToken::new(),
+                },
             },
         );
         services.insert(
@@ -8525,6 +8588,11 @@ mod tests {
             await_stop_flip(&stop),
             "the control-Stop must flip the token (the service is now Stopping) before we force it",
         );
+        // A plain stop only winds the run down — it would run to its end if it returned.
+        assert!(
+            stop.is_stopped() && !stop.is_cancelled(),
+            "a control Stop winds the token down and never cancels it: {stop:?}",
+        );
         // A thread blocks on the parked ack, unbounded (the wedge never joins on its own).
         let ack_thread = thread::spawn(move || {
             waiter.wait(&FakeClock::new(vec![Tick::UntilStop]), &waiter_stop, None)
@@ -8541,6 +8609,12 @@ mod tests {
 
         // The abandon ran with the poison reason; the parked ack resolved `Undelivered`.
         wait_for(&events, &format!("abandoned:svc:{FORCE_ABANDON_REASON}"));
+        // The abandon is the one hard cut: it cancels the token the stop wound down, so the
+        // leaked run faults at its next statement instead of carrying on.
+        assert!(
+            stop.is_cancelled(),
+            "a Force cancels the wound-down token: {stop:?}",
+        );
         assert_eq!(
             ack_thread.join().unwrap(),
             LifecycleOutcome::Undelivered,

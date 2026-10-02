@@ -2022,9 +2022,9 @@ fn first_sigint_while_busy_lets_the_run_finish_then_exits_zero() {
     // sleeps in one `$` line (so the run is genuinely inside the sleep when the drain
     // lands), then marks "finished". We wait for "started", send ONE SIGINT, and assert
     // exit 0 with `finished.marker` PRESENT: the drain waited for the whole run, not just
-    // the running command. (That a service stop still cuts a run at its next statement is
-    // `e2e_plugin_hooks`' `a_service_stop_cuts_the_run_and_on_fail_runs_in_full`; that a
-    // drain also runs each service's `on_stop` is `e2e_lifecycle`'s
+    // the running command. (That a service stop drains a run the same way is
+    // `e2e_plugin_hooks`' `a_service_stop_lets_the_run_in_flight_its_on_done_and_on_stop_finish`;
+    // that a drain also runs each service's `on_stop` is `e2e_lifecycle`'s
     // `one_interrupt_runs_every_services_on_stop_once`.)
     let home = home_with_config(
         r#"

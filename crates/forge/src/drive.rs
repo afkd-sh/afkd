@@ -1054,8 +1054,8 @@ impl<U: ForgeUnits> UnitTrigger<U> {
     /// is diagnosed, naming the unit, rather than passing in silence.
     ///
     /// A wound-down service starts no further **attempt** either: the attempt that
-    /// failed while it wound down — cut by a service stop, or failing on its own during
-    /// a drain — is the deciding one, its mark still posted, and the unit goes straight
+    /// failed while it wound down — cut by an abandon, or failing on its own during a
+    /// drain or a service stop — is the deciding one, its mark still posted, and the unit goes straight
     /// to its terminal lifecycle with the attempts it actually ran.
     pub fn run_attempts(
         &self,
@@ -2787,9 +2787,9 @@ mod tests {
     /// The fault a cut attempt ends with, as the evaluator words one.
     const CUT: &str = "daemon.afkd:117: stopped — 看板 card A8B5dQJy";
 
-    /// An attempt that fails while the service winds down — a drain, or a service stop
-    /// cutting it at its next statement — is the deciding one: its mark is posted, no
-    /// other attempt starts, and the unit goes straight to `finish(Failed)` and its
+    /// An attempt that fails while the service winds down — a drain or a service stop, or an
+    /// abandon cutting it at its next statement — is the deciding one: its mark is posted,
+    /// no other attempt starts, and the unit goes straight to `finish(Failed)` and its
     /// `on_fail`, with the one attempt it actually ran.
     #[test]
     fn a_failed_attempt_on_a_wound_down_service_starts_no_other() {

@@ -806,8 +806,8 @@ impl CommandRunner for WindsDownOnRun {
 
 #[test]
 fn a_wound_down_run_runs_every_statement() {
-    // A drain only winds the stop down: the run in flight runs to its end, every
-    // statement of it, where a service stop would cut it before the first.
+    // A drain or a service stop only winds the stop down: the run in flight runs to
+    // its end, every statement of it, where an abandon would cut it before the first.
     let h = Harness::new(
         "n := 2\nif n > 1 {\n  $ echo #{\"review the ünï 日本 diff\"}\n}\nfor i in 0..<n {\n  $ echo #{i}\n}\n$ echo done",
         "",

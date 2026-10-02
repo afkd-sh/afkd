@@ -7,10 +7,9 @@
 //! These use the sentinel-guard + `wait_or_kill` idioms documented in `common`,
 //! so assertions are invariant to how many times the interval runs.
 //!
-//! `on_stop`'s own claims — that it runs once per service on a stop, and what a waiting
-//! stop orders behind it — sit in the tests `#[ignore]`d on the follow-up change named in
-//! their ignore reasons: a v2 `on_stop` currently runs under the already-stopped token
-//! and faults at its first statement.
+//! A service stop only winds the service's token down, as a quit does, so `on_stop` runs
+//! every statement on a stop too: the tests below pin that it runs once per service, and
+//! what a waiting stop orders behind it.
 
 mod common;
 
@@ -498,9 +497,7 @@ driver :: service(interval) {
 /// a beat doing it; the driver writes `driver-after` on its very next statement. With the
 /// wait honoured, `db-stopped` is always first. Without it the driver's next statement
 /// would race (and beat) the target's teardown.
-// Proves, once the gap closes, that a waiting stop returns only after the target's on_stop.
 #[test]
-#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
     let dir = dir_with_config(
         r#"
@@ -572,9 +569,7 @@ driver :: service(interval) {
 /// each copy's `on_stop` appends `parked-<index>` (`AFKD_INSTANCE`, ADR-0047 #5), the
 /// driver appends `after` on its very next statement, and a fan-in that answered on the
 /// first copy would let `after` land in the middle.
-// Proves, once the gap closes, that stopping a base stops and waits on every copy.
 #[test]
-#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn daemon_stop_of_a_base_parks_every_instance_copy() {
     let dir = dir_with_config(
         r#"
@@ -655,9 +650,7 @@ deploy :: service(interval) {
 /// spelled out because a `timeout` with no wait to bound is a load error. The target's
 /// `on_stop` outlives the bound, so the driver's statement faults; the run ends there
 /// (`never.marker` is not written) and the daemon stays up and drains cleanly.
-// Proves, once the gap closes, that a bounded wait on a slow on_stop faults the caller.
 #[test]
-#[ignore = "a v2 on_stop runs under the already-stopped token and faults `stopped` at its first statement (engine/src/eval/mod.rs:289)"]
 fn a_wait_that_times_out_faults_the_statement_and_the_daemon_survives() {
     let dir = dir_with_config(
         r#"
