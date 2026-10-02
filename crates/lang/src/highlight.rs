@@ -1,0 +1,344 @@
+//!
+//! It transcribes the grammar's rules in the grammar's precedence order:
+//! - comments and a line-1 `#!` are the aside;
+//! - strings, backtick strings, numbers, durations and `true`/`false` are literals, and
+//!   a `##{` escape on a `$` line too;
+//! - a `#{…}` interpolation (a string inside it a literal again) and the raw rest of a
+//!   `$` line are deferred, the `$` itself structure;
+//! - keywords, `self`, `::`, `:=`, `<-`, `??`, `->` and the definition kinds `agent`,
+//!   `sandbox`, `queue`, `service`, `daemon` are structure;
+//! - identity is a name being declared (`name ::` at the start of a line), the kind
+//!   argument of `service(…)`/`agent(…)`, the std namespaces `fs`, `git`, `env`, `afkd`
+//!   and `daemon.`, the prelude's `sh`, `sleep`, `len`, `delete_key`, `int`, `float` and
+//!   `sandbox(`, a plugin import's path, and every `UPPER_SNAKE` and `Ada_Case` word;
+//! - everything else is plain: the theme's ink.
+//!
+//! Like the grammar, a word is painted by its spelling and the character after it, not by
+//! what the parser would make of it, so a settings key spelled `service` paints as the
+//! definition kind on both surfaces.
+
+use crate::diag::Span;
+use crate::lexer::{lex, Keyword, Segment, Token, TokenKind};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// A comment, which recedes.
+    Aside,
+    /// What opens a block, and what binds.
+    Structure,
+    /// A name, and the classes it names.
+    Identity,
+    /// A value: in a config the values are the content.
+    Literal,
+    /// Resolved at run time or handed on: an interpolation, a `$` line.
+    Deferred,
+    /// Painted in the theme's ink: blanks, punctuation, plain names.
+    Plain,
+}
+
+impl Role {
+    /// Every role.
+    pub const ALL: [Role; 6] = [
+        Role::Aside,
+        Role::Structure,
+        Role::Identity,
+        Role::Literal,
+        Role::Deferred,
+        Role::Plain,
+    ];
+
+    /// The role's name: the theme's for the five, `plain` for its ink.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Aside => "aside",
+            Role::Structure => "structure",
+            Role::Identity => "identity",
+            Role::Literal => "literal",
+            Role::Deferred => "deferred",
+            Role::Plain => "plain",
+        }
+    }
+}
+
+/// `src` cut into pieces, each with its role: in order, none empty, together covering
+/// every byte of `src`. A piece is one token, comment or interpolation, or the run of text
+/// between them; a token painted in two roles (a string around an interpolation, a `$`
+/// line) is cut where the role changes.
+pub fn highlight(src: &str) -> Vec<(Span, Role)> {
+    let lexed = lex(src);
+    let mut paint = Painter::new(src);
+    if src.starts_with("#!") {
+        paint.span(
+            Span::new(0, src.find('\n').unwrap_or(src.len())),
+            Role::Aside,
+        );
+    }
+    for comment in &lexed.comments {
+        paint.span(*comment, Role::Aside);
+    }
+    let tokens = &lexed.tokens;
+    for (index, token) in tokens.iter().enumerate() {
+        match &token.kind {
+            TokenKind::Str(segments) | TokenKind::Fenced(segments) => {
+                paint.span(token.span, Role::Literal);
+                paint.interpolations(segments);
+            }
+            TokenKind::Shell(segments) => paint.shell(token.span, segments),
+            TokenKind::Ident(name) => {
+                let next = |kind: TokenKind| paint.next_on_line(tokens, index, &kind);
+                paint.span(token.span, word_role(name, next));
+            }
+            kind => {
+                if let Some(role) = token_role(kind) {
+                    paint.span(token.span, role);
+                }
+            }
+        }
+    }
+    // The grammar's patterns that read more than one token, which it tries before the
+    // single words above wherever both could match.
+    for (index, token) in tokens.iter().enumerate() {
+        paint.plugin_import(tokens, index);
+        paint.declaration(tokens, index);
+        if let TokenKind::Ident(name) = &token.kind {
+            if matches!(name.as_str(), "service" | "agent")
+                && paint.next_on_line(tokens, index, &TokenKind::LParen)
+            {
+                paint.kind_argument(tokens, index);
+            }
+        }
+    }
+    paint.pieces()
+}
+
+/// The role of a token that is one word or mark, painted alone; `None` for plain.
+fn token_role(kind: &TokenKind) -> Option<Role> {
+    Some(match kind {
+        TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Duration { .. } => Role::Literal,
+        TokenKind::Kw(Keyword::True | Keyword::False) => Role::Literal,
+        TokenKind::Kw(_) => Role::Structure,
+        TokenKind::ColonColon
+        | TokenKind::ColonEq
+        | TokenKind::LArrow
+        | TokenKind::QuestionQuestion
+        | TokenKind::Arrow => Role::Structure,
+        _ => return None,
+    })
+}
+
+/// The role of word `name`, painted by its spelling and, for `daemon` and `sandbox`, by
+/// whether `next` says a `.` or a `(` follows it on its line.
+fn word_role(name: &str, next: impl Fn(TokenKind) -> bool) -> Role {
+    match name {
+        "fs" | "git" | "env" | "afkd" => Role::Identity,
+        "daemon" if next(TokenKind::Dot) => Role::Identity,
+        "sh" | "sleep" | "len" | "delete_key" | "int" | "float" => Role::Identity,
+        "sandbox" if next(TokenKind::LParen) => Role::Identity,
+        "agent" | "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
+        name if is_constant_name(name) || is_type_name(name) => Role::Identity,
+        _ => Role::Plain,
+    }
+}
+
+/// `[A-Z][A-Z0-9]*(_[A-Z0-9]+)*`: a constant's case, the grammar's `constant-name`.
+fn is_constant_name(word: &str) -> bool {
+    let mut parts = word.split('_');
+    let first = parts.next().unwrap_or_default();
+    let upper = |part: &str| {
+        part.bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+    };
+    first.starts_with(|c: char| c.is_ascii_uppercase())
+        && upper(first)
+        && parts.all(|part| !part.is_empty() && upper(part))
+}
+
+/// `[A-Z][a-z0-9]+(_[A-Z][a-z0-9]*)*`: a type's case, the grammar's `type-name`.
+fn is_type_name(word: &str) -> bool {
+    let tail = |part: &str| {
+        part.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+    };
+    let mut parts = word.split('_');
+    let first = parts.next().unwrap_or_default();
+    first.len() > 1
+        && first.starts_with(|c: char| c.is_ascii_uppercase())
+        && tail(&first[1..])
+        && parts.all(|part| part.starts_with(|c: char| c.is_ascii_uppercase()) && tail(&part[1..]))
+}
+
+/// A role per byte, and where a piece must end even when the role does not change.
+struct Painter<'a> {
+    src: &'a str,
+    roles: Vec<Role>,
+    cuts: Vec<bool>,
+}
+
+impl<'a> Painter<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            roles: vec![Role::Plain; src.len()],
+            cuts: vec![false; src.len() + 1],
+        }
+    }
+
+    /// Paints `span` in `role`, over whatever it was.
+    fn span(&mut self, span: Span, role: Role) {
+        let (start, end) = (span.start.min(self.src.len()), span.end.min(self.src.len()));
+        self.roles[start..end].fill(role);
+        self.cuts[start] = true;
+        self.cuts[end] = true;
+    }
+
+    /// Paints each `#{…}` of `segments` deferred, and each string inside one a literal.
+    fn interpolations(&mut self, segments: &[Segment]) {
+        for segment in segments {
+            let Segment::Interp(interp) = segment else {
+                continue;
+            };
+            self.span(interp.span, Role::Deferred);
+            for token in &interp.tokens {
+                if let TokenKind::Str(inner) | TokenKind::Fenced(inner) = &token.kind {
+                    self.span(token.span, Role::Literal);
+                    self.interpolations(inner);
+                }
+            }
+        }
+    }
+
+    /// Paints a `$` line spanning `span`: the `$` structure, the rest deferred, a `##{`
+    /// escape in it a literal.
+    fn shell(&mut self, span: Span, segments: &[Segment]) {
+        let body = Span::new(span.start + 1, span.end.max(span.start + 1));
+        self.span(Span::new(span.start, span.start + 1), Role::Structure);
+        self.span(body, Role::Deferred);
+        let text = &self.src[body.start..body.end];
+        let escapes: Vec<usize> = text.match_indices("##{").map(|(at, _)| at).collect();
+        for at in escapes {
+            let start = body.start + at;
+            self.span(Span::new(start, start + 3), Role::Literal);
+        }
+        self.interpolations(segments);
+    }
+
+    /// Whether the token after `tokens[index]` is `kind`, with nothing but spaces and tabs
+    /// between: the grammar's `(?=\s*.)` lookahead, which does not cross a line.
+    fn next_on_line(&self, tokens: &[Token], index: usize, kind: &TokenKind) -> bool {
+        let (Some(token), Some(next)) = (tokens.get(index), tokens.get(index + 1)) else {
+            return false;
+        };
+        next.kind == *kind && self.blank(token.span.end, next.span.start)
+    }
+
+    /// Whether `start..end` holds nothing but spaces and tabs.
+    fn blank(&self, start: usize, end: usize) -> bool {
+        self.src
+            .get(start..end)
+            .is_some_and(|gap| gap.bytes().all(|b| b == b' ' || b == b'\t'))
+    }
+
+    /// The grammar's `plugin-import`: `import "@scope/name"` paints its path as a name.
+    fn plugin_import(&mut self, tokens: &[Token], index: usize) {
+        let (Some(import), Some(path)) = (tokens.get(index), tokens.get(index + 1)) else {
+            return;
+        };
+        if import.kind == TokenKind::Kw(Keyword::Import)
+            && matches!(path.kind, TokenKind::Str(_))
+            && self.src[path.span.start..].starts_with("\"@")
+            && self.blank(import.span.end, path.span.start)
+        {
+            self.span(path.span, Role::Identity);
+        }
+    }
+
+    /// The grammar's `declaration`: a word first on its line, an optional `[…]` and then
+    /// `::` paints the word as a name, and the brackets, which the pattern takes whole and
+    /// scopes as nothing, plain.
+    fn declaration(&mut self, tokens: &[Token], index: usize) {
+        let name = &tokens[index];
+        if !matches!(name.kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
+            return;
+        }
+        let line_start = self.src[..name.span.start]
+            .rfind('\n')
+            .map_or(0, |at| at + 1);
+        if !self.blank(line_start, name.span.start) {
+            return;
+        }
+        let mut next = index + 1;
+        let mut brackets = None;
+        if self.next_on_line(tokens, index, &TokenKind::LBracket) {
+            let open = tokens[next].span.start;
+            let Some(close) = self.src[open..].find(']').map(|at| open + at) else {
+                return;
+            };
+            if self.src[open..close].contains('\n') {
+                return;
+            }
+            let Some(after) = tokens.iter().position(|t| t.span.start > close) else {
+                return;
+            };
+            if !self.blank(close + 1, tokens[after].span.start) {
+                return;
+            }
+            brackets = Some(Span::new(open, close + 1));
+            next = after;
+        } else if !self.blank(name.span.end, tokens.get(next).map_or(0, |t| t.span.start)) {
+            return;
+        }
+        if tokens.get(next).map(|t| &t.kind) != Some(&TokenKind::ColonColon) {
+            return;
+        }
+        self.span(name.span, Role::Identity);
+        if let Some(brackets) = brackets {
+            self.span(brackets, Role::Plain);
+        }
+    }
+
+    /// The grammar's `kind-argument`: `service(…)` and `agent(…)` paint the word as
+    /// structure and every dotted name up to the first `)` as a name; nothing else in
+    /// the parentheses is scoped.
+    fn kind_argument(&mut self, tokens: &[Token], index: usize) {
+        self.span(tokens[index].span, Role::Structure);
+        let open = tokens[index + 1].span.end;
+        let close = tokens[index + 1..]
+            .iter()
+            .find(|t| matches!(t.kind, TokenKind::RParen | TokenKind::Eof))
+            .map_or(self.src.len(), |t| t.span.start);
+        self.span(Span::new(open, close), Role::Plain);
+        let starts = |b: u8| b.is_ascii_alphabetic() || b == b'_';
+        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let bytes = &self.src.as_bytes()[open..close];
+        let mut at = 0;
+        while at < bytes.len() {
+            if !starts(bytes[at]) {
+                at += 1;
+                continue;
+            }
+            let start = at;
+            loop {
+                while at < bytes.len() && word(bytes[at]) {
+                    at += 1;
+                }
+                match bytes.get(at..at + 2) {
+                    Some([b'.', next]) if starts(*next) => at += 1,
+                    _ => break,
+                }
+            }
+            self.span(Span::new(open + start, open + at), Role::Identity);
+        }
+    }
+
+    /// The pieces: a new one wherever the role changes or a painted span starts or ends.
+    fn pieces(&self) -> Vec<(Span, Role)> {
+        let mut pieces: Vec<(Span, Role)> = Vec::new();
+        for (at, &role) in self.roles.iter().enumerate() {
+            match pieces.last_mut() {
+                Some((span, last)) if *last == role && !self.cuts[at] => span.end = at + 1,
+                _ => pieces.push((Span::new(at, at + 1), role)),
+            }
+        }
+        pieces
+    }
+}

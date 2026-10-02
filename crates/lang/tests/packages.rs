@@ -10,7 +10,8 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::{
-    load, resolve, InstalledPlugin, LoadOptions, LoadedPackage, PackageOrigin, PluginShape, Program,
+    load, load_from, resolve, InstalledPlugin, LoadOptions, LoadedPackage, PackageOrigin,
+    PluginShape, Program, Tree,
 };
 use support::{env_of, values, with_env};
 use tempfile::TempDir;
@@ -1065,4 +1066,149 @@ fn unreadable_files_are_errors() {
         }
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     }
+}
+
+#[test]
+fn a_tree_held_in_memory_loads_as_it_does_from_disk() {
+    // One tree exercises each, with unicode in its text.
+    let written: &[(&str, &str)] = &[
+        (
+            "daemon.afkd",
+            "// 監視 the tree\nimport \"tools\"\nimport \"shared/agents\"\nimport \"missing\"\n\
+             import \"notes\"\nimport \"@acme/pack\"\nimport \"Bad-Name\"\n",
+        ),
+        ("helpers.afkd", "LIMIT :: 3\n"),
+        (".draft.afkd", BROKEN),
+        ("top.afkd", BROKEN),
+        ("top.conf", "color truecolor\n"),
+        (
+            "tools/tools.afkd",
+            "import \"shared/agents\"\nRETRIES :: 2 // ✓\n",
+        ),
+        ("tools/z_more.afkd", "x :: (\n"),
+        ("shared/agents/agents.afkd", "MODEL :: \"opus — 最上\"\n"),
+        ("notes/readme.md", "not a package\n"),
+        ("Bad-Name/x.afkd", ""),
+        ("plugins/@acme/pack/pack.afkd", "PACK :: 1\n"),
+        (
+            "plugins/@examples/web_ui.afkd",
+            "port 8080\ntheme \"ダーク\"\n",
+        ),
+        ("plugins/@examples/web_ui.conf", "port 9090\n"),
+        ("plugins/@test/kanban.afkd", BROKEN),
+        ("plugins/@nobody/gone.afkd", BROKEN),
+    ];
+    let on_disk = tree(written);
+    let installed = |root: &Path| {
+        [
+            ("@acme/pack", PluginShape::ConfPack),
+            ("@examples/web_ui", PluginShape::Companion),
+            ("@test/kanban", PluginShape::Provider),
+        ]
+        .map(|(name, shape)| InstalledPlugin {
+            name: name.into(),
+            dir: root.join("plugins").join(name),
+            shape,
+        })
+    };
+    let disk_installed = installed(on_disk.path());
+    let disk = load_tree(&on_disk, &disk_installed);
+
+    let held: std::collections::BTreeMap<String, String> = written
+        .iter()
+        .map(|(path, text)| (path.to_string(), text.to_string()))
+        .collect();
+    let memory_installed = installed(Path::new(""));
+    let memory = load_from(
+        Tree::Memory(&held),
+        Path::new("daemon.afkd"),
+        &LoadOptions {
+            installed: &memory_installed,
+        },
+    );
+
+    let rendered = disk.render_diagnostics();
+    assert_eq!(memory.render_diagnostics(), rendered);
+    for needle in [
+        "no package directory \"missing\"",
+        "\"notes/\" holds no .afkd file",
+        "importable directories: tools",
+        "Bad-Name",
+        "tools/z_more.afkd:2:1: error",
+        "top.conf:1:1: warning",
+        "plugins/@examples/web_ui.conf:1:1: warning",
+        "plugins/@test/kanban.afkd:1:1: warning",
+        "plugins/@nobody/gone.afkd:1:1: warning",
+    ] {
+        assert!(
+            rendered.contains(needle),
+            "{needle:?} is not in:\n{rendered}"
+        );
+    }
+    assert!(!rendered.contains(".draft"), "{rendered}");
+    assert_eq!(packages(&memory), packages(&disk));
+    assert_eq!(packages(&disk), ["agents", "main", "pack", "tools"]);
+    for (name, package) in &disk.packages {
+        assert_eq!(
+            files(&memory, &memory.packages[name]),
+            files(&disk, package),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        files(&disk, &disk.packages["main"]),
+        ["daemon.afkd", "helpers.afkd"]
+    );
+    let configs = |program: &Program| -> Vec<(String, Vec<String>)> {
+        program
+            .plugin_configs
+            .iter()
+            .map(|(name, file)| {
+                let keys = file
+                    .body
+                    .settings
+                    .iter()
+                    .map(|s| s.key.name.clone())
+                    .collect();
+                (name.clone(), keys)
+            })
+            .collect()
+    };
+    assert_eq!(configs(&memory), configs(&disk));
+    assert_eq!(
+        configs(&disk),
+        [(
+            "@examples/web_ui".to_string(),
+            vec!["port".to_string(), "theme".to_string()]
+        )]
+    );
+}
+
+#[test]
+fn a_memory_tree_holds_nothing_outside_its_root() {
+    // A path that climbs out or is absolute names no file of a memory tree, so an import
+    // cannot reach past the files it was handed.
+    let held = std::collections::BTreeMap::from([
+        (
+            "daemon.afkd".to_string(),
+            "import \"../outside\"\n".to_string(),
+        ),
+        ("lib/lib.afkd".to_string(), String::new()),
+    ]);
+    let program = load_from(
+        Tree::Memory(&held),
+        Path::new("daemon.afkd"),
+        &LoadOptions::default(),
+    );
+    assert!(program.has_errors(), "{}", program.render_diagnostics());
+    assert_eq!(packages(&program), ["main"]);
+
+    let program = load_from(
+        Tree::Memory(&held),
+        Path::new("/daemon.afkd"),
+        &LoadOptions::default(),
+    );
+    assert!(program
+        .render_diagnostics()
+        .contains("cannot read the file: entity not found"));
 }

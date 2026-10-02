@@ -18,7 +18,7 @@
 //!    no file has one, since its directory names its package. A
 //!    partial one carries `<!-- validate: <shape> -->` on the line immediately above the
 //!    fence — invisible in the rendered page, never part of the fence info string — and
-//!    [`wrapped`] supplies the frame around it: a `decl` fence is top-level declarations,
+//!    [`Frame`] supplies the frame around it: a `decl` fence is top-level declarations,
 //!    as the spec's own examples are, and a `steps`
 //!    fence is the statements of one slot. That frame also brings the
 //!    [`frame_definitions`] the fragment references — an agent it sends to, a sandbox, a
@@ -34,7 +34,10 @@
 //!    ```` ```text ```` are grammar sketches, shell transcripts and wire samples, and
 //!    ```` ```afkd fragment ```` ones are code that cannot stand alone; neither is
 //!    validated. The *real binary* is the oracle rather than an in-process load, because
-//!    it is what an operator runs.
+//!    it is what an operator runs. The shapes, the frames, the stand-in plugins and the fence
+//!    scanner live in `afkd_lang::fence`, which the site's in-browser checker runs too, so
+//!    the in-process check of the same fences ([`fence::check`]) is held to the same
+//!    corpus here: what the browser shows a reader is what this test accepts.
 //! 2. **Every key the language accepts is documented** ([`inventory_rows`] → each
 //!    manual). A key documented in one manual and missing from the other is red.
 //! 3. **Every key a manual names exists in the language** (each manual →
@@ -66,13 +69,17 @@
 
 mod common;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use afkd_lang::fence::{
+    self, define_before_use, frame_definitions, stand_ins, tree_path_fault, Frame, Shape,
+    ENTRY_FILE, PLACEHOLDER,
+};
 use afkd_lang::schema::{self, ValueType};
 use common::{
-    config_dir, daemon_afkd, dir_with_config, doc_example, run_subcommand, run_subcommand_args,
+    config_dir, daemon_afkd, dir_with_config, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE, NEUTRAL,
 };
 
@@ -144,9 +151,6 @@ const CLI_PAGES: &[(&str, &str)] = &[
     ("docs/getting-started.md", GETTING_STARTED_MD),
     ("docs/concepts.md", CONCEPTS_MD),
 ];
-
-/// The placeholder every credential value in the manual must use.
-const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// The only `~`-anchored paths the manual may name — one per family it has to reach
 /// (ADR-0075 as corrected). The entry file, the client file, the plugins root and the
@@ -277,336 +281,36 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("docs/language/overview.md", OVERVIEW_MD, 65),
 ];
 
-/// The entry file of a config tree (lang-v2 §3.2): where a complete fence is written, and
-/// the `file` path that opens a package tree.
-const ENTRY_FILE: &str = "daemon.afkd";
-
-/// The tracker plugin the manuals' tracker fences import, as its leaf's two halves:
-/// `no_tracker_names.rs` walks this file too, and a test here must not spell the name.
-const TRACKER_LEAF: [&str; 2] = ["tre", "llo"];
-
-/// The manifest the manuals' tracker fences are checked against: a transcription of the
-/// real `@afkd/<leaf>` manifest at version 0.3.0, from the `afkd-plugins` repository, which
-/// CI does not check out — so a drift from it shows here as a version to re-copy. Its
-/// `name` and `exec` lines are written by [`seed_v2_plugins`] from [`TRACKER_LEAF`], and
-/// once more for the overview's made-up `@acme/kanban`.
-const TRACKER_MANIFEST: &str = r#"version = "0.3.0"
-proto = 2
-shape = "provider"
-source = "https://github.com/afkd-sh/afkd-plugins"
-build = "cargo build --release --locked"
-
-[[handle]]
-name = "Card"
-
-  [[handle.field]]
-  name = "title"
-  type = "string"
-
-  [[handle.field]]
-  name = "url"
-  type = "string"
-
-  [[handle.field]]
-  name = "labels"
-  type = "list[string]"
-
-[[kind]]
-name = "card"
-role = "trigger"
-main = true
-claims = true
-
-  [[kind.setting]]
-  name = "board"
-  type = "string"
-  required = true
-
-  [[kind.setting]]
-  name = "base_url"
-  type = "string"
-
-  [[kind.setting]]
-  name = "api_key"
-  type = "string"
-  required = true
-
-  [[kind.setting]]
-  name = "token"
-  type = "string"
-  required = true
-
-  [[kind.setting]]
-  name = "pick_from"
-  type = "string"
-
-  [[kind.setting]]
-  name = "require_member"
-  type = "string"
-
-  [[kind.setting]]
-  name = "require_label"
-  type = "string"
-
-  [[kind.setting]]
-  name = "without_label"
-  type = "list[string]"
-
-  [[kind.setting]]
-  name = "discuss_with"
-  type = "list[string]"
-
-  [[kind.setting]]
-  name = "min_age"
-  type = "duration"
-
-  [[kind.setting]]
-  name = "follow_comments"
-  type = "duration"
-  jitter = true
-
-  [[kind.setting]]
-  name = "max_attempts"
-  type = "int"
-  default = 1
-
-  [[kind.setting]]
-  name = "poll_interval"
-  type = "duration"
-  jitter = true
-  default = "30s"
-
-  [[kind.slot]]
-  name = "on_run"
-
-    [[kind.slot.param]]
-    name = "run"
-    type = "afkd.Run"
-
-    [[kind.slot.param]]
-    name = "card"
-    type = "Card"
-
-  [[kind.slot]]
-  name = "on_claim"
-  when = "pre"
-
-    [[kind.slot.param]]
-    name = "run"
-    type = "afkd.Run"
-
-    [[kind.slot.param]]
-    name = "card"
-    type = "Card"
-
-  [[kind.slot]]
-  name = "on_done"
-  when = "post"
-
-    [[kind.slot.param]]
-    name = "run"
-    type = "afkd.Run"
-
-    [[kind.slot.param]]
-    name = "card"
-    type = "Card"
-
-    [[kind.slot.param]]
-    name = "outcome"
-    type = "afkd.Outcome"
-
-  [[kind.slot]]
-  name = "on_fail"
-  when = "post"
-
-    [[kind.slot.param]]
-    name = "run"
-    type = "afkd.Run"
-
-    [[kind.slot.param]]
-    name = "card"
-    type = "Card"
-
-    [[kind.slot.param]]
-    name = "outcome"
-    type = "afkd.Outcome"
-
-  [[kind.slot]]
-  name = "on_park"
-  when = "post"
-
-    [[kind.slot.param]]
-    name = "run"
-    type = "afkd.Run"
-
-    [[kind.slot.param]]
-    name = "card"
-    type = "Card"
-
-    [[kind.slot.param]]
-    name = "outcome"
-    type = "afkd.Outcome"
-
-[[action]]
-name = "mark_complete"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-[[action]]
-name = "archive"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-[[action]]
-name = "move_to"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-  [[action.param]]
-  name = "list"
-  type = "string"
-  required = true
-
-  [[action.param]]
-  name = "at"
-  type = "enum"
-  values = ["top", "bottom"]
-  named_only = true
-  default = "top"
-
-[[action]]
-name = "add_label"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-  [[action.param]]
-  name = "label"
-  type = "string"
-  required = true
-
-[[action]]
-name = "remove_label"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-  [[action.param]]
-  name = "label"
-  type = "string"
-  required = true
-
-[[action]]
-name = "add_member"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-  [[action.param]]
-  name = "member"
-  type = "string"
-  required = true
-
-[[action]]
-name = "remove_member"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-  [[action.param]]
-  name = "member"
-  type = "string"
-  required = true
-
-[[action]]
-name = "comment"
-
-  [[action.param]]
-  name = "card"
-  type = "Card"
-  required = true
-
-  [[action.param]]
-  name = "text"
-  type = "string"
-  required = true
-
-[[value]]
-name = "me"
-type = "string"
-"#;
-
-/// The companion the manuals' `companion` fences configure: the repo's own example
-/// plugin's manifest, read rather than retyped, so a setting the example renames reddens
-/// the fence that still writes the old one.
+/// The manifest of the companion the manuals' `companion` fences configure, the repo's own
+/// example plugin's, which [`stand_ins`] reads rather than retypes.
 const WEB_UI_MANIFEST: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../examples/plugins/@examples/web_ui/afkd-plugin.toml"
 ));
 
-/// The companion's install name, whose config file a `companion` fence is.
-const WEB_UI: &str = "@examples/web_ui";
-
-/// Install the plugins the manuals' fences import or configure under `home`: the tracker
-/// stand-in, `@afkd/<leaf>` from [`TRACKER_MANIFEST`], the overview's made-up tracker
-/// `@acme/kanban` from the same manifest, the [`WEB_UI`] companion, the plugin guide's own
-/// `@local/inbox` with the `triage` skill its skills fence names, and its `@local/echoer`
-/// worker. Nothing is executed — `validate` reads a manifest and never runs the plugin —
-/// so no executable is planted beside any of them.
-///
-/// The inbox and echoer manifests are **lifted** from the guide's `trigger-manifest` and
-/// `worker-manifest` fences rather than retyped, so a setting, action or reply field
-/// renamed in one fence and not the other reddens here.
+/// Install the plugins the manuals' fences import or configure under `home`: the
+/// [`stand_ins`] `afkd_lang::fence` checks a fence against in process, each manifest written
+/// to its install dir and each skill it ships planted under its `skills/`. Nothing is
+/// executed — `validate` reads a manifest and never runs the plugin — so no executable is
+/// planted beside any of them.
 fn seed_v2_plugins(home: &Path) {
-    let leaf = TRACKER_LEAF.concat();
     let plugins = config_dir(home).join("plugins");
-    for (install, manifest) in [
-        (
-            format!("@afkd/{leaf}"),
-            format!("name = \"@afkd/{leaf}\"\nexec = \"afkd-{leaf}\"\n{TRACKER_MANIFEST}"),
-        ),
-        (
-            "@acme/kanban".to_string(),
-            format!("name = \"@acme/kanban\"\nexec = \"afkd-kanban\"\n{TRACKER_MANIFEST}"),
-        ),
-        (WEB_UI.to_string(), WEB_UI_MANIFEST.to_string()),
-        (
-            "@local/inbox".to_string(),
-            doc_example(PLUGINS_MD, "trigger-manifest"),
-        ),
-        (
-            "@local/echoer".to_string(),
-            doc_example(PLUGINS_MD, "worker-manifest"),
-        ),
-    ] {
-        let dir = plugins.join(&install);
+    let stand_ins = stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
+    for stand_in in stand_ins {
+        let dir = plugins.join(&stand_in.install);
         std::fs::create_dir_all(&dir).expect("mk the plugin's dir");
-        std::fs::write(dir.join("afkd-plugin.toml"), manifest).expect("write the manifest");
+        std::fs::write(dir.join("afkd-plugin.toml"), &stand_in.manifest)
+            .expect("write the manifest");
+        for skill in &stand_in.skills {
+            let skill_dir = dir.join("skills").join(skill);
+            std::fs::create_dir_all(&skill_dir).expect("mk the plugin's skill dir");
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {skill}\ndescription: Sort one inbox item.\n---\n"),
+            )
+            .expect("write the skill");
+        }
     }
-    let skill = plugins.join("@local/inbox/skills/triage");
-    std::fs::create_dir_all(&skill).expect("mk the plugin's skill dir");
-    std::fs::write(
-        skill.join("SKILL.md"),
-        "---\nname: triage\ndescription: Sort one inbox item.\n---\n",
-    )
-    .expect("write the skill");
 }
 
 /// Every word the language recognizes as a key, a keyword or a kind, grouped by where it
@@ -965,93 +669,39 @@ fn prose_lines(doc: &str) -> Vec<(usize, &str)> {
     out
 }
 
-/// What a doc ```` ```conf ```` or ```` ```afkd ```` fence holds, declared in-band by the
-/// `<!-- validate: … -->` line immediately above it. A fence with no such line is
-/// [`Shape::Complete`] — the default is "this is a file a reader can copy".
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Shape {
-    /// A whole entry file, validated exactly as written.
-    Complete,
-    /// Top-level declarations, as the spec's own examples are.
-    Decl,
-    /// The statements of one slot, without the service around them.
-    Steps,
-    /// One file of a package tree, at the path its directive names.
-    File,
-    /// A companion plugin's config file (lang-v2 §16.4).
-    Companion,
-    /// The client file `top.afkd` (lang-v2 §17.2).
-    Top,
-}
-
-/// Every [`Shape`], including the unspellable [`Shape::Complete`] — the list
-/// [`every_snippet_harness_denies_an_unknown_step`] walks, so a new shape cannot ship
-/// without its denial proof. [`the_shape_vocabulary_is_complete`] keeps it in step with
-/// [`NAMED_SHAPES`].
-const ALL_SHAPES: &[Shape] = &[
-    Shape::Complete,
-    Shape::Decl,
-    Shape::Steps,
-    Shape::File,
-    Shape::Companion,
-    Shape::Top,
-];
-
-/// Every [`Shape`] a directive can name, in the order the doc table lists them. The
-/// spellings double as the "known:" list in the unknown-directive message.
-const NAMED_SHAPES: &[(&str, Shape)] = &[
-    ("decl", Shape::Decl),
-    ("steps", Shape::Steps),
-    ("file", Shape::File),
-    ("companion", Shape::Companion),
-    ("top", Shape::Top),
-];
-
-impl Shape {
-    /// The shape a directive word names, or `None` for a word that is not one — which
-    /// every caller turns into a hard failure, so the vocabulary cannot be extended by
-    /// typo.
-    fn parse(word: &str) -> Option<Shape> {
-        NAMED_SHAPES
-            .iter()
-            .find(|(name, _)| *name == word)
-            .map(|(_, shape)| *shape)
-    }
-
-    /// A unit of this shape carrying an **unknown name** where the shape puts its code —
-    /// the denial probe [`every_snippet_harness_denies_an_unknown_step`] checks.
-    ///
-    /// Slot-shaped rather than a bare `frobnicate`: a bare word is a parse error about the
-    /// frame, which would prove the harness trips over itself rather than that the block
-    /// reached the checker.
-    fn denial_unit(self) -> Unit {
-        let fence = |body: &str, path: Option<&str>| Snippet {
-            line: 1,
-            body: body.to_string(),
-            shape: self,
-            each: false,
-            path: path.map(str::to_string),
-        };
-        match self {
-            Shape::Complete => Unit::Fence(fence(
-                "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
-                None,
-            )),
-            Shape::Decl => Unit::Fence(fence(
-                "doc :: service(manual) {\n  frobnicate true\n  on_run(run: afkd.Run) { }\n}\n",
-                None,
-            )),
-            Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
-            Shape::File => Unit::Tree(vec![
-                fence("import \"tools\"\n", Some(ENTRY_FILE)),
-                fence(
-                    "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
-                    Some("tools/tools.afkd"),
-                ),
-            ]),
-            Shape::Companion => Unit::Fence(fence("port 8080\nfrobnicate 3\n", None)),
-            Shape::Top => Unit::Fence(fence("color truecolor\nfrobnicate 3\n", None)),
-        }
+/// A unit of `shape` carrying an **unknown name** where the shape puts its code — the
+/// denial probe [`every_snippet_harness_denies_an_unknown_step`] checks.
+///
+/// Slot-shaped rather than a bare `frobnicate`: a bare word is a parse error about the
+/// frame, which would prove the harness trips over itself rather than that the block
+/// reached the checker.
+fn denial_unit(shape: Shape) -> Unit {
+    let fence = |body: &str, path: Option<&str>| Snippet {
+        line: 1,
+        body: body.to_string(),
+        shape,
+        each: false,
+        path: path.map(str::to_string),
+    };
+    match shape {
+        Shape::Complete => Unit::Fence(fence(
+            "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
+            None,
+        )),
+        Shape::Decl => Unit::Fence(fence(
+            "doc :: service(manual) {\n  frobnicate true\n  on_run(run: afkd.Run) { }\n}\n",
+            None,
+        )),
+        Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
+        Shape::File => Unit::Tree(vec![
+            fence("import \"tools\"\n", Some(ENTRY_FILE)),
+            fence(
+                "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
+                Some("tools/tools.afkd"),
+            ),
+        ]),
+        Shape::Companion => Unit::Fence(fence("port 8080\nfrobnicate 3\n", None)),
+        Shape::Top => Unit::Fence(fence("color truecolor\nfrobnicate 3\n", None)),
     }
 }
 
@@ -1243,25 +893,9 @@ fn parse_directive(page: &str, at: usize, line: &str) -> Result<Directive, Strin
     })
 }
 
-/// Why `path` cannot name a file of a package tree, or `None` when it can: it must be
-/// relative to the config directory, stay inside it, and end in `.afkd` (lang-v2 §2.1).
-fn tree_path_fault(path: &str) -> Option<&'static str> {
-    if path.starts_with('/') {
-        Some("it is absolute")
-    } else if !path.ends_with(".afkd") {
-        Some("it does not end in `.afkd`")
-    } else if path.split('/').any(|segment| segment == "..") {
-        Some("it climbs out with `..`")
-    } else if path.split('/').any(str::is_empty) {
-        Some("it has an empty segment")
-    } else {
-        None
-    }
-}
-
 /// The directive vocabulary, for an error message.
 fn known_shapes() -> String {
-    NAMED_SHAPES
+    Shape::NAMED
         .iter()
         .map(|(name, shape)| match shape {
             Shape::File => format!("`{name} PATH`"),
@@ -1363,377 +997,10 @@ fn braces_balance(line: &str) -> bool {
     depth == 0
 }
 
-/// One code token of a fence, as the two scanners below read it: an identifier or a
-/// punctuation mark, with its 1-based line within the body and its byte column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Token<'a> {
-    line: usize,
-    column: usize,
-    text: &'a str,
-}
-
-impl Token<'_> {
-    fn is_ident(&self) -> bool {
-        self.text
-            .starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-    }
-}
-
-/// The punctuation marks longer than one character, longest first, so `::` is never read
-/// as two `:` and `==` never as two `=`.
-const MULTI_CHAR_MARKS: &[&str] = &[
-    "..<", "::", ":=", "<-", "->", "==", "!=", "<=", ">=", "+=", "-=", "??", "&&", "||",
-];
-
-/// The code of `source` as tokens: what a reader meets as the language rather than as
-/// text. Left out are comments (`//` to end of line, and `/* */`, nesting, across lines),
-/// the contents of `"…"` strings and backtick-fenced strings, the raw rest of a `$` line
-/// (and its `\` continuations), a `#!` first line, and numbers and durations. Each
-/// `#{…}` interpolation inside a string or a `$` line **is** code and is read as such,
-/// while `##{` stays text (lang-v2 §2.2, §2.6, §7.11).
-///
-/// Identifiers are ASCII (lang-v2 §2.4), so a non-ASCII character is punctuation here and
-/// never starts a name.
-fn code_tokens(source: &str) -> Vec<Token<'_>> {
-    let mut tokens = Vec::new();
-    let mut comment_depth = 0;
-    let mut fence: Option<usize> = None;
-    let mut shell_continues = false;
-    for (idx, text) in source.lines().enumerate() {
-        let line = idx + 1;
-        if let Some(width) = fence {
-            let closer = text.trim();
-            if closer.len() == width && closer.bytes().all(|b| b == b'`') {
-                fence = None;
-            } else {
-                interpolations(text, line, 0, &mut tokens);
-            }
-            continue;
-        }
-        if shell_continues || (comment_depth == 0 && text.trim_start().starts_with('$')) {
-            interpolations(text, line, 0, &mut tokens);
-            shell_continues = text.trim_end().ends_with('\\');
-            continue;
-        }
-        if idx == 0 && text.starts_with("#!") {
-            continue;
-        }
-        fence = code_segment(text, line, 0, &mut comment_depth, &mut tokens);
-    }
-    tokens
-}
-
-/// Tokenize one line's worth of code, `text` sitting at byte `offset` of line `line`,
-/// carrying the block-comment depth across lines. Returns the width of a backtick fence
-/// the line opens, if it opens one.
-fn code_segment<'a>(
-    text: &'a str,
-    line: usize,
-    offset: usize,
-    comment_depth: &mut usize,
-    tokens: &mut Vec<Token<'a>>,
-) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while at < text.len() {
-        let rest = &text[at..];
-        if *comment_depth > 0 {
-            if rest.starts_with("/*") {
-                *comment_depth += 1;
-                at += 2;
-            } else if rest.starts_with("*/") {
-                *comment_depth -= 1;
-                at += 2;
-            } else {
-                at += rest.chars().next().map_or(1, char::len_utf8);
-            }
-            continue;
-        }
-        if rest.starts_with("//") {
-            break;
-        }
-        if rest.starts_with("/*") {
-            *comment_depth += 1;
-            at += 2;
-            continue;
-        }
-        let c = rest.chars().next().expect("rest is not empty");
-        if c == '`' {
-            let width = rest.bytes().take_while(|&b| b == b'`').count();
-            return Some(width);
-        }
-        if c == '"' {
-            at += 1 + string_body(&text[at + 1..], line, offset + at + 1, tokens);
-            continue;
-        }
-        if c.is_whitespace() {
-            at += c.len_utf8();
-            continue;
-        }
-        if c.is_ascii_alphanumeric() || c == '_' {
-            let len = rest
-                .bytes()
-                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
-                .count();
-            // A number or a duration (`3`, `1_000`, `30s`) names nothing.
-            if !bytes[at].is_ascii_digit() {
-                tokens.push(Token {
-                    line,
-                    column: offset + at,
-                    text: &rest[..len],
-                });
-            }
-            at += len;
-            continue;
-        }
-        let len = MULTI_CHAR_MARKS
-            .iter()
-            .find(|mark| rest.starts_with(**mark))
-            .map_or(c.len_utf8(), |mark| mark.len());
-        tokens.push(Token {
-            line,
-            column: offset + at,
-            text: &rest[..len],
-        });
-        at += len;
-    }
-    None
-}
-
-/// Skip one `"…"` string's body — `text` starts just after its opening quote — reading
-/// each `#{…}` inside it as code. Returns how many bytes the body and its closing quote
-/// take; an unclosed string runs to the end of the line.
-fn string_body<'a>(
-    text: &'a str,
-    line: usize,
-    offset: usize,
-    tokens: &mut Vec<Token<'a>>,
-) -> usize {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while at < bytes.len() {
-        match bytes[at] {
-            b'\\' => at += 2,
-            b'"' => {
-                interpolations(&text[..at], line, offset, tokens);
-                return at + 1;
-            }
-            _ => at += 1,
-        }
-    }
-    interpolations(text, line, offset, tokens);
-    text.len()
-}
-
-/// Read every `#{…}` in `text` — string content or a `$` line's raw rest, at byte `offset`
-/// of line `line` — as code, skipping the literal `##{`. An interpolation runs to the `}`
-/// that balances its `{`.
-fn interpolations<'a>(text: &'a str, line: usize, offset: usize, tokens: &mut Vec<Token<'a>>) {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    while let Some(found) = text[at..].find("#{") {
-        let open = at + found;
-        if open > 0 && bytes[open - 1] == b'#' {
-            at = open + 2;
-            continue;
-        }
-        let start = open + 2;
-        let mut depth = 1;
-        let mut end = start;
-        while end < bytes.len() {
-            match bytes[end] {
-                b'{' => depth += 1,
-                b'}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        break;
-                    }
-                }
-                _ => {}
-            }
-            end += 1;
-        }
-        code_segment(&text[start..end], line, offset + start, &mut 0, tokens);
-        at = (end + 1).min(text.len());
-    }
-}
-
-/// The index of the token that closes the bracket opened at `open`, if any.
-fn closing_bracket(tokens: &[Token<'_>], open: usize) -> Option<usize> {
-    let mut depth = 0;
-    for (index, token) in tokens.iter().enumerate().skip(open) {
-        match token.text {
-            "[" => depth += 1,
-            "]" => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-/// Every top-level name `tokens` declare, with the line it is first declared on: a
-/// flush-left `name ::`, or a templated `name[…] ::` at any indent, since a template's
-/// declarations sit inside its `for` (lang-v2 §4, §4.4).
-fn declarations<'a>(tokens: &[Token<'a>]) -> BTreeMap<&'a str, usize> {
-    let mut declared = BTreeMap::new();
-    for (index, token) in tokens.iter().enumerate() {
-        if !token.is_ident() {
-            continue;
-        }
-        let next = tokens.get(index + 1).map(|t| t.text);
-        let declares = match next {
-            Some("::") => token.column == 0,
-            Some("[") => closing_bracket(tokens, index + 1)
-                .and_then(|close| tokens.get(close + 1))
-                .is_some_and(|after| after.text == "::"),
-            _ => false,
-        };
-        if declares {
-            declared.entry(token.text).or_insert(token.line);
-        }
-    }
-    declared
-}
-
-/// Whether the identifier at `index` is a **use** of the name it spells rather than a
-/// field, a key or a parameter name that happens to share its spelling: not after a `.`
-/// (a field, or a member of a namespace), not before a single `:` (a map key or a struct
-/// field; `::` declares), and not before a single `=` (a named argument; `==` compares).
-fn is_use(tokens: &[Token<'_>], index: usize) -> bool {
-    let before = index.checked_sub(1).map(|i| tokens[i].text);
-    let after = tokens.get(index + 1).map(|t| t.text);
-    tokens[index].is_ident() && before != Some(".") && !matches!(after, Some(":" | "="))
-}
-
-/// The names `tokens` bind in code rather than declare: a parameter (`a: afkd.Agent`), a
-/// local (`r := …`) and a loop variable (`for i, v in …`). A partial block that sends to a
-/// parameter has an agent already, and one the frame declared too would clash with it.
-fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
-    let mut bound = BTreeSet::new();
-    for (index, token) in tokens.iter().enumerate() {
-        let next = tokens.get(index + 1).map(|t| t.text);
-        if token.is_ident() && matches!(next, Some(":" | ":=")) {
-            bound.insert(token.text);
-        }
-        if token.text == "for" {
-            bound.extend(
-                tokens[index + 1..]
-                    .iter()
-                    .take_while(|t| t.text != "in")
-                    .filter(|t| t.is_ident())
-                    .map(|t| t.text),
-            );
-        }
-    }
-    bound
-}
-
-/// The definitions a **partial** block's frame must bring: one minimal definition per name
-/// the block uses as an agent it sends to, a sandbox it enters or sets, a lane it joins or
-/// resizes, or a service it starts, stops, restarts or runs — deduplicated in first-seen
-/// order, and never for a name the block declares or [`bound_names`] binds itself.
-///
-/// A partial fence is explicitly a fragment — the harness already synthesizes the service
-/// around a `steps` block — so the definitions that frame would have to carry come with
-/// it. A proc is never synthesized, since its signature cannot be guessed: a fence that
-/// calls one declares it.
-///
-/// Names come from [`code_tokens`], so a prompt, a comment or a `$` line that mentions
-/// `sandbox(x)` frames nothing.
-fn frame_definitions(block: &str) -> String {
-    let tokens = code_tokens(block);
-    let declared = declarations(&tokens);
-    let bound = bound_names(&tokens);
-    let text = |index: usize| tokens.get(index).map_or("", |t| t.text);
-    // A plain name: a qualified or indexed one (`shared.develop`, `hooks[name]`) is
-    // defined where its package or template is.
-    let plain = |index: usize| {
-        tokens.get(index).is_some_and(Token::is_ident) && !matches!(text(index + 1), "." | "[")
-    };
-    let mut seen: Vec<&str> = Vec::new();
-    let mut out = String::new();
-    for (index, token) in tokens.iter().enumerate() {
-        if !token.is_ident() || text(index.wrapping_sub(1)) == "." {
-            continue;
-        }
-        // A setting line is its key and one name, alone on the line.
-        let setting = || {
-            index
-                .checked_sub(1)
-                .is_none_or(|i| tokens[i].line < token.line)
-                && tokens.get(index + 1).is_some_and(|t| t.line == token.line)
-                && tokens.get(index + 2).is_none_or(|t| t.line > token.line)
-        };
-        let (name, definition) = match (token.text, text(index + 1)) {
-            (name, "<-") => (name, format!("{name} :: agent(claude) {{ }}\n")),
-            ("sandbox", "(") if plain(index + 2) => {
-                let name = text(index + 2);
-                (name, format!("{name} :: sandbox {{ network none }}\n"))
-            }
-            ("sandbox", name) if setting() && plain(index + 1) => {
-                (name, format!("{name} :: sandbox {{ network none }}\n"))
-            }
-            ("queue", name) if setting() && plain(index + 1) => {
-                (name, format!("{name} :: queue\n"))
-            }
-            ("daemon", ".") if text(index + 3) == "(" && plain(index + 4) => {
-                let name = text(index + 4);
-                match text(index + 2) {
-                    "set_slots" | "reset_slots" => (name, format!("{name} :: queue\n")),
-                    "start" | "stop" | "restart" | "run" if name != "self" => (
-                        name,
-                        format!(
-                            "{name} :: service(manual) {{\n  on_run(run: afkd.Run) {{ }}\n}}\n"
-                        ),
-                    ),
-                    _ => continue,
-                }
-            }
-            _ => continue,
-        };
-        if !declared.contains_key(name) && !bound.contains(name) && !seen.contains(&name) {
-            seen.push(name);
-            out.push_str(&definition);
-        }
-    }
-    out
-}
-
-/// The exact text handed to `afkd validate` for a fence of this `shape`: the block itself
-/// when it is complete, otherwise the [`frame_definitions`] the fragment references, and
-/// — for a `steps` block — the service whose `on_run(run)` slot holds it.
-///
-/// Every frame line sits on its own line, so a one-line block never ends up sharing a line
-/// with one — which the parser would reject for a missing `;`, a failure about the harness
-/// rather than about the snippet.
+/// The exact text handed to `afkd validate` for a fence of this `shape`: the [`Frame`]
+/// `afkd_lang::fence` checks it in.
 fn wrapped(shape: Shape, block: &str) -> String {
-    let body = block.trim_end_matches('\n');
-    let frame = || match frame_definitions(block) {
-        defs if defs.is_empty() => defs,
-        defs => format!("{defs}\n"),
-    };
-    match shape {
-        Shape::Complete => {
-            let mut text = block.to_string();
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text
-        }
-        Shape::Decl => format!("{}{body}\n", frame()),
-        Shape::Steps => format!(
-            "{}doc :: service(manual) {{\n  on_run(run: afkd.Run) {{\n{body}\n  }}\n}}\n",
-            frame()
-        ),
-        Shape::File | Shape::Companion | Shape::Top => {
-            unreachable!("a {shape:?} fence is checked as the file it is, never wrapped")
-        }
-    }
+    Frame::new(shape, block).text
 }
 
 /// The failure message for a snippet the binary rejected. `at` names the page and the
@@ -1800,7 +1067,7 @@ fn check_fence(at: &str, shape: Shape, block: &str) -> Result<(), String> {
             (text, ok.then_some(()).ok_or(output))
         }
         Shape::Companion => {
-            let path = format!("plugins/{WEB_UI}.afkd");
+            let path = fence::companion_path();
             let (ok, output) = validate_files(&[(ENTRY_FILE, ""), (&path, block)]);
             (block.to_string(), ok.then_some(()).ok_or(output))
         }
@@ -2114,44 +1381,240 @@ fn every_conf_snippet_passes_afkd_validate() {
     );
 }
 
-/// What [`scan_define_before_use`] found in one fence body.
-#[derive(Default)]
-struct DefineBeforeUse {
-    /// One `(use line, name, declaration line)` per use of a name declared *lower* in the
-    /// same body.
-    violations: Vec<(usize, String, usize)>,
-    /// How many uses resolved to a name this body declares.
-    resolved: usize,
+/// The repo's bundled skills, the binary's embed: the names of the directories under
+/// `skills/`.
+fn bundled_skills() -> Vec<String> {
+    let dir = PathBuf::from(REPO_ROOT).join("skills");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", dir.display()))
+        .map(|entry| entry.expect("a readable dir entry"))
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
-/// Scan one fence body for uses that precede their declaration. Lines are 1-based
-/// **within the body**, so the caller adds the fence's own line to report a file line (a
-/// body's first line is the opening fence + 1).
-///
-/// v2 has one declaration form (`name :: …`) and a bare word is always a name (lang-v2
-/// §1.1), so a use is any [`code_tokens`] identifier spelling a declared name, on any line
-/// but its declaration's, that [`is_use`] reads as one. A name the body does not declare is
-/// ignored: a fence is read on its own, and a name it never shows is illustrative rather
-/// than out of order.
-fn scan_define_before_use(source: &str) -> DefineBeforeUse {
-    let tokens = code_tokens(source);
-    let declared = declarations(&tokens);
-    let mut found = DefineBeforeUse::default();
-    for (index, token) in tokens.iter().enumerate() {
-        let Some(&line) = declared.get(token.text) else {
-            continue;
-        };
-        if token.line == line || !is_use(&tokens, index) {
-            continue;
+/// The plugins [`seed_v2_plugins`] installs and the skills the binary bundles, as
+/// [`fence::check`] takes them in process.
+fn in_process_plugins() -> fence::Plugins {
+    let stand_ins = stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"));
+    let bundled = bundled_skills();
+    let bundled: Vec<&str> = bundled.iter().map(String::as_str).collect();
+    fence::Plugins::new(&stand_ins, &bundled).unwrap_or_else(|err| panic!("{err}"))
+}
+
+/// Checks `input` with [`fence::check`]: `Err` with every error rendered, naming `at`.
+/// Warnings are tolerated, as `afkd validate`'s exit code tolerates them.
+fn check_in_process(
+    at: &str,
+    input: &fence::Input,
+    plugins: &fence::Plugins,
+) -> Result<(), String> {
+    let errors: String = fence::check(input, plugins)
+        .iter()
+        .filter(|found| found.diagnostic.severity == afkd_lang::Severity::Error)
+        .map(|found| found.diagnostic.render(&found.file))
+        .collect();
+    match errors.is_empty() {
+        true => Ok(()),
+        false => Err(format!("{at}: does not check clean in process:\n{errors}")),
+    }
+}
+
+/// Checks one [`Unit`] of `page` in process, the way [`check_unit`] hands it to the binary:
+/// a tree as one check, an `each` fence one alternative at a time.
+fn check_unit_in_process(page: &str, unit: &Unit, plugins: &fence::Plugins) -> Result<(), String> {
+    let snippet = match unit {
+        Unit::Tree(files) => {
+            let tree = files
+                .iter()
+                .map(|file| {
+                    (
+                        file.path.clone().expect("a tree file has a path"),
+                        file.body.clone(),
+                    )
+                })
+                .collect();
+            let at = format!("{page}:{} (a package tree)", files[0].line);
+            return check_in_process(&at, &fence::Input::Tree(tree), plugins);
         }
-        found.resolved += 1;
-        if line > token.line {
-            found
-                .violations
-                .push((token.line, token.text.to_string(), line));
+        Unit::Fence(snippet) => snippet,
+    };
+    let block = |source: &str| fence::Input::Block {
+        shape: snippet.shape,
+        source: source.to_string(),
+    };
+    if !snippet.each {
+        let at = format!("{page}:{}", snippet.line);
+        return check_in_process(&at, &block(&snippet.body), plugins);
+    }
+    let alternatives = each_alternatives(&snippet.body)
+        .map_err(|err| format!("{page}:{}: {err}", snippet.line))?;
+    for (offset, alternative) in alternatives {
+        let at = format!("{page}:{}", snippet.line + offset + 1);
+        check_in_process(&at, &block(&alternative), plugins)?;
+    }
+    Ok(())
+}
+
+/// Every `.afkd` file of gallery lesson `slug`, as a package tree's `(path, text)` from
+/// the lesson's directory, the entry file first.
+fn lesson_tree(slug: &str) -> Vec<(String, String)> {
+    fn walk(root: &Path, dir: &Path, into: &mut Vec<(String, String)>) {
+        let entries =
+            std::fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+        for entry in entries {
+            let path = entry.expect("a readable dir entry").path();
+            if path.is_dir() {
+                walk(root, &path, into);
+            } else if path.extension().is_some_and(|ext| ext == "afkd") {
+                let rel = path.strip_prefix(root).expect("under the lesson");
+                let rel = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                let text = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+                into.push((rel, text));
+            }
         }
     }
-    found
+    let root = PathBuf::from(REPO_ROOT).join("examples/gallery").join(slug);
+    let mut files = Vec::new();
+    walk(&root, &root, &mut files);
+    files.sort_by_key(|(path, _)| (path != ENTRY_FILE, path.clone()));
+    files
+}
+
+#[test]
+fn every_conf_snippet_and_lesson_checks_clean_in_process() {
+    // The site's checker runs `fence::check` in the browser, where no binary is; this test
+    // never builds WebAssembly, so it holds that code to the corpus the binary is held to
+    // above: every fence of every snippet page, and every gallery lesson as the tree it
+    // is, comes back with no error. Every failure is collected.
+    let plugins = in_process_plugins();
+    let mut failures = Vec::new();
+    let mut fences = 0;
+    for (page, doc, _) in SNIPPET_PAGES {
+        let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
+        fences += snippets.len();
+        for unit in validation_units(page, snippets).unwrap_or_else(|err| panic!("{err}")) {
+            if let Err(failure) = check_unit_in_process(page, &unit, &plugins) {
+                failures.push(failure);
+            }
+        }
+    }
+    let floor: usize = SNIPPET_PAGES.iter().map(|(_, _, floor)| floor).sum();
+    assert!(
+        fences >= floor,
+        "only {fences} fences checked, under the pages' summed floor of {floor}"
+    );
+    let lessons = gallery_lesson_slugs();
+    assert!(!lessons.is_empty(), "no gallery lesson was found");
+    for slug in &lessons {
+        let at = format!("examples/gallery/{slug}");
+        if let Err(failure) =
+            check_in_process(&at, &fence::Input::Tree(lesson_tree(slug)), &plugins)
+        {
+            failures.push(failure);
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} unit(s) do not check clean in process:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+/// The `hint:` lines of `found`, as its §18.1 JSON gives them.
+fn found_hints(found: &fence::Found) -> Vec<String> {
+    found.to_json()["hints"]
+        .as_array()
+        .expect("hints are a list")
+        .iter()
+        .map(|hint| hint.as_str().expect("a hint is a string").to_string())
+        .collect()
+}
+
+const KNOWN_ERROR_FENCE: &str = include_str!("fixtures/known-error-fence.json");
+
+#[test]
+fn the_known_error_fence_reads_the_same_in_validate_and_in_process() {
+    // One half of "a broken block shows the message `afkd validate` prints": the binary
+    // and `fence::check`, the code the browser runs, agree on the fixture's message, and
+    // the in-process check places it where the fixture says, in the block's own text. The
+    // node test holds the WebAssembly module to the same fixture, so the three agree.
+    let fixture: serde_json::Value =
+        serde_json::from_str(KNOWN_ERROR_FENCE).expect("the fixture is JSON");
+    let field = |name: &str| fixture[name].as_str().expect("a string field").to_string();
+    let number = |name: &str| fixture[name].as_u64().expect("a number field") as usize;
+    let shape = Shape::parse(&field("shape")).expect("the fixture names a shape");
+    let (source, message) = (field("source"), field("message"));
+
+    let (ok, output) = validate_files(&[(ENTRY_FILE, &wrapped(shape, &source))]);
+    assert!(!ok, "the known-error fence validates:\n{output}");
+    assert!(
+        output.contains(&format!("error: {message}")),
+        "afkd validate does not print the fixture's message {message:?}:\n{output}"
+    );
+
+    let input = fence::Input::Block {
+        shape,
+        source: source.clone(),
+    };
+    let found = fence::check(&input, &in_process_plugins());
+    let errors: Vec<_> = found
+        .iter()
+        .filter(|found| found.diagnostic.severity == afkd_lang::Severity::Error)
+        .collect();
+    assert_eq!(errors.len(), 1, "{found:#?}");
+    let error = errors[0];
+    let at = error.file.position(error.diagnostic.span.start);
+    assert_eq!(
+        error.file.text(),
+        source,
+        "the diagnostic is about the block's own text"
+    );
+    assert_eq!(error.diagnostic.message, message);
+    assert_eq!(
+        (
+            at.line,
+            at.col,
+            error.diagnostic.span.start,
+            error.diagnostic.span.end
+        ),
+        (
+            number("line"),
+            number("col"),
+            number("start"),
+            number("end")
+        ),
+        "{}",
+        error.diagnostic.render(&error.file)
+    );
+    let hints: Vec<&str> = fixture["hints"]
+        .as_array()
+        .expect("the fixture lists its hints")
+        .iter()
+        .map(|hint| hint.as_str().expect("a hint is a string"))
+        .collect();
+    assert_eq!(
+        found_hints(error),
+        hints,
+        "a hint names the block's lines, not the frame's"
+    );
+    assert_ne!(
+        at.col - 1,
+        error.diagnostic.span.start
+            - (source[..error.diagnostic.span.start]
+                .rfind('\n')
+                .map_or(0, |n| n + 1)),
+        "the fixture's error line must carry a non-ASCII character before the span, so a \
+         byte offset read as a column shows"
+    );
 }
 
 /// How many same-fence uses `llms.txt` must resolve for this guard to mean anything. The
@@ -2169,7 +1632,7 @@ fn every_conf_snippet_defines_a_name_before_it_uses_it() {
     let mut violations = Vec::new();
     let mut resolved = 0;
     for snippet in &snippets {
-        let found = scan_define_before_use(&snippet.body);
+        let found = define_before_use(&snippet.body);
         for (line, name, declared) in found.violations {
             violations.push(format!(
                 "  llms.txt:{} uses `{name}`, declared below at :{} (the `conf` fence at :{})",
@@ -2240,7 +1703,7 @@ fn every_shipped_example_defines_a_name_before_it_uses_it() {
     for file in &files {
         let source = std::fs::read_to_string(file)
             .unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
-        let found = scan_define_before_use(&source);
+        let found = define_before_use(&source);
         let path = file.strip_prefix(&root).unwrap_or(file).display();
         for (line, name, declared) in found.violations {
             violations.push(format!(
@@ -2350,7 +1813,7 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
     // cannot show the scan still REPORTS anything. This drives the negative — and every
     // trap that would make a lazier matcher either miss the real violation or invent a
     // fake one. Line numbers are body-relative, exactly as the guard consumes them.
-    let found = scan_define_before_use(DEFINE_BEFORE_USE_FIXTURE);
+    let found = define_before_use(DEFINE_BEFORE_USE_FIXTURE);
 
     assert_eq!(
         found.violations,
@@ -2376,14 +1839,32 @@ fn every_snippet_harness_denies_an_unknown_step() {
     // Feed each shape a unit carrying an unknown name and require a failure that
     // **names** it — so the denial is about the block's own content, not the frame
     // tripping over itself.
-    for shape in ALL_SHAPES {
-        let unit = shape.denial_unit();
+    for shape in Shape::ALL {
+        let unit = denial_unit(*shape);
         let Err(failure) = check_unit("denial.md", &unit) else {
             panic!("the {shape:?} harness accepted an unknown name — it is not reaching the checker:\n{unit:?}");
         };
         assert!(
             failure.contains("frobnicate"),
             "the {shape:?} harness denied for its own reasons, not the block's:\n{failure}"
+        );
+    }
+}
+
+#[test]
+fn the_in_process_check_denies_an_unknown_step_of_every_shape() {
+    // The in-process twin of the test above: `every_conf_snippet_and_lesson_checks_clean_in_process`
+    // is a positive over a clean corpus too, so each shape's unknown name must come back as
+    // an error that names it.
+    let plugins = in_process_plugins();
+    for shape in Shape::ALL {
+        let unit = denial_unit(*shape);
+        let Err(failure) = check_unit_in_process("denial.md", &unit, &plugins) else {
+            panic!("the in-process {shape:?} check accepted an unknown name:\n{unit:?}");
+        };
+        assert!(
+            failure.contains("frobnicate"),
+            "the in-process {shape:?} check denied for its own reasons, not the block's:\n{failure}"
         );
     }
 }
@@ -2502,27 +1983,27 @@ fn page_with_directive(directive: &str) -> String {
 
 #[test]
 fn the_shape_vocabulary_is_complete() {
-    // `ALL_SHAPES` is hand-listed, so it has to stay in step with the enum it mirrors:
+    // `Shape::ALL` is hand-listed, so it has to stay in step with the enum it mirrors:
     // every spellable shape is in it, `Complete` (which no directive names) is too, and
     // nothing is listed twice. Without this the denial proof could silently stop covering
     // a harness. The directive words themselves are pinned, so the manuals' in-band
     // vocabulary cannot drift from what this file documents.
-    for (name, shape) in NAMED_SHAPES {
+    for (name, shape) in Shape::NAMED {
         assert!(
-            ALL_SHAPES.contains(shape),
-            "`{name}` parses to {shape:?}, which ALL_SHAPES omits — its harness would never \
+            Shape::ALL.contains(shape),
+            "`{name}` parses to {shape:?}, which Shape::ALL omits — its harness would never \
              be proved to deny"
         );
     }
-    assert!(ALL_SHAPES.contains(&Shape::Complete));
-    let distinct: BTreeSet<String> = ALL_SHAPES.iter().map(|s| format!("{s:?}")).collect();
+    assert!(Shape::ALL.contains(&Shape::Complete));
+    let distinct: BTreeSet<String> = Shape::ALL.iter().map(|s| format!("{s:?}")).collect();
     assert_eq!(
         distinct.len(),
-        ALL_SHAPES.len(),
-        "ALL_SHAPES repeats a shape"
+        Shape::ALL.len(),
+        "Shape::ALL repeats a shape"
     );
     assert_eq!(
-        NAMED_SHAPES
+        Shape::NAMED
             .iter()
             .map(|(name, _)| *name)
             .collect::<Vec<_>>(),

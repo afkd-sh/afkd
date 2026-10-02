@@ -32,7 +32,14 @@
 //! - [`printer`] prints a file that parses clean back as canonical source, the one
 //!   style `afkd fmt` writes, and checks the text reparses to the same tree;
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
-//!   as one JSON object per diagnostic.
+//!   as one JSON object per diagnostic;
+//! - [`manifest`] reads a plugin's proto 2 `afkd-plugin.toml` into the [`PluginSchema`]
+//!   the checker reads (lang-v2 §16.2-§16.4);
+//!
+//! So it takes no dependency with C code or a platform API, and reaches the operating system
+//! in two places only: the [`package`] loader's files, through [`Tree::Disk`] (a browser
+//! loads from [`Tree::Memory`]), and the process environment `env.NAME` reads by default
+//! ([`ResolveOptions::new`], [`CheckOptions::new`]), which a browser's caller replaces.
 //!
 //! ```
 //! use afkd_lang::{lex, parse, Item, SourceFile, TokenKind};
@@ -66,9 +73,12 @@ pub mod ast;
 pub mod check;
 pub mod consts;
 pub mod diag;
+pub mod fence;
 pub mod float;
+pub mod highlight;
 pub mod ir;
 pub mod lexer;
+pub mod manifest;
 pub mod naming;
 pub mod package;
 pub mod parser;
@@ -94,9 +104,9 @@ pub use lexer::{
 };
 pub use naming::Case;
 pub use package::{
-    load, load_settings, FileDiagnostic, FileId, FileImports, InstalledPlugin, LoadOptions,
-    LoadedFile, LoadedPackage, PackageImport, PackageOrigin, PluginImport, PluginShape, Program,
-    SettingsFile,
+    load, load_from, load_settings, FileDiagnostic, FileId, FileImports, InstalledPlugin,
+    LoadOptions, LoadedFile, LoadedPackage, PackageImport, PackageOrigin, PluginImport,
+    PluginShape, Program, SettingsFile, Tree,
 };
 pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
 pub use printer::{format, format_settings, FormatError};

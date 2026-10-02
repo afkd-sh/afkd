@@ -1,0 +1,415 @@
+//! Checking one doc block (`afkd_lang::fence`): each shape checked in memory against the
+//! stand-in plugins, every diagnostic mapped back into the block's own text, and the JSON
+//! protocol the site's checker module speaks.
+
+use afkd_lang::fence::{
+    self, answer_check, answer_tokenize, check, doc_example, stand_ins, Found, Frame, Input,
+    Plugins, Shape, StandIn, COMPANION,
+};
+use afkd_lang::{Diagnostic, PluginShape, Schemas, Severity, Span};
+use serde_json::Value;
+
+const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
+const WEB_UI_MANIFEST: &str =
+    include_str!("../../../examples/plugins/@examples/web_ui/afkd-plugin.toml");
+
+fn the_stand_ins() -> Vec<StandIn> {
+    stand_ins(PLUGINS_MD, WEB_UI_MANIFEST).unwrap_or_else(|err| panic!("{err}"))
+}
+
+fn plugins() -> Plugins {
+    Plugins::new(&the_stand_ins(), &["telegram"]).unwrap_or_else(|err| panic!("{err}"))
+}
+
+fn block(shape: Shape, source: &str) -> Vec<Found> {
+    check(
+        &Input::Block {
+            shape,
+            source: source.to_string(),
+        },
+        &plugins(),
+    )
+}
+
+fn errors_of(found: &[Found]) -> Vec<&Found> {
+    found
+        .iter()
+        .filter(|f| f.diagnostic.severity == Severity::Error)
+        .collect()
+}
+
+/// `found` rendered in the §18.1 text form, back to back.
+fn rendered(found: &[Found]) -> String {
+    found.iter().map(|f| f.diagnostic.render(&f.file)).collect()
+}
+
+/// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
+/// comment, and the use of a name the frame brings.
+const STEPS: &str = "// 再確認 — review, then report ✓\n\
+                     reply := reviewer <- `\n  差分を確認して: #{run.id}\n  `\n\
+                     $ echo \"résumé\" #{reply.text}\n\
+                     if !reply.ok {\n  fail \"échec : #{repyl.error}\"\n}\n";
+
+#[test]
+fn a_steps_error_reads_against_the_block_not_the_frame() {
+    let found = block(Shape::Steps, STEPS);
+    let errors = errors_of(&found);
+    assert_eq!(errors.len(), 1, "{}", rendered(&found));
+    let error = errors[0];
+    assert_eq!(error.file.path(), "daemon.afkd");
+    assert_eq!(error.file.text(), STEPS, "the block's own text, no frame");
+    let span = error.diagnostic.span;
+    assert_eq!(&STEPS[span.start..span.end], "repyl");
+    let at = error.file.position(span.start);
+    // Line 7 of the block; `é` before the name makes the column a character count.
+    assert_eq!((at.line, at.col), (7, 19));
+    assert_eq!(
+        error.diagnostic.render(&error.file),
+        "daemon.afkd:7:19: error: unknown name \"repyl\"\n  \
+         fail \"échec : #{repyl.error}\"\n                  ^^^^^\n  \
+         hint: did you mean \"reply\" (daemon.afkd:2)?\n"
+    );
+}
+
+#[test]
+fn a_hint_naming_a_frame_line_loses_it() {
+    // `cleanup` is a service the frame defines; the reader never sees its line, so the
+    // did-you-mean names the candidate without one.
+    let source = "daemon.run(cleanup)\n// the same service — by a typo ✗\nagain := cleanpu\n";
+    let found = block(Shape::Steps, source);
+    let text = rendered(&found);
+    assert!(text.contains("did you mean \"cleanup\"?"), "{text}");
+    assert!(
+        !text.contains("(daemon.afkd:"),
+        "a frame line leaked:\n{text}"
+    );
+}
+
+#[test]
+fn an_error_in_the_frame_tail_clamps_to_the_block_s_end() {
+    // The frame closes the slot and the service after the block, so a `{` the block leaves
+    // open makes the frame's last brace unmatched — an error past the block's text.
+    let source = "if run.ok {\n  sh(\"echo — ✓\")\n";
+    let frame = Frame::new(Shape::Steps, source);
+    assert!(frame.text.len() > source.len());
+    let found = block(Shape::Steps, source);
+    let errors = errors_of(&found);
+    assert!(!errors.is_empty(), "an unclosed brace checks clean");
+    let end = source.trim_end().len();
+    for error in errors {
+        let span = error.diagnostic.span;
+        assert!(
+            span.start <= end && span.end <= end,
+            "{span:?} runs past the block"
+        );
+    }
+}
+
+#[test]
+fn a_label_outside_the_block_loses_its_location_and_one_inside_moves() {
+    let source = "reviewer <- \"go — 行け\"\n";
+    let frame = Frame::new(Shape::Steps, source);
+    let offset = frame
+        .text
+        .find(source.trim_end())
+        .expect("the block is in its frame");
+    let defined = frame
+        .text
+        .find("reviewer ::")
+        .expect("the frame defines the agent");
+    let diagnostic = Diagnostic::error(Span::new(offset, offset + 8), "probe")
+        .note_at("declared here", Span::new(defined, defined + 8))
+        .hint_at("used here", Span::new(offset + 12, offset + 20));
+    let mapped = frame.diagnostic(&diagnostic);
+    assert_eq!(mapped.span, Span::new(0, 8));
+    assert_eq!(mapped.labels[0].at, None);
+    assert_eq!(mapped.labels[1].at, Some(Span::new(12, 20)));
+    assert_eq!(frame.to_block(Span::new(0, 1)), Span::new(0, 0));
+    let end = source.trim_end().len();
+    assert_eq!(
+        frame.to_block(Span::new(frame.text.len(), frame.text.len())),
+        Span::new(end, end)
+    );
+}
+
+#[test]
+fn a_complete_or_whole_file_block_is_its_own_frame() {
+    for shape in [Shape::Complete, Shape::File, Shape::Companion, Shape::Top] {
+        assert_eq!(Frame::new(shape, "port 8080\n").text, "port 8080\n");
+        assert_eq!(Frame::new(shape, "port 8080").text, "port 8080\n");
+    }
+    let decl = Frame::new(
+        Shape::Decl,
+        "nightly :: service(manual) {\n  queue heavy\n}\n",
+    );
+    assert_eq!(
+        decl.text,
+        "heavy :: queue\n\nnightly :: service(manual) {\n  queue heavy\n}\n"
+    );
+}
+
+#[test]
+fn a_tree_diagnostic_keeps_its_own_file() {
+    let input = Input::Tree(vec![
+        ("daemon.afkd".into(), "import \"tools\"\n".into()),
+        (
+            "tools/tools.afkd".into(),
+            "// ツール\nnightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n"
+                .into(),
+        ),
+    ]);
+    let found = check(&input, &plugins());
+    let errors = errors_of(&found);
+    assert_eq!(errors.len(), 1, "{}", rendered(&found));
+    assert_eq!(errors[0].file.path(), "tools/tools.afkd");
+    assert_eq!(
+        errors[0]
+            .file
+            .position(errors[0].diagnostic.span.start)
+            .line,
+        4
+    );
+}
+
+#[test]
+fn a_companion_block_reads_as_the_companion_s_config_file() {
+    let found = block(Shape::Companion, "port 8080\nfrobnicate 3\n");
+    let errors = errors_of(&found);
+    assert_eq!(errors.len(), 1, "{}", rendered(&found));
+    assert_eq!(errors[0].file.path(), fence::companion_path());
+    assert_eq!(fence::companion_path(), format!("plugins/{COMPANION}.afkd"));
+    assert_eq!(
+        errors[0]
+            .file
+            .position(errors[0].diagnostic.span.start)
+            .line,
+        2
+    );
+    assert!(errors_of(&block(Shape::Companion, "port 8080\n")).is_empty());
+}
+
+#[test]
+fn a_top_block_reads_as_top_afkd() {
+    let found = block(Shape::Top, "color truecolor\nfrobnicate 3\n");
+    let errors = errors_of(&found);
+    assert_eq!(errors.len(), 1, "{}", rendered(&found));
+    assert_eq!(errors[0].file.path(), fence::TOP_FILE);
+    // Every `env.NAME` reads the placeholder, so a password from the environment is fine.
+    let clean = block(
+        Shape::Top,
+        "endpoint \"orion:8788\"\npassword env.TOP_PASSWORD\n",
+    );
+    assert!(errors_of(&clean).is_empty(), "{}", rendered(&clean));
+    // A `color` `afkd top` would set aside is still an error: a doc must not need that.
+    assert!(!errors_of(&block(Shape::Top, "color sepia\n")).is_empty());
+}
+
+#[test]
+fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
+    let home = "work :: service(manual) {\n  work_dir \"#{env.HOME}/src\"\n  on_run(run: afkd.Run) { }\n}\n";
+    let found = block(Shape::Complete, home);
+    assert!(errors_of(&found).is_empty(), "{}", rendered(&found));
+    let other = home.replace("env.HOME", "env.AFKD_DOC_UNSET");
+    assert!(!errors_of(&block(Shape::Complete, &other)).is_empty());
+}
+
+#[test]
+fn the_stand_ins_read_with_the_shape_their_header_declares() {
+    let stand_ins = the_stand_ins();
+    let shapes: Vec<(&str, PluginShape)> = stand_ins
+        .iter()
+        .map(|s| (s.install.as_str(), s.shape))
+        .collect();
+    let tracker = format!("@afkd/{}{}", "tre", "llo");
+    assert_eq!(
+        shapes,
+        [
+            (tracker.as_str(), PluginShape::Provider),
+            ("@acme/kanban", PluginShape::Provider),
+            (COMPANION, PluginShape::Companion),
+            ("@local/inbox", PluginShape::Provider),
+            ("@local/echoer", PluginShape::Provider),
+        ]
+    );
+    let plugins = plugins();
+    for stand_in in &stand_ins {
+        assert!(
+            plugins.plugin(&stand_in.install).is_some(),
+            "{}",
+            stand_in.install
+        );
+    }
+    assert!(plugins.has_skill("@local/inbox/triage"));
+    assert!(plugins.has_skill("telegram"));
+    assert!(!plugins.has_skill("triage"));
+    let installed: Vec<String> = plugins
+        .installed()
+        .iter()
+        .map(|p| p.dir.display().to_string())
+        .collect();
+    assert!(
+        installed.contains(&"plugins/@acme/kanban".to_string()),
+        "{installed:?}"
+    );
+}
+
+#[test]
+fn a_missing_doc_example_is_an_error() {
+    let err = stand_ins("no manifests here\n", WEB_UI_MANIFEST).unwrap_err();
+    assert!(err.contains("<!-- example: trigger-manifest -->"), "{err}");
+    let page = "<!-- example: x -->\nprose\n";
+    assert!(doc_example(page, "x")
+        .unwrap_err()
+        .contains("not immediately above a fence"));
+    let page = "<!-- example: x -->\n```toml\n```\n";
+    assert!(doc_example(page, "x").unwrap_err().contains("empty fence"));
+    let page = "<!-- example: x -->\n```toml\nshape = \"provider\"\n```\n";
+    assert_eq!(doc_example(page, "x").unwrap(), "shape = \"provider\"\n");
+}
+
+fn check_answer(request: &str) -> Value {
+    serde_json::from_str(&answer_check(request, &plugins())).expect("the answer is JSON")
+}
+
+#[test]
+fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
+    let request = serde_json::json!({ "shape": "steps", "source": STEPS }).to_string();
+    let answer = check_answer(&request);
+    let diagnostics = answer["diagnostics"]
+        .as_array()
+        .expect("a diagnostics list");
+    assert_eq!(diagnostics.len(), 1, "{answer}");
+    let d = &diagnostics[0];
+    for field in [
+        "file", "line", "col", "end_line", "end_col", "severity", "message", "source", "hints",
+        "notes", "start", "end",
+    ] {
+        assert!(!d[field].is_null(), "no {field} in {d}");
+    }
+    let (start, end) = (
+        d["start"].as_u64().unwrap() as usize,
+        d["end"].as_u64().unwrap() as usize,
+    );
+    assert_eq!(&STEPS[start..end], "repyl");
+    assert_eq!(d["source"], "  fail \"échec : #{repyl.error}\"");
+
+    let tree = serde_json::json!({
+        "shape": "file",
+        "files": [
+            { "path": "daemon.afkd", "source": "import \"tools\"\n" },
+            { "path": "tools/tools.afkd", "source": "LIMIT :: 3\n" },
+        ],
+    });
+    assert_eq!(
+        check_answer(&tree.to_string()),
+        serde_json::json!({ "diagnostics": [] })
+    );
+}
+
+#[test]
+fn a_malformed_check_request_is_answered_with_its_error() {
+    let files = |paths: &[&str]| {
+        let files: Vec<Value> = paths
+            .iter()
+            .map(|path| serde_json::json!({ "path": path, "source": "" }))
+            .collect();
+        serde_json::json!({ "shape": "file", "files": files }).to_string()
+    };
+    for (request, expected) in [
+        ("not json".to_string(), "the request is not JSON"),
+        ("{}".to_string(), "the request names no `shape`"),
+        (
+            r#"{"shape":"steps"}"#.to_string(),
+            "a `steps` block needs its `source`",
+        ),
+        (
+            r#"{"shape":"frame","source":""}"#.to_string(),
+            "unknown shape `frame`; known: complete, decl, steps, file, companion, top",
+        ),
+        (
+            r#"{"shape":"decl","files":[],"source":""}"#.to_string(),
+            "only a `file` tree has `files`",
+        ),
+        (
+            r#"{"shape":"file","source":""}"#.to_string(),
+            "a `file` tree needs `files`",
+        ),
+        (
+            files(&[]),
+            "a tree's first file is its entry file, `daemon.afkd`",
+        ),
+        (
+            files(&["tools/tools.afkd", "daemon.afkd"]),
+            "a tree's first file is its entry file",
+        ),
+        (files(&["daemon.afkd", "/etc/x.afkd"]), "it is absolute"),
+        (
+            files(&["daemon.afkd", "../x.afkd"]),
+            "it climbs out with `..`",
+        ),
+        (
+            files(&["daemon.afkd", "notes.md"]),
+            "it does not end in `.afkd`",
+        ),
+        (
+            files(&["daemon.afkd", "daemon.afkd"]),
+            "`daemon.afkd` is in the tree twice",
+        ),
+        (
+            r#"{"shape":"file","files":[{"path":"daemon.afkd"}]}"#.to_string(),
+            "each of `files` is `{path, source}`",
+        ),
+    ] {
+        let answer = check_answer(&request);
+        let error = answer["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{request}: {answer}"));
+        assert!(error.contains(expected), "{request}: {error}");
+    }
+}
+
+#[test]
+fn a_tokenize_answer_tiles_the_source() {
+    let source = "x :: \"日本 #{a}\" // ✓\n";
+    let answer: Value = serde_json::from_str(&answer_tokenize(
+        &serde_json::json!({ "source": source }).to_string(),
+    ))
+    .unwrap();
+    let tokens = answer["tokens"].as_array().expect("a token list");
+    let mut end = 0;
+    for token in tokens {
+        assert_eq!(token["start"].as_u64().unwrap() as usize, end);
+        end = token["end"].as_u64().unwrap() as usize;
+    }
+    assert_eq!(end, source.len());
+    let roles: Vec<&str> = tokens.iter().map(|t| t["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        roles,
+        [
+            "identity",
+            "plain",
+            "structure",
+            "plain",
+            "literal",
+            "deferred",
+            "literal",
+            "plain",
+            "aside",
+            "plain"
+        ]
+    );
+    let error: Value = serde_json::from_str(&answer_tokenize("{}")).unwrap();
+    assert_eq!(error["error"], "the request needs its `source`, a string");
+}
+
+#[test]
+fn the_shape_words_round_trip() {
+    for shape in Shape::ALL {
+        let word = shape.name();
+        match shape {
+            Shape::Complete => assert_eq!(Shape::parse(word), None, "no directive names it"),
+            _ => assert_eq!(Shape::parse(word), Some(*shape)),
+        }
+    }
+    assert_eq!(Shape::NAMED.len() + 1, Shape::ALL.len());
+}

@@ -12,6 +12,11 @@
 //! `plugins/@scope/name.afkd`, which nothing reads. [`load_settings`] reads one
 //! settings-only file, such as `top.afkd` (§17.2).
 //!
+//! [`load_from`] reads the same tree from a [`Tree`]: the disk, which is what [`load`]
+//! reads, or a set of files held in memory, which is how a browser checks a doc example
+//! (`afkd_lang::fence`). Every file and directory the loader reads goes through it, so
+//! this module is the crate's only reach into the file system.
+//!
 //! Decisions the spec leaves to the loader:
 //! - **Which package keeps a name.** Imports are followed depth first, each package's
 //!   files in name order and each file's imports in source order, so a clash reads the
@@ -27,9 +32,10 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use crate::ast::{self, ImportKind, Item};
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
@@ -48,6 +54,23 @@ pub enum PluginShape {
     Companion,
     /// Config files only; importing it loads its package (§16.6).
     ConfPack,
+}
+
+impl PluginShape {
+    /// The manifest's word for it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PluginShape::Provider => "provider",
+            PluginShape::Companion => "companion",
+            PluginShape::ConfPack => "conf-pack",
+        }
+    }
+}
+
+impl fmt::Display for PluginShape {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 /// One installed plugin, as the caller found it under `<config dir>/plugins/`.
@@ -261,7 +284,12 @@ pub struct SettingsFile {
 /// `None` when there is no file there. A file that cannot be read is an error at its
 /// start.
 pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
-    let (source, body, diagnostics) = match read_source(path) {
+    load_settings_in(Tree::Disk, path, display)
+}
+
+/// [`load_settings`] from `files`.
+fn load_settings_in(files: Tree, path: &Path, display: &str) -> Option<SettingsFile> {
+    let (source, body, diagnostics) = match files.read(path) {
         Ok(text) => {
             let source = SourceFile::new(display, text);
             let parsed = parse_settings(source.text());
@@ -291,11 +319,17 @@ pub fn load_settings(path: &Path, display: &str) -> Option<SettingsFile> {
 
 /// Loads the packages the entry file `entry` reaches (§3).
 pub fn load(entry: &Path, opts: &LoadOptions) -> Program {
+    load_from(Tree::Disk, entry, opts)
+}
+
+/// Loads the packages the entry file `entry` reaches (§3), reading every file and
+/// directory from `files`.
+pub fn load_from(files: Tree, entry: &Path, opts: &LoadOptions) -> Program {
     let root = match entry.parent() {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let mut loader = Loader::new(root, opts);
+    let mut loader = Loader::new(files, root, opts);
     if loader.entry(entry) {
         loader.root_files(entry.file_name());
         loader.visit(Node::Tree(MAIN.into()));
@@ -371,7 +405,7 @@ impl Entry {
     }
 }
 
-/// Why [`read_source`] has no text.
+/// Why [`Tree::read`] has no text.
 struct Unread {
     /// The error's headline.
     message: String,
@@ -393,6 +427,7 @@ impl Unread {
 }
 
 struct Loader<'a> {
+    files: Tree<'a>,
     root: PathBuf,
     opts: &'a LoadOptions<'a>,
     sources: Vec<SourceFile>,
@@ -416,8 +451,9 @@ struct Loader<'a> {
 }
 
 impl<'a> Loader<'a> {
-    fn new(root: PathBuf, opts: &'a LoadOptions<'a>) -> Self {
+    fn new(files: Tree<'a>, root: PathBuf, opts: &'a LoadOptions<'a>) -> Self {
         Self {
+            files,
             root,
             opts,
             sources: Vec::new(),
@@ -481,7 +517,7 @@ impl<'a> Loader<'a> {
     /// Reads and parses one package file, or reports why it cannot be read.
     fn read(&mut self, path: &Path) -> Option<(FileId, Parsed)> {
         let display = self.display(path);
-        match read_source(path) {
+        match self.files.read(path) {
             Ok(text) => {
                 let parsed = parse(&text);
                 Some((self.add_source(SourceFile::new(display, text)), parsed))
@@ -496,7 +532,7 @@ impl<'a> Loader<'a> {
 
     /// `dir`'s entries in name order, or `None` after reporting that it cannot be read.
     fn list(&mut self, dir: &Path) -> Option<Vec<Entry>> {
-        match list_dir(dir) {
+        match self.files.list(dir) {
             Ok(entries) => Some(entries),
             Err(err) => {
                 let id = self.add_source(SourceFile::new(self.display_dir(dir), ""));
@@ -668,7 +704,7 @@ impl<'a> Loader<'a> {
         dir: &Path,
         span: Span,
     ) -> Result<Vec<PathBuf>, Option<Diagnostic>> {
-        if !fs::metadata(dir).is_ok_and(|meta| meta.is_dir()) {
+        if !self.files.is_dir(dir) {
             let mut diagnostic = Diagnostic::error(
                 span,
                 format!("no package directory \"{path}\" under the config root"),
@@ -710,7 +746,7 @@ impl<'a> Loader<'a> {
     /// The directories directly under the root that an import could name, in name
     /// order: each a valid package name holding a package file, `plugins/` aside.
     fn importable(&self) -> Vec<String> {
-        let Ok(entries) = list_dir(&self.root) else {
+        let Ok(entries) = self.files.list(&self.root) else {
             return Vec::new();
         };
         entries
@@ -718,7 +754,7 @@ impl<'a> Loader<'a> {
             .filter(|entry| entry.kind == EntryKind::Dir && entry.name != PLUGINS_DIR)
             .filter_map(|entry| {
                 let name = entry.name.to_str().filter(|name| is_package_name(name))?;
-                let files = list_dir(&entry.path).ok()?;
+                let files = self.files.list(&entry.path).ok()?;
                 files
                     .iter()
                     .any(Entry::is_package_file)
@@ -964,7 +1000,8 @@ impl<'a> Loader<'a> {
             let Some(path) = plugin.config_path() else {
                 continue;
             };
-            let Some(mut settings) = load_settings(&path, &self.display(&path)) else {
+            let Some(mut settings) = load_settings_in(self.files, &path, &self.display(&path))
+            else {
                 continue;
             };
             let id = self.add_source(settings.source.clone());
@@ -1017,24 +1054,18 @@ impl<'a> Loader<'a> {
     /// Every `plugins/@scope/name.<ext>` under the root, as `(@scope/name, path)`, in
     /// name order.
     fn plugin_files(&self, ext: &str) -> Vec<(String, PathBuf)> {
-        let sorted = |dir: &Path| -> Vec<fs::DirEntry> {
-            let mut entries: Vec<fs::DirEntry> = fs::read_dir(dir)
-                .map(|entries| entries.flatten().collect())
-                .unwrap_or_default();
-            entries.sort_by_key(fs::DirEntry::file_name);
-            entries
-        };
+        let sorted = |dir: &Path| self.files.list(dir).unwrap_or_default();
         let mut out = Vec::new();
         for scope in sorted(&self.root.join(PLUGINS_DIR)) {
-            let scope_name = scope.file_name().to_string_lossy().into_owned();
+            let scope_name = scope.name.to_string_lossy().into_owned();
             if !scope_name.starts_with('@') {
                 continue;
             }
-            for file in sorted(&scope.path()) {
-                let path = file.path();
-                let stem = path.file_stem().and_then(OsStr::to_str);
-                if let (Some(stem), true) = (stem, has_ext(&path, ext) && path.is_file()) {
-                    out.push((format!("{scope_name}/{stem}"), path.clone()));
+            for file in sorted(&scope.path) {
+                let stem = file.path.file_stem().and_then(OsStr::to_str);
+                let is_file = file.kind == EntryKind::File && has_ext(&file.path, ext);
+                if let (Some(stem), true) = (stem, is_file) {
+                    out.push((format!("{scope_name}/{stem}"), file.path));
                 }
             }
         }
@@ -1142,7 +1173,111 @@ fn importable_note(importable: &[String]) -> String {
     }
 }
 
-/// `dir`'s entries in name order.
+/// Where [`load_from`] reads a config tree's files and directories.
+#[derive(Debug, Clone, Copy)]
+pub enum Tree<'a> {
+    /// The file system, symlinks followed.
+    Disk,
+    /// Files held in memory, keyed by their `/`-separated path from the config root, the
+    /// directory of the entry file: `daemon.afkd`, `tools/tools.afkd`. A directory is
+    /// any proper prefix of a key that ends at a `/`, so there is no empty directory.
+    /// A path that climbs out of the root or is absolute names nothing.
+    Memory(&'a BTreeMap<String, String>),
+}
+
+impl Tree<'_> {
+    /// Reads `path` as UTF-8 text.
+    fn read(self, path: &Path) -> Result<String, Unread> {
+        let cannot = |err: io::Error| Unread {
+            message: format!("cannot read the file: {err}"),
+            hint: None,
+            missing: err.kind() == io::ErrorKind::NotFound,
+        };
+        let bytes = match self {
+            Tree::Disk => fs::read(path).map_err(cannot)?,
+            Tree::Memory(files) => {
+                return memory_key(path)
+                    .and_then(|key| files.get(&key))
+                    .cloned()
+                    .ok_or_else(|| cannot(io::ErrorKind::NotFound.into()));
+            }
+        };
+        String::from_utf8(bytes).map_err(|_| Unread {
+            message: "the file is not UTF-8 text".into(),
+            hint: Some("save it as UTF-8"),
+            missing: false,
+        })
+    }
+
+    /// `dir`'s entries in name order.
+    fn list(self, dir: &Path) -> io::Result<Vec<Entry>> {
+        let files = match self {
+            Tree::Disk => return list_dir(dir),
+            Tree::Memory(files) => files,
+        };
+        let key = memory_key(dir).ok_or(io::ErrorKind::NotFound)?;
+        let mut kinds: BTreeMap<&str, EntryKind> = BTreeMap::new();
+        for path in files.keys() {
+            let rest = match key.as_str() {
+                "" => Some(path.as_str()),
+                key => path
+                    .strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix('/')),
+            };
+            let Some(rest) = rest else {
+                continue;
+            };
+            let (name, kind) = match rest.split_once('/') {
+                Some((name, _)) => (name, EntryKind::Dir),
+                None => (rest, EntryKind::File),
+            };
+            kinds.insert(name, kind);
+        }
+        if kinds.is_empty() && !key.is_empty() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(kinds
+            .into_iter()
+            .map(|(name, kind)| Entry {
+                name: name.into(),
+                path: dir.join(name),
+                kind,
+            })
+            .collect())
+    }
+
+    /// Whether `path` is a directory.
+    fn is_dir(self, path: &Path) -> bool {
+        match self {
+            Tree::Disk => fs::metadata(path).is_ok_and(|meta| meta.is_dir()),
+            Tree::Memory(files) => match memory_key(path) {
+                Some(key) if key.is_empty() => true,
+                Some(key) => files.keys().any(|path| {
+                    path.strip_prefix(&key)
+                        .is_some_and(|rest| rest.starts_with('/'))
+                }),
+                None => false,
+            },
+        }
+    }
+}
+
+/// `path` as a [`Tree::Memory`] key: its components `/`-joined, `.` dropped; the root
+/// is the empty key. `None` for a path a memory tree cannot hold: one that is absolute,
+/// climbs out with `..`, or is not UTF-8.
+fn memory_key(path: &Path) -> Option<String> {
+    let mut segments = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::Normal(segment) => segments.push(segment.to_str()?),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    Some(segments.join("/"))
+}
+
+/// `dir`'s entries on disk, in name order.
 fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
     let mut entries = fs::read_dir(dir)?
         .map(|entry| {
@@ -1178,18 +1313,4 @@ fn entry_kind(path: &Path, file_type: fs::FileType) -> EntryKind {
     } else {
         EntryKind::Other
     }
-}
-
-/// Reads `path` as UTF-8 text.
-fn read_source(path: &Path) -> Result<String, Unread> {
-    let bytes = fs::read(path).map_err(|err| Unread {
-        message: format!("cannot read the file: {err}"),
-        hint: None,
-        missing: err.kind() == io::ErrorKind::NotFound,
-    })?;
-    String::from_utf8(bytes).map_err(|_| Unread {
-        message: "the file is not UTF-8 text".into(),
-        hint: Some("save it as UTF-8"),
-        missing: false,
-    })
 }

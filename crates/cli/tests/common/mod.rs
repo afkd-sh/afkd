@@ -1471,21 +1471,7 @@ pub(crate) mod v1 {
 /// nothing here, and **panics** when the marker is absent or the fence is empty: a
 /// renamed example has to redden the test that copied it, never silently skip it.
 pub(crate) fn doc_example(doc: &str, name: &str) -> String {
-    let marker = format!("<!-- example: {name} -->");
-    let mut lines = doc.lines();
-    lines
-        .position(|line| line.trim() == marker)
-        .unwrap_or_else(|| panic!("the page carries no `{marker}`"));
-    let opener = lines
-        .next()
-        .unwrap_or_else(|| panic!("`{marker}` is the page's last line"));
-    assert!(
-        opener.starts_with("```"),
-        "`{marker}` is not immediately above a fence, but above {opener:?}"
-    );
-    let body: Vec<&str> = lines.take_while(|line| !line.starts_with("```")).collect();
-    assert!(!body.is_empty(), "the `{name}` example is an empty fence");
-    format!("{}\n", body.join("\n"))
+    afkd_lang::fence::doc_example(doc, name).unwrap_or_else(|err| panic!("{err}"))
 }
 
 /// Every `<!-- example: NAME -->` marker a page carries, in page order — so a suite can

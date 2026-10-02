@@ -1,0 +1,12 @@
+{
+  "shape": "steps",
+  "source": "reply := reviewer <- `\n  Review the diff — 差分を確認して, then say what to fix.\n  `\nif !reply.ok {\n  fail \"révision échouée : #{repyl.error}\"\n}\n",
+  "message": "unknown name \"repyl\"",
+  "line": 5,
+  "col": 30,
+  "start": 141,
+  "end": 146,
+  "hints": [
+    "did you mean \"reply\" (daemon.afkd:1)?"
+  ]
+}
