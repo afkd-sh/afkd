@@ -361,9 +361,11 @@ p :: proc() {
         r##"kanban/kanban.afkd:1:1: error: unmatched `}`
 }
 ^
+  hint: nothing before it opens it: delete it, or add the `{` it closes
 kanban/kanban.afkd:2:9: error: unmatched `)`
 x :: f())
         ^
+  hint: nothing before it opens it: delete it, or add the `(` it closes
 "##,
     );
 }
@@ -835,6 +837,70 @@ fn a_slot_parameter_list_follows_the_comma_rules_and_closes() {
   on_run(run {
         ^
   hint: close it with `)`
+"##,
+    );
+}
+
+#[test]
+fn a_closer_inside_a_list_that_opens_nothing() {
+    // The fourth `unmatched` site; a settings file's is in settings_files.rs.
+    assert_diagnostics(
+        "REPOS :: [\"媒体\", \"api\")]\n",
+        r##"kanban/kanban.afkd:1:22: error: unmatched `)`
+REPOS :: ["媒体", "api")]
+                       ^
+  hint: nothing before it opens it: delete it, or add the `(` it closes
+"##,
+    );
+}
+
+#[test]
+fn a_single_pipe_is_not_logical_or() {
+    // Not "missing `;`": the `|` is what is wrong, and `||` is what was meant.
+    assert_diagnostics(
+        "gate :: proc(a: bool, b: bool) {\n  ready := a | b\n}\n",
+        r##"kanban/kanban.afkd:2:14: error: unexpected `|`
+  ready := a | b
+             ^
+  hint: `||` is logical or; a single `|` only separates a choice type's strings
+"##,
+    );
+}
+
+#[test]
+fn a_reserved_word_where_a_name_goes() {
+    // A parameter, a field and a top-level name. `to` reads as a taken name here, not
+    // as a jitter range out of place.
+    assert_diagnostics(
+        "gate :: proc(if: int) {\n}\nRepo :: struct { url: string, for: int }\nto :: 1\n",
+        r##"kanban/kanban.afkd:1:14: error: expected a parameter name, found `if`
+gate :: proc(if: int) {
+             ^^
+  hint: `if` is a reserved word; pick another name
+kanban/kanban.afkd:3:31: error: expected a field name, found `for`
+Repo :: struct { url: string, for: int }
+                              ^^^
+  hint: `for` is a reserved word; pick another name
+kanban/kanban.afkd:4:1: error: expected a declaration, found `to`
+to :: 1
+^^
+  hint: `to` is a reserved word; pick another name
+"##,
+    );
+}
+
+#[test]
+fn a_top_level_name_declared_with_eq_or_colon_eq() {
+    assert_diagnostics(
+        "REPO = \"/srv/媒体\"\nPROMPTS := `\n  review the diff\n  `\n",
+        r##"kanban/kanban.afkd:1:6: error: expected `::` after `REPO`, found `=`
+REPO = "/srv/媒体"
+     ^
+  hint: a top-level name is declared with `::`: REPO :: …
+kanban/kanban.afkd:2:9: error: expected `::` after `PROMPTS`, found `:=`
+PROMPTS := `
+        ^^
+  hint: a top-level name is declared with `::`: PROMPTS :: …
 "##,
     );
 }

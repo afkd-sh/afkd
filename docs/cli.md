@@ -888,9 +888,9 @@ A file's `import` of the plugin is not checked: a conf pack a file still imports
 removed like any other, and the next `afkd validate` (or reload) names that import:
 
 ```text
-daemon.afkd:3:1: error: plugin "@local/notes" is not installed
+daemon.afkd:3:8: error: plugin "@local/notes" is not installed
 import "@local/notes"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
 ```
 

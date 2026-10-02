@@ -551,9 +551,9 @@ board/cards.afkd:9:46: error: too many parameters: on_claim under service(kanban
   on_claim(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
                                              ^^^^^^^^^^^^^^^^^^^^^
   hint: write on_claim(run: afkd.Run, card: kanban.Card)
-board/elsewhere.afkd:3:1: error: plugin "@acme/absent" is not installed
+board/elsewhere.afkd:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
 board/elsewhere.afkd:4:1: error: plugin "@local/legacy" has no proto 2 manifest
 import "@local/legacy"

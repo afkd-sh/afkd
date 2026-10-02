@@ -2403,7 +2403,9 @@ time.
 Each diagnostic is `file:line:col: error|warning: message`, the source line, a caret span,
 then optional `hint:` and `note:` lines. All of them are reported in one pass, errors in one
 package never hide errors in another, and `--log-format json` emits one object per
-diagnostic with the same fields.
+diagnostic with the same fields. They print sorted by file, then position; past 50 errors in
+one file, the rest collapse into one `... and N more in <file>` line, which the JSON form
+never does.
 
 ```text
 selfdev/selfdev.afkd:112:5: error: unknown name "buidler"

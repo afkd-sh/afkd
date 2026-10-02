@@ -118,6 +118,167 @@ apps/procs.afkd:10:14: error: unknown name "nope"
 }
 
 #[test]
+fn an_unknown_name_suggests_from_everything_visible() {
+    // One case-only slip and one two-edit typo per source: a local, the package's top
+    // level, an imported package, an imported plugin, std, the prelude, and an installed
+    // plugin the file does not import, which the hint says to import.
+    let dir = config_dir(&[
+        MAIN,
+        ("shared/queues.afkd", "\ndevelop :: queue\n"),
+        (
+            "apps/agents.afkd",
+            "\n\nbuilder :: agent(claude) { model \"opus\" }\n",
+        ),
+        (
+            "apps/procs.afkd",
+            r#"
+import "shared"
+import "@test/kanban"
+
+check_all :: proc() {
+  verdict := "pending"
+  $ echo #{Verdict} #{vredict}
+  $ echo #{Builder} #{buidler}
+  $ echo #{SHARED} #{sahred}
+  $ echo #{Kanban} #{kanbna}
+  $ echo #{Git} #{gti}
+  $ echo #{LEN} #{lenn}
+  $ echo #{Plain} #{palin}
+}
+"#,
+        ),
+    ]);
+    let installed = [
+        provider(dir.path(), "@test/kanban"),
+        provider(dir.path(), "@test/plain"),
+    ];
+    assert_check(
+        dir.path(),
+        &installed,
+        &[],
+        r##"apps/procs.afkd:7:12: error: unknown name "Verdict"
+  $ echo #{Verdict} #{vredict}
+           ^^^^^^^
+  hint: did you mean "verdict" (apps/procs.afkd:6)?
+apps/procs.afkd:7:23: error: unknown name "vredict"
+  $ echo #{Verdict} #{vredict}
+                      ^^^^^^^
+  hint: did you mean "verdict" (apps/procs.afkd:6)?
+apps/procs.afkd:8:12: error: unknown name "Builder"
+  $ echo #{Builder} #{buidler}
+           ^^^^^^^
+  hint: did you mean "builder" (apps/agents.afkd:3)?
+apps/procs.afkd:8:23: error: unknown name "buidler"
+  $ echo #{Builder} #{buidler}
+                      ^^^^^^^
+  hint: did you mean "builder" (apps/agents.afkd:3)?
+apps/procs.afkd:9:12: error: unknown name "SHARED"
+  $ echo #{SHARED} #{sahred}
+           ^^^^^^
+  hint: did you mean "shared"?
+apps/procs.afkd:9:22: error: unknown name "sahred"
+  $ echo #{SHARED} #{sahred}
+                     ^^^^^^
+  hint: did you mean "shared"?
+apps/procs.afkd:10:12: error: unknown name "Kanban"
+  $ echo #{Kanban} #{kanbna}
+           ^^^^^^
+  hint: did you mean "kanban"?
+apps/procs.afkd:10:22: error: unknown name "kanbna"
+  $ echo #{Kanban} #{kanbna}
+                     ^^^^^^
+  hint: did you mean "kanban"?
+apps/procs.afkd:11:12: error: unknown name "Git"
+  $ echo #{Git} #{gti}
+           ^^^
+  hint: did you mean "git"?
+apps/procs.afkd:11:19: error: unknown name "gti"
+  $ echo #{Git} #{gti}
+                  ^^^
+  hint: did you mean "git"?
+apps/procs.afkd:12:12: error: unknown name "LEN"
+  $ echo #{LEN} #{lenn}
+           ^^^
+  hint: did you mean "len"?
+apps/procs.afkd:12:19: error: unknown name "lenn"
+  $ echo #{LEN} #{lenn}
+                  ^^^^
+  hint: did you mean "len"?
+apps/procs.afkd:13:12: error: unknown name "Plain"
+  $ echo #{Plain} #{palin}
+           ^^^^^
+  hint: did you mean "plain"? add import "@test/plain"
+apps/procs.afkd:13:21: error: unknown name "palin"
+  $ echo #{Plain} #{palin}
+                    ^^^^^
+  hint: did you mean "plain"? add import "@test/plain"
+"##,
+    );
+}
+
+#[test]
+fn import_clashes_point_at_the_name_as_bound() {
+    // With `as`, the caret is on the alias, the name the file binds; without, on the path.
+    let dir = config_dir(&[
+        MAIN,
+        ("shared/queues.afkd", "\n"),
+        (
+            "apps/aliases.afkd",
+            r#"
+import "@test/kanban" as board
+import "@acme/kanban" as board
+
+board :: queue
+"#,
+        ),
+        (
+            "apps/package.afkd",
+            r#"
+import "shared"
+
+shared :: queue
+REPOS :: { blog: 1, api: 2 }
+
+gate :: proc() {
+  for key, key in REPOS {
+  }
+}
+"#,
+        ),
+    ]);
+    let installed = [
+        provider(dir.path(), "@test/kanban"),
+        provider(dir.path(), "@acme/kanban"),
+    ];
+    assert_check(
+        dir.path(),
+        &installed,
+        &[],
+        r##"apps/aliases.afkd:2:26: error: "board" is both a top-level name of package apps and a name imported in this file
+import "@test/kanban" as board
+                         ^^^^^
+  note: the declaration is here (apps/aliases.afkd:5)
+  hint: rename the declaration, or import the plugin under another name: import "@test/kanban" as test_kanban
+apps/aliases.afkd:3:26: error: two plugins imported in this file are both named board
+import "@acme/kanban" as board
+                         ^^^^^
+  note: the first is here (apps/aliases.afkd:2)
+  hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
+apps/package.afkd:2:8: error: "shared" is both a top-level name of package apps and a name imported in this file
+import "shared"
+       ^^^^^^^^
+  note: the declaration is here (apps/package.afkd:4)
+  hint: rename the declaration; a package import cannot be renamed
+apps/package.afkd:8:12: error: "key" is already declared
+  for key, key in REPOS {
+           ^^^
+  note: the first is here (apps/package.afkd:8)
+  hint: rename one
+"##,
+    );
+}
+
+#[test]
 fn unknown_members_of_packages_and_expansions() {
     let dir = config_dir(&[
         MAIN,
@@ -219,16 +380,18 @@ QUOTA_TOO :: acme.QUOTA
         r#"daemon.afkd:2:8: error: no package directory "x/util" under the config root
 import "x/util"
        ^^^^^^^^
+  hint: create the directory, or import one the note lists
   note: the config root has no package directories
 daemon.afkd:4:8: error: two packages named "util": a/util/ and b/util/
 import "b/util"
        ^^^^^^^^
   note: a/util/ is loaded first (daemon.afkd:3)
   hint: identities are package.name, so no two loaded packages may share a name: rename one directory
-daemon.afkd:5:1: error: package "clients/acme" is imported twice in this file
+daemon.afkd:5:8: error: package "clients/acme" is imported twice in this file
 import "clients/acme"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   note: the first is here (daemon.afkd:1)
+  hint: delete this import
 other.afkd:2:14: error: unknown name "acme"
 QUOTA_TOO :: acme.QUOTA
              ^^^^
@@ -351,6 +514,7 @@ gate :: proc(phase: string, phase: string, Phase: string) {
 develop :: queue { slots 2 }
 ^^^^^^^
   note: first declared here (apps/a.afkd:3)
+  hint: rename one of them, or delete one
 apps/b.afkd:3:1: error: "repo" and "REPO" differ only in case
 repo    :: queue
 ^^^^
@@ -360,6 +524,7 @@ apps/b.afkd:4:1: error: "hooks" is declared twice in package apps
 hooks   :: queue
 ^^^^^
   note: first declared here (apps/a.afkd:5)
+  hint: rename one of them, or delete one
 apps/b.afkd:5:1: error: "Hooks" and "hooks" differ only in case
 Hooks   :: struct { n: int }
 ^^^^^
@@ -369,6 +534,7 @@ apps/b.afkd:9:29: error: parameter "phase" is declared twice
 gate :: proc(phase: string, phase: string, Phase: string) {
                             ^^^^^
   note: the first is here (apps/b.afkd:9)
+  hint: rename one
 apps/b.afkd:9:44: error: parameter "Phase" is not lower_snake
 gate :: proc(phase: string, phase: string, Phase: string) {
                                            ^^^^^
@@ -434,6 +600,7 @@ import "fs"
 daemon.afkd:6:1: error: expected a declaration, found `if`
 if :: 3
 ^^
+  hint: `if` is a reserved word; pick another name
 daemon.afkd:3:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
 import "@test/kanban" as sh
                          ^^
@@ -449,6 +616,7 @@ queue :: 3
 daemon.afkd:7:1: error: "_" discards a value and binds only in a for
 _ :: 4
 ^
+  hint: give it a name; _ only discards a for binding
 daemon.afkd:8:5: error: "sandbox" is a reserved word and cannot be a name
 for sandbox, _ in { a: 1 } {
     ^^^^^^^
@@ -468,6 +636,7 @@ daemon.afkd:12:3: error: "git" is a reserved word and cannot be a name
 daemon.afkd:14:3: error: "_" discards a value and binds only in a for
   _ := 3
   ^
+  hint: give it a name; _ only discards a for binding
 daemon.afkd:15:8: error: "_" cannot be read
   x := _
        ^
@@ -630,15 +799,19 @@ daemon.afkd:19:5: error: cannot assign to template "deploy"
 daemon.afkd:20:5: error: cannot assign to a name of package "shared"
     shared.X = 1
     ^^^^^^^^
+  hint: declare a local with := and assign to that
 daemon.afkd:21:5: error: cannot assign to a name of plugin "kanban"
     kanban.me = 1
     ^^^^^^^^^
+  hint: declare a local with := and assign to that
 daemon.afkd:22:5: error: cannot assign to a name of std namespace "fs"
     fs.root = 1
     ^^^^^^^
+  hint: declare a local with := and assign to that
 daemon.afkd:23:5: error: cannot assign to prelude function "sh"
     sh = 1
     ^^
+  hint: declare a local with := and assign to that
 daemon.afkd:28:8: error: unknown name "nope"
     xs[nope] = 3
        ^^^^
@@ -705,31 +878,35 @@ review :: service(acme_kanban.pr) {
 import "@test/kanban" as k2
                          ^^
   hint: drop "as k2" and use it as kanban
-daemon.afkd:5:1: error: plugin name "shared" is also a package imported in this file
+daemon.afkd:5:8: error: plugin name "shared" is also a package imported in this file
 import "@test/shared"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   note: the package import is here (daemon.afkd:3)
-daemon.afkd:6:1: error: plugin name "git" is a std namespace
+  hint: import it under another name: import "@test/shared" as test_shared
+daemon.afkd:6:8: error: plugin name "git" is a std namespace
 import "@test/git"
-^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^
   hint: import it under another name: import "@test/git" as test_git
-daemon.afkd:7:1: error: "@test/kanban" is imported twice in this file
+daemon.afkd:7:8: error: "@test/kanban" is imported twice in this file
 import "@test/kanban"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   note: the first is here (daemon.afkd:4)
-daemon.afkd:8:1: error: package "shared" is imported twice in this file
+  hint: delete this import
+daemon.afkd:8:8: error: package "shared" is imported twice in this file
 import "shared"
-^^^^^^^^^^^^^^^
+       ^^^^^^^^
   note: the first is here (daemon.afkd:3)
-apps/clash.afkd:3:1: error: two plugins imported in this file are both named kanban
+  hint: delete this import
+apps/clash.afkd:3:8: error: two plugins imported in this file are both named kanban
 import "@acme/kanban"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   note: the first is here (apps/clash.afkd:2)
   hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
-apps/other.afkd:2:1: error: "other" is both a top-level name of package apps and a name imported in this file
+apps/other.afkd:2:8: error: "other" is both a top-level name of package apps and a name imported in this file
 import "@test/other"
-^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^
   note: the declaration is here (apps/other.afkd:4)
+  hint: rename the declaration, or import the plugin under another name: import "@test/other" as test_other
 "#,
     );
 

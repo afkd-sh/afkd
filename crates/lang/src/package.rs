@@ -204,6 +204,7 @@ impl FileImports {
                 ImportKind::Plugin => imports.plugins.push(PluginImport {
                     name: import.path.clone(),
                     alias: import.alias.clone(),
+                    path_span: import.path_span,
                     span: import.span,
                 }),
             }
@@ -236,6 +237,8 @@ pub struct PluginImport {
     pub name: String,
     /// The `as` name.
     pub alias: Option<ast::Ident>,
+    /// The path string's span, quotes included.
+    pub path_span: Span,
     /// The `import` line.
     pub span: Span,
 }
@@ -372,6 +375,8 @@ impl Entry {
 struct Unread {
     /// The error's headline.
     message: String,
+    /// What to do about it, when the message alone does not say.
+    hint: Option<&'static str>,
     /// There is no file at the path.
     missing: bool,
 }
@@ -379,7 +384,11 @@ struct Unread {
 impl Unread {
     /// The error, at the start of an empty file under the path diagnostics print.
     fn diagnostic(&self) -> Diagnostic {
-        Diagnostic::error(Span::default(), &self.message)
+        let diagnostic = Diagnostic::error(Span::default(), &self.message);
+        match self.hint {
+            Some(hint) => diagnostic.hint(hint),
+            None => diagnostic,
+        }
     }
 }
 
@@ -613,7 +622,7 @@ impl<'a> Loader<'a> {
         }
         let name = leaf(path);
         if self.tree.get(name).and_then(|f| f.path.as_deref()) == Some(path) {
-            self.follow(Node::Tree(name.into()), id, import.span);
+            self.follow(Node::Tree(name.into()), id, import.path_span);
             return;
         }
         if self.clashed.contains(path) {
@@ -647,7 +656,7 @@ impl<'a> Loader<'a> {
                 files,
             },
         );
-        self.follow(Node::Tree(name.into()), id, import.span);
+        self.follow(Node::Tree(name.into()), id, import.path_span);
     }
 
     /// The package files of `dir`, the directory import path `path` names, or why it is
@@ -666,9 +675,10 @@ impl<'a> Loader<'a> {
             );
             let importable = self.importable();
             let names: Vec<&str> = importable.iter().map(String::as_str).collect();
-            if let Some(near) = nearest(path, &names) {
-                diagnostic = diagnostic.hint(format!("did you mean import \"{near}\"?"));
-            }
+            diagnostic = diagnostic.hint(match nearest(path, &names) {
+                Some(near) => format!("did you mean import \"{near}\"?"),
+                None => "create the directory, or import one the note lists".to_string(),
+            });
             return Err(Some(diagnostic.note(importable_note(&importable))));
         }
         let name = leaf(path);
@@ -690,6 +700,7 @@ impl<'a> Loader<'a> {
                     span,
                     format!("\"{path}/\" holds no .afkd file, so it is not a package"),
                 )
+                .hint("add a .afkd file to it, or import a directory the note lists")
                 .note(note),
             ));
         }
@@ -756,9 +767,21 @@ impl<'a> Loader<'a> {
         let name = import.path.as_str();
         let installed = self.opts.installed;
         let Some(index) = installed.iter().position(|p| p.name == name) else {
+            let mut diagnostic = Diagnostic::error(
+                import.path_span,
+                format!("plugin \"{name}\" is not installed"),
+            );
+            let importable: Vec<&str> = installed
+                .iter()
+                .filter(|p| p.shape != PluginShape::Companion)
+                .map(|p| p.name.as_str())
+                .collect();
+            if let Some(near) = nearest(name, &importable) {
+                diagnostic = diagnostic.hint(format!("did you mean import \"{near}\"?"));
+            }
             self.push(
                 id,
-                Diagnostic::error(import.span, format!("plugin \"{name}\" is not installed")).hint(
+                diagnostic.hint(
                     "`afkd plugins` lists what is installed; `afkd install <source>` adds a plugin",
                 ),
             );
@@ -769,7 +792,7 @@ impl<'a> Loader<'a> {
             PluginShape::Companion => self.push(
                 id,
                 Diagnostic::error(
-                    import.span,
+                    import.path_span,
                     format!("companion plugin \"{name}\" cannot be imported"),
                 )
                 .hint(format!(
@@ -778,17 +801,17 @@ impl<'a> Loader<'a> {
             ),
             PluginShape::ConfPack => match self.pack_names.get(&index) {
                 Some(None) => {}
-                Some(Some(_)) => self.follow(Node::Pack(index), id, import.span),
+                Some(Some(_)) => self.follow(Node::Pack(index), id, import.path_span),
                 None => {
                     if self.load_pack(index, id, import.path_span) {
-                        self.follow(Node::Pack(index), id, import.span);
+                        self.follow(Node::Pack(index), id, import.path_span);
                     }
                 }
             },
         }
     }
 
-    /// Visits `node`, imported at `span` of file `id`, unless it is already visited or
+    /// Visits `node`, imported by the path at `span` of file `id`, unless it is already visited or
     /// on the import path, which is a cycle.
     fn follow(&mut self, node: Node, id: FileId, span: Span) {
         if let Some(start) = self.stack.iter().position(|n| *n == node) {
@@ -1161,10 +1184,12 @@ fn entry_kind(path: &Path, file_type: fs::FileType) -> EntryKind {
 fn read_source(path: &Path) -> Result<String, Unread> {
     let bytes = fs::read(path).map_err(|err| Unread {
         message: format!("cannot read the file: {err}"),
+        hint: None,
         missing: err.kind() == io::ErrorKind::NotFound,
     })?;
     String::from_utf8(bytes).map_err(|_| Unread {
         message: "the file is not UTF-8 text".into(),
+        hint: Some("save it as UTF-8"),
         missing: false,
     })
 }

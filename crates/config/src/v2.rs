@@ -14,6 +14,7 @@
 //!   all of it comes back together, ordered by file and position; `build` and the
 //!   lowering run only over a program that checked clean, so a model that cannot hold a
 //!   construct is reported only once nothing else is wrong. The load never stops early.
+//!   Findings stay complete here; only the printed card caps how many it shows per file.
 //! - **A lowering error renders in §18.1 shape too.** It knows its file and line, not a
 //!   column, so it points at that line's first non-blank character.
 

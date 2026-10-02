@@ -315,7 +315,7 @@ fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
     );
     let consequence = local_err
         .find(&format!(
-            "{FRAGMENT}:3:1: error: plugin \"@local/zed\" is not installed"
+            "{FRAGMENT}:3:8: error: plugin \"@local/zed\" is not installed"
         ))
         .unwrap_or_else(|| panic!("the consequence must be there too; stderr=\n{local_err}"));
     assert!(

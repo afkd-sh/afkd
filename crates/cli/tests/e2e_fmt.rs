@@ -348,6 +348,35 @@ fn a_syntax_error_prints_18_1_diagnostics_writes_nothing_and_exits_1() {
 }
 
 #[test]
+fn past_fifty_syntax_errors_in_a_file_the_rest_collapse_into_one_line() {
+    // 55 single-quoted strings, each one lexical error and nothing more: the first 50
+    // print as §18.1 blocks, the other 5 as one line naming the file, as on the `validate`
+    // card.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let root = dir.path();
+    let broken: String = (1..=55)
+        .map(|i| format!("NAME_{i} :: '媒体 ✓ {i}'\n"))
+        .collect();
+    write(root, "bad.afkd", &broken);
+
+    let (code, out, err) = afkd(root, &["fmt", "--check", "bad.afkd"]);
+    assert_eq!(code, Some(1), "stdout=\n{out}");
+    assert_eq!(out, "");
+    assert_eq!(read(root, "bad.afkd"), broken, "a broken file was written");
+
+    let file = SourceFile::new("bad.afkd", broken.as_str());
+    let diagnostics = afkd_lang::parse(&broken).diagnostics;
+    assert_eq!(diagnostics.len(), 55, "one error per line, no cascade");
+    let want: String = diagnostics[..50]
+        .iter()
+        .map(|d| d.render(&file))
+        .collect::<String>()
+        + "... and 5 more in bad.afkd\n";
+    assert_eq!(err, want);
+    assert_eq!(err.matches(": error: ").count(), 50, "{err}");
+}
+
+#[test]
 fn fmt_refuses_misuse_and_dot_slash_names_a_config_file() {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = dir.path();

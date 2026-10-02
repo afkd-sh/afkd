@@ -107,10 +107,12 @@ fn a_line_indented_less_than_its_closing_fence() {
         "kanban/kanban.afkd:3:1: error: line indented less than its closing fence
   two
 ^^^
+  hint: indent it at least as far as the closing fence
   note: the closing fence's indentation is stripped from every line (kanban/kanban.afkd:5)
 kanban/kanban.afkd:4:1: error: line indented less than its closing fence
 \tthree
 ^^
+  hint: indent it at least as far as the closing fence
   note: the closing fence's indentation is stripped from every line (kanban/kanban.afkd:5)
 ",
     );
@@ -265,6 +267,7 @@ fn a_v1_comment_and_a_shebang_off_line_one() {
 kanban/kanban.afkd:3:1: error: `#!` is only allowed as the first line of a file
 #!/bin/sh
 ^^
+  hint: delete it; only line 1 may start with `#!`
 ",
     );
 }
@@ -297,7 +300,8 @@ on_run() { $ make }
     );
     assert_diagnostics(
         "on_run() {\n  $  \n}\n",
-        "kanban/kanban.afkd:2:3: error: a `$` line needs a command\n  $  \n  ^\n",
+        "kanban/kanban.afkd:2:3: error: a `$` line needs a command\n  $  \n  ^\n  \
+         hint: write the command after `$`, as in `$ make test`\n",
     );
 }
 
@@ -316,6 +320,7 @@ x :: a ? b & c @ d
 kanban/kanban.afkd:1:16: error: unexpected character `@`
 x :: a ? b & c @ d
                ^
+  hint: delete it
 kanban/kanban.afkd:2:1: error: invalid identifier `名前`
 名前 :: café
 ^^^^
@@ -370,5 +375,34 @@ fn every_error_in_a_file_is_reported_in_source_order() {
             &TokenKind::ColonColon,
             &TokenKind::Ident("ok".to_string()),
         ]
+    );
+}
+
+#[test]
+fn a_single_quote_and_a_backtick_string_inside_an_interpolation() {
+    assert_diagnostics(
+        // A closed run is one token, so its text raises nothing; an unclosed `'` is itself.
+        "name :: 'kanban'\nX :: \"媒体 #{`a`} done\"\nSAY :: 'say \"hi\" ✓'\nTITLE :: 'it\n",
+        r##"kanban/kanban.afkd:1:9: error: unexpected character `'`
+name :: 'kanban'
+        ^^^^^^^^
+  hint: strings are written in double quotes: "kanban"
+kanban/kanban.afkd:2:12: error: a backtick string cannot appear inside `#{...}`
+X :: "媒体 #{`a`} done"
+             ^
+  hint: bind the text to a local first, then interpolate the local
+kanban/kanban.afkd:2:14: error: a backtick string cannot appear inside `#{...}`
+X :: "媒体 #{`a`} done"
+               ^
+  hint: bind the text to a local first, then interpolate the local
+kanban/kanban.afkd:3:8: error: unexpected character `'`
+SAY :: 'say "hi" ✓'
+       ^^^^^^^^^^^^
+  hint: strings are written in double quotes: "say \"hi\" ✓"
+kanban/kanban.afkd:4:10: error: unexpected character `'`
+TITLE :: 'it
+         ^
+  hint: strings are written in double quotes: "..."
+"##,
     );
 }

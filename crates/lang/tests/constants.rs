@@ -266,9 +266,9 @@ for r in [ "a" ] {
         dir.path(),
         &[],
         &[],
-        r#"shared/b.afkd:2:1: error: import cycle: apps -> shared -> apps
+        r#"shared/b.afkd:2:8: error: import cycle: apps -> shared -> apps
 import "apps"
-^^^^^^^^^^^^^
+       ^^^^^^
   hint: move what the packages share into one that each of them imports
 daemon.afkd:4:1: error: constant cycle: SELF -> SELF
 SELF  :: SELF

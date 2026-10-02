@@ -64,13 +64,13 @@ fn a_plugin_named_afkd_is_an_error_even_renamed() {
         dir.path(),
         &installed,
         &[],
-        r##"daemon.afkd:4:1: error: no plugin may be named afkd: afkd is reserved
+        r##"daemon.afkd:4:8: error: no plugin may be named afkd: afkd is reserved
 import "@acme/afkd"
-^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^
   hint: afkd holds the built-in types
-tools/tools.afkd:3:1: error: no plugin may be named afkd: afkd is reserved
+tools/tools.afkd:3:8: error: no plugin may be named afkd: afkd is reserved
 import "@acme/afkd" as helpers
-^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^
   hint: afkd holds the built-in types
 "##,
     );

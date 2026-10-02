@@ -291,14 +291,14 @@ struct PluginName<'p> {
     install: &'p str,
     /// The index into [`ResolveOptions::installed`], or `None` when not installed.
     index: Option<usize>,
-    /// The `import` line.
+    /// The name as bound: the `as` name, or the path.
     span: Span,
 }
 
 /// The names one file imports.
 #[derive(Default)]
 struct FileNames<'p> {
-    /// Each package name, and its `import` line.
+    /// Each package name, and its import's path.
     packages: HashMap<&'p str, Span>,
     /// The package names among them whose import loaded nothing, which the loader
     /// reported.
@@ -497,7 +497,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
     fn discard_declared(&mut self, file: FileId, span: Span) {
         self.push(
             file,
-            Diagnostic::error(span, "\"_\" discards a value and binds only in a for"),
+            Diagnostic::error(span, "\"_\" discards a value and binds only in a for")
+                .hint("give it a name; _ only discards a for binding"),
         );
     }
 
@@ -526,14 +527,15 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 self.push(
                     id,
                     Diagnostic::error(
-                        import.span,
+                        import.path_span,
                         format!("package \"{path}\" is imported twice in this file"),
                     )
-                    .note(note),
+                    .note(note)
+                    .hint("delete this import"),
                 );
                 continue;
             }
-            paths.insert(path, import.span);
+            paths.insert(path, import.path_span);
             // A second path with the name of one bound already loaded nothing, which the
             // loader reported; a reserved name is the loader's to report too.
             let bound_loaded = names.packages.contains_key(name) && !names.unloaded.contains(name);
@@ -545,7 +547,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             } else {
                 names.unloaded.insert(name);
             }
-            names.packages.insert(name, import.span);
+            names.packages.insert(name, import.path_span);
         }
 
         let installed = self.opts.installed;
@@ -564,24 +566,28 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 self.push(
                     id,
                     Diagnostic::error(
-                        import.span,
+                        import.path_span,
                         format!("\"{install}\" is imported twice in this file"),
                     )
-                    .note(note),
+                    .note(note)
+                    .hint("delete this import"),
                 );
                 continue;
             }
-            seen.insert(install, import.span);
+            seen.insert(install, import.path_span);
             let leaf = leaf(install);
             if leaf == "afkd" {
                 self.push(
                     id,
-                    Diagnostic::error(import.span, "no plugin may be named afkd: afkd is reserved")
-                        .hint(AFKD_HINT),
+                    Diagnostic::error(
+                        import.path_span,
+                        "no plugin may be named afkd: afkd is reserved",
+                    )
+                    .hint(AFKD_HINT),
                 );
                 continue;
             }
-            let used = match &import.alias {
+            let (used, used_span) = match &import.alias {
                 Some(alias) => {
                     if leaves[leaf].len() < 2 {
                         self.push(
@@ -599,14 +605,14 @@ impl<'p, 'o> Resolver<'p, 'o> {
                         self.reserved(id, alias.span, &alias.name);
                         continue;
                     }
-                    alias.name.as_str()
+                    (alias.name.as_str(), alias.span)
                 }
                 None => {
                     if STD.contains(&leaf) {
                         self.push(
                             id,
                             Diagnostic::error(
-                                import.span,
+                                import.path_span,
                                 format!("plugin name \"{leaf}\" is a std namespace"),
                             )
                             .hint(format!(
@@ -617,10 +623,10 @@ impl<'p, 'o> Resolver<'p, 'o> {
                         continue;
                     }
                     if is_reserved_word(leaf) {
-                        self.reserved(id, import.span, leaf);
+                        self.reserved(id, import.path_span, leaf);
                         continue;
                     }
-                    leaf
+                    (leaf, import.path_span)
                 }
             };
             if let Some(&package) = names.packages.get(used) {
@@ -628,10 +634,14 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 self.push(
                     id,
                     Diagnostic::error(
-                        import.span,
+                        used_span,
                         format!("plugin name \"{used}\" is also a package imported in this file"),
                     )
-                    .note(note),
+                    .note(note)
+                    .hint(format!(
+                        "import it under another name: import \"{install}\" as {}",
+                        alias_for(install)
+                    )),
                 );
                 continue;
             }
@@ -640,7 +650,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 self.push(
                     id,
                     Diagnostic::error(
-                        import.span,
+                        used_span,
                         format!("two plugins imported in this file are both named {used}"),
                     )
                     .note(note)
@@ -657,7 +667,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 PluginName {
                     install,
                     index,
-                    span: import.span,
+                    span: used_span,
                 },
             );
         }
@@ -685,24 +695,38 @@ impl<'p, 'o> Resolver<'p, 'o> {
         for (pkg, package) in &program.packages {
             for file in &package.files {
                 let names = &self.names[&file.id];
-                let mut clashes: Vec<(&str, Span)> = names
+                // Each with its plugin's install name, or `None` for a package.
+                let mut clashes: Vec<(&str, Span, Option<&str>)> = names
                     .packages
                     .iter()
-                    .map(|(name, span)| (*name, *span))
-                    .chain(names.plugins.iter().map(|(name, p)| (*name, p.span)))
-                    .filter(|(name, _)| self.tables[pkg.as_str()].contains_key(name))
+                    .map(|(name, span)| (*name, *span, None))
+                    .chain(
+                        names
+                            .plugins
+                            .iter()
+                            .map(|(name, p)| (*name, p.span, Some(p.install))),
+                    )
+                    .filter(|(name, ..)| self.tables[pkg.as_str()].contains_key(name))
                     .collect();
-                clashes.sort_by_key(|(_, span)| span.start);
-                for (name, span) in clashes {
+                clashes.sort_by_key(|(_, span, _)| span.start);
+                for (name, span, install) in clashes {
                     let top = &self.tables[pkg.as_str()][name];
                     let note = format!("the declaration is here {}", self.at(top.file, top.span));
+                    let hint = match install {
+                        None => "rename the declaration; a package import cannot be renamed".into(),
+                        Some(install) => format!(
+                            "rename the declaration, or import the plugin under another name: import \"{install}\" as {}",
+                            alias_for(install)
+                        ),
+                    };
                     self.push(
                         file.id,
                         Diagnostic::error(
                             span,
                             format!("\"{name}\" is both a top-level name of package {pkg} and a name imported in this file"),
                         )
-                        .note(note),
+                        .note(note)
+                        .hint(hint),
                     );
                 }
             }
@@ -739,7 +763,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
                         Diagnostic::error(
                             decl.name.span,
                             "an indexed name is declared only inside a template for",
-                        ),
+                        )
+                        .hint("drop the [index], or declare it inside a `for key in …`"),
                     ),
                     (Some((id, _)), Some(_)) => {
                         self.declare_top(pkg, file, ident, TopKind::Group(vec![id]));
@@ -809,7 +834,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     ident.span,
                     format!("\"{name}\" is declared twice in package {pkg}"),
                 )
-                .note(note),
+                .note(note)
+                .hint("rename one of them, or delete one"),
             );
             return;
         }
@@ -974,7 +1000,7 @@ impl<'p> Resolver<'p, '_> {
         let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
         let pkg = self.file_pkg[&file];
         let names = &self.names[&file];
-        let imported: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
+        let installed_imports: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
         let installs: Vec<&str> = self
             .opts
             .installed
@@ -982,7 +1008,7 @@ impl<'p> Resolver<'p, '_> {
             .filter(|p| {
                 p.shape != PluginShape::Companion
                     && p.leaf() == name
-                    && !imported.contains(p.name.as_str())
+                    && !installed_imports.contains(p.name.as_str())
             })
             .map(|p| p.name.as_str())
             .collect();
@@ -998,14 +1024,14 @@ impl<'p> Resolver<'p, '_> {
         } else if let Some(hint) = member.and_then(std_member_hint) {
             diag = diag.hint(hint);
         } else {
-            let mut candidates: Vec<(&str, Option<String>)> = locals
+            let mut candidates: Vec<(&str, Origin)> = locals
                 .iter()
-                .map(|(local, at)| (*local, Some(self.at(file, *at))))
+                .map(|(local, at)| (*local, Origin::At(self.at(file, *at))))
                 .collect();
             candidates.extend(
                 self.tables[pkg]
                     .iter()
-                    .map(|(top, t)| (*top, Some(self.at(t.file, t.span)))),
+                    .map(|(top, t)| (*top, Origin::At(self.at(t.file, t.span)))),
             );
             let mut imported: Vec<&str> = names
                 .packages
@@ -1014,18 +1040,22 @@ impl<'p> Resolver<'p, '_> {
                 .copied()
                 .collect();
             imported.sort_unstable();
-            candidates.extend(imported.into_iter().map(|n| (n, None)));
-            candidates.extend(STD.iter().chain(&PRELUDE).map(|n| (*n, None)));
+            candidates.extend(imported.into_iter().map(|n| (n, Origin::Visible)));
+            candidates.extend(STD.iter().chain(&PRELUDE).map(|n| (*n, Origin::Visible)));
+            for plugin in self.opts.installed {
+                let unimported = plugin.shape != PluginShape::Companion
+                    && !installed_imports.contains(plugin.name.as_str());
+                if unimported && candidates.iter().all(|(n, _)| *n != plugin.leaf()) {
+                    candidates.push((plugin.leaf(), Origin::Unimported(&plugin.name)));
+                }
+            }
             let spellings: Vec<&str> = candidates.iter().map(|(n, _)| *n).collect();
             if let Some(near) = nearest(name, &spellings) {
-                let at = candidates
+                let (_, origin) = candidates
                     .iter()
                     .find(|(n, _)| *n == near)
-                    .and_then(|(_, at)| at.clone());
-                diag = diag.hint(match at {
-                    Some(at) => format!("did you mean \"{near}\" {at}?"),
-                    None => format!("did you mean \"{near}\"?"),
-                });
+                    .expect("the nearest is a candidate");
+                diag = diag.hint(origin.did_you_mean(near));
             }
         }
         self.push(file, diag);
@@ -1215,7 +1245,8 @@ impl<'p> Resolver<'p, '_> {
                         field.name.span,
                         format!("field \"{name}\" is declared twice"),
                     )
-                    .note(note),
+                    .note(note)
+                    .hint("delete one"),
                 );
                 continue;
             }
@@ -1763,10 +1794,11 @@ impl<'p> Resolver<'p, '_> {
             }
             (
                 format!("cannot assign to loop variable \"{name}\""),
-                Some("copy it into a local with :="),
+                "copy it into a local with :=",
             )
         } else {
-            let fixed = Some("definitions are fixed at load");
+            let fixed = "definitions are fixed at load";
+            let local = "declare a local with := and assign to that";
             match self.lookup(w.file, name) {
                 None => {
                     self.unbound(w, root.span, name, None);
@@ -1776,7 +1808,7 @@ impl<'p> Resolver<'p, '_> {
                 Some(Target::Decl { decl, .. }) => match &decl.value {
                     DeclValue::Const(_) => (
                         format!("cannot assign to constant \"{name}\""),
-                        Some("constants are immutable; copy it into a local with :="),
+                        "constants are immutable; copy it into a local with :=",
                     ),
                     DeclValue::Def(def) => (
                         format!("cannot assign to {} \"{name}\"", def.kind.as_str()),
@@ -1785,7 +1817,7 @@ impl<'p> Resolver<'p, '_> {
                     DeclValue::Proc(_) => (format!("cannot assign to proc \"{name}\""), fixed),
                     DeclValue::Struct(_) => (
                         format!("cannot assign to struct \"{name}\""),
-                        Some("a struct is a type"),
+                        "a struct is a type",
                     ),
                 },
                 Some(Target::Group { .. }) => {
@@ -1793,30 +1825,22 @@ impl<'p> Resolver<'p, '_> {
                 }
                 Some(Target::Package(pkg)) => (
                     format!("cannot assign to a name of package \"{pkg}\""),
-                    None,
+                    local,
                 ),
                 Some(Target::Plugin) => (
                     format!("cannot assign to a name of plugin \"{name}\""),
-                    None,
+                    local,
                 ),
                 Some(Target::Std(ns)) => (
                     format!("cannot assign to a name of std namespace \"{ns}\""),
-                    None,
+                    local,
                 ),
                 Some(Target::Prelude(p)) => {
-                    (format!("cannot assign to prelude function \"{p}\""), None)
+                    (format!("cannot assign to prelude function \"{p}\""), local)
                 }
             }
         };
-        let diag = Diagnostic::error(target.span, message);
-        self.push(
-            w.file,
-            if let Some(hint) = hint {
-                diag.hint(hint)
-            } else {
-                diag
-            },
-        );
+        self.push(w.file, Diagnostic::error(target.span, message).hint(hint));
     }
 
     /// Declares `ident` in the innermost frame as a `role`, after the §2.4, §2.5 and
@@ -1851,7 +1875,8 @@ impl<'p> Resolver<'p, '_> {
                     ident.span,
                     format!("parameter \"{name}\" is declared twice"),
                 )
-                .note(format!("the first is here {at}")),
+                .note(format!("the first is here {at}"))
+                .hint("rename one"),
                 Role::Local => Diagnostic::error(
                     ident.span,
                     format!("\"{name}\" is already declared in this block"),
@@ -1861,6 +1886,7 @@ impl<'p> Resolver<'p, '_> {
                 Role::Loop => {
                     Diagnostic::error(ident.span, format!("\"{name}\" is already declared"))
                         .note(format!("the first is here {at}"))
+                        .hint("rename one")
                 }
             };
             self.push(file, diag);
@@ -2078,6 +2104,29 @@ fn alias_for(install: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+/// Where a did-you-mean candidate for an unknown name comes from, which its hint says.
+enum Origin<'a> {
+    /// A local or top-level name, declared at this `(path:line)`.
+    At(String),
+    /// An import, a std namespace or a prelude function.
+    Visible,
+    /// The leaf of this installed plugin, which the file does not import.
+    Unimported(&'a str),
+}
+
+impl Origin<'_> {
+    /// The hint suggesting `near`, the candidate from here.
+    fn did_you_mean(&self, near: &str) -> String {
+        match self {
+            Origin::At(at) => format!("did you mean \"{near}\" {at}?"),
+            Origin::Visible => format!("did you mean \"{near}\"?"),
+            Origin::Unimported(install) => {
+                format!("did you mean \"{near}\"? add import \"{install}\"")
+            }
+        }
+    }
 }
 
 /// §16.1's hint for a plugin named `name` that the file does not import, any of

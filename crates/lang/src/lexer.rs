@@ -500,6 +500,7 @@ impl<'a> Lexer<'a> {
                 Span::new(start, start + 2),
                 "`#!` is only allowed as the first line of a file",
             )
+            .hint("delete it; only line 1 may start with `#!`")
         } else {
             Diagnostic::error(Span::new(start, start + 1), "`#` does not start a comment")
                 .hint("use `//`")
@@ -572,10 +573,10 @@ impl<'a> Lexer<'a> {
             self.pos = end + 1;
         };
         if segments.is_empty() {
-            self.diags.push(Diagnostic::error(
-                Span::new(start, start + 1),
-                "a `$` line needs a command",
-            ));
+            self.diags.push(
+                Diagnostic::error(Span::new(start, start + 1), "a `$` line needs a command")
+                    .hint("write the command after `$`, as in `$ make test`"),
+            );
         }
         self.tokens.push(Token {
             kind: TokenKind::Shell(segments),
@@ -716,10 +717,10 @@ impl<'a> Lexer<'a> {
         let n = fence.end - fence.start;
         self.pos = fence.end;
         if self.interp {
-            self.diags.push(Diagnostic::error(
-                fence,
-                "a backtick string cannot appear inside `#{...}`",
-            ));
+            self.diags.push(
+                Diagnostic::error(fence, "a backtick string cannot appear inside `#{...}`")
+                    .hint("bind the text to a local first, then interpolate the local"),
+            );
             self.push(TokenKind::Invalid, start);
             return;
         }
@@ -809,6 +810,7 @@ impl<'a> Lexer<'a> {
                         Span::new(line.start, line.start + lead + first),
                         "line indented less than its closing fence",
                     )
+                    .hint("indent it at least as far as the closing fence")
                     .note_at(
                         "the closing fence's indentation is stripped from every line",
                         closer,
@@ -1016,7 +1018,22 @@ impl<'a> Lexer<'a> {
                     '?' => Diagnostic::error(span, "unexpected `?`")
                         .hint("`??` gives a default for an absent value"),
                     '&' => Diagnostic::error(span, "unexpected `&`").hint("`&&` is logical and"),
-                    c => Diagnostic::error(span, format!("unexpected character `{c}`")),
+                    '\'' => {
+                        // A single-quoted string is one invalid token to its closing `'` on
+                        // the line, so its text raises nothing more.
+                        let line = &self.src[self.pos..self.line_end(self.pos)];
+                        let text = match line.find('\'') {
+                            Some(close) => {
+                                self.pos += close + 1;
+                                line[..close].replace('"', "\\\"")
+                            }
+                            None => "...".to_string(),
+                        };
+                        Diagnostic::error(Span::new(start, self.pos), "unexpected character `'`")
+                            .hint(format!("strings are written in double quotes: \"{text}\""))
+                    }
+                    c => Diagnostic::error(span, format!("unexpected character `{c}`"))
+                        .hint("delete it"),
                 };
                 self.diags.push(diag);
                 self.push(TokenKind::Invalid, start);

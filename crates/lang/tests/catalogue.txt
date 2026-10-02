@@ -1,0 +1,748 @@
+== lexer/continuation ==
+daemon.afkd:1:11: error: `\` continues a line only on a `$` line
+X :: (1 + \
+          ^
+  hint: wrap an expression that spans lines in parentheses
+== lexer/shebang_off_line_one ==
+daemon.afkd:2:1: error: `#!` is only allowed as the first line of a file
+#!/bin/sh
+^^
+  hint: delete it; only line 1 may start with `#!`
+== lexer/hash_comment ==
+daemon.afkd:1:1: error: `#` does not start a comment
+# a v1 comment
+^
+  hint: use `//`
+== lexer/unterminated_block_comment ==
+daemon.afkd:2:1: error: unterminated block comment
+/* never closed
+^^
+  hint: close it with `*/`; block comments nest, so every `/*` needs one
+== lexer/dollar_mid_line ==
+daemon.afkd:2:13: error: a `$` line must start its own line
+  if true { $ make }
+            ^
+  hint: put the command on a line of its own; after `$`, `//`, `;` and `}` are the shell's
+== lexer/dollar_without_command ==
+daemon.afkd:2:3: error: a `$` line needs a command
+  $
+  ^
+  hint: write the command after `$`, as in `$ make test`
+== lexer/unterminated_interpolation ==
+daemon.afkd:1:10: error: unterminated interpolation
+X :: "媒体 #{Y"
+           ^^
+  hint: close it with `}` on the same line; `##{` writes a literal `#{`
+== lexer/unknown_escape ==
+daemon.afkd:1:10: error: unknown escape `\q`
+X :: "tab\q"
+         ^^
+  hint: the escapes are `\"`, `\\`, `\n` and `\t`
+== lexer/unterminated_string ==
+daemon.afkd:1:6: error: unterminated string
+X :: "媒体 never closed
+     ^^^^^^^^^^^^^^^^^^
+  hint: a "..." string ends on its own line; use a backtick string for multi-line text
+== lexer/backtick_in_interpolation ==
+daemon.afkd:1:11: error: a backtick string cannot appear inside `#{...}`
+X :: "a #{`b`}"
+          ^
+  hint: bind the text to a local first, then interpolate the local
+daemon.afkd:1:12: error: unexpected `b` in interpolation
+X :: "a #{`b`}"
+           ^
+  hint: an interpolation holds one expression
+daemon.afkd:1:13: error: a backtick string cannot appear inside `#{...}`
+X :: "a #{`b`}"
+            ^
+  hint: bind the text to a local first, then interpolate the local
+== lexer/one_line_backtick ==
+daemon.afkd:1:6: error: a backtick string cannot open and close on one line
+X :: `日本`
+     ^^^^^^
+  hint: use "..." for one line of text
+== lexer/opener_not_ending_its_line ==
+daemon.afkd:1:7: error: an opening fence must end its line
+X :: `review
+      ^^^^^^
+  hint: start the text on the next line
+== lexer/unterminated_backtick ==
+daemon.afkd:1:6: error: unterminated backtick string
+X :: `
+     ^
+  hint: close it with a line holding exactly 1 backtick
+== lexer/under_indented_line ==
+daemon.afkd:3:1: error: line indented less than its closing fence
+  two
+^^^
+  hint: indent it at least as far as the closing fence
+  note: the closing fence's indentation is stripped from every line (daemon.afkd:4)
+== lexer/invalid_int ==
+daemon.afkd:1:6: error: invalid number `1__000`
+X :: 1__000
+     ^^^^^^
+  hint: `_` goes between two digits, as in `1_000`
+== lexer/int_too_large ==
+daemon.afkd:1:6: error: invalid number `9223372036854775808`
+X :: 9223372036854775808
+     ^^^^^^^^^^^^^^^^^^^
+  hint: the largest integer is 9223372036854775807
+== lexer/hex ==
+daemon.afkd:1:6: error: invalid number `0x1f`
+X :: 0x1f
+     ^^^^
+  hint: numbers are decimal; there is no hex
+== lexer/float_without_fraction ==
+daemon.afkd:1:6: error: invalid number `1.`
+X :: 1.
+     ^^
+  hint: write `1.0`
+== lexer/float_exponent ==
+daemon.afkd:1:6: error: invalid number `1.0e5`
+X :: 1.0e5
+     ^^^^^
+  hint: a float is digits, `.` and digits, as in `1.5`; there is no exponent
+== lexer/invalid_duration ==
+daemon.afkd:1:6: error: invalid duration `5d`
+X :: 5d
+     ^^
+  hint: unknown unit `d`; a duration's unit is `ms`, `s`, `m` or `h`
+== lexer/invalid_identifier ==
+daemon.afkd:1:1: error: invalid identifier `café`
+café :: 1
+^^^^
+  hint: an identifier is ASCII letters, digits and `_`
+== lexer/dot_dot ==
+daemon.afkd:1:8: error: `..` is not an operator
+X :: 2m..3m
+       ^^
+  hint: a jitter range is `2m to 3m`; `..<` is the loop range
+== lexer/question_mark ==
+daemon.afkd:3:8: error: unexpected `?`
+X :: A ? B
+       ^
+  hint: `??` gives a default for an absent value
+== lexer/ampersand ==
+daemon.afkd:3:8: error: unexpected `&`
+X :: A & B
+       ^
+  hint: `&&` is logical and
+== lexer/single_quote ==
+daemon.afkd:1:9: error: unexpected character `'`
+NAME :: 'kanban'
+        ^^^^^^^^
+  hint: strings are written in double quotes: "kanban"
+== lexer/other_character ==
+daemon.afkd:1:8: error: unexpected character `@`
+X :: 1 @ 2
+       ^
+  hint: delete it
+== parser/settings_file_holds_no_code ==
+plugins/@test/notes.afkd:1:7: error: a settings file holds no code
+notify() {
+      ^^^^
+  hint: code lives in the config tree's services; this file takes `key value` settings
+== parser/settings_file_has_no_imports ==
+plugins/@test/notes.afkd:1:1: error: a settings file has no imports
+import "shared"
+^^^^^^
+  hint: `top.afkd` and plugin config files hold settings only
+== parser/settings_file_declares_nothing ==
+plugins/@test/notes.afkd:1:1: error: a settings file declares nothing
+X :: 1
+^
+  hint: write `key value`
+== parser/range_out_of_place ==
+daemon.afkd:1:7: error: unexpected `..<`
+X :: 0..<3
+      ^^^
+  hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
+== parser/jitter_out_of_place ==
+daemon.afkd:1:9: error: unexpected `to`
+X :: 1m to 2m
+        ^^
+  hint: `to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`
+== parser/single_pipe ==
+daemon.afkd:2:14: error: unexpected `|`
+  ready := a | b
+             ^
+  hint: `||` is logical or; a single `|` only separates a choice type's strings
+== parser/expected ==
+daemon.afkd:1:9: error: expected an expression, found a line break
+X :: 1 +
+        ^
+== parser/eq_at_top_level ==
+daemon.afkd:1:6: error: expected `::` after `REPO`, found `=`
+REPO = "/srv/媒体"
+     ^
+  hint: a top-level name is declared with `::`: REPO :: …
+== parser/reserved_word_as_parameter ==
+daemon.afkd:1:12: error: expected a parameter name, found `if`
+go :: proc(if: int) {
+           ^^
+  hint: `if` is a reserved word; pick another name
+== parser/reserved_word_at_top_level ==
+daemon.afkd:1:1: error: expected a declaration, found `to`
+to :: 1
+^^
+  hint: `to` is a reserved word; pick another name
+== parser/unmatched ==
+daemon.afkd:1:1: error: unmatched `}`
+}
+^
+  hint: nothing before it opens it: delete it, or add the `{` it closes
+== parser/missing_semicolon ==
+daemon.afkd:1:38: error: missing `;` between two settings on one line
+site :: agent(claude) { model "opus" effort high }
+                                     ^^^^^^
+  hint: separate them with `;`, or put each on its own line
+== parser/unclosed ==
+daemon.afkd:1:6: error: unclosed `[`
+X :: [1, 2
+     ^
+  hint: close it with `]`
+== parser/nesting_too_deep ==
+daemon.afkd:1:134: error: nesting too deep
+X :: ---------------------------------------------------------------------------------------------------------------------------------1
+                                                                                                                                     ^
+  hint: brackets, blocks, bodies and operator chains nest at most 128 deep
+== parser/import_after_a_declaration ==
+daemon.afkd:2:1: error: imports come before any declaration
+import "shared"
+^^^^^^
+  hint: move it up, before the first declaration
+== parser/package_line ==
+daemon.afkd:1:1: error: a file's package is its directory; delete this line
+package main
+^^^^^^^^^^^^
+  hint: without it, the file goes on with `X :: 1` (daemon.afkd:2)
+== parser/empty_import_path ==
+daemon.afkd:1:8: error: an import path is empty
+import ""
+       ^^
+  hint: name a directory under the config root, as in import "shared"
+== parser/interpolated_import_path ==
+daemon.afkd:1:8: error: an import path is a plain string
+import "#{X}"
+       ^^^^^^
+  hint: an import names a package or plugin; it cannot interpolate
+== parser/renamed_package_import ==
+daemon.afkd:1:17: error: a package import cannot be renamed
+import "shared" as s
+                ^^^^
+  hint: a package's name is its directory's; `as` renames a plugin import, `import "@scope/name" as x`
+== parser/parameter_without_type ==
+daemon.afkd:1:12: error: parameter `path` needs a type or a default
+go :: proc(path) {
+           ^^^^
+  hint: write `path: T`, `path := default` or `path: T = default`
+== parser/struct_without_fields ==
+daemon.afkd:1:9: error: a struct declares at least one field
+Repo :: struct {}
+        ^^^^^^^^^
+  hint: write its fields: `Name :: struct { field: type, … }`
+== parser/struct_field_default ==
+daemon.afkd:1:30: error: struct fields have no defaults
+Repo :: struct { url: string = "x" }
+                             ^^^^^
+  hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
+== parser/interpolated_choice ==
+daemon.afkd:2:21: error: a choice is a plain string
+go :: proc(m: "a" | "#{X}") {
+                    ^^^^^^
+  hint: list the strings the type allows; they cannot interpolate
+== parser/lowercase_builtin_type ==
+daemon.afkd:1:15: error: unknown type `agent`
+go :: proc(a: agent) {
+              ^^^^^
+  hint: built-in types live in afkd: write `afkd.Agent`; an agent's kind is not part of its type
+== parser/daemon_in_template_for ==
+daemon.afkd:2:3: error: a template `for` holds only declarations
+  daemon {
+  ^^^^^^
+  hint: move the `daemon` block out of the `for`
+== parser/for_binds_three ==
+daemon.afkd:2:13: error: a `for` binds one or two names
+  for a, b, c in [1] {
+            ^
+  hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
+== parser/setting_without_value ==
+daemon.afkd:2:3: error: setting `model` has no value
+  model
+  ^^^^^
+  hint: write `model value` or `model { ... }`
+== parser/fail_without_string ==
+daemon.afkd:2:8: error: `fail` takes a string
+  fail 1
+       ^
+  hint: interpolate a value into the reason: `fail "#{reason}"`
+== parser/else_without_if ==
+daemon.afkd:2:3: error: `else` without `if`
+  else {
+  ^^^^
+  hint: `else` follows an `if` block's `}` on the same line
+== parser/colon_eq_into_a_field ==
+daemon.afkd:3:3: error: `:=` declares a plain name
+  m.a := 2
+  ^^^
+  hint: assign into a field or index with `=`
+== parser/assign_to_a_call ==
+daemon.afkd:2:3: error: cannot assign to this expression
+  len("a") = 2
+  ^^^^^^^^
+  hint: assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`
+== parser/else_on_the_next_line ==
+daemon.afkd:4:3: error: `else` must follow `}` on the same line
+  else {
+  ^^^^
+  hint: write `} else {`
+== parser/parallel_argument ==
+daemon.afkd:2:11: error: `parallel` takes only `max=N`
+  parallel(limit=2) {
+          ^^^^^^^^^
+  hint: `parallel(max=2) { ... }` runs at most two branches at once
+== parser/chained_comparison ==
+daemon.afkd:1:6: error: comparisons do not chain
+X :: 1 < 2 < 3
+     ^^^^^^^^^
+  hint: join them with `&&`: `a < b && b < c`
+== parser/bare_fraction ==
+daemon.afkd:1:6: error: invalid number `.5`
+X :: .5
+     ^^
+  hint: write `0.5`
+== parser/missing_comma ==
+daemon.afkd:1:9: error: missing `,` between list items
+X :: [1 2]
+        ^
+  hint: separate list items with `,`
+== parser/missing_trailing_comma ==
+daemon.afkd:3:4: error: missing trailing `,` in a multi-line list
+  2
+   ^
+  hint: a list spanning lines ends every item with `,`, the last one included
+== parser/trailing_comma_on_one_line ==
+daemon.afkd:1:11: error: trailing `,` in a one-line list
+X :: [1, 2,]
+          ^
+  hint: drop it; only a list spanning lines ends in `,`
+== parser/interpolated_map_key ==
+daemon.afkd:2:7: error: a map key cannot interpolate
+X :: {"#{K}": 1}
+      ^^^^^^
+  hint: keys are literal; set a computed key with `m[key] = value`
+== parser/empty_interpolation ==
+daemon.afkd:1:7: error: empty interpolation
+X :: "#{}"
+      ^^^
+  hint: put the value to insert between the braces: `#{name}`
+== parser/two_expressions_in_an_interpolation ==
+daemon.afkd:3:11: error: unexpected `B` in interpolation
+X :: "#{A B}"
+          ^
+  hint: an interpolation holds one expression
+== package/not_utf8 ==
+apps/bad.afkd:1:1: error: the file is not UTF-8 text
+
+^
+  hint: save it as UTF-8
+== package/missing_directory_near ==
+daemon.afkd:1:8: error: no package directory "sharde" under the config root
+import "sharde"
+       ^^^^^^^^
+  hint: did you mean import "shared"?
+  note: importable directories: shared
+== package/missing_directory ==
+daemon.afkd:1:8: error: no package directory "nothing" under the config root
+import "nothing"
+       ^^^^^^^^^
+  hint: create the directory, or import one the note lists
+  note: importable directories: shared
+== package/no_afkd_file ==
+daemon.afkd:1:8: error: "empty/" holds no .afkd file, so it is not a package
+import "empty"
+       ^^^^^^^
+  hint: add a .afkd file to it, or import a directory the note lists
+  note: importable directories: shared
+== package/two_packages_one_name ==
+daemon.afkd:2:8: error: two packages named "tools": a/tools/ and b/tools/
+import "b/tools"
+       ^^^^^^^^^
+  note: a/tools/ is loaded first (daemon.afkd:1)
+  hint: identities are package.name, so no two loaded packages may share a name: rename one directory
+== package/conf_pack_and_directory_one_name ==
+daemon.afkd:2:8: error: two packages named "tools": tools/ and plugins/@local/tools/
+import "@local/tools"
+       ^^^^^^^^^^^^^^
+  note: tools/ is loaded first (daemon.afkd:1)
+  note: "@local/tools" is a conf pack, and its package is its leaf
+  hint: identities are package.name, so no two loaded packages may share a name: rename the directory
+daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
+import "@local/tools"
+       ^^^^^^^^^^^^^^
+  note: the package import is here (daemon.afkd:1)
+  hint: import it under another name: import "@local/tools" as local_tools
+== package/two_conf_packs_one_leaf ==
+daemon.afkd:2:8: error: two packages named "tools": plugins/@local/tools/ and plugins/@acme/tools/
+import "@acme/tools"
+       ^^^^^^^^^^^^^
+  note: plugins/@local/tools/ is loaded first (daemon.afkd:1)
+  note: "@local/tools" is a conf pack, and its package is its leaf
+  note: "@acme/tools" is a conf pack, and its package is its leaf
+  hint: two conf packs sharing a leaf cannot both be imported
+daemon.afkd:2:8: error: two plugins imported in this file are both named tools
+import "@acme/tools"
+       ^^^^^^^^^^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: rename all but one with as, as in import "@acme/tools" as acme_tools
+== package/conf_pack_named_main ==
+daemon.afkd:1:8: error: two packages named "main": ./ and plugins/@local/main/
+import "@local/main"
+       ^^^^^^^^^^^^^
+  note: ./ is package main, the entry file's directory
+  note: "@local/main" is a conf pack, and its package is its leaf
+  hint: a conf pack whose leaf is main cannot be imported
+== package/plugin_not_installed_near ==
+daemon.afkd:1:8: error: plugin "@test/kanbn" is not installed
+import "@test/kanbn"
+       ^^^^^^^^^^^^^
+  hint: did you mean import "@test/kanban"?
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+== package/plugin_not_installed ==
+daemon.afkd:1:8: error: plugin "@test/kanban" is not installed
+import "@test/kanban"
+       ^^^^^^^^^^^^^^
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+== package/companion_import ==
+daemon.afkd:1:8: error: companion plugin "@examples/web_ui" cannot be imported
+import "@examples/web_ui"
+       ^^^^^^^^^^^^^^^^^^
+  hint: a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afkd
+== package/self_import ==
+apps/x.afkd:1:8: error: import cycle: apps -> apps
+import "apps"
+       ^^^^^^
+  hint: a package sees its own names without importing itself
+== package/import_cycle ==
+shared/x.afkd:1:8: error: import cycle: apps -> shared -> apps
+import "apps"
+       ^^^^^^
+  hint: move what the packages share into one that each of them imports
+== package/daemon_outside_main ==
+apps/x.afkd:1:1: error: a `daemon` block belongs in package main
+daemon {
+^^^^^^
+  hint: move it into a file of the entry file's directory
+== package/two_daemon_blocks ==
+daemon.afkd:3:1: error: only one `daemon` block
+daemon {
+^^^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: merge their settings into one block
+== package/ignored_plugin_config ==
+plugins/@test/kanban.afkd:1:1: warning: @test/kanban is a provider plugin, which reads no config file, so this file is ignored
+
+^
+  hint: its settings go in the services and agents of its kinds
+== package/path_goes_up ==
+daemon.afkd:1:8: error: an import path cannot go up with ".."
+import "../shared"
+       ^^^^^^^^^^^
+  hint: import paths start at the config root, whichever file imports them
+== package/absolute_path ==
+daemon.afkd:1:8: error: an import path is relative to the config root
+import "/srv/shared"
+       ^^^^^^^^^^^^^
+  hint: write import "srv/shared"
+== package/trailing_slash ==
+daemon.afkd:1:8: error: an import path has no trailing "/"
+import "shared/"
+       ^^^^^^^^^
+  hint: write import "shared"
+== package/dot_segment ==
+daemon.afkd:1:8: error: an import path has no empty or "." segments
+import "./shared"
+       ^^^^^^^^^^
+  hint: write import "shared"
+== package/empty_segment ==
+daemon.afkd:1:8: error: an import path has no empty or "." segments
+import "a//shared"
+       ^^^^^^^^^^^
+  hint: write import "a/shared"
+== package/into_plugins ==
+daemon.afkd:1:8: error: plugins/ holds installed plugins, not packages
+import "plugins/@test/kanban"
+       ^^^^^^^^^^^^^^^^^^^^^^
+  hint: import a plugin by its name: import "@test/kanban"
+== package/import_main ==
+daemon.afkd:1:8: error: `main` cannot be imported
+import "main"
+       ^^^^^^
+  hint: package main is the entry file's directory; move what others need into a package of its own
+== package/directory_not_lower_snake ==
+daemon.afkd:1:8: error: directory "My-Tools/" cannot be a package: "My-Tools" is not a lower_snake name
+import "My-Tools"
+       ^^^^^^^^^^
+  hint: rename the directory to "my_tools"
+== package/directory_reserved ==
+daemon.afkd:1:8: error: directory "queue/" cannot be a package: "queue" is a reserved word
+import "queue"
+       ^^^^^^^
+  hint: rename the directory
+== resolve/reserved_name ==
+daemon.afkd:2:3: error: "sh" is a reserved word and cannot be a name
+  sh := 1
+  ^^
+  hint: pick another name
+== resolve/afkd_as_a_name ==
+daemon.afkd:2:3: error: "afkd" is a reserved word and cannot be a name
+  afkd := 1
+  ^^^^
+  hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; pick another name
+== resolve/discard_declared ==
+daemon.afkd:1:1: error: "_" discards a value and binds only in a for
+_ :: 1
+^
+  hint: give it a name; _ only discards a for binding
+== resolve/discard_read ==
+daemon.afkd:3:14: error: "_" cannot be read
+    $ echo #{_}
+             ^
+  hint: bind a name in the for to use the value
+== resolve/package_imported_twice ==
+daemon.afkd:2:8: error: package "shared" is imported twice in this file
+import "shared"
+       ^^^^^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: delete this import
+== resolve/plugin_imported_twice ==
+daemon.afkd:2:8: error: "@test/kanban" is imported twice in this file
+import "@test/kanban"
+       ^^^^^^^^^^^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: delete this import
+== resolve/plugin_named_afkd ==
+daemon.afkd:1:8: error: no plugin may be named afkd: afkd is reserved
+import "@acme/afkd"
+       ^^^^^^^^^^^^
+  hint: afkd holds the built-in types
+== resolve/as_without_a_clash ==
+daemon.afkd:1:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
+import "@test/kanban" as board
+                         ^^^^^
+  hint: drop "as board" and use it as kanban
+== resolve/plugin_named_like_std ==
+daemon.afkd:1:8: error: plugin name "git" is a std namespace
+import "@test/git"
+       ^^^^^^^^^^^
+  hint: import it under another name: import "@test/git" as test_git
+== resolve/plugin_named_like_a_package ==
+daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
+import "@test/tools"
+       ^^^^^^^^^^^^^
+  note: the package import is here (daemon.afkd:1)
+  hint: import it under another name: import "@test/tools" as test_tools
+== resolve/two_plugins_one_name ==
+daemon.afkd:2:8: error: two plugins imported in this file are both named kanban
+import "@acme/kanban"
+       ^^^^^^^^^^^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
+== resolve/top_level_named_like_a_package ==
+daemon.afkd:1:8: error: "shared" is both a top-level name of package main and a name imported in this file
+import "shared"
+       ^^^^^^^^
+  note: the declaration is here (daemon.afkd:3)
+  hint: rename the declaration; a package import cannot be renamed
+== resolve/top_level_named_like_a_plugin ==
+daemon.afkd:1:26: error: "board" is both a top-level name of package main and a name imported in this file
+import "@test/kanban" as board
+                         ^^^^^
+  note: the declaration is here (daemon.afkd:4)
+  hint: rename the declaration, or import the plugin under another name: import "@test/kanban" as test_kanban
+== resolve/struct_in_template_for ==
+daemon.afkd:2:3: error: a struct is declared at the top level, not in a template for
+  Repo :: struct { url: string }
+  ^^^^
+  hint: move it out of the for: a struct is a type, and has one name
+== resolve/indexed_outside_for ==
+daemon.afkd:1:1: error: an indexed name is declared only inside a template for
+PORTS["api"] :: 8080
+^^^^^^^^^^^^
+  hint: drop the [index], or declare it inside a `for key in …`
+== resolve/unindexed_in_template_for ==
+daemon.afkd:2:3: error: a template for declares only indexed names
+  site :: queue
+  ^^^^
+  hint: write site[k] :: …
+== resolve/declared_twice ==
+apps/b.afkd:2:1: error: "REPO" is declared twice in package apps
+REPO :: "/srv/b"
+^^^^
+  note: first declared here (apps/a.afkd:1)
+  hint: rename one of them, or delete one
+== resolve/unknown_name_near ==
+daemon.afkd:2:6: error: unknown name "BUILDR"
+X :: BUILDR
+     ^^^^^^
+  hint: did you mean "BUILDER" (daemon.afkd:1)?
+== resolve/unknown_name ==
+daemon.afkd:1:6: error: unknown name "nope"
+X :: nope
+     ^^^^
+== resolve/unknown_name_near_an_unimported_plugin ==
+daemon.afkd:2:3: error: unknown name "kanbn"
+  kanbn.comment("媒体")
+  ^^^^^
+  hint: did you mean "kanban"? add import "@test/kanban"
+== resolve/unknown_name_of_an_unimported_plugin ==
+daemon.afkd:2:3: error: unknown name "kanban"
+  kanban.comment("媒体")
+  ^^^^^^
+  hint: no plugin named kanban is imported in this file: add import "@test/kanban"
+== resolve/unknown_name_of_an_unimported_package ==
+daemon.afkd:3:6: error: unknown name "shared"
+X :: shared.Y
+     ^^^^^^
+  hint: package shared is not imported in this file: add import "shared"
+== resolve/own_package_qualified ==
+apps/a.afkd:2:6: error: unknown name "apps"
+X :: apps.Y
+     ^^^^
+  hint: apps is this file's own package: use its names without the package
+== resolve/unknown_name_of_a_std_function ==
+daemon.afkd:2:3: error: unknown name "svc"
+  svc.stop()
+  ^^^
+  hint: did you mean "daemon.stop()"?
+== resolve/unknown_package_member ==
+daemon.afkd:3:13: error: package shared has no name "REPOO"
+X :: shared.REPOO
+            ^^^^^
+  hint: did you mean "REPO" (shared/q.afkd:1)?
+== resolve/unknown_expansion ==
+daemon.afkd:4:12: error: sites has no expansion "blgo"
+X :: sites.blgo
+           ^^^^
+  hint: did you mean "blog"?
+== resolve/package_as_a_value ==
+daemon.afkd:3:6: error: package shared is not a value
+X :: shared
+     ^^^^^^
+  hint: name one of its members, as in shared.<name>
+== resolve/env_not_set ==
+daemon.afkd:1:6: error: environment variable HOME_DIR is not set
+X :: env.HOME_DIR
+     ^^^^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.HOME_DIR ?? "…"
+== resolve/env_empty ==
+daemon.afkd:1:6: error: environment variable HOME_DIR is empty
+X :: env.HOME_DIR
+     ^^^^^^^^^^^^
+  hint: set it in the daemon's environment, or give a default: env.HOME_DIR ?? "…"
+== resolve/field_declared_twice ==
+daemon.afkd:1:31: error: field "url" is declared twice
+Repo :: struct { url: string, url: string }
+                              ^^^
+  note: the first is here (daemon.afkd:1)
+  hint: delete one
+== resolve/local_only_type_as_a_parameter ==
+daemon.afkd:1:15: error: afkd.Result cannot be a parameter or return type
+go :: proc(r: afkd.Result) {
+              ^^^^^^^^^^^
+  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+== resolve/primitive_literal ==
+daemon.afkd:1:6: error: int is not a struct
+X :: int{ a: 1 }
+     ^^^
+  hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
+== resolve/unknown_type ==
+daemon.afkd:1:15: error: unknown type "Rpo"
+go :: proc(r: Rpo) {
+              ^^^
+  hint: did you mean "Repo"?
+== resolve/scratch_dir_listed ==
+daemon.afkd:2:27: warning: the run's scratch dir is bound automatically
+  read_write [ "/srv/リポ", run.scratch_dir ]
+                            ^^^^^^^^^^^^^^^
+  hint: remove it: every sandbox binds the run's scratch dir read-write
+== resolve/assign_to_a_constant ==
+daemon.afkd:3:3: error: cannot assign to constant "X"
+  X = 2
+  ^
+  hint: constants are immutable; copy it into a local with :=
+== resolve/assign_to_a_std_namespace ==
+daemon.afkd:2:3: error: cannot assign to a name of std namespace "fs"
+  fs = 2
+  ^^
+  hint: declare a local with := and assign to that
+== resolve/parameter_declared_twice ==
+daemon.afkd:1:26: error: parameter "path" is declared twice
+go :: proc(path: string, path: string) {
+                         ^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: rename one
+== resolve/local_declared_twice ==
+daemon.afkd:3:3: error: "a" is already declared in this block
+  a := 2
+  ^
+  note: the first is here (daemon.afkd:2)
+  hint: use `=` to reassign
+== resolve/loop_variable_twice ==
+daemon.afkd:2:12: error: "key" is already declared
+  for key, key in {a: 1} {
+           ^^^
+  note: the first is here (daemon.afkd:2)
+  hint: rename one
+== resolve/shadowing ==
+daemon.afkd:3:5: error: "path" is already declared
+    path := "x"
+    ^^^^
+  note: the parameter path is here (daemon.afkd:1)
+  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+== resolve/unknown_kind ==
+daemon.afkd:1:17: error: unknown service kind "manul"
+site :: service(manul) {
+                ^^^^^
+  hint: did you mean "manual"?
+== resolve/struct_as_a_value ==
+daemon.afkd:2:6: error: struct "Repo" is a type, not a value
+X :: Repo
+     ^^^^
+  hint: build one with Repo{ … }
+== resolve/run_in_code ==
+daemon.afkd:2:12: error: unknown name "run"
+  $ echo #{run.id}
+           ^^^
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
+== resolve/run_at_load ==
+daemon.afkd:1:6: error: unknown name "run"
+X :: run.id
+     ^^^
+  hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
+== resolve/self_outside_a_slot ==
+daemon.afkd:1:6: error: self is valid only in a service's own slots
+X :: self
+     ^^^^
+  hint: name the service instead
+== resolve/case_only_top_level ==
+daemon.afkd:2:1: error: "Repo" and "REPO" differ only in case
+Repo :: struct { url: string }
+^^^^
+  note: "REPO" is declared here (daemon.afkd:1)
+  hint: names are case-sensitive but must not differ only in case; rename one
+== naming/constant ==
+daemon.afkd:1:1: error: constant "Repo_Path" is not UPPER_SNAKE
+Repo_Path :: "/srv"
+^^^^^^^^^
+  hint: rename it to "REPO_PATH"
+== naming/type ==
+daemon.afkd:1:1: error: struct "repo" is not Ada_Case
+repo :: struct { url: string }
+^^^^
+  hint: rename it to "Repo"
+== naming/lower_snake ==
+daemon.afkd:1:1: error: proc "Go" is not lower_snake
+Go :: proc() {
+^^
+  hint: rename it to "go"

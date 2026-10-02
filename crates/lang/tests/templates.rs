@@ -230,6 +230,7 @@ daemon.afkd:7:5: error: a template for declares only indexed names
 daemon.afkd:10:1: error: an indexed name is declared only inside a template for
 top["x"] :: queue
 ^^^^^^^^
+  hint: drop the [index], or declare it inside a `for key in …`
 "#,
     );
 }

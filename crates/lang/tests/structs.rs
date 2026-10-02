@@ -159,6 +159,7 @@ apps/repos.afkd:9:3: error: field "path" is declared twice
   path:   string,
   ^^^^
   note: the first is here (apps/repos.afkd:7)
+  hint: delete one
 apps/repos.afkd:19:3: error: a struct is declared at the top level, not in a template for
   Tpl[name] :: struct { x: int }
   ^^^^^^^^^

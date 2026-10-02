@@ -4,9 +4,9 @@
 
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
-    BootstrapError, CardRow, DefaultConfigPathError, FmtFault, InstallReport, PluginUpdate,
-    PluginVerbError, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport, RunsReport,
-    ServiceDescription, StatusReport, TraceReadError, UninstallReport, UnpackReport,
+    BootstrapError, CardLine, CardRow, DefaultConfigPathError, FmtFault, InstallReport,
+    PluginUpdate, PluginVerbError, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport,
+    RunsReport, ServiceDescription, StatusReport, TraceReadError, UninstallReport, UnpackReport,
     UnpackSkillsError, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
@@ -646,11 +646,24 @@ pub(crate) fn fmt_fault(path: &str, fault: &FmtFault) {
 
 /// The exact text [`fmt_fault`] writes, split out so a unit test pins the wording without
 /// capturing process stderr (the [`control_usage_line`] idiom). A syntax error is its §18.1
-/// diagnostics, each already ending in a newline, and nothing else; any other fault is one
-/// `afkd fmt: <path>: <reason>` line, ADR-0074's verb-named idiom.
+/// diagnostics, each already ending in a newline, and nothing else; past
+/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE), the rest collapse into one line,
+/// as on the `validate` card. Any other fault is one `afkd fmt: <path>: <reason>` line,
+/// ADR-0074's verb-named idiom.
 pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
     match fault {
-        FmtFault::Syntax(diagnostics) => diagnostics.clone(),
+        FmtFault::Syntax(diagnostics) => {
+            let mut lines: Vec<String> = diagnostics
+                .iter()
+                .take(afkd_app::MAX_ERRORS_PER_FILE)
+                .cloned()
+                .collect();
+            let more = diagnostics.len().saturating_sub(lines.len());
+            if more > 0 {
+                lines.push(afkd_app::more_errors_line(path, more) + "\n");
+            }
+            lines
+        }
         _ => vec![format!("afkd fmt: {path}: {fault}\n")],
     }
 }
@@ -801,10 +814,14 @@ pub(crate) fn validate_card(card: &ValidateCard, json: bool) {
 /// The shared `location` / `body` column widths across the mixed set, in **terminal
 /// columns** — the unit [`pad_to`] then pads to. A service name quoted into a body (or a
 /// CJK path in a location) may be wide, and a `char` count would under-measure it and
-/// ragged the shared `→` column. A v2 row is its own block and takes no column, so it
-/// widens none.
-fn card_widths(rows: &[CardRow]) -> (usize, usize) {
-    let columned = || rows.iter().filter(|r| r.block.is_empty());
+/// ragged the shared `→` column.
+fn card_widths(lines: &[CardLine<'_>]) -> (usize, usize) {
+    let columned = || {
+        lines.iter().filter_map(|line| match line {
+            CardLine::Row(row) if row.block.is_empty() => Some(*row),
+            _ => None,
+        })
+    };
     let w1 = columned().map(|r| r.loc.width()).max().unwrap_or(0);
     let w2 = columned().map(|r| r.body.width()).max().unwrap_or(0);
     (w1, w2)
@@ -825,9 +842,14 @@ pub(crate) fn findings_rows(
     root: &str,
 ) -> Vec<String> {
     let rows = afkd_app::card_rows(errors, warnings, root);
-    let (w1, w2) = card_widths(&rows);
-    rows.iter()
-        .map(|r| format!("  {}{}", r.glyph, row_tail(r, w1, w2)))
+    let lines = afkd_app::card_lines(&rows);
+    let (w1, w2) = card_widths(&lines);
+    lines
+        .into_iter()
+        .map(|line| match line {
+            CardLine::Row(r) => format!("  {}{}", r.glyph, row_tail(r, w1, w2)),
+            CardLine::More { file, more } => afkd_app::more_errors_line(file, more),
+        })
         .collect()
 }
 
@@ -892,16 +914,23 @@ fn write_severity_line(out: &mut dyn WriteColor, line: &str) -> io::Result<()> {
 /// warnings-only config gets the same aligned, source-sorted block minus the `✗` rows.
 ///
 /// A v2 row writes its §18.1 block in its place, uncoloured and unindented, exactly as the
-/// config language renders it.
+/// config language renders it. A file's errors past the first
+/// [`MAX_ERRORS_PER_FILE`](afkd_app::MAX_ERRORS_PER_FILE) collapse into one plain
+/// `... and N more in <file>` line after its last row ([`afkd_app::card_lines`]).
 fn write_findings_card(out: &mut dyn WriteColor, rows: &[CardRow]) -> io::Result<()> {
-    let (w1, w2) = card_widths(rows);
-    for row in rows {
-        if !row.block.is_empty() {
-            write!(out, "{}", row.block)?;
-            continue;
+    let lines = afkd_app::card_lines(rows);
+    let (w1, w2) = card_widths(&lines);
+    for line in lines {
+        match line {
+            CardLine::Row(row) if !row.block.is_empty() => write!(out, "{}", row.block)?,
+            CardLine::Row(row) => {
+                let line = format!("  {}{}", row.glyph, row_tail(row, w1, w2));
+                write_severity_line(out, &line)?;
+            }
+            CardLine::More { file, more } => {
+                writeln!(out, "{}", afkd_app::more_errors_line(file, more))?;
+            }
         }
-        let line = format!("  {}{}", row.glyph, row_tail(row, w1, w2));
-        write_severity_line(out, &line)?;
     }
     Ok(())
 }
@@ -1668,6 +1697,99 @@ mod tests {
               nothing written\n"
             ]
         );
+    }
+
+    /// `n` syntax errors of one file, each a multi-line §18.1 block under a CJK path with
+    /// wide glyphs ahead of its carets: what `afkd fmt` and a v2 card row both print.
+    fn many_syntax_errors(n: usize) -> Vec<String> {
+        (1..=n)
+            .map(|line| {
+                format!(
+                    "媒体/a.afkd:{line}:9: error: unexpected character `'`\nNAME :: 'カンバン'\n        \
+                     ^^^^^^^^^^\n  hint: strings are written in double quotes: \"カンバン\"\n"
+                )
+            })
+            .collect()
+    }
+
+    /// The v2 findings `afkd validate` reports for `diagnostics`, all of file `file`.
+    fn lang_findings(file: &str, diagnostics: &[String]) -> Vec<Finding> {
+        diagnostics
+            .iter()
+            .enumerate()
+            .map(|(i, rendered)| {
+                err_finding(
+                    file,
+                    ConfigError::Lang {
+                        line: i + 1,
+                        message: "unexpected character `'`".into(),
+                        rendered: rendered.clone(),
+                        json: format!(r#"{{"file":"{file}","line":{}}}"#, i + 1),
+                    },
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_fmt_fault_collapses_past_fifty_errors() {
+        let max = afkd_app::MAX_ERRORS_PER_FILE;
+        let diagnostics = many_syntax_errors(max + 3);
+        let lines = fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone()));
+        assert_eq!(lines[..max], diagnostics[..max]);
+        assert_eq!(lines[max..], ["... and 3 more in 媒体/a.afkd\n"]);
+        // Exactly the limit prints whole.
+        let diagnostics = many_syntax_errors(max);
+        assert_eq!(
+            fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone())),
+            diagnostics
+        );
+    }
+
+    #[test]
+    fn findings_card_collapses_past_fifty_in_one_file() {
+        // 53 errors in one file and two in another: the text card ends the first file's
+        // block with one line for the 3 it leaves out, and prints the other whole; JSON
+        // writes every one.
+        let max = afkd_app::MAX_ERRORS_PER_FILE;
+        let many = many_syntax_errors(max + 3);
+        let few: Vec<String> = many_syntax_errors(2)
+            .iter()
+            .map(|d| d.replace("媒体/a.afkd", "b.afkd"))
+            .collect();
+        let mut errors = lang_findings("媒体/a.afkd", &many);
+        errors.extend(lang_findings("b.afkd", &few));
+        let rows = card_rows(&errors, &[], "b.afkd");
+
+        let mut buf = NoColor::new(Vec::new());
+        write_findings(&mut buf, &rows, false).expect("write");
+        let text = String::from_utf8(buf.into_inner()).expect("utf-8");
+        let expected = few.concat() + &many[..max].concat() + "... and 3 more in 媒体/a.afkd\n";
+        assert_eq!(text, expected);
+
+        let mut buf = NoColor::new(Vec::new());
+        write_findings(&mut buf, &rows, true).expect("write");
+        let json = String::from_utf8(buf.into_inner()).expect("utf-8");
+        assert_eq!(json.lines().count(), max + 5, "{json}");
+    }
+
+    #[test]
+    fn the_card_and_fmt_collapse_one_file_alike() {
+        // Parity: one file's syntax errors past the cap print the same bytes on the
+        // `validate` card and from `afkd fmt`, overflow line included, so the two surfaces
+        // cannot drift on how they cap.
+        let diagnostics = many_syntax_errors(afkd_app::MAX_ERRORS_PER_FILE + 7);
+        let rows = card_rows(
+            &lang_findings("媒体/a.afkd", &diagnostics),
+            &[],
+            "媒体/a.afkd",
+        );
+        let mut buf = NoColor::new(Vec::new());
+        write_findings_card(&mut buf, &rows).expect("write");
+        let card = String::from_utf8(buf.into_inner()).expect("utf-8");
+        let fmt = fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics)).concat();
+        assert_eq!(card, fmt);
+        assert!(card.ends_with("... and 7 more in 媒体/a.afkd\n"), "{card}");
     }
 
     #[test]

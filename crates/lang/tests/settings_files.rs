@@ -158,7 +158,8 @@ on_stop() { }
 fn a_stray_closing_brace() {
     assert_diagnostics(
         "color truecolor\n}\n",
-        "top.afkd:2:1: error: unmatched `}`\n}\n^\n",
+        "top.afkd:2:1: error: unmatched `}`\n}\n^\n  \
+         hint: nothing before it opens it: delete it, or add the `{` it closes\n",
     );
 }
 
@@ -183,6 +184,6 @@ fn load_settings_reads_a_file_or_finds_none() {
         .collect();
     assert_eq!(
         rendered,
-        ["top.afkd:1:1: error: the file is not UTF-8 text\n\n^\n"]
+        ["top.afkd:1:1: error: the file is not UTF-8 text\n\n^\n  hint: save it as UTF-8\n"]
     );
 }

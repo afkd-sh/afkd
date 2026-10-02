@@ -398,6 +398,7 @@ impl<'s> Parser<'s> {
                 let span = self.bump().span;
                 Ok(Ident { name, span })
             }
+            &TokenKind::Kw(kw) => Err(self.reserved(what, kw)),
             _ => Err(self.expected(what)),
         }
     }
@@ -434,6 +435,8 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::To) => Diagnostic::error(span, "unexpected `to`").hint(
                 "`to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`",
             ),
+            TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`")
+                .hint("`||` is logical or; a single `|` only separates a choice type's strings"),
             _ => diag(span, self.describe(token)),
         };
         self.diags.push(diag);
@@ -445,6 +448,42 @@ impl<'s> Parser<'s> {
             Diagnostic::error(span, format!("expected {what}, found {found}"))
         });
         Bail
+    }
+
+    /// Reports "expected {what}, found …" at the next token, with `hint` saying what to
+    /// write there.
+    fn expected_hint(&mut self, what: &str, hint: String) -> Bail {
+        self.unexpected(|span, found| {
+            Diagnostic::error(span, format!("expected {what}, found {found}")).hint(hint)
+        });
+        Bail
+    }
+
+    /// Reports keyword `kw`, the next token, where {what}, a name, is expected. Not
+    /// through [`Self::unexpected`], so a `to` here reads as a name that is taken rather
+    /// than a jitter range out of place.
+    fn reserved(&mut self, what: &str, kw: Keyword) -> Bail {
+        let span = self.peek().span;
+        let word = kw.as_str();
+        self.diags.push(
+            Diagnostic::error(span, format!("expected {what}, found `{word}`"))
+                .hint(format!("`{word}` is a reserved word; pick another name")),
+        );
+        Bail
+    }
+
+    /// Reports `token`, a closer, as closing nothing.
+    fn unmatched(&mut self, token: &Token) {
+        let opener = match token.kind {
+            TokenKind::RParen => "(",
+            TokenKind::RBracket => "[",
+            _ => "{",
+        };
+        self.diags.push(
+            Diagnostic::error(token.span, format!("unmatched {}", self.describe(token))).hint(
+                format!("nothing before it opens it: delete it, or add the `{opener}` it closes"),
+            ),
+        );
     }
 
     /// Ends a declaration, setting or statement: a line break or `;`, or before a `}`
@@ -460,10 +499,8 @@ impl<'s> Parser<'s> {
             }
             TokenKind::RBrace | TokenKind::Eof => {}
             TokenKind::RParen | TokenKind::RBracket => {
-                let token = self.peek();
-                let diag =
-                    Diagnostic::error(token.span, format!("unmatched {}", self.describe(token)));
-                self.diags.push(diag);
+                let token = self.peek().clone();
+                self.unmatched(&token);
                 self.resync();
             }
             _ => {
@@ -575,8 +612,8 @@ impl<'s> Parser<'s> {
                     self.bump();
                 }
                 TokenKind::RBrace => {
-                    let span = self.bump().span;
-                    self.diags.push(Diagnostic::error(span, "unmatched `}`"));
+                    let token = self.bump();
+                    self.unmatched(&token);
                 }
                 TokenKind::Kw(Keyword::Import) => {
                     let span = self.peek().span;
@@ -616,8 +653,8 @@ impl<'s> Parser<'s> {
                     self.bump();
                 }
                 TokenKind::RBrace => {
-                    self.bump();
-                    self.diags.push(Diagnostic::error(span, "unmatched `}`"));
+                    let token = self.bump();
+                    self.unmatched(&token);
                 }
                 TokenKind::Kw(Keyword::Import) => {
                     self.diags.push(
@@ -759,6 +796,9 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Ident(_) => self.decl().map(Item::Decl),
             TokenKind::Kw(Keyword::Package) => Err(self.package_line()),
+            &TokenKind::Kw(kw) if self.nth(1) == &TokenKind::ColonColon => {
+                Err(self.reserved("a declaration", kw))
+            }
             _ => Err(self.expected("a declaration")),
         }
     }
@@ -775,7 +815,12 @@ impl<'s> Parser<'s> {
             index,
         };
         if self.eat(&TokenKind::ColonColon).is_none() {
-            let what = format!("`::` after `{}`", &self.src[name.span.start..name.span.end]);
+            let written = &self.src[name.span.start..name.span.end];
+            let what = format!("`::` after `{written}`");
+            if matches!(self.peek_kind(), TokenKind::Eq | TokenKind::ColonEq) {
+                let hint = format!("a top-level name is declared with `::`: {written} :: …");
+                return Err(self.expected_hint(&what, hint));
+            }
             return Err(self.expected(&what));
         }
         let value = match self.peek_kind() {
@@ -1855,11 +1900,7 @@ impl<'s> Parser<'s> {
                 }
                 TokenKind::RParen | TokenKind::RBracket => {
                     let token = self.bump();
-                    let diag = Diagnostic::error(
-                        token.span,
-                        format!("unmatched {}", self.describe(&token)),
-                    );
-                    self.diags.push(diag);
+                    self.unmatched(&token);
                     continue;
                 }
                 _ => {}

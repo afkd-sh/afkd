@@ -228,8 +228,8 @@ pub use doctorclient::{query_doctor, DoctorAnswer};
 /// any byte is written — which is also the form a remote `validate` puts on the wire.
 mod card;
 pub use card::{
-    card_rows, checked_files_lines, invalid_verdict, valid_verdict, validate_card, CardRow,
-    ValidateCard,
+    card_lines, card_rows, checked_files_lines, invalid_verdict, more_errors_line, valid_verdict,
+    validate_card, CardLine, CardRow, ValidateCard, MAX_ERRORS_PER_FILE,
 };
 
 /// The `afkd @host validate` read (ADR-0079 §2g): the dry run a reload is not — the daemon

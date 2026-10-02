@@ -122,9 +122,9 @@ fn the_selfdev_fixture_loads_clean() {
     let program = load(&entry, &LoadOptions::default());
     assert_eq!(
         program.render_diagnostics(),
-        r#"selfdev/selfdev.afkd:6:1: error: plugin "@test/kanban" is not installed
+        r#"selfdev/selfdev.afkd:6:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
 "#
     );
@@ -293,14 +293,17 @@ import "shard"
 daemon.afkd:2:8: error: no package directory "clients/acme" under the config root
 import "clients/acme"
        ^^^^^^^^^^^^^^
+  hint: create the directory, or import one the note lists
   note: importable directories: selfdev, shared
 daemon.afkd:3:8: error: "notes/" holds no .afkd file, so it is not a package
 import "notes"
        ^^^^^^^
+  hint: add a .afkd file to it, or import a directory the note lists
   note: importable directories: selfdev, shared
 daemon.afkd:4:8: error: no package directory "extra.afkd" under the config root
 import "extra.afkd"
        ^^^^^^^^^^^^
+  hint: create the directory, or import one the note lists
   note: importable directories: selfdev, shared
 "#,
     );
@@ -319,6 +322,7 @@ import "extra.afkd"
         r#"daemon.afkd:2:8: error: no package directory "shared" under the config root
 import "shared"
        ^^^^^^^^
+  hint: create the directory, or import one the note lists
   note: the config root has no package directories
 "#,
     );
@@ -669,9 +673,9 @@ fn import_cycles_name_the_chain() {
     assert_rendered(
         &dir,
         &[],
-        r#"clients/hooks/hooks.afkd:1:1: error: import cycle: apps -> shared -> hooks -> apps
+        r#"clients/hooks/hooks.afkd:1:8: error: import cycle: apps -> shared -> hooks -> apps
 import "apps"
-^^^^^^^^^^^^^
+       ^^^^^^
   hint: move what the packages share into one that each of them imports
 "#,
     );
@@ -688,9 +692,9 @@ import "apps"
     assert_rendered(
         &dir,
         &[],
-        r#"apps/selfdev.afkd:1:1: error: import cycle: apps -> apps
+        r#"apps/selfdev.afkd:1:8: error: import cycle: apps -> apps
 import "apps"
-^^^^^^^^^^^^^
+       ^^^^^^
   hint: a package sees its own names without importing itself
 "#,
     );
@@ -769,11 +773,43 @@ fn a_companion_cannot_be_imported() {
     assert_rendered(
         &dir,
         &installed,
-        r#"daemon.afkd:2:1: error: companion plugin "@examples/web_ui" cannot be imported
+        r#"daemon.afkd:2:8: error: companion plugin "@examples/web_ui" cannot be imported
 import "@examples/web_ui"
-^^^^^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^^^^^
   hint: a companion runs whenever it is installed; its settings live in plugins/@examples/web_ui.afkd
 "#,
+    );
+}
+
+#[test]
+fn a_plugin_that_is_not_installed_suggests_the_nearest_that_is() {
+    // A near miss of an importable plugin, a companion that would be nearer but cannot
+    // be imported, and one with nothing near.
+    let dir = tree(&[(
+        "daemon.afkd",
+        "// 監視\nimport \"@test/kanbn\"\nimport \"@examples/web_uj\"\nimport \"@zz/日本\"\n",
+    )]);
+    let installed = [
+        plugin(&dir, "@test/kanban", PluginShape::Provider),
+        plugin(&dir, "@examples/web_ui", PluginShape::Companion),
+    ];
+    assert_rendered(
+        &dir,
+        &installed,
+        r##"daemon.afkd:2:8: error: plugin "@test/kanbn" is not installed
+import "@test/kanbn"
+       ^^^^^^^^^^^^^
+  hint: did you mean import "@test/kanban"?
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+daemon.afkd:3:8: error: plugin "@examples/web_uj" is not installed
+import "@examples/web_uj"
+       ^^^^^^^^^^^^^^^^^^
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+daemon.afkd:4:8: error: plugin "@zz/日本" is not installed
+import "@zz/日本"
+       ^^^^^^^^^^
+  hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
+"##,
     );
 }
 
@@ -837,9 +873,9 @@ fn a_conf_pack_import_can_close_a_cycle() {
     assert_rendered(
         &dir,
         &installed,
-        r#"plugins/@local/notes/agents.afkd:1:1: error: import cycle: apps -> @local/notes -> apps
+        r#"plugins/@local/notes/agents.afkd:1:8: error: import cycle: apps -> @local/notes -> apps
 import "apps"
-^^^^^^^^^^^^^
+       ^^^^^^
   hint: move what the packages share into one that each of them imports
 "#,
     );
@@ -854,9 +890,9 @@ import "apps"
     assert_rendered(
         &dir,
         &installed,
-        r#"apps/selfdev.afkd:1:1: error: import cycle: @local/notes -> apps -> @local/notes
+        r#"apps/selfdev.afkd:1:8: error: import cycle: @local/notes -> apps -> @local/notes
 import "@local/notes"
-^^^^^^^^^^^^^^^^^^^^^
+       ^^^^^^^^^^^^^^
   hint: move what the packages share into one that each of them imports
 "#,
     );
@@ -996,6 +1032,7 @@ fn unreadable_files_are_errors() {
         r#"apps/latin1.afkd:1:1: error: the file is not UTF-8 text
 
 ^
+  hint: save it as UTF-8
 "#,
     );
 

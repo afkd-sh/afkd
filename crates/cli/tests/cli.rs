@@ -2513,7 +2513,7 @@ fn run_with_an_import_cycle_is_reported() {
             ("a/a.afkd", "\n\nimport \"b\"\n"),
             ("b/b.afkd", "\n\nimport \"a\"\n"),
         ],
-        "b/b.afkd:3:1: error: import cycle: a -> b -> a",
+        "b/b.afkd:3:8: error: import cycle: a -> b -> a",
     );
 }
 
