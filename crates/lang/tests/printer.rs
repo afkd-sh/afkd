@@ -8,7 +8,10 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::{format, format_settings, FormatError};
-use support::{settings_files, settings_tree, tree, v2_files};
+use support::{config_dir, settings_files, settings_tree, tree, typecheck, v2_files};
+
+/// The main file of a tree whose package `apps` holds the files under test.
+const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 
 /// Asserts `before` formats to `after`, and `after` to itself.
 #[track_caller]
@@ -687,50 +690,146 @@ Wide :: struct {
 // --- The two spellings -----------------------------------------------------------------
 
 #[test]
-fn param_defaults_print_their_type() {
+fn the_specs_retry_signature_writes_both_defaults_inferred() {
+    let before = r##"retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd).ok { return true }
+    sleep(pause)
+  }
+  return false
+}
+"##;
+    let after = r##"retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
+  for _ in 0..<tries {
+    if sh(cmd).ok { return true }
+    sleep(pause)
+  }
+  return false
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
+fn param_defaults_drop_a_type_their_value_gives() {
     let before = r##"TRIES :: 3
 LOOP_A :: LOOP_B
 LOOP_B :: LOOP_A
-retry :: proc(tries := 3, ratio := 0.5, ~pause := -5s, name := "nightly", verbose := !false, tags := [ "a", "b" ], repo := Repo{ path: "." }, limit := TRIES, labels := { lang: "ja" }, total := (2 + 3) * 4, late := 1 < 2) {
+retry :: proc(tries: int = 3, ratio: float = 0.5, name: string = "nightly", verbose: bool = !false, tags: list[string] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[string] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: string = env.HOME ?? "/root", ~pause: duration = -5s) {
   return
 }
-open :: proc(mixed := [ 1, 2.5 ], none := [ ], loop := LOOP_A, other := shared.TRIES, home := env.HOME, given: int = 1) {
+open :: proc(mode: "fast" | "full" = "fast", none: list[string] = [ ], empty: map[int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: string = env.HOME) {
+  return
+}
+poll :: proc(cmd: string, limit := shared.TRIES, home := env.HOME, tries := 3) {
   return
 }
 "##;
-    // A default typed by another file's constant, `env.*` or a cycle stays `:=`: only
-    // the checker knows those types.
+    // An annotation stays where it says more than the value: a choice, an empty list
+    // or map, an int under float, items of two types, or a type only the checker
+    // knows (a cycle, another file's constant, `env.*`). A `:=` never gains a type.
     let after = r##"TRIES  :: 3
 LOOP_A :: LOOP_B
 LOOP_B :: LOOP_A
 
 retry :: proc(
-  tries: int = 3,
-  ratio: float = 0.5,
-  ~pause: duration = -5s,
-  name: string = "nightly",
-  verbose: bool = !false,
-  tags: list[string] = [ "a", "b" ],
-  repo: Repo = Repo{ path: "." },
-  limit: int = TRIES,
-  labels: map[string] = { lang: "ja" },
-  total: int = (2 + 3) * 4,
-  late: bool = 1 < 2,
+  tries := 3,
+  ratio := 0.5,
+  name := "nightly",
+  verbose := !false,
+  tags := [ "a", "b" ],
+  repo := Repo{ path: "." },
+  limit := TRIES,
+  labels := { lang: "ja" },
+  total := (2 + 3) * 4,
+  late := 1 < 2,
+  home := env.HOME ?? "/root",
+  ~pause := -5s,
 ) {
   return
 }
 open :: proc(
-  mixed := [ 1, 2.5 ],
-  none := [ ],
-  loop := LOOP_A,
-  other := shared.TRIES,
-  home := env.HOME,
-  given: int = 1,
+  mode: "fast" | "full" = "fast",
+  none: list[string] = [ ],
+  empty: map[int] = { },
+  ratio: float = 1,
+  mixed: list[float] = [ 1, 2.5 ],
+  loop: int = LOOP_A,
+  other: int = shared.TRIES,
+  home: string = env.HOME,
 ) {
+  return
+}
+poll :: proc(cmd: string, limit := shared.TRIES, home := env.HOME, tries := 3) {
   return
 }
 "##;
     assert_format(before, after);
+}
+
+#[test]
+fn a_comment_beside_a_dropped_annotation_survives() {
+    let before = r##"retry :: proc(
+  command_line: string,
+  tries: int /* attempts */ = 3,
+  label: string = "夜間ビルド ✓", // 媒体 ✓
+  ~pause: /* between */ duration = 5s,
+) -> bool {
+  return false
+}
+"##;
+    // Each comment stays beside its parameter, after the comma.
+    let after = r##"retry :: proc(
+  command_line: string,
+  tries := 3, /* attempts */
+  label := "夜間ビルド ✓", // 媒体 ✓
+  ~pause := 5s, /* between */
+) -> bool {
+  return false
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
+fn dropping_an_annotation_keeps_the_program_checking_clean() {
+    let retry = r##"
+TRIES :: 3
+
+Repo :: struct {
+  path: string,
+}
+
+retry :: proc(cmd: string, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[string] = [ "ci", "夜間" ], ~repo: Repo = Repo{ path: "." }, ~labels: map[string] = { lang: "ja" }, ~verbose: bool = !false, ~ratio: float = 0.5, ~home: string = env.HOME ?? "/root") -> bool {
+  for _ in 0..<tries {
+    if sh(cmd).ok { return true }
+    sleep(pause)
+  }
+  return len(tags) > 0 && repo.path == "." && labels.lang == "ja" && verbose && ratio < 1.0 && home != ""
+}
+
+nightly :: service(manual) {
+  on_run(run: afkd.Run) {
+    if retry("cargo test", 5, pause=1s) { return }
+    ok := retry("cargo build")
+    if !ok { fail "cargo build failed" }
+  }
+}
+"##;
+    let annotated = config_dir(&[MAIN, ("apps/retry.afkd", retry)]);
+    assert_eq!(typecheck(annotated.path(), &[], &[]), "");
+    let formatted = format(retry).unwrap();
+    for given in [
+        "tries := TRIES",
+        "~pause := 5s",
+        "~repo := Repo{",
+        "~home := env.HOME ??",
+    ] {
+        assert!(formatted.contains(given), "{given} is not in {formatted}");
+    }
+    assert!(!formatted.contains(": float ="), "{formatted}");
+    let inferred = config_dir(&[MAIN, ("apps/retry.afkd", &formatted)]);
+    assert_eq!(typecheck(inferred.path(), &[], &[]), "");
 }
 
 #[test]

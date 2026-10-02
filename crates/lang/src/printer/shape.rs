@@ -26,6 +26,14 @@ pub(super) fn same_body(a: &Body, b: &Body) -> bool {
     a == b
 }
 
+/// Whether types `a` and `b` are the same type, positions aside.
+pub(super) fn same_type(a: &Type, b: &Type) -> bool {
+    let (mut a, mut b) = (a.clone(), b.clone());
+    ty(&mut a);
+    ty(&mut b);
+    a == b
+}
+
 fn clear(span: &mut Span) {
     *span = Span::default();
 }

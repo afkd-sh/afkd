@@ -1,11 +1,12 @@
 //! What `afkd fmt` settles in the tree itself before it prints: the order of the
 //! imports, packages then plugins, each sorted by path, and the two spellings lang-v2
-//! leaves to it (§23):
-//! - a parameter default prints as `name: T = value`, so `name := value` gets its type
-//!   written out, when the type follows from the value's own syntax or from a constant
-//!   declared at the top level of the same file. Anything else (a constant of another
-//!   file, `env.*`) needs the checker's types, which one file does not have, and stays
-//!   `name := value`;
+//! leaves to it (§8.1, §2.6):
+//! - a parameter default prints as `name := value`, so `name: T = value` loses its type,
+//!   when the value's own syntax, or a constant declared at the top level of the same
+//!   file, gives exactly `T`. An annotation that says more than the value stays: a
+//!   choice, an empty list or map, an int under `float`, or a type only the checker
+//!   knows (a constant of another file, `env.*`), which one file does not have. A
+//!   `name := value` is never given a type;
 //! - a quoted map key that is a plain identifier prints unquoted. A keyword is not one:
 //!   it lexes as the keyword, which no map key may be.
 //!
@@ -13,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use super::shape;
 use crate::ast::{
     BinaryOp, Block, Body, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt, Ident,
     ImportKind, Item, MapKey, ParallelBody, Param, QName, SettingValue, Stmt, StmtKind, Type,
@@ -94,8 +96,11 @@ impl Canon {
             return;
         };
         self.expr(default);
-        if param.ty.is_none() {
-            param.ty = self.infer(default, &mut Vec::new()).map(synthesized);
+        if let Some(ty) = &param.ty {
+            let given = self.infer(default, &mut Vec::new());
+            if given.is_some_and(|kind| shape::same_type(&synthesized(kind), ty)) {
+                param.ty = None;
+            }
         }
     }
 
