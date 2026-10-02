@@ -38,6 +38,13 @@
 //!    scanner live in `afkd_lang::fence`, which the site's in-browser checker runs too, so
 //!    the in-process check of the same fences ([`fence::check`]) is held to the same
 //!    corpus here: what the browser shows a reader is what this test accepts.
+//!    **Every such fence is also in `afkd fmt`'s style**, and so is every
+//!    ```` ```afkd fragment ```` one: its text is exactly what [`fence::format_block`] prints
+//!    for it, formatted inside the frame its shape is checked in with only its own lines
+//!    compared, a fragment in the first frame it parses in. A fragment that parses in none
+//!    is named in [`UNFORMATTED_FRAGMENTS`]. `AFKD_BLESS=1` writes `afkd fmt`'s text back
+//!    over each fence that differs. The gallery and the tour under `examples/` are held to
+//!    the real `afkd fmt --check` in the same run.
 //! 2. **Every key the language accepts is documented** ([`inventory_rows`] → each
 //!    manual). A key documented in one manual and missing from the other is red.
 //! 3. **Every key a manual names exists in the language** (each manual →
@@ -78,6 +85,7 @@ use afkd_lang::fence::{
     ENTRY_FILE, PLACEHOLDER,
 };
 use afkd_lang::schema::{self, ValueType};
+use afkd_lang::FormatError;
 use common::{
     config_dir, daemon_afkd, dir_with_config, run_subcommand, run_subcommand_args,
     run_subcommand_with_env, spawn_headless_streaming, wait_for, DRAIN_NOTICE, NEUTRAL,
@@ -1141,6 +1149,249 @@ fn check_unit(page: &str, unit: &Unit) -> Result<(), String> {
     Ok(())
 }
 
+/// The `afkd fragment` fences `afkd fmt` cannot format, as `(page, the fence's first
+/// non-blank line)`. A fragment is formatted in the first frame it parses in, a whole file
+/// and then a slot's statements; one that parses in neither is left as written, and must be
+/// named here, so none is skipped unseen. Empty: every fragment the pages hold formats.
+const UNFORMATTED_FRAGMENTS: &[(&str, &str)] = &[];
+
+/// How a reader brings a fence back into `afkd fmt`'s style.
+const BLESS_HINT: &str = "rerun with AFKD_BLESS=1 to write `afkd fmt`'s text over every such \
+                          fence: AFKD_BLESS=1 cargo test -p afkd --test config_manuals \
+                          every_conf_fence_is_in_afkd_fmt_style";
+
+/// A fence, or one alternative of an `each` fence, whose text is not what `afkd fmt`
+/// prints for it.
+#[derive(Debug)]
+struct Drift {
+    /// The failure, naming the page and line.
+    message: String,
+    /// What a bless writes over the page, or `None` when no rewrite of these lines fixes it.
+    rewrite: Option<Rewrite>,
+}
+
+/// `afkd fmt`'s text for some lines of a page.
+#[derive(Debug, Clone)]
+struct Rewrite {
+    /// The 1-based page line the written text starts on.
+    first: usize,
+    /// How many lines the written text takes.
+    lines: usize,
+    /// What `afkd fmt` prints for them, newline-terminated.
+    text: String,
+}
+
+/// `text`'s first non-blank line, trimmed: the line a format failure quotes, and the key
+/// of an [`UNFORMATTED_FRAGMENTS`] entry.
+fn first_line(text: &str) -> &str {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default()
+}
+
+/// The failure message for a fence that is not in `afkd fmt`'s style: `at` names the page
+/// and the fence's opening line, the fence's first line is quoted, and both texts are shown.
+fn fmt_failure(at: &str, shape: Shape, written: &str, formatted: &str) -> String {
+    format!(
+        "{at}: this fence is not in `afkd fmt`'s style (shape: {shape:?}); it opens with\n  {}\n\
+         --- the fence as written ---\n{written}\
+         --- as `afkd fmt` prints it ---\n{formatted}\
+         --- to fix ---\n{BLESS_HINT}",
+        first_line(written)
+    )
+}
+
+/// `text` of `shape`, written from page line `first` on, against `afkd fmt`'s text for it:
+/// `None` when the two agree. A fence `afkd fmt` cannot format is a drift no rewrite fixes.
+fn drift_of(at: &str, shape: Shape, text: &str, first: usize) -> Option<Drift> {
+    match fence::format_block(shape, text) {
+        Ok(formatted) if formatted == text => None,
+        Ok(formatted) => Some(Drift {
+            message: fmt_failure(at, shape, text, &formatted),
+            rewrite: Some(Rewrite {
+                first,
+                lines: text.lines().count(),
+                text: formatted,
+            }),
+        }),
+        Err(err) => {
+            let detail = match &err {
+                FormatError::Syntax(diagnostics) => diagnostics
+                    .iter()
+                    .map(|d| format!("\n  {}", d.message))
+                    .collect(),
+                FormatError::Unsound(_) => String::new(),
+            };
+            Some(Drift {
+                message: format!(
+                    "{at}: `afkd fmt` cannot format this fence (shape: {shape:?}): {err}{detail}\n\
+                     it opens with\n  {}\n--- the fence as written ---\n{text}",
+                    first_line(text)
+                ),
+                rewrite: None,
+            })
+        }
+    }
+}
+
+/// The formatting leg of one fence of `page`: every way its text differs from what
+/// `afkd fmt` prints for it, formatted in its shape's frame ([`fence::format_block`]). A
+/// `file` fence is formatted on its own, as `afkd fmt` formats a tree file by file, and an
+/// `each` fence one alternative at a time, each of which must come back as its own one line.
+fn format_leg(page: &str, snippet: &Snippet) -> Vec<Drift> {
+    let shape = snippet.shape;
+    if !snippet.each {
+        let at = format!("{page}:{}", snippet.line);
+        return drift_of(&at, shape, &snippet.body, snippet.line + 1)
+            .into_iter()
+            .collect();
+    }
+    let alternatives = match each_alternatives(&snippet.body) {
+        Ok(alternatives) => alternatives,
+        Err(err) => {
+            return vec![Drift {
+                message: format!("{page}:{}: {err}", snippet.line),
+                rewrite: None,
+            }]
+        }
+    };
+    let mut drifts = Vec::new();
+    for (offset, alternative) in alternatives {
+        let line = snippet.line + offset + 1;
+        let at = format!(
+            "{page}:{line} (one alternative of the `each` fence at :{})",
+            snippet.line
+        );
+        let Some(drift) = drift_of(&at, shape, &format!("{alternative}\n"), line) else {
+            continue;
+        };
+        let lines = drift.rewrite.as_ref().map_or(1, |r| r.text.lines().count());
+        drifts.push(match drift.rewrite {
+            Some(rewrite) if lines > 1 => Drift {
+                message: format!(
+                    "{at}: `afkd fmt` prints this alternative on {lines} lines, so it cannot \
+                     stay one line of an `each` fence — drop `each`, and write the fence as \
+                     `afkd fmt` prints its alternatives; it opens with\n  {}\n\
+                     --- as `afkd fmt` prints it ---\n{}",
+                    first_line(&alternative),
+                    rewrite.text
+                ),
+                rewrite: None,
+            },
+            _ => drift,
+        });
+    }
+    drifts
+}
+
+/// Every [`AFKD_FRAGMENT`] fence of `page`, as `(1-based line of its opening fence, body)`,
+/// the body newline-terminated.
+fn fragment_fences(page: &str, doc: &str) -> Result<Vec<(usize, String)>, String> {
+    let mut out = Vec::new();
+    let mut open: Option<(usize, Vec<&str>)> = None;
+    for (idx, line) in doc.lines().enumerate() {
+        let trimmed = line.trim_end();
+        match &mut open {
+            None if trimmed == AFKD_FRAGMENT => open = Some((idx + 1, Vec::new())),
+            None => {}
+            Some((start, body)) if trimmed == "```" => {
+                out.push((*start, format!("{}\n", body.join("\n"))));
+                open = None;
+            }
+            Some((_, body)) => body.push(line),
+        }
+    }
+    match open {
+        Some((start, _)) => Err(format!(
+            "{page} has an unclosed ```afkd fragment fence opened at :{start}"
+        )),
+        None => Ok(out),
+    }
+}
+
+/// The formatting leg of `page`'s [`AFKD_FRAGMENT`] fences: each one formatted in the first
+/// frame it parses in — a whole file, then a slot's statements — must already be in
+/// `afkd fmt`'s style. One that parses in neither must be in `exempt`, and one in `exempt`
+/// that parses is a stale entry.
+fn fragment_leg(page: &str, doc: &str, exempt: &[(&str, &str)]) -> Result<Vec<Drift>, String> {
+    let mut drifts = Vec::new();
+    for (line, body) in fragment_fences(page, doc)? {
+        let at = format!("{page}:{line}");
+        let first = first_line(&body);
+        let listed = exempt.contains(&(page, first));
+        let parses = |shape: &Shape| {
+            !matches!(
+                fence::format_block(*shape, &body),
+                Err(FormatError::Syntax(_))
+            )
+        };
+        let message = |message: String| Drift {
+            message,
+            rewrite: None,
+        };
+        let frame = [Shape::Complete, Shape::Steps].into_iter().find(parses);
+        match (frame, listed) {
+            (None, true) => {}
+            (None, false) => drifts.push(message(format!(
+                "{at}: `afkd fmt` cannot parse this `afkd fragment` fence as a whole file or as \
+                 a slot's statements, and it is not in `UNFORMATTED_FRAGMENTS` — make it \
+                 parse, or add `({page:?}, {first:?})` there to leave it as written; it opens \
+                 with\n  {first}"
+            ))),
+            (Some(shape), true) => drifts.push(message(format!(
+                "{at}: `({page:?}, {first:?})` is in `UNFORMATTED_FRAGMENTS`, but `afkd fmt` \
+                 parses this fragment in the `{}` frame — drop it from the list",
+                shape.name()
+            ))),
+            (Some(shape), false) => drifts.extend(drift_of(&at, shape, &body, line + 1)),
+        }
+    }
+    Ok(drifts)
+}
+
+/// `doc` with each of `rewrites` written over the lines it names, last first so the lines
+/// above each one stay where they are.
+fn rewritten(doc: &str, rewrites: &[Rewrite]) -> String {
+    let mut lines: Vec<&str> = doc.lines().collect();
+    let mut rewrites = rewrites.to_vec();
+    rewrites.sort_by_key(|rewrite| std::cmp::Reverse(rewrite.first));
+    for rewrite in &rewrites {
+        let at = rewrite.first - 1;
+        lines.splice(at..at + rewrite.lines, rewrite.text.lines());
+    }
+    let mut text = lines.join("\n");
+    if doc.ends_with('\n') {
+        text.push('\n');
+    }
+    text
+}
+
+/// Writes `rewrites` over `page` on disk under [`REPO_ROOT`]. The page on disk must still
+/// be the `doc` this test was built with, or the line numbers would name other lines.
+fn bless(page: &str, doc: &str, rewrites: &[Rewrite]) {
+    if rewrites.is_empty() {
+        return;
+    }
+    let path = PathBuf::from(REPO_ROOT).join(page);
+    let on_disk =
+        std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+    assert!(
+        on_disk == doc,
+        "{page} changed since this test was built; rerun it, so it rewrites the page it read"
+    );
+    std::fs::write(&path, rewritten(doc, rewrites))
+        .unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+}
+
+/// `text` with one space put before its first non-blank line: the smallest drift from
+/// `afkd fmt`'s style, which every fence must be caught with.
+fn with_an_extra_space(text: &str) -> String {
+    let at = text.len() - text.trim_start().len();
+    let line_start = text[..at].rfind('\n').map_or(0, |nl| nl + 1);
+    format!("{} {}", &text[..line_start], &text[line_start..])
+}
+
 /// Every single-backtick span interior on `line`, e.g. `` `sh("<cmd>")` `` → `sh("<cmd>")`.
 /// Splitting on backticks makes the odd-indexed pieces the span interiors; a line with an
 /// unbalanced backtick yields a trailing piece that is not a span, which every caller's own
@@ -1526,6 +1777,152 @@ fn every_conf_snippet_and_lesson_checks_clean_in_process() {
         "{} unit(s) do not check clean in process:\n\n{}",
         failures.len(),
         failures.join("\n\n")
+    );
+}
+
+#[test]
+fn every_conf_fence_is_in_afkd_fmt_style() {
+    // The formatting leg of the snippet gate: every validated fence of every snippet page
+    // is exactly what `afkd fmt` prints for it, formatted in the frame its shape is checked
+    // in with only its own lines compared, and so is every `afkd fragment` fence. With
+    // AFKD_BLESS=1 each fence a rewrite fixes is written back to its page instead; what no
+    // rewrite fixes still fails.
+    let bless_pages = std::env::var_os("AFKD_BLESS").is_some_and(|v| v == "1");
+    let mut failures = Vec::new();
+    for (page, doc, floor) in SNIPPET_PAGES {
+        let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
+        assert!(
+            snippets.len() >= *floor,
+            "{page} has only {} validated snippets; it is supposed to carry at least {floor}, so \
+             this test cannot pass vacuously against a page that lost its examples",
+            snippets.len()
+        );
+        let mut drifts: Vec<Drift> = snippets
+            .iter()
+            .flat_map(|snippet| format_leg(page, snippet))
+            .collect();
+        drifts.extend(
+            fragment_leg(page, doc, UNFORMATTED_FRAGMENTS).unwrap_or_else(|err| panic!("{err}")),
+        );
+        if bless_pages {
+            let rewrites: Vec<Rewrite> = drifts.iter().filter_map(|d| d.rewrite.clone()).collect();
+            bless(page, doc, &rewrites);
+            drifts.retain(|drift| drift.rewrite.is_none());
+        }
+        failures.extend(drifts.into_iter().map(|drift| drift.message));
+    }
+    for (page, first) in UNFORMATTED_FRAGMENTS {
+        let held = SNIPPET_PAGES
+            .iter()
+            .filter(|(name, ..)| name == page)
+            .filter_map(|(_, doc, _)| fragment_fences(page, doc).ok())
+            .flatten()
+            .any(|(_, body)| first_line(&body) == *first);
+        if !held {
+            failures.push(format!(
+                "`({page:?}, {first:?})` is in `UNFORMATTED_FRAGMENTS`, but no `afkd fragment` \
+                 fence of {page} opens with that line — drop it from the list"
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} fence(s) are not in `afkd fmt`'s style:\n\n{}",
+        failures.len(),
+        failures.join("\n\n")
+    );
+}
+
+#[test]
+fn one_extra_space_in_any_fence_fails_the_format_leg() {
+    // The gate is only as good as its smallest catch: one space put before the first line
+    // of any fence of the corpus, or of any one alternative of an `each` fence, fails the
+    // leg, naming the page, the fence's own line and the line it opens with.
+    let mut checked = 0;
+    for (page, doc, _) in SNIPPET_PAGES {
+        for snippet in conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}")) {
+            let first = first_line(&snippet.body).to_string();
+            if !snippet.each {
+                let mutated = Snippet {
+                    body: with_an_extra_space(&snippet.body),
+                    ..snippet.clone()
+                };
+                let drifts = format_leg(page, &mutated);
+                let at = format!("{page}:{}: ", snippet.line);
+                assert!(
+                    drifts
+                        .iter()
+                        .any(|d| d.message.starts_with(&at) && d.message.contains(&first)),
+                    "one extra space before `{first}` at {page}:{} went unseen: {drifts:?}",
+                    snippet.line
+                );
+                checked += 1;
+                continue;
+            }
+            let alternatives = each_alternatives(&snippet.body).expect("the fence splits");
+            for (offset, alternative) in alternatives {
+                let mut lines: Vec<String> = snippet.body.lines().map(str::to_string).collect();
+                lines[offset] = format!(" {alternative}");
+                let mutated = Snippet {
+                    body: format!("{}\n", lines.join("\n")),
+                    ..snippet.clone()
+                };
+                let at = format!("{page}:{} (one alternative", snippet.line + offset + 1);
+                assert!(
+                    format_leg(page, &mutated)
+                        .iter()
+                        .any(|d| d.message.starts_with(&at) && d.message.contains(&alternative)),
+                    "one extra space before the alternative at {at}) went unseen"
+                );
+                checked += 1;
+            }
+        }
+    }
+    let floor: usize = SNIPPET_PAGES.iter().map(|(_, _, floor)| floor).sum();
+    assert!(
+        checked >= floor,
+        "only {checked} fences mutated, under the pages' summed floor of {floor}"
+    );
+}
+
+#[test]
+fn every_example_passes_afkd_fmt_check() {
+    // The gallery and the tour are `.afkd` files a reader copies whole, so the real
+    // command holds them: `afkd fmt --check` over `examples/` changes nothing and says
+    // nothing — and does say so of a lesson one space out of style.
+    assert!(
+        !example_config_files().is_empty(),
+        "no `.afkd` file was found under examples/"
+    );
+    let home = tempfile::TempDir::new().expect("tempdir");
+    let examples = format!("{REPO_ROOT}/examples");
+    let out = run_subcommand_args(home.path(), &["fmt", "--check", &examples]);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "afkd fmt --check would change these files under examples/:\n{stdout}{stderr}\n\
+         run `afkd fmt examples` and commit the result"
+    );
+    assert_eq!(stdout, "", "{stderr}");
+
+    let lesson = home.path().join("06-sandbox");
+    std::fs::create_dir_all(&lesson).expect("mk the lesson dir");
+    let written = std::fs::read_to_string(
+        PathBuf::from(REPO_ROOT).join("examples/gallery/06-sandbox/daemon.afkd"),
+    )
+    .expect("read the sandbox lesson");
+    std::fs::write(lesson.join(ENTRY_FILE), with_an_extra_space(&written))
+        .expect("write the lesson");
+    let lesson = lesson.to_string_lossy().into_owned();
+    let out = run_subcommand_args(home.path(), &["fmt", "--check", &lesson]);
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        format!("{lesson}/{ENTRY_FILE}\n")
     );
 }
 
@@ -2410,23 +2807,196 @@ fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
         "{err}"
     );
 
-    // …and the real corpus's `each` fences do split, into the alternatives they mean:
-    // one `catch_up` service per time kind.
-    let counts: Vec<usize> = conf_snippets("docs/configuration.md", CONFIGURATION_MD)
-        .expect("the manual scans")
+    // …and a balanced `each` fence does split, into the alternatives it means: one
+    // `catch_up` service per time kind. No page carries one today, since `afkd fmt` puts a
+    // service of three items on several lines.
+    let counts: Vec<usize> = conf_snippets("synthetic.md", SYNTHETIC_PAGE)
+        .expect("the page scans")
         .iter()
         .filter(|s| s.each)
         .map(|s| {
             each_alternatives(&s.body)
-                .unwrap_or_else(|err| panic!("docs/configuration.md:{}: {err}", s.line))
+                .unwrap_or_else(|err| panic!("synthetic.md:{}: {err}", s.line))
                 .len()
         })
         .collect();
     assert_eq!(
         counts,
-        vec![4],
-        "the manual's one `each` fence is the four `catch_up` one-liners"
+        vec![2],
+        "the page's one `each` fence is the two `catch_up` one-liners"
     );
+}
+
+/// A page with one fence of each kind the formatting leg tells apart: a `decl` fence whose
+/// settings and comments are out of line, an `each` fence with a canonical, a mis-spaced and
+/// a multi-line alternative, and a complete fence already in style.
+const UNFORMATTED_PAGE: &str = r#"# Out of style
+
+<!-- validate: decl -->
+```conf
+nightly :: service(interval) {
+  every 24h // once a day — 毎晩
+  catch_up   true // a missed night is made up ✓
+  on_run(run: afkd.Run) {
+    $ echo "résumé"
+  }
+}
+```
+
+<!-- validate: decl each -->
+```conf
+TASK :: "Implement task.md — ünïcode and all"
+LIMIT ::   3
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: afkd.Run) { } }
+```
+
+```conf
+GREETING :: "héllo — 世界 ✓"
+```
+"#;
+
+#[test]
+fn a_fence_out_of_fmt_style_names_its_page_and_first_line() {
+    let snippets = conf_snippets("unformatted.md", UNFORMATTED_PAGE).expect("the page scans");
+    let drifts = format_leg("unformatted.md", &snippets[0]);
+    let [drift] = drifts.as_slice() else {
+        panic!("one drift for the one fence: {drifts:?}");
+    };
+    let formatted = "nightly :: service(interval) {\n  every    24h  // once a day — 毎晩\n  \
+                     catch_up true // a missed night is made up ✓\n\n  on_run(run: afkd.Run) {\n    \
+                     $ echo \"résumé\"\n  }\n}\n";
+    let message = &drift.message;
+    assert!(message.starts_with("unformatted.md:4: "), "{message}");
+    assert!(
+        message.contains("it opens with\n  nightly :: service(interval) {"),
+        "{message}"
+    );
+    assert!(message.contains(&snippets[0].body), "{message}");
+    assert!(message.contains(formatted), "{message}");
+    assert!(message.contains(BLESS_HINT), "{message}");
+    let rewrite = drift.rewrite.as_ref().expect("a rewrite fixes it");
+    assert_eq!((rewrite.first, rewrite.lines), (5, 7));
+    assert_eq!(rewrite.text, formatted);
+
+    // A fence in style says nothing.
+    assert!(format_leg("unformatted.md", &snippets[2]).is_empty());
+}
+
+#[test]
+fn an_each_fence_is_checked_one_alternative_at_a_time() {
+    let snippets = conf_snippets("unformatted.md", UNFORMATTED_PAGE).expect("the page scans");
+    let each = &snippets[1];
+    assert!(each.each);
+    let drifts = format_leg("unformatted.md", each);
+    let [spaced, multi_line] = drifts.as_slice() else {
+        panic!("the mis-spaced and the multi-line alternative: {drifts:?}");
+    };
+    assert!(
+        spaced
+            .message
+            .starts_with("unformatted.md:17 (one alternative of the `each` fence at :15): "),
+        "{}",
+        spaced.message
+    );
+    let rewrite = spaced
+        .rewrite
+        .as_ref()
+        .expect("a one-line rewrite fixes it");
+    assert_eq!((rewrite.first, rewrite.lines), (17, 1));
+    assert_eq!(rewrite.text, "LIMIT :: 3\n");
+    assert!(
+        multi_line.message.starts_with("unformatted.md:18 ")
+            && multi_line.message.contains("drop `each`"),
+        "{}",
+        multi_line.message
+    );
+    assert!(multi_line.rewrite.is_none(), "{multi_line:?}");
+
+    // A bless writes the one-line fix in place, and the page then reads with only the
+    // multi-line alternative still out of style.
+    let blessed = rewritten(UNFORMATTED_PAGE, std::slice::from_ref(rewrite));
+    assert_eq!(
+        blessed,
+        UNFORMATTED_PAGE.replace("LIMIT ::   3", "LIMIT :: 3")
+    );
+    let again = conf_snippets("unformatted.md", &blessed).expect("the page scans");
+    let drifts = format_leg("unformatted.md", &again[1]);
+    assert_eq!(drifts.len(), 1, "{drifts:?}");
+    assert!(drifts[0].message.contains("drop `each`"));
+}
+
+/// A page of `afkd fragment` fences: statements out of style, statements in style, a
+/// declaration in style, and code that parses in no frame.
+const FRAGMENTS_PAGE: &str = r#"# Fragments
+
+```afkd fragment
+reply := reviewer <- `
+  差分を確認して ✓
+  `
+if !reply.ok{ fail "échec" }
+```
+
+```afkd fragment
+coder <- `
+  Implement task.md — keep it small, ünïcode and all.
+  `
+```
+
+```afkd fragment
+TASK :: "Implement task.md"
+```
+
+```afkd fragment
+nightly :: service(interval) {
+  every 1h
+```
+"#;
+
+#[test]
+fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
+    let drifts = fragment_leg("fragments.md", FRAGMENTS_PAGE, &[]).expect("the page scans");
+    let [statements, unparsed] = drifts.as_slice() else {
+        panic!("the out-of-style fragment and the unparseable one: {drifts:?}");
+    };
+    assert!(
+        statements.message.starts_with("fragments.md:3: ")
+            && statements.message.contains("reply := reviewer <- `"),
+        "{}",
+        statements.message
+    );
+    let rewrite = statements.rewrite.as_ref().expect("a rewrite fixes it");
+    assert_eq!((rewrite.first, rewrite.lines), (4, 4));
+    assert_eq!(
+        rewrite.text,
+        "reply := reviewer <- `\n  差分を確認して ✓\n  `\nif !reply.ok { fail \"échec\" }\n"
+    );
+    assert!(
+        unparsed.message.starts_with("fragments.md:20: ")
+            && unparsed.message.contains("not in `UNFORMATTED_FRAGMENTS`"),
+        "{}",
+        unparsed.message
+    );
+    assert!(unparsed.rewrite.is_none());
+
+    // Listed, the unparseable one is left as written; a listed one that parses is stale.
+    let exempt = [
+        ("fragments.md", "nightly :: service(interval) {"),
+        ("fragments.md", "TASK :: \"Implement task.md\""),
+    ];
+    let drifts = fragment_leg("fragments.md", FRAGMENTS_PAGE, &exempt).expect("the page scans");
+    let messages: Vec<&str> = drifts.iter().map(|d| d.message.as_str()).collect();
+    assert_eq!(messages.len(), 2, "{messages:#?}");
+    assert!(messages[0].starts_with("fragments.md:3: "), "{messages:#?}");
+    assert!(
+        messages[1].starts_with("fragments.md:16: ")
+            && messages[1].contains("in the `complete` frame — drop it from the list"),
+        "{messages:#?}"
+    );
+
+    // The language pages' own fragment page is in style.
+    assert!(fragment_leg("fragment.md", FRAGMENT_PAGE, &[])
+        .expect("the page scans")
+        .is_empty());
 }
 
 #[test]

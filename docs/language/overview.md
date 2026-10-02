@@ -113,7 +113,7 @@ Full rules: [packages](../lang-v2.md#31-packages), [`import`](../lang-v2.md#34-i
    and ends here. */
 
 BUILD :: 42
-TAG   :: "build #{BUILD}"   // `#` opens interpolation and nothing else
+TAG   :: "build #{BUILD}" // `#` opens interpolation and nothing else
 
 nightly :: service(daily) {
   at [ "02:30" ]
@@ -234,11 +234,7 @@ A list is `[ a, b, c ]` and a map is `{ key: value }`, with commas between items
 ```afkd
 CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
 
-SITES :: {
-  blog:     "/srv/blog",
-  shop:     "/srv/shop",
-  "web-ui": "/srv/web-ui",
-}
+SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 
 ci :: service(manual) {
   on_run(run: afkd.Run) {
@@ -283,12 +279,12 @@ Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-d
 
 ### Inference and annotation
 
-Constants and locals take their type from the value and are never annotated. Parameters are: each one has a type (`cmd: string`), a default (`tries := RETRIES`) or both (`~pause: duration = 5s`), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
+Constants and locals take their type from the value and are never annotated. Parameters are: each one has a type (`cmd: string`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[string] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afkd
 RETRIES :: 3
 
-retry :: proc(cmd: string, tries := RETRIES, ~pause: duration = 5s) -> bool {
+retry :: proc(cmd: string, tries := RETRIES, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok {
       return true
@@ -415,7 +411,7 @@ A struct is a named record, declared with `Name :: struct { ... }`. A literal na
 
 ```afkd
 Repo :: struct {
-  path:   string,
+  path: string,
   branch: string,
   checks: list[string],
 }
@@ -686,10 +682,10 @@ Full rules: [signature](../lang-v2.md#81-signature).
 
 ### Named arguments
 
-A `~` before a parameter makes it named-only, so the caller writes `via="slack"`. A named-only parameter may be required, like `~via: string`, or have a default, like `~retries: int = 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
+A `~` before a parameter makes it named-only, so the caller writes `via="slack"`. A named-only parameter may be required, like `~via: string`, or have a default, like `~retries := 2`. The standard library works the same way: `sh("./smoke-test", timeout=10m)`.
 
 ```afkd
-notify :: proc(channel: string, text: string, urgent := false, ~via: string, ~retries: int = 2) {
+notify :: proc(channel: string, text: string, urgent := false, ~via: string, ~retries := 2) {
   $ ./notify --via #{via} --retries #{retries} --urgent=#{urgent} #{channel} #{text}
 }
 
@@ -1282,11 +1278,7 @@ Full rules: [`parallel`](../lang-v2.md#77-parallel).
 `parallel for` makes each iteration a branch. `parallel(max=N)` runs at most `N` branches at once, starting them in written or iteration order, and works on a block as well as a `for`. Without `max` every branch starts at once. `N` is at least 1.
 
 ```afkd
-SITES :: {
-  blog:     "/srv/blog",
-  shop:     "/srv/shop",
-  "web-ui": "/srv/web-ui",
-}
+SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 
 backup :: service(daily) {
   at [ "03:00" ]
@@ -1350,9 +1342,11 @@ preview :: service(interval) {
     fs.make_dir(CACHE, parents=true)
     sh("./serve-preview --port 4321 --root #{CACHE}", detached=true)
   }
+
   on_run(run: afkd.Run) {
     $ ./build-preview --out #{CACHE}
   }
+
   on_stop() {
     $ pkill -f 'serve-preview --port 4321' || true
     fs.remove_dir(CACHE, recursive=true, force=true)
@@ -1675,16 +1669,20 @@ develop :: service(kanban) {
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=top)
   }
+
   on_run(run: afkd.Run, card: kanban.Card) {
     $ ./work-on #{card.key}
   }
+
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.move_to(card, "Review", at=top)
     kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
   }
+
   on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.add_label(card, "waiting on you")
   }
+
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.move_to(card, "Backlog", at=bottom)
     kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error}")
@@ -1825,9 +1823,11 @@ web :: service(manual) {
   on_start() {
     sh("./serve --port 8080", detached=true)
   }
+
   on_run(run: afkd.Run) {
     $ curl -fsS http://127.0.0.1:8080/health
   }
+
   on_stop() {
     $ pkill -f 'serve --port 8080' || true
   }

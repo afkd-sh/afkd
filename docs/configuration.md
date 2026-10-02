@@ -255,11 +255,8 @@ CACHE   :: "#{env.HOME}/.cache/widgets/"
 LITERAL :: "##{x} stays text; $HOME is the shell's"
 GREET   :: "héllo, 世界 — try #{TRIES} of #{BIG}, every #{PAUSE}"
 TOOLS   :: [ "Bash", "Edit", "Read" ]
-SITES   :: {
-  blog:     "/srv/blog",
-  "web-ui": "/srv/web-ui",
-}
-PROMPT  :: ``
+SITES   :: { blog: "/srv/blog", "web-ui": "/srv/web-ui" }
+PROMPT :: ``
   Say "looks good" when done, and quote `cargo test`'s last line.
   ```
   refactor(tui): rip out the sparkline
@@ -290,7 +287,7 @@ GH_TOKEN   :: env.GH_TOKEN ?? "REPLACE_ME"
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 TRUST      :: [ "/usr/", "/etc/ssl/" ]
 TRUST_NET  :: TRUST + [ "/etc/resolv.conf" ]
-SITES      :: {
+SITES :: {
   blog: { dir: "/srv/blog", host: "blog.example.com" },
   shop: { dir: "/srv/shop", host: "shop.example.com" },
 }
@@ -346,14 +343,12 @@ body, and templates nest.
 
 <!-- validate: decl -->
 ```conf
-REPOS :: {
-  blog: env.HOOK_BLOG ?? "REPLACE_ME_BLOG",
-  api:  env.HOOK_API ?? "REPLACE_ME_API",
-}
+REPOS :: { blog: env.HOOK_BLOG ?? "REPLACE_ME_BLOG", api: env.HOOK_API ?? "REPLACE_ME_API" }
 
 for repo, hook in REPOS {
   hooks[repo] :: service(webhook) {
     secret hook
+
     on_run(run: afkd.Run, request: afkd.Webhook_Request) {
       daemon.run(rebuild)
     }
@@ -439,7 +434,7 @@ fully immutable. Interpolating a struct is an error; interpolate a field.
 <!-- validate: decl -->
 ```conf
 Repo :: struct {
-  path:   string,
+  path: string,
   branch: string,
   checks: list[string],
 }
@@ -673,7 +668,12 @@ its own copy.
 ```conf
 PROMPTS :: "docs/agents"
 
-gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected" {
+gate :: proc(
+  run: afkd.Run,
+  phase: string,
+  build: string,
+  critique: string,
+) -> "blocked" | "approved" | "rejected" {
   for _ in 0..<3 {
     builder <- fs.read("#{PROMPTS}/#{build}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return "blocked" }
@@ -683,7 +683,7 @@ gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "
   return "rejected"
 }
 
-retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
+retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
     sleep(pause)
@@ -994,7 +994,7 @@ build host with cores to spare, an agent budget of three — say so on the decla
 <!-- validate: decl -->
 ```conf
 heavy :: queue { slots 2 }
-light :: queue                      // 1 slot
+light :: queue // 1 slot
 ```
 
 `slots` is a whole number from 0 to 32. Changing it and reloading moves the live lane:
@@ -1213,14 +1213,13 @@ nightly :: service(daily) {
   autostart   false
   keep_runs   on_fail
   description "Ships the widgets to production every weekday night"
-  env {
-    LOG_LEVEL:      "info",
-    RUST_BACKTRACE: "1",
-  }
+  env         { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
   on_start() { fs.make_dir("cache/tmp", parents=true) }
-  on_run(run: afkd.Run)   { ship("production") }
-  on_stop()  { fs.remove_dir("cache/tmp", recursive=true, force=true) }
+
+  on_run(run: afkd.Run) { ship("production") }
+
+  on_stop() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
 ```
 
@@ -1298,11 +1297,13 @@ vite :: service(interval) {
     sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
     sleep(2s)
   }
+
   on_run(run: afkd.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
       fail "vite stopped answering"
     }
   }
+
   on_stop() {
     $ kill -- -$(cat .vite.pid)
     fs.remove_file(".vite.pid", force=true)
@@ -1423,9 +1424,7 @@ deploy :: service(interval) {
   every 30m
 
   work_dir "/path/to/repo"
-  env {
-    DEPLOY_ENV: "staging",
-  }
+  env      { DEPLOY_ENV: "staging" }
 
   on_run(run: afkd.Run) {
     $ ./deploy.sh --check
@@ -1729,12 +1728,33 @@ The four clock kinds — `interval`, `hourly`, `daily` and `monthly` — each ta
 `bool` beside their schedule. It is off unless written, and off changes nothing and writes
 nothing to disk for that service.
 
-<!-- validate: decl each -->
+<!-- validate: decl -->
 ```conf
-housekeeping :: service(interval) { every 24h; catch_up true; on_run(run: afkd.Run) { } }
-nightly_report :: service(daily) { at [ "02:00" ]; catch_up true; on_run(run: afkd.Run) { } }
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: afkd.Run) { } }
-invoices :: service(monthly) { day [ 1 ]; at [ "06:00" ]; catch_up true; on_run(run: afkd.Run) { } }
+housekeeping :: service(interval) {
+  every    24h
+  catch_up true
+
+  on_run(run: afkd.Run) { }
+}
+nightly_report :: service(daily) {
+  at       [ "02:00" ]
+  catch_up true
+
+  on_run(run: afkd.Run) { }
+}
+sweep :: service(hourly) {
+  at       [ ":15" ]
+  catch_up true
+
+  on_run(run: afkd.Run) { }
+}
+invoices :: service(monthly) {
+  day      [ 1 ]
+  at       [ "06:00" ]
+  catch_up true
+
+  on_run(run: afkd.Run) { }
+}
 ```
 
 With it **on**, afkd remembers when the service is next due and restores that on the next
@@ -1822,11 +1842,14 @@ develop :: service(trello) {
     trello.add_member(card, trello.me)
     trello.move_to(card, "In Progress", at=top)
   }
+
   on_run(run: afkd.Run, card: trello.Card) { task(run, card) }
+
   on_done(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Review", at=top)
     trello.comment(card, "landed in #{outcome.duration}")
   }
+
   on_fail(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Backlog", at=bottom)
     trello.comment(card, "failed: #{outcome.error}")
@@ -1993,9 +2016,9 @@ self_update :: service(monthly) {
 
 release :: service(manual) {
   on_run(run: afkd.Run) {
-    daemon.set_slots(build, 1)    // hold the lane down for the swap
+    daemon.set_slots(build, 1) // hold the lane down for the swap
     $ ./scripts/swap-release.sh
-    daemon.reset_slots(build)     // and put it back
+    daemon.reset_slots(build)  // and put it back
   }
 }
 ```
@@ -2192,8 +2215,8 @@ mention keeps its stock chords. So a real `keys` block is usually a few lines:
 <!-- validate: top -->
 ```conf
 keys {
-  global   { quit [ "Q" ] }                // `q` no longer quits by accident
-  overview { service_stop [ "d" ] }        // stop is `d`, not `x`
+  global { quit [ "Q" ] } // `q` no longer quits by accident
+  overview { service_stop [ "d" ] } // stop is `d`, not `x`
 }
 ```
 
@@ -2288,17 +2311,20 @@ shape of a rebind.
 <!-- validate: top -->
 ```conf
 keys {
-  global   { quit [ "ctrl-q" ] }
+  global { quit [ "ctrl-q" ] }
   overview {
-    filter        [ "s" ]          // takes `s` from service_start: a warned steal
+    filter        [ "s" ]      // takes `s` from service_start: a warned steal
     service_start [ "ctrl-s" ]
-    service_run   [ "F", "t" ]     // two alternatives; either runs the service
-    show_info     [ ]              // unbound: `i` now opens nothing
+    service_run   [ "F", "t" ] // two alternatives; either runs the service
+    show_info     [ ]          // unbound: `i` now opens nothing
   }
   output {
     focus_next [ "w" ]
     tree { follow_frontier [ "ctrl-g" ] }
-    log  { half_up [ "ctrl-b" ]; half_down [ "ctrl-f" ] }
+    log {
+      half_up   [ "ctrl-b" ]
+      half_down [ "ctrl-f" ]
+    }
   }
 }
 ```

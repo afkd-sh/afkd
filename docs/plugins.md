@@ -752,9 +752,10 @@ intake :: service(inbox) {
   on_run(run: afkd.Run, item: inbox.Item) {
     $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM
   }
+
   on_done(run: afkd.Run, item: inbox.Item, outcome: afkd.Outcome) {
     inbox.archive(item)
-    inbox.note("#{item.id} handled in #{run.id}", labels=["triaged"])
+    inbox.note("#{item.id} handled in #{run.id}", labels=[ "triaged" ])
   }
 }
 ```
@@ -1010,7 +1011,7 @@ answers it.
   positionals in declaration order, named ones by name, an absent parameter its default or
   left out. A string or enum word is a JSON string, an `int` a number, a `bool` a bool, a
   `duration` whole milliseconds, a `list` an array and a `map` an object — so `labels`,
-  written `labels=["triaged"]`, is an array.
+  written `labels=[ "triaged" ]`, is an array.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.
@@ -1057,7 +1058,7 @@ digest :: service(interval) {
   every    1h
 
   on_run(run: afkd.Run) {
-    inbox.note("digest ran in #{run.id}", labels=["digest"])
+    inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
   }
 }
 ```

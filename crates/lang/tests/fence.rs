@@ -3,10 +3,10 @@
 //! protocol the site's checker module speaks.
 
 use afkd_lang::fence::{
-    self, answer_check, answer_tokenize, check, doc_example, stand_ins, Found, Frame, Input,
-    Plugins, Shape, StandIn, COMPANION,
+    self, answer_check, answer_tokenize, check, doc_example, format_block, stand_ins, Found, Frame,
+    Input, Plugins, Shape, StandIn, COMPANION,
 };
-use afkd_lang::{Diagnostic, PluginShape, Schemas, Severity, Span};
+use afkd_lang::{Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
 use serde_json::Value;
 
 const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
@@ -412,4 +412,97 @@ fn the_shape_words_round_trip() {
         }
     }
     assert_eq!(Shape::NAMED.len() + 1, Shape::ALL.len());
+}
+
+/// A canonical `steps` block a reader would write: an own-line comment, a backtick prompt
+/// with wide glyphs and an emoji, a `$` line continued onto an indented line, a nested
+/// block, and a trailing comment.
+const CANONICAL_STEPS: &str = "// 再確認 — review, then report ✓\n\
+                               reply := reviewer <- `\n  差分を確認して: #{run.id} 🚀\n  `\n\
+                               $ cargo test --workspace \\\n    --no-fail-fast\n\
+                               if !reply.ok {\n  fail \"échec : #{reply.error}\" // 失敗 ✗\n}\n";
+
+#[test]
+fn a_canonical_steps_block_formats_to_itself_without_its_frame() {
+    let formatted = format_block(Shape::Steps, CANONICAL_STEPS).unwrap();
+    assert_eq!(formatted, CANONICAL_STEPS);
+    assert!(!formatted.contains("doc :: service"), "{formatted}");
+}
+
+#[test]
+fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
+    let misindented = CANONICAL_STEPS
+        .replace("if !reply.ok {", "  if !reply.ok{")
+        .replace("  fail ", "      fail ");
+    assert_ne!(misindented, CANONICAL_STEPS);
+    assert_eq!(
+        format_block(Shape::Steps, &misindented).unwrap(),
+        CANONICAL_STEPS
+    );
+
+    let unaligned = "tries := 3 // the first\nlast_attempt := tries * 2 // and the last ✓\n";
+    let formatted = format_block(Shape::Steps, unaligned).unwrap();
+    assert_eq!(
+        formatted,
+        "tries := 3                // the first\nlast_attempt := tries * 2 // and the last ✓\n"
+    );
+    assert!(!formatted.contains("on_run"), "{formatted}");
+}
+
+#[test]
+fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
+    // `coder` is a name the check's frame brings; the formatted block holds none of it,
+    // and its imports are sorted above its own service only.
+    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run(run: afkd.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n";
+    assert!(Frame::new(Shape::Decl, block)
+        .text
+        .contains("coder :: agent"));
+    assert_eq!(
+        format_block(Shape::Decl, block).unwrap(),
+        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run(run: afkd.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n"
+    );
+}
+
+#[test]
+fn a_settings_block_goes_through_the_settings_printer() {
+    let top = "endpoint \"orion:8788\" // the box ✓\ncolor truecolor // 24-bit\nkeys {\n  global { quit [\"Q\"] }\n}\n";
+    assert_eq!(
+        format_block(Shape::Top, top).unwrap(),
+        "endpoint \"orion:8788\" // the box ✓\ncolor    truecolor    // 24-bit\nkeys {\n  global { quit [ \"Q\" ] }\n}\n"
+    );
+    let companion = "port   8080 // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n";
+    assert_eq!(
+        format_block(Shape::Companion, companion).unwrap(),
+        "port 8080        // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n"
+    );
+    for shape in [Shape::Top, Shape::Companion] {
+        let package_only = "coder :: agent(claude) { timeout 1h }\n";
+        assert!(
+            matches!(
+                format_block(shape, package_only),
+                Err(FormatError::Syntax(_))
+            ),
+            "{shape:?}"
+        );
+    }
+}
+
+#[test]
+fn a_steps_block_that_does_not_parse_is_a_syntax_error_and_a_blank_one_is_empty() {
+    assert!(matches!(
+        format_block(Shape::Steps, "reply := reviewer <-\nif {\n"),
+        Err(FormatError::Syntax(_))
+    ));
+    assert_eq!(format_block(Shape::Steps, "").unwrap(), "");
+    assert_eq!(format_block(Shape::Steps, "\n  \n").unwrap(), "");
+}
+
+#[test]
+fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
+    // The check's frame and the formatter's share one text: a block with no names to
+    // bring sits right inside the `on_run(run)` slot.
+    assert_eq!(
+        Frame::new(Shape::Steps, "x := 1\n").text,
+        "doc :: service(manual) {\n  on_run(run: afkd.Run) {\nx := 1\n  }\n}\n"
+    );
 }

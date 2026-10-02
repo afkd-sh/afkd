@@ -27,6 +27,7 @@ use crate::highlight::highlight;
 use crate::ir::build;
 use crate::package::{load_from, FileDiagnostic, LoadOptions, Program, SettingsFile, Tree};
 use crate::parser::parse_settings;
+use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, ResolveOptions};
 use crate::schema::{check_top, top_settings};
 
@@ -48,6 +49,16 @@ pub const PLACEHOLDER: &str = "REPLACE_ME";
 
 /// What `env.HOME` reads in a check; every other name is unset, as on a reader's machine.
 pub const DOC_HOME: &str = "/home/you";
+
+/// The text before a `steps` block in its frame: a service whose `on_run(run)` slot the
+/// block's statements are.
+const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n";
+
+/// The text after a `steps` block in its frame.
+const STEPS_CLOSE: &str = "\n  }\n}\n";
+
+/// The indent the printer gives a `steps` block's statements in the frame's slot.
+const STEPS_INDENT: &str = "    ";
 
 /// The directory under the config root that holds installed plugins.
 const PLUGINS_DIR: &str = "plugins";
@@ -170,13 +181,7 @@ impl Frame {
                 };
             }
             Shape::Decl => (defs(), "\n"),
-            Shape::Steps => (
-                format!(
-                    "{}doc :: service(manual) {{\n  on_run(run: afkd.Run) {{\n",
-                    defs()
-                ),
-                "\n  }\n}\n",
-            ),
+            Shape::Steps => (format!("{}{STEPS_OPEN}", defs()), STEPS_CLOSE),
         };
         Self {
             text: format!("{before}{body}{after}"),
@@ -247,6 +252,60 @@ impl Frame {
         out.push_str(rest);
         out
     }
+}
+
+/// `block` of `shape` in `afkd fmt`'s style: what the printer makes of it inside the frame
+/// it is formatted in, with only the block's own lines handed back.
+///
+/// A complete, `decl` or `file` block is formatted as a package file, and a `companion` or
+/// `top` block as a settings file, as `afkd fmt` formats the file each one is. A `decl`
+/// block is formatted alone, without the [`frame_definitions`] [`Frame`] brings: the printer
+/// only parses, so they change nothing, and its import hoisting would interleave them with
+/// the block. `afkd fmt` picks the settings printer for a `file` path that is a `top.afkd` or
+/// a plugin's config file; this takes no path, so a `file` block is always a package file.
+///
+/// A `steps` block is formatted in the slot [`Frame`] checks it in, each line indented to
+/// the slot's indent first, so a `$` line's continuation, which the printer copies as
+/// written, comes back as written; then the frame is cut off and the indent taken back. A
+/// blank block is `Ok("")`. A syntax error is [`FormatError::Syntax`], with its spans in
+/// the framed text.
+pub fn format_block(shape: Shape, block: &str) -> Result<String, FormatError> {
+    match shape {
+        Shape::Complete | Shape::Decl | Shape::File => printer::format(block),
+        Shape::Companion | Shape::Top => printer::format_settings(block),
+        Shape::Steps => format_steps(block),
+    }
+}
+
+/// [`format_block`] for a `steps` block.
+fn format_steps(block: &str) -> Result<String, FormatError> {
+    if block.trim().is_empty() {
+        return Ok(String::new());
+    }
+    let indented: Vec<String> = block
+        .trim_end_matches('\n')
+        .lines()
+        .map(|line| match line.is_empty() {
+            true => String::new(),
+            false => format!("{STEPS_INDENT}{line}"),
+        })
+        .collect();
+    let framed = format!("{STEPS_OPEN}{}{STEPS_CLOSE}", indented.join("\n"));
+    let printed = printer::format(&framed)?;
+    let outside =
+        || FormatError::Unsound("does not keep the block inside the steps frame".to_string());
+    let slot = printed
+        .strip_prefix(STEPS_OPEN)
+        .and_then(|rest| rest.strip_suffix(STEPS_CLOSE))
+        .ok_or_else(outside)?;
+    let mut out = String::new();
+    for line in slot.lines() {
+        if !line.is_empty() {
+            out.push_str(line.strip_prefix(STEPS_INDENT).ok_or_else(outside)?);
+        }
+        out.push('\n');
+    }
+    Ok(out)
 }
 
 /// What [`check`] checks.

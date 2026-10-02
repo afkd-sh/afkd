@@ -322,17 +322,14 @@ included, interpolation inserts the text as is; only on a `$` line is it shell-q
 (§7).
 
 ```conf
-REPO   :: "/srv/widgets"
-TRIES  :: 3
-PAUSE  :: 30s
-CACHE  :: "#{env.HOME}/.cache/widgets/"
-HOOK   :: env.HOOK_SECRET ?? "REPLACE_ME"
-NOTE   :: "try #{TRIES} times, every #{PAUSE}; ##{x} and $HOME stay text — 世界 ✓"
-TOOLS  :: [ "Bash", "Edit", "Read" ]
-SITES  :: {
-  blog:     "/srv/blog",
-  "web-ui": "/srv/web-ui",
-}
+REPO  :: "/srv/widgets"
+TRIES :: 3
+PAUSE :: 30s
+CACHE :: "#{env.HOME}/.cache/widgets/"
+HOOK  :: env.HOOK_SECRET ?? "REPLACE_ME"
+NOTE  :: "try #{TRIES} times, every #{PAUSE}; ##{x} and $HOME stay text — 世界 ✓"
+TOOLS :: [ "Bash", "Edit", "Read" ]
+SITES :: { blog: "/srv/blog", "web-ui": "/srv/web-ui" }
 PROMPT :: ``
   Say "looks good" when done, and quote `cargo test`'s last line.
   ``
@@ -544,13 +541,13 @@ parameter or a return type.
 
 ```conf
 Repo :: struct {
-  path:   string,
+  path: string,
   branch: string,
   checks: list[string],
 }
 
 MASTER :: "master"
-REPOS  :: [
+REPOS :: [
   Repo{ path: "/srv/widgets", branch: MASTER, checks: [ "cargo test" ] },
   Repo{ path: "/srv/gadgets", branch: "main", checks: [ "make check", "make lint" ] },
 ]
@@ -744,7 +741,7 @@ gate :: proc(run: afkd.Run, phase: string) -> "blocked" | "approved" | "rejected
   return "rejected"
 }
 
-retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
+retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
     sleep(pause)
@@ -1068,9 +1065,9 @@ hotfix :: service(manual) {
   priority high
 
   on_run(run: afkd.Run) {
-    daemon.set_slots(heavy, 1)    // hold the lane down for the swap
+    daemon.set_slots(heavy, 1) // hold the lane down for the swap
     $ ./ship-hotfix.sh
-    daemon.reset_slots(heavy)     // and put it back
+    daemon.reset_slots(heavy)  // and put it back
   }
 }
 
@@ -1224,14 +1221,13 @@ nightly :: service(daily) {
   instances    1
   icon         "🚢"
   description  "Ships the widgets to production every weekday night"
-  env {
-    LOG_LEVEL:      "info",
-    RUST_BACKTRACE: "1",
-  }
+  env          { LOG_LEVEL: "info", RUST_BACKTRACE: "1" }
 
   on_start() { fs.make_dir("cache/tmp", parents=true) }
+
   on_run(run: afkd.Run) { ship(run, "production") }
-  on_stop()  { fs.remove_dir("cache/tmp", recursive=true, force=true) }
+
+  on_stop() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
 ```
 
@@ -1475,11 +1471,14 @@ develop :: service(trello) {
     trello.add_member(card, trello.me)
     trello.move_to(card, "In Progress", at=top)
   }
+
   on_run(run: afkd.Run, card: trello.Card) { task(run, card) }
+
   on_done(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Review", at=top)
     trello.comment(card, "landed in #{outcome.duration}")
   }
+
   on_fail(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
     trello.move_to(card, "Backlog", at=bottom)
     trello.comment(card, "failed: #{outcome.error}")
@@ -1776,17 +1775,20 @@ password env.AFKD_PASSWORD
 color    truecolor
 
 keys {
-  global   { quit [ "ctrl-q" ] }         // `q` no longer quits
+  global { quit [ "ctrl-q" ] } // `q` no longer quits
   overview {
-    filter        [ "s" ]                // takes `s` from service_start: a warned steal
+    filter        [ "s" ]      // takes `s` from service_start: a warned steal
     service_start [ "ctrl-s" ]
-    service_run   [ "F", "t" ]           // two alternatives; either runs the service
-    show_info     [ ]                    // unbound: `i` now opens nothing
+    service_run   [ "F", "t" ] // two alternatives; either runs the service
+    show_info     [ ]          // unbound: `i` now opens nothing
   }
   output {
     focus_next [ "w" ]
     tree { follow_frontier [ "ctrl-g" ] }
-    log  { half_up [ "ctrl-b" ]; half_down [ "ctrl-f" ] }
+    log {
+      half_up   [ "ctrl-b" ]
+      half_down [ "ctrl-f" ]
+    }
   }
 }
 ```
@@ -1867,9 +1869,7 @@ backup :: service(daily) {
   timezone "America/Vancouver"
 
   work_dir "/srv/data"
-  env {
-    BACKUP_DEST: "/srv/backups",
-  }
+  env      { BACKUP_DEST: "/srv/backups" }
 
   on_run(run: afkd.Run) {
     fs.make_dir("/srv/backups/daily", parents=true)
@@ -1895,11 +1895,13 @@ vite :: service(interval) {
     sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
     sleep(2s)
   }
+
   on_run(run: afkd.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
       fail "vite stopped answering"
     }
   }
+
   on_stop() {
     $ kill -- -$(cat .vite.pid)
     fs.remove_file(".vite.pid", force=true)
@@ -1939,11 +1941,7 @@ daemon {
 REPO :: "/srv/widgets"
 
 // Git commands the reviewing agent may never run.
-GIT_WRITES :: [
-  "Bash(git commit *)",
-  "Bash(git push *)",
-  "Bash(git reset *)",
-]
+GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 
 // The run's scratch dir is bound automatically.
 repo_only :: sandbox {
