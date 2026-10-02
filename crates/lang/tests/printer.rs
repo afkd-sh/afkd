@@ -1,0 +1,1079 @@
+//! The canonical printer (`afkd_lang::format`, lang-v2 §23 `afkd fmt`): every v2 file
+//! in the repo prints to a fixed point that reparses to the same tree, and a
+//! before/after golden for each rule of the style.
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+
+use afkd_lang::{format, format_settings, FormatError};
+use support::{settings_files, settings_tree, tree, v2_files};
+
+/// Asserts `before` formats to `after`, and `after` to itself.
+#[track_caller]
+fn assert_format(before: &str, after: &str) {
+    assert_eq!(
+        format(before).as_deref(),
+        Ok(after),
+        "formatting {before:?}"
+    );
+    assert_eq!(format(after).as_deref(), Ok(after), "formatting {after:?}");
+}
+
+/// [`assert_format`], and the two parse to the same tree, every string's value
+/// included.
+#[track_caller]
+fn assert_format_keeps_values(before: &str, after: &str) {
+    assert_format(before, after);
+    assert_eq!(tree(before), tree(after), "the tree of {before:?}");
+}
+
+/// [`assert_format`] for a settings file.
+#[track_caller]
+fn assert_settings_format(before: &str, after: &str) {
+    assert_eq!(
+        format_settings(before).as_deref(),
+        Ok(after),
+        "formatting {before:?}"
+    );
+    assert_eq!(
+        format_settings(after).as_deref(),
+        Ok(after),
+        "formatting {after:?}"
+    );
+}
+
+// --- Every file in the repo ----------------------------------------------------------
+
+#[test]
+fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let name = |path: &Path| {
+        let rel = path.strip_prefix(&root).unwrap();
+        rel.to_string_lossy().replace('\\', "/")
+    };
+    let mut files = Vec::new();
+    v2_files(&root, &mut files);
+    let found: Vec<String> = files.iter().map(|path| name(path)).collect();
+    for expected in [
+        "crates/app/assets/default-config.afkd",
+        "crates/lang/tests/fixtures/selfdev/selfdev/selfdev.afkd",
+        "crates/cli/tests/fixtures/v2/tools/tools.afkd",
+    ] {
+        assert!(
+            found.iter().any(|f| f == expected),
+            "{expected} not in {found:?}"
+        );
+    }
+    for (path, name) in files.iter().zip(&found) {
+        let src = fs::read_to_string(path).unwrap();
+        let out = format(&src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(format(&out).as_ref(), Ok(&out), "{name} is a fixed point");
+        assert_eq!(tree(&out), tree(&src), "{name} reparses to its tree");
+    }
+
+    let mut settings = Vec::new();
+    settings_files(&root, &mut settings);
+    let found: Vec<String> = settings.iter().map(|path| name(path)).collect();
+    assert!(
+        found.iter().any(|f| f == "examples/tour/top.afkd"),
+        "{found:?}"
+    );
+    for (path, name) in settings.iter().zip(&found) {
+        let src = fs::read_to_string(path).unwrap();
+        let out = format_settings(&src).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+        assert_eq!(
+            format_settings(&out).as_ref(),
+            Ok(&out),
+            "{name} is a fixed point"
+        );
+        assert_eq!(
+            settings_tree(&out),
+            settings_tree(&src),
+            "{name} reparses to its tree"
+        );
+    }
+}
+
+// --- Layout --------------------------------------------------------------------------
+
+#[test]
+fn indent_is_two_spaces() {
+    let before = "builder :: agent(claude) {\n\tmodel \"opus\"\n\tskills [ \"review\" ]\n}
+
+sync :: proc(run: afkd.Run) {
+    if run.ok {
+        git.fetch(\"origin\", \"master\")
+    }
+    for repo in REPOS {
+\tbuild(repo)
+    }
+}
+";
+    let after = r##"builder :: agent(claude) {
+  model  "opus"
+  skills [ "review" ]
+}
+
+sync :: proc(run: afkd.Run) {
+  if run.ok {
+    git.fetch("origin", "master")
+  }
+  for repo in REPOS {
+    build(repo)
+  }
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn blank_lines_cap_at_one_and_none_at_block_edges() {
+    let before = "
+
+
+RETRIES :: 3
+
+
+
+TIMEOUT :: 4h
+nightly :: proc() {
+
+  fetch()
+
+
+
+  build()
+
+}
+heavy :: queue {
+
+  slots 2
+
+  // a spare for hotfixes
+
+}
+
+
+";
+    let after = "RETRIES :: 3
+
+TIMEOUT :: 4h
+
+nightly :: proc() {
+  fetch()
+
+  build()
+}
+
+heavy :: queue {
+  slots 2
+
+  // a spare for hotfixes
+}
+";
+    assert_format_keeps_values(before, after);
+    assert_format("RETRIES :: 3", "RETRIES :: 3\n");
+    assert_format("RETRIES :: 3\n\n\n", "RETRIES :: 3\n");
+    assert_format("", "");
+}
+
+#[test]
+fn different_kinds_get_one_blank_line_same_kind_keeps_the_authors() {
+    let before = r##"MODEL :: "opus"
+builder :: agent(claude) { model MODEL }
+critic :: agent(claude) { model MODEL }
+
+fixer :: agent(codex) { model MODEL }
+for repo in REPOS {
+  hooks[repo] :: "#{repo}/hooks"
+  // one build per repo
+  build[repo] :: service(interval) { every 1h }
+}
+"##;
+    let after = r##"MODEL :: "opus"
+
+builder :: agent(claude) { model MODEL }
+critic :: agent(claude) { model MODEL }
+
+fixer :: agent(codex) { model MODEL }
+
+for repo in REPOS {
+  hooks[repo] :: "#{repo}/hooks"
+
+  // one build per repo
+  build[repo] :: service(interval) { every 1h }
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn imports_sort_packages_then_plugins_then_one_blank() {
+    let before = r##"// release.afkd - ships a tagged build.
+
+import "@acme/kanban" as kanban
+// shared helpers: git and the toolchain
+import "shared"
+import "@acme/chat"
+import "lib" // vendored
+RELEASE :: "v1.2.0"
+"##;
+    let after = r##"// release.afkd - ships a tagged build.
+
+import "lib" // vendored
+// shared helpers: git and the toolchain
+import "shared"
+import "@acme/chat"
+import "@acme/kanban" as kanban
+
+RELEASE :: "v1.2.0"
+"##;
+    assert_format(before, after);
+}
+
+// --- Alignment -----------------------------------------------------------------------
+
+#[test]
+fn settings_values_align_in_a_run() {
+    let before = "builder :: agent(claude) {
+  timeout 4h
+  model \"opus\"
+  permission_mode bypass_permissions
+}
+";
+    let after = "builder :: agent(claude) {
+  timeout         4h
+  model           \"opus\"
+  permission_mode bypass_permissions
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn constants_align_their_double_colon() {
+    let before = r##"PROMPTS :: "docs/agents"
+REPO :: "/home/user/Projects/webshop"
+PNPM_STORE      ::      "/home/user/.pnpm-store"
+
+for repo in REPOS {
+  hooks[repo] :: "#{repo}/hooks"
+  LIMIT :: 3
+}
+"##;
+    let after = r##"PROMPTS    :: "docs/agents"
+REPO       :: "/home/user/Projects/webshop"
+PNPM_STORE :: "/home/user/.pnpm-store"
+
+for repo in REPOS {
+  hooks[repo] :: "#{repo}/hooks"
+  LIMIT       :: 3
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn trailing_comments_align_in_a_run() {
+    let before = r##"labels :: service(interval) {
+  every 1h // hourly
+  description "名前 🦀" // shown in afkd top
+  icon "🧩" /* one glyph */
+}
+"##;
+    // The widest commented line is the description's, 21 columns once its key is
+    // padded: its CJK glyphs and emoji are two columns each.
+    let after = r##"labels :: service(interval) {
+  every       1h        // hourly
+  description "名前 🦀" // shown in afkd top
+  icon        "🧩"      /* one glyph */
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_blank_line_comment_or_multiline_item_ends_a_run() {
+    let before = r##"svc :: service(interval) {
+  every 1h // a
+  queue heavy // b
+
+  priority high // c
+  // on its own line
+  timeout 30m // d
+  tags [ "nightly" ] // e
+  on_run(run: afkd.Run) { task(run) } // f
+  keep_runs on_fail // g
+  description "the nightly build" // h
+  env {
+    LANG: "ja_JP.UTF-8", // i
+  }
+  icon "🌙" // j
+}
+"##;
+    let after = r##"svc :: service(interval) {
+  every 1h    // a
+  queue heavy // b
+
+  priority high // c
+  // on its own line
+  timeout 30m           // d
+  tags    [ "nightly" ] // e
+  on_run(run: afkd.Run) { task(run) } // f
+  keep_runs   on_fail             // g
+  description "the nightly build" // h
+  env {
+    LANG: "ja_JP.UTF-8", // i
+  }
+  icon "🌙" // j
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn misaligned_sends_are_unaligned() {
+    let before = r##"Repo :: struct {
+  path:   string,
+  branch: string,
+}
+
+review :: proc() {
+  builder  <- "Build the card."
+  critic   <- "Review the tree."
+  env      :=   { HOME:    "/home/user", LANG: "C" }
+}
+"##;
+    let after = r##"Repo :: struct {
+  path: string,
+  branch: string,
+}
+
+review :: proc() {
+  builder <- "Build the card."
+  critic <- "Review the tree."
+  env := { HOME: "/home/user", LANG: "C" }
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+// --- Spacing -------------------------------------------------------------------------
+
+#[test]
+fn operators_and_commas_get_one_space() {
+    let before = r##"N::1
+add :: proc(a:int,b:int)->int {
+  x:=a+b*2
+  x=x-1
+  x+=1
+  y := reviewer<-"Look again."
+  reviewer<-"Done?"
+  if a==b&&!ok||(d??e)!=f { break }
+  for i in 0..<n { x-=i }
+  return add(a,b)
+}
+"##;
+    let after = r##"N :: 1
+
+add :: proc(a: int, b: int) -> int {
+  x := a + b * 2
+  x = x - 1
+  x += 1
+  y := reviewer <- "Look again."
+  reviewer <- "Done?"
+  if a == b && !ok || (d ?? e) != f { break }
+  for i in 0..<n { x -= i }
+  return add(a, b)
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn brackets_and_braces_get_inner_space_parens_do_not() {
+    let before = r##"A :: [1,2]
+B :: {lang:"ja"}
+C :: []
+D :: {}
+E :: max( a, b )
+F :: Repo{path:"."}
+G :: Repo{}
+H :: (  1 + 2  ) * 3
+I :: xs[ 0 ]
+"##;
+    let after = r##"A :: [ 1, 2 ]
+B :: { lang: "ja" }
+C :: [ ]
+D :: { }
+E :: max(a, b)
+F :: Repo{ path: "." }
+G :: Repo{}
+H :: (1 + 2) * 3
+I :: xs[0]
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn named_args_stay_unspaced() {
+    let before = r##"ship :: proc() {
+  git.is_merged("HEAD", into = "origin/master")
+  parallel( max = 2 ) { build() }
+}
+"##;
+    let after = r##"ship :: proc() {
+  git.is_merged("HEAD", into="origin/master")
+  parallel(max=2) { build() }
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+// --- Wrapping ------------------------------------------------------------------------
+
+/// A sentence cut to `columns` characters, between quotes.
+fn quoted(columns: usize) -> String {
+    let sentence = "Review the tree and write review.ok to the scratch dir once every check \
+                    passes, then stop and say why if one does not";
+    format!("\"{}\"", &sentence[..columns - 2])
+}
+
+#[test]
+fn a_list_over_100_columns_wraps_one_item_per_line() {
+    // `CHECKS :: [ ` and ` ]` take 14 columns, so an 86-column item makes 100.
+    let fits = format!("CHECKS :: [{}]\n", quoted(86));
+    assert_format(&fits, &format!("CHECKS :: [ {} ]\n", quoted(86)));
+    let over = format!("CHECKS :: [ {} ]\n", quoted(87));
+    assert_format(&over, &format!("CHECKS :: [\n  {},\n]\n", quoted(87)));
+}
+
+#[test]
+fn a_wrapped_list_that_fits_joins() {
+    let before = r##"TOOLS :: [
+  "Bash",
+  "Edit",
+  "名前",
+]
+"##;
+    assert_format_keeps_values(before, "TOOLS :: [ \"Bash\", \"Edit\", \"名前\" ]\n");
+}
+
+#[test]
+fn a_list_holding_a_comment_wraps() {
+    let before = r##"TOOLS :: [ "Bash", /* the shell */ "Edit" ]
+SAFE :: [ // read-only
+  "Read",
+  // writes
+  "Edit",
+  // the end
+]
+"##;
+    let after = r##"TOOLS :: [
+  "Bash", /* the shell */
+  "Edit",
+]
+SAFE :: [
+  // read-only
+  "Read",
+  // writes
+  "Edit",
+  // the end
+]
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn arguments_maps_struct_literals_and_params_wrap() {
+    let before = r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected" {
+  notify(run, "the nightly release is blocked on review by #{REVIEWER}", channel="#releases", mention=true)
+  return "approved"
+}
+
+ENV :: { HOME: "/home/user", PATH: "/usr/local/bin:/usr/bin", LANG: "ja_JP.UTF-8", TZ: "Asia/Tokyo" }
+MAIN :: Repo{ path: "/home/user/Projects/webshop", branch: "master", remote: "git@github.com:afkd-sh/afkd" }
+"##;
+    let after = r##"gate :: proc(
+  run: afkd.Run,
+  phase: string,
+  build: string,
+  critique: string,
+) -> "blocked" | "approved" | "rejected" {
+  notify(
+    run,
+    "the nightly release is blocked on review by #{REVIEWER}",
+    channel="#releases",
+    mention=true,
+  )
+  return "approved"
+}
+
+ENV :: {
+  HOME: "/home/user",
+  PATH: "/usr/local/bin:/usr/bin",
+  LANG: "ja_JP.UTF-8",
+  TZ: "Asia/Tokyo",
+}
+MAIN :: Repo{
+  path: "/home/user/Projects/webshop",
+  branch: "master",
+  remote: "git@github.com:afkd-sh/afkd",
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn nested_lists_wrap_outer_first() {
+    let before = r##"MATRIX :: [ [ "ubuntu-24.04", "x86_64", "stable" ], [ "macos-15", "aarch64", "beta" ], [ "windows-2025", "x86_64", "nightly" ] ]
+"##;
+    let after = r##"MATRIX :: [
+  [ "ubuntu-24.04", "x86_64", "stable" ],
+  [ "macos-15", "aarch64", "beta" ],
+  [ "windows-2025", "x86_64", "nightly" ],
+]
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+// --- Short blocks --------------------------------------------------------------------
+
+#[test]
+fn a_one_line_block_stays_on_one_line() {
+    let before = r##"watch :: service(webhook) {
+  on_run(run: afkd.Run) {   task(run)   }
+}
+
+retry :: proc(ok: bool) {
+  for _ in 0..<3 {
+    if ok {break}
+  }
+}
+
+heavy :: queue {slots 2}
+"##;
+    let after = r##"watch :: service(webhook) {
+  on_run(run: afkd.Run) { task(run) }
+}
+
+retry :: proc(ok: bool) {
+  for _ in 0..<3 {
+    if ok { break }
+  }
+}
+
+heavy :: queue { slots 2 }
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_one_line_block_over_100_columns_breaks() {
+    let before = r##"ship :: proc(ok: bool) {
+  if ok { notify("the nightly release is blocked until a maintainer signs off on its changelog and notes") }
+}
+
+heavy :: queue { description "the lane every nightly build, release and docs deploy shares, two at a time" }
+"##;
+    let after = r##"ship :: proc(ok: bool) {
+  if ok {
+    notify("the nightly release is blocked until a maintainer signs off on its changelog and notes")
+  }
+}
+
+heavy :: queue {
+  description "the lane every nightly build, release and docs deploy shares, two at a time"
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_multiline_one_statement_block_stays_multiline() {
+    let before = r##"retry :: proc(ok: bool) {
+  if ok {
+    break
+  } else { fetch() }
+}
+"##;
+    assert_format_keeps_values(before, before);
+}
+
+#[test]
+fn two_statements_on_one_line_split() {
+    let before = r##"f :: proc() { fetch(); build() }
+b :: agent(claude) { model "opus"; effort high }
+"##;
+    let after = r##"f :: proc() {
+  fetch()
+  build()
+}
+
+b :: agent(claude) {
+  model  "opus"
+  effort high
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn struct_declarations_keep_the_authors_layout() {
+    let before = r##"Point :: struct {x: int,y: int}
+Repo :: struct {
+  path: string, // where it is cloned
+
+
+  branch: string,
+}
+Wide :: struct { description: string, maintainers: list[string], labels: map[string], since: duration }
+"##;
+    let after = r##"Point :: struct { x: int, y: int }
+Repo :: struct {
+  path: string, // where it is cloned
+
+  branch: string,
+}
+Wide :: struct {
+  description: string,
+  maintainers: list[string],
+  labels: map[string],
+  since: duration,
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+// --- The two spellings -----------------------------------------------------------------
+
+#[test]
+fn param_defaults_print_their_type() {
+    let before = r##"TRIES :: 3
+LOOP_A :: LOOP_B
+LOOP_B :: LOOP_A
+retry :: proc(tries := 3, ratio := 0.5, ~pause := -5s, name := "nightly", verbose := !false, tags := [ "a", "b" ], repo := Repo{ path: "." }, limit := TRIES, labels := { lang: "ja" }, total := (2 + 3) * 4, late := 1 < 2) {
+  return
+}
+open :: proc(mixed := [ 1, 2.5 ], none := [ ], loop := LOOP_A, other := shared.TRIES, home := env.HOME, given: int = 1) {
+  return
+}
+"##;
+    // A default typed by another file's constant, `env.*` or a cycle stays `:=`: only
+    // the checker knows those types.
+    let after = r##"TRIES  :: 3
+LOOP_A :: LOOP_B
+LOOP_B :: LOOP_A
+
+retry :: proc(
+  tries: int = 3,
+  ratio: float = 0.5,
+  ~pause: duration = -5s,
+  name: string = "nightly",
+  verbose: bool = !false,
+  tags: list[string] = [ "a", "b" ],
+  repo: Repo = Repo{ path: "." },
+  limit: int = TRIES,
+  labels: map[string] = { lang: "ja" },
+  total: int = (2 + 3) * 4,
+  late: bool = 1 < 2,
+) {
+  return
+}
+open :: proc(
+  mixed := [ 1, 2.5 ],
+  none := [ ],
+  loop := LOOP_A,
+  other := shared.TRIES,
+  home := env.HOME,
+  given: int = 1,
+) {
+  return
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
+fn quoted_identifier_keys_unquote() {
+    let before = r##"SITES :: { "blog": 1, "web-ui": 2, "if": 3, "true": 4, "_x9": 5, "名前": 6 }
+"##;
+    let after = r##"SITES :: { blog: 1, "web-ui": 2, "if": 3, "true": 4, _x9: 5, "名前": 6 }
+"##;
+    assert_format(before, after);
+}
+
+// --- As written ----------------------------------------------------------------------
+
+#[test]
+fn if_else_keeps_close_brace_and_else_on_one_line() {
+    let before = r##"plan :: proc(verdict: string) {
+  if verdict == "blocked" {
+    fail "card unimplementable as written"
+  }   else if verdict == "rejected" {
+    fail "plan not approved within retries"
+  }else{
+    return
+  }
+}
+"##;
+    let after = r##"plan :: proc(verdict: string) {
+  if verdict == "blocked" {
+    fail "card unimplementable as written"
+  } else if verdict == "rejected" {
+    fail "plan not approved within retries"
+  } else {
+    return
+  }
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn shell_lines_are_untouched() {
+    let before = "prep :: proc() {
+      $   git reset   --hard   // not a comment
+    $ touch $AFKD_SCRATCH_DIR/plan.md \\
+        $AFKD_SCRATCH_DIR/*.ok   \t
+    $ echo \"#{RELEASE}\" ; echo 名前 }
+}
+";
+    let after = "prep :: proc() {
+  $   git reset   --hard   // not a comment
+  $ touch $AFKD_SCRATCH_DIR/plan.md \\
+        $AFKD_SCRATCH_DIR/*.ok   \t
+  $ echo \"#{RELEASE}\" ; echo 名前 }
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn backtick_strings_reindent_with_their_block() {
+    let before = r##"deploy :: proc() {
+    out := sh(```
+        set -e
+
+        echo "#{RELEASE}" → 出力
+          cargo test --workspace
+        ```
+    )
+    doc := ``````
+          ```
+          fenced, two deeper than its fence
+          ```
+        ``````
+}
+"##;
+    let after = r##"deploy :: proc() {
+  out := sh(```
+      set -e
+
+      echo "#{RELEASE}" → 出力
+        cargo test --workspace
+      ```
+  )
+  doc := ``````
+        ```
+        fenced, two deeper than its fence
+        ```
+      ``````
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn quoted_strings_and_numbers_keep_their_spelling() {
+    let before = r##"LIMITS :: [1_000, 1_250.50, 500ms, -0.0, 007]
+TAB :: "a\tb ##{x} \"q\" #{  LIMITS[0]  }"
+"##;
+    let after = r##"LIMITS :: [ 1_000, 1_250.50, 500ms, -0.0, 007 ]
+TAB    :: "a\tb ##{x} \"q\" #{  LIMITS[0]  }"
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn backtick_strings_in_tab_indented_blocks_copy_verbatim() {
+    // The lexer compares a backtick string's indentation byte for byte, so one indented
+    // with tabs is copied as written; only the line its opening fence is on moves.
+    let before = "build :: proc() {\n\tsh(```\n\t\tcargo build\n\t\t  --release\n\t\t```\n\t)\n}\n";
+    let after = "build :: proc() {\n  sh(```\n\t\tcargo build\n\t\t  --release\n\t\t```\n  )\n}\n";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn shebang_crlf_and_comment_placements() {
+    // `/* the field */` trails `cfg.name`, which ends where its statement does, so it
+    // is the statement's own trailing comment and aligns with `w`'s.
+    let before = "#!/usr/bin/env afkd\r\n// top\r\nA :: [\r\n  1, // one\r\n  // before two\r\n  2,\r\n  // end of list\r\n]\r\nf :: proc() {\r\n  x := (1 /* mid */ + 2)\r\n  y := (1 + // why\r\n    2)\r\n  z := max(/* lo */ 1, 2)\r\n  v := cfg./* the field */name\r\n  w := 1 // after v's\r\n  /* a block\r\n     comment */\r\n  // end of block\r\n}\r\n";
+    let after = "#!/usr/bin/env afkd
+// top
+A :: [
+  1, // one
+  // before two
+  2,
+  // end of list
+]
+
+f :: proc() {
+  x := (1 /* mid */ + 2)
+  y := (
+    1 + // why
+    2
+  )
+  z := max(
+    /* lo */ 1,
+    2,
+  )
+  v := cfg.name /* the field */
+  w := 1        // after v's
+  /* a block
+     comment */
+  // end of block
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+// --- What follows a backtick string --------------------------------------------------
+
+#[test]
+fn a_fenced_argument_hugs_its_call() {
+    // The proc of `a_line_break_inside_an_item_does_not_make_its_list_multi_line` in
+    // `tests/syntax_errors.rs`, which the parser reads as one-line argument lists.
+    let canonical = "p :: proc() {
+  r := sh(`
+    cargo build --release
+    `
+  )
+  sh(`
+    echo 名前 🦀
+    `
+  , timeout=5m)
+}
+";
+    assert_format_keeps_values(canonical, canonical);
+    // Four-space statements: the strings move with their opening line, by -2.
+    let four = "p :: proc() {
+    r := sh(`
+      cargo build --release
+      `
+    )
+    sh(`
+      echo 名前 🦀
+      `
+    , timeout=5m)
+}
+";
+    assert_format_keeps_values(four, canonical);
+    // A string four deeper than its opening line stays four deeper.
+    let deeper = "p :: proc() {
+    r := sh(`
+        cargo build --release
+        `
+    )
+}
+";
+    let after = "p :: proc() {
+  r := sh(`
+      cargo build --release
+      `
+  )
+}
+";
+    assert_format_keeps_values(deeper, after);
+}
+
+#[test]
+fn a_call_written_broken_around_a_fenced_argument_joins() {
+    let before = "p :: proc() {
+  sh(
+    `
+      echo 名前 🦀
+      `
+    ,
+  )
+}
+";
+    let after = "p :: proc() {
+  sh(`
+    echo 名前 🦀
+    `
+  )
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn fenced_list_items() {
+    let one = "ONE :: [
+  `
+    make all
+    `
+  ,
+]
+";
+    let one_after = "ONE :: [ `
+  make all
+  `
+]
+";
+    assert_format_keeps_values(one, one_after);
+    let two = "TWO :: [
+  `
+    make all
+    `
+  ,
+  `
+    make install
+    `
+  ,
+]
+";
+    let two_after = "TWO :: [ `
+  make all
+  `
+, `
+  make install
+  `
+]
+";
+    assert_format_keeps_values(two, two_after);
+}
+
+#[test]
+fn fenced_map_and_struct_literal_values() {
+    let before = "HOOKS :: {
+  run: `
+    make all
+    `
+  ,
+}
+MAIN :: Repo{
+  script: `
+    make all
+    `
+  ,
+  n: 1,
+}
+";
+    let after = "HOOKS :: { run: `
+  make all
+  `
+}
+MAIN :: Repo{ script: `
+  make all
+  `
+, n: 1 }
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_fenced_left_operand_leads_the_follower_with_its_operator() {
+    let before = "PROMPT :: (`
+  Review the tree.
+  `
+  + \"Write review.ok if sound.\")
+TRIMMED :: (`
+  名前 🦀
+  `
+    .trim())
+";
+    let after = "PROMPT :: (`
+  Review the tree.
+  `
++ \"Write review.ok if sound.\")
+TRIMMED :: (`
+  名前 🦀
+  `
+.trim())
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_broken_list_puts_a_fenced_items_comma_on_its_own_line() {
+    let long = quoted(99);
+    let before = format!("STEPS :: [ `\n  make all\n  `\n, {long} ]\n");
+    let after = format!("STEPS :: [\n  `\n    make all\n    `\n  ,\n  {long},\n]\n");
+    assert_format_keeps_values(&before, &after);
+    let before = "CHECKS :: [ `\n  make check\n  `\n, \"lint\" /* fast */ ]\n";
+    let after = "CHECKS :: [\n  `\n    make check\n    `\n  ,\n  \"lint\", /* fast */\n]\n";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
+fn a_trailing_comment_after_a_fenced_call_stays_on_the_follower_line() {
+    let before = "p :: proc() {
+  sh(`
+    echo 名前 🦀
+    `
+  )   // why
+  done := 1 // short
+}
+";
+    let after = "p :: proc() {
+  sh(`
+    echo 名前 🦀
+    `
+  ) // why
+  done := 1 // short
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+// --- Settings files and safety ---------------------------------------------------------
+
+#[test]
+fn settings_files_format() {
+    let before = r##"// top.afkd - where `afkd top` connects, and its keymap.
+
+
+endpoint "orion:8788"   // a remote daemon
+color truecolor
+keys {
+  // Global: live in every view.
+  global {
+    quit [ "q", "ctrl-c" ]      // quit afkd top
+    reload [ "ctrl-r" ]   // reload the config in place
+  }
+  info { back [ "i", "esc" ] }    // return to the overview
+  modal { "accept": [ "y" ] }
+}
+"##;
+    let after = r##"// top.afkd - where `afkd top` connects, and its keymap.
+
+endpoint "orion:8788" // a remote daemon
+color    truecolor
+keys {
+  // Global: live in every view.
+  global {
+    quit   [ "q", "ctrl-c" ] // quit afkd top
+    reload [ "ctrl-r" ]      // reload the config in place
+  }
+  info { back [ "i", "esc" ] } // return to the overview
+  modal { accept: [ "y" ] }
+}
+"##;
+    assert_settings_format(before, after);
+}
+
+#[test]
+fn a_file_with_a_syntax_error_is_not_formatted() {
+    let Err(FormatError::Syntax(diagnostics)) = format("TOOLS :: [ \"Bash\",\nA :: 1\n") else {
+        panic!("a syntax error formats");
+    };
+    assert!(!diagnostics.is_empty());
+    assert!(matches!(
+        format_settings("import \"shared\"\n"),
+        Err(FormatError::Syntax(_))
+    ));
+}

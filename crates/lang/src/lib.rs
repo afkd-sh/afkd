@@ -29,6 +29,8 @@
 //!   evaluated and its code resolved (lang-v2 §19.1), which `afkd-config` lowers onto
 //!   its runtime model;
 //! - [`float`] holds the `float` value, a double that is never NaN or infinite;
+//! - [`printer`] prints a file that parses clean back as canonical source, the one
+//!   style `afkd fmt` writes, and checks the text reparses to the same tree;
 //! - [`diag`] carries those errors and renders them in the §18.1 shape, as text or
 //!   as one JSON object per diagnostic.
 //!
@@ -70,6 +72,7 @@ pub mod lexer;
 pub mod naming;
 pub mod package;
 pub mod parser;
+pub mod printer;
 pub mod resolve;
 pub mod schema;
 mod stdlib;
@@ -96,6 +99,7 @@ pub use package::{
     SettingsFile,
 };
 pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
+pub use printer::{format, format_settings, FormatError};
 pub use resolve::{
     is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,
     ResolveOptions, Resolved, TopName,

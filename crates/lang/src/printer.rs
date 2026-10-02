@@ -1,0 +1,148 @@
+//! The canonical printer (lang-v2 §23 `afkd fmt`): a file that parses clean, back as
+//! the one style afkd writes.
+//!
+//! [`format`] parses a package file, settles the two spellings the spec leaves to the
+//! formatter (`canon`), prints the tree with its comments and blank lines (`print`,
+//! over the document IR of `doc`), and checks the result before handing it back:
+//! - **Layout.** Two-space indent; at most one blank line in a row, none at the start
+//!   or end of a block; one blank line between top-level declarations of different
+//!   kinds (a constant, a struct, a proc, each definition kind, a template `for`, the
+//!   `daemon` block), the author's otherwise. The imports come first, packages then
+//!   plugins, each sorted, then one blank line; a comment before an import travels with
+//!   it, but the first import's comments up to its last blank line are the file's
+//!   header and stay on top.
+//! - **Alignment.** In a run of consecutive one-line items, with no blank line or
+//!   own-line comment between them, settings align their values, constants their `::`,
+//!   and trailing comments start in one column. A setting holding a block, a slot or a
+//!   nested body ends a run.
+//! - **Spacing.** A space around binary operators, `::`, `:=`, `=`, `<-` and `->`,
+//!   after commas, and inside list brackets and map and struct literal braces
+//!   (`[ "a" ]`, `{ k: v }`, `Repo{ a: 1 }`); `[ ]` and `{ }` when empty, `Repo{}`
+//!   for an empty literal. None inside call parentheses, and none in a named argument,
+//!   `name=value`.
+//! - **Wrapping.** A list, map, argument list, struct literal or parameter list stays
+//!   on one line when it fits in 100 columns and holds no comment; otherwise one item
+//!   per line, each ending in `,`. Fit is measured without alignment padding or trailing
+//!   comments, so alignment never changes a line's layout. Operator chains and strings
+//!   never break.
+//! - **Short blocks.** A code block or settings body with one statement or setting, as
+//!   a struct with its fields, stays on one line when the author wrote it on one, it
+//!   holds no comment, and it fits; otherwise one per line.
+//! - **The two spellings.** A parameter default prints `name: T = value`, its type
+//!   written out where the value's syntax or a constant of the same file gives it (one
+//!   from another file, or `env.*`, needs the checker and stays `name := value`); a
+//!   quoted map key that is an identifier, not a keyword, prints unquoted.
+//! - **As written.** Numbers, `"…"` strings and `$` lines are copied from the source;
+//!   a backtick string moves with the line its opening fence is on, its content and
+//!   closing fence by the same amount, which keeps its value. Whatever follows one goes
+//!   on the line after its closing fence, at its opening line's indent.
+//! - **Safety.** Before the text is handed back, it must parse clean to the same tree,
+//!   trivia aside, print to itself again, and hold the same comments as the input; if
+//!   it does not, that is a printer bug, reported as [`FormatError::Unsound`], and
+//!   nothing is written.
+
+mod canon;
+mod doc;
+mod print;
+mod shape;
+
+use std::fmt;
+
+use crate::diag::Diagnostic;
+use crate::lexer::lex;
+use crate::parser::{parse, parse_settings};
+
+/// Why a file was not formatted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormatError {
+    /// The file does not parse clean; these are its errors.
+    Syntax(Vec<Diagnostic>),
+    /// The printed text failed the check named here: a printer bug.
+    Unsound(String),
+}
+
+impl fmt::Display for FormatError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FormatError::Syntax(diagnostics) => {
+                write!(f, "the file has {} syntax error(s)", diagnostics.len())
+            }
+            FormatError::Unsound(check) => write!(f, "the formatted text {check}"),
+        }
+    }
+}
+
+impl std::error::Error for FormatError {}
+
+/// A package file's canonical text.
+pub fn format(src: &str) -> Result<String, FormatError> {
+    let parsed = parse(src);
+    if !parsed.diagnostics.is_empty() {
+        return Err(FormatError::Syntax(parsed.diagnostics));
+    }
+    let mut file = parsed.file;
+    canon::apply(&mut file);
+    let out = print::file(&file, src);
+
+    let reparsed = parse(&out);
+    if !reparsed.diagnostics.is_empty() {
+        return Err(unsound("does not parse"));
+    }
+    if !shape::same(&file, &reparsed.file) {
+        return Err(unsound("parses to a different tree"));
+    }
+    let mut again = reparsed.file;
+    canon::apply(&mut again);
+    if print::file(&again, &out) != out {
+        return Err(unsound("prints differently a second time"));
+    }
+    same_comments(src, &out)?;
+    Ok(out)
+}
+
+/// A settings file's canonical text: `top.afkd` or a plugin config file.
+pub fn format_settings(src: &str) -> Result<String, FormatError> {
+    let parsed = parse_settings(src);
+    if !parsed.diagnostics.is_empty() {
+        return Err(FormatError::Syntax(parsed.diagnostics));
+    }
+    let mut body = parsed.body;
+    canon::apply_settings(&mut body);
+    let out = print::settings(&body, src);
+
+    let reparsed = parse_settings(&out);
+    if !reparsed.diagnostics.is_empty() {
+        return Err(unsound("does not parse"));
+    }
+    if !shape::same_body(&body, &reparsed.body) {
+        return Err(unsound("parses to different settings"));
+    }
+    let mut again = reparsed.body;
+    canon::apply_settings(&mut again);
+    if print::settings(&again, &out) != out {
+        return Err(unsound("prints differently a second time"));
+    }
+    same_comments(src, &out)?;
+    Ok(out)
+}
+
+fn unsound(check: &str) -> FormatError {
+    FormatError::Unsound(check.to_string())
+}
+
+/// Checks `out` holds the comments of `src`, each as often, line ends aside.
+fn same_comments(src: &str, out: &str) -> Result<(), FormatError> {
+    let comments = |text: &str| {
+        let mut all: Vec<String> = lex(text)
+            .comments
+            .iter()
+            .map(|span| text[span.start..span.end].replace('\r', ""))
+            .collect();
+        all.sort();
+        all
+    };
+    match comments(src) == comments(out) {
+        true => Ok(()),
+        false => Err(unsound("loses or repeats a comment")),
+    }
+}

@@ -59,6 +59,13 @@ pub(crate) fn tree(src: &str) -> String {
     out
 }
 
+/// The settings `parse_settings` reads from `src`, dumped as [`tree`] dumps a body.
+pub(crate) fn settings_tree(src: &str) -> String {
+    let mut out = String::new();
+    dump_settings(&parse_settings(src).body, 0, &mut out);
+    out
+}
+
 /// One line per token, `line:col Kind lexeme`, where the lexeme is the token's span
 /// cut out of `src`. A string's segments follow it, indented, and a `#{…}`'s tokens
 /// are indented under it the same way.
@@ -445,6 +452,31 @@ fn string(lit: &StrLit) -> String {
     }
     out.push_str(close);
     out
+}
+
+/// Every settings file under `dir`: a `top.afkd` client file, and the plugin config
+/// files under a `plugins/` directory, which [`v2_files`] skips; not under build output,
+/// dependencies or a hidden directory.
+pub(crate) fn settings_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    fn walk(dir: &Path, in_plugins: bool, out: &mut Vec<PathBuf>) {
+        const SKIPPED: [&str; 3] = ["target", "node_modules", "dist"];
+        let mut entries: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let name = path.file_name().unwrap().to_string_lossy();
+            if path.is_dir() {
+                if !(name.starts_with('.') || SKIPPED.contains(&&*name)) {
+                    walk(&path, in_plugins || name == "plugins", out);
+                }
+            } else if name.ends_with(".afkd") && (in_plugins || name == "top.afkd") {
+                out.push(path);
+            }
+        }
+    }
+    walk(dir, false, out);
 }
 
 /// Every `.afkd` package file under `dir`: not a `top.afkd` client file, and not under
