@@ -91,7 +91,12 @@ prep :: proc() {
 }
 
 // Build, then critique, up to three times.
-gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected" {
+gate :: proc(
+  run: afkd.Run,
+  phase: string,
+  build: string,
+  critique: string,
+) -> "blocked" | "approved" | "rejected" {
   for _ in 0..<3 {
     builder <- fs.read("#{PROMPTS}/#{build}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return "blocked" }
@@ -170,10 +175,7 @@ develop :: service(kanban) {
   queue       shared.develop
   description "Builds a card promoted to Ready through prep, critic-gated planning and implementation, then commit and push"
 
-  env {
-    GH_TOKEN:              GH_TOKEN,
-    PNPM_CONFIG_STORE_DIR: PNPM_STORE,
-  }
+  env { GH_TOKEN: GH_TOKEN, PNPM_CONFIG_STORE_DIR: PNPM_STORE }
 
   on_run(run: afkd.Run, card: kanban.Card) { task(run) }
 }
@@ -220,9 +222,7 @@ discuss :: service(kanban) {
   instances   auto
   description "Refines a card on Discussion together with a person and files it into Ready in dependency order"
 
-  env {
-    GH_TOKEN: GH_TOKEN,
-  }
+  env { GH_TOKEN: GH_TOKEN }
 
   on_run(run: afkd.Run, card: kanban.Card) { discuss_task() }
 }

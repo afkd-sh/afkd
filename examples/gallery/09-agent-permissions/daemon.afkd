@@ -17,9 +17,9 @@ coder :: agent(claude) {
   model           "sonnet"
   effort          medium
   permission_mode accept_edits
-  tools           [ "Read", "Edit", "Bash", "Grep", "Glob" ]    // the loaded universe
-  allow           [ "Bash(git *)", "Bash(cargo *)" ]            // auto-approved
-  deny            [ "Bash(rm *)" ]                              // blocked
+  tools           [ "Read", "Edit", "Bash", "Grep", "Glob" ] // the loaded universe
+  allow           [ "Bash(git *)", "Bash(cargo *)" ]         // auto-approved
+  deny            [ "Bash(rm *)" ]                           // blocked
 }
 
 // The same worker, pinned to a read-only review by blocking the mutating tools.

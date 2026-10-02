@@ -10,10 +10,7 @@ deploy :: service(interval) {
   every 4h
 
   work_dir "/home/user/Projects/acme"
-  env {
-    DEPLOY_ENV: "staging",
-    API_BASE:   "https://staging.example.com",
-  }
+  env      { DEPLOY_ENV: "staging", API_BASE: "https://staging.example.com" }
 
   on_run(run: afkd.Run) {
     $ ./scripts/deploy.sh

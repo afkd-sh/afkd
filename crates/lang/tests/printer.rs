@@ -96,6 +96,43 @@ fn every_v2_file_prints_to_a_fixed_point_and_reparses_equal() {
     }
 }
 
+/// The repo keeps itself formatted: every v2 file is already what `afkd fmt` would write, so a
+/// file edited out of style fails here rather than drifting until the next sweep.
+#[test]
+fn every_v2_file_in_the_repo_is_formatted() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (mut packages, mut settings) = (Vec::new(), Vec::new());
+    v2_files(&root, &mut packages);
+    settings_files(&root, &mut settings);
+    assert!(
+        packages.len() > 50 && !settings.is_empty(),
+        "the walk found the repo's files"
+    );
+    let unformatted: Vec<String> = packages
+        .iter()
+        .map(|path| (path, false))
+        .chain(settings.iter().map(|path| (path, true)))
+        .filter(|(path, settings)| {
+            let src = fs::read_to_string(path).unwrap();
+            let out = match settings {
+                true => format_settings(&src),
+                false => format(&src),
+            };
+            out.as_ref() != Ok(&src)
+        })
+        .map(|(path, _)| {
+            let rel = path.strip_prefix(&root).unwrap();
+            rel.to_string_lossy().into_owned()
+        })
+        .collect();
+    assert!(
+        unformatted.is_empty(),
+        "{} file(s) are not formatted; run: afkd fmt {}",
+        unformatted.len(),
+        unformatted.join(" ")
+    );
+}
+
 // --- Layout --------------------------------------------------------------------------
 
 #[test]

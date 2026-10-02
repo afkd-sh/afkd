@@ -87,6 +87,9 @@ afkd [@host] reload                       ask a daemon to re-read its own config
                                           exit 0 only if the new config is live
 afkd [@host[:port]] queue [NAME] [WIDTH]  list a daemon's queue lanes, read one lane's number of
                                           slots, or set it for as long as the daemon lives
+afkd fmt [--check] [PATH...|-]            format .afkd files in place (a directory
+                                          recursively, none = the current one, - = stdin to
+                                          stdout); --check lists what would change, exit 1
 afkd --version                            (or -V)
 afkd --help                               (or -h)
 ```

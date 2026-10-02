@@ -8,7 +8,7 @@
 //! `status`, `reload`, `runs`, `queue` and the five service control verbs
 //! (`start`/`stop`/`restart`/`run` and `stop --abandon`, ADR-0079 §2a/§2b/§2d/§2e) read it best-effort
 //! inside `afkd-app` for their client defaults, while `trace`/`unpack-skills` never load
-//! config (they do read the home). The version and help paths resolve entirely from the
+//! config (they do read the home), and `fmt` reads and writes only the files it is given. The version and help paths resolve entirely from the
 //! parsed arguments and the compile-time version string, and never touch the filesystem.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -117,6 +117,60 @@ fn run() -> Result<Outcome> {
             parallelism,
             target,
         } => queue_mode(queue, parallelism, target),
+        Route::Fmt { paths, check } => fmt_mode(paths, check),
+    }
+}
+
+/// The `afkd fmt` mode: rewrite `.afkd` files in the canonical style, in place — or, under
+/// `--check`, only list what would change. The walk, the printer choice and the writes live in
+/// `afkd-app::format_paths`; the CLI only routes here and prints.
+///
+/// Each changed path goes to stdout, one per line; a syntax error prints its §18.1 diagnostics
+/// and any other fault one `afkd fmt: <path>: <reason>` line, both to stderr. Exit 1 when any
+/// file faulted, or when `--check` found one to change; 0 otherwise.
+///
+/// A lone `-` is stdin, read as a package file: the formatted text goes to stdout whether or
+/// not it changed, so an editor can always replace its buffer with it. Under `--check` no text
+/// is written, and `<stdin>` is listed when it would change.
+fn fmt_mode(paths: Vec<String>, check: bool) -> Result<Outcome> {
+    use afkd_app::{FmtFault, FmtOutcome, STDIN_NAME};
+    if paths == ["-"] {
+        let src = match io::read_to_string(io::stdin()) {
+            Ok(src) => src,
+            Err(err) => {
+                render::fmt_fault(STDIN_NAME, &FmtFault::Io(err.to_string()));
+                return Ok(Outcome::Failure);
+            }
+        };
+        return match afkd_app::format_text(STDIN_NAME, false, &src) {
+            Ok(out) if check => match out == src {
+                true => Ok(Outcome::Success),
+                false => {
+                    render::fmt_changed(STDIN_NAME);
+                    Ok(Outcome::Failure)
+                }
+            },
+            Ok(out) => {
+                print!("{out}");
+                Ok(Outcome::Success)
+            }
+            Err(fault) => {
+                render::fmt_fault(STDIN_NAME, &fault);
+                Ok(Outcome::Failure)
+            }
+        };
+    }
+    let report = afkd_app::format_paths(&paths, check);
+    for file in &report.files {
+        match &file.outcome {
+            FmtOutcome::Unchanged => {}
+            FmtOutcome::Changed => render::fmt_changed(&file.path),
+            FmtOutcome::Faulted(fault) => render::fmt_fault(&file.path, fault),
+        }
+    }
+    match report.faulted() || (check && report.changed()) {
+        true => Ok(Outcome::Failure),
+        false => Ok(Outcome::Success),
     }
 }
 

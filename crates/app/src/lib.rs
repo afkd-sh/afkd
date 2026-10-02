@@ -69,6 +69,11 @@ mod configload;
 mod unpack;
 pub use unpack::{unpack_skills, UnpackReport, UnpackSkillsError};
 
+mod fmt;
+// The `afkd fmt` command: the canonical printer over files, directories and
+// stdin. The CLI only routes and renders the report.
+pub use fmt::{format_paths, format_text, FmtFault, FmtFile, FmtOutcome, FmtReport, STDIN_NAME};
+
 mod paths;
 pub use paths::{default_config_path, DefaultConfigPathError, Family};
 // afkd's directory vocabulary moved to the sibling `paths` module; the staying caller

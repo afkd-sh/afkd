@@ -19,85 +19,85 @@
 keys {
   // Global: live in every view.
   global {
-    quit   [ "q", "ctrl-c" ]    // quit afkd top
-    reload [ "ctrl-r" ]         // reload the config in place
-    help   [ "?" ]              // toggle the help overlay
+    quit   [ "q", "ctrl-c" ] // quit afkd top
+    reload [ "ctrl-r" ]      // reload the config in place
+    help   [ "?" ]           // toggle the help overlay
   }
 
   // Overview: the service list.
   overview {
-    service_start      [ "s" ]               // start a stopped service
-    service_stop       [ "x" ]               // stop it (a 2nd stop force-stops a wedged one)
-    service_run        [ "t" ]               // run it now
-    service_restart    [ "r" ]               // stop, then start again
-    service_peek       [ "enter", "space" ]  // peek the selected service's latest run
-    show_output        [ "o" ]               // open the output view on the log
-    show_info          [ "i" ]               // open the service info view
-    group_collapse     [ "h", "left" ]       // collapse the group at the cursor
-    group_expand       [ "l", "right" ]      // expand it
-    group_collapse_all [ "H" ]               // collapse every group
-    group_expand_all   [ "L" ]               // expand every group
-    view               [ "v" ]               // switch to the grouped tree, or back
-    up                 [ "k", "up" ]         // move the cursor up
-    down               [ "j", "down" ]       // move the cursor down
-    first              [ "g" ]               // jump to the first row
-    last               [ "G" ]               // jump to the last row
-    filter             [ "/" ]               // start filtering the list
-    filter_clear       [ "esc" ]             // clear the filter
-    filter_busy        [ "b" ]               // show only the services that are busy or crashed
-    queue_widen        [ "+" ]               // give the selected service's lane one more slot
-    queue_narrow       [ "-" ]               // ...and one fewer
+    service_start      [ "s" ]              // start a stopped service
+    service_stop       [ "x" ]              // stop it (a 2nd stop force-stops a wedged one)
+    service_run        [ "t" ]              // run it now
+    service_restart    [ "r" ]              // stop, then start again
+    service_peek       [ "enter", "space" ] // peek the selected service's latest run
+    show_output        [ "o" ]              // open the output view on the log
+    show_info          [ "i" ]              // open the service info view
+    group_collapse     [ "h", "left" ]      // collapse the group at the cursor
+    group_expand       [ "l", "right" ]     // expand it
+    group_collapse_all [ "H" ]              // collapse every group
+    group_expand_all   [ "L" ]              // expand every group
+    view               [ "v" ]              // switch to the grouped tree, or back
+    up                 [ "k", "up" ]        // move the cursor up
+    down               [ "j", "down" ]      // move the cursor down
+    first              [ "g" ]              // jump to the first row
+    last               [ "G" ]              // jump to the last row
+    filter             [ "/" ]              // start filtering the list
+    filter_clear       [ "esc" ]            // clear the filter
+    filter_busy        [ "b" ]              // show only the services that are busy or crashed
+    queue_widen        [ "+" ]              // give the selected service's lane one more slot
+    queue_narrow       [ "-" ]              // ...and one fewer
   }
 
   // Queues: the lane rows the overview lists under its last service. Live only while
   // the cursor sits on one, and consulted before `overview`, so these `h`/`l` shadow
   // the group fold above rather than colliding with it.
   queues {
-    narrow [ "h", "left" ]     // give the lane at the cursor one slot fewer
-    widen  [ "l", "right" ]    // ...and one more
+    narrow [ "h", "left" ]  // give the lane at the cursor one slot fewer
+    widen  [ "l", "right" ] // ...and one more
   }
 
   // Output: the run view, one full-screen pane at a time, the log or the tree. The
   // frame keys work whichever pane is shown; `tree` and `log` apply to their own pane.
   output {
-    focus_next [ "tab" ]        // switch between the log and the tree
-    scope      [ "s" ]          // scope the log to the tree cursor's node, and show it
-    back       [ "o", "esc" ]   // return to the overview
+    focus_next [ "tab" ]      // switch between the log and the tree
+    scope      [ "s" ]        // scope the log to the tree cursor's node, and show it
+    back       [ "o", "esc" ] // return to the overview
 
     // Only while the tree pane is shown.
     tree {
-      up              [ "k", "up" ]         // move the tree cursor up
-      down            [ "j", "down" ]       // move it down
-      toggle          [ "enter", "space" ]  // collapse or expand the node
-      collapse        [ "h", "left" ]       // collapse it
-      expand          [ "l", "right" ]      // expand it
-      first           [ "g" ]               // jump to the first node
-      follow          [ "f" ]               // toggle follow mode
-      follow_frontier [ "G" ]               // jump to and follow the frontier
-      expand_all      [ "L" ]               // expand the whole tree
-      collapse_all    [ "H" ]               // collapse the whole tree
+      up              [ "k", "up" ]        // move the tree cursor up
+      down            [ "j", "down" ]      // move it down
+      toggle          [ "enter", "space" ] // collapse or expand the node
+      collapse        [ "h", "left" ]      // collapse it
+      expand          [ "l", "right" ]     // expand it
+      first           [ "g" ]              // jump to the first node
+      follow          [ "f" ]              // toggle follow mode
+      follow_frontier [ "G" ]              // jump to and follow the frontier
+      expand_all      [ "L" ]              // expand the whole tree
+      collapse_all    [ "H" ]              // collapse the whole tree
     }
 
     // Only while the log pane is shown.
     log {
-      up        [ "k", "up" ]     // scroll up a line
-      down      [ "j", "down" ]   // scroll down a line
-      half_up   [ "ctrl-u" ]      // scroll up a half page
-      half_down [ "ctrl-d" ]      // scroll down a half page
-      page_up   [ "pageup" ]      // scroll up a page
-      page_down [ "pagedown" ]    // scroll down a page
-      top       [ "g" ]           // jump to the top
-      bottom    [ "G" ]           // jump to the bottom and follow
-      follow    [ "f" ]           // toggle follow mode
+      up        [ "k", "up" ]   // scroll up a line
+      down      [ "j", "down" ] // scroll down a line
+      half_up   [ "ctrl-u" ]    // scroll up a half page
+      half_down [ "ctrl-d" ]    // scroll down a half page
+      page_up   [ "pageup" ]    // scroll up a page
+      page_down [ "pagedown" ]  // scroll down a page
+      top       [ "g" ]         // jump to the top
+      bottom    [ "G" ]         // jump to the bottom and follow
+      follow    [ "f" ]         // toggle follow mode
     }
   }
 
   // Info: the service info view.
-  info { back [ "i", "esc" ] }    // return to the overview
+  info { back [ "i", "esc" ] } // return to the overview
 
   // Confirm: the yes/no modal.
   confirm {
-    accept [ "y" ]           // confirm the action
-    cancel [ "n", "esc" ]    // dismiss the modal
+    accept [ "y" ]        // confirm the action
+    cancel [ "n", "esc" ] // dismiss the modal
   }
 }

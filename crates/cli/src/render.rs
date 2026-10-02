@@ -4,10 +4,10 @@
 
 use afkd_app::afkd_config::{ConfigError, ConfigWarning, Finding};
 use afkd_app::{
-    BootstrapError, CardRow, DefaultConfigPathError, InstallReport, PluginUpdate, PluginVerbError,
-    PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport, RunsReport, ServiceDescription,
-    StatusReport, TraceReadError, UninstallReport, UnpackReport, UnpackSkillsError, UpdateOutcome,
-    UpdateReport, ValidateCard, ValidationReport,
+    BootstrapError, CardRow, DefaultConfigPathError, FmtFault, InstallReport, PluginUpdate,
+    PluginVerbError, PluginsReport, ProbeFinding, ProbeOutcome, ReadinessReport, RunsReport,
+    ServiceDescription, StatusReport, TraceReadError, UninstallReport, UnpackReport,
+    UnpackSkillsError, UpdateOutcome, UpdateReport, ValidateCard, ValidationReport,
 };
 use termcolor::{Color, ColorChoice, ColorSpec, StandardStream, WriteColor};
 use unicode_width::UnicodeWidthStr;
@@ -166,6 +166,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "Render a past run's tree from its trace.jsonl (offline; no daemon).",
         ITEM_WIDTH,
     )?;
+    row(
+        out,
+        "fmt [PATH...]",
+        "Format .afkd files in place (a directory recursively; - for stdin).",
+        ITEM_WIDTH,
+    )?;
     // The five one-shot control verbs (ADR-0079 §2a). `SERVICE` is bare, not `<SERVICE>`:
     // brackets mean *optional* in this file and the positional is required. The longest label
     // in the column is `queue [NAME] [WIDTH]` below, whose two optional positionals do take
@@ -233,6 +239,14 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         "With stop: abandon a service wedged in a stop, leaking its thread.",
         ITEM_WIDTH,
     )?;
+    // `fmt`'s one modifier: an OPTIONS row for the same reason, since `fmt [--check] [PATH...]`
+    // is 23 wide.
+    row(
+        out,
+        "--check",
+        "With fmt: change nothing; list what would change and exit 1.",
+        ITEM_WIDTH,
+    )?;
     row(out, "-h, --help", "Show this help.", ITEM_WIDTH)?;
     row(out, "-V, --version", "Print the version.", ITEM_WIDTH)?;
     writeln!(out)?;
@@ -296,6 +310,12 @@ fn write_usage(out: &mut dyn WriteColor, version: &str) -> io::Result<()> {
         out,
         "afkd install ./my-plugin",
         "Install a plugin from a checkout you already have.",
+        EXAMPLE_WIDTH,
+    )?;
+    row(
+        out,
+        "afkd fmt --check .",
+        "Fail CI if any .afkd file is not formatted.",
         EXAMPLE_WIDTH,
     )?;
     row(out, "afkd --help", "Show this help.", EXAMPLE_WIDTH)?;
@@ -609,6 +629,30 @@ pub(crate) fn queue_usage_line() -> String {
 /// `afkd: <message>`, the unpack-skills refusal idiom; the caller exits 1.
 pub(crate) fn trace_error(err: &TraceReadError) {
     eprintln!("afkd: {err}");
+}
+
+/// Print one path `afkd fmt` changed — or, under `--check`, would change — to stdout, alone
+/// on its line so a script can read the list.
+pub(crate) fn fmt_changed(path: &str) {
+    println!("{path}");
+}
+
+/// Render why `afkd fmt` left one file as it was, to stderr. The caller exits 1.
+pub(crate) fn fmt_fault(path: &str, fault: &FmtFault) {
+    for text in fmt_fault_lines(path, fault) {
+        eprint!("{text}");
+    }
+}
+
+/// The exact text [`fmt_fault`] writes, split out so a unit test pins the wording without
+/// capturing process stderr (the [`control_usage_line`] idiom). A syntax error is its §18.1
+/// diagnostics, each already ending in a newline, and nothing else; any other fault is one
+/// `afkd fmt: <path>: <reason>` line, ADR-0074's verb-named idiom.
+pub(crate) fn fmt_fault_lines(path: &str, fault: &FmtFault) -> Vec<String> {
+    match fault {
+        FmtFault::Syntax(diagnostics) => diagnostics.clone(),
+        _ => vec![format!("afkd fmt: {path}: {fault}\n")],
+    }
 }
 
 /// Print the `afkd status` report (ADR-0059): the header line to stdout, then one line
@@ -1571,6 +1615,58 @@ mod tests {
         assert!(
             text.contains("afkd queue heavy 3"),
             "the EXAMPLES row: {text}"
+        );
+    }
+
+    #[test]
+    fn the_fmt_rows_name_the_command_and_its_flag() {
+        // `fmt` takes any number of paths, so its label says so with `...`; `--check` is its
+        // own OPTIONS row (the column test above holds both to one column).
+        let text = plain("0.1.0");
+        let labels: Vec<String> = section_rows(&text, "COMMANDS", "OPTIONS")
+            .into_iter()
+            .map(|(label, _)| label)
+            .collect();
+        assert!(
+            labels.contains(&"fmt [PATH...]".to_string()),
+            "`fmt [PATH...]` is not a COMMANDS row: {labels:?}"
+        );
+        let options = section_rows(&text, "OPTIONS", "EXAMPLES");
+        assert!(
+            options.iter().any(|(label, _)| label == "--check"),
+            "`--check` is not an OPTIONS row: {options:?}"
+        );
+        assert!(
+            text.contains("afkd fmt --check ."),
+            "the EXAMPLES row: {text}"
+        );
+    }
+
+    #[test]
+    fn a_fmt_fault_is_its_diagnostics_or_one_verb_named_line() {
+        // A syntax error prints the §18.1 diagnostics untouched — the renderer's shape is the
+        // whole message — while an I/O fault or a printer bug names the verb and the path.
+        let diagnostics = vec![
+            "媒体/a.afkd:2:1: error: x\nA :: \n^\n".to_string(),
+            "媒体/a.afkd:3:1: error: y\nB\n^\n".to_string(),
+        ];
+        assert_eq!(
+            fmt_fault_lines("媒体/a.afkd", &FmtFault::Syntax(diagnostics.clone())),
+            diagnostics
+        );
+        assert_eq!(
+            fmt_fault_lines(
+                "missing.afkd",
+                &FmtFault::Io("No such file or directory (os error 2)".into())
+            ),
+            ["afkd fmt: missing.afkd: No such file or directory (os error 2)\n"]
+        );
+        assert_eq!(
+            fmt_fault_lines("<stdin>", &FmtFault::Unsound("does not parse".into())),
+            [
+                "afkd fmt: <stdin>: the formatted text does not parse (a printer bug); \
+              nothing written\n"
+            ]
         );
     }
 

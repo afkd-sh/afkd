@@ -17,9 +17,9 @@
 // usage; there is no `needs`/`requires` keyword to declare it.
 
 repo_only :: sandbox {
-  network    none                      // no network: maximum defense-in-depth
-  read_write [ "/path/to/repo" ]       // the working tree is writable
-  read_only  [ "/usr", "/etc/ssl" ]    // toolchain + TLS roots visible, not writable
+  network    none                   // no network: maximum defense-in-depth
+  read_write [ "/path/to/repo" ]    // the working tree is writable
+  read_only  [ "/usr", "/etc/ssl" ] // toolchain + TLS roots visible, not writable
 }
 
 // Region form: confine just the build, leaving the rest of the run unconfined.

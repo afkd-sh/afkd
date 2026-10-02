@@ -63,11 +63,7 @@ nightly :: service(monthly) {
   autostart    false
   icon         "🧩🧩"
   description  "Nightly rebuild · 夜間ビルド — ünïcödé"
-  env {
-    OUT:   "/srv/runs/nightly/出力",
-    STAMP: "run-#{NIGHTLY_LABEL}",
-    LANG:  "ja_JP.UTF-8",
-  }
+  env          { OUT: "/srv/runs/nightly/出力", STAMP: "run-#{NIGHTLY_LABEL}", LANG: "ja_JP.UTF-8" }
 
   on_run(run: afkd.Run) {
     $ make all

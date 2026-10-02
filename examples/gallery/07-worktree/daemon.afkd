@@ -11,8 +11,9 @@
 
 // The agent the service below sends to. Minimal, so this file validates on its own.
 fixer :: agent(claude) {
-  timeout 30m
-  model   "sonnet"; permission_mode accept_edits
+  timeout         30m
+  model           "sonnet"
+  permission_mode accept_edits
 }
 
 fix_flaky :: service(interval) {
@@ -24,7 +25,8 @@ fix_flaky :: service(interval) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
         fixer <- "Make `cargo test` pass. Keep changes minimal."
-        if sh("cargo test").ok {    // stop the loop once the suite is green
+        // stop the loop once the suite is green
+        if sh("cargo test").ok {
           break
         }
       }

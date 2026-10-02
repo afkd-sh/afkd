@@ -22,7 +22,7 @@ builder :: service(fswatch) {
 }
 
 reindexer :: service(interval) {
-  every 30m
+  every    30m
   work_dir "/home/user/Projects/acme"
   queue    heavy
   priority low

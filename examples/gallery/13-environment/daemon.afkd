@@ -14,10 +14,7 @@ deploy :: service(interval) {
   every 30m
 
   work_dir "/path/to/repo"
-  env {
-    DEPLOY_ENV: "staging",
-    LOG_LEVEL:  "info",
-  }
+  env      { DEPLOY_ENV: "staging", LOG_LEVEL: "info" }
 
   on_run(run: afkd.Run) {
     $ ./scripts/build.sh

@@ -7,7 +7,8 @@
 
 translator :: agent(claude) {
   timeout 20m
-  model "sonnet"; effort medium
+  model   "sonnet"
+  effort  medium
 }
 
 translate_content :: service(fswatch) {

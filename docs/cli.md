@@ -39,6 +39,7 @@ run; this page is the reference.
 | `afkd stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
 | `afkd queue [NAME] [WIDTH]` | an optional lane, an optional number of slots | Lists a daemon's queue lanes, reads one lane's slots, or sets them for as long as the daemon lives. |
+| `afkd fmt [PATH...]` | files, directories, or `-` | Rewrites `.afkd` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
 config (`~/.config/afkd/daemon.afkd`, or a v1 `afkd.conf` when that is the only one
@@ -52,9 +53,10 @@ service to act on, spelled the way the daemon knows it (`package.service` for on
 package other than `main`) — and omitting it is a usage error.
 `reload` is the odd one out: it acts on the config the daemon already holds, so it
 names neither a service nor a file.
-`queue` is the one command that takes **two** positionals, both optional — a lane
+`queue` takes **two** positionals, both optional — a lane
 and the number of slots to set it to — and a third value there is a usage error like
-any other surplus.
+any other surplus. `fmt` is the other exception: it takes **any number** of paths, and
+none at all means the current directory.
 The three plugin verbs take the one positional too, and are the only commands whose
 positional is neither a config file nor a service: `install` takes a **required**
 source, `uninstall` a **required** plugin name, and `update` an optional one — omit it
@@ -930,6 +932,55 @@ that, open the same run in `afkd top`.
 Given no argument at all it prints a usage line and exits `2` — it has to be told
 which run. A target that resolves to nothing exits `1`.
 
+### `afkd fmt [PATH...]` — format config files
+
+Rewrites `.afkd` files in the one canonical style the language has — the alignment,
+spacing, blank lines and line breaks are the formatter's, so a diff only ever shows what
+changed in meaning. It reads and writes files and nothing else: no config is loaded and no
+daemon is asked.
+
+```sh
+afkd fmt                        # every .afkd under the current directory
+afkd fmt bosse.afkd other.afkd  # these files
+afkd fmt my_dir                 # every .afkd under my_dir, recursively
+afkd fmt --check my_dir         # change nothing; exit 1 and list what would change
+afkd fmt -                      # stdin to stdout, for editors
+```
+
+A **directory** is walked recursively for files ending in `.afkd`, in name order. The
+walk skips any entry whose name starts with a dot, any directory named `plugins` (what
+`afkd install` placed is not your source) and any symlink to a directory. Those rules
+apply only to what the walk finds: a directory or file you name is always used, and a
+named file is formatted whatever its extension. Globs are your shell's.
+
+Which grammar a file is read in follows from its **path**: a `top.afkd`, or a plugin's
+config file at `plugins/@scope/name.afkd`, is a settings file, and every other file is a
+package file. So a package file that is itself named `top.afkd` cannot be formatted, and
+stdin is always read as a package file.
+
+A file is written only when its text changes, in place, so its permissions and any
+symlink to it survive. Each changed file's path is printed on stdout, one per line — the
+same path `--check` prints for a file it would change. Every file is tried, even after
+one fails.
+
+A file that does not parse is left as it is, and its errors are printed on stderr in the
+same shape `afkd validate` uses:
+
+```text
+my_dir/broken.afkd:3:3: error: expected `,` or `]`, found `::`
+A :: 1
+  ^^
+```
+
+With `-`, the formatted text goes to stdout even when nothing changed, so an editor can
+always replace its buffer with it; `--check` writes no text and prints `<stdin>` when the
+input would change. `-` formats stdin alone: beside a path, or given twice, it is a usage
+error.
+
+It exits `0` when every file is formatted (or already was), `1` when any file did not
+parse or could not be read or written, and `1` under `--check` when anything would
+change. To keep a repository formatted, run `afkd fmt --check .` in CI.
+
 ---
 
 ## The afkd top dashboard
@@ -1041,10 +1092,12 @@ under follow), hidden when everything fits.
 | `--log-format console\|json` | the bare run, `afkd validate` and `afkd doctor` | For the run, the format of afkd's **own** records — the console stream and the daemon log. `console` is the default; `json` emits one object per line, for a journal. Neither format reformats child output, so a run log is unaffected — but what reaches the *terminal* is always rendered as printable cells, so an escape sequence in a log line cannot repaint your screen. For `validate` and `doctor`, `json` writes each config diagnostic as one JSON object per line on stderr — `file`, `line`, `col`, `end_line`, `end_col`, `severity`, `message`, `source`, `hints`, `notes` — in place of the card's rows; the verdict on stdout is unchanged. |
 | `--managed` | the bare run only | Marks the daemon as running under a process manager, which lets it sweep its own control group at exit. The packaged systemd unit sets it; never type it by hand. |
 | `--abandon` | `afkd stop` only | Makes the stop an abandon: `afkd stop --abandon SERVICE` settles a service wedged in a stop and leaks its thread. Anywhere in the arguments, like any option; beside any other command it is unrecognised input. |
+| `--check` | `afkd fmt` only | Changes nothing: lists each file that would change and exits `1` if there is one. Anywhere in the arguments; beside any other command it is unrecognised input. |
 | `-h`, `--help` | anywhere | Prints the usage screen and exits `0`. |
 | `-V`, `--version` | anywhere | Prints the bare version string and exits `0`. |
 
-`--managed` is run-only, and `--log-format` belongs to the run, `validate` and `doctor`:
+`--managed` is run-only, `--log-format` belongs to the run, `validate` and `doctor`,
+and `--check` to `fmt`:
 given alongside any other command word they are unrecognised input, refused by name. Any unknown switch is refused the same way,
 even when the rest of the invocation is valid:
 
@@ -1112,9 +1165,9 @@ prints that transcript where you can see it.
 
 | Code | Meaning |
 |---|---|
-| `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, or a run that drained gracefully. |
-| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, or a queue's slots outside the accepted range. |
+| `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
+| `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, or an unexpected fault escaped. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, a queue's slots outside the accepted range, `--check` behind any command but `fmt`, or `fmt -` beside a path. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain. |
 

@@ -57,12 +57,10 @@ welcome :: service(interval) {
   }
 }
 
-
 // ===========================================================================
 // Everything below is a COMMENTED reference walkthrough. Uncomment and edit the
 // pieces you want; the welcome service above keeps a fresh run harmless until you do.
 // ===========================================================================
-
 
 // ===========================================================================
 // AGENTS - named, pre-tuned workers that code sends a prompt to with `<-`.
@@ -103,7 +101,6 @@ welcome :: service(interval) {
 //   model "gpt-5.1-codex"; effort high
 // }
 
-
 // ===========================================================================
 // SANDBOX - a reusable confinement policy.
 // ===========================================================================
@@ -117,7 +114,6 @@ welcome :: service(interval) {
 //   read_write [ "/REPLACE_ME/project" ]    // the working tree is writable
 //   read_only  [ "/usr", "/etc/ssl" ]       // toolchain + TLS roots, read-only
 // }
-
 
 // ===========================================================================
 // PROC - a named, typed, reusable sequence of statements that services call.
@@ -143,7 +139,6 @@ welcome :: service(interval) {
 //     }
 //   }
 // }
-
 
 // ===========================================================================
 // SERVICES - a service binds a trigger + up to three code slots: `on_start` (once
@@ -260,7 +255,6 @@ welcome :: service(interval) {
 //     $ ./scripts/deploy.sh
 //   }
 // }
-
 
 // ===========================================================================
 // DAEMON - where runs are kept and where `afkd top` may attach over TCP.

@@ -3979,7 +3979,7 @@ fn every_option_the_cli_pages_name_is_accepted() {
     // and a red. The trailing `console` feeds `--log-format` its value and is a harmless
     // first positional for everything else. A flag scoped to one command is only accepted
     // beside it, so the probe hands such a flag its owning command word first.
-    const COMMAND_SCOPED_FLAGS: &[(&str, &str)] = &[("--abandon", "stop")];
+    const COMMAND_SCOPED_FLAGS: &[(&str, &str)] = &[("--abandon", "stop"), ("--check", "fmt")];
     let dir = dir_with_config(NEUTRAL);
     let probe = |flag: &str| {
         let owner = COMMAND_SCOPED_FLAGS

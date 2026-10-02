@@ -26,7 +26,7 @@ shard_worker :: service(interval) {
   every 1m
 
   work_dir  "/path/to/repo"
-  instances 3                            // -> shard_worker.0, shard_worker.1, .2
+  instances 3 // -> shard_worker.0, shard_worker.1, .2
 
   // Each copy processes only its own shard, chosen by AFKD_INSTANCE out of
   // AFKD_INSTANCE_COUNT, so the three run concurrently over disjoint work.

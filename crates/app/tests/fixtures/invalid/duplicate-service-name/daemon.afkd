@@ -4,7 +4,7 @@
 //@ span: 14:1-14:5
 
 acme :: service(interval) {
-  every 1h
+  every    1h
   work_dir "/home/user/Projects/acme"
   on_run(run: afkd.Run) {
     $ echo first
@@ -12,7 +12,7 @@ acme :: service(interval) {
 }
 
 acme :: service(interval) {
-  every 2h
+  every    2h
   work_dir "/home/user/Projects/acme"
   on_run(run: afkd.Run) {
     $ echo second

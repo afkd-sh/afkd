@@ -2,18 +2,14 @@
 // must not win in silence, deleting the first map's bindings wholesale.
 //@ expect: err
 //@ message: setting "env" is set twice
-//@ span: 14:3-14:6
+//@ span: 12:3-12:6
 
 media_ingest :: service(interval) {
   every 1h
 
   work_dir "/srv/media"
-  env {
-    MEDIA_ROOT: "/srv/media",
-  }
-  env {
-    MEDIA_LABEL: "媒体 ✓ ingest",
-  }
+  env      { MEDIA_ROOT: "/srv/media" }
+  env      { MEDIA_LABEL: "媒体 ✓ ingest" }
 
   on_run(run: afkd.Run) {
     $ make ingest

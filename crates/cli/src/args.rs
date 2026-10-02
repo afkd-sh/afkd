@@ -4,9 +4,9 @@
 //! exit code explicitly rather than letting a parser library impose its own
 //! help/version/error behavior. Running is the **default action** (ADR-0029):
 //! `validate`, `doctor`, `status`, `top`, `unpack-skills`, `plugins`, `install`, `update`,
-//! `uninstall`, `trace`, `reload`, `runs`,
+//! `uninstall`, `trace`, `reload`, `runs`, `fmt`,
 //! `queue` and the four service control verbs (`start`, `stop`, `restart`, `run`) are the
-//! **seventeen** public command words, and the bare invocation is the only way to start the
+//! **eighteen** public command words, and the bare invocation is the only way to start the
 //! daemon. The fifth service control verb is not a word but a flag: `stop --abandon`
 //! (ADR-0083 §1.4), position-free like every flag and refused beside any other command. Help is
 //! the idiomatic `-h`/`--help` flag, not a command. The **first** bare value is
@@ -24,10 +24,12 @@
 //! resolves in that order through the published index (ADR-0082 §11) — `uninstall` a
 //! **required** plugin *name*, and `update` an **optional** one — omitting it sweeps every
 //! installed plugin.
-//! Every command takes **at most one** positional but `queue`, the seventh verb and the one
-//! exception (ADR-0079 §2e): it takes an optional lane *and* an optional width, and the
+//! Every command takes **at most one** positional but two exceptions. `queue`, the seventh
+//! verb (ADR-0079 §2e), takes an optional lane *and* an optional width, and the
 //! second slot is only ever fillable once its own command word has been read — so no other
-//! command's surplus refusal changes. A surplus positional — or any positional at all to a
+//! command's surplus refusal changes. `fmt` (ADR-0029's 2026-10-02 amendment) takes **any
+//! number** of paths, collected the same way: only once its word has been read. Its one flag,
+//! `--check`, is position-free like every flag and refused beside any other command. A surplus positional — or any positional at all to a
 //! command that takes none — is unrecognized input, and so are unknown **switches**. The
 //! seven verbs join the reserved set like every command word before them, so a config file
 //! named `stop` is now spelled `./stop` (ADR-0029's escape hatch, unchanged).
@@ -217,6 +219,18 @@ pub(crate) enum Route {
         /// configured default.
         target: Option<String>,
     },
+    /// Format `.afkd` files in place with the canonical printer (`afkd fmt`, ADR-0029's
+    /// 2026-10-02 amendment). Takes **any number** of positionals — files, directories to walk,
+    /// or a lone `-` for stdin — and none means the current directory. Reads and writes files
+    /// only: no config is loaded, and no target or `--log-format` is taken.
+    Fmt {
+        /// The paths as typed, in order; empty ⇒ the current directory, `["-"]` ⇒ stdin. A `-`
+        /// beside anything else was refused here, so it only ever arrives alone.
+        paths: Vec<String>,
+        /// Whether `--check` was given: change nothing, list what would change, and fail if
+        /// anything would.
+        check: bool,
+    },
     /// One or more switches (or a surplus positional) we do not recognize; refuse
     /// with the offenders, and — where the refusal has a spelling to point at — a
     /// one-line hint.
@@ -274,6 +288,8 @@ enum Command {
     /// The queue-lane read/set (`queue`, ADR-0079 §2e). Like [`Reload`](Command::Reload) it is
     /// not a [`ControlVerb`]: it names a lane, not a service.
     Queue,
+    /// The formatter (`fmt`, ADR-0029's 2026-10-02 amendment).
+    Fmt,
 }
 
 /// Parse the process arguments into a [`Route`].
@@ -302,6 +318,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // lane named by the first to. Filled only once `Command::Queue` is the chosen command
     // word, so every other command's second value stays the surplus refusal it always was.
     let mut second: Option<String> = None;
+    // Every value after `fmt`, which alone takes any number of them. Filled only once
+    // `Command::Fmt` is the chosen command word, as `second` is for `queue`.
+    let mut fmt_paths: Vec<String> = Vec::new();
     // The invocation's `@host[:port]` target (ADR-0079), sigil stripped, and the token as
     // typed — the sigil-included spelling a misuse refusal prints. Filled from anywhere in
     // the argv; only `top` may consume it.
@@ -324,6 +343,9 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // abandon verb. Recorded here and resolved once the command word is known, so it is
     // position-free like every other flag.
     let mut abandon_seen = false;
+    // The `--check` flag: `fmt`'s one modifier, resolved once the command word is known like
+    // `--abandon`, so it is position-free.
+    let mut check_seen = false;
     let mut unrecognized: Vec<String> = Vec::new();
 
     while let Some(arg) = parser.next()? {
@@ -357,6 +379,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                 managed = true;
             }
             Long("abandon") => abandon_seen = true,
+            Long("check") => check_seen = true,
             Value(val) => {
                 let word = val.to_string_lossy().into_owned();
                 // A `/` in the word is what tells a plugin scope from a daemon (ADR-0079
@@ -432,8 +455,15 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                         // config file named `queue` is spelled `./queue` — and the only one
                         // taking a second positional, its lane's width.
                         "queue" => command = Some(Command::Queue),
+                        // The formatter, reserved by ADR-0029's 2026-10-02 amendment — so a
+                        // config file named `fmt` is spelled `./fmt` — and the one command
+                        // taking any number of positionals: the paths to format.
+                        "fmt" => command = Some(Command::Fmt),
                         _ => positional = Some(word),
                     }
+                } else if matches!(command, Some(Command::Fmt)) {
+                    // `fmt` takes every later value as a path, so its surplus never arises.
+                    fmt_paths.push(word);
                 } else if positional.is_none() {
                     // A later value fills the one PATH slot if still empty …
                     positional = Some(word);
@@ -463,6 +493,23 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             unrecognized.push("--abandon".to_string());
         }
     }
+    // `--check` belongs to `fmt` alone, refused by the flag name anywhere else.
+    let check = check_seen && command == Some(Command::Fmt);
+    if check_seen && !check {
+        unrecognized.push("--check".to_string());
+    }
+    // `fmt -` writes the formatted text to stdout, so it formats stdin alone: beside a path —
+    // or a second `-` — the text and the changed-path list would share one stream. Every value
+    // but the one `-` is refused, with the spelling that works.
+    let mut stdin_alone = None;
+    if fmt_paths.len() > 1 {
+        if let Some(at) = fmt_paths.iter().position(|path| path == "-") {
+            let mut others = fmt_paths.clone();
+            others.remove(at);
+            unrecognized.extend(others);
+            stdin_alone = Some("stdin is formatted alone: afkd fmt -");
+        }
+    }
     // `--log-format` is valid for the implicit run (no command word, ADR-0059/0029) and for
     // `validate` and `doctor`, whose diagnostics it formats (lang-v2 §18.1); with any other
     // command word it is unrecognized input, refused with the flag name.
@@ -483,6 +530,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
                     | Command::Reload
                     | Command::Runs
                     | Command::Queue
+                    | Command::Fmt
             )
         )
     {
@@ -586,7 +634,7 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
     // host-local hint when the target block recorded one, whatever else joined the offenders
     // since (a run-only flag before it, a surplus positional after it).
     if !unrecognized.is_empty() {
-        return Ok(match host_local {
+        return Ok(match host_local.or(stdin_alone) {
             Some(hint) => Route::Unrecognized {
                 words: unrecognized,
                 hint: Some(hint.to_string()),
@@ -672,6 +720,12 @@ fn parse_from(mut parser: lexopt::Parser) -> Result<Route> {
             queue: positional,
             parallelism: second,
             target,
+        }),
+        // `fmt` carries its paths and `--check`; a target was refused above, and every value
+        // after the word landed in `fmt_paths` rather than `positional`.
+        Some(Command::Fmt) => Ok(Route::Fmt {
+            paths: fmt_paths,
+            check,
         }),
     }
 }
@@ -2072,6 +2126,97 @@ mod tests {
                 managed: false
             }
         );
+    }
+
+    #[test]
+    fn fmt_takes_any_number_of_paths_in_order() {
+        // ADR-0029's 2026-10-02 amendment: `fmt` alone takes any number of positionals, kept
+        // as typed and in order — none means the current directory, and a lone `-` is stdin.
+        let fmt = |paths: &[&str], check| Route::Fmt {
+            paths: paths.iter().map(|p| p.to_string()).collect(),
+            check,
+        };
+        assert_eq!(route(&["fmt"]), fmt(&[], false));
+        assert_eq!(
+            route(&["fmt", "bosse.afkd", "my dir", "媒体/夜間.afkd"]),
+            fmt(&["bosse.afkd", "my dir", "媒体/夜間.afkd"], false)
+        );
+        assert_eq!(route(&["fmt", "-"]), fmt(&["-"], false));
+        // A command word after `fmt` is a path, as it is after any other command word.
+        assert_eq!(route(&["fmt", "validate"]), fmt(&["validate"], false));
+        // `--check` is position-free: before the word, between paths, or last.
+        for args in [
+            &["--check", "fmt", "a.afkd", "b"][..],
+            &["fmt", "a.afkd", "--check", "b"],
+            &["fmt", "a.afkd", "b", "--check"],
+        ] {
+            assert_eq!(route(args), fmt(&["a.afkd", "b"], true), "{args:?}");
+        }
+        assert_eq!(route(&["fmt", "--check", "-"]), fmt(&["-"], true));
+    }
+
+    #[test]
+    fn fmt_is_a_path_after_a_first_value_and_dot_slash_names_a_file() {
+        // Only the first bare value is a command word: after a PATH, `fmt` is the implicit
+        // run's surplus, so the many-paths slot never opens for anything but `fmt` itself.
+        assert_eq!(
+            route(&["x.afkd", "fmt"]),
+            Route::unrecognized(vec!["fmt".into()])
+        );
+        // ADR-0029's escape hatch, extended to the new word.
+        assert_eq!(
+            route(&["./fmt"]),
+            Route::Run {
+                path: Some("./fmt".into()),
+                json: false,
+                managed: false
+            }
+        );
+    }
+
+    #[test]
+    fn fmt_refuses_what_is_not_its_own() {
+        // `--check` is `fmt`'s alone, refused by name beside any other command or none.
+        for args in [
+            &["status", "--check"][..],
+            &["--check"],
+            &["validate", "--check"],
+        ] {
+            assert_eq!(
+                route(args),
+                Route::unrecognized(vec!["--check".into()]),
+                "{args:?}"
+            );
+        }
+        // The run-only flags and a target are refused behind `fmt`, the target with no
+        // host-local hint: there is no daemon a formatter could be aimed at.
+        assert_eq!(
+            route(&["fmt", "--log-format", "json"]),
+            Route::unrecognized(vec!["--log-format".into()])
+        );
+        assert_eq!(
+            route(&["fmt", "--managed"]),
+            Route::unrecognized(vec!["--managed".into()])
+        );
+        assert_eq!(
+            route(&["fmt", "@orion", "a.afkd"]),
+            Route::unrecognized(vec!["@orion".into()])
+        );
+    }
+
+    #[test]
+    fn fmt_formats_stdin_alone() {
+        // `fmt -` writes the text to stdout, so a path beside it — or a second `-` — would
+        // share that stream with the changed-path list: every value but the one `-` is refused,
+        // with the spelling that works.
+        let alone = |words: &[&str]| Route::Unrecognized {
+            words: words.iter().map(|w| w.to_string()).collect(),
+            hint: Some("stdin is formatted alone: afkd fmt -".into()),
+        };
+        assert_eq!(route(&["fmt", "-", "a.afkd"]), alone(&["a.afkd"]));
+        assert_eq!(route(&["fmt", "a.afkd", "-", "b"]), alone(&["a.afkd", "b"]));
+        assert_eq!(route(&["fmt", "-", "-"]), alone(&["-"]));
+        assert_eq!(route(&["fmt", "--check", "-", "d"]), alone(&["d"]));
     }
 
     #[test]

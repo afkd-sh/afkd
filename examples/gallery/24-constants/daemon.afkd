@@ -21,18 +21,18 @@ TRUST :: [ "/usr", "/etc/ssl" ]
 
 repo_only :: sandbox {
   network    none
-  read_write [ ROOT ]                           // a constant as the whole list item
-  read_only  TRUST + [ "/etc/resolv.conf" ]     // TRUST plus one more path
+  read_write [ ROOT ]                       // a constant as the whole list item
+  read_only  TRUST + [ "/etc/resolv.conf" ] // TRUST plus one more path
 }
 
 reviewer :: agent(claude) {
-  model MODEL                                   // MODEL stays a string
+  model MODEL // MODEL stays a string
 }
 
 docs_audit :: service(interval) {
-  every POLL                                    // POLL stays a duration
+  every POLL // POLL stays a duration
 
-  work_dir "#{ROOT}/docs"                       // the same ROOT, interpolated with a suffix
+  work_dir "#{ROOT}/docs" // the same ROOT, interpolated with a suffix
   sandbox  repo_only
 
   on_run(run: afkd.Run) {
