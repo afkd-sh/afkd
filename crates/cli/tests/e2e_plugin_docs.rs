@@ -457,9 +457,11 @@ fn the_documented_trigger_plugin_drives_a_real_service() {
         std::fs::read_dir(&queue).map(|d| d.count())
     );
     let notes = std::fs::read_to_string(queue.join("notes.log")).expect("`note` wrote its log");
+    // The item's `title` is the field the plugin sent with the claim, read in `on_done`.
     assert!(
-        notes.starts_with("ENG-421 handled in ") && notes.contains("['triaged']"),
-        "the hook passed the item's id and one label as a one-element array: {notes}"
+        notes.starts_with("ENG-421 handled in ")
+            && notes.contains(": デプロイ the staging box ['triaged']"),
+        "the hook passed the item's id, its title and one label as a one-element array: {notes}"
     );
     // The plugin's stderr is tagged with its install name, as the page's failure section
     // says.

@@ -52,10 +52,10 @@ use super::{Evaluator, Fault, Seams};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
-/// pre-run hook `on_claim` and post-run hooks `on_done` and `on_fail`, each passed the run
-/// and the card, and the post-run ones the outcome too. Its worker kind `scorer` replies
+/// pre-run hook `on_claim` and post-run hooks `on_done`, `on_fail` and `on_park`, each
+/// passed the run and the card, and the post-run ones the outcome too. Its worker kind `scorer` replies
 /// four fields beyond the core ones, one of them a `turns` of its own. It declares the
-/// handle type `Card`, the value `me`, the withable `lock`, and the actions the tests
+/// handle type `Card` with fields `title`, `url` and `labels`, the value `me`, the withable `lock`, and the actions the tests
 /// call: `move_to(list, ~at)`, `add_member(member)`, `comment(text, count, ids)` with the
 /// last two optional, `note(text, ~labels)` and `frobnicate()`, which the running plugin
 /// refuses.
@@ -75,6 +75,7 @@ impl Kanban {
                 Key::new("on_claim", hook(Timing::PreRun)),
                 Key::new("on_done", hook(Timing::PostRun)),
                 Key::new("on_fail", hook(Timing::PostRun)),
+                Key::new("on_park", hook(Timing::PostRun)),
             ]),
             on_run: run_params(item()),
             claims: true,
@@ -149,7 +150,16 @@ impl Kanban {
             actions,
             values: BTreeMap::from([("me".into(), ValueType::string())]),
             withables: BTreeMap::from([("lock".into(), call(Vec::new()))]),
-            handles: BTreeMap::from([("Card".into(), HandleSchema::default())]),
+            handles: BTreeMap::from([(
+                "Card".into(),
+                HandleSchema {
+                    fields: BTreeMap::from([
+                        ("title".into(), ValueType::string()),
+                        ("url".into(), ValueType::string()),
+                        ("labels".into(), ValueType::list(ValueType::string())),
+                    ]),
+                },
+            )]),
             ..PluginSchema::default()
         })
     }
@@ -2194,10 +2204,7 @@ fn outcome_and_item_reach_the_hooks() {
   }"#,
     );
     let h = Harness::files(&[("daemon.afkd", &hooks)]);
-    let item = Payload::Item(Item {
-        id: "7 ✓".into(),
-        key: "card:7 ✓".into(),
-    });
+    let item = Payload::Item(Item::new("7 ✓", "card:7 ✓"));
     let ctx = h.ctx().with_payload(item);
     assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
     let done = PostRun {
@@ -2230,6 +2237,108 @@ fn outcome_and_item_reach_the_hooks() {
             ),
         ]
     );
+}
+
+/// `daemon.afkd` with service `site` of `@test/kanban`'s `card` kind, every slot of which
+/// echoes its name, then `line` over the card.
+fn card_slots(line: &str) -> String {
+    let slot = |head: &str, name: &str| format!("  {head} {{\n    $ echo {name} {line}\n  }}\n");
+    [
+        "\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_string(),
+        slot("on_claim(run: afkd.Run, card: kanban.Card)", "claim"),
+        "  on_run(run: afkd.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_string(),
+        format!("    $ echo run {line}\n    $ echo ran\n  }}\n"),
+        slot("on_done(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "done"),
+        slot("on_fail(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "fail"),
+        slot("on_park(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "park"),
+        "}\n".to_string(),
+    ]
+    .concat()
+}
+
+/// A card handed over by `@test/kanban` with `title`, `url` and `labels` as given, `None`
+/// a field it left out.
+fn card(title: Option<&str>, url: Option<&str>, labels: &[&str]) -> Payload {
+    let text = |t: Option<&str>| t.map(|t| Value::Str(t.into()));
+    let mut item = Item::new("c-7", "kanban:c-7");
+    item.fields = BTreeMap::from([
+        ("title".to_string(), text(title)),
+        ("url".to_string(), text(url)),
+        (
+            "labels".to_string(),
+            Some(Value::List(
+                labels.iter().map(|l| Value::Str((*l).into())).collect(),
+            )),
+        ),
+    ]);
+    item.plugin = "@test/kanban".into();
+    item.handle = "Card".into();
+    Payload::Item(item)
+}
+
+#[test]
+fn a_handle_reads_the_fields_its_plugin_sent_in_every_slot() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        &card_slots("#{card.key} #{card.title} #{card.url}"),
+    )]);
+    let title = "カード ✓ \"q\" $(id) — 日本\nsecond line";
+    let url = "https://kanban.example/c/7?q=a b";
+    let ctx = h
+        .ctx()
+        .with_payload(card(Some(title), Some(url), &["bug", "優先 ✓"]));
+    let outcome = |ok| PostRun {
+        ok,
+        duration: Duration::from_millis(10),
+        error: String::new(),
+    };
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    for (slot, ok) in [("on_done", true), ("on_fail", false), ("on_park", true)] {
+        let ctx = ctx.clone().with_post_run(outcome(ok));
+        assert_eq!(h.run_hook(slot, &ctx), Signal::Proceed, "{slot}");
+    }
+    let line = |slot: &str| {
+        format!(
+            "echo {slot} 'kanban:c-7' {} {}",
+            shell_quote(title),
+            shell_quote(url)
+        )
+    };
+    assert_eq!(
+        h.commands.seen(),
+        [
+            line("claim"),
+            "echo label 'bug'".to_string(),
+            "echo label '優先 ✓'".to_string(),
+            line("run"),
+            "echo ran".to_string(),
+            line("done"),
+            line("fail"),
+            line("park"),
+        ]
+    );
+}
+
+#[test]
+fn a_field_its_plugin_did_not_send_fails_the_run_naming_it() {
+    let h = Harness::files(&[("daemon.afkd", &card_slots("#{card.url}"))]);
+    // Sent empty is sent: only a field left out is unreadable.
+    let ctx = h.ctx().with_payload(card(Some(""), None, &[]));
+    assert_eq!(
+        h.run_over(&h.commands, &ctx),
+        h.fault("$ echo run", "@test/kanban sent no url for this card")
+    );
+    assert_eq!(
+        h.run_hook("on_claim", &ctx),
+        h.fault("$ echo claim", "@test/kanban sent no url for this card")
+    );
+    // The loop before the read ran, over a list sent empty; the line after it did not.
+    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
+    let h = Harness::files(&[("daemon.afkd", &card_slots("#{card.title}"))]);
+    let ctx = h.ctx().with_payload(card(Some(""), None, &[]));
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo run ''", "echo ran"]);
 }
 
 #[test]

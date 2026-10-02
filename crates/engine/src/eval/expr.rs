@@ -146,6 +146,17 @@ impl Evaluator<'_, '_> {
                         },
                     },
                 },
+                // Fixed at claim time: a field the plugin did not send names it rather
+                // than reading as a missing key.
+                Val::Handle(mut handle) => match name.as_str() {
+                    "id" => Val::Str(handle.id),
+                    "key" => Val::Str(handle.key),
+                    _ => match handle.fields.remove(name) {
+                        Some(Some(value)) => value,
+                        Some(None) => return Err(frame.fault(handle.unsent(name))),
+                        None => return Err(frame.fault(missing_key(name))),
+                    },
+                },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
                 other => {
                     return Err(frame.fault(format!("{} has no field {name}", other.describe())))

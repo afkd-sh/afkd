@@ -112,13 +112,15 @@
 //!   de-duplicated; a forced run's is empty. **`request`** is the `afkd.Webhook_Request`
 //!   that rang the doorbell, the latest of a burst, its path's secret redacted to
 //!   `/hook/***`; a forced run's is empty. **`item`** is the claimed unit's handle, its
-//!   `id` and `key` as the plugin handed them over. The other fields its manifest declares
-//!   type at load, and are not delivered yet: reading one fails the run with `no key`.
+//!   `id`, its `key` and the fields its manifest declares, as the plugin handed them over
+//!   with the claim and fixed for every slot the unit reaches. A declared field the plugin
+//!   did not send fails the run when read, `<plugin> sent no <field> for this <noun>`.
 //! - **`outcome`** is an `afkd.Outcome`: `ok` the hook's verdict (true for `on_done` and
 //!   `on_park`), `duration` the deciding attempt's, and `error` its fault, `failed` when
 //!   it failed with none, `""` when ok.
-//! - **Built-in and handle values are maps at run time**, as structs are: the checker
-//!   keeps their types apart and their fields read-only.
+//! - **Built-in values are maps at run time**, as structs are, and a handle is a value of
+//!   its own that knows which declared fields its plugin sent: the checker keeps their
+//!   types apart and their fields read-only.
 //! - **A parameter the run did not pass** fails the run when read, `slot parameter <name>
 //!   is not passed to this run`; a slot that only names it runs. Only a trigger that
 //!   stamps no payload its kind names gets there.

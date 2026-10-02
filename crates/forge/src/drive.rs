@@ -1717,10 +1717,10 @@ mod tests {
         }
 
         fn unit_payload(&self, unit: &ScriptUnit) -> Option<Payload> {
-            Some(Payload::Item(Item {
-                id: unit.number.to_string(),
-                key: self.unit_key(unit),
-            }))
+            Some(Payload::Item(Item::new(
+                unit.number.to_string(),
+                self.unit_key(unit),
+            )))
         }
 
         /// A trigger child serving `@acme/kanban` while hooks run, the trait's default
@@ -2673,10 +2673,7 @@ mod tests {
             );
             assert_eq!(ctx.claim.as_deref(), Some("acme/widgets#7"));
             // Both hooks are passed the unit's item, as every attempt is.
-            let item = Some(Payload::Item(Item {
-                id: "7".into(),
-                key: "acme/widgets#7".into(),
-            }));
+            let item = Some(Payload::Item(Item::new("7", "acme/widgets#7")));
             assert_eq!((&contexts[0].payload, &ctx.payload), (&item, &item));
             let dir = deciding
                 .run_id

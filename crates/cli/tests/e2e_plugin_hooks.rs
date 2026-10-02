@@ -9,6 +9,9 @@
 //! fails, one clean whose `on_done` fails, one failed and one parked — so each hook's
 //! moment and each failure rule is read off one run.
 //!
+//! Every unit also carries its `Card`'s declared fields: a second test reads them in every
+//! slot, and reads one the plugin left out.
+//!
 //! A third test passes a handle of the wrong type, which `validate` refuses at load, and a
 //! gated fourth runs a hook under the service's `env` and `sandbox`, where bwrap and
 //! unprivileged user namespaces are usable.
@@ -207,8 +210,8 @@ develop :: service(kanban) {{
 }
 
 /// The plugin's executable: it logs every request to `calls.jsonl`, hands `units` out on
-/// its first polls, each with its key as `KANBAN_KEY` in its environment and the third
-/// with `KANBAN_FATE=fail` too, and is idle
+/// its first polls, each with its key as `KANBAN_KEY` in its environment, `kanban:3`
+/// with `KANBAN_FATE=fail` too, and the `Card`'s [`fields`], and is idle
 /// after, counting polls in a file so a restarted child would carry on where the last left
 /// off. Its `call` answers by action and the key of the card it names, the one `"key"` in
 /// the request: `add_member` refuses `kanban:1`, `comment` refuses `kanban:2`, everything
@@ -225,7 +228,10 @@ fn exec(home: &Path, units: &[&str], last: &str, hello: &str) -> String {
             serde_json::json!({"KANBAN_KEY": key})
         };
         let id = key.trim_start_matches("kanban:");
-        let unit = serde_json::json!({"fire": true, "unit": {"id": id, "key": key, "env": env}});
+        let unit = serde_json::json!({
+            "fire": true,
+            "unit": {"id": id, "key": key, "env": env, "fields": fields(key)},
+        });
         polls.push_str(&format!("      {}) reply '{unit}' ;;\n", i + 1));
     }
     format!(
@@ -266,6 +272,26 @@ while IFS= read -r request; do
 done
 "#,
         dir = home.display(),
+    )
+}
+
+/// The `Card` fields [`exec`] hands over with the unit keyed `key`: a wide-glyph `title`
+/// carrying a `$(…)` a slot must not run, and a `url` — except for `kanban:5`, whose
+/// plugin leaves its `title` out.
+fn fields(key: &str) -> serde_json::Value {
+    let id = key.trim_start_matches("kanban:");
+    let url = format!("https://kanban.example/c/{id}");
+    match key {
+        "kanban:5" => serde_json::json!({"url": url}),
+        _ => serde_json::json!({"title": title(key), "url": url}),
+    }
+}
+
+/// The `title` [`fields`] sends for the card keyed `key`.
+fn title(key: &str) -> String {
+    format!(
+        "Card {} — カード ✓ $(id)",
+        key.trim_start_matches("kanban:")
     )
 }
 
@@ -513,6 +539,133 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
             "call comment kanban:1",
         ],
         "{requests:#?}"
+    );
+}
+
+/// Every slot of `develop` reads the `Card`'s declared fields the plugin sent with the
+/// claim (lang-v2 §5.9): each appends its name, the card's key and title to `fields.txt` —
+/// `on_run` its url too — and each post-run hook's comment carries the title. `kanban:5`
+/// comes without its title, so its `on_claim` fails naming the field the plugin left out.
+#[test]
+fn a_claimed_cards_fields_reach_every_slot_and_an_unsent_one_is_named() {
+    let units = ["kanban:5", "kanban:2", "kanban:3", "kanban:4"];
+    let home = home_configured(&units, "kanban:4", |home| {
+        let log = at(home, "fields.txt");
+        let post = |slot: &str, word: &str| {
+            format!(
+                "  {slot}(_: afkd.Run, card: kanban.Card, _: afkd.Outcome) {{\n    \
+                 $ echo {word} #{{card.key}} #{{card.title}} >> '{log}'\n    \
+                 kanban.comment(card, \"{word} #{{card.title}}\")\n  }}\n"
+            )
+        };
+        format!(
+            r#"
+
+import "@acme/kanban"
+
+develop :: service(kanban) {{
+  board         "https://kanban.example/b/42/看板"
+  poll_interval 100ms
+  max_attempts  1
+
+  on_claim(run: afkd.Run, card: kanban.Card) {{
+    $ echo claim #{{card.key}} #{{card.title}} >> '{log}'
+  }}
+  on_run(run: afkd.Run, card: kanban.Card) {{
+    $ echo run #{{card.key}} #{{card.title}} #{{card.url}} >> '{log}'
+    $ test "$KANBAN_FATE" != fail
+  }}
+{done}{fail}{park}}}
+"#,
+            done = post("on_done", "done"),
+            fail = post("on_fail", "fail"),
+            park = post("on_park", "park"),
+        )
+    });
+    let dir = home.path();
+
+    let (out, err, code) = run(dir, &["validate"]);
+    assert_eq!(code, Some(0), "the config loads:\n{out}{err}");
+
+    let daemon = run_observing(dir, "done.marker");
+    let said = narration(dir, &daemon.stderr);
+    assert_eq!(daemon.status.code(), Some(0), "{said}");
+
+    // Each slot read what the plugin sent, the same in every slot, with the title's
+    // `$(id)` written out rather than run; kanban:5 reached no slot's first line.
+    let expected: String = [
+        ("claim", "kanban:2", false),
+        ("run", "kanban:2", true),
+        ("done", "kanban:2", false),
+        ("claim", "kanban:3", false),
+        ("run", "kanban:3", true),
+        ("fail", "kanban:3", false),
+        ("claim", "kanban:4", false),
+        ("run", "kanban:4", true),
+        ("park", "kanban:4", false),
+    ]
+    .iter()
+    .map(|(slot, key, url)| {
+        let url = match url {
+            true => format!(" {}", fields(key)["url"].as_str().unwrap_or_default()),
+            false => String::new(),
+        };
+        format!("{slot} {key} {}{url}\n", title(key))
+    })
+    .collect();
+    assert_eq!(
+        std::fs::read_to_string(dir.join("fields.txt")).unwrap_or_default(),
+        expected,
+        "{said}"
+    );
+
+    // The unsent field fails kanban:5's `on_claim` by name, not as a missing key, and the
+    // claim is given back with no run.
+    assert!(
+        said.contains("on_claim failed for kanban:5: ")
+            && said.contains("daemon.afkd:")
+            && said.contains("@acme/kanban sent no title for this card"),
+        "the unsent title is named:\n{said}"
+    );
+    assert!(!said.contains("no key"), "{said}");
+    let requests = recorded(dir);
+    let steps = worked(&requests);
+    assert_eq!(
+        steps[..3],
+        ["hello", "poll", "release kanban:5"],
+        "{requests:#?}"
+    );
+    assert!(
+        !steps
+            .iter()
+            .any(|s| s.contains("kanban:5") && s != "release kanban:5"),
+        "{requests:#?}"
+    );
+
+    // The comments carry the titles, and each names its card by its id and key alone: the
+    // fields stay on afkd's side of an action's handle argument.
+    let comments: Vec<(serde_json::Value, String)> = requests
+        .iter()
+        .filter(|r| r["call"] == "call")
+        .map(|r| {
+            let text = r["args"]["text"].as_str().unwrap_or_default().to_string();
+            (r["args"]["card"].clone(), text)
+        })
+        .collect();
+    let comment = |word: &str, key: &str| {
+        let id = key.trim_start_matches("kanban:");
+        (
+            serde_json::json!({"id": id, "key": key}),
+            format!("{word} {}", title(key)),
+        )
+    };
+    assert_eq!(
+        comments,
+        [
+            comment("done", "kanban:2"),
+            comment("fail", "kanban:3"),
+            comment("park", "kanban:4"),
+        ]
     );
 }
 

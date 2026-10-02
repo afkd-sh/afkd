@@ -17,6 +17,7 @@
 //! ← {"fire":false}                                                     … nothing to do
 //! ← {"fire":true}                                         … a bare scheduler: run now
 //! ← {"fire":true,"unit":{"id":"ENG-421","key":"linear:ENG-421",
+//!      "fields":{"title":"Flaky login test","labels":["bug"]},   (`fields`, proto 2)
 //!      "thread":"linear:ENG-421","seen":["c1"],"self":"afkd-bot",
 //!      "env":{"LINEAR_ISSUE":"ENG-421"},
 //!      "files":[{"path":"task.md","text":"<the issue body>"}]}}
@@ -71,10 +72,12 @@
 //! the manifest ([`crate::pluginaction`]) and named by the action's own name (lang-v2
 //! §16.3); another plugin's action gets a child of its own ([`crate::plugincall`]). The
 //! request names no unit: a handle argument is the item it names, `{"id":…,"key":…}`, so
-//! an action acts on the handle the code passed, and never on an implied claim. `hello`'s
-//! `values` are what its plugin values read. A failing `on_claim` fails the run — no
-//! attempt, no `finish` — and gives the claim back with `release`; a failing post-run hook
-//! is diagnosed and changes nothing. afkd retries no action.
+//! an action acts on the handle the code passed, and never on an implied claim. The unit's
+//! `fields` are what the item's handle reads beyond `id` and `key`, each typed against the
+//! handle type its manifest declares when the unit is decoded, and fixed for every slot the
+//! unit reaches. `hello`'s `values` are what its plugin values read. A failing `on_claim`
+//! fails the run — no attempt, no `finish` — and gives the claim back with `release`; a
+//! failing post-run hook is diagnosed and changes nothing. afkd retries no action.
 //!
 //! **Every protocol failure but a missed reply is terminal.** A child that will not spawn,
 //! dies, or answers malformed / version-skewed — on any call, optional or not — lands the
@@ -127,7 +130,8 @@ use crate::pluginaction::CallReply;
 use crate::plugins::PluginKind;
 use crate::proto::MAX_LINE;
 
-use afkd_lang::{PluginSchema, Value};
+use afkd_lang::types::Type;
+use afkd_lang::{PluginSchema, Value, ValueType};
 
 /// The three calls every plugin answers (ADR-0082 §6).
 const HELLO: &str = "hello";
@@ -253,8 +257,34 @@ pub(crate) struct PluginSpine {
     /// Whether the kind's schema says it claims work, so its slots are passed the claimed
     /// item (lang-v2 §12.6); `false` for a proto 1 kind, which has no schema.
     claims: bool,
+    /// The handle type a claiming kind's item is, which a unit's `fields` are typed
+    /// against; `None` for a kind that claims nothing.
+    item: Option<ItemType>,
     /// The service's trigger hooks.
     hooks: Hooks,
+}
+
+/// The handle type a claiming kind passes its slots (lang-v2 §13.8): its name and the
+/// fields its manifest declares beyond `id` and `key`.
+#[derive(Debug, Clone)]
+struct ItemType {
+    name: String,
+    fields: BTreeMap<String, ValueType>,
+}
+
+impl ItemType {
+    /// The handle type `kind`'s `on_run` passes its item as, from `schema`; `None` for a
+    /// kind that claims nothing.
+    fn of(schema: &PluginSchema, kind: &str) -> Option<Self> {
+        let kind = schema.triggers.get(kind).filter(|kind| kind.claims)?;
+        kind.on_run.iter().find_map(|param| match &param.ty {
+            Type::Handle { name, .. } => Some(Self {
+                name: name.clone(),
+                fields: schema.handles.get(name)?.fields.clone(),
+            }),
+            _ => None,
+        })
+    }
 }
 
 /// A v2 service's trigger hooks (lang-v2 §13.8): each the body afkd runs at its moment,
@@ -350,6 +380,10 @@ impl PluginSpine {
                 .as_ref()
                 .and_then(|schema| schema.triggers.get(&decl.kind))
                 .is_some_and(|kind| kind.claims),
+            item: decl
+                .schema
+                .as_ref()
+                .and_then(|schema| ItemType::of(schema, &decl.kind)),
             hooks: Hooks::of(hooks),
         })
     }
@@ -394,6 +428,9 @@ pub(crate) struct PluginUnit {
     env: BTreeMap<String, String>,
     /// The attempt's scratch layout, as the spine's `(relative path, contents)` pairs.
     files: Vec<(PathBuf, String)>,
+    /// The item's handle fields the plugin sent, each typed against the declared handle
+    /// type; a declared field it left out (or sent `null`) is not here.
+    fields: BTreeMap<String, Value>,
     /// A **bare scheduler**'s synthesised unit: nothing the plugin handed over, so no
     /// optional call is ever asked about it — not even `release` after a failing
     /// `on_claim` — and its hooks' `call` requests carry no `key`: the plugin has no
@@ -402,10 +439,11 @@ pub(crate) struct PluginUnit {
 }
 
 impl PluginUnit {
-    /// Validate one decoded wire unit. A violation is a *malformed reply* — the plugin
-    /// said something afkd cannot act on — so the caller turns it into the same fatal,
-    /// named sentence every other protocol failure takes.
-    fn decode(wire: WireUnit) -> Result<Self, String> {
+    /// Validate one decoded wire unit, its `fields` against `item`, the handle type the
+    /// kind passes its slots. A violation is a *malformed reply* — the plugin said
+    /// something afkd cannot act on — so the caller turns it into the same fatal, named
+    /// sentence every other protocol failure takes.
+    fn decode(wire: WireUnit, item: Option<&ItemType>) -> Result<Self, String> {
         let id = wire.id;
         if id.is_empty() || id.len() > MAX_ID {
             return Err(format!(
@@ -461,6 +499,35 @@ impl PluginUnit {
             }
             files.push((path, file.text));
         }
+        let mut fields = BTreeMap::new();
+        for (name, json) in &wire.fields {
+            // `null` is left out, as in every other reply of this wire.
+            if json.is_null() {
+                continue;
+            }
+            let Some(item) = item else {
+                return Err(format!(
+                    "it handed over a unit with field `{name}`, and its manifest declares no \
+                     handle for the kind's item"
+                ));
+            };
+            let Some(ty) = item.fields.get(name) else {
+                return Err(format!(
+                    "it handed over a unit with field `{name}`, which handle type `{}` does \
+                     not declare",
+                    item.name
+                ));
+            };
+            let value = crate::pluginaction::from_json(json, ty).ok_or_else(|| {
+                format!(
+                    "it handed over a unit whose field `{name}` is {}, and its manifest \
+                     declares it {}",
+                    crate::pluginworker::clipped(json),
+                    crate::pluginaction::spelled(ty)
+                )
+            })?;
+            fields.insert(name.clone(), value);
+        }
         Ok(Self {
             id,
             key,
@@ -469,6 +536,7 @@ impl PluginUnit {
             me: wire.me.unwrap_or_default(),
             env: wire.env,
             files,
+            fields,
             bare: false,
         })
     }
@@ -1209,6 +1277,8 @@ pub(crate) struct PluginUnits {
     hooks: Hooks,
     /// Whether the kind claims work, so its slots are passed the claimed item.
     claims: bool,
+    /// The handle type of that item, which a unit's `fields` are typed against.
+    item: Option<ItemType>,
     /// The counter behind a **bare scheduler**'s synthesised claim. Per run, not
     /// constant: `ctx.claim` keys ADR-0067 session reuse, and one claim for every bare
     /// run would make them all resume a single conversation.
@@ -1230,7 +1300,10 @@ impl PluginUnits {
                     // tolerance rule): `fire` is the decision, `unit` only its payload.
                     return Ok(None);
                 }
-                poll.unit.map(PluginUnit::decode).transpose().map(Some)
+                poll.unit
+                    .map(|unit| PluginUnit::decode(unit, self.item.as_ref()))
+                    .transpose()
+                    .map(Some)
             })?;
         Ok(match polled {
             None => None,
@@ -1250,6 +1323,7 @@ impl PluginUnits {
                     me: String::new(),
                     env: BTreeMap::new(),
                     files: Vec::new(),
+                    fields: BTreeMap::new(),
                     bare: true,
                 })
             }
@@ -1404,6 +1478,7 @@ impl ForgeUnits for PluginUnits {
             run_kind: cfg.run_kind.clone(),
             hooks: cfg.hooks.clone(),
             claims: cfg.claims,
+            item: cfg.item.clone(),
             bare: AtomicU64::new(1),
         }
     }
@@ -1553,13 +1628,28 @@ impl ForgeUnits for PluginUnits {
         unit.env.clone()
     }
 
-    /// The claimed item's handle, for a kind that claims work: its `id` and `key` as the
-    /// plugin handed them over. A bare scheduler's synthesised unit is passed its own.
+    /// The claimed item's handle, for a kind that claims work: its `id`, its `key` and
+    /// every field its type declares, as the plugin handed them over — `None` one it left
+    /// out — named by the plugin's install name, the one a v2 config imports. A bare
+    /// scheduler's synthesised unit is passed its own, with no field sent.
     fn unit_payload(&self, unit: &PluginUnit) -> Option<Payload> {
         self.claims.then(|| {
+            let (handle, fields) = match &self.item {
+                Some(item) => (
+                    item.name.clone(),
+                    item.fields
+                        .keys()
+                        .map(|name| (name.clone(), unit.fields.get(name).cloned()))
+                        .collect(),
+                ),
+                None => (String::new(), BTreeMap::new()),
+            };
             Payload::Item(Item {
                 id: unit.id.clone(),
                 key: unit.key.clone(),
+                fields,
+                plugin: self.wire.install.clone(),
+                handle,
             })
         })
     }
@@ -2012,6 +2102,9 @@ struct WireUnit {
     env: BTreeMap<String, String>,
     #[serde(default)]
     files: Vec<WireFile>,
+    /// The item's handle fields beyond `id` and `key`, by name, before they are typed.
+    #[serde(default)]
+    fields: serde_json::Map<String, serde_json::Value>,
 }
 
 /// One file the plugin wants in the attempt's scratch directory, as data: afkd writes it.
@@ -2260,6 +2353,18 @@ durations = ["poll_interval", "follow_comments"]
         /// lists `calls` and supplies `values`. Its [`decl`](Self::decl) is its main
         /// trigger kind, registered as `@acme/kanban.card`.
         fn kanban(calls: &[&str], values: serde_json::Value, replies: &[(&str, &[&str])]) -> Self {
+            Self::kanban_named("@acme/kanban", calls, values, replies)
+        }
+
+        /// [`kanban`](Self::kanban)'s plugin, its manifest naming it `name`: a flat
+        /// `kanban` is installed as `@local/kanban`, and its main kind registered as
+        /// `@local/kanban.card`.
+        fn kanban_named(
+            name: &str,
+            calls: &[&str],
+            values: serde_json::Value,
+            replies: &[(&str, &[&str])],
+        ) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let log = tmp.path().join("calls.jsonl");
             let hello =
@@ -2269,16 +2374,17 @@ durations = ["poll_interval", "follow_comments"]
             let mut rows: Vec<(&str, &[&str])> = vec![("hello", &hello_row)];
             rows.extend_from_slice(replies);
             let body = by_call_script(&call_arms(&[], &rows, &log), &log);
-            let dir = tmp.path().join("@acme").join("kanban");
+            let dir = tmp.path().join(name);
             std::fs::create_dir_all(&dir).expect("mk the plugin dir");
-            let manifest = crate::manifest_v2::kanban_fixture("@acme/kanban")
+            let manifest = crate::manifest_v2::kanban_fixture(name)
                 .replace("exec = \"afkd-kanban\"", "exec = \"bot\"");
             std::fs::write(dir.join(crate::plugins::MANIFEST_FILENAME), manifest)
                 .expect("manifest");
             let exec = dir.join("bot");
             std::fs::write(&exec, body).expect("write the plugin executable");
             std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-            let decl = discovered(tmp.path(), "@acme/kanban.card");
+            let kind = format!("{}.card", crate::plugins::install_name(name));
+            let decl = discovered(tmp.path(), &kind);
             Self {
                 tmp,
                 decl,
@@ -5437,6 +5543,25 @@ durations = ["poll_interval", "follow_comments"]
         Value::Str(t.to_string())
     }
 
+    /// The payload of the `Card` keyed `key` that `plugin` handed over with `fields`, each
+    /// `None` when the plugin left it out.
+    fn item_of<const N: usize>(
+        plugin: &str,
+        key: &str,
+        fields: [(&str, Option<Value>); N],
+    ) -> Payload {
+        Payload::Item(Item {
+            id: key.trim_start_matches("kanban:").to_string(),
+            key: key.to_string(),
+            fields: fields
+                .into_iter()
+                .map(|(name, value)| (name.to_string(), value))
+                .collect(),
+            plugin: plugin.to_string(),
+            handle: "Card".to_string(),
+        })
+    }
+
     /// The `kanban.Card` a slot is passed for the unit keyed `key`, as code hands it to an
     /// action: a map of its `id` and `key`.
     fn card_of(key: &str) -> Value {
@@ -5539,13 +5664,131 @@ durations = ["poll_interval", "follow_comments"]
             Some((true, "")),
             "on_done reads the run's outcome"
         );
-        // The card claims work, so both hooks are passed the item the plugin handed over.
-        let item = Some(Payload::Item(Item {
-            id: "7".into(),
-            key: "kanban:7".into(),
-        }));
+        // The card claims work, so both hooks are passed the item the plugin handed over,
+        // which sent none of the fields its `Card` declares.
+        let item = Some(item_of(
+            "@acme/kanban",
+            "kanban:7",
+            [("title", None), ("url", None)],
+        ));
         assert_eq!((&contexts[0].payload, &contexts[1].payload), (&item, &item));
         assert_eq!(journal.reapable(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_units_fields_are_typed_and_reach_every_slot() {
+        // A flat plugin: its manifest names it `kanban`, it is installed as `@local/kanban`,
+        // and an unsent field's message names the latter — the name the config imports.
+        let title = "カード ✓ — \"q\" `$(id)`\nsecond line";
+        let reply = serde_json::json!({
+            "fire": true,
+            "unit": {"id": "7", "key": "kanban:7", "fields": {"title": title, "url": null}},
+        })
+        .to_string();
+        let plugin = Plugin::kanban_named(
+            "kanban",
+            &[],
+            serde_json::json!({}),
+            &[("poll", &[&reply, IDLE])],
+        );
+        let journal = Arc::new(RecordingJournal::default());
+        let armed = Armed::hooked(&plugin, &[hook("on_claim"), hook("on_done")], &journal);
+        let runner = HookRunner::new(&[]);
+
+        assert!(run_next(&armed, &runner), "a clean run did work");
+        assert_eq!(runner.ran(), ["on_claim", "attempt", "on_done"]);
+        // `null` is left out, not a type error; the title crosses byte for byte.
+        let item = Some(item_of(
+            "@local/kanban",
+            "kanban:7",
+            [("title", Some(text(title))), ("url", None)],
+        ));
+        let contexts = lock(&runner.contexts).clone();
+        let attempts = lock(&runner.attempts).clone();
+        assert_eq!(
+            [
+                &contexts[0].payload,
+                &attempts[0].payload,
+                &contexts[1].payload
+            ],
+            [&item, &item, &item],
+            "fixed at claim time: every slot the unit reaches reads the same fields"
+        );
+        assert_eq!(
+            plugin.call_names(),
+            ["hello", "poll", "finish"],
+            "afkd re-asks nothing"
+        );
+    }
+
+    #[test]
+    fn a_mistyped_or_undeclared_field_is_a_malformed_unit() {
+        // Like any other malformed unit, a field afkd cannot type faults the service with a
+        // sentence naming the plugin, the field and what the manifest declares — before
+        // anything runs or a run dir is minted.
+        for (fields, needles) in [
+            (
+                serde_json::json!({"title": 42}),
+                &["field `title` is 42", "its manifest declares it string"][..],
+            ),
+            (
+                serde_json::json!({"url": ["https://kanban.example/c/7", "日本 ✓"]}),
+                &["field `url` is [\"https://kanban.example/c/7\",\"日本 ✓\"]"][..],
+            ),
+            (
+                serde_json::json!({"title": "ok", "labels": ["x"]}),
+                &["field `labels`, which handle type `Card` does not declare"][..],
+            ),
+            // A core name is not a field: `id` and `key` are the unit's own members.
+            (
+                serde_json::json!({"id": "7"}),
+                &["field `id`, which handle type `Card` does not declare"][..],
+            ),
+        ] {
+            let reply = serde_json::json!({
+                "fire": true,
+                "unit": {"id": "7", "key": "kanban:7", "fields": fields},
+            })
+            .to_string();
+            let plugin = Plugin::kanban(&[], serde_json::json!({}), &[("poll", &[&reply])]);
+            let journal = Arc::new(RecordingJournal::default());
+            let armed = Armed::hooked(&plugin, &[], &journal);
+            let runner = Arc::new(ScriptRunner::proceeding());
+            let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
+            let DriveOutcome::Faulted(reason) =
+                drive_bounded(&armed.trigger, &runner, &clock, &StopToken::new())
+            else {
+                panic!("{fields}: a malformed unit must fault, never drain clean");
+            };
+            assert!(
+                reason.contains("trigger kind `card` is provided by plugin `@acme/kanban`"),
+                "{fields}: {reason}"
+            );
+            for needle in needles {
+                assert!(reason.contains(needle), "{fields}: {needle:?} in: {reason}");
+            }
+            assert_eq!(runner.runs(), 0, "{fields}: nothing ran");
+            assert!(armed.run_dirs().is_empty(), "{fields}: nothing was minted");
+        }
+
+        // A proto 1 plugin's kind has no handle to type a field against.
+        let reply = r#"{"fire":true,"unit":{"id":"ENG-421","fields":{"title":"x"}}}"#;
+        let plugin = Plugin::scripted(&[r#"{"ok":true,"proto":1}"#, reply]);
+        let armed = Armed::new(&plugin, credentials());
+        let runner = Arc::new(ScriptRunner::proceeding());
+        let clock = Arc::new(FakeClock::interrupting([Tick::Elapsed]));
+        let reason = faulted(drive_bounded(
+            &armed.trigger,
+            &runner,
+            &clock,
+            &StopToken::new(),
+        ));
+        assert!(
+            reason
+                .contains("field `title`, and its manifest declares no handle for the kind's item"),
+            "{reason}"
+        );
+        assert_eq!(runner.runs(), 0, "nothing ran");
     }
 
     #[test]

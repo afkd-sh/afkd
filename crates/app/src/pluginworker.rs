@@ -193,7 +193,7 @@ fn blank(ty: &ValueType) -> Value {
 
 /// `json` as a fault quotes it, cut to a line an operator can read: a plugin may report
 /// a whole document where a number belongs.
-fn clipped(json: &serde_json::Value) -> String {
+pub(crate) fn clipped(json: &serde_json::Value) -> String {
     const MAX: usize = 60;
     let text = json.to_string();
     match text.char_indices().nth(MAX) {

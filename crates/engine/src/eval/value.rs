@@ -25,6 +25,8 @@ pub(crate) enum Val {
     Result(Box<CallResult>),
     /// What an agent send returned (§9.3).
     Reply(Box<Reply>),
+    /// A tracker's claimed item (§13.8).
+    Handle(Box<Handle>),
     /// A definition, by identity: `self`, a service, an agent.
     Def(DefRef),
     /// What a proc with no `-> T` and `delete_key` return.
@@ -63,6 +65,27 @@ pub(crate) struct Reply {
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
+/// A plugin's handle (§13.8): its `id` and `key`, and every field its type declares
+/// beyond them, `None` the ones the plugin did not send, so a read can name who left
+/// one out.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Handle {
+    pub(crate) id: String,
+    pub(crate) key: String,
+    pub(crate) fields: BTreeMap<String, Option<Val>>,
+    /// The plugin's install name, `@acme/kanban`.
+    pub(crate) plugin: String,
+    /// How a message names the item: `card` for a `Card`.
+    pub(crate) noun: String,
+}
+
+impl Handle {
+    /// What reading `field`, declared but not sent, fails the run with.
+    pub(crate) fn unsent(&self, field: &str) -> String {
+        format!("{} sent no {field} for this {}", self.plugin, self.noun)
+    }
+}
+
 impl Val {
     /// The run-time form of `value`, known at load (§19.2).
     pub(crate) fn from_value(value: &Value) -> Val {
@@ -87,7 +110,8 @@ impl Val {
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
-    /// shares; `None` for a result, a reply, a definition or nothing.
+    /// shares; `None` for a result, a reply, a definition or nothing. A handle is the
+    /// map of its `id`, its `key` and the fields its plugin sent.
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
             Val::Int(v) => Value::Int(*v),
@@ -102,6 +126,18 @@ impl Val {
                     .map(|(k, v)| Some((k.clone(), v.to_data()?)))
                     .collect::<Option<_>>()?,
             ),
+            Val::Handle(handle) => {
+                let mut entries = BTreeMap::from([
+                    ("id".to_string(), Value::Str(handle.id.clone())),
+                    ("key".to_string(), Value::Str(handle.key.clone())),
+                ]);
+                for (name, value) in &handle.fields {
+                    if let Some(value) = value {
+                        entries.insert(name.clone(), value.to_data()?);
+                    }
+                }
+                Value::Map(entries)
+            }
             Val::Result(_) | Val::Reply(_) | Val::Def(_) | Val::Unit => return None,
         })
     }
@@ -133,6 +169,7 @@ impl Val {
             // and so is every kind's reply.
             Val::Result(_) => "a call's result",
             Val::Reply(_) => "an agent's reply",
+            Val::Handle(_) => "a handle",
             Val::Def(_) => "a definition",
             Val::Unit => "nothing",
         }

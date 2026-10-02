@@ -1,7 +1,8 @@
 //! What a run passes its slot (lang-v2 §12.6, §13.8): the run, then the trigger's
 //! payload, then after the run the outcome, each the value its built-in or handle type
-//! reads as. A struct is a map at run time, so each is a [`Val::Map`] the checker keeps
-//! apart from the others and from plain maps.
+//! reads as. A struct is a map at run time, so each built-in is a [`Val::Map`] the
+//! checker keeps apart from the others and from plain maps; a handle is a [`Val::Handle`],
+//! which also knows the declared fields its plugin did not send.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -11,7 +12,7 @@ use crate::context::RunContext;
 use crate::payload::{Item, Payload, WebhookRequest};
 use crate::run_ref;
 
-use super::value::Val;
+use super::value::{Handle, Val};
 
 /// The arguments `ctx`'s run passes its slot, in the order a slot's parameters name
 /// them: `run`, the payload when the trigger stamped one, the outcome when the run is
@@ -43,7 +44,8 @@ fn run(scratch_dir: &Path) -> Val {
 }
 
 /// The value a payload reads as: `changes` a list of paths, `request` an
-/// `afkd.Webhook_Request`, `item` the claimed unit's handle.
+/// `afkd.Webhook_Request`, `item` the claimed unit's handle with the fields its plugin
+/// sent.
 fn payload(payload: &Payload) -> Val {
     match payload {
         Payload::Changes(paths) => Val::List(paths.iter().cloned().map(Val::Str).collect()),
@@ -66,10 +68,29 @@ fn payload(payload: &Payload) -> Val {
                 ),
             ),
         ]),
-        Payload::Item(Item { id, key }) => {
-            record([("id", Val::Str(id.clone())), ("key", Val::Str(key.clone()))])
-        }
+        Payload::Item(Item {
+            id,
+            key,
+            fields,
+            plugin,
+            handle,
+        }) => Val::Handle(Box::new(Handle {
+            id: id.clone(),
+            key: key.clone(),
+            fields: fields
+                .iter()
+                .map(|(name, value)| (name.clone(), value.as_ref().map(Val::from_value)))
+                .collect(),
+            plugin: plugin.clone(),
+            noun: noun(handle),
+        })),
     }
+}
+
+/// How a message names an item of handle type `name`: lowercased, each `_` a space, so
+/// `Card` is `card` and `Pull_Request` is `pull request`.
+fn noun(name: &str) -> String {
+    name.to_lowercase().replace('_', " ")
 }
 
 /// An `afkd.Outcome`.
@@ -82,7 +103,7 @@ fn outcome(post_run: &PostRun) -> Val {
     ])
 }
 
-/// A built-in or handle value: a map of its fields, as a struct is at run time.
+/// A built-in value: a map of its fields, as a struct is at run time.
 fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
     Val::Map(
         fields
@@ -90,4 +111,16 @@ fn record<const N: usize>(fields: [(&str, Val); N]) -> Val {
             .map(|(name, value)| (name.to_string(), value))
             .collect::<BTreeMap<_, _>>(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_handle_types_name_is_spelled_as_a_noun() {
+        assert_eq!(noun("Card"), "card");
+        assert_eq!(noun("Pull_Request"), "pull request");
+        assert_eq!(noun("Item"), "item");
+    }
 }

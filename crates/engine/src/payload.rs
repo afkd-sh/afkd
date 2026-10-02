@@ -7,6 +7,10 @@
 //! the stop; the evaluator is the only reader, turning it into the slot's second
 //! argument. A v1 service's steps never read it.
 
+use std::collections::BTreeMap;
+
+use afkd_lang::Value;
+
 pub use crate::webhooksource::WebhookRequest;
 
 /// A run's payload, by the kind of trigger that started it.
@@ -22,11 +26,33 @@ pub enum Payload {
     Item(Item),
 }
 
-/// The handle of a claimed unit (lang-v2 §13.8), as the plugin named it.
+/// The handle of a claimed unit (lang-v2 §13.8), as the plugin named it and with the
+/// fields it sent when it handed the unit over, fixed for every slot the unit reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
     /// The plugin's own id for the unit.
     pub id: String,
     /// The key the plugin names it by, afkd's claim-journal key for it.
     pub key: String,
+    /// Every field the handle type declares beyond `id` and `key`, by name: `Some` the
+    /// value the plugin sent, already typed against the manifest, `None` one it left out.
+    pub fields: BTreeMap<String, Option<Value>>,
+    /// The plugin's install name, `@acme/kanban`: who a field left out was owed by.
+    pub plugin: String,
+    /// The handle type's name, `Card`.
+    pub handle: String,
+}
+
+impl Item {
+    /// The handle `id` and `key` name, of a type that declares no fields. Its `plugin` and
+    /// `handle` are empty: with no field declared, no read ever asks who left one out.
+    pub fn new(id: impl Into<String>, key: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            key: key.into(),
+            fields: BTreeMap::new(),
+            plugin: String::new(),
+            handle: String::new(),
+        }
+    }
 }
