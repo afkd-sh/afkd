@@ -1661,7 +1661,7 @@ impl<'p> Resolver<'p, '_> {
                 In::Proc => self.push(w.file, self_outside(expr.span, true)),
                 In::Load => self.push(w.file, self_outside(expr.span, false)),
             },
-            ExprKind::Str(lit) => self.walk_str(w, lit),
+            ExprKind::Str(lit) | ExprKind::Shell(lit) => self.walk_str(w, lit),
             ExprKind::Name(name) => {
                 if let Some(target) = self.walk_root(w, name, expr.span, pos.enum_word) {
                     self.not_a_value(w.file, expr.span, target, name);

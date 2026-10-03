@@ -1,6 +1,7 @@
-//! `$` lines (lang-v2 §7.11): the raw rest of the line, `\` continuations, and
+//! `$` commands (lang-v2 §7.11): the raw rest of the line, `\` continuations, and
 //! interpolation, lexed without any of the language's own comment, separator or brace
-//! rules.
+//! rules, as a statement or as the `afkd.Process_Result` value of a `:=`, `=` or
+//! `return`.
 
 mod support;
 
@@ -146,5 +147,116 @@ fn only_the_first_thing_on_a_line_starts_a_dollar_line() {
     assert_eq!(
         shell_lines("\t $ one\n/* c */ $ two\nx :: \"$ three\"\n"),
         [["one"], ["two"]]
+    );
+}
+
+#[test]
+fn a_dollar_value_lexes_as_the_statement_form_does() {
+    // After `:=`, `=` (a place, or `_`) and `return`, the rest of the line is the same
+    // raw command a statement `$` line takes: comments, `;`, `}`, interpolation,
+    // continuations and CRLF alike.
+    let commands = [
+        "echo a // b; c } /* d",
+        "printf '%s' #{name} \"$HOME 🦀 日本\" '##{'",
+        "cargo test \\\n    --workspace",
+        "false",
+    ];
+    for command in commands {
+        let statement = shell_lines(&format!("on_run() {{\n  $ {command}\n}}\n"));
+        for head in ["x :=", "_ =", "m.k =", "rs[0] =", "return"] {
+            for eol in ["\n", "\r\n"] {
+                let src = format!("on_run() {{\n  {head} $ {command}\n}}\n").replace('\n', eol);
+                let value = shell_lines(&src);
+                let statement = match eol {
+                    "\n" => statement.clone(),
+                    _ => {
+                        shell_lines(&format!("on_run() {{\n  $ {command}\n}}\n").replace('\n', eol))
+                    }
+                };
+                assert_eq!(value, statement, "{src:?}");
+            }
+        }
+    }
+    // The value takes no blank to follow its operator, and a destructuring's too.
+    assert_eq!(shell_lines("x :=$ ls\na, b = $ ls\n"), [["ls"], ["ls"]]);
+}
+
+#[test]
+fn the_cards_example_checks_clean() {
+    let dir = support::config_dir(&[(
+        "daemon.afkd",
+        r#"ship :: proc(name: string) -> afkd.Process_Result {
+  status := $ git status --porcelain
+  if status.stdout != "" { fail "dirty tree:\n#{status.stdout}" }
+
+  branch := $ git rev-parse --verify HEAD
+  branch = $ git rev-parse --abbrev-ref HEAD
+  _ = $ docker stop #{name}           // run it, ignore a failure
+  return $ cargo test --workspace     // in a proc returning afkd.Process_Result
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    r := ship("web 日本")
+    $ echo #{r.code} #{r.stdout}
+  }
+}
+"#,
+    )]);
+    support::assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn a_dollar_value_is_a_process_result() {
+    let dir = support::config_dir(&[(
+        "daemon.afkd",
+        r#"Repo :: struct { path: string }
+
+names :: proc() -> string {
+  return $ ls
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    s := "日本"
+    s = $ ls
+    a, b := $ ls
+    repo := Repo{ path: "/srv/ünï" }
+    r := $ ls #{repo}
+  }
+}
+
+lint :: service(manual) {
+  on_run(run: afkd.Run) {
+    return $ make lint
+  }
+}
+"#,
+    )]);
+    support::assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:4:10: error: expected string, found afkd.Process_Result
+  return $ ls
+         ^^^^
+  note: names returns string (daemon.afkd:3)
+daemon.afkd:10:9: error: expected string, found afkd.Process_Result
+    s = $ ls
+        ^^^^
+  note: s is declared here (daemon.afkd:9)
+daemon.afkd:11:13: error: 2 names, but $ ls gives 1 value
+    a, b := $ ls
+            ^^^^
+  hint: give one name per value; _ drops one
+daemon.afkd:13:17: error: cannot interpolate a Repo
+    r := $ ls #{repo}
+                ^^^^
+  hint: interpolate one of its fields: #{repo.<field>}
+daemon.afkd:19:12: error: a slot returns no value
+    return $ make lint
+           ^^^^^^^^^^^
+  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`
+"#,
     );
 }

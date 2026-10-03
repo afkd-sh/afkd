@@ -75,8 +75,8 @@
 //!   its left, since an unset one is not an error there.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
 //!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
-//!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$` line
-//!   is not judged.
+//!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$`
+//!   command is not judged.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -2046,6 +2046,10 @@ impl<'a> Checker<'a> {
                 }
             },
             ExprKind::Str(lit) => self.string(sc, expr, lit),
+            ExprKind::Shell(lit) => {
+                self.interps(sc, lit);
+                Type::ProcessResult
+            }
             ExprKind::SelfRef => match (sc.site, &sc.code) {
                 (Site::Code, Code::Slot { .. }) => Type::Service,
                 // Outside a service's slots, which the resolver or the evaluator reports.

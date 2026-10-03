@@ -874,11 +874,11 @@ Full rules: [`fs`](../lang-v2.md#142-fs).
 
 ## Shell
 
-There are two ways to run a command: a `$` line for the everyday case, and `sh` when you need a timeout, a result or a command built from data.
+There are two ways to run a command: a `$` line for the everyday case, and `sh` when you need a timeout, another option or a command built from data.
 
 ### Shell lines
 
-A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. A `$` line is a statement only, and a non-zero exit fails the run. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line.
+A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run; as the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `afkd.Process_Result`, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line.
 
 ```afkd
 REPO :: "/srv/app"

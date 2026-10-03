@@ -2873,41 +2873,62 @@ mod tests {
         assert_eq!(names_in(&work), ["a", "a b", "b", "c"]);
     }
 
+    /// Strings a shell would split, expand or run, for the `$` command forms to pass
+    /// through whole.
+    const ADVERSARIAL: [&str; 13] = [
+        "",
+        "two words",
+        "semi;colon && touch pwned",
+        "it's",
+        "\"double\"",
+        "$HOME ${PATH}",
+        "`id` $(id)",
+        "back\\slash",
+        "line one\nline two",
+        "-n",
+        "*",
+        "日本語 ✓ wide",
+        "#{not interpolated}",
+    ];
+
+    /// Runs `body` once for each of [`ADVERSARIAL`], as `s`, its index `i`, and asserts
+    /// each `out-<i>` it wrote is byte for byte the string.
+    fn assert_each_written_whole(body: &str) {
+        let items: Vec<String> = ADVERSARIAL
+            .iter()
+            .map(|s| afkd_lang::Value::Str(s.to_string()).to_string())
+            .collect();
+        let body = format!("for i, s in [ {} ] {{\n{body}\n}}", items.join(", "));
+        let work = TempDir::new().unwrap();
+        let runner = v2_runner(&work, &v2_site(&body));
+        assert_eq!(runner.run_once(&base_in(&work)), Signal::Proceed);
+        for (i, expected) in ADVERSARIAL.iter().enumerate() {
+            let written = std::fs::read_to_string(work.path().join(format!("out-{i}"))).unwrap();
+            assert_eq!(&written, expected, "item {i} of {body}");
+        }
+        assert!(!work.path().join("pwned").exists());
+    }
+
     /// Every adversarial string reaches the shell as exactly the one argument it is:
     /// what `printf %s` writes back is byte-for-byte the string.
     #[test]
     fn a_dollar_line_passes_every_interpolation_through_whole() {
-        let fixture = [
-            "",
-            "two words",
-            "semi;colon && touch pwned",
-            "it's",
-            "\"double\"",
-            "$HOME ${PATH}",
-            "`id` $(id)",
-            "back\\slash",
-            "line one\nline two",
-            "-n",
-            "*",
-            "日本語 ✓ wide",
-            "#{not interpolated}",
-        ];
-        let items: Vec<String> = fixture
-            .iter()
-            .map(|s| afkd_lang::Value::Str(s.to_string()).to_string())
-            .collect();
-        let body = format!(
-            "for i, s in [ {} ] {{\n  $ printf %s #{{s}} > out-#{{i}}\n}}",
-            items.join(", ")
-        );
+        assert_each_written_whole("  $ printf %s #{s} > out-#{i}");
+    }
+
+    #[test]
+    fn a_dollar_value_quotes_its_interpolation_as_one_word() {
         let work = TempDir::new().unwrap();
-        let runner = v2_runner(&work, &v2_site(&body));
+        let body = "r := $ echo #{\"a; touch x\"}\n$ printf %s #{r.stdout} > out";
+        let runner = v2_runner(&work, &v2_site(body));
         assert_eq!(runner.run_once(&base_in(&work)), Signal::Proceed);
-        for (i, expected) in fixture.iter().enumerate() {
-            let written = std::fs::read_to_string(work.path().join(format!("out-{i}"))).unwrap();
-            assert_eq!(&written, expected, "item {i}");
-        }
-        assert!(!work.path().join("pwned").exists());
+        assert_eq!(
+            std::fs::read_to_string(work.path().join("out")).unwrap(),
+            "a; touch x\n"
+        );
+        assert!(!work.path().join("x").exists());
+
+        assert_each_written_whole("  v := $ printf %s #{s}\n  $ printf %s #{v.stdout} > out-#{i}");
     }
 
     /// `sh(...)` over a real shell: its result carries the exit, both streams apart and
@@ -2939,6 +2960,36 @@ $ touch never"#;
         };
         assert!(
             reason.ends_with(": command failed: exit 4 (exit status 4)"),
+            "{reason}"
+        );
+        assert!(!work.path().join("never").exists());
+    }
+
+    #[test]
+    fn a_dollar_value_holds_what_a_real_shell_did() {
+        let work = TempDir::new().unwrap();
+        let body = r#"status := $ printf 'out 日本\nsecond'; printf 'warn\n' >&2; exit 3
+$ printf '%s|%s|%s|%s|%s' #{status.ok} #{status.code} #{status.stdout} #{status.stderr} #{status.error} > status
+_ = $ false
+r := last()
+$ printf '%s|%s|%s' #{r.ok} #{r.code} #{r.stdout} > ret
+$ false
+$ touch never"#;
+        let last =
+            "\nlast :: proc() -> afkd.Process_Result {\n  return $ printf 'ünï 日本\\nzwei'\n}\n";
+        let runner = v2_runner(&work, &(v2_site(body) + last));
+        let signal = runner.run_once(&base_in(&work));
+        let read = |name: &str| std::fs::read_to_string(work.path().join(name)).unwrap();
+        assert_eq!(
+            read("status"),
+            "false|3|out 日本\nsecond|warn\n|exit status 3"
+        );
+        assert_eq!(read("ret"), "true|0|ünï 日本\nzwei");
+        let Signal::Fault(reason) = signal else {
+            panic!("a failed statement `$` line must fail the run: {signal:?}");
+        };
+        assert!(
+            reason.ends_with(": command failed: false (exit status 1)"),
             "{reason}"
         );
         assert!(!work.path().join("never").exists());

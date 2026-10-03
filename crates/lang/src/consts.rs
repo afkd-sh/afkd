@@ -939,6 +939,7 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Call { .. } => self.not_load_time(cx, span, "a call"),
             ExprKind::Send { .. } => self.not_load_time(cx, span, "an agent send"),
+            ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
             ExprKind::Error => None,
         }
     }

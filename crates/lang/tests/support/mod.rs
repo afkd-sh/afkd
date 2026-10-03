@@ -402,7 +402,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Int(value) => value.to_string(),
         ExprKind::Float(value) => value.to_string(),
         ExprKind::Duration { value, unit } => format!("{value}{}", unit.as_str()),
-        ExprKind::Str(lit) => string(lit),
+        ExprKind::Str(lit) | ExprKind::Shell(lit) => string(lit),
         ExprKind::Bool(value) => value.to_string(),
         ExprKind::Nil => "nil".into(),
         ExprKind::SelfRef => "self".into(),
@@ -872,6 +872,7 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         | ExprKind::Float(_)
         | ExprKind::Duration { .. }
         | ExprKind::Str(_)
+        | ExprKind::Shell(_)
         | ExprKind::Bool(_)
         | ExprKind::Nil
         | ExprKind::SelfRef

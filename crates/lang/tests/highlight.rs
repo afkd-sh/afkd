@@ -170,6 +170,26 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 }
 
 #[test]
+fn a_dollar_value_paints_as_a_dollar_line() {
+    // After `:=`, `=` and `return` the `$` is structure and the rest of the line the
+    // shell's, a `//`, `}` and continuation included; the interpolation is deferred.
+    let src = "f :: proc() -> afkd.Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
+    for (needle, nth, role) in [
+        ("$", 0, Role::Structure),
+        (" git status // 日本 }", 0, Role::Deferred),
+        ("$", 1, Role::Structure),
+        ("docker stop ", 0, Role::Deferred),
+        ("#{name}", 0, Role::Deferred),
+        ("return", 0, Role::Structure),
+        ("$", 2, Role::Structure),
+        (" cargo test \\\n    --workspace", 0, Role::Deferred),
+    ] {
+        assert_eq!(role_of(src, needle, nth), role, "{needle:?} #{nth}");
+    }
+    assert_tiles(src);
+}
+
+#[test]
 fn a_piece_is_cut_where_a_token_or_its_role_ends() {
     let src = "x :: \"a #{b} c\" // ✓\n";
     let pieces: Vec<(&str, Role)> = highlight(src)

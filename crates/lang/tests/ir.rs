@@ -916,3 +916,48 @@ site :: service(manual) {
         );
     }
 }
+
+#[test]
+fn a_dollar_value_lowers_to_a_shell_expression() {
+    let program = ir_of(
+        r#"
+
+tests :: proc() -> afkd.Process_Result {
+  return $ cargo test \
+    --workspace
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    x := "日本 a;b"
+    r := $ echo #{x} → 本番 // the shell's
+    _ = $ false
+    r = tests()
+  }
+}
+"#,
+        &[],
+    );
+    assert_eq!(
+        program.procs[0].code.body.stmts[0].kind,
+        StmtKind::Return(vec![Expr::Shell(vec![Part::Text(
+            "cargo test \\\n    --workspace".into()
+        )])])
+    );
+    let body = slot(service(&program, "site"), "on_run");
+    assert_eq!(
+        body[1].kind,
+        StmtKind::Let {
+            name: "r".into(),
+            value: Expr::Shell(vec![
+                Part::Text("echo ".into()),
+                Part::Interp(Expr::Local("x".into())),
+                Part::Text(" → 本番 // the shell's".into()),
+            ]),
+        }
+    );
+    assert_eq!(
+        body[2].kind,
+        StmtKind::Discard(Expr::Shell(vec![Part::Text("false".into())]))
+    );
+}

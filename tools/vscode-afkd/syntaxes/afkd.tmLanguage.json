@@ -44,8 +44,8 @@
     },
 
     "shell-line": {
-      "comment": "The raw rest of the line is one scope rather than an embedded source.shell: a shell grammar's own comments and quotes would swallow #{...}, which afkd interpolates even inside shell quotes, and it would only resolve where the highlighter happens to have loaded sh. A $ opens a command only at the start of a line.",
-      "begin": "^\\s*(\\$)(?=\\s|$)",
+      "comment": "The raw rest of the line is one scope rather than an embedded source.shell: a shell grammar's own comments and quotes would swallow #{...}, which afkd interpolates even inside shell quotes, and it would only resolve where the highlighter happens to have loaded sh. A $ opens a command at the start of a line, or after :=, = or return.",
+      "begin": "(?:^\\s*|(?<=:=|[^!<>=+\\-]=|\\breturn)\\s*)(\\$)(?=\\s|$)",
       "end": "(?<!\\\\)(?=\\n)",
       "beginCaptures": { "1": { "name": "keyword.operator.afkd" } },
       "contentName": "meta.embedded.line.shell.afkd",

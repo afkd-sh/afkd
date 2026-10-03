@@ -810,7 +810,7 @@ impl<'s> Printer<'s> {
             ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Duration { .. } | ExprKind::Error => {
                 Doc::text(self.slice(expr.span))
             }
-            ExprKind::Str(lit) => self.string(lit),
+            ExprKind::Str(lit) | ExprKind::Shell(lit) => self.string(lit),
             ExprKind::Bool(value) => Doc::text(value.to_string()),
             ExprKind::Nil => Doc::text("nil"),
             ExprKind::SelfRef => Doc::text("self"),

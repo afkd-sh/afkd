@@ -269,6 +269,7 @@ impl<'t> Tree<'t> {
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }
             | ExprKind::Str(_)
+            | ExprKind::Shell(_)
             | ExprKind::Bool(_)
             | ExprKind::Nil
             | ExprKind::SelfRef

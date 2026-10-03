@@ -4,7 +4,7 @@
 //!
 //! It holds locals with value semantics ([`frame`], [`value`]), evaluates §6's
 //! expressions ([`expr`]), runs §7's statements, calls procs as `Workflow` trace
-//! nodes, runs `$` lines and `sh(...)` through the [`CommandRunner`] seam, sends to
+//! nodes, runs `$` commands and `sh(...)` through the [`CommandRunner`] seam, sends to
 //! agents ([`agent`]) and runs the std namespaces ([`stdlib`]) through the
 //! interpreter's own step arms, and applies §7.9's rule: an unused failed call or
 //! send fails the run, a used one does not.
@@ -18,6 +18,10 @@
 //! - **A `$` line's failure names its exit status**, `exit status N`, or `killed by a
 //!   signal`: the command seam's status carries no signal number, where `sh`'s result
 //!   names it (`killed by SIGTERM`).
+//! - **A `$` command used as a value runs as `sh` with its defaults** (§7.11):
+//!   captured, in the current directory, no timeout, so its `afkd.Process_Result`,
+//!   trace node and unused-failure text are `sh`'s. Only the statement form goes
+//!   through the plain command seam.
 //! - **`result.error`** is empty when ok, else `exit status N`, `killed by SIGTERM`,
 //!   `timed out after 10m` (the language's own duration spelling) or the host's text;
 //!   `code` is -1 whenever there is no exit status, and a detached call that launched
@@ -170,6 +174,7 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 use frame::{located, Frame, PathStep};
+use stdlib::captured;
 use value::{shell_quote, CallResult, Val};
 
 /// The seams and registries the evaluator borrows from its interpreter.
@@ -495,20 +500,11 @@ impl Evaluator<'_, '_> {
         ctl
     }
 
-    /// A `$` line (§7.11): the raw text, each `#{…}` shell-quoted as one word, run
-    /// through `/bin/sh -c` as a `Cmd` node; anything but a zero exit fails the run.
+    /// A `$` line (§7.11): its [command line](Self::command_line) run through
+    /// `/bin/sh -c` as a `Cmd` node; anything but a zero exit fails the run. Used as a
+    /// value, it is [`Self::dollar_value`].
     fn dollar(&self, frame: &mut Frame, parts: &[Part], ctx: &RunContext) -> Result<(), Fault> {
-        let mut line = String::new();
-        for part in parts {
-            match part {
-                Part::Text(text) => line.push_str(text),
-                Part::Interp(expr) => {
-                    let value = self.eval(frame, expr, ctx)?;
-                    let text = value.interp_text().map_err(|m| frame.fault(m))?;
-                    line.push_str(&shell_quote(&text));
-                }
-            }
-        }
+        let line = self.command_line(frame, parts, ctx)?;
         let id = ctx
             .trace
             .opened(ctx.trace_node, NodeKind::Cmd, line.clone(), String::new());
@@ -537,6 +533,40 @@ impl Evaluator<'_, '_> {
             None => "killed by a signal".to_string(),
         };
         Err(frame.fault(format!("command failed: {line} ({error})")))
+    }
+
+    /// A `$` command as a value (§7.11): its [command line](Self::command_line) run as
+    /// `sh` runs one with its defaults, its outcome an `afkd.Process_Result` that the
+    /// statement holding it uses (§7.9).
+    fn dollar_value(
+        &self,
+        frame: &mut Frame,
+        parts: &[Part],
+        ctx: &RunContext,
+    ) -> Result<CallResult, Fault> {
+        let line = self.command_line(frame, parts, ctx)?;
+        Ok(self.shell(captured(line), &BTreeMap::new(), ctx))
+    }
+
+    /// A `$` command's text: the raw text, each `#{…}` shell-quoted as one word.
+    fn command_line(
+        &self,
+        frame: &mut Frame,
+        parts: &[Part],
+        ctx: &RunContext,
+    ) -> Result<String, Fault> {
+        let mut line = String::new();
+        for part in parts {
+            match part {
+                Part::Text(text) => line.push_str(text),
+                Part::Interp(expr) => {
+                    let value = self.eval(frame, expr, ctx)?;
+                    let text = value.interp_text().map_err(|m| frame.fault(m))?;
+                    line.push_str(&shell_quote(&text));
+                }
+            }
+        }
+        Ok(line)
     }
 
     /// A proc call (§8.2) as a `Workflow` node named by its identity (§8.5): its

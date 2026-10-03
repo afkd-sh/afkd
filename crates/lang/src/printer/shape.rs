@@ -245,7 +245,7 @@ fn expr(e: &mut Expr) {
     clear(&mut e.span);
     e.trivia = Trivia::NONE;
     match &mut e.kind {
-        ExprKind::Str(lit) => string(lit),
+        ExprKind::Str(lit) | ExprKind::Shell(lit) => string(lit),
         ExprKind::EnumValue(member) => ident(member),
         ExprKind::List(items) => items.iter_mut().for_each(expr),
         ExprKind::Map(entries) => {

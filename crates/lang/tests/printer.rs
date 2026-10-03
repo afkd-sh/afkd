@@ -1146,6 +1146,38 @@ fn shell_lines_are_untouched() {
 }
 
 #[test]
+fn shell_values_are_untouched_after_their_operator() {
+    // One blank follows the operator; from `$` on, every byte is the shell's, a line
+    // past the width limit and a continuation's own indentation included.
+    let long = "x".repeat(110);
+    let before = format!(
+        "prep :: proc(name: string) -> afkd.Process_Result {{
+  status :=$   git status   --porcelain   // the shell's
+     _ =   $ docker stop #{{name}}
+  m := {{ k: status }}
+  m.k   =  $ echo 名前 }} ; echo \"#{{name}}\" {long}
+  a, b := $ ls
+    return    $ cargo test \\
+        --workspace   \t
+}}
+"
+    );
+    let after = format!(
+        "prep :: proc(name: string) -> afkd.Process_Result {{
+  status := $   git status   --porcelain   // the shell's
+  _ = $ docker stop #{{name}}
+  m := {{ k: status }}
+  m.k = $ echo 名前 }} ; echo \"#{{name}}\" {long}
+  a, b := $ ls
+  return $ cargo test \\
+        --workspace   \t
+}}
+"
+    );
+    assert_format_keeps_values(&before, &after);
+}
+
+#[test]
 fn backtick_strings_reindent_with_their_block() {
     let before = r##"deploy :: proc() {
     out := sh(```

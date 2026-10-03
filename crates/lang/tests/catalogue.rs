@@ -192,8 +192,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "lexer/dollar_mid_line",
-            "must start its own line",
-            "go :: proc() {\n  if true { $ make }\n  }\n}\n",
+            "must start its line",
+            "go :: proc() {\n  if $ test -f x {\n    $ make\n  }\n",
         ),
         main_case(
             "lexer/dollar_without_command",

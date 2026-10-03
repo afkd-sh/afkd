@@ -29,10 +29,11 @@ const MULTI_CHAR_MARKS: &[&str] = &[
 
 /// The code of `source` as tokens: what a reader meets as the language rather than as
 /// text. Left out are comments (`//` to end of line, and `/* */`, nesting, across lines),
-/// the contents of `"…"` strings and backtick-fenced strings, the raw rest of a `$` line
-/// (and its `\` continuations), a `#!` first line, and numbers and durations. Each
-/// `#{…}` interpolation inside a string or a `$` line **is** code and is read as such,
-/// while `##{` stays text (lang-v2 §2.2, §2.6, §7.11).
+/// the contents of `"…"` strings and backtick-fenced strings, the raw rest of a `$`
+/// command — a `$` line, or a `$` right after `:=`, `=` or `return` — and its `\`
+/// continuations, a `#!` first line, and numbers and durations. Each `#{…}`
+/// interpolation inside a string or a `$` command **is** code and is read as such, while
+/// `##{` stays text (lang-v2 §2.2, §2.6, §7.11).
 ///
 /// Identifiers are ASCII (lang-v2 §2.4), so a non-ASCII character is punctuation here and
 /// never starts a name.
@@ -60,22 +61,36 @@ fn code_tokens(source: &str) -> Vec<Token<'_>> {
         if idx == 0 && text.starts_with("#!") {
             continue;
         }
-        fence = code_segment(text, line, 0, &mut comment_depth, &mut tokens);
+        match code_segment(text, line, 0, &mut comment_depth, &mut tokens) {
+            Some(Segment::Fence(width)) => fence = Some(width),
+            Some(Segment::Shell { continues }) => shell_continues = continues,
+            None => {}
+        }
     }
     tokens
 }
 
+/// Where a line's code stops before its end.
+enum Segment {
+    /// A backtick fence opens, this many backticks wide.
+    Fence(usize),
+    /// A `$` command takes the rest of the line, and the next one too if it `continues`
+    /// with a trailing `\`.
+    Shell { continues: bool },
+}
+
 /// Tokenize one line's worth of code, `text` sitting at byte `offset` of line `line`,
-/// carrying the block-comment depth across lines. Returns the width of a backtick fence
-/// the line opens, if it opens one.
+/// carrying the block-comment depth across lines. Returns where the code stops early, if
+/// a backtick fence or a `$` command takes the rest of the line.
 fn code_segment<'a>(
     text: &'a str,
     line: usize,
     offset: usize,
     comment_depth: &mut usize,
     tokens: &mut Vec<Token<'a>>,
-) -> Option<usize> {
+) -> Option<Segment> {
     let bytes = text.as_bytes();
+    let first = tokens.len();
     let mut at = 0;
     while at < text.len() {
         let rest = &text[at..];
@@ -102,7 +117,15 @@ fn code_segment<'a>(
         let c = rest.chars().next().expect("rest is not empty");
         if c == '`' {
             let width = rest.bytes().take_while(|&b| b == b'`').count();
-            return Some(width);
+            return Some(Segment::Fence(width));
+        }
+        let assigned = tokens[first..]
+            .last()
+            .is_some_and(|t| matches!(t.text, ":=" | "=" | "return"));
+        if c == '$' && assigned {
+            interpolations(rest, line, offset + at, tokens);
+            let continues = rest.trim_end().ends_with('\\');
+            return Some(Segment::Shell { continues });
         }
         if c == '"' {
             at += 1 + string_body(&text[at + 1..], line, offset + at + 1, tokens);

@@ -488,9 +488,9 @@ fn literals_and_interpolation() {
         "{\n  blog: { dir: \"/srv/blog\", host: \"blog.example.com\" },\n  shop: [\n    1,\n    2,\n  ],\n}",
         "{blog: {dir: \"/srv/blog\", host: \"blog.example.com\"}, shop: [1, 2]}",
     );
-    // An interpolation's expression is parsed in a `"…"`, a backtick string and a
-    // `$` line alike.
-    let src = "p :: proc() {\n  a := \"x #{m[k] ?? 1}\"\n  b := `\n    日本 #{f(y)}\n    `\n  $ echo #{-n}\n}\n";
+    // An interpolation's expression is parsed in a `"…"`, a backtick string, a `$`
+    // line and a `$` value alike.
+    let src = "p :: proc() {\n  a := \"x #{m[k] ?? 1}\"\n  b := `\n    日本 #{f(y)}\n    `\n  $ echo #{-n}\n  c := $ echo #{g(\"本番\") ?? z} }\n}\n";
     let parsed = parse(src);
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let Item::Decl(decl) = &parsed.file.items[0] else {
@@ -503,7 +503,7 @@ fn literals_and_interpolation() {
         .into_iter()
         .map(|e| &src[e.span.start..e.span.end])
         .collect();
-    assert_eq!(interps, ["m[k] ?? 1", "f(y)", "-n"]);
+    assert_eq!(interps, ["m[k] ?? 1", "f(y)", "-n", "g(\"本番\") ?? z"]);
 }
 
 /// The expression of every `#{…}` in the block's string-like literals.
@@ -512,7 +512,7 @@ fn interpolations(block: &Block) -> Vec<&Expr> {
     for stmt in &block.stmts {
         let lit = match &stmt.kind {
             StmtKind::Let { value, .. } => match &value.kind {
-                ExprKind::Str(lit) => lit,
+                ExprKind::Str(lit) | ExprKind::Shell(lit) => lit,
                 _ => continue,
             },
             StmtKind::Shell(lit) => lit,

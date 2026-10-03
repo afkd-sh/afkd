@@ -292,16 +292,62 @@ x :: 1 + \\
 fn a_dollar_line_off_the_start_of_its_line_and_an_empty_one() {
     assert_diagnostics(
         "on_run() { $ make }\n",
-        "kanban/kanban.afkd:1:12: error: a `$` line must start its own line
+        "kanban/kanban.afkd:1:12: error: a `$` command must start its line or follow `:=`, `=` or `return`
 on_run() { $ make }
            ^
-  hint: put the command on a line of its own; after `$`, `//`, `;` and `}` are the shell's
+  hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
 ",
     );
     assert_diagnostics(
         "on_run() {\n  $  \n}\n",
         "kanban/kanban.afkd:2:3: error: a `$` line needs a command\n  $  \n  ^\n  \
          hint: write the command after `$`, as in `$ make test`\n",
+    );
+}
+
+#[test]
+fn a_dollar_command_where_no_value_goes() {
+    // The card's case: a `$` inside a condition takes the rest of the line, `{` too.
+    assert_diagnostics(
+        "if $ test -f x {\n",
+        "kanban/kanban.afkd:1:4: error: a `$` command must start its line or follow `:=`, `=` or `return`
+if $ test -f x {
+   ^
+  hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+",
+    );
+    // An argument, a compound assignment, a statement after a `{` or `;` on its line,
+    // and a value after the first of a `return`: each is the one error, at the `$`.
+    for (src, col) in [
+        ("r := f($ ls 日本)", 8),
+        ("x += $ ls", 6),
+        ("x -= $ ls", 6),
+        ("on_run() { r := $ make }", 17),
+        ("if ok { x = $ make }", 13),
+        ("a := 1; b := $ ls", 14),
+        ("return a, $ ls", 11),
+    ] {
+        let caret = format!("{}^", " ".repeat(col - 1));
+        assert_diagnostics(
+            &format!("{src}\n"),
+            &format!(
+                "kanban/kanban.afkd:1:{col}: error: a `$` command must start its line or follow `:=`, `=` or `return`
+{src}
+{caret}
+  hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+"
+            ),
+        );
+    }
+    // Inside a `#{…}` the `$` takes the closing `}"` too, so the interpolation never
+    // closes; that is the one error.
+    assert_diagnostics(
+        "s := \"#{x = $ ls}\"\n",
+        "kanban/kanban.afkd:1:7: error: unterminated interpolation
+s := \"#{x = $ ls}\"
+      ^^
+  hint: close it with `}` on the same line; `##{` writes a literal `#{`
+",
     );
 }
 

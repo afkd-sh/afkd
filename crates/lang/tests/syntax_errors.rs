@@ -1005,3 +1005,44 @@ fn a_stray_question_mark_is_one_error() {
 "#,
     );
 }
+
+#[test]
+fn a_dollar_command_after_an_equals_that_takes_no_value() {
+    // A struct field's default is read as an expression, not a `$` value: one error at
+    // the `$`, its hint the lexer's, and nothing cascades past the struct.
+    assert_diagnostics(
+        "Repo :: struct {\n  path: string,\n  a: string = $ ls 日本\n}\n\nX :: 1\n",
+        r#"kanban/kanban.afkd:3:15: error: expected an expression, found a `$` line
+  a: string = $ ls 日本
+              ^^^^^^^^^
+  hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
+"#,
+    );
+    // A second `=` on a statement's line is the next statement, which the `;` rule
+    // reports once; the `$` after it raises nothing more.
+    assert_diagnostics(
+        "f :: proc() {\n  x := y = $ ls\n}\n",
+        r#"kanban/kanban.afkd:2:10: error: missing `;` between two statements on one line
+  x := y = $ ls
+         ^
+  hint: separate them with `;`, or put each on its own line
+"#,
+    );
+    // v1's `const` and `let` keep their own errors, the fix quoting the `$` value.
+    assert_diagnostics(
+        "const X = $ ls\n",
+        r#"kanban/kanban.afkd:1:1: error: `const` is not a keyword
+const X = $ ls
+^^^^^
+  hint: a constant is declared with `::`: write `X :: …`
+"#,
+    );
+    assert_diagnostics(
+        "f :: proc() {\n  let status = $ git status --porcelain\n}\n",
+        r#"kanban/kanban.afkd:2:3: error: `let` is not a keyword
+  let status = $ git status --porcelain
+  ^^^
+  hint: a local is declared with `:=`: write `status := $ git status --porcelain`
+"#,
+    );
+}

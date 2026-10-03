@@ -573,16 +573,17 @@ for _ in 0..<3 {
 ### Failure
 
 A **fallible** call returns an `afkd.Result`, an `afkd.Process_Result` or a reply: `sh`,
-the `fs` actions, `git.fetch`, `daemon.*`, plugin actions and `<-`. What its failure does
-depends only on how its value is used — **an unused failure fails the run, a used one does
-not**:
+the `fs` actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as
+a value. What its failure does depends only on how its value is used — **an unused failure
+fails the run, a used one does not**:
 
-| Use                                        | On failure                                             |
-|--------------------------------------------|--------------------------------------------------------|
-| a statement on its own, or a `$` line      | the run fails                                          |
-| read: `if sh("cargo test").ok { … }`       | nothing; `.ok` is `false` and the run continues        |
-| assigned: `r := sh("cargo test")`          | nothing; inspect `r.ok`, `r.code`, `r.error`           |
-| passed, returned or stored: `check(sh(…))` | nothing; the receiver decides                          |
+| Use                                         | On failure                                      |
+|---------------------------------------------|-------------------------------------------------|
+| a statement on its own, or a `$` line       | the run fails                                   |
+| read: `if sh("cargo test").ok { … }`        | nothing; `.ok` is `false` and the run continues |
+| assigned: `r := sh(…)`, `r := $ cargo test` | nothing; inspect `r.ok`, `r.code`, `r.error`    |
+| discarded: `_ = sh(…)`, `_ = $ make lint`   | nothing; the value and its failure are dropped  |
+| passed, returned or stored: `check(sh(…))`  | nothing; the receiver decides                   |
 
 `fs.read` hands its failure back as a second value: `text, err := fs.read(p)` uses it, so
 the run carries on with the reason in the second value, and `text, _ := fs.read(p)` ignores
@@ -609,19 +610,22 @@ if r.stdout != "" {
 A line starting with `$` runs the rest of the line with `/bin/sh -c`. It is the everyday
 way to run a command.
 
-- **A statement only.** A `$` line is never an expression — no result, no options, no use
-  in a condition — and a non-zero exit fails the run.
+- **A statement, or a value.** On its own line a `$` command yields nothing, and a non-zero
+  exit fails the run. As the whole right side of `:=`, `=` (`_ =` included) or `return`,
+  its value is the `afkd.Process_Result` that `sh` returns: stdout and stderr are captured,
+  the output still reaches the run log, and a failure is used, so it does not fail the run.
+  Anywhere else — a condition, an argument, after `+=` — a `$` is a load error.
 - **The raw rest of the line.** Everything after `$ ` goes to the shell as written, with
-  no quoting and no escapes; `//`, `/*`, `;` and `}` there are the shell's. So a `$` line
-  always ends its own line: `on_run(run: afkd.Run, request: afkd.Webhook_Request) { $ make }` on one line is an error.
+  no quoting and no escapes; `//`, `/*`, `;` and `}` there are the shell's. So a `$` command
+  always ends its line: `on_run(run: afkd.Run, request: afkd.Webhook_Request) { $ make }` on one line is an error.
 - **Quoted interpolation.** `#{x}` on a `$` line inserts the value **shell-quoted**, as
   exactly one argument, so `touch #{path}` is safe for any `path`, spaces and `;`
   included. Shell syntax you do want — globs, pipes, `$VAR` — goes in the literal text.
 - **Continuation.** A `$` line ending in `\` continues on the next, and the `\` and the
   newline reach the shell unchanged. It is still one command in one shell: a `cd dir` holds
   for the continued lines, not for the next `$` line.
-- **`sh` for the rest**: timeouts, `detached`, results, conditions, a per-call `cwd` or
-  `env`, and commands built from data. `sh` is a plain function and does **not** quote:
+- **`sh` for the rest**: timeouts, `detached`, conditions, a per-call `cwd` or `env`, and
+  commands built from data. `sh` is a plain function and does **not** quote:
   `sh("touch #{path}")` inserts `path` as it is.
 
 <!-- validate: steps -->
@@ -632,6 +636,15 @@ $ touch #{run.scratch_dir}/started "$AFKD_SCRATCH_DIR/also started"
 $ cd web && \
     pnpm install --frozen-lockfile && \
     pnpm build
+```
+
+<!-- validate: steps -->
+```conf
+status := $ git status --porcelain
+if status.stdout != "" {
+  fail "dirty tree:\n#{status.stdout}"
+}
+_ = $ docker stop web
 ```
 
 ### `parallel`

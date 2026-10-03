@@ -23,10 +23,12 @@
 //!   kinds, std namespaces and prelude names stay [`TokenKind::Ident`], since they
 //!   are also expression names (`daemon.set_slots`, `sandbox(...)`); reserving them
 //!   is the resolver's job.
-//! - **`$` lines (§7.11).** A `$` that is the first thing on its line takes the rest
-//!   of the line raw, `//`, `;` and `}` included, plus every line a trailing `\`
-//!   continues. A `$` anywhere else is an error, and is still taken raw so recovery
-//!   reads what the shell would have.
+//! - **`$` commands (§7.11).** A `$` that is the first thing on its line, or the
+//!   first thing after a `:=`, `=` or `return` that starts its own line (outside any
+//!   `(`/`[` and with no `{` or `;` before it on the line), takes the rest of the
+//!   line raw, `//`, `;` and `}` included, plus every line a trailing `\` continues.
+//!   A `$` anywhere else is an error, and is still taken raw so recovery reads what
+//!   the shell would have.
 //! - **Interpolation.** `#{…}` is lexed as a nested token run up to the `}` that
 //!   closes it, and must close on its own line. `##{` is a literal `#{` in all three
 //!   forms that interpolate: `"…"`, backtick strings and `$` lines.
@@ -355,6 +357,10 @@ pub fn lex(src: &str) -> Lexed {
     }
 }
 
+/// How to fix a `$` command where a value cannot be one; the parser's misplaced `$`
+/// shares it.
+pub(crate) const DOLLAR_HINT: &str = "the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`";
+
 /// Horizontal blanks, and the `\r` of a CRLF line end.
 const BLANKS: [char; 3] = [' ', '\t', '\r'];
 
@@ -374,6 +380,9 @@ struct Lexer<'a> {
     brackets: Vec<u8>,
     /// Nothing but blanks and comments since the last `\n` (or the start of the file).
     line_start: bool,
+    /// A `{` or `;` was met since the last `\n`, so a statement here does not start
+    /// its line.
+    mid_statement: bool,
 }
 
 impl<'a> Lexer<'a> {
@@ -389,6 +398,7 @@ impl<'a> Lexer<'a> {
             comments: Vec::new(),
             brackets: Vec::new(),
             line_start: !interp,
+            mid_statement: false,
         }
     }
 
@@ -418,6 +428,7 @@ impl<'a> Lexer<'a> {
                 self.pos += 1;
                 self.newline(Span::new(start, self.pos));
                 self.line_start = true;
+                self.mid_statement = false;
             }
             b' ' | b'\t' | b'\r' => self.pos += 1,
             b'#' if start == 0 && self.at("#!") => self.pos = self.line_end(start),
@@ -556,16 +567,16 @@ impl<'a> Lexer<'a> {
         );
     }
 
-    /// A `$` line (§7.11): the rest of the line raw, plus every line a trailing `\`
+    /// A `$` command (§7.11): the rest of the line raw, plus every line a trailing `\`
     /// continues. The `\` and the newline stay in the text; the shell reads them.
     fn shell_line(&mut self, start: usize) {
-        if !self.line_start {
+        if !self.line_start && !self.after_assignment() {
             self.diags.push(
                 Diagnostic::error(
                     Span::new(start, start + 1),
-                    "a `$` line must start its own line",
+                    "a `$` command must start its line or follow `:=`, `=` or `return`",
                 )
-                .hint("put the command on a line of its own; after `$`, `//`, `;` and `}` are the shell's"),
+                .hint(DOLLAR_HINT),
             );
         }
         self.pos = self.scan(start + 1, |b| b == b' ' || b == b'\t');
@@ -593,6 +604,20 @@ impl<'a> Lexer<'a> {
             span: Span::new(start, body_end),
         });
         self.line_start = false;
+    }
+
+    /// Whether a `$` here is the whole right side of a `:=`, `=` or `return` in a
+    /// statement that starts its own line, so the command may run to the line's end.
+    fn after_assignment(&self) -> bool {
+        !self.interp
+            && !self.mid_statement
+            && matches!(self.brackets.last(), None | Some(b'{'))
+            && self.tokens.last().is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::ColonEq | TokenKind::Eq | TokenKind::Kw(Keyword::Return)
+                )
+            })
     }
 
     /// Splits `start..end` into text and `#{…}` segments, appending to `out`.
@@ -993,9 +1018,13 @@ impl<'a> Lexer<'a> {
             (b'*', _) => (TokenKind::Star, 1),
             (b'/', _) => (TokenKind::Slash, 1),
             (b',', _) => (TokenKind::Comma, 1),
-            (b';', _) => (TokenKind::Semi, 1),
+            (b';', _) => {
+                self.mid_statement = true;
+                (TokenKind::Semi, 1)
+            }
             (b'(' | b'[' | b'{', _) => {
                 self.brackets.push(b);
+                self.mid_statement |= b == b'{';
                 let kind = match b {
                     b'(' => TokenKind::LParen,
                     b'[' => TokenKind::LBracket,

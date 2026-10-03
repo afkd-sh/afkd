@@ -623,7 +623,11 @@ impl<'a> Builder<'a> {
                 let built = self.expr(cx, expr, Pos { nil_ok });
                 self.settle(file, expr.span, built)?
             }
-            ExprKind::SelfRef | ExprKind::Call { .. } | ExprKind::Send { .. } | ExprKind::Error => {
+            ExprKind::SelfRef
+            | ExprKind::Call { .. }
+            | ExprKind::Send { .. }
+            | ExprKind::Shell(_)
+            | ExprKind::Error => {
                 self.not_known(file, expr.span);
                 return None;
             }
@@ -1001,6 +1005,7 @@ impl<'a> Builder<'a> {
                 agent: Box::new(self.expr(cx, agent, VALUE)),
                 prompt: Box::new(self.expr(cx, prompt, VALUE)),
             },
+            ExprKind::Shell(line) => Expr::Shell(self.parts(cx, line)),
             ExprKind::Error => {
                 self.not_known(cx.file, expr.span);
                 Expr::Value(poisoned())

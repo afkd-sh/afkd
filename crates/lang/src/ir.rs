@@ -506,9 +506,12 @@ pub enum Expr {
         /// The prompt.
         prompt: Box<Expr>,
     },
+    /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
+    /// outcome an `afkd.Process_Result`.
+    Shell(Vec<Part>),
 }
 
-/// A piece of a string or a `$` line.
+/// A piece of a string or a `$` command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     /// Literal text.

@@ -337,14 +337,18 @@ impl Evaluator<'_, '_> {
 
     /// Runs the git command `line` in the current directory, captured.
     fn git(&self, line: String, ctx: &RunContext) -> CallResult {
-        let req = ShellRequest {
-            cmd: line,
-            cwd: None,
-            timeout: None,
-            capture: true,
-            detached: false,
-        };
-        self.shell(req, &BTreeMap::new(), ctx)
+        self.shell(captured(line), &BTreeMap::new(), ctx)
+    }
+}
+
+/// `cmd` run in the current directory, captured, with no timeout: `sh`'s defaults.
+pub(super) fn captured(cmd: String) -> ShellRequest {
+    ShellRequest {
+        cmd,
+        cwd: None,
+        timeout: None,
+        capture: true,
+        detached: false,
     }
 }
 

@@ -591,7 +591,7 @@ fn lits_in_for(stmt: &ForStmt, out: &mut Vec<StrLit>) {
 
 fn lits_in_expr(e: &Expr, out: &mut Vec<StrLit>) {
     match &e.kind {
-        ExprKind::Str(lit) => out.push(lit.clone()),
+        ExprKind::Str(lit) | ExprKind::Shell(lit) => out.push(lit.clone()),
         ExprKind::List(items) => items.iter().for_each(|item| lits_in_expr(item, out)),
         ExprKind::Map(entries) => entries.iter().for_each(|e| lits_in_expr(&e.value, out)),
         ExprKind::StructLit { fields, .. } => {

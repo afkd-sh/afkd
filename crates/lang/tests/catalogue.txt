@@ -19,10 +19,10 @@ daemon.afkd:2:1: error: unterminated block comment
 ^^
   hint: close it with `*/`; block comments nest, so every `/*` needs one
 == lexer/dollar_mid_line ==
-daemon.afkd:2:13: error: a `$` line must start its own line
-  if true { $ make }
-            ^
-  hint: put the command on a line of its own; after `$`, `//`, `;` and `}` are the shell's
+daemon.afkd:2:6: error: a `$` command must start its line or follow `:=`, `=` or `return`
+  if $ test -f x {
+     ^
+  hint: the command runs to the end of the line, so nothing can follow it: write `r := $ …` on its own line, or call `sh(…)`
 == lexer/dollar_without_command ==
 daemon.afkd:2:3: error: a `$` line needs a command
   $

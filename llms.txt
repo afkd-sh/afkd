@@ -631,15 +631,16 @@ order, the collection is evaluated once before the first iteration, and a loop v
 cannot be assigned. There is no `while`: poll with `for _ in 0..<n { … sleep(…) }`.
 
 **Failure.** A fallible call returns a result or a reply: `sh`, the `fs` actions,
-`git.fetch`, `daemon.*`, plugin actions and `<-`. **An unused failure fails the run, a
-used one does not**:
+`git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as a value. **An
+unused failure fails the run, a used one does not**:
 
-| Use                                        | On failure                                      |
-|--------------------------------------------|-------------------------------------------------|
-| a statement on its own, or a `$` line      | the run fails                                   |
-| read: `if sh("cargo test").ok { … }`       | nothing; `.ok` is `false` and the run continues |
-| assigned: `r := sh("cargo test")`          | nothing; inspect `r.ok`, `r.code`, `r.error`    |
-| passed, returned or stored: `check(sh(…))` | nothing; the receiver decides                   |
+| Use                                         | On failure                                      |
+|---------------------------------------------|-------------------------------------------------|
+| a statement on its own, or a `$` line       | the run fails                                   |
+| read: `if sh("cargo test").ok { … }`        | nothing; `.ok` is `false` and the run continues |
+| assigned: `r := sh(…)`, `r := $ cargo test` | nothing; inspect `r.ok`, `r.code`, `r.error`    |
+| discarded: `_ = sh(…)`, `_ = $ make lint`   | nothing; the value and its failure are dropped  |
+| passed, returned or stored: `check(sh(…))`  | nothing; the receiver decides                   |
 
 `fs.read` hands its failure back as a second value instead: `text, err := fs.read(p)`
 uses it, so the run carries on with the reason in the second value; `text, _ :=` ignores
@@ -651,13 +652,17 @@ missing map key (`m[k] += v`), a division by zero, an overflow (a float that wou
 infinite too), a timeout on anything not assigned.
 
 **`$` lines.** A line starting with `$` runs the rest of the line with `/bin/sh -c`, and a
-non-zero exit fails the run. It is a statement only — no result, no options — and the
-rest of the line goes to the shell raw: `//`, `;` and `}` there are the shell's, so a `$`
-line always ends its own line (`on_run(run: afkd.Run) { $ make }` on one line is an
-error). `#{x}` on a `$` line inserts the value **shell-quoted**, as exactly one argument, so
-`touch #{path}` is safe for any `path`; globs, pipes and `$VAR` go in the literal text. A
-`$` line ending in `\` continues on the next line, still one command in one shell. For a
-timeout, a background process, a result, a condition, a per-call `cwd` or `env`, or a
+non-zero exit fails the run. A `$` command can also be the whole right side of `:=`, `=`
+(`_ =` included) or `return`: `status := $ git status --porcelain`. Its value is the
+`afkd.Process_Result` that `sh` returns, stdout and stderr captured and still in the run
+log, and a failure there is used, so it does not fail the run. Anywhere else
+(`if $ test -f x {`, `f($ ls)`, `x += $ ls`) a `$` is a load error. Either way the rest of
+the line goes to the shell raw: `//`, `;` and `}` there are the shell's, so a `$` command
+always ends its line and takes no options (`on_run(run: afkd.Run) { $ make }` on one line
+is an error). `#{x}` on a `$` line inserts the value **shell-quoted**, as exactly one
+argument, so `touch #{path}` is safe for any `path`; globs, pipes and `$VAR` go in the
+literal text. A `$` line ending in `\` continues on the next line, still one command in one
+shell. For a timeout, a background process, a condition, a per-call `cwd` or `env`, or a
 command built from data, use `sh(…)` — which does **not** quote: `sh("touch #{path}")`
 inserts `path` as it is.
 
@@ -2051,9 +2056,10 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 2. **A missing `;` or comma.** Two settings or statements on one line need a `;`
    (`model "opus"; effort high`), and list, map and argument items need commas — with a
    comma after **every** item of a multi-line list, the last included.
-3. **A `$` line sharing its line.** The rest of a `$` line is the shell's, so
-   `on_run(run: afkd.Run) { $ make }` hands `make }` to the shell and leaves the block
-   unclosed. Give every `$` line its own line.
+3. **A `$` command sharing its line.** The rest of a `$` command is the shell's, so
+   `on_run(run: afkd.Run) { $ make }` or `if ok { r := $ make }` would hand `make }` to
+   the shell and leave the block unclosed; both are errors. Give every `$` command its own
+   line.
 4. **A slot without `()`.** `on_run { … }` is an error: write the kind's whole signature,
    `on_run(run: afkd.Run) { … }`.
 5. **A plugin used but not imported in that file.** Imports are per file:

@@ -3,8 +3,8 @@
 //! protocol the site's checker module speaks.
 
 use afkd_lang::fence::{
-    self, answer_check, answer_tokenize, check, doc_example, format_block, stand_ins, Found, Frame,
-    Input, Plugins, Shape, StandIn, COMPANION,
+    self, answer_check, answer_tokenize, check, doc_example, format_block, frame_definitions,
+    stand_ins, Found, Frame, Input, Plugins, Shape, StandIn, COMPANION,
 };
 use afkd_lang::{Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
 use serde_json::Value;
@@ -504,5 +504,23 @@ fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     assert_eq!(
         Frame::new(Shape::Steps, "x := 1\n").text,
         "doc :: service(manual) {\n  on_run(run: afkd.Run) {\nx := 1\n  }\n}\n"
+    );
+}
+
+#[test]
+fn a_dollar_value_is_the_shells_but_its_interpolation_is_code() {
+    // The raw rest of the line after `:=`, `=` or `return`, and the line a `\` continues,
+    // name nothing, as on a `$` line; a `#{…}` inside the command is still read as code.
+    let raw = "out := $ echo sandbox(box) && reviewer <- x \\\n  queue lane // 日本\n\
+               _ = $ echo daemon.run(ghost)\nreturn $ echo heavy\n";
+    assert_eq!(frame_definitions(raw), "");
+    assert_eq!(
+        frame_definitions("out := $ echo #{reviewer <- \"p\"} → 本番\n"),
+        "reviewer :: agent(claude) { }\n"
+    );
+    // A `$` after any other mark is not a command, so what follows is read.
+    assert_eq!(
+        frame_definitions("ok := x == $ || reviewer <- \"p\"\n"),
+        "reviewer :: agent(claude) { }\n"
     );
 }

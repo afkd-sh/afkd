@@ -1756,6 +1756,49 @@ fn a_discarded_failed_sh_does_not_fail_the_run() {
 }
 
 #[test]
+fn a_dollar_value_runs_as_sh_with_its_defaults() {
+    // §7.11: a `$` value is `sh`'s captured call, each `#{…}` one quoted word; assigned,
+    // discarded or returned, its failure is used rather than failing the run (§7.9).
+    let h = Harness::new(
+        "p := \"a b;c\"\nr := $ make lint #{p} // the shell's\n_ = $ false\nt := tests()\n$ echo #{r.code} #{r.error} #{r.stdout} #{t.ok}",
+        "tests :: proc() -> afkd.Process_Result {\n  return $ cargo test \\\n    --workspace\n}\n",
+    );
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Exited(2),
+        stdout: "lint: 日本 it's\nwarned".into(),
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(exited(1));
+    h.commands.push_shell(ShellOutcome::ok());
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '2' 'exit status 2' 'lint: 日本 it'\\''s\nwarned' 'true'"]
+    );
+    let req = |cmd: &str| ShellRequest {
+        cmd: cmd.into(),
+        cwd: None,
+        timeout: None,
+        capture: true,
+        detached: false,
+    };
+    let lint = "make lint 'a b;c' // the shell's";
+    let reqs: Vec<ShellRequest> = h.commands.shells().into_iter().map(|s| s.req).collect();
+    assert_eq!(
+        reqs,
+        [
+            req(lint),
+            req("false"),
+            req("cargo test \\\n    --workspace")
+        ]
+    );
+    assert_eq!(h.opened()[0].2, NodeKind::Cmd);
+    assert_eq!(h.opened()[0].3, lint);
+    assert_eq!(h.closed(lint).0, NodeStatus::Failed);
+    assert_eq!(h.closed("false").0, NodeStatus::Failed);
+}
+
+#[test]
 fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
     // Passing a result on, returning it or storing it is a use (§7.9): the receiver
     // decides what its failure means.

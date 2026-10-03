@@ -78,7 +78,7 @@ use crate::ast::{
     StrPart, StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
-use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind};
+use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
 use crate::trivia;
@@ -1526,9 +1526,9 @@ impl<'s> Parser<'s> {
                 self.bump();
                 let mut values = Vec::new();
                 if !self.at_terminator() {
-                    values.push(self.expr()?);
+                    values.push(self.assigned()?);
                     while self.eat(&TokenKind::Comma).is_some() {
-                        values.push(self.expr()?);
+                        values.push(self.assigned()?);
                     }
                 }
                 StmtKind::Return(values)
@@ -1597,7 +1597,10 @@ impl<'s> Parser<'s> {
             _ => return Ok(StmtKind::Expr(target)),
         };
         self.bump();
-        let value = self.expr()?;
+        let value = match op {
+            None | Some(AssignOp::Set) => self.assigned()?,
+            Some(_) => self.expr()?,
+        };
         match op {
             None => Ok(StmtKind::Let {
                 name: self.plain_name(target)?,
@@ -1627,7 +1630,7 @@ impl<'s> Parser<'s> {
             }
         };
         self.bump();
-        let value = self.expr()?;
+        let value = self.assigned()?;
         if targets.iter().all(Expr::is_discard) {
             let span = Span::new(targets[0].span.start, targets[targets.len() - 1].span.end);
             self.diags.push(
@@ -1649,6 +1652,16 @@ impl<'s> Parser<'s> {
                 .collect::<PResult<_>>()?;
             Ok(StmtKind::AssignMany { targets, value })
         }
+    }
+
+    /// The right side of a `:=`, `=` or `return`: a `$` command (§7.11), or an
+    /// expression.
+    fn assigned(&mut self) -> PResult<Expr> {
+        if !matches!(self.peek_kind(), TokenKind::Shell(_)) {
+            return self.expr();
+        }
+        let span = self.peek().span;
+        Ok(Expr::new(ExprKind::Shell(self.str_lit()), span))
     }
 
     /// The name a `:=` declares, which must be a plain one.
@@ -2169,6 +2182,9 @@ impl<'s> Parser<'s> {
                     ExprKind::Paren(Box::new(inner)),
                     self.since(open.start),
                 ));
+            }
+            TokenKind::Shell(_) => {
+                return Err(self.expected_hint("an expression", DOLLAR_HINT.to_string()));
             }
             _ => return Err(self.expected("an expression")),
         };
