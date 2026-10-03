@@ -839,7 +839,7 @@ publish :: service(manual) {
       fail "tests failed"
     }
 
-    sh("./upload target/release/app")
+    $ ./upload target/release/app
   }
 }
 ```

@@ -586,7 +586,7 @@ pair::proc()->(
   head,_:=split("it's")
   m:={k:""}
   head ,m.k=split(head)
-  _=sh("cargo fmt --check")
+  _=sh("cargo fmt --check",timeout=5m)
   return head,[one()]
 }
 "##;
@@ -602,7 +602,7 @@ pair :: proc() -> (string, list[int]) {
   head, _ := split("it's")
   m := { k: "" }
   head, m.k = split(head)
-  _ = sh("cargo fmt --check")
+  _ = sh("cargo fmt --check", timeout=5m)
   return head, [ one() ]
 }
 "##;
@@ -1095,6 +1095,262 @@ fn quoted_identifier_keys_unquote() {
     let before = r##"SITES :: { "blog": 1, "web-ui": 2, "if": 3, "true": 4, "_x9": 5, "名前": 6 }
 "##;
     let after = r##"SITES :: { blog: 1, "web-ui": 2, "if": 3, "true": 4, _x9: 5, "名前": 6 }
+"##;
+    assert_format(before, after);
+}
+
+// --- sh calls as $ lines ---------------------------------------------------------------
+
+#[test]
+fn sh_statements_become_dollar_lines() {
+    let before = r##"ship :: proc() {
+  sh("git fetch origin master")
+  sh(  "mkdir -p /srv/キャッシュ"  )
+  sh("echo \"hi 日本\" && printf 'a\\tb' > \"$AFKD_SCRATCH_DIR/out.txt\"")
+  with git.worktree("origin/main") {
+    parallel {
+      sh("cargo build --release --target x86_64-unknown-linux-gnu")
+      sh("cargo doc --no-deps; echo } // done")
+    }
+  }
+}
+"##;
+    let after = r##"ship :: proc() {
+  $ git fetch origin master
+  $ mkdir -p /srv/キャッシュ
+  $ echo "hi 日本" && printf 'a\tb' > "$AFKD_SCRATCH_DIR/out.txt"
+  with git.worktree("origin/main") {
+    parallel {
+      $ cargo build --release --target x86_64-unknown-linux-gnu
+      $ cargo doc --no-deps; echo } // done
+    }
+  }
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
+fn sh_values_become_dollar_values() {
+    let before = r##"ship :: proc() -> afkd.Process_Result {
+  r := sh("cargo test --workspace")
+  r = sh("cargo test --doc -- 名前")
+  _ = sh("make lint")
+  m := { k: r }
+  m.k = sh("make check")
+  health := sh("curl -fsS http://localhost:8080/health")
+  if !health.ok {
+    return health
+  }
+  return sh("cargo build --release")
+}
+"##;
+    let after = r##"ship :: proc() -> afkd.Process_Result {
+  r := $ cargo test --workspace
+  r = $ cargo test --doc -- 名前
+  _ = $ make lint
+  m := { k: r }
+  m.k = $ make check
+  health := $ curl -fsS http://localhost:8080/health
+  if !health.ok {
+    return health
+  }
+  return $ cargo build --release
+}
+"##;
+    assert_format(before, after);
+    // The `//` of the URL stayed shell text: no comment came out of it.
+    assert!(!tree(after).contains("comment"), "{}", tree(after));
+    for src in [before, after] {
+        let dir = config_dir(&[MAIN, ("apps/ship.afkd", src)]);
+        assert_eq!(typecheck(dir.path(), &[], &[]), "", "{src}");
+    }
+}
+
+#[test]
+fn sh_inside_an_expression_stays_a_call() {
+    let canonical = r##"probe :: proc() -> int {
+  if sh("test -f v2.flag").ok {
+    report(sh("git status --porcelain"))
+  }
+  ok := !sh("cargo check").ok
+  code := sh("make").code
+  rs := [ sh("make a"), sh("make b") ]
+  head, tail := split(sh("ls").stdout)
+  total += sh("wc -l").code
+  return sh("make").code
+}
+"##;
+    assert_format(canonical, canonical);
+}
+
+#[test]
+fn sh_with_options_stays_a_call() {
+    let canonical = r##"ship :: proc() {
+  sh("cargo test", timeout=30m)
+  sh("npm run dev", detached=true)
+  out := sh("git rev-parse HEAD", capture=true)
+  sh("make", cwd="/srv/リポジトリ")
+  _ = sh("make", env={ CI: "1" })
+}
+"##;
+    assert_format(canonical, canonical);
+}
+
+#[test]
+fn sh_of_a_constant_stays_a_call() {
+    let canonical = r##"CMD :: "make"
+
+ship :: proc(cmd: string) {
+  sh(CMD)
+  r := sh(cmd)
+}
+"##;
+    assert_format(canonical, canonical);
+}
+
+#[test]
+fn sh_of_a_backtick_string_stays_a_call() {
+    let canonical = "deploy :: proc() {
+  sh(`
+    ./upload target/release/app
+    `
+  )
+}
+";
+    assert_format(canonical, canonical);
+}
+
+#[test]
+fn sh_with_interpolation_stays_a_call() {
+    // `sh` inserts `#{path}` as it is, a `$` line shell-quotes it; a literal `#{` keeps
+    // the call too.
+    let canonical = r##"ship :: proc(path: string) {
+  sh("touch #{path}")
+  r := sh("cp -r #{path} /srv/キャッシュ")
+  sh("echo ##{x}")
+}
+"##;
+    assert_format(canonical, canonical);
+}
+
+#[test]
+fn sh_a_dollar_line_cannot_spell_stays_a_call() {
+    let canonical = "ship :: proc() {
+  sh(\"printf 'a\\nb'\")
+  sh(\"cut -d '\\t' -f1 data.tsv\")
+  sh(\"cut -d '\t' -f1 data.tsv\")
+  sh(\" make\")
+  sh(\"make \")
+  sh(\"\")
+  sh(\"echo \\\\\")
+}
+";
+    assert_format(canonical, canonical);
+}
+
+#[test]
+fn a_trailing_comment_moves_above_the_dollar_line() {
+    let before = r##"ship :: proc() {
+  fetch()
+
+  // the build itself
+  sh("make") // runs the build
+
+  sh("make install") /* as root */
+  r := sh("make test") // the suite, 日本
+  if !r.ok {
+    sh("make clean")   // start over
+  }
+}
+"##;
+    let after = r##"ship :: proc() {
+  fetch()
+
+  // the build itself
+  // runs the build
+  $ make
+
+  /* as root */
+  $ make install
+  // the suite, 日本
+  r := $ make test
+  if !r.ok {
+    // start over
+    $ make clean
+  }
+}
+"##;
+    assert_format(before, after);
+    // A blank line between the leading comment and the call stays before the moved one.
+    assert_format(
+        "ship :: proc() {\n  // first\n\n  sh(\"make\") // why\n}\n",
+        "ship :: proc() {\n  // first\n\n  // why\n  $ make\n}\n",
+    );
+}
+
+#[test]
+fn a_comment_inside_the_call_keeps_the_call() {
+    let canonical = r##"ship :: proc() {
+  sh(
+    "make", // why
+  )
+  sh(
+    // why
+    "make",
+  )
+  sh(
+    /* why */ "make",
+  )
+}
+"##;
+    assert_format(canonical, canonical);
+}
+
+#[test]
+fn a_one_line_block_holding_the_call_expands() {
+    let before = r##"nightly :: service(daily) {
+  at [ "02:30" ]
+  on_run(run: afkd.Run) { sh("make") }
+}
+
+watch :: service(manual) { on_run(run: afkd.Run) { sh("make watch") } }
+
+ship :: proc(ok: bool) -> afkd.Process_Result? {
+  if ok { return sh("make") }
+  for _ in 0..<2 { _ = sh("cargo test -- --nocapture 名前") }
+  with git.worktree("origin/main") { parallel { sh("make a") } }
+  return nil
+}
+"##;
+    let after = r##"nightly :: service(daily) {
+  at [ "02:30" ]
+
+  on_run(run: afkd.Run) {
+    $ make
+  }
+}
+
+watch :: service(manual) {
+  on_run(run: afkd.Run) {
+    $ make watch
+  }
+}
+
+ship :: proc(ok: bool) -> afkd.Process_Result? {
+  if ok {
+    return $ make
+  }
+  for _ in 0..<2 {
+    _ = $ cargo test -- --nocapture 名前
+  }
+  with git.worktree("origin/main") {
+    parallel {
+      $ make a
+    }
+  }
+  return nil
+}
 "##;
     assert_format(before, after);
 }

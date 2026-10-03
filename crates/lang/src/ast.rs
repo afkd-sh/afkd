@@ -15,6 +15,8 @@
 //! Each is [`Trivia`] on the node it belongs to, and on the closing `}` (or the end of
 //! the file) of the braces it ends; nothing past the parser reads it.
 
+use std::mem;
+
 use crate::diag::Span;
 use crate::float::Float;
 use crate::lexer::DurationUnit;
@@ -1027,6 +1029,21 @@ impl Trivia {
         if blank_lines > 0 || self.0.is_some() {
             self.data().blank_lines = blank_lines;
         }
+    }
+
+    /// Moves the trailing comments before the node, after its leading ones, for a node
+    /// `afkd fmt` rewrites into one nothing may follow on its line. The blank lines
+    /// before the node now come before the first comment moved.
+    pub(crate) fn lead_trailing(&mut self) {
+        let Some(data) = self.0.as_deref_mut() else {
+            return;
+        };
+        let mut moved = mem::take(&mut data.trailing);
+        let Some(first) = moved.first_mut() else {
+            return;
+        };
+        first.blank_lines = mem::take(&mut data.blank_lines);
+        data.leading.append(&mut moved);
     }
 
     fn data(&mut self) -> &mut TriviaData {

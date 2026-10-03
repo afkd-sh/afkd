@@ -1,5 +1,5 @@
-// The `tools` package of the v2 e2e: a proc, `$` lines, both arms of an `sh` result, a
-// `with env.vars` overlay and the run's own data, on one interval service. It touches
+// The `tools` package of the v2 e2e: a proc, `$` lines, both arms of a `$` command's result,
+// a `with env.vars` overlay and the run's own data, on one interval service. It touches
 // `v2.flag` first and `done.marker` on the next run, so both arms run before it stops.
 
 say :: proc(line: string) {
@@ -13,7 +13,7 @@ beat :: service(interval) {
     say("héllo wörld ✓ 'q' 日本")
     $ echo run: #{run.id}
     $ touch #{run.scratch_dir}/scratch.flag
-    probe := sh("test -f v2.flag")
+    probe := $ test -f v2.flag
     if probe.ok {
       $ echo branch: seen
       $ touch done.marker

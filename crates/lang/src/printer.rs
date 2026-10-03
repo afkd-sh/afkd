@@ -1,7 +1,7 @@
 //! The canonical printer (lang-v2 §23 `afkd fmt`): a file that parses clean, back as
 //! the one style afkd writes.
 //!
-//! [`format`] parses a package file, settles the two spellings the spec leaves to the
+//! [`format`] parses a package file, settles the spellings the spec leaves to the
 //! formatter (`canon`), prints the tree with its comments and blank lines (`print`,
 //! over the document IR of `doc`), and checks the result before handing it back:
 //! - **Layout.** Two-space indent; at most one blank line in a row, none at the start
@@ -35,9 +35,17 @@
 //!   (an enum value, an empty list, an int under `float`, or a type only the checker
 //!   knows, from another file or `env.*`, stays `name: T = value`); a quoted map key
 //!   that is an identifier, not a keyword, prints unquoted.
-//! - **As written.** Numbers, `"…"` strings and `$` lines are copied from the source;
-//!   a backtick string moves with the line its opening fence is on, its content and
-//!   closing fence by the same amount, which keeps its value. Whatever follows one goes
+//! - **`sh` as `$`.** An `sh("…")` call that is a statement, or the whole right side of
+//!   `:=`, `=` or a one-value `return`, prints as the `$` line or `$` value that runs the
+//!   same command, when its one argument is a plain `"…"` string a `$` line spells the
+//!   same (no `#{…}`, control character, edge blank or trailing `\`). A call with
+//!   options, another argument, or a comment inside it stays; a comment after it moves
+//!   to the line above, and a one-line block holding it breaks, since a `$` command
+//!   runs to the end of its line.
+//! - **As written.** Numbers, `"…"` strings and `$` lines are copied from the source (a
+//!   `$` line written for an `sh` call prints from its text); a backtick string moves
+//!   with the line its opening fence is on, its content and closing fence by the same
+//!   amount, which keeps its value. Whatever follows one goes
 //!   on the line after its closing fence, at its opening line's indent.
 //! - **Safety.** Before the text is handed back, it must parse clean to the same tree,
 //!   trivia aside, print to itself again, and hold the same comments as the input; if

@@ -1799,6 +1799,76 @@ fn a_dollar_value_runs_as_sh_with_its_defaults() {
 }
 
 #[test]
+fn an_sh_call_runs_as_the_dollar_line_afkd_fmt_writes_for_it() {
+    // `afkd fmt` writes these calls as `$` commands (§7.11): the program it prints runs
+    // the same commands, fails at the same line with the same reason, and hands the
+    // value form the same result. The statement form reaches the runner's `run`, the
+    // call its `run_shell`, so each side scripts the seam it takes, and the trace,
+    // which both write alike, says what ran.
+    let written = service(
+        "sh(\"make lint 日本 && echo \\\"ok\\\"\")\nr := sh(\"cargo test --workspace\")\n$ echo #{r.ok} #{r.code}",
+        "",
+    );
+    let formatted = afkd_lang::format(&written).unwrap();
+    assert!(
+        formatted
+            .contains("    $ make lint 日本 && echo \"ok\"\n    r := $ cargo test --workspace\n"),
+        "{formatted}"
+    );
+    let run = |src: &str, statement_is_sh: bool, lint: i32, tests: i32| {
+        let h = Harness::files(&[("daemon.afkd", src)]);
+        match statement_is_sh {
+            true => h.commands.push_shell(exited(lint)),
+            false => h.commands.push(CommandStatus::code(lint)),
+        }
+        h.commands.push_shell(exited(tests));
+        let signal = match h.run() {
+            Signal::Fault(fault) => {
+                let at = format!("{}: ", h.at("make lint"));
+                let reason = fault.strip_prefix(&at);
+                Some(
+                    reason
+                        .unwrap_or_else(|| panic!("{fault} is not at {at}"))
+                        .to_string(),
+                )
+            }
+            Signal::Proceed => None,
+            other => panic!("{other:?}"),
+        };
+        (signal, h.opened())
+    };
+    for (lint, tests) in [(0, 0), (2, 0), (0, 1)] {
+        let before = run(&written, true, lint, tests);
+        assert_eq!(
+            run(&formatted, false, lint, tests),
+            before,
+            "{lint} {tests}"
+        );
+        let (signal, opened) = before;
+        let labels: Vec<&str> = opened.iter().map(|(.., label)| label.as_str()).collect();
+        match lint {
+            0 => {
+                assert_eq!(signal, None);
+                let echo = format!("echo '{}' '{tests}'", tests == 0);
+                assert_eq!(
+                    labels,
+                    [
+                        "make lint 日本 && echo \"ok\"",
+                        "cargo test --workspace",
+                        echo.as_str()
+                    ]
+                );
+            }
+            _ => {
+                let reason = "command failed: make lint 日本 && echo \"ok\" (exit status 2)";
+                assert_eq!(signal.as_deref(), Some(reason));
+                assert_eq!(labels, ["make lint 日本 && echo \"ok\""]);
+            }
+        }
+    }
+}
+
+#[test]
 fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
     // Passing a result on, returning it or storing it is a use (§7.9): the receiver
     // decides what its failure means.

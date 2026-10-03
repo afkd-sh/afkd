@@ -319,6 +319,31 @@ mod tests {
     }
 
     #[test]
+    fn check_reports_an_sh_call_a_dollar_line_spells() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        // Canonical but for the call: `afkd fmt` writes it as the `$` line.
+        let src = "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    \
+                   sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
+        write(root, "nightly.afkd", src);
+        let args = [root.display().to_string()];
+
+        let report = format_paths(&args, true);
+        let outcomes: Vec<_> = report.files.iter().map(|f| &f.outcome).collect();
+        assert_eq!(outcomes, [&FmtOutcome::Changed], "{report:?}");
+        let read = || fs::read_to_string(root.join("nightly.afkd")).expect("read");
+        assert_eq!(read(), src, "--check wrote");
+
+        assert!(format_paths(&args, false).changed());
+        assert_eq!(
+            read(),
+            "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    // the suite\n    \
+             $ cargo test -- 夜間 ✓\n  }\n}\n"
+        );
+        assert!(!format_paths(&args, true).changed());
+    }
+
+    #[test]
     fn unreadable_input_and_a_missing_path_are_io_faults() {
         let dir = tempfile::tempdir().expect("tempdir");
         let latin1 = dir.path().join("latin1.afkd");

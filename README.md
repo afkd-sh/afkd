@@ -73,7 +73,7 @@ bump :: proc() {
       migration guide, then migrate.
     `
     // no changes: the run ends here
-    r := sh("git commit -am deps")
+    r := $ git commit -am deps
     if !r.ok { return }
     // don't take the agent's word
     $ cargo test

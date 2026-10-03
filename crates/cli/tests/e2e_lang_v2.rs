@@ -153,7 +153,7 @@ fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
     );
     assert!(
         opened("cmd", "test -f v2.flag").is_some(),
-        "the `sh` probe is traced:\n{traces}"
+        "the `$` probe is traced:\n{traces}"
     );
     assert!(
         opened("cmd", "touch done.marker").is_some(),

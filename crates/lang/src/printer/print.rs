@@ -18,7 +18,9 @@
 //! item ends is the item's own, so it aligns with the run's.
 //!
 //! Literals the tree resolves, numbers, `"…"` strings, `$` lines and backtick strings,
-//! are copied from the source, so their spelling and value never change.
+//! are copied from the source, so their spelling and value never change; a `$` line
+//! the formatter wrote in place of an `sh("…")` call has no source, and prints from its
+//! text.
 
 use std::mem;
 
@@ -698,12 +700,15 @@ impl<'s> Printer<'s> {
     // --- Short braces ------------------------------------------------------------
 
     /// Whether a code block takes the one-line form: written on one line with no
-    /// comment, at most one statement, and every block inside it the same. A block
-    /// laid out over lines inside one that could break would not know its indent.
+    /// comment, at most one statement, which is not a `$` command, and every block
+    /// inside it the same. A block laid out over lines inside one that could break would
+    /// not know its indent.
     fn short_block(&self, block: &Block) -> bool {
         match block.stmts.as_slice() {
             [] => !self.has_comment(block.span),
-            [stmt] => self.quiet_line(block.span) && self.short_inside(stmt),
+            [stmt] => {
+                !runs_to_line_end(stmt) && self.quiet_line(block.span) && self.short_inside(stmt)
+            }
             _ => false,
         }
     }
@@ -897,8 +902,14 @@ impl<'s> Printer<'s> {
     }
 
     /// A string-like literal, copied from the source: a `"…"` string as written, a
-    /// backtick string to re-indent with its line, a `$` line as written.
+    /// backtick string to re-indent with its line, a `$` line as written. A `$` line
+    /// `canon` wrote for an `sh("…")` call has an empty span, as no lexed one does
+    /// (its span holds the `$`), and prints from its text.
     fn string(&self, lit: &StrLit) -> Doc {
+        if lit.kind == StrKind::Shell && lit.span.start == lit.span.end {
+            let text = lit.plain().expect("canon writes a `$` line as plain text");
+            return Doc::Raw(format!("$ {text}"));
+        }
         let text = self.slice(lit.span);
         match lit.kind {
             StrKind::Quoted => Doc::text(text),
@@ -1115,6 +1126,22 @@ fn first_gap(trivia: &Trivia) -> u32 {
         .first()
         .map_or(trivia.blank_lines(), |c| c.blank_lines)
         .min(1)
+}
+
+/// Whether `stmt` is a `$` command, which runs to the end of its line, so a block
+/// holding one never takes the one-line form. Only a `$` line `canon` wrote can be in
+/// a block written on one line: the lexer reads a lexed one's `}` as shell text.
+fn runs_to_line_end(stmt: &Stmt) -> bool {
+    match &stmt.kind {
+        StmtKind::Shell(_) => true,
+        StmtKind::Let { value, .. } | StmtKind::Assign { value, .. } => {
+            matches!(value.kind, ExprKind::Shell(_))
+        }
+        StmtKind::Return(values) => values
+            .iter()
+            .any(|value| matches!(value.kind, ExprKind::Shell(_))),
+        _ => false,
+    }
 }
 
 /// Whether a setting holds a code slot, which a settings body sets apart with blank

@@ -696,7 +696,7 @@ release :: service(manual) {
   work_dir "/srv/widgets"
 
   on_run(run: afkd.Run) {
-    r := sh("git diff --quiet")
+    r := $ git diff --quiet
     if !r.ok {
       fail "the working tree is dirty (git exited #{r.code})"
     }

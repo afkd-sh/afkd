@@ -1,6 +1,6 @@
 //! What `afkd fmt` settles in the tree itself before it prints: the order of the
-//! imports, packages then plugins, each sorted by path, and the two spellings lang-v2
-//! leaves to it (§8.1, §2.6):
+//! imports, packages then plugins, each sorted by path, and the spellings lang-v2
+//! leaves to it (§8.1, §2.6, §7.11):
 //! - a parameter default prints as `name := value`, so `name: T = value` loses its type,
 //!   when the value's own syntax, or a constant declared at the top level of the same
 //!   file, gives exactly `T`. An annotation that says more than the value stays: an
@@ -8,7 +8,14 @@
 //!   `float`, or a type only the checker knows (a constant of another file, `env.*`),
 //!   which one file does not have. A `name := value` is never given a type;
 //! - a quoted map key that is a plain identifier prints unquoted. A keyword is not one:
-//!   it lexes as the keyword, which no map key may be.
+//!   it lexes as the keyword, which no map key may be;
+//! - an `sh("…")` call becomes the `$` line or `$` value that runs the same command
+//!   (§7.11) when it is a statement, or the whole right side of a `:=`, `=` or a
+//!   one-value `return`, and its one argument is a plain `"…"` string a `$` line can
+//!   spell. Options, a constant, a backtick string, an interpolation (which `sh`
+//!   inserts unquoted and a `$` line quotes), a comment inside the call, or any text a
+//!   `$` line reads differently keep the call. A comment trailing the statement moves to
+//!   the line above, since nothing may follow a `$` command on its line.
 //!
 //! The interpolations of strings print as written, so nothing inside one is rewritten.
 
@@ -16,14 +23,14 @@ use std::collections::HashMap;
 
 use super::shape;
 use crate::ast::{
-    BinaryOp, Block, Body, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt, Ident,
-    ImportKind, Item, MapKey, ParallelBody, Param, QName, SettingValue, Stmt, StmtKind, Type,
-    TypeKind, UnaryOp,
+    AssignOp, BinaryOp, Block, Body, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt,
+    Ident, ImportKind, Item, MapKey, ParallelBody, Param, QName, SettingValue, Stmt, StmtKind,
+    StrKind, StrLit, StrPart, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::diag::Span;
 use crate::lexer::{is_identifier, Keyword};
 
-/// Sorts the imports and settles both spellings in a package file.
+/// Sorts the imports and settles every spelling in a package file.
 pub(super) fn apply(file: &mut File) {
     file.imports.sort_by(|a, b| {
         (a.kind == ImportKind::Plugin, &a.path).cmp(&(b.kind == ImportKind::Plugin, &b.path))
@@ -45,7 +52,7 @@ pub(super) fn apply(file: &mut File) {
     }
 }
 
-/// Settles the map keys of a settings file, which has no parameters.
+/// Settles the map keys and `sh` calls of a settings file, which has no parameters.
 pub(super) fn apply_settings(body: &mut Body) {
     let canon = Canon {
         consts: HashMap::new(),
@@ -173,6 +180,7 @@ impl Canon {
             StmtKind::Block(block) => self.block(block),
             StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
         }
+        dollar(stmt);
     }
 
     fn for_stmt(&self, stmt: &mut ForStmt) {
@@ -315,6 +323,80 @@ fn synthesized(kind: TypeKind) -> Type {
         kind,
         span: Span::default(),
     }
+}
+
+/// Rewrites an `sh("…")` call `stmt` runs, as a statement or as the whole right side of
+/// a `:=`, `=` or `return`, into the `$` command that runs the same.
+fn dollar(stmt: &mut Stmt) {
+    let value = match &mut stmt.kind {
+        StmtKind::Expr(call) => {
+            let Some(line) = command(call) else {
+                return;
+            };
+            stmt.kind = StmtKind::Shell(line);
+            stmt.trivia.lead_trailing();
+            return;
+        }
+        StmtKind::Let { value, .. }
+        | StmtKind::Assign {
+            op: AssignOp::Set,
+            value,
+            ..
+        } => value,
+        StmtKind::Return(values) if values.len() == 1 => &mut values[0],
+        _ => return,
+    };
+    let Some(line) = command(value) else {
+        return;
+    };
+    *value = Expr::new(ExprKind::Shell(line), value.span);
+    stmt.trivia.lead_trailing();
+}
+
+/// The `$` command an `sh("…")` call runs as written: one positional plain `"…"`
+/// argument, no comment anywhere in the call, and text a `$` line spells the same.
+fn command(expr: &Expr) -> Option<StrLit> {
+    let ExprKind::Call { callee, args } = &expr.kind else {
+        return None;
+    };
+    let [arg] = args.as_slice() else {
+        return None;
+    };
+    let ExprKind::Str(lit) = &arg.value.kind else {
+        return None;
+    };
+    let quiet = [&expr.trivia, &callee.trivia, &arg.trivia, &arg.value.trivia]
+        .into_iter()
+        .all(Trivia::is_empty);
+    if !quiet
+        || !matches!(&callee.kind, ExprKind::Name(name) if name == "sh")
+        || arg.name.is_some()
+        || lit.kind != StrKind::Quoted
+    {
+        return None;
+    }
+    let text = lit.plain().filter(|text| fits_a_dollar_line(text))?;
+    // A `$` line the source did not write, so it has no span.
+    Some(StrLit {
+        kind: StrKind::Shell,
+        parts: vec![StrPart::Text(text)],
+        span: Span::default(),
+    })
+}
+
+/// Whether a `$` line written as `$ {text}` reads back as exactly `text`.
+fn fits_a_dollar_line(text: &str) -> bool {
+    !text.is_empty()
+        // The lexer drops the blanks after `$`, and trailing ones would be invisible.
+        && !text.starts_with(' ')
+        && !text.ends_with(' ')
+        // A trailing `\` continues a `$` line onto the next.
+        && !text.ends_with('\\')
+        // A `$` line ends at its line, and a `\r` or any other control character is
+        // not written in one.
+        && !text.contains(char::is_control)
+        // A `$` line interpolates `#{`; the call keeps a literal one as it is written.
+        && !text.contains("#{")
 }
 
 /// Unquotes a quoted key that a bare identifier spells the same.
