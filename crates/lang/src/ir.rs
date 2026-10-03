@@ -13,9 +13,10 @@
 //! - **Settings are what was written**, in source order: a key left out is absent, not
 //!   filled with its default, so the consumer of each body owns its defaults, as it does
 //!   for v1's settings trees.
-//! - **Enum words stay words.** A bare word a key's schema takes is a
-//!   [`SettingValue::Word`], and one passed to a plugin call an [`Expr::Word`]: never a
-//!   string, so `password none` and `password "none"` stay apart as §17.1 needs.
+//! - **Enum words stay words in settings.** A bare word a key's schema takes is a
+//!   [`SettingValue::Word`], never a string, so `password none` and `password "none"`
+//!   stay apart as §17.1 needs. In code an enum value, `.top` or `Target.staging`, is its
+//!   member's name as a string (§5.2): the checker keeps enums and strings apart.
 //! - **Templates are expanded.** Each expansion of a templated definition or proc is one
 //!   item, its bindings folded into its values, in key order, named by its identity.
 //! - **Parentheses are gone**, and lines are 1-based, from the start of what they mark.
@@ -403,8 +404,6 @@ pub enum ParallelBody {
 pub enum Expr {
     /// A value known at load: a literal, a constant, a template binding, `env.NAME`.
     Value(Value),
-    /// A bare enum word passed to a plugin action (§16.3): `at=top`.
-    Word(String),
     /// An `env.NAME` that is not set, on the left of `??` (§5.7).
     Absent,
     /// A local, parameter or loop variable.

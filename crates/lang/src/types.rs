@@ -13,10 +13,13 @@
 //! and the ones the plugin's manifest declares.
 //!
 //! Decisions the spec leaves to the checker:
-//! - **Choices.** A choice value is a string (§5.2): a choice fits `string` and a
-//!   narrower choice, while a plain `string` fits no choice.
-//! - **Collections are covariant.** `list[a|b]` fits `list[string]`: values are
-//!   copied on assignment and call (§5.6), so nothing can write a wider item back.
+//! - **Enums are nominal** (§5.2). A user enum's type is its declaration, by package and
+//!   name, and fits only itself: never `string`, nor a string an enum. afkd's and a
+//!   plugin's set of words is an enum without a name, equal to one of the same words. A
+//!   value's run-time form is its member's name, which only this check keeps apart from
+//!   a string.
+//! - **Collections are covariant.** `list[T]` fits `list[U]` when `T` fits `U`: values
+//!   are copied on assignment and call (§5.6), so nothing can write a wider item back.
 //! - **No subtyping.** Every agent is an `afkd.Agent`, and a reply of one kind fits no
 //!   other reply type. An agent value keeps its declaration's kind only to type a send
 //!   (§9.3), and loses it when stored ([`Type::unkinded`]).
@@ -25,8 +28,8 @@
 //!   bare (`Repo`), as its own package writes it. Whether two values of one compare
 //!   depends on its fields, which the checker looks up.
 
-use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
 
 use crate::ast::{self, TypeKind};
 use crate::diag::Span;
@@ -49,8 +52,8 @@ pub enum Type {
     List(Box<Type>),
     /// `map[T]`
     Map(Box<Type>),
-    /// `"a" | "b"`: one of these strings.
-    Choice(BTreeSet<String>),
+    /// An enum (§5.2): a user one, or afkd's or a plugin's set of words.
+    Enum(Arc<EnumType>),
     /// `afkd.Agent`. `Some(kind)` is the declaration's kind (`claude`, `kanban.fast`),
     /// carried only by an expression that reaches the agent definition directly, and
     /// used only to type a send (`builder <- p` is an `afkd.Claude_Reply`). It is erased
@@ -108,10 +111,8 @@ impl Type {
             TypeKind::Duration => Type::Duration,
             TypeKind::List(item) => Type::List(Box::new(Type::from_ast(item, named))),
             TypeKind::Map(item) => Type::Map(Box::new(Type::from_ast(item, named))),
-            TypeKind::Choice(choices) => {
-                Type::Choice(choices.iter().map(|c| c.value.clone()).collect())
-            }
             TypeKind::Named(name) => named(name),
+            TypeKind::Error => Type::Unknown,
         }
     }
 
@@ -159,8 +160,6 @@ impl Type {
     pub fn fits(&self, expected: &Type) -> bool {
         match (self, expected) {
             (Type::Unknown, _) | (_, Type::Unknown) => true,
-            (Type::Choice(actual), Type::Choice(expected)) => actual.is_subset(expected),
-            (Type::Choice(_), Type::String) => true,
             (Type::Agent(_), Type::Agent(None)) => true,
             (Type::List(actual), Type::List(expected))
             | (Type::Map(actual), Type::Map(expected)) => actual.fits(expected),
@@ -174,8 +173,6 @@ impl Type {
         Some(match (self, other) {
             (Type::Unknown, other) | (other, Type::Unknown) => other.clone(),
             (a, b) if a == b => a.clone(),
-            (Type::Choice(a), Type::Choice(b)) => Type::Choice(a.union(b).cloned().collect()),
-            (Type::Choice(_), Type::String) | (Type::String, Type::Choice(_)) => Type::String,
             (Type::Agent(_), Type::Agent(_)) => Type::Agent(None),
             (Type::List(a), Type::List(b)) => Type::List(Box::new(a.join(b)?)),
             (Type::Map(a), Type::Map(b)) => Type::Map(Box::new(a.join(b)?)),
@@ -203,12 +200,7 @@ impl Type {
     pub fn ordered(&self) -> bool {
         matches!(
             self,
-            Type::Int
-                | Type::Float
-                | Type::Duration
-                | Type::String
-                | Type::Choice(_)
-                | Type::Unknown
+            Type::Int | Type::Float | Type::Duration | Type::String | Type::Unknown
         )
     }
 
@@ -220,19 +212,35 @@ impl Type {
                 | Type::Float
                 | Type::Bool
                 | Type::String
-                | Type::Choice(_)
+                | Type::Enum(_)
                 | Type::Duration
                 | Type::Unknown
         )
     }
 
-    /// Whether this is a string, of a choice or not.
+    /// Whether this is a string.
     pub fn is_string(&self) -> bool {
-        matches!(self, Type::String | Type::Choice(_))
+        matches!(self, Type::String)
     }
 }
 
-/// The §5.1 spelling: `list[string]`, `"a" | "b"`, `afkd.Agent`, `afkd.Claude_Reply`.
+/// An enum's name and members (§5.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumType {
+    /// A user enum's package and name; `None` for afkd's or a plugin's set of words.
+    pub name: Option<(String, String)>,
+    /// The members, in declaration order.
+    pub members: Vec<String>,
+}
+
+impl EnumType {
+    /// Whether `member` is one of its members.
+    pub fn has(&self, member: &str) -> bool {
+        self.members.iter().any(|m| m == member)
+    }
+}
+
+/// The §5.1 spelling: `list[string]`, `Target`, `afkd.Agent`, `afkd.Claude_Reply`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -246,10 +254,10 @@ impl fmt::Display for Type {
             Type::Map(item) if **item == Type::Unknown => f.write_str("map"),
             Type::List(item) => write!(f, "list[{item}]"),
             Type::Map(item) => write!(f, "map[{item}]"),
-            Type::Choice(choices) => {
-                let choices: Vec<String> = choices.iter().map(|c| format!("\"{c}\"")).collect();
-                f.write_str(&choices.join(" | "))
-            }
+            Type::Enum(ty) => match &ty.name {
+                Some((_, name)) => f.write_str(name),
+                None => write!(f, "enum {{ {} }}", ty.members.join(", ")),
+            },
             Type::Agent(_) => f.write_str("afkd.Agent"),
             Type::Sandbox => f.write_str("afkd.Sandbox"),
             Type::Queue => f.write_str("afkd.Queue"),
@@ -280,13 +288,9 @@ impl fmt::Display for Type {
     }
 }
 
-/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`, `an Item`, and
-/// a choice `one of "a" | "b"`.
+/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`, `an Item`.
 pub(crate) fn with_article(ty: &Type) -> String {
     let shown = ty.to_string();
-    if let Type::Choice(_) = ty {
-        return format!("one of {shown}");
-    }
     let article = if shown.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
         "an"
     } else {
@@ -469,6 +473,8 @@ pub(crate) enum ParamTy {
     Sized,
     /// A map of any value type: `delete_key`'s.
     AnyMap,
+    /// A map's key, a string or an enum value: `delete_key`'s.
+    Key,
 }
 
 /// Whether a call may leave a parameter out.
@@ -486,8 +492,18 @@ pub(crate) enum Presence {
 mod tests {
     use super::*;
 
-    fn choice(items: &[&str]) -> Type {
-        Type::Choice(items.iter().map(|s| s.to_string()).collect())
+    fn user_enum(pkg: &str, name: &str, members: &[&str]) -> Type {
+        Type::Enum(Arc::new(EnumType {
+            name: Some((pkg.into(), name.into())),
+            members: members.iter().map(|s| s.to_string()).collect(),
+        }))
+    }
+
+    fn words(members: &[&str]) -> Type {
+        Type::Enum(Arc::new(EnumType {
+            name: None,
+            members: members.iter().map(|s| s.to_string()).collect(),
+        }))
     }
 
     fn list(item: Type) -> Type {
@@ -495,15 +511,33 @@ mod tests {
     }
 
     #[test]
-    fn a_choice_fits_a_wider_choice_and_a_string_but_not_the_reverse() {
-        let verdict = choice(&["blocked", "approved", "rejected"]);
-        assert!(choice(&["blocked"]).fits(&verdict));
+    fn an_enum_fits_and_joins_only_itself_never_a_string() {
+        let verdict = user_enum("main", "Verdict", &["blocked", "approved", "rejected"]);
+        let shared = user_enum("shared", "Verdict", &["blocked", "approved", "rejected"]);
         assert!(verdict.fits(&verdict));
-        assert!(verdict.fits(&Type::String));
-        assert!(!verdict.fits(&choice(&["blocked", "approved"])));
-        assert!(!Type::String.fits(&verdict));
-        assert!(list(choice(&["a"])).fits(&list(Type::String)));
-        assert!(!list(Type::String).fits(&list(choice(&["a"]))));
+        assert!(!verdict.fits(&shared) && !shared.fits(&verdict));
+        assert!(!verdict.fits(&Type::String) && !Type::String.fits(&verdict));
+        assert!(list(verdict.clone()).fits(&list(verdict.clone())));
+        assert!(!list(verdict.clone()).fits(&list(Type::String)));
+        assert_eq!(verdict.join(&verdict), Some(verdict.clone()));
+        assert_eq!(verdict.join(&shared), None);
+        assert_eq!(verdict.join(&Type::String), None);
+        assert_eq!(verdict.join(&Type::Unknown), Some(verdict.clone()));
+        let at = words(&["top", "bottom"]);
+        assert!(at.fits(&words(&["top", "bottom"])));
+        assert!(!at.fits(&words(&["top"])) && !at.fits(&Type::String));
+        assert!(!user_enum("main", "At", &["top", "bottom"]).fits(&at));
+    }
+
+    #[test]
+    fn an_enum_compares_and_interpolates_but_is_not_ordered() {
+        for ty in [
+            user_enum("main", "Target", &["staging", "production"]),
+            words(&["top", "bottom"]),
+        ] {
+            assert!(ty.comparable() && ty.interpolates(), "{ty}");
+            assert!(!ty.ordered() && !ty.is_string() && !ty.local_only(), "{ty}");
+        }
     }
 
     #[test]
@@ -526,11 +560,6 @@ mod tests {
     #[test]
     fn joins_widen_to_the_common_type() {
         assert_eq!(
-            choice(&["a"]).join(&choice(&["b"])),
-            Some(choice(&["a", "b"]))
-        );
-        assert_eq!(choice(&["a"]).join(&Type::String), Some(Type::String));
-        assert_eq!(
             Type::Agent(Some("claude".into())).join(&Type::Agent(Some("codex".into()))),
             Some(Type::Agent(None))
         );
@@ -552,10 +581,13 @@ mod tests {
             Type::Map(Box::new(list(Type::String))).to_string(),
             "map[list[string]]"
         );
-        assert_eq!(
-            choice(&["staging", "production", "日本"]).to_string(),
-            r#""production" | "staging" | "日本""#
-        );
+        let target = user_enum("shared", "Target", &["staging", "production"]);
+        assert_eq!(target.to_string(), "Target");
+        assert_eq!(list(target.clone()).to_string(), "list[Target]");
+        assert_eq!(with_article(&target), "a Target");
+        let at = words(&["top", "bottom", "in_review"]);
+        assert_eq!(at.to_string(), "enum { top, bottom, in_review }");
+        assert_eq!(with_article(&at), "an enum { top, bottom, in_review }");
         assert_eq!(
             Type::Agent(Some("kanban.fast".into())).to_string(),
             "afkd.Agent"

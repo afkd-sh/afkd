@@ -23,15 +23,19 @@
 //!   or `{ }` takes that type. A key the schema does not know, or a body whose kind is
 //!   not known, is typed for its own consistency only.
 //! - **Plugin members bind against the manifest.** An action the plugin's schema
-//!   declares is bound like a std call and returns `afkd.Result`; its enum parameter is a
-//!   choice of its words, which takes a bare word, and every other parameter takes none.
+//!   declares is bound like a std call and returns `afkd.Result`; its enum parameter is an
+//!   enum of its words, written `.word` (§5.2). A bare word there is reported with its
+//!   `.word` spelling, and one for any other parameter as an unknown name.
 //!   A withable and a plugin's values are known but stay open (`Unknown`), and a plugin
 //!   agent's reply has typed core fields only. A member or handle type the schema does
 //!   not declare is an error; a plugin with no schema stays open, its import reported.
 //! - **Arguments bind by kind** (§6.6, §8.1): a parameter without `~` only
 //!   positionally, defaulted or not, and one with `~` only by name.
-//! - **Choices.** A plain string literal where a choice is wanted, or compared with a
-//!   choice, must be one of its strings, and then has that one-string choice type.
+//! - **Enums (§5.2).** `.member` takes its enum from what the context expects: a
+//!   parameter, a return, the local or field assigned, the other side of a comparison or
+//!   `in`, the item type of a list. With no enum expected it is an error naming the
+//!   enums that have the member. `Name.member` is typed anywhere. An enum value is a map
+//!   key and a template group's index, as a string is; it is never a string.
 //! - **Parentheses are transparent** to the expression-statement rule, the left side of
 //!   `??` and the operand of `with`.
 //! - **The running service** (§14.3) is `self`, and in a slot of a service that is not
@@ -61,8 +65,9 @@
 //!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$` line
 //!   is not judged.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::ast::{
     self, Arg, BinaryOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind,
@@ -78,13 +83,13 @@ use crate::resolve::{
     PRELUDE, STD,
 };
 use crate::schema::{
-    or_list, word_error, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
+    or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
 };
 use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest};
 use crate::types::{
-    builtin_field, kind_text, reply_field, with_article as a, ParamTy, Presence, ReplyField,
-    SigParam, Signature, Type, REPLY_FIELDS,
+    builtin_field, kind_text, reply_field, with_article as a, EnumType, ParamTy, Presence,
+    ReplyField, SigParam, Signature, Type, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -361,8 +366,8 @@ impl Words {
             (Words::Resolver, _) => None,
             (Words::Std, _) => Some("std functions take no bare enum words"),
             // Bound to no parameter, which is reported already; or an enum's word, which
-            // `bind` holds to its words.
-            (Words::Action, None | Some(ParamTy::Is(Type::Choice(_)))) => None,
+            // `bind` reports with its `.word` spelling.
+            (Words::Action, None | Some(ParamTy::Is(Type::Enum(_)))) => None,
             (Words::Action, Some(_)) => {
                 Some("only an enum parameter of a plugin action takes a bare word")
             }
@@ -716,6 +721,8 @@ impl<'a> Checker<'a> {
                             self.plugin_types(sc.file, ty);
                         }
                     }
+                    // Its members are the resolver's.
+                    DeclValue::Enum(_) => {}
                 }
             }
             Item::For(tfor) => {
@@ -947,10 +954,10 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             // Reported by the evaluator.
-            DeclValue::Struct(_) if sc.site == Site::LoadTime => Type::Unknown,
-            DeclValue::Struct(_) => {
+            DeclValue::Struct(_) | DeclValue::Enum(_) if sc.site == Site::LoadTime => Type::Unknown,
+            DeclValue::Struct(_) | DeclValue::Enum(_) => {
                 let shown = self.text(sc.file, span);
-                self.push(sc.file, type_not_value(span, shown));
+                self.push(sc.file, type_not_value(span, shown, &decl.value));
                 Type::Unknown
             }
         }
@@ -1102,7 +1109,7 @@ impl<'a> Checker<'a> {
                     name: &param.name.name,
                     ty: match &sig.ty {
                         ParamTy::Is(ty) => ty.clone(),
-                        ParamTy::Sized | ParamTy::AnyMap => Type::Unknown,
+                        ParamTy::Sized | ParamTy::AnyMap | ParamTy::Key => Type::Unknown,
                     },
                     branch: 0,
                     span: param.name.span,
@@ -1187,15 +1194,18 @@ impl<'a> Checker<'a> {
         Type::from_ast(ty, &|name| self.named_type(file, name))
     }
 
-    /// The type `name` names in `file`: a struct of the file's package or of a package it
-    /// imports, a type of `afkd`, or a handle type of a provider plugin the file imports;
-    /// anything else is the resolver's, and `Unknown` here.
+    /// The type `name` names in `file`: a struct or enum of the file's package or of a
+    /// package it imports, a type of `afkd`, or a handle type of a provider plugin the
+    /// file imports; anything else is the resolver's, and `Unknown` here.
     fn named_type(&self, file: FileId, name: &QName) -> Type {
         if let Some((pkg, decl)) = self.resolved.struct_named(self.program, file, name) {
             return Type::Struct {
                 pkg: pkg.to_string(),
                 name: decl.name.ident.name.clone(),
             };
+        }
+        if let Some((pkg, decl)) = self.resolved.enum_named(self.program, file, name) {
+            return enum_type(pkg, decl);
         }
         match name.segments.as_slice() {
             [ns, ty] if ns.name == "afkd" => Type::afkd(&ty.name).unwrap_or(Type::Unknown),
@@ -1682,7 +1692,7 @@ impl<'a> Checker<'a> {
             Type::Result | Type::ProcessResult | Type::Reply(_) => {
                 format!("test whether it succeeded: {shown}.ok")
             }
-            Type::String | Type::Choice(_) => format!("compare it: {shown} != \"\""),
+            Type::String => format!("compare it: {shown} != \"\""),
             Type::Int => format!("compare it: {shown} > 0"),
             Type::Float => format!("compare it: {shown} > 0.0"),
             Type::Duration => format!("compare it: {shown} > 0s"),
@@ -1697,9 +1707,9 @@ impl<'a> Checker<'a> {
 
     // --- Expressions (§6) -------------------------------------------------------------
 
-    /// `expr`'s type, given the type the context expects, if any: an empty literal
-    /// takes it, and a plain string literal is checked against an expected choice. A
-    /// mismatch with it is the caller's to report, through [`Checker::expect`].
+    /// `expr`'s type, given the type the context expects, if any: an empty literal and a
+    /// `.member` take it. A mismatch with it is the caller's to report, through
+    /// [`Checker::expect`].
     fn expr(
         &mut self,
         sc: &mut Scope<'a>,
@@ -1712,13 +1722,14 @@ impl<'a> Checker<'a> {
             ExprKind::Float(_) => Type::Float,
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
-            ExprKind::Str(lit) => self.string(sc, expr, lit, expected),
+            ExprKind::Str(lit) => self.string(sc, expr, lit),
             ExprKind::SelfRef => match (sc.site, &sc.code) {
                 (Site::Code, Code::Slot { .. }) => Type::Service,
                 // Outside a service's slots, which the resolver or the evaluator reports.
                 _ => Type::Unknown,
             },
             ExprKind::Name(name) => self.name(sc, name, expr.span, pos),
+            ExprKind::EnumValue(member) => self.enum_value(sc, expr, member, expected),
             ExprKind::List(items) => self.list(sc, expr.span, items, expected),
             ExprKind::Map(entries) => self.map(sc, expr.span, entries, expected),
             ExprKind::StructLit { name, fields } => self.struct_lit(sc, expr, name, fields),
@@ -1819,6 +1830,9 @@ impl<'a> Checker<'a> {
                 Type::Unknown => None,
                 Type::Handle { .. } => {
                     Some("a handle comes from a slot parameter or a plugin action")
+                }
+                Type::Enum(_) => {
+                    Some("an enum value is Name.member, or .member where its type is known")
                 }
                 _ => Some("afkd values come from slot parameters, calls and sends"),
             };
@@ -1953,13 +1967,7 @@ impl<'a> Checker<'a> {
     }
 
     /// A `"…"` or backtick string (§2.6).
-    fn string(
-        &mut self,
-        sc: &mut Scope<'a>,
-        expr: &'a Expr,
-        lit: &'a StrLit,
-        expected: Option<&Type>,
-    ) -> Type {
+    fn string(&mut self, sc: &mut Scope<'a>, expr: &'a Expr, lit: &'a StrLit) -> Type {
         let types = self.interps(sc, lit);
         // An unterminated literal is the lexer's error; it fits wherever it stands.
         if lit.kind == ast::StrKind::Quoted
@@ -1980,28 +1988,107 @@ impl<'a> Checker<'a> {
                 );
             }
         }
-        match (expected, lit.plain()) {
-            (Some(Type::Choice(choices)), Some(text)) => {
-                if choices.contains(&text) {
-                    return Type::Choice([text].into());
+        Type::String
+    }
+
+    /// `.member` (§5.2), of the enum `expected` is. With no enum expected it is
+    /// reported, with the enums the file sees that have the member.
+    fn enum_value(
+        &mut self,
+        sc: &Scope<'a>,
+        expr: &Expr,
+        member: &Ident,
+        expected: Option<&Type>,
+    ) -> Type {
+        let name = member.name.as_str();
+        match expected {
+            // Already reported, or open.
+            Some(Type::Unknown) => Type::Unknown,
+            Some(ty @ Type::Enum(e)) => {
+                if e.has(name) {
+                    return ty.clone();
                 }
-                let set = Type::Choice(choices.clone());
-                let mut diag =
-                    Diagnostic::error(expr.span, format!("\"{text}\" is not one of {set}"));
-                let spellings: Vec<&str> = choices.iter().map(String::as_str).collect();
-                diag = diag.hint(match nearest(&text, &spellings) {
-                    Some(near) => format!("did you mean \"{near}\"?"),
-                    None => {
-                        let quoted: Vec<String> =
-                            choices.iter().map(|c| format!("\"{c}\"")).collect();
-                        format!("write one of {}", or_list(&quoted))
-                    }
+                self.push(sc.file, no_member_of(member.span, ty, e, name, "."));
+                Type::Unknown
+            }
+            other => {
+                let mut diag = Diagnostic::error(
+                    expr.span,
+                    format!("cannot tell which enum .{name} belongs to"),
+                );
+                if let Some(ty) = other {
+                    diag = diag.note(format!("{} is expected here", a(ty)));
+                }
+                let full = self.enums_with(sc.file, name);
+                diag = diag.hint(match full.as_slice() {
+                    [] => "write .member where an enum is expected: an argument, a return, an \
+                           assignment or a comparison"
+                        .to_string(),
+                    [one] => format!("write it in full: {one}"),
+                    _ => format!("write it in full, as in {}", or_list(&full)),
                 });
                 self.push(sc.file, diag);
                 Type::Unknown
             }
-            _ => Type::String,
         }
+    }
+
+    /// `Name.member` for each enum with `member` that `file` sees: its package's, bare,
+    /// and those of the packages it imports, qualified.
+    fn enums_with(&self, file: FileId, member: &str) -> Vec<String> {
+        let resolved = self.resolved;
+        let mut packages: Vec<(&str, String)> = Vec::new();
+        if let Some(pkg) = self.file_pkg(file) {
+            packages.push((pkg, String::new()));
+        }
+        if let Some(scope) = resolved.files.get(&file) {
+            packages.extend(
+                scope
+                    .packages
+                    .iter()
+                    .map(|pkg| (pkg.as_str(), format!("{pkg}."))),
+            );
+        }
+        let mut found = Vec::new();
+        for (pkg, prefix) in packages {
+            let Some(names) = resolved.packages.get(pkg) else {
+                continue;
+            };
+            for (name, top) in &names.names {
+                if let TopName::Decl(declared) = top {
+                    if let DeclValue::Enum(decl) = &declared.decl.value {
+                        if decl.members.iter().any(|m| m.name.name == member) {
+                            found.push(format!("{prefix}{name}.{member}"));
+                        }
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// `Name.member` of the enum `decl` of `pkg`, written `shown` (`Target`,
+    /// `shared.Stage`), `member` read at its span.
+    fn enum_member(
+        &mut self,
+        sc: &Scope<'a>,
+        pkg: &str,
+        decl: &ast::Decl,
+        shown: Span,
+        member: &Member,
+    ) -> Type {
+        let ty = enum_type(pkg, decl);
+        let Type::Enum(e) = &ty else {
+            unreachable!("an enum's type is an enum");
+        };
+        let name = member_key(member);
+        if e.has(&name) {
+            return ty;
+        }
+        let prefix = format!("{}.", self.text(sc.file, shown));
+        let diag = no_member_of(member_span(member), &ty, e, &name, &prefix);
+        self.push(sc.file, diag);
+        Type::Unknown
     }
 
     /// Each `#{…}` of `lit`, which must be a value that interpolates, and its type.
@@ -2092,19 +2179,16 @@ impl<'a> Checker<'a> {
         Type::Map(Box::new(self.common(sc, &values, "map values")))
     }
 
-    /// The one type `values` share: the first that is not an empty literal, joined
-    /// with each of the rest, which take theirs from it.
+    /// The one type `values` share: the first that is not an empty literal or a
+    /// `.member`, joined with each of the rest, which take theirs from it.
     fn common(&mut self, sc: &mut Scope<'a>, values: &[&'a Expr], what: &str) -> Type {
-        let first = values
-            .iter()
-            .position(|v| !is_empty_literal(v))
-            .unwrap_or(0);
+        let first = values.iter().position(|v| !takes_context(v)).unwrap_or(0);
         let mut common = self.expr(sc, values[first], None, VALUE);
         for (i, value) in values.iter().enumerate() {
             if i == first {
                 continue;
             }
-            let context = is_empty_literal(value).then_some(&common).cloned();
+            let context = takes_context(value).then_some(&common).cloned();
             let ty = self.expr(sc, value, context.as_ref(), VALUE);
             match common.join(&ty) {
                 Some(joined) => common = joined,
@@ -2145,7 +2229,7 @@ impl<'a> Checker<'a> {
             }
             Coalesce => self.coalesce(sc, expr, lhs, rhs, expected),
             Add | Sub | Mul | Div => {
-                let (l, r) = self.operands(sc, lhs, rhs, expected, false);
+                let (l, r) = self.operands(sc, lhs, rhs, expected);
                 let ty = match (op, &l, &r) {
                     (_, Type::Unknown, _) | (_, _, Type::Unknown) => Some(Type::Unknown),
                     (_, Type::Int, Type::Int) => Some(Type::Int),
@@ -2187,11 +2271,12 @@ impl<'a> Checker<'a> {
                 Type::Bool
             }
             Eq | Ne | Lt | Le | Gt | Ge => {
-                let (l, r) = self.operands(sc, lhs, rhs, None, matches!(op, Eq | Ne));
+                let (l, r) = self.operands(sc, lhs, rhs, None);
                 match l.join(&r) {
                     None => {
                         let hint = self
                             .mixing_hint(sc.file, expr, lhs, rhs, &l, &r)
+                            .or_else(|| enum_literal_hint(lhs, &r).or(enum_literal_hint(rhs, &l)))
                             .unwrap_or_else(|| "compare values of one type".to_string());
                         self.push(
                             sc.file,
@@ -2207,10 +2292,15 @@ impl<'a> Checker<'a> {
                         );
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
+                        let hint = match ty {
+                            Type::Enum(_) => {
+                                "enum values are not ordered: compare them with == or !="
+                            }
+                            _ => "<, <=, > and >= take ints, floats, durations and strings",
+                        };
                         self.push(
                             sc.file,
-                            Diagnostic::error(expr.span, format!("cannot order {ty}"))
-                                .hint("<, <=, > and >= take ints, floats, durations and strings"),
+                            Diagnostic::error(expr.span, format!("cannot order {ty}")).hint(hint),
                         );
                     }
                     Some(_) => {}
@@ -2238,9 +2328,7 @@ impl<'a> Checker<'a> {
                             );
                         }
                     }
-                    Type::Map(_) => {
-                        self.expect(sc, lhs, &Type::String, VALUE, Why::Plain);
-                    }
+                    Type::Map(_) => self.map_key(sc, lhs),
                     Type::Unknown => {
                         self.expr(sc, lhs, None, VALUE);
                     }
@@ -2320,30 +2408,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The two sides of a binary operator. An empty literal or a plain string literal
-    /// takes its type from the other side, which is typed first (§5.3); only with
-    /// `choices`, for `==` and `!=`, is the literal held to a choice's strings (§5.2).
-    /// Two empty literals take `expected`.
+    /// The two sides of a binary operator. An empty literal, a plain string literal or a
+    /// `.member` takes its type from the other side, which is typed first (§5.3). Two
+    /// empty literals take `expected`.
     fn operands(
         &mut self,
         sc: &mut Scope<'a>,
         lhs: &'a Expr,
         rhs: &'a Expr,
         expected: Option<&Type>,
-        choices: bool,
     ) -> (Type, Type) {
-        let context = |ty: &Type| match ty {
-            Type::Choice(_) if !choices => Type::String,
-            ty => ty.clone(),
-        };
         let (l_ctx, r_ctx) = (contextual(lhs), contextual(rhs));
         if l_ctx && !r_ctx {
             let r = self.expr(sc, rhs, None, VALUE);
-            let l = self.expr(sc, lhs, Some(&context(&r)), VALUE);
+            let l = self.expr(sc, lhs, Some(&r), VALUE);
             return (l, r);
         }
         let l = self.expr(sc, lhs, expected.filter(|_| is_empty_literal(lhs)), VALUE);
-        let r = self.expr(sc, rhs, r_ctx.then(|| context(&l)).as_ref(), VALUE);
+        let r = self.expr(sc, rhs, r_ctx.then_some(&l), VALUE);
         (l, r)
     }
 
@@ -2437,6 +2519,22 @@ impl<'a> Checker<'a> {
                 // A missing member is the resolver's.
                 match resolved.packages[pkg].names.get(&member_key(member)) {
                     None => Head::done(all),
+                    Some(TopName::Decl(declared))
+                        if matches!(declared.decl.value, DeclValue::Enum(_)) =>
+                    {
+                        match members.get(1) {
+                            None => {
+                                Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
+                            }
+                            Some(&(next, _)) => {
+                                let shown = through(member);
+                                Head::value(
+                                    self.enum_member(sc, pkg, declared.decl, shown, next),
+                                    2,
+                                )
+                            }
+                        }
+                    }
                     Some(TopName::Decl(declared)) => {
                         Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
                     }
@@ -2504,6 +2602,9 @@ impl<'a> Checker<'a> {
                 Head::done(all)
             }
             Target::Unknown => Head::done(all),
+            Target::Decl { pkg, decl } if matches!(decl.value, DeclValue::Enum(_)) => {
+                Head::value(self.enum_member(sc, pkg, decl, root.span, member), 1)
+            }
             Target::Decl { .. } | Target::Prelude(_) => {
                 Head::value(self.expr(sc, root, None, VALUE), 0)
             }
@@ -2651,7 +2752,8 @@ impl<'a> Checker<'a> {
                     return Type::Unknown;
                 }
                 Some(Target::Std("env")) => {
-                    self.key(sc, index, "env");
+                    self.expect(sc, index, &Type::String, VALUE, Why::Plain);
+                    self.plain_key(sc, index, "env");
                     self.mark_absent(sc, expr.span);
                     return Type::String;
                 }
@@ -2666,19 +2768,16 @@ impl<'a> Checker<'a> {
                 }
                 Some(Target::Group { pkg, base: group }) => {
                     let ty = self.expr(sc, index, None, VALUE);
-                    if !matches!(
-                        ty,
-                        Type::Int | Type::String | Type::Choice(_) | Type::Unknown
-                    ) {
+                    if !matches!(ty, Type::Int | Type::String | Type::Enum(_) | Type::Unknown) {
                         self.push(
                             sc.file,
                             Diagnostic::error(
                                 index.span,
                                 format!(
-                                    "the index of {group}[…] must be a string or an int, found {ty}"
+                                    "the index of {group}[…] must be a string, an int or an enum value, found {ty}"
                                 ),
                             )
-                            .hint("index it with a string or an int"),
+                            .hint("index it with a string, an int or an enum value"),
                         );
                     }
                     return self.group_item(sc, pkg, group);
@@ -2712,8 +2811,9 @@ impl<'a> Checker<'a> {
                 (**item).clone()
             }
             Type::Map(item) => {
+                self.map_key(sc, index);
                 let shown = self.text(sc.file, base.span);
-                self.key(sc, index, shown);
+                self.plain_key(sc, index, shown);
                 (**item).clone()
             }
             Type::Service => {
@@ -2732,10 +2832,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A bracket key of `shown`, a map or `env`: a string, and not a plain identifier
-    /// literal, which reads with a dot.
-    fn key(&mut self, sc: &mut Scope<'a>, index: &'a Expr, shown: &str) {
-        self.expect(sc, index, &Type::String, VALUE, Why::Plain);
+    /// A map's key: a string or an enum value, whose member names the key (§5.2).
+    fn map_key(&mut self, sc: &mut Scope<'a>, key: &'a Expr) {
+        let ty = self.expr(sc, key, None, VALUE);
+        if !matches!(ty, Type::String | Type::Enum(_) | Type::Unknown) {
+            self.mismatch(sc, key, &Type::String, &ty, Why::Plain);
+        }
+    }
+
+    /// A bracket key of `shown`, a map or `env`, that is not a plain identifier literal,
+    /// which reads with a dot.
+    fn plain_key(&mut self, sc: &Scope<'a>, index: &'a Expr, shown: &str) {
         if let ExprKind::Str(lit) = &index.kind {
             if let Some(key) = lit.plain().filter(|k| is_identifier(k)) {
                 self.push(
@@ -2812,7 +2919,9 @@ impl<'a> Checker<'a> {
             Callee::Action(sig) => (sig, None, Words::Action),
             Callee::Open => {
                 for arg in args {
-                    self.expr(sc, &arg.value, None, VALUE);
+                    // An open call's `.word` is its plugin's to judge.
+                    let open = matches!(arg.value.kind, ExprKind::EnumValue(_));
+                    self.expr(sc, &arg.value, open.then_some(&Type::Unknown), VALUE);
                 }
                 return Some(Type::Unknown);
             }
@@ -3132,6 +3241,18 @@ impl<'a> Checker<'a> {
                 format!("struct \"{shown}\""),
                 format!("build one with a literal: {shown}{{ … }}"),
             ),
+            DeclValue::Enum(decl) => {
+                let first = decl
+                    .members
+                    .first()
+                    .map_or("member", |m| m.name.name.as_str());
+                self.not_callable(
+                    sc,
+                    callee.span,
+                    format!("enum \"{shown}\""),
+                    format!("write one of its members: {shown}.{first}"),
+                )
+            }
         }
     }
 
@@ -3299,8 +3420,10 @@ impl<'a> Checker<'a> {
                 ..VALUE
             };
             match &param.ty {
-                ParamTy::Is(Type::Choice(choices)) if words == Words::Action => {
-                    self.enum_arg(sc, &arg.value, param, choices, shown);
+                ParamTy::Is(Type::Enum(e))
+                    if words == Words::Action && self.is_bare_word(sc, &arg.value) =>
+                {
+                    self.bare_enum_word(sc, &arg.value, e);
                 }
                 ParamTy::Is(ty) => {
                     self.expect(
@@ -3314,6 +3437,7 @@ impl<'a> Checker<'a> {
                         },
                     );
                 }
+                ParamTy::Key => self.map_key(sc, &arg.value),
                 ParamTy::Sized | ParamTy::AnyMap => {
                     let ty = self.expr(sc, &arg.value, None, pos);
                     let (fits, wanted) = match param.ty {
@@ -3363,30 +3487,37 @@ impl<'a> Checker<'a> {
         bound
     }
 
-    /// Argument `value` of plugin action `callee`'s enum parameter `param` (§5.2): a bare
-    /// word, which must be one of `choices`, or a value of the choice.
-    fn enum_arg(
-        &mut self,
-        sc: &mut Scope<'a>,
-        value: &'a Expr,
-        param: &SigParam,
-        choices: &BTreeSet<String>,
-        callee: &str,
-    ) {
-        if let ExprKind::Name(word) = &value.kind {
-            if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word).is_none() {
-                if !choices.contains(word) && !sc.no_parens() {
-                    let name = &param.name;
-                    let words: Vec<String> = choices.iter().cloned().collect();
-                    let takes = format!("{name} takes {}", or_list(&words));
-                    let diag = word_error(value.span, name, word, &words, takes);
-                    self.push(sc.file, diag);
-                }
-                return;
-            }
+    /// Whether `value` is a bare word no name binds, which the resolver left to this
+    /// check as a whole argument of a plugin action.
+    fn is_bare_word(&self, sc: &Scope<'a>, value: &Expr) -> bool {
+        matches!(&value.kind, ExprKind::Name(word)
+            if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word).is_none())
+    }
+
+    /// Bare word `value` passed for a plugin action's enum parameter of enum `e`, which
+    /// is written `.word` in code (§5.2).
+    fn bare_enum_word(&mut self, sc: &Scope<'a>, value: &Expr, e: &EnumType) {
+        let ExprKind::Name(word) = &value.kind else {
+            return;
+        };
+        if sc.no_parens() {
+            return;
         }
-        let expected = Type::Choice(choices.clone());
-        self.expect(sc, value, &expected, VALUE, Why::Param { param, callee });
+        let members: Vec<&str> = e.members.iter().map(String::as_str).collect();
+        let hint = if e.has(word) {
+            format!("write .{word}")
+        } else if let Some(near) = nearest(word, &members) {
+            format!("did you mean .{near}?")
+        } else {
+            let dotted: Vec<String> = members.iter().map(|m| format!(".{m}")).collect();
+            format!("write one of {}", or_list(&dotted))
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(value.span, format!("unknown name \"{word}\""))
+                .note("an enum value is written with a leading dot")
+                .hint(hint),
+        );
     }
 
     /// The rules std functions add to their signatures (§14.1, §14.3, §14.4).
@@ -3629,12 +3760,15 @@ pub(crate) fn mismatch_hint(
         &shown[inner.span.start - expr.span.start..inner.span.end - expr.span.start]
     };
     Some(match (expected, found) {
-        (Type::Choice(_), Type::String) => {
-            "only a literal of the choice, or a value of the same or a narrower choice type, fits"
-                .to_string()
-        }
+        (Type::Enum(e), Type::String) => match enum_literal_hint(inner, expected) {
+            Some(hint) => hint,
+            None => {
+                let dotted: Vec<String> = e.members.iter().map(|m| format!(".{m}")).collect();
+                format!("an enum value is one of {}", or_list(&dotted))
+            }
+        },
         (Type::Struct { .. }, Type::Map(_)) => format!("build a {expected} with {expected}{{ … }}"),
-        (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool) => {
+        (Type::String, Type::Int | Type::Float | Type::Duration | Type::Bool | Type::Enum(_)) => {
             if is_literal(inner) {
                 format!("write \"{text}\"")
             } else {
@@ -3798,10 +3932,13 @@ fn action_sig(call: &CallSchema) -> Signature {
     }
 }
 
-/// The checked type of a plugin parameter of type `ty`: an enum is a choice of its words.
+/// The checked type of a plugin parameter of type `ty`: an enum is an enum of its words.
 fn value_type(ty: &ValueType) -> Type {
     match ty {
-        ValueType::Enum(words) => Type::Choice(words.iter().cloned().collect()),
+        ValueType::Enum(words) => Type::Enum(Arc::new(EnumType {
+            name: None,
+            members: words.clone(),
+        })),
         ValueType::List(item) => Type::List(Box::new(value_type(item))),
         ValueType::Map(item, _) => Type::Map(Box::new(value_type(item))),
         ty => ty.ty().unwrap_or(Type::Unknown),
@@ -3839,10 +3976,55 @@ fn is_empty_literal(expr: &Expr) -> bool {
     }
 }
 
-/// An empty literal, or a plain string literal: both take their type from context.
+/// An empty literal or a `.member`, which take their type from the items around it.
+fn takes_context(expr: &Expr) -> bool {
+    is_empty_literal(expr) || matches!(strip_parens(expr).kind, ExprKind::EnumValue(_))
+}
+
+/// An empty literal, a plain string literal or a `.member`: each takes its type from
+/// the other side of an operator.
 fn contextual(expr: &Expr) -> bool {
-    is_empty_literal(expr)
+    takes_context(expr)
         || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
+}
+
+/// The type of enum `decl` of package `pkg`.
+fn enum_type(pkg: &str, decl: &ast::Decl) -> Type {
+    let DeclValue::Enum(e) = &decl.value else {
+        unreachable!("only an enum declaration has an enum type");
+    };
+    Type::Enum(Arc::new(EnumType {
+        name: Some((pkg.to_string(), decl.name.ident.name.clone())),
+        members: e.members.iter().map(|m| m.name.name.clone()).collect(),
+    }))
+}
+
+/// `Target has no member "stagng"` at `span`, `ty` being enum `e`, with its nearest
+/// member or all of them, each written after `prefix`: `.` or `Target.`.
+fn no_member_of(span: Span, ty: &Type, e: &EnumType, member: &str, prefix: &str) -> Diagnostic {
+    let members: Vec<&str> = e.members.iter().map(String::as_str).collect();
+    let hint = match nearest(member, &members) {
+        Some(near) => format!("did you mean {prefix}{near}?"),
+        None => {
+            let all: Vec<String> = members.iter().map(|m| format!("{prefix}{m}")).collect();
+            let all: Vec<&str> = all.iter().map(String::as_str).collect();
+            format!("its members are {}", and_list(&all))
+        }
+    };
+    Diagnostic::error(span, format!("{ty} has no member \"{member}\"")).hint(hint)
+}
+
+/// `write .production` for a plain string literal `value` whose text is a member of
+/// `other`, an enum it is used as.
+fn enum_literal_hint(value: &Expr, other: &Type) -> Option<String> {
+    let Type::Enum(e) = other else {
+        return None;
+    };
+    let ExprKind::Str(lit) = &strip_parens(value).kind else {
+        return None;
+    };
+    let text = lit.plain().filter(|text| e.has(text))?;
+    Some(format!("write .{text}"))
 }
 
 /// The std function command text `text` duplicates (§14.1), if it holds no shell

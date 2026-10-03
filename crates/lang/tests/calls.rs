@@ -215,7 +215,7 @@ develop :: service(manual) {
       $ make c
     }
     fs.make_dir("cache/日本", parents=yes)
-    kanban.archive("Review", at=top)
+    kanban.archive("Review", at=.top)
   }
 }
 "##,
@@ -273,7 +273,7 @@ apps/std.afkd:39:37: error: unknown name "yes"
   note: std functions take no bare enum words
   hint: did you mean "true"?
 apps/std.afkd:40:12: error: plugin kanban has no action "archive"
-    kanban.archive("Review", at=top)
+    kanban.archive("Review", at=.top)
            ^^^^^^^
   hint: its actions are add_label, add_member, comment or move_to
 "#,
@@ -284,7 +284,7 @@ apps/std.afkd:40:12: error: plugin kanban has no action "archive"
 fn a_plugin_action_binds_against_its_manifest() {
     // `@test/kanban` declares `move_to(card: kanban.Card, list: string, ~at: top|bottom = top)`
     // and `comment(card: kanban.Card, text: string)`, each returning an afkd.Result; an
-    // action it does not declare is an error.
+    // action it does not declare is an error. `at` is an enum of its words, written `.top`.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
@@ -296,7 +296,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
   on_claim(run: afkd.Run, card: kanban.Card) {
-    kanban.move_to(card, "In Progress — 進行中 ✓", at=top)
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
     kanban.move_to(card, "Doing", at="bottom")
     kanban.archive(card, "anything", at=whatever)
     kanban.move_to(run, "x")
@@ -330,7 +330,12 @@ reviews :: service(kanban.pr) {
         dir.path(),
         &installed,
         &[],
-        r##"daemon.afkd:12:12: error: plugin kanban has no action "archive"
+        r##"daemon.afkd:11:38: error: expected enum { top, bottom }, found string
+    kanban.move_to(card, "Doing", at="bottom")
+                                     ^^^^^^^^
+  note: parameter at of kanban.move_to takes an enum { top, bottom }
+  hint: write .bottom
+daemon.afkd:12:12: error: plugin kanban has no action "archive"
     kanban.archive(card, "anything", at=whatever)
            ^^^^^^^
   hint: its actions are add_label, add_member, comment or move_to
@@ -355,15 +360,16 @@ daemon.afkd:16:26: error: unknown name "crad"
                          ^^^^
   note: only an enum parameter of a plugin action takes a bare word
   hint: did you mean "card" (daemon.afkd:9)?
-daemon.afkd:17:34: error: "middle" is not one of "bottom" | "top"
+daemon.afkd:17:34: error: expected enum { top, bottom }, found string
     kanban.move_to(card, "x", at="middle")
                                  ^^^^^^^^
-  hint: write one of "bottom" or "top"
-daemon.afkd:18:34: error: at has no value "tpo"
+  note: parameter at of kanban.move_to takes an enum { top, bottom }
+  hint: an enum value is one of .top or .bottom
+daemon.afkd:18:34: error: unknown name "tpo"
     kanban.move_to(card, "x", at=tpo)
                                  ^^^
-  hint: did you mean "top"?
-  note: at takes bottom or top
+  note: an enum value is written with a leading dot
+  hint: did you mean .top?
 daemon.afkd:19:26: error: list is positional
     kanban.move_to(card, list="x")
                          ^^^^

@@ -176,7 +176,7 @@ const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify",
 /// and the outcome it is passed.
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=top)\n  }\n"
+        "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
     } else {
         ""
     };
@@ -458,7 +458,7 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
     let calls: Vec<&serde_json::Value> = requests.iter().filter(|r| r["call"] == "call").collect();
     // Each action by the manifest's own name, its arguments bound: the card `on_claim` was
     // handed, as the item the plugin handed over, first; a value read into a positional; a
-    // named enum word; and the `at` default filled.
+    // named enum value, as its member's name; and the `at` default filled.
     assert_eq!(
         calls[0]["args"],
         serde_json::json!({"card": {"id": "1", "key": "kanban:1"}, "member": "afkd-bot ✓"})
@@ -867,7 +867,7 @@ fn on_done_hook(home: &Path) -> String {
 /// which can land between the plugin's reply and its touch.
 fn on_fail_hook(home: &Path) -> String {
     format!(
-        "  on_fail(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo #{{outcome.error}} > '{on_fail}'\n    kanban.move_to(card, \"Backlog\", at=bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
+        "  on_fail(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo #{{outcome.error}} > '{on_fail}'\n    kanban.move_to(card, \"Backlog\", at=.bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
         on_fail = at(home, "on_fail.txt"),
         done = at(home, "on_fail.done"),
     )
@@ -1332,7 +1332,7 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim(run: afkd.Run, card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=top)\n  }}\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            "  on_claim(run: afkd.Run, card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
             on_done = at(home, "on_done.txt"),
             on_stop = on_stop_hook(home),
         );

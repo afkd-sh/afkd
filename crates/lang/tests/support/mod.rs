@@ -219,6 +219,14 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 &format!("{name} :: struct {{ {} }}", fields.join(", ")),
             );
         }
+        DeclValue::Enum(decl) => {
+            let members: Vec<&str> = decl.members.iter().map(|m| m.name.name.as_str()).collect();
+            line(
+                out,
+                depth,
+                &format!("{name} :: enum {{ {} }}", members.join(", ")),
+            );
+        }
     }
 }
 
@@ -358,12 +366,8 @@ fn ty(ty: &Type) -> String {
         TypeKind::Duration => "duration".into(),
         TypeKind::List(item) => format!("list[{}]", self::ty(item)),
         TypeKind::Map(item) => format!("map[{}]", self::ty(item)),
-        TypeKind::Choice(choices) => choices
-            .iter()
-            .map(|c| format!("{:?}", c.value))
-            .collect::<Vec<_>>()
-            .join(" | "),
         TypeKind::Named(name) => qname(name),
+        TypeKind::Error => "<error>".into(),
     }
 }
 
@@ -381,6 +385,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Bool(value) => value.to_string(),
         ExprKind::SelfRef => "self".into(),
         ExprKind::Name(name) => name.clone(),
+        ExprKind::EnumValue(member) => format!(".{}", member.name),
         ExprKind::List(items) => {
             let items: Vec<String> = items.iter().map(expr).collect();
             format!("[{}]", items.join(", "))
@@ -686,6 +691,12 @@ fn hold_item<'a>(item: &'a Item, out: &mut Vec<Holder<'a>>) {
                     }
                     hold(out, decl.span, Held::End, &decl.end);
                 }
+                DeclValue::Enum(decl) => {
+                    for member in &decl.members {
+                        hold(out, member.name.span, Held::Node, &member.trivia);
+                    }
+                    hold(out, decl.span, Held::End, &decl.end);
+                }
             }
         }
         Item::For(tfor) => {
@@ -831,6 +842,7 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         | ExprKind::Bool(_)
         | ExprKind::SelfRef
         | ExprKind::Name(_)
+        | ExprKind::EnumValue(_)
         | ExprKind::Error => {}
     }
 }

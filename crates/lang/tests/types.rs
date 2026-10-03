@@ -21,9 +21,9 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 
 #[test]
 fn the_worked_examples_type_check_clean() {
-    // §24's tree: a choice return compared with its literals, sends as statements,
+    // §24's tree: an enum return compared with its members, sends as statements,
     // plugin members and actions, `run.*` in interpolations, `shared.develop`, enum
-    // words in settings and in `at=top`, `with git.worktree(…)`.
+    // words in settings and `at=.top` in code, `with git.worktree(…)`.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
     assert_typecheck(&root, &installed, &SELFDEV_ENV, "");
@@ -31,79 +31,6 @@ fn the_worked_examples_type_check_clean() {
     let before_after = include_str!("fixtures/before_after.afkd");
     let dir = config_dir(&[("daemon.afkd", before_after)]);
     assert_typecheck(dir.path(), &[], &[], "");
-}
-
-#[test]
-fn a_choice_rejects_a_literal_outside_its_set() {
-    let dir = config_dir(&[
-        MAIN,
-        (
-            "apps/gate.afkd",
-            r##"
-
-gate :: proc(phase: string) -> "blocked" | "approved" | "rejected" {
-  if phase == "" { return "maybe" }
-  return "approved"
-}
-
-stage :: proc() -> "staging" { return "staging" }
-
-ship :: proc(target: "staging" | "production" | "canary") {
-  $ deploy #{target}
-}
-
-plan :: proc() {
-  verdict := gate("plan")
-  if verdict == "blcoked" {
-    fail "card unimplementable as written - see card comment"
-  }
-  if "aproved" in [ verdict ] {
-    $ echo done
-  }
-  ship("prodution")
-  ship(stage())
-  ship("canary")
-  target := "staging"
-  ship(target)
-  ship(verdict)
-  late := verdict > "zzz"
-}
-"##,
-        ),
-    ]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r#"apps/gate.afkd:4:27: error: "maybe" is not one of "approved" | "blocked" | "rejected"
-  if phase == "" { return "maybe" }
-                          ^^^^^^^
-  hint: write one of "approved", "blocked" or "rejected"
-apps/gate.afkd:16:17: error: "blcoked" is not one of "approved" | "blocked" | "rejected"
-  if verdict == "blcoked" {
-                ^^^^^^^^^
-  hint: did you mean "blocked"?
-apps/gate.afkd:19:6: error: "aproved" is not one of "approved" | "blocked" | "rejected"
-  if "aproved" in [ verdict ] {
-     ^^^^^^^^^
-  hint: did you mean "approved"?
-apps/gate.afkd:22:8: error: "prodution" is not one of "canary" | "production" | "staging"
-  ship("prodution")
-       ^^^^^^^^^^^
-  hint: did you mean "production"?
-apps/gate.afkd:26:8: error: expected "canary" | "production" | "staging", found string
-  ship(target)
-       ^^^^^^
-  note: parameter target of ship is declared here (apps/gate.afkd:10)
-  note: "target" is a string, declared here (apps/gate.afkd:25)
-  hint: only a literal of the choice, or a value of the same or a narrower choice type, fits
-apps/gate.afkd:27:8: error: expected "canary" | "production" | "staging", found "approved" | "blocked" | "rejected"
-  ship(verdict)
-       ^^^^^^^
-  note: parameter target of ship is declared here (apps/gate.afkd:10)
-  note: "verdict" is one of "approved" | "blocked" | "rejected", declared here (apps/gate.afkd:15)
-"#,
-    );
 }
 
 #[test]
@@ -424,10 +351,12 @@ NESTED :: [ [ 1, 2 ], [ "a" ] ]
 ROOTS  :: { blog: "/srv/blog", api: 8789 }
 GROWN  :: [ [ ], [ 1 ] ]
 
-pick :: proc() -> "blog" | "api" { return "api" }
+Site :: enum { blog, api }
+
+pick :: proc() -> Site { return .api }
 
 join :: proc() {
-  names := [ pick(), "shop" ]
+  names := [ pick(), .blog ]
   for name in names {
     $ echo #{name}
   }
@@ -910,10 +839,10 @@ apps/templates.afkd:16:11: error: cannot apply + to string and string
   root := ROOTS["api"] + ROOTS[n]
           ^^^^^^^^^^^^^^^^^^^^^^^
   hint: write "#{ROOTS["api"]}#{ROOTS[n]}"
-apps/templates.afkd:17:16: error: the index of ROOTS[…] must be a string or an int, found list[int]
+apps/templates.afkd:17:16: error: the index of ROOTS[…] must be a string, an int or an enum value, found list[int]
   bad := ROOTS[[ 1 ]]
                ^^^^^
-  hint: index it with a string or an int
+  hint: index it with a string, an int or an enum value
 apps/templates.afkd:18:15: error: expected afkd.Service, found string
   daemon.stop(ROOTS.blog)
               ^^^^^^^^^^

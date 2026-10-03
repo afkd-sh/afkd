@@ -40,6 +40,7 @@ fn outline(parsed: &Parsed) -> Vec<String> {
                 DeclValue::Const(_) => "const".to_string(),
                 DeclValue::Proc(_) => "proc".to_string(),
                 DeclValue::Struct(_) => "struct".to_string(),
+                DeclValue::Enum(_) => "enum".to_string(),
                 DeclValue::Def(def) => match &def.arg {
                     Some(arg) => format!("{}({})", def.kind.as_str(), arg.segments[0].name),
                     None => def.kind.as_str().to_string(),
@@ -101,6 +102,7 @@ fn the_complete_example_parses_clean() {
             "critic agent(claude)",
             "repo_jail sandbox",
             "prep proc",
+            "Verdict enum",
             "gate proc",
             "plan proc",
             "implement proc",
@@ -197,28 +199,44 @@ fn the_complete_example_parses_clean() {
         (proc.params[0].name.name.as_str(), run),
         ("run", vec!["afkd", "Run"])
     );
-    let Some(TypeKind::Choice(choices)) = proc.ret.as_ref().map(|t| &t.kind) else {
-        panic!("gate returns a choice")
+    let Some(TypeKind::Named(verdict)) = proc.ret.as_ref().map(|t| &t.kind) else {
+        panic!("gate returns a named type")
     };
-    let choices: Vec<_> = choices.iter().map(|c| c.value.as_str()).collect();
-    assert_eq!(choices, ["blocked", "approved", "rejected"]);
+    assert_eq!(verdict.segments[0].name, "Verdict");
+    let verdict = file
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Decl(decl) if decl.name.ident.name == "Verdict" => Some(&decl.value),
+            _ => None,
+        })
+        .unwrap();
+    let DeclValue::Enum(verdict) = verdict else {
+        panic!("Verdict is an enum")
+    };
+    let members: Vec<_> = verdict
+        .members
+        .iter()
+        .map(|m| m.name.name.as_str())
+        .collect();
+    assert_eq!(members, ["blocked", "approved", "rejected"]);
 }
 
 #[test]
 fn the_complete_example_reads_as_written() {
     // One realistic excerpt through the whole pipeline: loop, sends, interpolated
-    // paths, early returns and the choice return type.
+    // paths, early returns and the enum return type.
     assert_eq!(
         excerpt(SELFDEV, "gate"),
-        r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected"
+        r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
     (builder <- fs.read("#{PROMPTS}/#{build}"))
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
-      return "blocked"
+      return .blocked
     (critic <- fs.read("#{PROMPTS}/#{critique}"))
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
-      return "approved"
-  return "rejected"
+      return .approved
+  return .rejected
 "##
     );
     // A `$` line continued with `\` is one statement, its text as the shell reads it.
@@ -247,14 +265,14 @@ fn the_complete_example_reads_as_written() {
         hooks,
         r##"  on_claim(run: afkd.Run, card: kanban.Card)
     kanban.add_member(card, kanban.me)
-    kanban.move_to(card, "In Progress", at=top)
+    kanban.move_to(card, "In Progress", at=.top)
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    kanban.move_to(card, "Review", at=top)
+    kanban.move_to(card, "Review", at=.top)
     kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
   on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
     kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
-    kanban.move_to(card, "Backlog", at=bottom)
+    kanban.move_to(card, "Backlog", at=.bottom)
     kanban.add_label(card, "Problem")
 "##
     );

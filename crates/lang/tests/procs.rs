@@ -34,13 +34,15 @@ first :: proc(xs: list[string]) -> string {
   return ""
 }
 
-decide :: proc(ok: bool) -> "go" | "stop" | "wait" {
+Decision :: enum { go, stop, wait }
+
+decide :: proc(ok: bool) -> Decision {
   if ok {
-    return "go"
+    return .go
   } else if !ok {
     fail "not ok: 日本語の理由"
   } else {
-    return "wait"
+    return .wait
   }
 }
 

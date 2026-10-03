@@ -161,7 +161,7 @@
     },
 
     "keyword-other": {
-      "match": "\\b(package|import|proc|struct|to)\\b",
+      "match": "\\b(package|import|proc|struct|enum|to)\\b",
       "name": "keyword.other.afkd"
     },
 

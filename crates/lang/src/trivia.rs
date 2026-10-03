@@ -115,6 +115,12 @@ impl<'t> Tree<'t> {
                 }
                 self.end(decl.span, &mut decl.end);
             }
+            DeclValue::Enum(decl) => {
+                for member in &mut decl.members {
+                    self.node(member.name.span, &mut member.trivia);
+                }
+                self.end(decl.span, &mut decl.end);
+            }
         }
     }
 
@@ -260,6 +266,7 @@ impl<'t> Tree<'t> {
             | ExprKind::Bool(_)
             | ExprKind::SelfRef
             | ExprKind::Name(_)
+            | ExprKind::EnumValue(_)
             | ExprKind::Error => {}
         }
     }

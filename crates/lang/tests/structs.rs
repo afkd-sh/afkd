@@ -45,13 +45,16 @@ fn a_struct_declaration_parses_and_checks() {
   checks: list[string],
 }
 
-Job :: struct { repo: shared.Repo, tags: map[string], stage: "canary" | "stable" }
+Stage :: enum { canary, stable }
+
+Job :: struct { repo: shared.Repo, tags: map[string], stage: Stage }
 "#;
     assert_text(&parse_diagnostics(src), "");
     assert_text(
         &tree(src),
         r##"Repo :: struct { path: string, branch: string, checks: list[string] }
-Job :: struct { repo: shared.Repo, tags: map[string], stage: "canary" | "stable" }
+Stage :: enum { canary, stable }
+Job :: struct { repo: shared.Repo, tags: map[string], stage: Stage }
 "##,
     );
 
@@ -77,8 +80,10 @@ Fleet :: struct {
   mirrors: list[Repo],
   by_host: map[Repo],
   remote:  shared.Remote,
-  stage:   "canary" | "stable",
+  stage:   Stage,
 }
+
+Stage :: enum { canary, stable }
 
 AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: MASTER, checks: [ "cargo test", "cargo clippy -- -D warnings" ] }
 
@@ -87,7 +92,7 @@ PROD_FLEET :: Fleet{
   mirrors: [ AFKD_REPO, Repo{ path: "/srv/mirror", branch: "main", checks: [ ] } ],
   by_host: { "ci.example": AFKD_REPO },
   remote:  shared.Remote{ name: "origin", url: "https://git.example/afkd.git" },
-  stage:   "canary",
+  stage:   .canary,
 }
 
 nightly :: proc(repo: Repo, ~dry: bool = false) -> Repo {
@@ -559,7 +564,7 @@ Wrap :: struct { result: afkd.Result, scopes: map[afkd.Scope] }
 daemon.afkd:7:14: error: unknown type "decimal"
 a :: proc(x: decimal) { }
              ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], a choice such as "a" | "b", a struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
 daemon.afkd:8:14: error: unknown type "strng"
 b :: proc(x: strng) { }
              ^^^^^
@@ -587,7 +592,7 @@ G :: int{ x: 1 }
 daemon.afkd:19:15: error: unknown type "decimal"
   on_run(run: decimal) { }
               ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], a choice such as "a" | "b", a struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
 daemon.afkd:15:6: error: an afkd.Run cannot be built from a literal
 H :: afkd.Run{ id: "r-1" }
      ^^^^^^^^^^^^^^^^^^^^^

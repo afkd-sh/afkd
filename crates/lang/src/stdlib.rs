@@ -27,6 +27,8 @@ enum StdTy {
     Sized,
     /// A map of any value type.
     AnyMap,
+    /// A map's key: a string or an enum value.
+    Key,
 }
 
 impl StdTy {
@@ -34,6 +36,7 @@ impl StdTy {
         match self {
             StdTy::Sized => ParamTy::Sized,
             StdTy::AnyMap => ParamTy::AnyMap,
+            StdTy::Key => ParamTy::Key,
             ty => ParamTy::Is(ty.ty()),
         }
     }
@@ -52,7 +55,7 @@ impl StdTy {
             StdTy::Result => Type::Result,
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
-            StdTy::Sized | StdTy::AnyMap => Type::Unknown,
+            StdTy::Sized | StdTy::AnyMap | StdTy::Key => Type::Unknown,
         }
     }
 }
@@ -166,7 +169,7 @@ static FUNCTIONS: &[StdFn] = &[
     fun(
         None,
         "delete_key",
-        &[pos("m", StdTy::AnyMap), pos("key", StdTy::Str)],
+        &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
         None,
     ),
     fun(None, "int", &[pos("x", StdTy::Float)], Some(StdTy::Int)),

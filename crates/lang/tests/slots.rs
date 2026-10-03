@@ -123,7 +123,7 @@ elsewhere :: service(manual) {
 daemon.afkd:32:15: error: unknown type "board.Card"
   on_run(run: board.Card) { }
               ^^^^^^^^^^
-  hint: a qualified type is afkd.<Type>, a handle type of a plugin this file imports, such as kanban.Card, or a struct of a package it imports, such as shared.Repo
+  hint: a qualified type is afkd.<Type>, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo
 daemon.afkd:6:15: error: parameter "run" of on_run is afkd.Run under service(daily), not string
   on_run(run: string) { }
               ^^^^^^
@@ -613,7 +613,7 @@ hook :: service(webhook) {
 cards :: service(kanban) {
   BOARD
   on_claim(_: afkd.Run, item: kanban.Card) {
-    kanban.move_to(item, "進行中 🚧", at=top)
+    kanban.move_to(item, "進行中 🚧", at=.top)
   }
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration}: #{outcome.ok}")

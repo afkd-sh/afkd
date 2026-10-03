@@ -146,7 +146,7 @@ pub enum TokenKind {
     Star,
     /// `/`
     Slash,
-    /// `|`, between the strings of a choice type.
+    /// `|`, read only to report a set of strings written as a type.
     Pipe,
     /// A significant line end (§2.3).
     Newline,
@@ -187,6 +187,8 @@ pub enum Keyword {
     To,
     /// `struct`
     Struct,
+    /// `enum`
+    Enum,
     /// `true`
     True,
     /// `false`
@@ -197,7 +199,7 @@ pub enum Keyword {
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Keyword; 17] = [
+    pub const ALL: [Keyword; 18] = [
         Keyword::Package,
         Keyword::Import,
         Keyword::Proc,
@@ -212,6 +214,7 @@ impl Keyword {
         Keyword::Parallel,
         Keyword::To,
         Keyword::Struct,
+        Keyword::Enum,
         Keyword::True,
         Keyword::False,
         Keyword::SelfKw,
@@ -234,6 +237,7 @@ impl Keyword {
             Keyword::Parallel => "parallel",
             Keyword::To => "to",
             Keyword::Struct => "struct",
+            Keyword::Enum => "enum",
             Keyword::True => "true",
             Keyword::False => "false",
             Keyword::SelfKw => "self",

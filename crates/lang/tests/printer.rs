@@ -236,7 +236,7 @@ nightly :: service(daily) {
 
 develop :: service(kanban) {
   on_claim(run: afkd.Run, card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
   // back for review: 再確認 ✅
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
@@ -273,7 +273,7 @@ nightly :: service(daily) {
 
 develop :: service(kanban) {
   on_claim(run: afkd.Run, card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
 
 
@@ -315,7 +315,7 @@ nightly :: service(daily) {
 
 develop :: service(kanban) {
   on_claim(run: afkd.Run, card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
 
   // back for review: 再確認 ✅
@@ -665,9 +665,9 @@ SAFE :: [
 
 #[test]
 fn arguments_maps_struct_literals_and_params_wrap() {
-    let before = r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> "blocked" | "approved" | "rejected" {
+    let before = r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string, verdict: Verdict) -> Verdict {
   notify(run, "the nightly release is blocked on review by #{REVIEWER}", channel="#releases", mention=true)
-  return "approved"
+  return .approved
 }
 
 ENV :: { HOME: "/home/user", PATH: "/usr/local/bin:/usr/bin", LANG: "ja_JP.UTF-8", TZ: "Asia/Tokyo" }
@@ -678,14 +678,15 @@ MAIN :: Repo{ path: "/home/user/Projects/webshop", branch: "master", remote: "gi
   phase: string,
   build: string,
   critique: string,
-) -> "blocked" | "approved" | "rejected" {
+  verdict: Verdict,
+) -> Verdict {
   notify(
     run,
     "the nightly release is blocked on review by #{REVIEWER}",
     channel="#releases",
     mention=true,
   )
-  return "approved"
+  return .approved
 }
 
 ENV :: {
@@ -824,6 +825,54 @@ Wide :: struct {
     assert_format_keeps_values(before, after);
 }
 
+#[test]
+fn enum_declarations_keep_the_authors_layout_and_values_glue_their_dot() {
+    // An enum is laid out as a struct is: on one line when written on a quiet one, else
+    // one member per line, each keeping its comments. A `.member` prints glued, as an
+    // argument, a return, a list item, a comparison and a named argument.
+    let before = r##"Target :: enum {staging,production}
+Locale :: enum {
+  ja_jp, // 日本語 — the default
+
+
+  en_gb,
+  /* last */ pt_br,
+}
+Wide :: enum { a_very_long_member_name, another_quite_long_member_name, and_a_third_long_member_name }
+
+ship :: proc(target: Target, locales: list[Locale]) -> Target {
+  if target==.production {
+    $ ./deploy --prod
+  }
+  pick(target, [ .ja_jp,.en_gb ], at=.top)
+  return .staging
+}
+"##;
+    let after = r##"Target :: enum { staging, production }
+Locale :: enum {
+  ja_jp, // 日本語 — the default
+
+  en_gb,
+  /* last */
+  pt_br,
+}
+Wide :: enum {
+  a_very_long_member_name,
+  another_quite_long_member_name,
+  and_a_third_long_member_name,
+}
+
+ship :: proc(target: Target, locales: list[Locale]) -> Target {
+  if target == .production {
+    $ ./deploy --prod
+  }
+  pick(target, [ .ja_jp, .en_gb ], at=.top)
+  return .staging
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
 // --- The two spellings -----------------------------------------------------------------
 
 #[test]
@@ -855,14 +904,14 @@ LOOP_B :: LOOP_A
 retry :: proc(tries: int = 3, ratio: float = 0.5, name: string = "nightly", verbose: bool = !false, tags: list[string] = [ "a", "b" ], repo: Repo = Repo{ path: "." }, limit: int = TRIES, labels: map[string] = { lang: "ja" }, total: int = (2 + 3) * 4, late: bool = 1 < 2, home: string = env.HOME ?? "/root", ~pause: duration = -5s) {
   return
 }
-open :: proc(mode: "fast" | "full" = "fast", none: list[string] = [ ], empty: map[int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: string = env.HOME) {
+open :: proc(mode: Mode = .fast, stage: Mode = Mode.full, none: list[string] = [ ], empty: map[int] = { }, ratio: float = 1, mixed: list[float] = [ 1, 2.5 ], loop: int = LOOP_A, other: int = shared.TRIES, home: string = env.HOME) {
   return
 }
 poll :: proc(cmd: string, limit := shared.TRIES, home := env.HOME, tries := 3) {
   return
 }
 "##;
-    // An annotation stays where it says more than the value: a choice, an empty list
+    // An annotation stays where it says more than the value: an enum value, an empty list
     // or map, an int under float, items of two types, or a type only the checker
     // knows (a cycle, another file's constant, `env.*`). A `:=` never gains a type.
     let after = r##"TRIES  :: 3
@@ -886,7 +935,8 @@ retry :: proc(
   return
 }
 open :: proc(
-  mode: "fast" | "full" = "fast",
+  mode: Mode = .fast,
+  stage: Mode = Mode.full,
   none: list[string] = [ ],
   empty: map[int] = { },
   ratio: float = 1,

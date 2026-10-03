@@ -1,7 +1,7 @@
 //! The plugin-action seam (lang-v2 §13.8, §16.3): how code reaches the plugin whose
 //! action it calls.
 //!
-//! A `kanban.move_to(card, "In Progress", at=top)` is one request to that plugin, and
+//! A `kanban.move_to(card, "In Progress", at=.top)` is one request to that plugin, and
 //! `kanban.me` a value its trigger child's handshake supplied. The engine knows neither the
 //! wire nor the manifest, and an action goes one of two ways:
 //!

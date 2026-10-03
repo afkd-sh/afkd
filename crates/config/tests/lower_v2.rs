@@ -452,7 +452,7 @@ groom :: service(kanban) {
   }
   board     "https://kanban.example/b/42/看板"
   on_claim(run: afkd.Run, card: kanban.Card) {
-    kanban.move_to(card, "In Progress — 進行中", at=top)
+    kanban.move_to(card, "In Progress — 進行中", at=.top)
     $ echo "claimed #{run.id}"
   }
   pick_from "Discussion"

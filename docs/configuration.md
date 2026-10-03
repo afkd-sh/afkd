@@ -183,24 +183,24 @@ on a `$` line, where it belongs to the shell.
 reference must match the declared spelling exactly. Every declared name is written in its
 case, and a name that is not is an error whose hint spells it right:
 
-- **types are `Ada_Case`**: structs, and the handle types plugins declare (`Repo`,
+- **types are `Ada_Case`**: structs, enums, and the handle types plugins declare (`Repo`,
   `Http_Request`);
 - **constants are `UPPER_SNAKE`**: every top-level `name :: value` that is not a
-  definition, a proc or a struct (`REPO`, `GIT_WRITES`), templated ones included;
+  definition, a proc, a struct or an enum (`REPO`, `GIT_WRITES`), templated ones included;
 - **everything else is `lower_snake`**: procs, definitions, parameters, locals, loop
-  variables, struct fields and package names.
+  variables, struct fields, enum members and package names.
 
 A case splits a name into words at each `_` and where its case changes, so the hint for
 `myRepo` names `"my_repo"`, for `MyStruct` `"My_Struct"`, and for a constant spelled in
 lower case, `"SITES"`. Map
-keys, enum values and a plugin's own kind, action and field names are data and are not
-checked. `_` alone is the discard name, legal only as a `for` binding.
+keys, afkd's and plugins' enum words and a plugin's own kind, action and field names are
+data and are not checked. `_` alone is the discard name, legal only as a `for` binding.
 
 **Reserved words.** None of these may be declared as a name of any kind:
 
 | Group            | Words                                                                                              |
 |------------------|----------------------------------------------------------------------------------------------------|
-| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct` `true` `false` `self` |
+| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct` `enum` `true` `false` `self` |
 | definition kinds | `agent` `sandbox` `queue` `service` `daemon`                                                       |
 | std namespaces   | `fs` `daemon` `git` `env`                                                                          |
 | built-in types   | `afkd`                                                                                             |
@@ -373,28 +373,35 @@ return types are written.
 | `duration`       | lengths of time                         | `500ms`, `30s`, `4h`                      |
 | `list[T]`        | ordered items of one type               | `[ "a", "b" ]`                            |
 | `map[T]`         | string keys to values of one type       | `{ blog: "/srv/blog" }`                   |
-| choice           | one of the listed strings               | `"staging" \| "production"`, in a signature |
+| enum types       | a member of a set you declare           | `Target.staging`, `.staging`              |
 | struct types     | records you declare                     | `Repo{ path: "/srv" }`                    |
 | handle types     | items a plugin declares                 | `trello.Card`                             |
 | `afkd.*` types   | built-in values                         | `afkd.Run`, `afkd.Process_Result`         |
 
 `int`, `float`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and only
 the primitives are global: every declared type lives in a namespace — `afkd` for the
-built-in ones, a plugin's name for its handles, a package for its structs. An empty list
-or map literal takes its element type from context, and where there is none (`x := [ ]`)
-it is an error. An `int` and a `float` never mix: `1 + 0.5` is an error whose hint writes
-`float(1) + 0.5`, and `int(x)` drops a float's fraction, rounding toward zero. `#{x}`
-writes a float as the shortest decimal that reads back the same, always with a `.`:
+built-in ones, a plugin's name for its handles, a package for its structs and enums. An
+empty list or map literal takes its element type from context, and where there is none
+(`x := [ ]`) it is an error. An `int` and a `float` never mix: `1 + 0.5` is an error whose
+hint writes `float(1) + 0.5`, and `int(x)` drops a float's fraction, rounding toward zero.
+`#{x}` writes a float as the shortest decimal that reads back the same, always with a `.`:
 `2.0`, `0.92`.
 
-**Choice types** are sets of strings written only in a signature
-(`target: "staging" | "production"`). A choice value is a string, but passing, returning or
-comparing it against a literal outside the set is an error — `if verdict == "blcoked"`
-fails at load — and a plain `string` does not fit a choice parameter.
+**Enums** are closed sets of names you declare at the top level:
+`Target :: enum { staging, production }`. A value is `.member` wherever its type is known —
+an argument, a return, a default, an assignment to a local that holds the enum, one side
+of `==` or `!=`, a list item of a known type — and `Target.staging` anywhere else. A
+`.member` with no enum expected, or one the enum lacks, is an error: `ship(.stagng)` fails
+at load with `did you mean .staging?`. Enum values compare only with `==` and `!=`,
+interpolate as the member's name, and serve as list items and map keys, but are never
+strings: `ship("staging")` is an error whose hint is `.staging`, and `"#{t}"` is how a
+member's name becomes a string. `"staging" | "production"` is not a type; the error's hint
+is the enum to declare.
 
-**Schema enums** are the closed sets afkd or a plugin defines for a setting or an argument:
-`effort high`, `network none`, `keep_runs on_fail`, `at=top`. Their values are bare words,
-valid only where that enum is expected.
+**afkd's and plugins' enums** are the closed sets afkd or a plugin defines for a setting or
+an argument. In code their values are written the same way, `at=.top`; in a setting they
+are bare words, `effort high`, `network none`, `keep_runs on_fail`, valid only where that
+enum is expected.
 
 ### Results and conditions
 
@@ -455,7 +462,7 @@ nightly :: proc(repo: Repo) {
 A **handle** is an item a plugin declares in its manifest — `trello.Card`, `gitea.Issue`
 — and afkd delivers to a slot. It has read-only fields (`card.title`, `card.url`), can be
 passed, returned, stored and compared, and is never built from a literal. An action that
-acts on an item takes its handle first: `trello.move_to(card, "Review", at=top)`, and a
+acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)`, and a
 handle of the wrong type is a load error. Every handle carries `id`, the plugin's own id
 for the item, and `key`, the key afkd holds its claim under.
 
@@ -668,19 +675,16 @@ its own copy.
 ```conf
 PROMPTS :: "docs/agents"
 
-gate :: proc(
-  run: afkd.Run,
-  phase: string,
-  build: string,
-  critique: string,
-) -> "blocked" | "approved" | "rejected" {
+Verdict :: enum { blocked, approved, rejected }
+
+gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
     builder <- fs.read("#{PROMPTS}/#{build}")
-    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return "blocked" }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
     critic <- fs.read("#{PROMPTS}/#{critique}")
-    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return "approved" }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
-  return "rejected"
+  return .rejected
 }
 
 retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
@@ -693,9 +697,9 @@ retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
 
 ship :: proc(run: afkd.Run) {
   verdict := gate(run, "plan", "20-plan-build.md", "21-plan-critique.md")
-  if verdict == "blocked" {
+  if verdict == .blocked {
     fail "blocked - see the card"
-  } else if verdict == "rejected" {
+  } else if verdict == .rejected {
     fail "not approved within three tries"
   }
   if !retry("cargo test", 5, pause=1s) {
@@ -1196,8 +1200,10 @@ repo_jail :: sandbox {
 
 heavy :: queue { slots 2 }
 
-ship :: proc(target: "staging" | "production") {
-  with env.vars({ DEPLOY_ENV: target }) {
+Target :: enum { staging, production }
+
+ship :: proc(target: Target) {
+  with env.vars({ DEPLOY_ENV: "#{target}" }) {
     sh("./deploy.sh", timeout=15m)
   }
 }
@@ -1217,7 +1223,7 @@ nightly :: service(daily) {
 
   on_start() { fs.make_dir("cache/tmp", parents=true) }
 
-  on_run(run: afkd.Run) { ship("production") }
+  on_run(run: afkd.Run) { ship(.production) }
 
   on_stop() { fs.remove_dir("cache/tmp", recursive=true, force=true) }
 }
@@ -1840,18 +1846,18 @@ develop :: service(trello) {
 
   on_claim(run: afkd.Run, card: trello.Card) {
     trello.add_member(card, trello.me)
-    trello.move_to(card, "In Progress", at=top)
+    trello.move_to(card, "In Progress", at=.top)
   }
 
   on_run(run: afkd.Run, card: trello.Card) { task(run, card) }
 
   on_done(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    trello.move_to(card, "Review", at=top)
+    trello.move_to(card, "Review", at=.top)
     trello.comment(card, "landed in #{outcome.duration}")
   }
 
   on_fail(run: afkd.Run, card: trello.Card, outcome: afkd.Outcome) {
-    trello.move_to(card, "Backlog", at=bottom)
+    trello.move_to(card, "Backlog", at=.bottom)
     trello.comment(card, "failed: #{outcome.error}")
   }
 }
@@ -2079,7 +2085,7 @@ A plugin is installed under the config directory's `plugins/` by its scoped name
 |-----------------------------------|--------------------------------------|----------------------------------------|
 | its main kind, if it marks one    | `service(leaf)`, `agent(leaf)`       | `service(gitea)`                       |
 | any other kind                    | `service(leaf.kind)`, `agent(leaf.kind)` | `service(gitea.pr)`, `agent(acme.fast)` |
-| actions, each an `afkd.Result`    | `leaf.action(args)`                  | `trello.move_to(card, "Review", at=top)` |
+| actions, each an `afkd.Result`    | `leaf.action(args)`                  | `trello.move_to(card, "Review", at=.top)` |
 | values                            | `leaf.value`                         | `trello.me`                            |
 | withables                         | `with leaf.name(args) { … }`         |                                        |
 | handle types                      | `leaf.Type`                          | `trello.Card`                          |
@@ -2445,7 +2451,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, shadowing, assigning a constant, a definition or a loop variable |
-| types | every expression, argument, return and setting value; a choice literal outside its set; a condition that is not a `bool`; `??` on a never-absent left side; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
+| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; `??` on a never-absent left side; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, an unset `env.NAME` without `??` |
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, a discarded non-call statement |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |

@@ -253,7 +253,7 @@ b :: agent(claude) {
 cards :: service(kanban) {
   BOARD
   on_run(run: afkd.Run, card: kanban.Card) {
-    kanban.move_to(card, "Review", at=top)
+    kanban.move_to(card, "Review", at=.top)
     daemon.run(hooks.Blog)
     daemon.run(hooks["Web-UI"])
   }

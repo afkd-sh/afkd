@@ -33,10 +33,15 @@
 //!   (`Repo{}`, so an empty literal reports its missing fields). Anything else keeps its
 //!   meaning, so `if ok {`, `for r in repos {` and `if r == Repo{ path: p } {` need no
 //!   parentheses.
+//! - **Enums (§5.2).** `Name :: enum { a, b }` declares one, its members read as a
+//!   struct's fields are, and an empty one is reported. A `.` where an operand starts,
+//!   followed by a name touching it, is an enum value whose type its context gives:
+//!   `.staging`.
 //! - **Type names.** A bare word in a type position other than a primitive, `list` and
-//!   `map` is a named type (a struct) for the resolver to judge; only the lowercase
-//!   spellings of built-in types (`agent`, `result`, …) are reported here, with their
-//!   `afkd.` spelling.
+//!   `map` is a named type (a struct or an enum) for the resolver to judge; only the
+//!   lowercase spellings of built-in types (`agent`, `result`, …) are reported here,
+//!   with their `afkd.` spelling. A set of strings, `"a" | "b"`, is read and reported
+//!   with the enum to declare in its place.
 //! - **Comparisons never chain (§6.1).** `a < b < c` is one error spanning the chain;
 //!   the chain still folds left so nothing cascades. Every other level associates
 //!   left to right, `??` included.
@@ -64,11 +69,11 @@
 //!   inside of an unterminated `#{`.
 
 use crate::ast::{
-    Arg, AssignOp, BinaryOp, Block, Body, Choice, Daemon, Decl, DeclName, DeclValue, DefKind,
-    Definition, Else, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter, ForStmt, Ident,
-    IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, ParallelBody, Param, Proc, QName,
-    Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl,
-    TemplateFor, Trivia, Type, TypeKind, UnaryOp,
+    Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclName, DeclValue, DefKind, Definition,
+    Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter,
+    ForStmt, Ident, IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, ParallelBody,
+    Param, Proc, QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit,
+    StrPart, StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind};
@@ -193,13 +198,15 @@ enum Noun {
     Params,
     /// A struct's fields, declared or set in a literal.
     Fields,
+    /// An enum's members.
+    Members,
 }
 
 impl Noun {
     fn open(self) -> &'static str {
         match self {
             Noun::List => "[",
-            Noun::Map | Noun::Fields => "{",
+            Noun::Map | Noun::Fields | Noun::Members => "{",
             Noun::Args | Noun::Params => "(",
         }
     }
@@ -207,7 +214,7 @@ impl Noun {
     fn close(self) -> TokenKind {
         match self {
             Noun::List => TokenKind::RBracket,
-            Noun::Map | Noun::Fields => TokenKind::RBrace,
+            Noun::Map | Noun::Fields | Noun::Members => TokenKind::RBrace,
             Noun::Args | Noun::Params => TokenKind::RParen,
         }
     }
@@ -215,7 +222,7 @@ impl Noun {
     fn close_str(self) -> &'static str {
         match self {
             Noun::List => "]",
-            Noun::Map | Noun::Fields => "}",
+            Noun::Map | Noun::Fields | Noun::Members => "}",
             Noun::Args | Noun::Params => ")",
         }
     }
@@ -228,6 +235,7 @@ impl Noun {
             Noun::Args => "arguments",
             Noun::Params => "parameters",
             Noun::Fields => "fields",
+            Noun::Members => "members",
         }
     }
 
@@ -239,6 +247,7 @@ impl Noun {
             Noun::Args => "argument list",
             Noun::Params => "parameter list",
             Noun::Fields => "field list",
+            Noun::Members => "member list",
         }
     }
 
@@ -250,6 +259,7 @@ impl Noun {
             Noun::Args => "an argument list",
             Noun::Params => "a parameter list",
             Noun::Fields => "a field list",
+            Noun::Members => "a member list",
         }
     }
 
@@ -259,7 +269,7 @@ impl Noun {
         match self {
             Noun::List | Noun::Args => starts_expr(kind),
             Noun::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
-            Noun::Fields => matches!(kind, TokenKind::Ident(_)),
+            Noun::Fields | Noun::Members => matches!(kind, TokenKind::Ident(_)),
             Noun::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
         }
     }
@@ -452,8 +462,7 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::To) => Diagnostic::error(span, "unexpected `to`").hint(
                 "`to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`",
             ),
-            TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`")
-                .hint("`||` is logical or; a single `|` only separates a choice type's strings"),
+            TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`").hint("`||` is logical or"),
             _ => diag(span, self.describe(token)),
         };
         self.diags.push(diag);
@@ -853,8 +862,9 @@ impl<'s> Parser<'s> {
             return Err(self.expected(&what));
         }
         let value = match self.peek_kind() {
-            TokenKind::Kw(Keyword::Proc) => DeclValue::Proc(self.proc()?),
+            TokenKind::Kw(Keyword::Proc) => DeclValue::Proc(self.proc(&name.ident.name)?),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
+            TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
             TokenKind::Ident(word) => match self.def_kind(word) {
                 Some(kind) => DeclValue::Def(self.definition(kind)?),
                 None => DeclValue::Const(self.expr()?),
@@ -934,15 +944,15 @@ impl<'s> Parser<'s> {
         Ok(QName { segments, span })
     }
 
-    /// `proc(params) -> T { body }` (§8).
-    fn proc(&mut self) -> PResult<Proc> {
+    /// `proc(params) -> T { body }` (§8), declared as `name`.
+    fn proc(&mut self, name: &str) -> PResult<Proc> {
         let start = self.bump().span.start;
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Err(self.expected("`(` and the parameters"));
         };
         let params = self.comma_list(open, Noun::Params, Self::param);
         let ret = if self.eat(&TokenKind::Arrow).is_some() {
-            Some(self.ty()?)
+            Some(self.ty(Some(name))?)
         } else {
             None
         };
@@ -961,7 +971,7 @@ impl<'s> Parser<'s> {
         let named_only = self.eat(&TokenKind::Tilde);
         let name = self.ident("a parameter name")?;
         let (ty, default) = if self.eat(&TokenKind::Colon).is_some() {
-            let ty = self.ty()?;
+            let ty = self.ty(Some(&name.name))?;
             let default = match self.eat(&TokenKind::Eq) {
                 Some(_) => Some(self.expr()?),
                 None => None,
@@ -1029,7 +1039,7 @@ impl<'s> Parser<'s> {
             None
         } else {
             self.expect(&TokenKind::Colon, "`:` and the field's type")?;
-            Some(self.ty()?)
+            Some(self.ty(Some(&name.name))?)
         };
         let span = self.since(name.span.start);
         if let Some(sign) = self
@@ -1056,40 +1066,63 @@ impl<'s> Parser<'s> {
         }))
     }
 
-    /// A written type (§5.1).
-    fn ty(&mut self) -> PResult<Type> {
+    /// `enum { member, … }` (§5.2), at `enum`. Newlines inside the braces are
+    /// insignificant, as in a struct's.
+    fn enum_decl(&mut self) -> PResult<EnumDecl> {
+        let start = self.bump().span.start;
+        let open = self.expect(&TokenKind::LBrace, "`{` and the enum's members")?;
+        self.map_depth += 1;
+        let empty = self.at(&TokenKind::RBrace);
+        let members = self.comma_list(open, Noun::Members, Self::enum_member);
+        self.map_depth -= 1;
+        let span = self.since(start);
+        if empty {
+            self.diags.push(
+                Diagnostic::error(span, "an enum declares at least one member")
+                    .hint("write its members: `Name :: enum { a, b }`"),
+            );
+        }
+        Ok(EnumDecl {
+            members,
+            span,
+            end: Trivia::NONE,
+        })
+    }
+
+    fn enum_member(&mut self) -> PResult<EnumMember> {
+        Ok(EnumMember {
+            name: self.ident("a member name")?,
+            trivia: Trivia::NONE,
+        })
+    }
+
+    /// A written type (§5.1), of the parameter, field or proc named `owner`.
+    fn ty(&mut self, owner: Option<&str>) -> PResult<Type> {
         self.enter()?;
-        let ty = self.ty_inner();
+        let ty = self.ty_inner(owner);
         self.leave();
         ty
     }
 
-    fn ty_inner(&mut self) -> PResult<Type> {
+    fn ty_inner(&mut self, owner: Option<&str>) -> PResult<Type> {
         let start = self.peek().span.start;
         let kind = match self.peek_kind() {
             TokenKind::Str(_) => {
-                let mut choices = Vec::new();
-                loop {
-                    let lit = self.str_lit();
-                    let value = lit.plain().unwrap_or_else(|| {
-                        self.diags.push(
-                            Diagnostic::error(lit.span, "a choice is a plain string")
-                                .hint("list the strings the type allows; they cannot interpolate"),
-                        );
-                        String::new()
-                    });
-                    choices.push(Choice {
-                        value,
-                        span: lit.span,
-                    });
-                    if self.eat(&TokenKind::Pipe).is_none() {
-                        break;
-                    }
+                let mut strings = vec![self.str_lit()];
+                while self.eat(&TokenKind::Pipe).is_some() {
                     if !matches!(self.peek_kind(), TokenKind::Str(_)) {
                         return Err(self.expected("a string after `|`"));
                     }
+                    strings.push(self.str_lit());
                 }
-                TypeKind::Choice(choices)
+                let span = self.since(start);
+                self.diags.push(
+                    Diagnostic::error(span, "a type is not a set of strings").hint(format!(
+                        "declare an enum and name it here: `{}`",
+                        enum_for(owner, &strings)
+                    )),
+                );
+                TypeKind::Error
             }
             TokenKind::Ident(_) if self.nth(1) == &TokenKind::Dot => {
                 TypeKind::Named(self.qname("a type")?)
@@ -1106,7 +1139,7 @@ impl<'s> Parser<'s> {
                     "list" | "map" => {
                         let what = format!("`[` and the item type, as in `{word}[string]`");
                         self.expect(&TokenKind::LBracket, &what)?;
-                        let item = Box::new(self.ty()?);
+                        let item = Box::new(self.ty(owner)?);
                         self.expect(&TokenKind::RBracket, "`]`")?;
                         if word == "list" {
                             TypeKind::List(item)
@@ -1379,7 +1412,7 @@ impl<'s> Parser<'s> {
     fn slot_param(&mut self) -> PResult<SlotParam> {
         let name = self.ident("a parameter name")?;
         let ty = match self.eat(&TokenKind::Colon) {
-            Some(_) => Some(self.ty()?),
+            Some(_) => Some(self.ty(Some(&name.name))?),
             None => None,
         };
         Ok(SlotParam {
@@ -1992,6 +2025,18 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::False) => ExprKind::Bool(false),
             TokenKind::Kw(Keyword::SelfKw) => ExprKind::SelfRef,
             TokenKind::Ident(name) => ExprKind::Name(name.clone()),
+            // `.member`, the name touching the dot; `. 5` is no operand.
+            TokenKind::Dot if self.tokens[self.index(1)].span.start == span.end => {
+                let dot = self.bump().span;
+                let TokenKind::Ident(name) = self.peek_kind() else {
+                    return Err(self.expected("a member name after `.`"));
+                };
+                let ident = Ident {
+                    name: name.clone(),
+                    span: self.bump().span,
+                };
+                return Ok(Expr::new(ExprKind::EnumValue(ident), self.since(dot.start)));
+            }
             TokenKind::Invalid => ExprKind::Error,
             TokenKind::Str(_) | TokenKind::Fenced(_) => {
                 return Ok(Expr::new(ExprKind::Str(self.str_lit()), span));
@@ -2353,6 +2398,34 @@ fn fold(lhs: Expr, op: BinaryOp, op_span: Span, rhs: Expr) -> Expr {
     )
 }
 
+/// The enum declaration a set of strings written as a type stands for, named after
+/// the parameter, field or proc that `owner` names: `Target :: enum { staging,
+/// production }`. Each plain string becomes a `lower_snake` member; one that
+/// interpolates or spells no name is left out.
+fn enum_for(owner: Option<&str>, strings: &[StrLit]) -> String {
+    let name = owner
+        .and_then(|owner| Case::Ada.fix(owner))
+        .unwrap_or_else(|| "Name".to_string());
+    let mut members: Vec<String> = Vec::new();
+    for text in strings.iter().filter_map(StrLit::plain) {
+        let word: String = text
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        if let Some(member) = Case::Lower.fix(&word) {
+            if !members.contains(&member) {
+                members.push(member);
+            }
+        }
+    }
+    let members = if members.is_empty() {
+        "…".to_string()
+    } else {
+        members.join(", ")
+    };
+    format!("{name} :: enum {{ {members} }}")
+}
+
 /// Whether `kind` can start an expression.
 fn starts_expr(kind: &TokenKind) -> bool {
     matches!(
@@ -2369,6 +2442,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
             | TokenKind::LParen
             | TokenKind::Minus
             | TokenKind::Bang
+            | TokenKind::Dot
     )
 }
 

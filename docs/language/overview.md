@@ -12,7 +12,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Comments](#comments)
    - [Literals](#literals): [strings and interpolation](#strings-and-interpolation), [backtick strings](#backtick-strings), [integers and durations](#integers-and-durations), [booleans](#booleans), [lists and maps](#lists-and-maps)
    - [Locals and constants](#locals-and-constants): [inference and annotation](#inference-and-annotation), [value semantics](#value-semantics)
-   - [Types](#types): [built-in types](#built-in-types), [choice types](#choice-types), [structs](#structs), [absent values](#absent-values), [handle types](#handle-types), [the afkd types](#the-afkd-types)
+   - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [absent values](#absent-values), [handle types](#handle-types), [the afkd types](#the-afkd-types)
 2. **Control flow and procs**
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
    - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values)
@@ -377,33 +377,38 @@ release :: service(manual) {
 
 Full rules: [types](../lang-v2.md#51-types).
 
-### Choice types
+### Enums
 
-A choice type is a set of strings, written in a signature as `"a" | "b"`. A choice value is a string, but only the listed ones fit: passing, returning or comparing a literal outside the set is a load error, so a typo such as `ship("prodution")` never reaches a run.
+An enum is a closed set of names, declared with `Name :: enum { ... }`. A value is `.member` wherever its type is known, as an argument, a return or one side of a comparison, and `Name.member` anywhere else. An enum value is not a string: passing a string, or a member the enum does not have, is a load error, so a typo such as `ship(.prodution)` never reaches a run. A value interpolates as its member's name.
 
 ```afkd
-ship :: proc(target: "staging" | "production") {
+Target :: enum { staging, production }
+Verdict :: enum { approved, rejected }
+
+ship :: proc(target: Target) {
   $ ./deploy #{target}
 }
 
-verdict :: proc(passed: bool) -> "approved" | "rejected" {
+judge :: proc(passed: bool) -> Verdict {
   if passed {
-    return "approved"
+    return .approved
   }
-  return "rejected"
+  return .rejected
 }
 
 release :: service(manual) {
   on_run(run: afkd.Run) {
-    ship("staging")
-    if verdict(sh("cargo test").ok) == "approved" {
-      ship("production")
+    ship(.staging)
+    if judge(sh("cargo test").ok) == .approved {
+      ship(Target.production)
     }
   }
 }
 ```
 
-Full rules: [choice types](../lang-v2.md#52-choice-types-and-schema-enums).
+afkd's and plugins' own sets are written the same way in code, `at=.top`, and as bare words in a setting: `effort high`.
+
+Full rules: [enums](../lang-v2.md#52-enums).
 
 ### Structs
 
@@ -704,7 +709,7 @@ Full rules: [signature](../lang-v2.md#81-signature), [calls](../lang-v2.md#66-ca
 
 ### Return values
 
-`-> T` names the type a proc returns, and every path through it ends in `return` or `fail`. A choice type works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
+`-> T` names the type a proc returns, and every path through it ends in `return` or `fail`. An enum works as a return type too. A proc without `-> T` returns nothing, so it can only be called as a statement.
 
 ```afkd
 CHECKS :: [ "cargo fmt --check", "cargo clippy", "cargo test" ]
@@ -719,17 +724,19 @@ count_failures :: proc(checks: list[string]) -> int {
   return failed
 }
 
-verdict :: proc(failed: int) -> "ship" | "hold" {
+Decision :: enum { ship, hold }
+
+verdict :: proc(failed: int) -> Decision {
   if failed == 0 {
-    return "ship"
+    return .ship
   }
-  return "hold"
+  return .hold
 }
 
 release :: service(manual) {
   on_run(run: afkd.Run) {
     failed := count_failures(CHECKS)
-    if verdict(failed) == "hold" {
+    if verdict(failed) == .hold {
       fail "#{failed} of #{len(CHECKS)} checks failed"
     }
     $ ./ship
@@ -1667,7 +1674,7 @@ develop :: service(kanban) {
 
   on_claim(run: afkd.Run, card: kanban.Card) {
     kanban.add_member(card, kanban.me)
-    kanban.move_to(card, "In Progress", at=top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
 
   on_run(run: afkd.Run, card: kanban.Card) {
@@ -1675,7 +1682,7 @@ develop :: service(kanban) {
   }
 
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    kanban.move_to(card, "Review", at=top)
+    kanban.move_to(card, "Review", at=.top)
     kanban.comment(card, "Done in #{outcome.duration}, run #{run.id}.")
   }
 
@@ -1684,7 +1691,7 @@ develop :: service(kanban) {
   }
 
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    kanban.move_to(card, "Backlog", at=bottom)
+    kanban.move_to(card, "Backlog", at=.bottom)
     kanban.comment(card, "Failed after #{outcome.duration}:\n#{outcome.error}")
   }
 }
@@ -1721,7 +1728,7 @@ develop :: service(kanban) {
       fail "the tests fail: #{tests.error}"
     }
     report(card, "Tests pass for #{card.key}, run #{run.id}.")
-    kanban.move_to(card, "Review", at=bottom)
+    kanban.move_to(card, "Review", at=.bottom)
   }
 }
 ```

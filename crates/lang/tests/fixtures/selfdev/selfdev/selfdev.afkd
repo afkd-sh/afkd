@@ -90,37 +90,35 @@ prep :: proc() {
       $AFKD_SCRATCH_DIR/*.blocked $AFKD_SCRATCH_DIR/*-feedback.md
 }
 
+// How a gated phase ended.
+Verdict :: enum { blocked, approved, rejected }
+
 // Build, then critique, up to three times.
-gate :: proc(
-  run: afkd.Run,
-  phase: string,
-  build: string,
-  critique: string,
-) -> "blocked" | "approved" | "rejected" {
+gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
     builder <- fs.read("#{PROMPTS}/#{build}")
-    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return "blocked" }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
 
     critic <- fs.read("#{PROMPTS}/#{critique}")
-    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return "approved" }
+    if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
-  return "rejected"
+  return .rejected
 }
 
 plan :: proc(run: afkd.Run) {
   verdict := gate(run, "plan", "20-plan-build.md", "21-plan-critique.md")
-  if verdict == "blocked" {
+  if verdict == .blocked {
     fail "card unimplementable as written - see card comment"
-  } else if verdict == "rejected" {
+  } else if verdict == .rejected {
     fail "plan not approved within retries"
   }
 }
 
 implement :: proc(run: afkd.Run) {
   verdict := gate(run, "impl", "30-implement-build.md", "31-implement-critique.md")
-  if verdict == "blocked" {
+  if verdict == .blocked {
     fail "implementation blocked - see card comment"
-  } else if verdict == "rejected" {
+  } else if verdict == .rejected {
     fail "implementation not approved within retries"
   }
 }
@@ -156,11 +154,11 @@ develop :: service(kanban) {
 
   on_claim(run: afkd.Run, card: kanban.Card) {
     kanban.add_member(card, kanban.me)
-    kanban.move_to(card, "In Progress", at=top)
+    kanban.move_to(card, "In Progress", at=.top)
   }
 
   on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    kanban.move_to(card, "Review", at=top)
+    kanban.move_to(card, "Review", at=.top)
     kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
   }
 
@@ -169,7 +167,7 @@ develop :: service(kanban) {
   }
 
   on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
-    kanban.move_to(card, "Backlog", at=bottom)
+    kanban.move_to(card, "Backlog", at=.bottom)
     kanban.add_label(card, "Problem")
   }
 

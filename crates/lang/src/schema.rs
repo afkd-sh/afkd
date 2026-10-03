@@ -931,6 +931,7 @@ fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Ex
 fn check_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, ty: &ValueType) {
     let name = key.name.as_str();
     match ty {
+        ValueType::Enum(words) | ValueType::Or(_, words) if dotted_word(cx, name, expr, words) => {}
         ValueType::Enum(words) => enum_word(cx, name, expr, words),
         ValueType::Or(base, words) => {
             if let ExprKind::Name(word) = &expr.kind {
@@ -1122,6 +1123,30 @@ pub(crate) fn listed_scratch(expr: &Expr) -> bool {
     };
     matches!(&base.kind, ExprKind::Name(name) if name == "run")
         && matches!(member, Member::Name(field) if field.name == "scratch_dir")
+}
+
+/// Whether `expr` is a `.word`, the code spelling of an enum value, where setting `key`
+/// takes a bare word: reported once, with the bare spelling when it is one of `words`.
+fn dotted_word<'a, C: SettingsCx<'a>>(
+    cx: &mut C,
+    key: &str,
+    expr: &Expr,
+    words: &[String],
+) -> bool {
+    let ExprKind::EnumValue(member) = &expr.kind else {
+        return false;
+    };
+    let word = member.name.as_str();
+    let diag = if words.iter().any(|w| w == word) {
+        Diagnostic::error(expr.span, format!(".{word} is written bare in a setting"))
+            .hint(format!("write {key} {word}"))
+    } else {
+        let takes = format!("{key} takes {}", or_list(words));
+        word_error(expr.span, key, word, words, takes)
+            .note("a setting's word is written bare, without the leading dot")
+    };
+    cx.push(diag);
+    true
 }
 
 /// A value that must be one of `words`, written bare.

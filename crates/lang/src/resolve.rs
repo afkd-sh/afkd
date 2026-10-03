@@ -15,11 +15,13 @@
 //!    for parameters, locals and loop variables (§3.5, §7.2, §7.3).
 //!
 //! Decisions the spec leaves to the resolver:
-//! - **Enum words.** A bare word is a schema enum value where a schema can take one:
-//!   a setting's whole value, an item of a list that is a setting's whole value, and a
-//!   whole argument of a std or plugin call (`effort high`, `days [ mon ]`,
-//!   `kanban.move_to(card, "Review", at=top)`). There an unresolved name is left to the
-//!   schema check; anywhere else it is an error.
+//! - **Enum words.** In a setting a bare word is a schema enum value where the schema
+//!   can take one: the setting's whole value, or an item of a list that is its whole
+//!   value (`effort high`, `days [ mon ]`). There an unresolved name is left to the
+//!   schema check. In code an enum value is written `.word`, but an unresolved bare name
+//!   that is a whole argument of a std or plugin call is left to the checker too, which
+//!   knows the parameter and reports it with its `.word` spelling
+//!   (`kanban.move_to(card, "Review", at=top)`). Anywhere else it is an error.
 //! - **Dotted first segment.** A top-level name of the current package is a first
 //!   segment too, ahead of imports, std namespaces and plugins, since `hooks.blog` and
 //!   `sites.blog` need it (§4.4, §6.5). A top-level name equal to a name imported in one
@@ -42,10 +44,12 @@
 //!   without parentheses is the checker's to report, with the kind's parameters, so an
 //!   unknown name inside it is not reported here: the parameters it lacks would be.
 //! - **Named types** (`afkd.Run`, `kanban.Card`, `Repo`, `shared.Repo`) name a built-in
-//!   type of `afkd`, a handle type of a plugin the file imports, or a struct (§5.8) of
-//!   the file's package or of a package it imports; anything else is an unknown type.
-//! - **Structs are declared at the top level**, not in a template `for`: a struct is a
-//!   type, and a type has one name.
+//!   type of `afkd`, a handle type of a plugin the file imports, or a struct (§5.8) or
+//!   enum (§5.2) of the file's package or of a package it imports; anything else is an
+//!   unknown type.
+//! - **Structs and enums are declared at the top level**, not in a template `for`: each
+//!   is a type, and a type has one name. An enum's members are each declared once, and
+//!   no two differ only in case; a `.member` is the checker's, which knows its enum.
 //! - **No cascades.** A failed import still binds its name, to nothing, and a failed
 //!   constant has no value, so neither reports again where it is used. Diagnostics are
 //!   deduplicated, since a template body's constants are evaluated once per expansion.
@@ -86,7 +90,7 @@ pub(crate) const PRELUDE: [&str; 7] = [
 /// §2.5's reserved words: the keywords, the definition kinds and `daemon`, which is also
 /// a std namespace, the std namespaces, `afkd`, which holds the built-in types, and the
 /// prelude.
-const RESERVED: [&str; 32] = [
+const RESERVED: [&str; 33] = [
     "package",
     "import",
     "proc",
@@ -101,6 +105,7 @@ const RESERVED: [&str; 32] = [
     "parallel",
     "to",
     "struct",
+    "enum",
     "true",
     "false",
     "self",
@@ -745,14 +750,21 @@ impl<'p, 'o> Resolver<'p, 'o> {
         match item {
             Item::Decl(decl) => {
                 let ident = &decl.name.ident;
-                if let (Some(_), DeclValue::Struct(_)) = (in_for, &decl.value) {
+                let ty = match &decl.value {
+                    DeclValue::Struct(_) => Some("a struct"),
+                    DeclValue::Enum(_) => Some("an enum"),
+                    _ => None,
+                };
+                if let (Some(_), Some(ty)) = (in_for, ty) {
                     self.push(
                         file,
                         Diagnostic::error(
                             decl.name.span,
-                            "a struct is declared at the top level, not in a template for",
+                            format!("{ty} is declared at the top level, not in a template for"),
                         )
-                        .hint("move it out of the for: a struct is a type, and has one name"),
+                        .hint(format!(
+                            "move it out of the for: {ty} is a type, and has one name"
+                        )),
                     );
                     return;
                 }
@@ -966,21 +978,43 @@ impl Resolved<'_> {
         file: FileId,
         name: &QName,
     ) -> Option<(&'r str, &'r ast::Decl)> {
-        let decl = match name.segments.as_slice() {
+        self.decl_named(program, file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Struct(_)))
+    }
+
+    /// The enum `name` names in `file` of `program`, with its package, as
+    /// [`Resolved::struct_named`] reads a struct.
+    pub(crate) fn enum_named<'r>(
+        &'r self,
+        program: &'r Program,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'r str, &'r ast::Decl)> {
+        self.decl_named(program, file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Enum(_)))
+    }
+
+    /// The declaration `Name` or `pkg.Name` names in `file` of `program`.
+    fn decl_named<'r>(
+        &'r self,
+        program: &'r Program,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'r str, &'r ast::Decl)> {
+        match name.segments.as_slice() {
             [ty] => match self.lookup(program, file, &ty.name)? {
-                Target::Decl { pkg, decl } => (pkg, decl),
-                _ => return None,
+                Target::Decl { pkg, decl } => Some((pkg, decl)),
+                _ => None,
             },
             [pkg, ty] => match self.lookup(program, file, &pkg.name)? {
                 Target::Package(pkg) => match self.packages.get(pkg)?.names.get(&ty.name)? {
-                    TopName::Decl(declared) => (pkg, declared.decl),
-                    TopName::Group(_) => return None,
+                    TopName::Decl(declared) => Some((pkg, declared.decl)),
+                    TopName::Group(_) => None,
                 },
-                _ => return None,
+                _ => None,
             },
-            _ => return None,
-        };
-        matches!(decl.1.value, DeclValue::Struct(_)).then_some(decl)
+            _ => None,
+        }
     }
 }
 
@@ -1212,6 +1246,8 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_struct(w.file, fields);
                 }
                 DeclValue::Struct(_) => {}
+                DeclValue::Enum(decl) if w.frames.is_empty() => self.walk_enum(w.file, decl),
+                DeclValue::Enum(_) => {}
             },
             Item::For(tfor) => {
                 // A nested `for`'s value is evaluated once per row of the one around
@@ -1255,6 +1291,35 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// An enum declaration's members: each declared once, and no two differing only in
+    /// case (§2.4).
+    fn walk_enum(&mut self, file: FileId, decl: &'p ast::EnumDecl) {
+        let mut seen: Vec<&Ident> = Vec::new();
+        for member in &decl.members {
+            let ident = &member.name;
+            let name = ident.name.as_str();
+            if let Some(first) = seen.iter().find(|m| m.name == name) {
+                let note = format!("the first is here {}", self.at(file, first.span));
+                self.push(
+                    file,
+                    Diagnostic::error(ident.span, format!("member \"{name}\" is declared twice"))
+                        .note(note)
+                        .hint("delete one"),
+                );
+                continue;
+            }
+            if let Some(other) = seen.iter().find(|m| m.name.eq_ignore_ascii_case(name)) {
+                let note = format!(
+                    "\"{}\" is declared here {}",
+                    other.name,
+                    self.at(file, other.span)
+                );
+                self.push(file, case_only(ident.span, name, &other.name, note));
+            }
+            seen.push(ident);
+        }
+    }
+
     fn walk_type(&mut self, file: FileId, ty: &'p ast::Type, used: TypeUse) {
         match &ty.kind {
             TypeKind::List(item) | TypeKind::Map(item) => self.walk_type(file, item, used),
@@ -1271,41 +1336,59 @@ impl<'p> Resolver<'p, '_> {
         file: FileId,
         name: &QName,
     ) -> Option<(&'p str, &'p ast::Decl)> {
-        let decl = match name.segments.as_slice() {
+        self.decl_named(file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Struct(_)))
+    }
+
+    /// The enum `name` names in `file`, as [`Resolver::struct_named`] reads a struct.
+    pub(crate) fn enum_named(
+        &self,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'p str, &'p ast::Decl)> {
+        self.decl_named(file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Enum(_)))
+    }
+
+    /// The declaration `Name` or `pkg.Name` names in `file`.
+    fn decl_named(&self, file: FileId, name: &QName) -> Option<(&'p str, &'p ast::Decl)> {
+        match name.segments.as_slice() {
             [ty] => match self.lookup(file, &ty.name)? {
-                Target::Decl { pkg, decl } => (pkg, decl),
-                _ => return None,
+                Target::Decl { pkg, decl } => Some((pkg, decl)),
+                _ => None,
             },
             [pkg, ty] => match self.lookup(file, &pkg.name)? {
                 Target::Package(pkg) => match self.tables[pkg].get(ty.name.as_str())?.kind {
-                    TopKind::Decl(decl) => (pkg, decl),
-                    TopKind::Group(_) => return None,
+                    TopKind::Decl(decl) => Some((pkg, decl)),
+                    TopKind::Group(_) => None,
                 },
-                _ => return None,
+                _ => None,
             },
-            _ => return None,
-        };
-        matches!(decl.1.value, DeclValue::Struct(_)).then_some(decl)
+            _ => None,
+        }
     }
 
-    /// The names of the structs of package `pkg`.
-    fn struct_names(&self, pkg: &str) -> Vec<&'p str> {
+    /// The names of the structs and enums of package `pkg`.
+    fn type_names(&self, pkg: &str) -> Vec<&'p str> {
         self.tables[pkg]
             .iter()
             .filter(|(_, top)| {
-                matches!(top.kind, TopKind::Decl(decl) if matches!(decl.value, DeclValue::Struct(_)))
+                matches!(
+                    top.kind,
+                    TopKind::Decl(decl) if matches!(decl.value, DeclValue::Struct(_) | DeclValue::Enum(_))
+                )
             })
             .map(|(name, _)| *name)
             .collect()
     }
 
-    /// Checks a named type (§5.1, §5.8), written for `used`: `afkd.<Type>`, which only a
-    /// local holds when it is a result, reply or scope; a handle type of a plugin the
-    /// file imports, whose names the plugin's manifest gives; or a struct of the file's
-    /// package or of a package it imports.
+    /// Checks a named type (§5.1, §5.2, §5.8), written for `used`: `afkd.<Type>`, which
+    /// only a local holds when it is a result, reply or scope; a handle type of a plugin
+    /// the file imports, whose names the plugin's manifest gives; or a struct or enum of
+    /// the file's package or of a package it imports.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
-        if self.struct_named(file, name).is_some() {
+        if self.struct_named(file, name).is_some() || self.enum_named(file, name).is_some() {
             return;
         }
         let package = match segments.as_slice() {
@@ -1347,9 +1430,9 @@ impl<'p> Resolver<'p, '_> {
                     }
                 }
             }
-            ([_, ty], Some(pkg)) => match nearest(ty, &self.struct_names(pkg)) {
+            ([_, ty], Some(pkg)) => match nearest(ty, &self.type_names(pkg)) {
                 Some(near) => format!("did you mean \"{pkg}.{near}\"?"),
-                None => format!("package {pkg} declares no struct named {ty}"),
+                None => format!("package {pkg} declares no struct or enum named {ty}"),
             },
             ([plugin, _], _) if self.names[&file].plugins.contains_key(plugin) => return,
             ([word], _) if used == TypeUse::Literal && is_type_word(word) => {
@@ -1363,14 +1446,16 @@ impl<'p> Resolver<'p, '_> {
             ([word], _) => {
                 let pkg = self.file_pkg[&file];
                 let mut candidates: Vec<&str> = PRIMITIVES.to_vec();
-                candidates.extend(self.struct_names(pkg));
+                candidates.extend(self.type_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
-                    None => "the types are int, float, bool, string, duration, list[T], map[T], a choice \
-                             such as \"a\" | \"b\", a struct of this package or an imported one, \
-                             and qualified types: afkd types such as afkd.Agent, and a plugin's \
-                             handle types such as kanban.Card"
-                        .to_string(),
+                    None => {
+                        "the types are int, float, bool, string, duration, list[T], map[T], an \
+                             enum or struct of this package or an imported one, and qualified \
+                             types: afkd types such as afkd.Agent, and a plugin's handle types \
+                             such as kanban.Card"
+                            .to_string()
+                    }
                 }
             }
             ([first, ..], _) => {
@@ -1384,7 +1469,7 @@ impl<'p> Resolver<'p, '_> {
                     .map(|p| p.name.as_str())
                     .collect();
                 if installs.is_empty() {
-                    "a qualified type is afkd.<Type>, a handle type of a plugin this file imports, such as kanban.Card, or a struct of a package it imports, such as shared.Repo".to_string()
+                    "a qualified type is afkd.<Type>, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_string()
                 } else {
                     import_hint(first, &installs)
                 }
@@ -1551,6 +1636,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }
             | ExprKind::Bool(_)
+            | ExprKind::EnumValue(_)
             | ExprKind::Error => {}
             ExprKind::SelfRef => match w.at {
                 In::Slot | In::Bare => {}
@@ -1829,6 +1915,10 @@ impl<'p> Resolver<'p, '_> {
                         format!("cannot assign to struct \"{name}\""),
                         "a struct is a type",
                     ),
+                    DeclValue::Enum(_) => (
+                        format!("cannot assign to enum \"{name}\""),
+                        "an enum is a type",
+                    ),
                 },
                 Some(Target::Group { .. }) => {
                     (format!("cannot assign to template \"{name}\""), fixed)
@@ -2097,10 +2187,20 @@ fn is_type_word(word: &str) -> bool {
     PRIMITIVES.contains(&word) || matches!(word, "list" | "map")
 }
 
-/// `struct "Repo" is a type, not a value`, at `span` where `shown` is read as one.
-pub(crate) fn type_not_value(span: Span, shown: &str) -> Diagnostic {
-    Diagnostic::error(span, format!("struct \"{shown}\" is a type, not a value"))
-        .hint(format!("build one with {shown}{{ … }}"))
+/// `struct "Repo" is a type, not a value`, at `span` where `shown`, declared as `decl`,
+/// is read as one.
+pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagnostic {
+    let (noun, hint) = match decl {
+        DeclValue::Enum(decl) => (
+            "enum",
+            match decl.members.first() {
+                Some(first) => format!("write one of its members: {shown}.{}", first.name.name),
+                None => "an enum value is one of its members".to_string(),
+            },
+        ),
+        _ => ("struct", format!("build one with {shown}{{ … }}")),
+    };
+    Diagnostic::error(span, format!("{noun} \"{shown}\" is a type, not a value")).hint(hint)
 }
 
 /// Whether `name` is one of §2.5's reserved words, which nothing may declare.

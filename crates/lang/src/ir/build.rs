@@ -19,6 +19,9 @@
 //! - **A struct is a map at run time** (§5.8): a literal in code builds an [`Expr::Map`]
 //!   of its fields, and a struct known at load is a [`Value::Struct`] the engine reads as
 //!   a map. The checker keeps structs and maps apart, so nothing at run time needs to.
+//! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
+//!   the string `staging`, in code and in a setting alike, as the constant evaluator has
+//!   them.
 //! - **A templated name** read in code is its expansion when the index is known at load,
 //!   and a [`Expr::Group`] indexed at run time otherwise, so a key no expansion has fails
 //!   the run, not the load (the checker does not judge it there either).
@@ -138,20 +141,14 @@ impl Cx<'_> {
     }
 }
 
-/// How an expression is used, for the two cases that depend on it.
+/// How an expression is used, for the case that depends on it.
 #[derive(Clone, Copy, Default)]
 struct Pos {
-    /// A whole argument of a plugin action, where an unresolved bare name is an enum
-    /// word.
-    word: bool,
     /// The direct left side of `??`, where an unset `env.NAME` is absent.
     absent_ok: bool,
 }
 
-const VALUE: Pos = Pos {
-    word: false,
-    absent_ok: false,
-};
+const VALUE: Pos = Pos { absent_ok: false };
 
 /// A setting's value evaluated at load, which `??` lets be absent.
 enum Folded {
@@ -163,6 +160,18 @@ enum Folded {
 /// errors, so this never reaches a program.
 fn poisoned() -> Value {
     Value::List(Vec::new())
+}
+
+/// `member` of `decl`, when `decl` is an enum that has it: the member's name.
+fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Expr> {
+    let DeclValue::Enum(e) = &decl.value else {
+        return None;
+    };
+    let key = member_key(member);
+    e.members
+        .iter()
+        .any(|m| m.name.name == key)
+        .then_some(Expr::Value(Value::Str(key)))
 }
 
 impl<'a> Builder<'a> {
@@ -289,7 +298,7 @@ impl<'a> Builder<'a> {
             line: self.line(file.id, decl.name.ident.span),
         };
         let def = match &decl.value {
-            DeclValue::Const(_) | DeclValue::Struct(_) => return,
+            DeclValue::Const(_) | DeclValue::Struct(_) | DeclValue::Enum(_) => return,
             DeclValue::Proc(proc) => {
                 let code = self.proc_code(&mut cx, proc, origin.line);
                 self.out.procs.push(Proc { origin, code });
@@ -571,6 +580,7 @@ impl<'a> Builder<'a> {
             ExprKind::Float(value) => Value::Float(*value),
             ExprKind::Duration { value, unit } => self.duration(file, expr.span, *value, *unit)?,
             ExprKind::Bool(value) => Value::Bool(*value),
+            ExprKind::EnumValue(member) => Value::Str(member.name.clone()),
             ExprKind::Str(lit) => self.fold_str(cx, lit)?,
             ExprKind::List(items) => {
                 let items: Vec<Option<Value>> =
@@ -619,7 +629,7 @@ impl<'a> Builder<'a> {
                 self.applied(file, expr.span, apply_binary(*op, lhs?, rhs?))?
             }
             ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                let pos = Pos { absent_ok, ..VALUE };
+                let pos = Pos { absent_ok };
                 let built = self.expr(cx, expr, pos);
                 return self.settle(file, expr.span, built, absent_ok);
             }
@@ -926,8 +936,9 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Str(lit) => self.string(cx, lit),
             ExprKind::Bool(value) => Expr::Value(Value::Bool(*value)),
+            ExprKind::EnumValue(member) => Expr::Value(Value::Str(member.name.clone())),
             ExprKind::SelfRef => Expr::SelfRef,
-            ExprKind::Name(name) => self.name(cx, name, expr.span, pos),
+            ExprKind::Name(name) => self.name(cx, name, expr.span),
             ExprKind::List(items) => Expr::List(
                 items
                     .iter()
@@ -950,7 +961,6 @@ impl<'a> Builder<'a> {
             ExprKind::Paren(inner) => {
                 let pos = Pos {
                     absent_ok: pos.absent_ok,
-                    ..VALUE
                 };
                 self.expr(cx, inner, pos)
             }
@@ -962,11 +972,9 @@ impl<'a> Builder<'a> {
                 let coalesce = *op == BinaryOp::Coalesce;
                 let lhs_pos = Pos {
                     absent_ok: coalesce,
-                    ..VALUE
                 };
                 let rhs_pos = Pos {
                     absent_ok: coalesce && pos.absent_ok,
-                    ..VALUE
                 };
                 Expr::Binary {
                     op: *op,
@@ -1007,7 +1015,7 @@ impl<'a> Builder<'a> {
     }
 
     /// Bare `name` at `span` (§3.5).
-    fn name(&mut self, cx: &mut Cx<'_>, name: &str, span: Span, pos: Pos) -> Expr {
+    fn name(&mut self, cx: &mut Cx<'_>, name: &str, span: Span) -> Expr {
         if cx.is_local(name) {
             return Expr::Local(name.to_string());
         }
@@ -1016,8 +1024,6 @@ impl<'a> Builder<'a> {
         }
         let resolved = self.resolved;
         match self.lookup(cx.file, name) {
-            // The resolver's rule: an unresolved bare argument is an enum word.
-            None if pos.word => Expr::Word(name.to_string()),
             Some(Target::Decl { pkg, .. }) => match resolved.packages[pkg].names.get(name) {
                 Some(TopName::Decl(declared)) => self.declared(cx.file, span, declared),
                 _ => self.not_a_value(cx.file, span),
@@ -1057,7 +1063,7 @@ impl<'a> Builder<'a> {
                 );
                 Expr::Value(poisoned())
             }
-            DeclValue::Struct(_) => self.not_a_value(file, span),
+            DeclValue::Struct(_) | DeclValue::Enum(_) => self.not_a_value(file, span),
         }
     }
 
@@ -1110,6 +1116,12 @@ impl<'a> Builder<'a> {
                 Some(Target::Package(pkg)) => {
                     let key = member_key(first);
                     match resolved.packages[pkg].names.get(&key) {
+                        Some(TopName::Decl(declared)) if members.len() > 1 => {
+                            match enum_member(declared.decl, members[1].0) {
+                                Some(member) => (member, 2),
+                                None => (self.declared(file, span, declared), 1),
+                            }
+                        }
                         Some(TopName::Decl(declared)) => (self.declared(file, span, declared), 1),
                         Some(TopName::Group(_)) => match members.get(1) {
                             Some(&(next, _)) => {
@@ -1146,6 +1158,12 @@ impl<'a> Builder<'a> {
                         name: member_key(first),
                     };
                     (value, 1)
+                }
+                Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Enum(_)) => {
+                    match enum_member(decl, first) {
+                        Some(member) => (member, 1),
+                        None => (self.not_a_value(file, span), members.len()),
+                    }
                 }
                 Some(Target::Decl { .. } | Target::Prelude(_)) => (self.expr(cx, root, VALUE), 0),
                 _ => (self.not_a_value(file, span), members.len()),
@@ -1215,16 +1233,11 @@ impl<'a> Builder<'a> {
 
     fn call(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr, args: &[ast::Arg]) -> Expr {
         let callee = self.callee(cx, callee);
-        // Only a plugin's action takes bare enum words (§16.3); std functions take none.
-        let pos = Pos {
-            word: matches!(callee, Callee::Plugin { .. }),
-            ..VALUE
-        };
         let args = args
             .iter()
             .map(|arg| Arg {
                 name: arg.name.as_ref().map(|name| name.name.clone()),
-                value: self.expr(cx, &arg.value, pos),
+                value: self.expr(cx, &arg.value, VALUE),
             })
             .collect();
         Expr::Call { callee, args }

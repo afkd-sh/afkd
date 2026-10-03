@@ -28,13 +28,13 @@
 //!   comments, so alignment never changes a line's layout. Operator chains and strings
 //!   never break.
 //! - **Short blocks.** A code block or settings body with one statement or setting, as
-//!   a struct with its fields, stays on one line when the author wrote it on one, it
-//!   holds no comment, and it fits; otherwise one per line.
+//!   a struct with its fields and an enum with its members, stays on one line when the
+//!   author wrote it on one, it holds no comment, and it fits; otherwise one per line.
 //! - **The two spellings.** A parameter default prints `name := value`, its type
 //!   dropped where the value's syntax or a constant of the same file gives exactly it
-//!   (a choice, an empty list, an int under `float`, or a type only the checker knows,
-//!   from another file or `env.*`, stays `name: T = value`); a quoted map key that is
-//!   an identifier, not a keyword, prints unquoted.
+//!   (an enum value, an empty list, an int under `float`, or a type only the checker
+//!   knows, from another file or `env.*`, stays `name: T = value`); a quoted map key
+//!   that is an identifier, not a keyword, prints unquoted.
 //! - **As written.** Numbers, `"…"` strings and `$` lines are copied from the source;
 //!   a backtick string moves with the line its opening fence is on, its content and
 //!   closing fence by the same amount, which keeps its value. Whatever follows one goes

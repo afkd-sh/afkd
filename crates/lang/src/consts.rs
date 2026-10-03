@@ -24,6 +24,9 @@
 //!   filesystems (§3.6). Maps iterate in byte-wise key order (§7.5).
 //! - **A struct literal's fields are the checker's.** One with a field missing, unknown
 //!   or set twice has no value, silently, so its error is reported once, by the checker.
+//! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
+//!   the string `staging`. Whether the member belongs to its enum is the checker's, so a
+//!   missing one has no value, silently.
 //! - **Expansion is bounded.** A top-level `for` iterates at most [`MAX_ITEMS`] items,
 //!   its nested `for`s' included, counted before a range is built; past that it is an
 //!   error and expands nothing.
@@ -916,6 +919,7 @@ impl<'p> Resolver<'p, '_> {
                 None
             }
             ExprKind::Name(name) => self.eval_name(cx, name, span),
+            ExprKind::EnumValue(member) => Some(Value::Str(member.name.clone())),
             ExprKind::List(items) => {
                 let items: Vec<Option<Value>> =
                     items.iter().map(|item| self.eval(cx, item)).collect();
@@ -1055,8 +1059,8 @@ impl<'p> Resolver<'p, '_> {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }
             DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
-            DeclValue::Struct(_) => {
-                self.push(cx.file, type_not_value(span, written));
+            DeclValue::Struct(_) | DeclValue::Enum(_) => {
+                self.push(cx.file, type_not_value(span, written, &decl.value));
                 None
             }
         }
@@ -1072,7 +1076,7 @@ impl<'p> Resolver<'p, '_> {
             }
             DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
             // Reported, and not declared.
-            DeclValue::Struct(_) => None,
+            DeclValue::Struct(_) | DeclValue::Enum(_) => None,
         }
     }
 
@@ -1116,6 +1120,15 @@ impl<'p> Resolver<'p, '_> {
                             return Ev::Failed;
                         };
                         match top.kind {
+                            TopKind::Decl(
+                                decl @ ast::Decl {
+                                    value: DeclValue::Enum(_),
+                                    ..
+                                },
+                            ) if members.len() > 1 => match enum_member(decl, members[1].0) {
+                                Some(value) => (value, 2),
+                                None => return Ev::Failed,
+                            },
                             TopKind::Decl(decl) => {
                                 let Some(value) = self.decl_value(cx, through(member), pkg, decl)
                                 else {
@@ -1164,6 +1177,17 @@ impl<'p> Resolver<'p, '_> {
                         return self.not_load_time(cx, through(member), &what).into();
                     }
                     Some(Target::Unknown) => return Ev::Failed,
+                    Some(Target::Decl {
+                        decl:
+                            decl @ ast::Decl {
+                                value: DeclValue::Enum(_),
+                                ..
+                            },
+                        ..
+                    }) => match enum_member(decl, member) {
+                        Some(value) => (value, 1),
+                        None => return Ev::Failed,
+                    },
                     Some(Target::Decl { .. } | Target::Prelude(_)) | None => {
                         let Some(value) = self.eval(cx, root) else {
                             return Ev::Failed;
@@ -1454,6 +1478,19 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
 }
 
 /// `result` wrapped by `wrap`, or an overflow of `wrap`'s kind.
+/// The value of `member` of enum `decl`, its name; `None` when the enum lacks it, which
+/// the checker reports.
+fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Value> {
+    let DeclValue::Enum(e) = &decl.value else {
+        return None;
+    };
+    let key = member_key(member);
+    e.members
+        .iter()
+        .any(|m| m.name.name == key)
+        .then_some(Value::Str(key))
+}
+
 fn checked(result: Option<i64>, wrap: fn(i64) -> Value) -> Result<Option<Value>, OpFault> {
     match result {
         Some(value) => Ok(Some(wrap(value))),

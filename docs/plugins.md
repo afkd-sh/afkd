@@ -389,7 +389,7 @@ import "@acme/kanban"
 develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: agent(kanban.fast) { … }
-kanban.move_to(card, "Review", at=top)   an action, returning a result
+kanban.move_to(card, "Review", at=.top)   an action, returning a result
 kanban.me                                a value
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
@@ -419,7 +419,7 @@ A `type` is one of:
 |---|---|
 | `int`, `float`, `bool`, `string` | a value of that type; a `float` crosses the wire as a JSON number, and its `default` is a TOML float, `1.5`, never `1` |
 | `duration` | a duration, `90s`; a `default` is written as a string, `"90s"` |
-| `enum` | one of `values`, written bare: `discuss_with anyone` |
+| `enum` | one of `values`, written bare in a setting, `discuss_with anyone`, and `.anyone` as an action's argument |
 | `list[T]` | `[ a, b ]` of `T`, a scalar or `enum` |
 | `map[T]` | `{ key: v }` of `T`, a scalar |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
@@ -430,7 +430,7 @@ type's name. A `default` must be a value of its type, and a key with one is neve
 `required`.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
-`~`: the caller writes `at=top`. A positional parameter is `required` or has a `default`,
+`~`: the caller writes `at=.top`. A positional parameter is `required` or has a `default`,
 the required ones come first, and every named-only one comes after them; a named-only one
 may be required, defaulted, or neither.
 
@@ -449,7 +449,7 @@ plugin's own id for the item, and `key`, afkd's claim key for it, both strings; 
 `[[handle.field]]` declares one more, which your plugin sends in the unit's
 [`fields`](#the-unit-you-hand-over). An action or withable that acts on an item takes its
 handle as its first parameter, positional and `required`, with no `default`:
-`kanban.move_to(card, "Review", at=top)` acts on the card passed, never on an implied
+`kanban.move_to(card, "Review", at=.top)` acts on the card passed, never on an implied
 current one, and passing another handle type is a load error.
 
 ### What install refuses
@@ -1014,9 +1014,9 @@ answers it.
   plugin as.
 - **`args` is an object keyed by parameter name**, bound by afkd against the manifest:
   positionals in declaration order, named ones by name, an absent parameter its default or
-  left out. A string or enum word is a JSON string, an `int` a number, a `bool` a bool, a
-  `duration` whole milliseconds, a `list` an array and a `map` an object — so `labels`,
-  written `labels=[ "triaged" ]`, is an array.
+  left out. A string or an enum value (`at=.top`) is a JSON string, the member's name, an
+  `int` a number, a `bool` a bool, a `duration` whole milliseconds, a `list` an array and a
+  `map` an object — so `labels`, written `labels=[ "triaged" ]`, is an array.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.
@@ -1152,7 +1152,7 @@ piped, and sends **one line**, in the same framing the trigger and worker protoc
 
 `name` is your install name, so one program installed twice can tell which it is running
 as. `settings` is your file **typed** by your manifest's `[config]`, the same table a
-proto 2 action's arguments cross by: a string or an enum word is a string, an int a
+proto 2 action's arguments cross by: a string or an enum value is a string, an int a
 number, a bool a bool, a duration its whole milliseconds, a list an array and a map an
 object. afkd fills in the default of every setting the file leaves out, and a setting with
 no default that the file leaves out is absent. A companion that declares no `[config]`

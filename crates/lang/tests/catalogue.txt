@@ -166,7 +166,7 @@ X :: 1m to 2m
 daemon.afkd:2:14: error: unexpected `|`
   ready := a | b
              ^
-  hint: `||` is logical or; a single `|` only separates a choice type's strings
+  hint: `||` is logical or
 == parser/expected ==
 daemon.afkd:1:9: error: expected an expression, found a line break
 X :: 1 +
@@ -246,11 +246,16 @@ daemon.afkd:1:30: error: struct fields have no defaults
 Repo :: struct { url: string = "x" }
                              ^^^^^
   hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
-== parser/interpolated_choice ==
-daemon.afkd:2:21: error: a choice is a plain string
-go :: proc(m: "a" | "#{X}") {
-                    ^^^^^^
-  hint: list the strings the type allows; they cannot interpolate
+== parser/set_of_strings_as_a_type ==
+daemon.afkd:1:22: error: a type is not a set of strings
+ship :: proc(target: "staging" | "Production — 本番") {
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: declare an enum and name it here: `Target :: enum { staging, production }`
+== parser/empty_enum ==
+daemon.afkd:1:11: error: an enum declares at least one member
+Target :: enum { }
+          ^^^^^^^^
+  hint: write its members: `Name :: enum { a, b }`
 == parser/lowercase_builtin_type ==
 daemon.afkd:1:15: error: unknown type `agent`
 go :: proc(a: agent) {
@@ -595,6 +600,12 @@ daemon.afkd:2:3: error: a struct is declared at the top level, not in a template
   Repo :: struct { url: string }
   ^^^^
   hint: move it out of the for: a struct is a type, and has one name
+== resolve/enum_member_twice ==
+daemon.afkd:4:3: error: member "staging" is declared twice
+  staging,
+  ^^^^^^^
+  note: the first is here (daemon.afkd:2)
+  hint: delete one
 == resolve/indexed_outside_for ==
 daemon.afkd:1:1: error: an indexed name is declared only inside a template for
 PORTS["api"] :: 8080
@@ -907,13 +918,12 @@ daemon.afkd:5:11: error: expected list[string], found string
           ^^^^^^^^^^^^^^^^^^^
   note: parameter cmds of run_all is declared here (daemon.afkd:1)
   hint: write [ "cargo test — 日本" ]
-== check/mismatch_choice ==
-daemon.afkd:5:8: error: expected "production" | "staging", found string
-  ship(name)
-       ^^^^
-  note: parameter target of ship is declared here (daemon.afkd:1)
-  note: "name" is a string, declared here (daemon.afkd:4)
-  hint: only a literal of the choice, or a value of the same or a narrower choice type, fits
+== check/mismatch_enum ==
+daemon.afkd:7:8: error: expected Target, found string
+  ship("staging")
+       ^^^^^^^^^
+  note: parameter target of ship is declared here (daemon.afkd:3)
+  hint: write .staging
 == check/mismatch_struct_from_map ==
 daemon.afkd:7:9: error: expected Repo, found map[string]
   build({ url: "/srv/リポ", branch: "main" })
@@ -1110,11 +1120,22 @@ daemon.afkd:2:12: error: a string that is only #{name} is name itself
   label := "#{name}"
            ^^^^^^^^^
   hint: write name
-== check/not_one_of_the_choice ==
-daemon.afkd:5:8: error: "canary" is not one of "production" | "staging"
-  ship("canary")
+== check/no_enum_member ==
+daemon.afkd:7:9: error: Target has no member "stagng"
+  ship(.stagng)
+        ^^^^^^
+  hint: did you mean .staging?
+== check/enum_value_without_its_type ==
+daemon.afkd:4:8: error: cannot tell which enum .staging belongs to
+  t := .staging
        ^^^^^^^^
-  hint: write one of "production" or "staging"
+  hint: write it in full: Target.staging
+== check/bare_enum_word ==
+daemon.afkd:4:42: error: unknown name "top"
+  kanban.move_to(card, "Review — 査読", at=top)
+                                           ^^^
+  note: an enum value is written with a leading dot
+  hint: write .top
 == check/cannot_interpolate ==
 daemon.afkd:2:12: error: cannot interpolate a list[string]
   $ echo #{xs}
@@ -1197,10 +1218,10 @@ daemon.afkd:2:11: error: fs.read is a function
           ^^^^^^^
   hint: call it: fs.read(…)
 == check/template_index_type ==
-daemon.afkd:4:17: error: the index of ROOTS[…] must be a string or an int, found list[int]
+daemon.afkd:4:17: error: the index of ROOTS[…] must be a string, an int or an enum value, found list[int]
   root := ROOTS[[ 1 ]]
                 ^^^^^
-  hint: index it with a string or an int
+  hint: index it with a string, an int or an enum value
 == check/cannot_index ==
 daemon.afkd:2:8: error: cannot index an int
   x := n[0]
@@ -1396,6 +1417,11 @@ daemon.afkd:5:12: error: priority has no value "urgent"
            ^^^^^^
   hint: write one of its words, such as priority low
   note: priority takes low, normal or high
+== settings/dotted_enum_word ==
+daemon.afkd:5:12: error: .high is written bare in a setting
+  priority .high
+           ^^^^^
+  hint: write priority high
 == settings/quoted_enum_word ==
 daemon.afkd:5:12: error: high is a bare word here
   priority "high"

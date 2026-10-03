@@ -23,7 +23,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 #[test]
 fn the_selfdev_fixture_resolves_clean() {
     // §24's tree: enum words (`effort high`, `network host`, `instances auto`,
-    // `at=top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.*` reads
+    // `at=.top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.*` reads
     // in constants, settings and interpolations.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
@@ -424,7 +424,7 @@ import "@test/kanban"
 
 develop :: service(kanban) {
   queue shared.develop
-  on_claim(run: afkd.Run, card: kanban.Card) { kanban.move_to("In Progress", at=top) }
+  on_claim(run: afkd.Run, card: kanban.Card) { kanban.move_to("In Progress", at=.top) }
 }
 "#,
         ),
@@ -841,7 +841,7 @@ import "shared"
 import "@test/kanban"
 import "@acme/kanban"
 
-develop :: service(kanban) { on_run(run: afkd.Run, card: kanban.Card) { kanban.move_to("Review", at=top) } }
+develop :: service(kanban) { on_run(run: afkd.Run, card: kanban.Card) { kanban.move_to("Review", at=.top) } }
 "#,
         ),
         (

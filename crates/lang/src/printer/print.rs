@@ -1,6 +1,6 @@
 //! The tree to text: each node as a [`Doc`], and the block printer that lays out the
-//! line-level items of a file, a template `for`, a settings body, a code block or a
-//! struct's fields.
+//! line-level items of a file, a template `for`, a settings body, a code block, a
+//! struct's fields or an enum's members.
 //!
 //! The block printer owns what sits between the line-level items: blank lines, at most
 //! one in a row, one between top-level declarations of different kinds and one around
@@ -26,10 +26,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::doc::{render, Doc, Fence, Shift, INDENT};
 use crate::ast::{
-    Arg, Block, Body, Comment, Decl, DeclName, DeclValue, DefKind, Else, Expr, ExprKind, FieldDecl,
-    File, ForHead, ForIter, ForStmt, IfStmt, Import, Item, MapEntry, Member, ParallelBody, Param,
-    QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StructDecl,
-    TemplateFor, Trivia, Type, TypeKind,
+    Arg, Block, Body, Comment, Decl, DeclName, DeclValue, DefKind, Else, EnumDecl, Expr, ExprKind,
+    FieldDecl, File, ForHead, ForIter, ForStmt, IfStmt, Import, Item, MapEntry, Member,
+    ParallelBody, Param, QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit,
+    StructDecl, TemplateFor, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::lex;
@@ -75,6 +75,7 @@ fn finish(src: &str, sections: Vec<String>) -> String {
 enum ItemKind {
     Const,
     Struct,
+    Enum,
     Proc,
     Def(DefKind),
     For,
@@ -86,6 +87,7 @@ fn item_kind(item: &Item) -> ItemKind {
         Item::Decl(decl) => match &decl.value {
             DeclValue::Const(_) => ItemKind::Const,
             DeclValue::Struct(_) => ItemKind::Struct,
+            DeclValue::Enum(_) => ItemKind::Enum,
             DeclValue::Proc(_) => ItemKind::Proc,
             DeclValue::Def(def) => ItemKind::Def(def.kind),
         },
@@ -412,6 +414,11 @@ impl<'s> Printer<'s> {
                 Doc::text(" :: struct "),
                 self.struct_decl(decl),
             ])),
+            DeclValue::Enum(decl) => Code::new(Doc::Concat(vec![
+                name,
+                Doc::text(" :: enum "),
+                self.enum_decl(decl),
+            ])),
         }
     }
 
@@ -446,6 +453,35 @@ impl<'s> Printer<'s> {
                 let blank = if i == 0 { 0 } else { first_gap(&field.trivia) };
                 self.entry(indent, field.span, &field.trivia, blank, |p| {
                     Code::new(Doc::text(format!("{},", p.field_decl(field))))
+                })
+            })
+            .collect();
+        self.braces(self.lines(entries, &decl.end, indent))
+    }
+
+    /// An enum's members: on one line when it was written on a quiet line, else one
+    /// `member,` per line, as a struct's fields are.
+    fn enum_decl(&mut self, decl: &EnumDecl) -> Doc {
+        if self.quiet_line(decl.span) {
+            let members = decl
+                .members
+                .iter()
+                .map(|member| ListItem {
+                    doc: Doc::text(&member.name.name),
+                    trailing: Vec::new(),
+                })
+                .collect();
+            return comma_group("{", "}", "{ }", members, true);
+        }
+        let indent = self.indent + INDENT;
+        let entries = decl
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, member)| {
+                let blank = if i == 0 { 0 } else { first_gap(&member.trivia) };
+                self.entry(indent, member.name.span, &member.trivia, blank, |_| {
+                    Code::new(Doc::text(format!("{},", member.name.name)))
                 })
             })
             .collect();
@@ -728,11 +764,8 @@ impl<'s> Printer<'s> {
             TypeKind::Duration => "duration".into(),
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
-            TypeKind::Choice(choices) => {
-                let choices: Vec<&str> = choices.iter().map(|c| self.slice(c.span)).collect();
-                choices.join(" | ")
-            }
             TypeKind::Named(name) => qname(name),
+            TypeKind::Error => self.slice(ty.span).to_string(),
         }
     }
 
@@ -752,6 +785,7 @@ impl<'s> Printer<'s> {
             ExprKind::Bool(value) => Doc::text(value.to_string()),
             ExprKind::SelfRef => Doc::text("self"),
             ExprKind::Name(name) => Doc::text(name),
+            ExprKind::EnumValue(member) => Doc::text(format!(".{}", member.name)),
             ExprKind::List(items) => {
                 let items = items
                     .iter()

@@ -3529,7 +3529,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         &kanban(
             "import \"@test/kanban\"",
             r#"  on_claim(run: afkd.Run, card: kanban.Card) {
-    kanban.move_to("In Progress — 進行中 ✓", at=top)
+    kanban.move_to("In Progress — 進行中 ✓", at=.top)
     kanban.add_member(kanban.me)
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
     if !r.ok {
@@ -3573,6 +3573,77 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
     assert_eq!(
         h.commands.seen(),
         ["echo 'board is read-only — 読み取り専用' '1500ms'"]
+    );
+}
+
+#[test]
+fn enum_values_run_as_their_members_names() {
+    // The card's program (lang-v2 §5.2): a `.member` argument and return, a typed local
+    // compared with `==` and `!=`, interpolated, a map key read, tested with `in` and
+    // deleted, and a plugin's `at=.bottom`. Each is its member's name at run time.
+    let decls = r#"import "@test/kanban"
+
+Target :: enum { staging, production }
+
+ship :: proc(target: Target) {
+  if target == .production {
+    $ deploy --prod
+  }
+  $ deploy --target #{target}
+}
+
+pick :: proc(urgent: bool) -> Target {
+  if urgent {
+    return .production
+  }
+  return Target.staging
+}"#;
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        &kanban(
+            decls,
+            r#"  on_claim(run: afkd.Run, card: kanban.Card) {
+    ship(.staging)
+    t := pick(true)
+    ship(t)
+    $ echo shipped to #{t} — 出荷
+    counts := { staging: 1, production: 2 }
+    if t in counts {
+      $ echo count #{counts[t]}
+    }
+    delete_key(counts, t)
+    if !(t in counts) && t != .staging {
+      $ echo gone
+    }
+    kanban.move_to("Review — 着地", at=.bottom)
+  }"#,
+        ),
+    )]);
+    let plugin = RecordingActions::refusing("comment", "unused");
+    let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "deploy --target 'staging'",
+            "deploy --prod",
+            "deploy --target 'production'",
+            "echo shipped to 'production' — 出荷",
+            "echo count '2'",
+            "echo gone",
+        ]
+    );
+    let text = |t: &str| Value::Str(t.into());
+    assert_eq!(
+        plugin.calls(),
+        [(
+            "@test/kanban".to_string(),
+            "move_to".to_string(),
+            vec![
+                (None, text("Review — 着地")),
+                (Some("at".into()), text("bottom")),
+            ],
+        )]
     );
 }
 

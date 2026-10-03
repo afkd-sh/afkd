@@ -65,7 +65,13 @@ retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) ->
 }
 names  :: proc() -> list[string] { return [ ] }
 pick   :: proc(a: afkd.Agent, b: afkd.Agent, m: map[list[int]]) -> afkd.Agent { return b }
-gate   :: proc(target: "staging" | "production") -> "ok" | "no" { return "ok" }
+Target :: enum { staging, production }
+Verdict :: enum {
+  ok,   // shipped
+  // a critic said no
+  no,
+}
+gate   :: proc(target: Target) -> Verdict { return .ok }
 task   :: proc(run: afkd.Run, pr: kanban.Pull_Request) { }
 for repo, hook in repos {
   hooks[repo] :: service(webhook) {
@@ -104,8 +110,10 @@ names :: proc() -> list[string]
   return []
 pick :: proc(a: afkd.Agent, b: afkd.Agent, m: map[list[int]]) -> afkd.Agent
   return b
-gate :: proc(target: "staging" | "production") -> "ok" | "no"
-  return "ok"
+Target :: enum { staging, production }
+Verdict :: enum { ok, no }
+gate :: proc(target: Target) -> Verdict
+  return .ok
 task :: proc(run: afkd.Run, pr: kanban.Pull_Request)
 for repo, hook in repos
   hooks[repo] :: service(webhook)
@@ -184,7 +192,7 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
     // is still a value.
     let src = r##"s :: service(kanban) {
   on_claim(run, card: kanban.Card) {
-    kanban.move_to(card, "進行中 🚧", at=top)
+    kanban.move_to(card, "進行中 🚧", at=.top)
   }
   on_done(_, card, outcome: afkd.Outcome) { kanban.comment(card, "#{outcome.duration}") }
   on_run() { }
@@ -204,7 +212,7 @@ t :: proc(run: afkd.Run, request: afkd.Webhook_Request) -> list[kanban.Card] { f
         src,
         r##"s :: service(kanban)
   on_claim(run, card: kanban.Card)
-    kanban.move_to(card, "進行中 🚧", at=top)
+    kanban.move_to(card, "進行中 🚧", at=.top)
   on_done(_, card, outcome: afkd.Outcome)
     kanban.comment(card, "#{outcome.duration}")
   on_run()
@@ -231,7 +239,7 @@ t :: proc(run: afkd.Run, request: afkd.Webhook_Request) -> list[kanban.Card]
     assert_eq!(text(slot.params_span), "(run, card: kanban.Card)");
     assert_eq!(text(slot.params[1].span), "card: kanban.Card");
     assert!(text(slot.span).starts_with("(run, card: kanban.Card) {\n"));
-    assert!(text(slot.span).ends_with("🚧\", at=top)\n  }"));
+    assert!(text(slot.span).ends_with("🚧\", at=.top)\n  }"));
 }
 
 #[test]

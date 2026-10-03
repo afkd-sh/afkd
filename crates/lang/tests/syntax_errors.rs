@@ -603,12 +603,31 @@ p :: proc(a, b: int) { }
   hint: write `a: T`, `a := default` or `a: T = default`
 "##,
     );
+    // A set of strings is not a type: the hint is the enum to declare, named after the
+    // parameter, field or proc, each string a member spelled in lower_snake. One that
+    // interpolates or spells no name is left out.
     assert_diagnostics(
         "p :: proc() -> \"a\" | \"#{b}\" { }\n",
-        r##"kanban/kanban.afkd:1:22: error: a choice is a plain string
+        r##"kanban/kanban.afkd:1:16: error: a type is not a set of strings
 p :: proc() -> "a" | "#{b}" { }
-                     ^^^^^^
-  hint: list the strings the type allows; they cannot interpolate
+               ^^^^^^^^^^^^
+  hint: declare an enum and name it here: `P :: enum { a }`
+"##,
+    );
+    assert_diagnostics(
+        "ship :: proc(deployTarget: \"staging\" | \"Production — 本番\" | \"qa-1\" | \"STAGING\") { }\n",
+        r##"kanban/kanban.afkd:1:28: error: a type is not a set of strings
+ship :: proc(deployTarget: "staging" | "Production — 本番" | "qa-1" | "STAGING") { }
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: declare an enum and name it here: `Deploy_Target :: enum { staging, production, qa_1 }`
+"##,
+    );
+    assert_diagnostics(
+        "X :: struct { tags: list[\"日本\" | \"—\"] }\n",
+        r##"kanban/kanban.afkd:1:26: error: a type is not a set of strings
+X :: struct { tags: list["日本" | "—"] }
+                         ^^^^^^^^^^^^
+  hint: declare an enum and name it here: `Tags :: enum { … }`
 "##,
     );
     assert_diagnostics(
@@ -862,7 +881,7 @@ fn a_single_pipe_is_not_logical_or() {
         r##"kanban/kanban.afkd:2:14: error: unexpected `|`
   ready := a | b
              ^
-  hint: `||` is logical or; a single `|` only separates a choice type's strings
+  hint: `||` is logical or
 "##,
     );
 }

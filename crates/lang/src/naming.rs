@@ -2,19 +2,19 @@
 //! name is written in its case.
 //!
 //! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct
-//!   here, and a plugin's handle type where the app reads its manifest.
+//!   or an enum here, and a plugin's handle type where the app reads its manifest.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`, a templated `PORTS[k]` too.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (templated ones
-//!   too), parameters, locals, loop variables, struct fields and plugin `as` names. A
-//!   package's name is its directory's, which the loader checks with
+//!   too), parameters, locals, loop variables, struct fields, enum members and plugin
+//!   `as` names. A package's name is its directory's, which the loader checks with
 //!   [`is_package_name`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
 //! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
-//! Map keys, template index values, enum words, kinds, named arguments and struct
-//! literal fields are data or someone else's vocabulary, and are never looked at:
-//! [`check`] walks declarations and statements, never expressions. `_` and reserved
-//! words are the resolver's to report, so they are skipped here.
+//! Map keys, template index values, afkd's and plugins' enum words, kinds, named
+//! arguments and struct literal fields are data or someone else's vocabulary, and are
+//! never looked at: [`check`] walks declarations and statements, never expressions. `_`
+//! and reserved words are the resolver's to report, so they are skipped here.
 
 use crate::ast::{
     Block, Body, DeclValue, Else, File, ForHead, ForStmt, Ident, IfStmt, ImportKind, Item,
@@ -132,6 +132,21 @@ fn item_names(diags: &mut Vec<Diagnostic>, item: &Item) {
                     misnamed(diags, ident, "struct", Case::Ada);
                     for field in &decl.fields {
                         misnamed(diags, &field.name, "field", Case::Lower);
+                    }
+                }
+                DeclValue::Enum(decl) => {
+                    misnamed(diags, ident, "enum", Case::Ada);
+                    for (i, member) in decl.members.iter().enumerate() {
+                        // One differing only in case from an earlier one is the
+                        // resolver's, whose hint is to rename one, not to recase it.
+                        let name = &member.name.name;
+                        let earlier = &decl.members[..i];
+                        if !earlier
+                            .iter()
+                            .any(|m| m.name.name.eq_ignore_ascii_case(name))
+                        {
+                            misnamed(diags, &member.name, "enum member", Case::Lower);
+                        }
                     }
                 }
                 DeclValue::Proc(proc) => {

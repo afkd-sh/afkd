@@ -221,13 +221,6 @@ impl Evaluator<'_, '_> {
                     return Err(frame.fault("only a proc or a function can be called"))
                 }
             },
-            // The checker admits a bare word only as a plugin action's argument, which
-            // `plugin_action` reads without evaluating it.
-            Expr::Word(word) => {
-                return Err(frame.fault(format!(
-                    "the word `{word}` is only a plugin action's argument (lang-v2 §16.3)"
-                )))
-            }
             Expr::PluginValue { install, name } => {
                 let value = ctx
                     .actions
@@ -260,8 +253,8 @@ impl Evaluator<'_, '_> {
 
     /// `install.action(args)` (§16.3), sent over the context's trigger child when it
     /// serves `install`, and to a child of its own through the per-call seam otherwise:
-    /// each argument evaluated to data, a bare enum word as its text, and the plugin's
-    /// answer an `afkd.Result`, carried with `code` 0 when ok and -1 otherwise.
+    /// each argument evaluated to data, an enum value as its member's name, and the
+    /// plugin's answer an `afkd.Result`, carried with `code` 0 when ok and -1 otherwise.
     fn plugin_action(
         &self,
         frame: &mut Frame,
@@ -272,18 +265,13 @@ impl Evaluator<'_, '_> {
     ) -> Result<Val, Fault> {
         let mut values = Vec::with_capacity(args.len());
         for arg in args {
-            let value = match &arg.value {
-                Expr::Word(word) => Value::Str(word.clone()),
-                expr => {
-                    let value = self.eval(frame, expr, ctx)?;
-                    value.to_data().ok_or_else(|| {
-                        frame.fault(format!(
-                            "{install}.{action}: {} is not a value a plugin takes",
-                            value.describe()
-                        ))
-                    })?
-                }
-            };
+            let value = self.eval(frame, &arg.value, ctx)?;
+            let value = value.to_data().ok_or_else(|| {
+                frame.fault(format!(
+                    "{install}.{action}: {} is not a value a plugin takes",
+                    value.describe()
+                ))
+            })?;
             values.push((arg.name.clone(), value));
         }
         let end = if ctx.actions.serves(install) {

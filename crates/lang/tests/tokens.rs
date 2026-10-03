@@ -7,7 +7,8 @@ use proptest::prelude::*;
 
 /// A file that holds every token kind the lexer produces for well-formed input: each
 /// operator and bracket, every literal form, both comment kinds, a `#!` line, a `$`
-/// line, and interpolation in a string, a `$` line and a backtick string.
+/// line, and interpolation in a string, a `$` line and a backtick string. The `|` is
+/// one the parser reports; the lexer still reads it.
 const EVERY_KIND: &str = r##"#!/usr/bin/env afkd
 import "kanban/tools"
 
@@ -15,9 +16,9 @@ import "kanban/tools"
 /* a /* nested */ block */
 LIMIT :: 1_000
 poll :: 500ms to 4h
-gate :: proc(phase: string, ~build: string = "b", tries := 3) -> "ok" | "no" {
+gate :: proc(phase: string, ~build: string = "b", tries := 3) -> Verdict {
   x := tries * 2 / 1 + 1 - 1_000.25
-  x += 1; x -= 1
+  x += 1; x -= 1 | 1
   for i in 0..<3 {
     if !(x == i) && x != 1 || x < 2 || x <= 3 || x > 4 || x >= 5 {
       break
@@ -77,13 +78,9 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 8:60 Int(3) "3"
 8:61 RParen ")"
 8:63 Arrow "->"
-8:66 Str "\"ok\""
-  text "ok"
-8:71 Pipe "|"
-8:73 Str "\"no\""
-  text "no"
-8:78 LBrace "{"
-8:79 Newline "\n"
+8:66 Ident(Verdict) "Verdict"
+8:74 LBrace "{"
+8:75 Newline "\n"
 9:3 Ident(x) "x"
 9:5 ColonEq ":="
 9:8 Ident(tries) "tries"
@@ -103,7 +100,9 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 10:11 Ident(x) "x"
 10:13 MinusEq "-="
 10:16 Int(1) "1"
-10:17 Newline "\n"
+10:18 Pipe "|"
+10:20 Int(1) "1"
+10:21 Newline "\n"
 11:3 Kw(for) "for"
 11:7 Ident(i) "i"
 11:9 Kw(in) "in"

@@ -386,9 +386,14 @@ fn cases() -> Vec<Case> {
             "Repo :: struct { url: string = \"x\" }\n",
         ),
         main_case(
-            "parser/interpolated_choice",
-            "a choice is a plain string",
-            "X :: \"b\"\ngo :: proc(m: \"a\" | \"#{X}\") {\n}\n",
+            "parser/set_of_strings_as_a_type",
+            "a type is not a set of strings",
+            "ship :: proc(target: \"staging\" | \"Production — 本番\") {\n}\n",
+        ),
+        main_case(
+            "parser/empty_enum",
+            "an enum declares at least one member",
+            "Target :: enum { }\n",
         ),
         main_case(
             "parser/lowercase_builtin_type",
@@ -748,6 +753,11 @@ fn cases() -> Vec<Case> {
             "for k in [\"a\"] {\n  Repo :: struct { url: string }\n}\n",
         ),
         main_case(
+            "resolve/enum_member_twice",
+            "member \"staging\" is declared twice",
+            "Target :: enum {\n  staging,\n  production,\n  staging,\n}\n",
+        ),
+        main_case(
             "resolve/indexed_outside_for",
             "an indexed name is declared only inside",
             "PORTS[\"api\"] :: 8080\n",
@@ -1071,9 +1081,9 @@ fn cases() -> Vec<Case> {
             "run_all :: proc(cmds: list[string]) {\n}\n\ngo :: proc() {\n  run_all(\"cargo test — 日本\")\n}\n",
         ),
         main_case(
-            "check/mismatch_choice",
-            "expected \"production\" | \"staging\", found string",
-            "ship :: proc(target: \"staging\" | \"production\") {\n}\n\ngo :: proc(name: string) {\n  ship(name)\n}\n",
+            "check/mismatch_enum",
+            "expected Target, found string",
+            "Target :: enum { staging, production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(\"staging\")\n}\n",
         ),
         main_case(
             "check/mismatch_struct_from_map",
@@ -1269,10 +1279,21 @@ fn cases() -> Vec<Case> {
             "go :: proc(name: string) {\n  label := \"#{name}\"\n}\n",
         ),
         main_case(
-            "check/not_one_of_the_choice",
-            "is not one of",
-            "ship :: proc(target: \"staging\" | \"production\") {\n}\n\ngo :: proc() {\n  ship(\"canary\")\n}\n",
+            "check/no_enum_member",
+            "Target has no member \"stagng\"",
+            "Target :: enum { staging, production }\n\nship :: proc(target: Target) {\n}\n\ngo :: proc() {\n  ship(.stagng)\n}\n",
         ),
+        main_case(
+            "check/enum_value_without_its_type",
+            "cannot tell which enum .staging belongs to",
+            "Target :: enum { staging, production }\n\ngo :: proc() {\n  t := .staging\n}\n",
+        ),
+        main_case(
+            "check/bare_enum_word",
+            "unknown name \"top\"",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  kanban.move_to(card, \"Review — 査読\", at=top)\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
         main_case(
             "check/cannot_interpolate",
             "cannot interpolate a list[string]",
@@ -1355,7 +1376,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/template_index_type",
-            "the index of ROOTS[…] must be a string or an int",
+            "the index of ROOTS[…] must be a string, an int or an enum value",
             "for r in [ \"blog\" ] { ROOTS[r] :: \"/srv/#{r}\" }\n\ngo :: proc() {\n  root := ROOTS[[ 1 ]]\n}\n",
         ),
         main_case(
@@ -1557,6 +1578,11 @@ fn cases() -> Vec<Case> {
             "settings/enum_has_no_value",
             "priority has no value \"urgent\"",
             "heavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
+        ),
+        main_case(
+            "settings/dotted_enum_word",
+            ".high is written bare in a setting",
+            "heavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority .high\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_enum_word",
@@ -1944,7 +1970,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 267;
+const SITES: usize = 272;
 
 #[test]
 fn the_catalogue_covers_every_site() {

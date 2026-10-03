@@ -3,10 +3,10 @@
 //! leaves to it (§8.1, §2.6):
 //! - a parameter default prints as `name := value`, so `name: T = value` loses its type,
 //!   when the value's own syntax, or a constant declared at the top level of the same
-//!   file, gives exactly `T`. An annotation that says more than the value stays: a
-//!   choice, an empty list or map, an int under `float`, or a type only the checker
-//!   knows (a constant of another file, `env.*`), which one file does not have. A
-//!   `name := value` is never given a type;
+//!   file, gives exactly `T`. An annotation that says more than the value stays: an
+//!   enum's `.member` or `Name.member` default, an empty list or map, an int under
+//!   `float`, or a type only the checker knows (a constant of another file, `env.*`),
+//!   which one file does not have. A `name := value` is never given a type;
 //! - a quoted map key that is a plain identifier prints unquoted. A keyword is not one:
 //!   it lexes as the keyword, which no map key may be.
 //!
@@ -78,7 +78,7 @@ impl Canon {
                         }
                         self.block(&mut proc.body);
                     }
-                    DeclValue::Struct(_) => {}
+                    DeclValue::Struct(_) | DeclValue::Enum(_) => {}
                 }
             }
             Item::For(tfor) => {
@@ -219,6 +219,7 @@ impl Canon {
             | ExprKind::Bool(_)
             | ExprKind::SelfRef
             | ExprKind::Name(_)
+            | ExprKind::EnumValue(_)
             | ExprKind::Error => {}
         }
     }

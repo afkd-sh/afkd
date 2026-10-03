@@ -613,7 +613,7 @@ fn lits_in_item(item: &Item, out: &mut Vec<StrLit>) {
             DeclValue::Const(value) => lits_in_expr(value, out),
             DeclValue::Def(def) => def.body.iter().for_each(|b| lits_in_body(b, out)),
             DeclValue::Proc(proc) => lits_in_block(&proc.body, out),
-            DeclValue::Struct(_) => {}
+            DeclValue::Struct(_) | DeclValue::Enum(_) => {}
         },
         Item::For(tfor) => tfor.items.iter().for_each(|i| lits_in_item(i, out)),
         Item::Daemon(daemon) => lits_in_body(&daemon.body, out),

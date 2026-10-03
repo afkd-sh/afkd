@@ -107,6 +107,14 @@ fn item(it: &mut Item) {
                         }
                     }
                 }
+                DeclValue::Enum(decl) => {
+                    clear(&mut decl.span);
+                    decl.end = Trivia::NONE;
+                    for member in &mut decl.members {
+                        ident(&mut member.name);
+                        member.trivia = Trivia::NONE;
+                    }
+                }
             }
         }
         Item::For(tfor) => {
@@ -231,6 +239,7 @@ fn expr(e: &mut Expr) {
     e.trivia = Trivia::NONE;
     match &mut e.kind {
         ExprKind::Str(lit) => string(lit),
+        ExprKind::EnumValue(member) => ident(member),
         ExprKind::List(items) => items.iter_mut().for_each(expr),
         ExprKind::Map(entries) => {
             for entry in entries {
@@ -307,9 +316,9 @@ fn ty(t: &mut Type) {
     clear(&mut t.span);
     match &mut t.kind {
         TypeKind::List(item) | TypeKind::Map(item) => ty(item),
-        TypeKind::Choice(choices) => choices.iter_mut().for_each(|c| clear(&mut c.span)),
         TypeKind::Named(name) => qname(name),
-        TypeKind::Int
+        TypeKind::Error
+        | TypeKind::Int
         | TypeKind::Float
         | TypeKind::Bool
         | TypeKind::String

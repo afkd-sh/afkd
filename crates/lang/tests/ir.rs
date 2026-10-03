@@ -350,8 +350,8 @@ groom :: service(kanban) {
   pick_from "Discussion"
 
   on_claim(_: afkd.Run, card: kanban.Card) {
-    kanban.move_to(card, "In Progress", at=top)
-    kanban.move_to(card, "In Progress", at="top")
+    kanban.move_to(card, "In Progress", at=.top)
+    kanban.move_to(card, "In Progress", at=.bottom)
   }
   on_run(run: afkd.Run, card: kanban.Card) {
     label := env.AFKD_LABEL ?? "ラベル"
@@ -398,8 +398,9 @@ groom :: service(kanban) {
     };
     assert_eq!(slot_params, &[None, Some("card".to_string())]);
     let claim = slot(groom, "on_claim");
-    assert_eq!(claim[0].kind, move_to(Expr::Word("top".into())));
-    assert_eq!(claim[1].kind, move_to(Expr::Value(text("top"))));
+    // An enum value is its member's name.
+    assert_eq!(claim[0].kind, move_to(Expr::Value(text("top"))));
+    assert_eq!(claim[1].kind, move_to(Expr::Value(text("bottom"))));
 
     let body = slot(groom, "on_run");
     let coalesce = |lhs: Expr, rhs: &str| Expr::Binary {

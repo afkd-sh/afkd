@@ -145,6 +145,8 @@ pub enum DeclValue {
     Proc(Proc),
     /// A struct type: `struct { field: type, … }` (lang-v2 §5.8).
     Struct(StructDecl),
+    /// An enum type: `enum { member, … }` (lang-v2 §5.2).
+    Enum(EnumDecl),
 }
 
 impl DeclValue {
@@ -155,6 +157,7 @@ impl DeclValue {
             DeclValue::Def(def) => def.span,
             DeclValue::Proc(proc) => proc.span,
             DeclValue::Struct(decl) => decl.span,
+            DeclValue::Enum(decl) => decl.span,
         }
     }
 }
@@ -223,6 +226,26 @@ pub struct FieldDecl {
     pub trivia: Trivia,
 }
 
+/// `enum { member, … }` (lang-v2 §5.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumDecl {
+    /// The members, in order; the parser reports an empty list.
+    pub members: Vec<EnumMember>,
+    /// From `enum` to the closing `}`.
+    pub span: Span,
+    /// The comments and blank lines before its closing `}`.
+    pub end: Trivia,
+}
+
+/// One member of an enum.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnumMember {
+    /// The member's name.
+    pub name: Ident,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
+}
+
 /// `proc(params) -> T { body }` (lang-v2 §8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
@@ -280,21 +303,12 @@ pub enum TypeKind {
     List(Box<Type>),
     /// `map[T]`
     Map(Box<Type>),
-    /// `"a" | "b"`, at least one string.
-    Choice(Vec<Choice>),
     /// A named type: a built-in type such as `afkd.Run` or `afkd.Agent`, a plugin's
-    /// handle type such as `kanban.Card`, or a user struct, bare (`Repo`) or of another
-    /// package (`shared.Repo`). The resolver judges the name.
+    /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
+    /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
-}
-
-/// One string of a choice type.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Choice {
-    /// The string's text.
-    pub value: String,
-    /// The string's span, quotes included.
-    pub span: Span,
+    /// Stands in for a type that could not be read; the error is already reported.
+    Error,
 }
 
 /// A top-level `for` whose body holds only declarations (lang-v2 §4.4).
@@ -628,7 +642,7 @@ pub enum ExprKind {
     Bool(bool),
     /// `self`.
     SelfRef,
-    /// A name: a local, constant, definition, namespace or bare enum word.
+    /// A name: a local, constant, definition or namespace.
     Name(String),
     /// `[ a, b ]`.
     List(Vec<Expr>),
@@ -641,6 +655,9 @@ pub enum ExprKind {
         /// The fields, in source order.
         fields: Vec<FieldInit>,
     },
+    /// `.member`, an enum value whose type its context gives (lang-v2 §5.2). The
+    /// expression's span covers the dot, the ident's the name.
+    EnumValue(Ident),
     /// `( expr )`, kept so the tree records the grouping as written.
     Paren(Box<Expr>),
     /// `-x` or `!x`.
@@ -910,8 +927,8 @@ pub struct Comment {
 ///   trails the statement, `} // why` the `if` whose block it closes;
 /// - one on a line of its own **leads** the outermost node starting at the next token,
 ///   so one right after an opener, `if x { // why`, leads the first statement;
-/// - one before a closing `}` of a [`Body`], [`Block`], [`StructDecl`] or
-///   [`TemplateFor`], or before the end of the file, leads that `end`;
+/// - one before a closing `}` of a [`Body`], [`Block`], [`StructDecl`],
+///   [`EnumDecl`] or [`TemplateFor`], or before the end of the file, leads that `end`;
 /// - one before any other closer, a `]`, a `)` or a map or struct literal's `}`,
 ///   trails the last item;
 /// - anything else, such as a comment before an operator, trails the innermost node
