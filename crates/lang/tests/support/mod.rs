@@ -192,11 +192,12 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
         }
         DeclValue::Proc(proc) => {
             let params: Vec<String> = proc.params.iter().map(param).collect();
-            let ret = proc
-                .ret
-                .as_ref()
-                .map(|t| format!(" -> {}", ty(t)))
-                .unwrap_or_default();
+            let rets: Vec<String> = proc.rets.iter().map(ty).collect();
+            let ret = match rets.as_slice() {
+                [] => String::new(),
+                [one] => format!(" -> {one}"),
+                _ => format!(" -> ({})", rets.join(", ")),
+            };
             line(
                 out,
                 depth,
@@ -270,11 +271,27 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         StmtKind::Let { name, value } => {
             line(out, depth, &format!("{} := {}", name.name, expr(value)));
         }
+        StmtKind::LetMany { names, value } => {
+            let names: Vec<&str> = names.iter().map(|n| n.name.as_str()).collect();
+            line(
+                out,
+                depth,
+                &format!("{} := {}", names.join(", "), expr(value)),
+            );
+        }
         StmtKind::Assign { target, op, value } => line(
             out,
             depth,
             &format!("{} {} {}", expr(target), op.as_str(), expr(value)),
         ),
+        StmtKind::AssignMany { targets, value } => {
+            let targets: Vec<String> = targets.iter().map(expr).collect();
+            line(
+                out,
+                depth,
+                &format!("{} = {}", targets.join(", "), expr(value)),
+            );
+        }
         StmtKind::If(stmt) => dump_if(stmt, "if", depth, out),
         StmtKind::For(stmt) => dump_for(stmt, "", depth, out),
         StmtKind::Parallel { max, body } => {
@@ -294,8 +311,11 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
             line(out, depth, &format!("with {}", expr(scope)));
             dump_stmts(body, depth + 1, out);
         }
-        StmtKind::Return(None) => line(out, depth, "return"),
-        StmtKind::Return(Some(value)) => line(out, depth, &format!("return {}", expr(value))),
+        StmtKind::Return(values) if values.is_empty() => line(out, depth, "return"),
+        StmtKind::Return(values) => {
+            let values: Vec<String> = values.iter().map(expr).collect();
+            line(out, depth, &format!("return {}", values.join(", ")));
+        }
         StmtKind::Break => line(out, depth, "break"),
         StmtKind::Fail(None) => line(out, depth, "fail"),
         StmtKind::Fail(Some(reason)) => line(out, depth, &format!("fail {}", string(reason))),
@@ -746,11 +766,22 @@ fn hold_block<'a>(block: &'a Block, out: &mut Vec<Holder<'a>>) {
 fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
     hold(out, stmt.span, Held::Node, &stmt.trivia);
     match &stmt.kind {
-        StmtKind::Let { value, .. } | StmtKind::Expr(value) | StmtKind::Return(Some(value)) => {
+        StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } | StmtKind::Expr(value) => {
             hold_expr(value, out);
+        }
+        StmtKind::Return(values) => {
+            for value in values {
+                hold_expr(value, out);
+            }
         }
         StmtKind::Assign { target, value, .. } => {
             hold_expr(target, out);
+            hold_expr(value, out);
+        }
+        StmtKind::AssignMany { targets, value } => {
+            for target in targets {
+                hold_expr(target, out);
+            }
             hold_expr(value, out);
         }
         StmtKind::If(stmt) => hold_if(stmt, out),
@@ -769,7 +800,7 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
             hold_block(body, out);
         }
         StmtKind::Block(block) => hold_block(block, out),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
+        StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
     }
 }
 

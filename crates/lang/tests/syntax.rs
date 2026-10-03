@@ -368,6 +368,42 @@ return (reply.ok && (reply.text == "yes"))"##,
 }
 
 #[test]
+fn several_return_values_and_destructurings() {
+    assert_tree(
+        r#"split :: proc(s: string) -> (string, list[int]) {
+  head, _ := split(s)
+  m.k, xs[i], _ = (split(s))
+  _ = sh("cargo fmt --check")
+  return "日本 x", [ 1, 2 ]
+}
+"#,
+        r#"split :: proc(s: string) -> (string, list[int])
+  head, _ := split(s)
+  m.k, xs[i], _ = (split(s))
+  _ = sh("cargo fmt --check")
+  return "日本 x", [1, 2]
+"#,
+    );
+    // One type in parentheses is the one-value form, multi-line with its trailing `,`.
+    let one = |src: &str| match &parse(src).file.items[0] {
+        Item::Decl(decl) => decl.value.clone(),
+        _ => panic!("a declaration"),
+    };
+    let (DeclValue::Proc(paren), DeclValue::Proc(bare)) = (
+        one("f :: proc() -> (int) {\n  return 1\n}\n"),
+        one("f :: proc() -> int {\n  return 1\n}\n"),
+    ) else {
+        panic!("two procs")
+    };
+    assert_eq!(paren.rets.len(), 1);
+    assert_eq!(paren.rets[0].kind, bare.rets[0].kind);
+    assert_tree(
+        "f :: proc() -> (\n  string,\n  int,\n) {\n  return \"\", 0\n}\n",
+        "f :: proc() -> (string, int)\n  return \"\", 0\n",
+    );
+}
+
+#[test]
 fn precedence_follows_the_table() {
     // `!` binds tighter than comparison, as in C.
     assert_expr("!a == b", "((!a) == b)");
@@ -490,7 +526,7 @@ develop :: service(kanban) {
     };
     assert_eq!(text(proc.params[1].span), "~pause: duration = 5s");
     assert_eq!(text(proc.params[1].ty.as_ref().unwrap().span), "duration");
-    assert_eq!(text(proc.ret.as_ref().unwrap().span), "bool");
+    assert_eq!(text(proc.rets[0].span), "bool");
     let stmts = &proc.body.stmts;
     assert_eq!(
         text(stmts[0].span),
@@ -510,7 +546,10 @@ develop :: service(kanban) {
         panic!("an interpolation")
     };
     assert_eq!(text(interp.span), "cmd");
-    let StmtKind::Return(Some(ret)) = &stmts[1].kind else {
+    let StmtKind::Return(values) = &stmts[1].kind else {
+        panic!("a return")
+    };
+    let [ret] = values.as_slice() else {
         panic!("a return")
     };
     assert_eq!(text(ret.span), "r.ok || r.stdout == \"名前 🦀\"");

@@ -199,7 +199,10 @@ fn the_complete_example_parses_clean() {
         (proc.params[0].name.name.as_str(), run),
         ("run", vec!["afkd", "Run"])
     );
-    let Some(TypeKind::Named(verdict)) = proc.ret.as_ref().map(|t| &t.kind) else {
+    let [ret] = proc.rets.as_slice() else {
+        panic!("gate returns one value")
+    };
+    let TypeKind::Named(verdict) = &ret.kind else {
         panic!("gate returns a named type")
     };
     assert_eq!(verdict.segments[0].name, "Verdict");

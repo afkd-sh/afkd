@@ -199,6 +199,11 @@ fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
     for stmt in &block.stmts {
         match &stmt.kind {
             StmtKind::Let { name, .. } => misnamed(diags, name, "local", Case::Lower),
+            StmtKind::LetMany { names, .. } => {
+                for name in names {
+                    misnamed(diags, name, "local", Case::Lower);
+                }
+            }
             StmtKind::If(stmt) => if_names(diags, stmt),
             StmtKind::For(stmt) => for_names(diags, stmt),
             StmtKind::Parallel {
@@ -212,6 +217,7 @@ fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
             | StmtKind::With { body: block, .. }
             | StmtKind::Block(block) => block_names(diags, block),
             StmtKind::Assign { .. }
+            | StmtKind::AssignMany { .. }
             | StmtKind::Return(_)
             | StmtKind::Break
             | StmtKind::Fail(_)

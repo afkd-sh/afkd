@@ -127,9 +127,15 @@ impl Canon {
 
     fn stmt(&self, stmt: &mut Stmt) {
         match &mut stmt.kind {
-            StmtKind::Let { value, .. } => self.expr(value),
+            StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } => self.expr(value),
             StmtKind::Assign { target, value, .. } => {
                 self.expr(target);
+                self.expr(value);
+            }
+            StmtKind::AssignMany { targets, value } => {
+                for target in targets {
+                    self.expr(target);
+                }
                 self.expr(value);
             }
             StmtKind::If(stmt) => {
@@ -158,9 +164,14 @@ impl Canon {
                 self.expr(scope);
                 self.block(body);
             }
-            StmtKind::Return(Some(value)) | StmtKind::Expr(value) => self.expr(value),
+            StmtKind::Return(values) => {
+                for value in values {
+                    self.expr(value);
+                }
+            }
+            StmtKind::Expr(value) => self.expr(value),
             StmtKind::Block(block) => self.block(block),
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
+            StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
         }
     }
 

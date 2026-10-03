@@ -527,11 +527,22 @@ fn lits_in_block(block: &Block, out: &mut Vec<StrLit>) {
     for stmt in &block.stmts {
         match &stmt.kind {
             StmtKind::Shell(lit) | StmtKind::Fail(Some(lit)) => out.push(lit.clone()),
-            StmtKind::Let { value, .. } | StmtKind::Expr(value) | StmtKind::Return(Some(value)) => {
-                lits_in_expr(value, out)
+            StmtKind::Let { value, .. }
+            | StmtKind::LetMany { value, .. }
+            | StmtKind::Expr(value) => lits_in_expr(value, out),
+            StmtKind::Return(values) => {
+                for value in values {
+                    lits_in_expr(value, out);
+                }
             }
             StmtKind::Assign { target, value, .. } => {
                 lits_in_expr(target, out);
+                lits_in_expr(value, out);
+            }
+            StmtKind::AssignMany { targets, value } => {
+                for target in targets {
+                    lits_in_expr(target, out);
+                }
                 lits_in_expr(value, out);
             }
             StmtKind::If(stmt) => {
@@ -563,7 +574,7 @@ fn lits_in_block(block: &Block, out: &mut Vec<StrLit>) {
                 lits_in_expr(scope, out);
                 lits_in_block(body, out);
             }
-            StmtKind::Return(None) | StmtKind::Break | StmtKind::Fail(None) => {}
+            StmtKind::Break | StmtKind::Fail(None) => {}
         }
     }
 }

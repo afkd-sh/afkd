@@ -403,8 +403,14 @@ impl<'s> Printer<'s> {
                     Doc::text(" :: proc"),
                     comma_group("(", ")", "()", params, false),
                 ];
-                if let Some(ret) = &proc.ret {
-                    docs.push(Doc::text(format!(" -> {}", self.ty(ret))));
+                match proc.rets.as_slice() {
+                    [] => {}
+                    // `-> (T)` is `-> T`.
+                    [ret] => docs.push(Doc::text(format!(" -> {}", self.ty(ret)))),
+                    rets => {
+                        let rets: Vec<_> = rets.iter().map(|ret| self.ty(ret)).collect();
+                        docs.push(Doc::text(format!(" -> ({})", rets.join(", "))));
+                    }
                 }
                 docs.extend([Doc::text(" "), self.block(&proc.body)]);
                 Code::new(Doc::Concat(docs))
@@ -592,11 +598,29 @@ impl<'s> Printer<'s> {
                 Doc::text(format!("{} := ", name.name)),
                 self.expr(value),
             ]),
+            StmtKind::LetMany { names, value } => {
+                let names: Vec<_> = names.iter().map(|name| name.name.as_str()).collect();
+                Doc::Concat(vec![
+                    Doc::text(format!("{} := ", names.join(", "))),
+                    self.expr(value),
+                ])
+            }
             StmtKind::Assign { target, op, value } => Doc::Concat(vec![
                 self.expr(target),
                 Doc::text(format!(" {} ", op.as_str())),
                 self.expr(value),
             ]),
+            StmtKind::AssignMany { targets, value } => {
+                let mut docs = Vec::new();
+                for (i, target) in targets.iter().enumerate() {
+                    if i > 0 {
+                        docs.push(Doc::text(", "));
+                    }
+                    docs.push(self.expr(target));
+                }
+                docs.extend([Doc::text(" = "), self.expr(value)]);
+                Doc::Concat(docs)
+            }
             StmtKind::If(stmt) => self.if_stmt(stmt),
             StmtKind::For(stmt) => self.for_stmt(stmt),
             StmtKind::Parallel { max, body } => {
@@ -617,9 +641,13 @@ impl<'s> Printer<'s> {
                 Doc::text(" "),
                 self.block(body),
             ]),
-            StmtKind::Return(None) => Doc::text("return"),
-            StmtKind::Return(Some(value)) => {
-                Doc::Concat(vec![Doc::text("return "), self.expr(value)])
+            StmtKind::Return(values) => {
+                let mut docs = vec![Doc::text("return")];
+                for (i, value) in values.iter().enumerate() {
+                    docs.push(Doc::text(if i == 0 { " " } else { ", " }));
+                    docs.push(self.expr(value));
+                }
+                Doc::Concat(docs)
             }
             StmtKind::Break => Doc::text("break"),
             StmtKind::Fail(None) => Doc::text("fail"),

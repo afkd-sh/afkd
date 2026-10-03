@@ -613,10 +613,10 @@ daemon.afkd:5:1: error: "queue" is a reserved word and cannot be a name
 queue :: 3
 ^^^^^
   hint: pick another name
-daemon.afkd:7:1: error: "_" discards a value and binds only in a for
+daemon.afkd:7:1: error: "_" discards a value and declares nothing
 _ :: 4
 ^
-  hint: give it a name; _ only discards a for binding
+  hint: give it a name
 daemon.afkd:8:5: error: "sandbox" is a reserved word and cannot be a name
 for sandbox, _ in { a: 1 } {
     ^^^^^^^
@@ -633,14 +633,14 @@ daemon.afkd:12:3: error: "git" is a reserved word and cannot be a name
   git := 1
   ^^^
   hint: pick another name
-daemon.afkd:14:3: error: "_" discards a value and binds only in a for
+daemon.afkd:14:3: error: "_" discards a value and declares nothing
   _ := 3
   ^
-  hint: give it a name; _ only discards a for binding
+  hint: drop the value with `_ = …`, or give it a name
 daemon.afkd:15:8: error: "_" cannot be read
   x := _
        ^
-  hint: bind a name in the for to use the value
+  hint: give the value a name to read it
 "#,
     );
 }

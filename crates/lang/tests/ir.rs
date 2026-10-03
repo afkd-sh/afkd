@@ -788,3 +788,59 @@ site :: service(manual) {
         }
     );
 }
+
+#[test]
+fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
+    let program = ir_of(
+        r#"
+
+split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    head, _ := split("a b")
+    m := { k: "" }
+    _, m.k = split(head)
+    _ = sh("cargo fmt --check")
+    $ echo #{head} #{m.k}
+  }
+}
+"#,
+        &[],
+    );
+    assert_eq!(
+        program.procs[0].code.body.stmts[0].kind,
+        StmtKind::Return(vec![Expr::Local("s".into()), Expr::Value(text("日本 x"))])
+    );
+    let split = |arg_value: Expr| Expr::Call {
+        callee: Callee::Proc("split".into()),
+        args: vec![arg(arg_value)],
+    };
+    let body = slot(service(&program, "site"), "on_run");
+    assert_eq!(
+        body[0].kind,
+        StmtKind::LetMany {
+            names: vec![Some("head".into()), None],
+            value: split(Expr::Value(text("a b"))),
+        }
+    );
+    assert_eq!(
+        body[2].kind,
+        StmtKind::AssignMany {
+            targets: vec![None, Some(field("m", "k"))],
+            value: split(Expr::Local("head".into())),
+        }
+    );
+    assert_eq!(
+        body[3].kind,
+        StmtKind::Discard(Expr::Call {
+            callee: Callee::Std {
+                ns: None,
+                name: "sh",
+            },
+            args: vec![arg(Expr::Value(text("cargo fmt --check")))],
+        })
+    );
+}

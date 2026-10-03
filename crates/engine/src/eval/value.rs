@@ -31,6 +31,9 @@ pub(crate) enum Val {
     Def(DefRef),
     /// What a proc with no `-> T` and `delete_key` return.
     Unit,
+    /// A multi-value proc's return (§7.6), which only a destructuring or `_ =` takes;
+    /// never stored.
+    Values(Vec<Val>),
 }
 
 /// An `afkd.Result` or `afkd.Process_Result` (§5.4), which the checker tells apart, plus
@@ -138,7 +141,9 @@ impl Val {
                 }
                 Value::Map(entries)
             }
-            Val::Result(_) | Val::Reply(_) | Val::Def(_) | Val::Unit => return None,
+            Val::Result(_) | Val::Reply(_) | Val::Def(_) | Val::Unit | Val::Values(_) => {
+                return None
+            }
         })
     }
 
@@ -172,6 +177,7 @@ impl Val {
             Val::Handle(_) => "a handle",
             Val::Def(_) => "a definition",
             Val::Unit => "nothing",
+            Val::Values(_) => "several values",
         }
     }
 }

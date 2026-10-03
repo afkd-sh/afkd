@@ -86,10 +86,10 @@ use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
 };
 use crate::stdlib::{self, StdFn};
-use crate::suggest::{habit_hint, nearest};
+use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
-    builtin_field, kind_text, reply_field, with_article as a, EnumType, ParamTy, Presence,
-    ReplyField, SigParam, Signature, Type, REPLY_FIELDS,
+    builtin_field, kind_text, reply_field, show_types, with_article as a, EnumType, ParamTy,
+    Presence, ReplyField, SigParam, Signature, Type, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -269,10 +269,10 @@ enum Code<'a> {
         base: bool,
         no_parens: bool,
     },
-    /// A proc's body, with its return type.
+    /// A proc's body, with its return types.
     Proc {
         decl: &'a ast::Decl,
-        ret: Option<Type>,
+        rets: Vec<Type>,
     },
 }
 
@@ -1089,15 +1089,14 @@ impl<'a> Checker<'a> {
             .params
             .iter()
             .filter_map(|p| p.ty.as_ref())
-            .chain(&proc.ret)
+            .chain(&proc.rets)
         {
             self.plugin_types(sc.file, ty);
         }
         let sig = self.proc_sig(decl);
-        let ret = proc.ret.as_ref().map(|ty| self.written_type(sc.file, ty));
         let code = Code::Proc {
             decl,
-            ret: ret.clone(),
+            rets: sig.rets.clone(),
         };
         self.in_code(sc, Site::Code, code, |this, sc| {
             let params = proc
@@ -1121,16 +1120,17 @@ impl<'a> Checker<'a> {
             sc.frames.pop();
         });
         // An unknown return type is the resolver's.
-        let ret = ret.filter(|ty| *ty != Type::Unknown);
-        if let Some(ret) = ret.filter(|_| !terminates(&proc.body)) {
+        let rets = &sig.rets;
+        if !rets.is_empty() && !rets.contains(&Type::Unknown) && !terminates(&proc.body) {
             let end = proc.body.span.end;
             self.push(
                 sc.file,
                 Diagnostic::error(
                     Span::new(end.saturating_sub(1), end),
                     format!(
-                        "proc \"{}\" can reach its end without returning {ret}",
-                        decl.name.ident.name
+                        "proc \"{}\" can reach its end without returning {}",
+                        decl.name.ident.name,
+                        show_types(rets)
                     ),
                 )
                 .hint("end every path with return or fail"),
@@ -1182,7 +1182,11 @@ impl<'a> Checker<'a> {
             .collect();
         let sig = Rc::new(Signature {
             params,
-            ret: proc.ret.as_ref().map(|ty| self.written_type(sc.file, ty)),
+            rets: proc
+                .rets
+                .iter()
+                .map(|ty| self.written_type(sc.file, ty))
+                .collect(),
             at: Some((sc.file, decl.name.ident.span)),
         });
         self.sigs.insert(key(decl), Rc::clone(&sig));
@@ -1340,7 +1344,29 @@ impl<'a> Checker<'a> {
                 let ty = self.expr(sc, value, None, VALUE);
                 self.declare(sc, name, ty);
             }
+            StmtKind::LetMany { names, value } => {
+                let types = self.destructured(sc, names.len(), value);
+                for (name, ty) in names.iter().zip(types) {
+                    self.declare(sc, name, ty);
+                }
+            }
+            // `_ = value` drops it, all its values if it has several.
+            StmtKind::Assign {
+                target,
+                op: ast::AssignOp::Set,
+                value,
+            } if target.is_discard() => {
+                self.values(sc, value);
+            }
             StmtKind::Assign { target, op, value } => self.assign(sc, target, *op, value),
+            StmtKind::AssignMany { targets, value } => {
+                let types = self.destructured(sc, targets.len(), value);
+                for (target, ty) in targets.iter().zip(types) {
+                    if !target.is_discard() {
+                        self.assign_value(sc, target, value, &ty);
+                    }
+                }
+            }
             StmtKind::If(stmt) => {
                 let mut next: Option<&'a IfStmt> = Some(stmt);
                 while let Some(stmt) = next {
@@ -1376,7 +1402,7 @@ impl<'a> Checker<'a> {
                 }
                 self.block(sc, body);
             }
-            StmtKind::Return(value) => self.ret(sc, stmt.span, value.as_ref()),
+            StmtKind::Return(values) => self.ret(sc, stmt.span, values),
             StmtKind::Break => {
                 if sc.loops.last().is_some_and(|&n| n > 0) {
                     return;
@@ -1428,28 +1454,39 @@ impl<'a> Checker<'a> {
         let inner = strip_parens(value);
         match &inner.kind {
             ExprKind::Call { callee, args } => {
-                let ret = self.call(sc, inner, callee, args, VALUE);
-                let discarded = ret.filter(|ty| {
-                    !matches!(
-                        ty,
-                        Type::Result
-                            | Type::ProcessResult
-                            | Type::Reply(_)
-                            | Type::Scope
-                            | Type::Unknown
-                    )
-                });
-                if let Some(ty) = discarded {
-                    let shown = self.text(sc.file, callee.span);
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(
-                            value.span,
+                let rets = self.call(sc, inner, callee, args, VALUE);
+                let shown = self.text(sc.file, callee.span);
+                let (message, hint) = match rets.as_slice() {
+                    [] => return,
+                    [ty] => {
+                        if matches!(
+                            ty,
+                            Type::Result
+                                | Type::ProcessResult
+                                | Type::Reply(_)
+                                | Type::Scope
+                                | Type::Unknown
+                        ) {
+                            return;
+                        }
+                        (
                             format!("the {ty} that {shown} returns is discarded"),
+                            "use it, as in a condition or an assignment, or drop the call"
+                                .to_string(),
                         )
-                        .hint("use it, as in a condition or an assignment, or drop the call"),
-                    );
-                }
+                    }
+                    rets => (
+                        format!(
+                            "the {} values that {shown} returns are discarded",
+                            rets.len()
+                        ),
+                        format!(
+                            "use them: {} := {shown}(…), or drop them with _ = {shown}(…)",
+                            names_for(rets.len())
+                        ),
+                    ),
+                };
+                self.push(sc.file, Diagnostic::error(value.span, message).hint(hint));
             }
             ExprKind::Send { .. } => {
                 self.expr(sc, inner, None, VALUE);
@@ -1476,16 +1513,7 @@ impl<'a> Checker<'a> {
         };
         let (ty, root) = self.place(sc, target);
         if let Some((name, span)) = root {
-            let note = format!("{name} is declared here {}", self.at(sc.file, span));
-            self.push(
-                sc.file,
-                Diagnostic::error(
-                    target.span,
-                    format!("a parallel branch cannot assign {name}, declared outside it"),
-                )
-                .note(note)
-                .hint("declare a local in the branch with :=, or assign after the parallel"),
-            );
+            self.outer_assign(sc, target, name, span);
         }
         let takes = match op {
             ast::AssignOp::Set => true,
@@ -1528,6 +1556,84 @@ impl<'a> Checker<'a> {
             .hint(hint),
         );
         self.expr(sc, value, None, VALUE);
+    }
+
+    /// Reports `target`, rooted at `name` declared at `span` outside the `parallel`
+    /// branch the assignment is in.
+    fn outer_assign(&mut self, sc: &Scope<'a>, target: &Expr, name: &str, span: Span) {
+        let note = format!("{name} is declared here {}", self.at(sc.file, span));
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                target.span,
+                format!("a parallel branch cannot assign {name}, declared outside it"),
+            )
+            .note(note)
+            .hint("declare a local in the branch with :=, or assign after the parallel"),
+        );
+    }
+
+    /// One target of `a, b = value`, assigned the value of type `ty`.
+    fn assign_value(&mut self, sc: &mut Scope<'a>, target: &'a Expr, value: &'a Expr, ty: &Type) {
+        let declared = match &target.kind {
+            ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
+            _ => None,
+        };
+        let (expected, root) = self.place(sc, target);
+        if let Some((name, span)) = root {
+            self.outer_assign(sc, target, name, span);
+        }
+        if ty.fits(&expected) {
+            return;
+        }
+        let why = match declared {
+            Some((name, span)) => Why::Declared {
+                what: name.to_string(),
+                at: (sc.file, span),
+            },
+            None => Why::Plain,
+        };
+        self.mismatch(sc, value, &expected, ty, why);
+    }
+
+    /// The types of the values `value` gives where several may stand: on the right of
+    /// a destructuring, `_ =` or `return`. Only a call gives several.
+    fn values(&mut self, sc: &mut Scope<'a>, value: &'a Expr) -> Vec<Type> {
+        let inner = strip_parens(value);
+        let ExprKind::Call { callee, args } = &inner.kind else {
+            return vec![self.expr(sc, value, None, VALUE)];
+        };
+        let rets = self.call(sc, inner, callee, args, VALUE);
+        if rets.is_empty() {
+            self.returns_nothing(sc, inner, callee);
+            return vec![Type::Unknown];
+        }
+        rets
+    }
+
+    /// The types of the `n` values a destructuring takes from `value`; all unknown
+    /// when it gives another number, which is reported.
+    fn destructured(&mut self, sc: &mut Scope<'a>, n: usize, value: &'a Expr) -> Vec<Type> {
+        let types = self.values(sc, value);
+        if types.len() == n {
+            return types;
+        }
+        if types != [Type::Unknown] {
+            let shown = snippet(self.text(sc.file, value.span));
+            let k = types.len();
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    value.span,
+                    format!(
+                        "{n} names, but {shown} gives {k} value{}",
+                        if k == 1 { "" } else { "s" }
+                    ),
+                )
+                .hint("give one name per value; _ drops one"),
+            );
+        }
+        vec![Type::Unknown; n]
     }
 
     /// An assignment target's type, and its root local when a `parallel` branch may
@@ -1612,11 +1718,17 @@ impl<'a> Checker<'a> {
         sc.branch -= 1;
     }
 
-    fn ret(&mut self, sc: &mut Scope<'a>, span: Span, value: Option<&'a Expr>) {
-        if sc.branch > 0 {
-            if let Some(value) = value {
-                self.expr(sc, value, None, VALUE);
+    /// `return values` at `span` (§7.6): one value per return type of the proc.
+    fn ret(&mut self, sc: &mut Scope<'a>, span: Span, values: &'a [Expr]) {
+        let walk = |this: &mut Self, sc: &mut Scope<'a>| {
+            for value in values {
+                this.values(sc, value);
             }
+        };
+        // From the first value to the last.
+        let spanned = || Span::new(values[0].span.start, values[values.len() - 1].span.end);
+        if sc.branch > 0 {
+            walk(self, sc);
             self.push(
                 sc.file,
                 Diagnostic::error(span, "return cannot leave a parallel branch")
@@ -1624,55 +1736,77 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        match (sc.code.clone(), value) {
-            (
-                Code::Proc {
-                    decl,
-                    ret: Some(ty),
-                },
-                Some(value),
-            ) => {
+        match sc.code.clone() {
+            Code::Proc { decl, rets } if values.len() == rets.len() && !rets.is_empty() => {
                 let proc = decl.name.ident.name.as_str();
-                let at = match &decl.value {
-                    DeclValue::Proc(Proc { ret: Some(ret), .. }) => ret.span,
-                    _ => decl.name.ident.span,
+                let written = match &decl.value {
+                    DeclValue::Proc(proc) => proc.rets.as_slice(),
+                    _ => &[],
                 };
-                self.expect(sc, value, &ty, VALUE, Why::Return { proc, ty: &ty, at });
+                for (i, (value, ty)) in values.iter().zip(&rets).enumerate() {
+                    let at = written.get(i).map_or(decl.name.ident.span, |ret| ret.span);
+                    self.expect(sc, value, ty, VALUE, Why::Return { proc, ty, at });
+                }
             }
             // An unknown return type is the resolver's.
-            (
-                Code::Proc {
-                    ret: Some(Type::Unknown),
-                    ..
-                },
-                None,
-            ) => {}
-            (Code::Proc { ret: Some(ty), .. }, None) => {
-                self.push(
-                    sc.file,
-                    Diagnostic::error(span, format!("return needs a value of type {ty}"))
-                        .hint(format!("return {}: return …", a(&ty))),
-                );
+            Code::Proc { rets, .. } if values.is_empty() && rets.contains(&Type::Unknown) => {}
+            Code::Proc { rets, .. } if values.is_empty() && !rets.is_empty() => {
+                let (message, hint) = match rets.as_slice() {
+                    [ty] => (
+                        format!("return needs a value of type {ty}"),
+                        format!("return {}: return …", a(ty)),
+                    ),
+                    _ => (
+                        format!("return needs {} values: {}", rets.len(), show_types(&rets)),
+                        "return them comma-separated: return …, …".to_string(),
+                    ),
+                };
+                self.push(sc.file, Diagnostic::error(span, message).hint(hint));
             }
-            (Code::Proc { decl, ret: None }, Some(value)) => {
-                self.expr(sc, value, None, VALUE);
+            Code::Proc { decl, rets } if rets.is_empty() && !values.is_empty() => {
+                walk(self, sc);
+                let hint = match values.len() {
+                    1 => "declare one with -> T after the parameters",
+                    _ => "declare them with -> (A, B) after the parameters",
+                };
                 self.push(
                     sc.file,
                     Diagnostic::error(
-                        value.span,
+                        spanned(),
                         format!(
                             "proc \"{}\" declares no return type, so return takes no value",
                             decl.name.ident.name
                         ),
                     )
-                    .hint("declare one with -> T after the parameters"),
+                    .hint(hint),
                 );
             }
-            (Code::Slot { .. }, Some(value)) => {
-                self.expr(sc, value, None, VALUE);
+            Code::Proc { decl, rets } if !values.is_empty() => {
+                // A multi-value call's values are not spread: `return g()` is one value.
+                walk(self, sc);
+                let k = values.len();
                 self.push(
                     sc.file,
-                    Diagnostic::error(value.span, "a slot returns no value").hint(
+                    Diagnostic::error(
+                        spanned(),
+                        format!(
+                            "return gives {k} value{}, but proc \"{}\" returns {}",
+                            if k == 1 { "" } else { "s" },
+                            decl.name.ident.name,
+                            rets.len()
+                        ),
+                    )
+                    .hint(format!(
+                        "give one value per return type, comma-separated: {}",
+                        show_types(&rets)
+                    )),
+                );
+            }
+            Code::Slot { .. } if !values.is_empty() => {
+                walk(self, sc);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(spanned(), "a slot returns no value").hint(
                         "a slot returns nothing: write `return` alone, keep the value in a local, or `fail \"reason\"`",
                     ),
                 );
@@ -1763,24 +1897,48 @@ impl<'a> Checker<'a> {
             ExprKind::Binary { op, lhs, rhs, .. } => self.binary(sc, expr, *op, lhs, rhs, expected),
             ExprKind::Field { .. } => self.chain(sc, expr),
             ExprKind::Index { base, index } => self.index(sc, expr, base, index),
-            ExprKind::Call { callee, args } => match self.call(sc, expr, callee, args, pos) {
-                Some(ty) => ty,
-                None => {
-                    let shown = self.text(sc.file, callee.span);
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(
-                            expr.span,
-                            format!("{shown} returns nothing, so it is a statement only"),
-                        )
-                        .hint("call it on a line of its own"),
-                    );
-                    Type::Unknown
+            ExprKind::Call { callee, args } => {
+                match self.call(sc, expr, callee, args, pos).as_slice() {
+                    [] => {
+                        self.returns_nothing(sc, expr, callee);
+                        Type::Unknown
+                    }
+                    [ty] => ty.clone(),
+                    rets => {
+                        let shown = self.text(sc.file, callee.span);
+                        let n = rets.len();
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                expr.span,
+                                format!("{shown} returns {n} values, where one value is expected"),
+                            )
+                            .hint(format!(
+                                "destructure them first, one name per value: {} := {shown}(…)",
+                                names_for(n)
+                            )),
+                        );
+                        Type::Unknown
+                    }
                 }
-            },
+            }
             ExprKind::Send { agent, prompt } => self.send(sc, expr, agent, prompt),
             ExprKind::Error => Type::Unknown,
         }
+    }
+
+    /// Reports call `expr` to `callee`, which returns nothing, where a value is
+    /// expected.
+    fn returns_nothing(&mut self, sc: &Scope<'a>, expr: &Expr, callee: &Expr) {
+        let shown = self.text(sc.file, callee.span);
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                expr.span,
+                format!("{shown} returns nothing, so it is a statement only"),
+            )
+            .hint("call it on a line of its own"),
+        );
     }
 
     /// `expr` checked against `expected`, reporting a mismatch with the note `why`
@@ -2856,7 +3014,7 @@ impl<'a> Checker<'a> {
 
     // --- Calls (§6.6, §8.2, §14) and sends (§9.3) -------------------------------------
 
-    /// A call's return type; `None` when it returns nothing.
+    /// A call's return types: empty when it returns nothing.
     fn call(
         &mut self,
         sc: &mut Scope<'a>,
@@ -2864,14 +3022,14 @@ impl<'a> Checker<'a> {
         callee: &'a Expr,
         args: &'a [Arg],
         pos: Pos,
-    ) -> Option<Type> {
+    ) -> Vec<Type> {
         match sc.site {
             // Not known at load, which the evaluator reports; its arguments are not
             // looked at.
-            Site::LoadTime => return Some(Type::Unknown),
+            Site::LoadTime => return vec![Type::Unknown],
             Site::Default => {
                 self.not_default(sc, expr.span);
-                return Some(Type::Unknown);
+                return vec![Type::Unknown];
             }
             Site::Code | Site::Setting => {}
         }
@@ -2904,7 +3062,7 @@ impl<'a> Checker<'a> {
                         for arg in args {
                             self.expr(sc, &arg.value, None, VALUE);
                         }
-                        return sig.ret.clone();
+                        return sig.rets.clone();
                     }
                 }
                 (sig, None, Words::Resolver)
@@ -2923,7 +3081,7 @@ impl<'a> Checker<'a> {
                     let open = matches!(arg.value.kind, ExprKind::EnumValue(_));
                     self.expr(sc, &arg.value, open.then_some(&Type::Unknown), VALUE);
                 }
-                return Some(Type::Unknown);
+                return vec![Type::Unknown];
             }
         };
         let shown = self.text(sc.file, callee.span);
@@ -2931,7 +3089,7 @@ impl<'a> Checker<'a> {
         if let Some(f) = std {
             self.std_rules(sc, f, &sig, &bound);
         }
-        if sig.ret == Some(Type::Scope) && !pos.with_operand {
+        if sig.rets == [Type::Scope] && !pos.with_operand {
             self.push(
                 sc.file,
                 Diagnostic::error(expr.span, "an afkd.Scope is valid only directly after with")
@@ -2941,7 +3099,7 @@ impl<'a> Checker<'a> {
                     )),
             );
         }
-        sig.ret.clone()
+        sig.rets.clone()
     }
 
     fn callee(&mut self, sc: &mut Scope<'a>, callee: &'a Expr) -> Callee<'a> {
@@ -3927,7 +4085,7 @@ fn action_sig(call: &CallSchema) -> Signature {
         .collect();
     Signature {
         params,
-        ret: Some(Type::Result),
+        rets: vec![Type::Result],
         at: None,
     }
 }
@@ -4069,6 +4227,15 @@ fn and_list(items: &[&str]) -> String {
         [one] => one.to_string(),
         [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
+}
+
+/// `a, b`, one name per value of `n`, for a destructuring's hint.
+fn names_for(n: usize) -> String {
+    let names: Vec<_> = (b'a'..=b'z')
+        .take(n)
+        .map(|c| char::from(c).to_string())
+        .collect();
+    names.join(", ")
 }
 
 /// §7.6: whether every path through `block` ends in `return` or `fail`.

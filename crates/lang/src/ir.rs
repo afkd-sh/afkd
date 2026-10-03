@@ -20,6 +20,8 @@
 //! - **Templates are expanded.** Each expansion of a templated definition or proc is one
 //!   item, its bindings folded into its values, in key order, named by its identity.
 //! - **Parentheses are gone**, and lines are 1-based, from the start of what they mark.
+//! - **`_ = v` is [`StmtKind::Discard`]**, and a destructuring's `_` is `None`: `_` is
+//!   never a local.
 //! - **A sandbox's listed scratch dir is dropped**: `run.scratch_dir` in `read_write` or
 //!   `read_only`, which every sandbox binds anyway (§10.1).
 //!
@@ -273,7 +275,10 @@ impl Stmt {
             },
             StmtKind::With { body, .. } | StmtKind::Block(body) => body.strip_lines(),
             StmtKind::Let { .. }
+            | StmtKind::LetMany { .. }
             | StmtKind::Assign { .. }
+            | StmtKind::AssignMany { .. }
+            | StmtKind::Discard(_)
             | StmtKind::Return(_)
             | StmtKind::Break
             | StmtKind::Fail(_)
@@ -293,6 +298,13 @@ pub enum StmtKind {
         /// Its value.
         value: Expr,
     },
+    /// `a, b := value` (§7.2): one new local per value of a multi-value call.
+    LetMany {
+        /// The new locals, in order; `None` drops its value.
+        names: Vec<Option<String>>,
+        /// The multi-value call.
+        value: Expr,
+    },
     /// `target = value`, `+=`, `-=`: `target` is a local followed by fields and indexes.
     Assign {
         /// What is assigned.
@@ -302,6 +314,16 @@ pub enum StmtKind {
         /// The new value.
         value: Expr,
     },
+    /// `a, b = value` (§7.3): each target as for `=`, assigned in order.
+    AssignMany {
+        /// What is assigned, in order; `None` drops its value.
+        targets: Vec<Option<Expr>>,
+        /// The multi-value call.
+        value: Expr,
+    },
+    /// `_ = value`: evaluated and dropped, all its values if it has several. A use
+    /// under §7.9, so a failed result does not fail the run.
+    Discard(Expr),
     /// `if … { } else …`.
     If(If),
     /// `for binds in iter { }`.
@@ -320,8 +342,8 @@ pub enum StmtKind {
         /// The statements run inside it.
         body: Block,
     },
-    /// `return` or `return value`.
-    Return(Option<Expr>),
+    /// `return`, `return value`, or one value per return type.
+    Return(Vec<Expr>),
     /// `break`
     Break,
     /// `fail` or `fail "reason"`.

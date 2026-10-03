@@ -251,8 +251,8 @@ pub struct EnumMember {
 pub struct Proc {
     /// The parameters, in order.
     pub params: Vec<Param>,
-    /// The `-> T` return type.
-    pub ret: Option<Type>,
+    /// The `-> T` or `-> (A, B)` return types; empty returns nothing.
+    pub rets: Vec<Type>,
     /// The statements.
     pub body: Block,
     /// From `proc` to the body's `}`.
@@ -493,6 +493,13 @@ pub enum StmtKind {
         /// Its value.
         value: Expr,
     },
+    /// `a, b := value` (lang-v2 §7.2): one new local per value; `_` drops one.
+    LetMany {
+        /// The new locals, in order; a `_` drops its value.
+        names: Vec<Ident>,
+        /// The multi-value call.
+        value: Expr,
+    },
     /// `target = value`, `+=`, `-=`, where `target` is a name followed by fields and
     /// indexes.
     Assign {
@@ -501,6 +508,13 @@ pub enum StmtKind {
         /// `=`, `+=` or `-=`.
         op: AssignOp,
         /// The new value.
+        value: Expr,
+    },
+    /// `a, b = value` (lang-v2 §7.3): each target as for `=`; `_` drops one.
+    AssignMany {
+        /// What is assigned, in order.
+        targets: Vec<Expr>,
+        /// The multi-value call.
         value: Expr,
     },
     /// `if … { } else …`.
@@ -521,8 +535,8 @@ pub enum StmtKind {
         /// The statements run inside it.
         body: Block,
     },
-    /// `return` or `return value`.
-    Return(Option<Expr>),
+    /// `return`, `return value` or `return a, b`.
+    Return(Vec<Expr>),
     /// `break`
     Break,
     /// `fail` or `fail "reason"`.
@@ -619,6 +633,11 @@ impl Expr {
             span,
             trivia: Trivia::NONE,
         }
+    }
+
+    /// Whether it is the discard `_` (lang-v2 §2.4), as the whole of a target.
+    pub fn is_discard(&self) -> bool {
+        matches!(&self.kind, ExprKind::Name(name) if name == "_")
     }
 }
 

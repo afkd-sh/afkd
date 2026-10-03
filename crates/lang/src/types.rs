@@ -443,10 +443,22 @@ fn is_plugin_kind(kind: &str) -> bool {
 pub(crate) struct Signature {
     /// The parameters, in order.
     pub(crate) params: Vec<SigParam>,
-    /// The return type; `None` returns nothing.
-    pub(crate) ret: Option<Type>,
+    /// The return types: empty returns nothing; several only for a multi-value proc
+    /// (§7.6).
+    pub(crate) rets: Vec<Type>,
     /// Where a proc is declared: its name.
     pub(crate) at: Option<(FileId, Span)>,
+}
+
+/// `types` as a message shows them: `T` for one, `(A, B)` for several.
+pub(crate) fn show_types(types: &[Type]) -> String {
+    match types {
+        [ty] => ty.to_string(),
+        _ => {
+            let shown: Vec<_> = types.iter().map(Type::to_string).collect();
+            format!("({})", shown.join(", "))
+        }
+    }
 }
 
 /// One parameter of a [`Signature`].

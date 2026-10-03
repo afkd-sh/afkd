@@ -570,6 +570,46 @@ add :: proc(a: int, b: int) -> int {
 }
 
 #[test]
+fn several_return_values_and_destructurings_get_one_space_after_each_comma() {
+    let before = r##"split::proc(s:string)->(string,string) {
+  return s,"日本 x"
+}
+
+one::proc()->(int) {
+  return 1
+}
+
+pair::proc()->(
+  string,
+  list[int],
+) {
+  head,_:=split("it's")
+  m:={k:""}
+  head ,m.k=split(head)
+  _=sh("cargo fmt --check")
+  return head,[one()]
+}
+"##;
+    let after = r##"split :: proc(s: string) -> (string, string) {
+  return s, "日本 x"
+}
+
+one :: proc() -> int {
+  return 1
+}
+
+pair :: proc() -> (string, list[int]) {
+  head, _ := split("it's")
+  m := { k: "" }
+  head, m.k = split(head)
+  _ = sh("cargo fmt --check")
+  return head, [ one() ]
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn brackets_and_braces_get_inner_space_parens_do_not() {
     let before = r##"A :: [1,2]
 B :: {lang:"ja"}

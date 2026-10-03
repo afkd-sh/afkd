@@ -90,9 +90,7 @@ fn item(it: &mut Item) {
                             expr(default);
                         }
                     }
-                    if let Some(t) = &mut proc.ret {
-                        ty(t);
-                    }
+                    proc.rets.iter_mut().for_each(ty);
                     block(&mut proc.body);
                 }
                 DeclValue::Struct(decl) => {
@@ -179,8 +177,16 @@ fn stmt(stmt: &mut Stmt) {
             ident(name);
             expr(value);
         }
+        StmtKind::LetMany { names, value } => {
+            names.iter_mut().for_each(ident);
+            expr(value);
+        }
         StmtKind::Assign { target, value, .. } => {
             expr(target);
+            expr(value);
+        }
+        StmtKind::AssignMany { targets, value } => {
+            targets.iter_mut().for_each(expr);
             expr(value);
         }
         StmtKind::If(stmt) => if_stmt(stmt),
@@ -198,10 +204,11 @@ fn stmt(stmt: &mut Stmt) {
             expr(scope);
             block(body);
         }
-        StmtKind::Return(Some(value)) | StmtKind::Expr(value) => expr(value),
+        StmtKind::Return(values) => values.iter_mut().for_each(expr),
+        StmtKind::Expr(value) => expr(value),
         StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => string(lit),
         StmtKind::Block(b) => block(b),
-        StmtKind::Return(None) | StmtKind::Break | StmtKind::Fail(None) => {}
+        StmtKind::Break | StmtKind::Fail(None) => {}
     }
 }
 

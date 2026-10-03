@@ -729,6 +729,53 @@ fn return_ends_a_proc_with_its_value() {
 }
 
 #[test]
+fn multiple_return_values_destructure_in_order() {
+    // Each value reaches its own name, `_` drops one, and an existing local and a map
+    // field take theirs; a return from inside a `for`/`if` gives its values too.
+    let h = Harness::new(
+        r#"line := "x"
+head, tail := split(line)
+head2, _ := split(line)
+m := { k: "" }
+a := ""
+a, m.k = split(line)
+q, u := quote([ "a", "b c", "日本 x" ])
+_, rest := quote([])
+n, names := counted([ "it's", "" ])
+$ echo #{head} #{tail} #{head2} #{a} #{m.k}
+$ echo #{q} #{u} #{rest}
+$ echo #{n} #{names[0]} #{names[1]}"#,
+        r#"
+split :: proc(s: string) -> (string, string) {
+  return "a", "b"
+}
+
+quote :: proc(xs: list[string]) -> (string, string) {
+  for x in xs {
+    if x == "日本 x" {
+      return x, "it's"
+    }
+  }
+  return "none", "line one\nline two"
+}
+
+counted :: proc(xs: list[string]) -> (int, list[string]) {
+  return len(xs), xs
+}
+"#,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'a' 'b' 'a' 'a' 'b'",
+            "echo '日本 x' 'it'\\''s' 'line one\nline two'",
+            "echo '2' 'it'\\''s' ''",
+        ]
+    );
+}
+
+#[test]
 fn bare_return_ends_a_slot_with_success() {
     let h = Harness::new(
         "done := true\n$ echo one\nif done {\n  return\n}\n$ echo two",
@@ -1682,6 +1729,30 @@ fn an_assigned_failed_sh_does_not() {
     h.commands.push_shell(exited(1));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo '1' 'exit status 1'"]);
+}
+
+#[test]
+fn a_discarded_failed_sh_does_not_fail_the_run() {
+    // `_ =` is a use (§7.9): the failure is dropped with the value, a multi-value
+    // call's values all at once.
+    let h = Harness::new(
+        "_ = sh(\"false\")\n_ = pair()\n$ echo next",
+        "pair :: proc() -> (string, int) {\n  $ echo in pair\n  return \"日本\", 1\n}\n",
+    );
+    h.commands.push_shell(exited(1));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo in pair", "echo next"]);
+
+    let bare = Harness::new("sh(\"false\")\n$ echo next", "");
+    bare.commands.push_shell(exited(1));
+    assert_eq!(
+        bare.run(),
+        bare.fault("sh(", "command failed: false (exit status 1)")
+    );
+    assert!(
+        bare.commands.seen().is_empty(),
+        "the next line must not run"
+    );
 }
 
 #[test]

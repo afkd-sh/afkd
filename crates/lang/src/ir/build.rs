@@ -40,7 +40,8 @@ use super::{
     Settings, Stmt, StmtKind,
 };
 use crate::ast::{
-    self, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit, StrPart,
+    self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
+    StrPart,
 };
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
 use crate::consts::{apply_binary, apply_unary, OpFault, Value};
@@ -856,9 +857,30 @@ impl<'a> Builder<'a> {
                     value,
                 }
             }
+            ast::StmtKind::LetMany { names, value } => {
+                let value = self.expr(cx, value, VALUE);
+                let names = names
+                    .iter()
+                    .map(|name| (name.name != "_").then(|| name.name.clone()))
+                    .collect::<Vec<_>>();
+                cx.locals.extend(names.iter().flatten().cloned());
+                StmtKind::LetMany { names, value }
+            }
+            ast::StmtKind::Assign {
+                target,
+                op: AssignOp::Set,
+                value,
+            } if target.is_discard() => StmtKind::Discard(self.expr(cx, value, VALUE)),
             ast::StmtKind::Assign { target, op, value } => StmtKind::Assign {
                 target: self.expr(cx, target, VALUE),
                 op: *op,
+                value: self.expr(cx, value, VALUE),
+            },
+            ast::StmtKind::AssignMany { targets, value } => StmtKind::AssignMany {
+                targets: targets
+                    .iter()
+                    .map(|target| (!target.is_discard()).then(|| self.expr(cx, target, VALUE)))
+                    .collect(),
                 value: self.expr(cx, value, VALUE),
             },
             ast::StmtKind::If(stmt) => StmtKind::If(self.if_stmt(cx, stmt)),
@@ -874,9 +896,12 @@ impl<'a> Builder<'a> {
                 scope: self.expr(cx, scope, VALUE),
                 body: self.block(cx, body),
             },
-            ast::StmtKind::Return(value) => {
-                StmtKind::Return(value.as_ref().map(|value| self.expr(cx, value, VALUE)))
-            }
+            ast::StmtKind::Return(values) => StmtKind::Return(
+                values
+                    .iter()
+                    .map(|value| self.expr(cx, value, VALUE))
+                    .collect(),
+            ),
             ast::StmtKind::Break => StmtKind::Break,
             ast::StmtKind::Fail(reason) => {
                 StmtKind::Fail(reason.as_ref().map(|reason| self.string(cx, reason)))

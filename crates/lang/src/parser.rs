@@ -196,6 +196,8 @@ enum Noun {
     Map,
     Args,
     Params,
+    /// A proc's `-> (A, B)` return types.
+    Returns,
     /// A struct's fields, declared or set in a literal.
     Fields,
     /// An enum's members.
@@ -207,7 +209,7 @@ impl Noun {
         match self {
             Noun::List => "[",
             Noun::Map | Noun::Fields | Noun::Members => "{",
-            Noun::Args | Noun::Params => "(",
+            Noun::Args | Noun::Params | Noun::Returns => "(",
         }
     }
 
@@ -215,7 +217,7 @@ impl Noun {
         match self {
             Noun::List => TokenKind::RBracket,
             Noun::Map | Noun::Fields | Noun::Members => TokenKind::RBrace,
-            Noun::Args | Noun::Params => TokenKind::RParen,
+            Noun::Args | Noun::Params | Noun::Returns => TokenKind::RParen,
         }
     }
 
@@ -223,7 +225,7 @@ impl Noun {
         match self {
             Noun::List => "]",
             Noun::Map | Noun::Fields | Noun::Members => "}",
-            Noun::Args | Noun::Params => ")",
+            Noun::Args | Noun::Params | Noun::Returns => ")",
         }
     }
 
@@ -234,6 +236,7 @@ impl Noun {
             Noun::Map => "map entries",
             Noun::Args => "arguments",
             Noun::Params => "parameters",
+            Noun::Returns => "return types",
             Noun::Fields => "fields",
             Noun::Members => "members",
         }
@@ -246,6 +249,7 @@ impl Noun {
             Noun::Map => "map",
             Noun::Args => "argument list",
             Noun::Params => "parameter list",
+            Noun::Returns => "return type list",
             Noun::Fields => "field list",
             Noun::Members => "member list",
         }
@@ -258,6 +262,7 @@ impl Noun {
             Noun::Map => "a map",
             Noun::Args => "an argument list",
             Noun::Params => "a parameter list",
+            Noun::Returns => "a return type list",
             Noun::Fields => "a field list",
             Noun::Members => "a member list",
         }
@@ -271,6 +276,7 @@ impl Noun {
             Noun::Map => matches!(kind, TokenKind::Ident(_) | TokenKind::Str(_)),
             Noun::Fields | Noun::Members => matches!(kind, TokenKind::Ident(_)),
             Noun::Params => matches!(kind, TokenKind::Ident(_) | TokenKind::Tilde),
+            Noun::Returns => matches!(kind, TokenKind::Ident(_)),
         }
     }
 }
@@ -944,22 +950,28 @@ impl<'s> Parser<'s> {
         Ok(QName { segments, span })
     }
 
-    /// `proc(params) -> T { body }` (§8), declared as `name`.
+    /// `proc(params) -> T { body }` or `-> (A, B)` (§8, §7.6), declared as `name`.
     fn proc(&mut self, name: &str) -> PResult<Proc> {
         let start = self.bump().span.start;
         let Some(open) = self.eat(&TokenKind::LParen) else {
             return Err(self.expected("`(` and the parameters"));
         };
         let params = self.comma_list(open, Noun::Params, Self::param);
-        let ret = if self.eat(&TokenKind::Arrow).is_some() {
-            Some(self.ty(Some(name))?)
+        let rets = if self.eat(&TokenKind::Arrow).is_none() {
+            Vec::new()
+        } else if let Some(open) = self.eat(&TokenKind::LParen) {
+            if self.at(&TokenKind::RParen) {
+                let hint = "name the types it returns, or drop `-> ()` to return nothing";
+                return Err(self.expected_hint("a return type", hint.to_string()));
+            }
+            self.comma_list(open, Noun::Returns, |p| p.ty(Some(name)))
         } else {
-            None
+            vec![self.ty(Some(name))?]
         };
         let body = self.block()?;
         Ok(Proc {
             params,
-            ret,
+            rets,
             body,
             span: self.since(start),
         })
@@ -1475,11 +1487,14 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Kw(Keyword::Return) => {
                 self.bump();
-                if self.at_terminator() {
-                    StmtKind::Return(None)
-                } else {
-                    StmtKind::Return(Some(self.expr()?))
+                let mut values = Vec::new();
+                if !self.at_terminator() {
+                    values.push(self.expr()?);
+                    while self.eat(&TokenKind::Comma).is_some() {
+                        values.push(self.expr()?);
+                    }
                 }
+                StmtKind::Return(values)
             }
             TokenKind::Kw(Keyword::Break) => {
                 self.bump();
@@ -1531,9 +1546,12 @@ impl<'s> Parser<'s> {
         Ok(Stmt::new(kind, self.since(start)))
     }
 
-    /// An expression statement, `:=` or an assignment.
+    /// An expression statement, `:=`, an assignment or a destructuring.
     fn expr_stmt(&mut self) -> PResult<StmtKind> {
         let target = self.expr()?;
+        if self.at(&TokenKind::Comma) {
+            return self.destructure(target);
+        }
         let op = match self.peek_kind() {
             TokenKind::ColonEq => None,
             TokenKind::Eq => Some(AssignOp::Set),
@@ -1543,34 +1561,87 @@ impl<'s> Parser<'s> {
         };
         self.bump();
         let value = self.expr()?;
-        match (op, target.kind) {
-            (None, ExprKind::Name(name)) => Ok(StmtKind::Let {
-                name: Ident {
-                    name,
-                    span: target.span,
-                },
+        match op {
+            None => Ok(StmtKind::Let {
+                name: self.plain_name(target)?,
                 value,
             }),
-            (None, _) => {
+            Some(op) => Ok(StmtKind::Assign {
+                target: self.place_target(target)?,
+                op,
+                value,
+            }),
+        }
+    }
+
+    /// `a, b := value` or `a, b = value` (§7.2, §7.3), at the `,` after the first
+    /// target.
+    fn destructure(&mut self, first: Expr) -> PResult<StmtKind> {
+        let mut targets = vec![first];
+        while self.eat(&TokenKind::Comma).is_some() {
+            targets.push(self.expr()?);
+        }
+        let declares = match self.peek_kind() {
+            TokenKind::ColonEq => true,
+            TokenKind::Eq => false,
+            _ => {
+                let hint = "declare the names with `:=`, or assign them with `=`";
+                return Err(self.expected_hint("`:=` or `=` after the names", hint.to_string()));
+            }
+        };
+        self.bump();
+        let value = self.expr()?;
+        if targets.iter().all(Expr::is_discard) {
+            let span = Span::new(targets[0].span.start, targets[targets.len() - 1].span.end);
+            self.diags.push(
+                Diagnostic::error(span, "a destructuring of only _ keeps nothing")
+                    .hint("drop every value with `_ = …`"),
+            );
+            return Err(Bail);
+        }
+        if declares {
+            let names = targets
+                .into_iter()
+                .map(|target| self.plain_name(target))
+                .collect::<PResult<_>>()?;
+            Ok(StmtKind::LetMany { names, value })
+        } else {
+            let targets = targets
+                .into_iter()
+                .map(|target| self.place_target(target))
+                .collect::<PResult<_>>()?;
+            Ok(StmtKind::AssignMany { targets, value })
+        }
+    }
+
+    /// The name a `:=` declares, which must be a plain one.
+    fn plain_name(&mut self, target: Expr) -> PResult<Ident> {
+        match target.kind {
+            ExprKind::Name(name) => Ok(Ident {
+                name,
+                span: target.span,
+            }),
+            _ => {
                 self.diags.push(
                     Diagnostic::error(target.span, "`:=` declares a plain name")
                         .hint("assign into a field or index with `=`"),
                 );
                 Err(Bail)
             }
-            (Some(op), kind) => {
-                let target = Expr::new(kind, target.span);
-                if !is_place(&target) {
-                    self.diags.push(
-                        Diagnostic::error(target.span, "cannot assign to this expression").hint(
-                            "assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`",
-                        ),
-                    );
-                    return Err(Bail);
-                }
-                Ok(StmtKind::Assign { target, op, value })
-            }
         }
+    }
+
+    /// The target of an `=`, `+=` or `-=`, which must be a place.
+    fn place_target(&mut self, target: Expr) -> PResult<Expr> {
+        if !is_place(&target) {
+            self.diags.push(
+                Diagnostic::error(target.span, "cannot assign to this expression").hint(
+                    "assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`",
+                ),
+            );
+            return Err(Bail);
+        }
+        Ok(target)
     }
 
     /// `if cond { } [else if … | else { }]`.

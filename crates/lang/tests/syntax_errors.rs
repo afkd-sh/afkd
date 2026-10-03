@@ -923,3 +923,51 @@ PROMPTS := `
 "##,
     );
 }
+
+#[test]
+fn empty_return_parentheses_name_no_type() {
+    assert_diagnostics(
+        "f :: proc() -> () {\n}\n",
+        r#"kanban/kanban.afkd:1:17: error: expected a return type, found `)`
+f :: proc() -> () {
+                ^
+  hint: name the types it returns, or drop `-> ()` to return nothing
+"#,
+    );
+}
+
+#[test]
+fn a_destructuring_declares_plain_names() {
+    assert_diagnostics(
+        "f :: proc() {\n  m.k, b := split(\"日本 x\")\n}\n",
+        r#"kanban/kanban.afkd:2:3: error: `:=` declares a plain name
+  m.k, b := split("日本 x")
+  ^^^
+  hint: assign into a field or index with `=`
+"#,
+    );
+}
+
+#[test]
+fn a_destructuring_takes_only_colon_eq_or_eq() {
+    assert_diagnostics(
+        "f :: proc() {\n  a, b += split(\"a\")\n}\n",
+        r#"kanban/kanban.afkd:2:8: error: expected `:=` or `=` after the names, found `+=`
+  a, b += split("a")
+       ^^
+  hint: declare the names with `:=`, or assign them with `=`
+"#,
+    );
+}
+
+#[test]
+fn a_destructuring_of_only_discards_keeps_nothing() {
+    assert_diagnostics(
+        "f :: proc() {\n  _, _, _ = split(\"a\")\n}\n",
+        r#"kanban/kanban.afkd:2:3: error: a destructuring of only _ keeps nothing
+  _, _, _ = split("a")
+  ^^^^^^^
+  hint: drop every value with `_ = …`
+"#,
+    );
+}

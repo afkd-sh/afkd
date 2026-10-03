@@ -499,11 +499,10 @@ impl<'p, 'o> Resolver<'p, 'o> {
         );
     }
 
-    fn discard_declared(&mut self, file: FileId, span: Span) {
+    fn discard_declared(&mut self, file: FileId, span: Span, hint: &str) {
         self.push(
             file,
-            Diagnostic::error(span, "\"_\" discards a value and binds only in a for")
-                .hint("give it a name; _ only discards a for binding"),
+            Diagnostic::error(span, "\"_\" discards a value and declares nothing").hint(hint),
         );
     }
 
@@ -511,7 +510,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         self.push(
             file,
             Diagnostic::error(span, "\"_\" cannot be read")
-                .hint("bind a name in the for to use the value"),
+                .hint("give the value a name to read it"),
         );
     }
 
@@ -820,7 +819,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
     fn declare_top(&mut self, pkg: &'p str, file: FileId, ident: &'p Ident, kind: TopKind<'p>) {
         let name = ident.name.as_str();
         if name == "_" {
-            self.discard_declared(file, ident.span);
+            self.discard_declared(file, ident.span, "give it a name");
             return;
         }
         if is_reserved_word(name) {
@@ -1230,7 +1229,7 @@ impl<'p> Resolver<'p, '_> {
                             self.walk_expr(w, default, VALUE);
                         }
                     }
-                    if let Some(ty) = &proc.ret {
+                    for ty in &proc.rets {
                         self.walk_type(w.file, ty, TypeUse::Signature);
                     }
                     w.frames.push(Vec::new());
@@ -1555,10 +1554,24 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, value, VALUE);
                 self.declare(w, name, Role::Local);
             }
+            StmtKind::LetMany { names, value } => {
+                self.walk_expr(w, value, VALUE);
+                for name in names.iter().filter(|name| name.name != "_") {
+                    self.declare(w, name, Role::Local);
+                }
+            }
             StmtKind::Assign { target, op, value } => {
                 // The value first: an undeclared target is bound once reported.
                 self.walk_expr(w, value, VALUE);
-                self.walk_assign(w, target, *op, value);
+                self.walk_assign(w, target, *op, value, None);
+            }
+            StmtKind::AssignMany { targets, value } => {
+                self.walk_expr(w, value, VALUE);
+                let span = Span::new(targets[0].span.start, targets[targets.len() - 1].span.end);
+                let lhs = self.text(w.file, span);
+                for target in targets {
+                    self.walk_assign(w, target, AssignOp::Set, value, Some(lhs));
+                }
             }
             StmtKind::If(stmt) => {
                 let mut next = Some(stmt);
@@ -1589,8 +1602,8 @@ impl<'p> Resolver<'p, '_> {
                 self.walk_expr(w, scope, VALUE);
                 self.walk_block(w, body);
             }
-            StmtKind::Return(value) => {
-                if let Some(value) = value {
+            StmtKind::Return(values) => {
+                for value in values {
                     self.walk_expr(w, value, VALUE);
                 }
             }
@@ -1856,7 +1869,16 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    fn walk_assign(&mut self, w: &mut Walk<'p>, target: &'p Expr, op: AssignOp, value: &Expr) {
+    /// Resolves the target of `target op value`. `lhs` is a destructuring's whole left
+    /// side, `a, b`, for the hint on an undeclared name.
+    fn walk_assign(
+        &mut self,
+        w: &mut Walk<'p>,
+        target: &'p Expr,
+        op: AssignOp,
+        value: &Expr,
+        lhs: Option<&str>,
+    ) {
         let mut root = target;
         loop {
             match &root.kind {
@@ -1873,7 +1895,10 @@ impl<'p> Resolver<'p, '_> {
             return;
         };
         if name == "_" {
-            self.discard_declared(w.file, root.span);
+            // `_ = v` drops the value; anything else reads `_`.
+            if op != AssignOp::Set || !matches!(target.kind, ExprKind::Name(_)) {
+                self.discard_read(w.file, root.span);
+            }
             return;
         }
         let (message, hint) = if let Some(local) = w.local(name) {
@@ -1893,7 +1918,7 @@ impl<'p> Resolver<'p, '_> {
                     && name != "run"
                     && w.at != In::Bare =>
                 {
-                    self.undeclared(w, root.span, name, value);
+                    self.undeclared(w, root.span, name, value, lhs);
                     return;
                 }
                 None => {
@@ -1945,13 +1970,21 @@ impl<'p> Resolver<'p, '_> {
 
     /// Reports `name = value` at `span`, `name` naming nothing yet, as the declaration
     /// another language would read it as, then binds `name` as a local so its later
-    /// reads do not report again.
-    fn undeclared(&mut self, w: &mut Walk<'p>, span: Span, name: &'p str, value: &Expr) {
+    /// reads do not report again. `lhs` is a destructuring's whole left side.
+    fn undeclared(
+        &mut self,
+        w: &mut Walk<'p>,
+        span: Span,
+        name: &'p str,
+        value: &Expr,
+        lhs: Option<&str>,
+    ) {
         let value = snippet(self.text(w.file, value.span));
+        let lhs = lhs.unwrap_or(name);
         self.push(
             w.file,
             Diagnostic::error(span, format!("\"{name}\" is not declared"))
-                .hint(format!("declare it with `:=`: write `{name} := {value}`")),
+                .hint(format!("declare it with `:=`: write `{lhs} := {value}`")),
         );
         w.frames
             .last_mut()
@@ -1968,8 +2001,14 @@ impl<'p> Resolver<'p, '_> {
     fn declare(&mut self, w: &mut Walk<'p>, ident: &'p Ident, role: Role) {
         let (file, name) = (w.file, ident.name.as_str());
         if name == "_" {
-            if role != Role::Loop {
-                self.discard_declared(file, ident.span);
+            match role {
+                Role::Loop => {}
+                Role::Local => self.discard_declared(
+                    file,
+                    ident.span,
+                    "drop the value with `_ = …`, or give it a name",
+                ),
+                Role::Param => self.discard_declared(file, ident.span, "give it a name"),
             }
             return;
         }

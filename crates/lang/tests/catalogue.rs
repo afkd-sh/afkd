@@ -436,6 +436,11 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  len(\"a\") = 2\n}\n",
         ),
         main_case(
+            "parser/destructure_only_discards",
+            "a destructuring of only _ keeps nothing",
+            "split :: proc(s: string) -> (string, string) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  _, _ := split(\"a b\")\n}\n",
+        ),
+        main_case(
             "parser/else_on_the_next_line",
             "must follow `}` on the same line",
             "go :: proc(a: bool) {\n  if a {\n  }\n  else {\n  }\n}\n",
@@ -678,7 +683,7 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "resolve/discard_declared",
-            "binds only in a for",
+            "declares nothing",
             "_ :: 1\n",
         ),
         main_case(
@@ -1205,6 +1210,21 @@ fn cases() -> Vec<Case> {
             "check/no_return_type",
             "declares no return type",
             "go :: proc() {\n  return 1\n}\n",
+        ),
+        main_case(
+            "check/return_count",
+            "return gives 1 value, but proc \"split\" returns 2",
+            "split :: proc(s: string) -> (string, string) {\n  return \"日本 x\"\n}\n",
+        ),
+        main_case(
+            "check/destructure_count",
+            "3 names, but split(\"a b\") gives 2 values",
+            "split :: proc(s: string) -> (string, string) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  a, b, c := split(\"a b\")\n  $ echo #{a} #{b} #{c}\n}\n",
+        ),
+        main_case(
+            "check/multi_value_in_single_position",
+            "split returns 2 values, where one value is expected",
+            "split :: proc(s: string) -> (string, string) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  $ echo #{split(\"a b\")}\n}\n",
         ),
         main_case(
             "check/slot_returns_no_value",
@@ -1970,7 +1990,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 272;
+const SITES: usize = 276;
 
 #[test]
 fn the_catalogue_covers_every_site() {

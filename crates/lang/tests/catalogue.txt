@@ -296,6 +296,11 @@ daemon.afkd:2:3: error: cannot assign to this expression
   len("a") = 2
   ^^^^^^^^
   hint: assign to a local, or into its fields and indexes: `m.k = v`, `xs[i] = v`
+== parser/destructure_only_discards ==
+daemon.afkd:6:3: error: a destructuring of only _ keeps nothing
+  _, _ := split("a b")
+  ^^^^
+  hint: drop every value with `_ = …`
 == parser/else_on_the_next_line ==
 daemon.afkd:4:3: error: `else` must follow `}` on the same line
   else {
@@ -535,15 +540,15 @@ daemon.afkd:2:3: error: "afkd" is a reserved word and cannot be a name
   ^^^^
   hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; pick another name
 == resolve/discard_declared ==
-daemon.afkd:1:1: error: "_" discards a value and binds only in a for
+daemon.afkd:1:1: error: "_" discards a value and declares nothing
 _ :: 1
 ^
-  hint: give it a name; _ only discards a for binding
+  hint: give it a name
 == resolve/discard_read ==
 daemon.afkd:3:14: error: "_" cannot be read
     $ echo #{_}
              ^
-  hint: bind a name in the for to use the value
+  hint: give the value a name to read it
 == resolve/package_imported_twice ==
 daemon.afkd:2:8: error: package "shared" is imported twice in this file
 import "shared"
@@ -1046,6 +1051,21 @@ daemon.afkd:2:10: error: proc "go" declares no return type, so return takes no v
   return 1
          ^
   hint: declare one with -> T after the parameters
+== check/return_count ==
+daemon.afkd:2:10: error: return gives 1 value, but proc "split" returns 2
+  return "日本 x"
+         ^^^^^^^^
+  hint: give one value per return type, comma-separated: (string, string)
+== check/destructure_count ==
+daemon.afkd:6:14: error: 3 names, but split("a b") gives 2 values
+  a, b, c := split("a b")
+             ^^^^^^^^^^^^
+  hint: give one name per value; _ drops one
+== check/multi_value_in_single_position ==
+daemon.afkd:6:12: error: split returns 2 values, where one value is expected
+  $ echo #{split("a b")}
+           ^^^^^^^^^^^^
+  hint: destructure them first, one name per value: a, b := split(…)
 == check/slot_returns_no_value ==
 daemon.afkd:3:12: error: a slot returns no value
     return 1

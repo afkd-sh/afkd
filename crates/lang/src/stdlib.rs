@@ -96,7 +96,7 @@ impl StdFn {
             .collect();
         Signature {
             params,
-            ret: self.ret.map(StdTy::ty),
+            rets: self.ret.map(StdTy::ty).into_iter().collect(),
             at: None,
         }
     }
@@ -329,7 +329,7 @@ mod tests {
         let timeout = sh.params.iter().find(|p| p.name == "timeout").unwrap();
         assert!(timeout.named_only);
         assert_eq!(timeout.presence, Presence::Optional);
-        assert_eq!(sh.ret, Some(Type::ProcessResult));
+        assert_eq!(sh.rets, [Type::ProcessResult]);
         assert!(!sh.params[0].named_only);
     }
 

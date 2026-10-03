@@ -124,6 +124,9 @@
 //! - **A parameter the run did not pass** fails the run when read, `slot parameter <name>
 //!   is not passed to this run`; a slot that only names it runs. Only a trigger that
 //!   stamps no payload its kind names gets there.
+//! - **A multi-value return is one `Val::Values`**, unpacked by a destructuring and
+//!   dropped by `_ =`; `_ = call` is a use under §7.9, so its failure does not fail the
+//!   run.
 //! - **What a later change builds fails the run** with a located message naming the
 //!   construct and its section: plugin withables.
 
@@ -144,7 +147,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use afkd_config::{Queue, Step, Workflow};
-use afkd_lang::ast::DefKind;
+use afkd_lang::ast::{AssignOp, DefKind};
 use afkd_lang::ir::{self, Arg, Iter, Part, StmtKind};
 use afkd_lang::Value;
 
@@ -220,6 +223,15 @@ enum Ctl {
     Break,
     /// Leave the proc or slot, with the proc's value if it returns one.
     Return(Option<Val>),
+}
+
+/// The `n` values a destructuring takes from `value`, a multi-value proc's return; any
+/// other value faults, which the checker rules out.
+fn unpack(frame: &Frame, value: Val, n: usize) -> Result<Vec<Val>, Fault> {
+    match value {
+        Val::Values(values) if values.len() == n => Ok(values),
+        other => Err(frame.fault(format!("expected {n} values, not {}", other.describe()))),
+    }
 }
 
 /// Runs a code slot's body in `ctx`: [`Signal::Proceed`] when it ends or returns,
@@ -306,17 +318,52 @@ impl Evaluator<'_, '_> {
                 let value = self.eval(frame, value, ctx)?;
                 frame.declare(name, value);
             }
+            StmtKind::LetMany { names, value } => {
+                let values = self.eval(frame, value, ctx)?;
+                for (name, value) in names.iter().zip(unpack(frame, values, names.len())?) {
+                    if let Some(name) = name {
+                        frame.declare(name, value);
+                    }
+                }
+            }
             StmtKind::Assign { target, op, value } => {
                 let (root, path) = self.target(frame, target, ctx)?;
                 let value = self.eval(frame, value, ctx)?;
                 frame.assign(root, &path, *op, value)?;
             }
+            // The targets' indexes first, then the value, as a single assignment.
+            StmtKind::AssignMany { targets, value } => {
+                let places = targets
+                    .iter()
+                    .map(|target| match target {
+                        Some(target) => self.target(frame, target, ctx).map(Some),
+                        None => Ok(None),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let values = self.eval(frame, value, ctx)?;
+                for (place, value) in places
+                    .into_iter()
+                    .zip(unpack(frame, values, targets.len())?)
+                {
+                    if let Some((root, path)) = place {
+                        frame.assign(root, &path, AssignOp::Set, value)?;
+                    }
+                }
+            }
+            // §7.9: assigned to `_` is used, so a failure does not fail the run.
+            StmtKind::Discard(value) => {
+                self.eval(frame, value, ctx)?;
+            }
             StmtKind::If(stmt) => return self.if_(frame, stmt, ctx),
             StmtKind::For(stmt) => return self.for_(frame, stmt, ctx),
-            StmtKind::Return(value) => {
-                let value = match value {
-                    Some(value) => Some(self.eval(frame, value, ctx)?),
-                    None => None,
+            StmtKind::Return(values) => {
+                let mut values = values
+                    .iter()
+                    .map(|value| self.eval(frame, value, ctx))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let value = match values.len() {
+                    0 | 1 => values.pop(),
+                    _ => Some(Val::Values(values)),
                 };
                 return Ok(Ctl::Return(value));
             }

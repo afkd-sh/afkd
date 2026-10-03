@@ -160,9 +160,15 @@ impl<'t> Tree<'t> {
     fn stmt(&mut self, stmt: &'t mut Stmt) {
         self.node(stmt.span, &mut stmt.trivia);
         match &mut stmt.kind {
-            StmtKind::Let { value, .. } => self.expr(value),
+            StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } => self.expr(value),
             StmtKind::Assign { target, value, .. } => {
                 self.expr(target);
+                self.expr(value);
+            }
+            StmtKind::AssignMany { targets, value } => {
+                for target in targets {
+                    self.expr(target);
+                }
                 self.expr(value);
             }
             StmtKind::If(stmt) => self.if_stmt(stmt),
@@ -180,8 +186,8 @@ impl<'t> Tree<'t> {
                 self.expr(scope);
                 self.block(body);
             }
-            StmtKind::Return(value) => {
-                if let Some(value) = value {
+            StmtKind::Return(values) => {
+                for value in values {
                     self.expr(value);
                 }
             }
