@@ -844,18 +844,18 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results](.
 
 ### Reading a file
 
-`fs.read` returns a file's text, and a missing or unreadable file fails the run. To handle a missing file yourself, check `fs.is_file` first.
+`fs.read` returns a file's text and, as a second value, why it could not be read: `nil` when it could, else a reason such as `no such file`. Taken as one value, `builder <- fs.read(path)`, a missing or unreadable file fails the run. To handle a missing file yourself, destructure it and check the error.
 
 ```afkd
 NOTES :: "/srv/app/RELEASE_NOTES.md"
 
 publish :: service(manual) {
   on_run(run: afkd.Run) {
-    if !fs.is_file(NOTES) {
+    notes, err := fs.read(NOTES)
+    if err != nil {
       $ ./release
       return
     }
-    notes := fs.read(NOTES)
     if len(notes) == 0 {
       fail "#{NOTES} is empty"
     }

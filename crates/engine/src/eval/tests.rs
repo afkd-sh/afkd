@@ -3142,6 +3142,56 @@ fn fs_read_reads_a_file_against_the_current_directory() {
     assert_eq!(h.worker.tasks()[0].prompt, "commit the work\n\nthen stop");
 }
 
+#[test]
+fn fs_read_destructured_hands_back_its_error() {
+    let h = Harness::new(
+        "text, err := fs.read(\"gone.md\")\nif err != nil {\n    text = \"no notes\"\n}\nt2, e2 := fs.read(\"notes ünï.md\")\nt3, _ := (fs.read(\"gone.md\"))\na, y := fs.read(\"notes ünï.md\")\na, y = fs.read(\"gone.md\")\n_ = fs.read(\"gone.md\")\n$ printf %s #{text} #{err ?? \"none\"} #{t2} #{e2 ?? \"none\"} [#{t3}] [#{a}] #{y ?? \"none\"}",
+        "",
+    );
+    h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["printf %s 'no notes' 'no such file' 'line one\nünï 日本 it'\\''s\n' 'none' [''] [''] 'no such file'"]
+    );
+}
+
+/// A missing file whose path is unicode and spaced, read alone and destructured.
+const GONE: &str = "notes ünï/gone ✓.md";
+
+#[test]
+fn fs_read_alone_still_fails_the_run() {
+    let h = Harness::new(
+        &format!("builder <- fs.read(\"{GONE}\")\n$ echo next"),
+        AGENTS,
+    );
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "builder",
+            "fs.read: cannot read /work/notes ünï/gone ✓.md: no such file"
+        )
+    );
+    assert!(h.worker.tasks().is_empty());
+    assert!(h.commands.seen().is_empty());
+
+    // The reason a destructuring hands back is the one the single form fails with.
+    let destructured = Harness::new(
+        &format!("_, err := fs.read(\"{GONE}\")\n$ printf %s #{{err ?? \"none\"}}"),
+        "",
+    );
+    assert_eq!(destructured.run(), Signal::Proceed);
+    let seen = destructured.commands.seen();
+    let reason = seen[0]
+        .strip_prefix("printf %s '")
+        .and_then(|rest| rest.strip_suffix('\''))
+        .unwrap();
+    let Signal::Fault(fault) = h.run() else {
+        panic!("the single form ran on");
+    };
+    assert!(fault.ends_with(&format!(": {reason}")), "{fault}");
+}
+
 /// A tree under `/work`: `web/` holding `index.html`, and `notes ünï.txt`.
 fn tree(h: &Harness) {
     h.fs.mkdir("/work/web");

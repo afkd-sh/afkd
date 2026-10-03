@@ -3,7 +3,9 @@
 //!
 //! A std function is *fallible* (§7.9) when it returns an `afkd.Result` or
 //! `afkd.Process_Result`, and a reply is only ever a send's; that is read off the return
-//! type rather than kept here.
+//! type rather than kept here. One function, `fs.read`, hands its failure back as a second
+//! value instead (`error_value`); where one value is expected it gives its first, and a
+//! failure fails the run.
 
 use crate::types::{ParamTy, Presence, SigParam, Signature, Type};
 
@@ -78,6 +80,10 @@ pub(crate) struct StdFn {
     pub(crate) name: &'static str,
     params: &'static [StdParam],
     ret: Option<StdTy>,
+    /// Hands its failure back as a second value, a `string?` that is `nil` on success
+    /// (§14.2's `fs.read`); where one value is expected the call gives its first and a
+    /// failure fails the run (§7.9).
+    pub(crate) error_value: bool,
 }
 
 impl StdFn {
@@ -94,9 +100,10 @@ impl StdFn {
                 at: None,
             })
             .collect();
+        let error = self.error_value.then(|| Type::optional(Type::String));
         Signature {
             params,
-            rets: self.ret.map(StdTy::ty).into_iter().collect(),
+            rets: self.ret.map(StdTy::ty).into_iter().chain(error).collect(),
             at: None,
         }
     }
@@ -139,6 +146,7 @@ const fn fun(
         name,
         params,
         ret,
+        error_value: false,
     }
 }
 
@@ -175,12 +183,15 @@ static FUNCTIONS: &[StdFn] = &[
     fun(None, "int", &[pos("x", StdTy::Float)], Some(StdTy::Int)),
     fun(None, "float", &[pos("x", StdTy::Int)], Some(StdTy::Float)),
     // §14.2
-    fun(
-        Some("fs"),
-        "read",
-        &[pos("path", StdTy::Str)],
-        Some(StdTy::Str),
-    ),
+    StdFn {
+        error_value: true,
+        ..fun(
+            Some("fs"),
+            "read",
+            &[pos("path", StdTy::Str)],
+            Some(StdTy::Str),
+        )
+    },
     fun(
         Some("fs"),
         "is_file",
@@ -360,5 +371,17 @@ mod tests {
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);
         assert!(is_merged.params[1].named_only);
+    }
+
+    #[test]
+    fn fs_read_alone_hands_back_its_error() {
+        let read = lookup(Some("fs"), "read").unwrap().signature();
+        assert_eq!(read.rets, [Type::String, Type::optional(Type::String)]);
+        let erring: Vec<_> = FUNCTIONS
+            .iter()
+            .filter(|f| f.error_value)
+            .map(|f| (f.ns, f.name))
+            .collect();
+        assert_eq!(erring, [(Some("fs"), "read")]);
     }
 }

@@ -129,6 +129,9 @@
 //! - **A multi-value return is one `Val::Values`**, unpacked by a destructuring and
 //!   dropped by `_ =`; `_ = call` is a use under §7.9, so its failure does not fail the
 //!   run.
+//! - **`fs.read` gives its error only where it is destructured or under `_ =`** (§14.2):
+//!   there it is a `Val::Values` of the text, `""` on failure, and `nil` or the reason;
+//!   anywhere else it is the text, and a failure fails the run.
 //! - **What a later change builds fails the run** with a located message naming the
 //!   construct and its section: plugin withables.
 
@@ -310,6 +313,26 @@ impl Evaluator<'_, '_> {
         Ok(Ctl::Next)
     }
 
+    /// `value` on the right of a destructuring or `_ =`, where a call gives all its
+    /// values: `fs.read` its text and its error (§14.2), anything else its value.
+    fn values(&self, frame: &mut Frame, value: &ir::Expr, ctx: &RunContext) -> Result<Val, Fault> {
+        let ir::Expr::Call {
+            callee:
+                ir::Callee::Std {
+                    ns: Some("fs"),
+                    name: "read",
+                },
+            args,
+        } = value
+        else {
+            return self.eval(frame, value, ctx);
+        };
+        Ok(Val::Values(match self.fs_read(frame, args, ctx)? {
+            Ok(text) => vec![Val::Str(text), Val::Nil],
+            Err(unread) => vec![Val::Str(String::new()), Val::Str(unread.reason)],
+        }))
+    }
+
     fn stmt(&self, frame: &mut Frame, stmt: &ir::Stmt, ctx: &RunContext) -> Result<Ctl, Fault> {
         frame.line = stmt.line;
         if ctx.stop.is_cancelled() {
@@ -321,7 +344,7 @@ impl Evaluator<'_, '_> {
                 frame.declare(name, value);
             }
             StmtKind::LetMany { names, value } => {
-                let values = self.eval(frame, value, ctx)?;
+                let values = self.values(frame, value, ctx)?;
                 for (name, value) in names.iter().zip(unpack(frame, values, names.len())?) {
                     if let Some(name) = name {
                         frame.declare(name, value);
@@ -342,7 +365,7 @@ impl Evaluator<'_, '_> {
                         None => Ok(None),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let values = self.eval(frame, value, ctx)?;
+                let values = self.values(frame, value, ctx)?;
                 for (place, value) in places
                     .into_iter()
                     .zip(unpack(frame, values, targets.len())?)
@@ -354,7 +377,7 @@ impl Evaluator<'_, '_> {
             }
             // §7.9: assigned to `_` is used, so a failure does not fail the run.
             StmtKind::Discard(value) => {
-                self.eval(frame, value, ctx)?;
+                self.values(frame, value, ctx)?;
             }
             StmtKind::If(stmt) => return self.if_(frame, stmt, ctx),
             StmtKind::For(stmt) => return self.for_(frame, stmt, ctx),

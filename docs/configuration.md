@@ -583,6 +583,10 @@ not**:
 | read: `if sh("cargo test").ok { … }`       | nothing; `.ok` is `false` and the run continues        |
 | assigned: `r := sh("cargo test")`          | nothing; inspect `r.ok`, `r.code`, `r.error`           |
 
+`fs.read` hands its failure back as a second value: `text, err := fs.read(p)` uses it, so
+the run carries on with the reason in the second value, and `text, _ := fs.read(p)` ignores
+it. Where one value is expected, as in `builder <- fs.read(p)`, a failure fails the run.
+
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, adding to a missing
 map key (`m[k] += v`), a division by zero, an overflow (a float that would be infinite too), and a
@@ -1968,7 +1972,7 @@ command `git.fetch`, `git.is_merged` or an `fs` action covers —
 
 | Signature | Notes |
 |-----------|-------|
-| `fs.read(path: string) -> string` | reads a text file at run time; a missing or unreadable file fails the run |
+| `fs.read(path: string) -> (string, string?)` | reads a text file at run time; the second value is `nil`, or why it could not be read (`no such file`, `permission denied`, …) with the text `""`. Where one value is expected it gives the text, and a failure fails the run |
 | `fs.is_file(path: string) -> bool` | a regular file exists |
 | `fs.is_dir(path: string) -> bool` | a directory exists |
 | `fs.exists(path: string) -> bool` | anything exists at the path |

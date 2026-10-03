@@ -333,3 +333,77 @@ go :: proc(x: string) {
 "#,
     );
 }
+
+#[test]
+fn fs_read_gives_its_error_destructured() {
+    assert_main(
+        r##"
+NOTES :: "/srv/notes ünï"
+
+builder :: agent(claude)
+
+whole :: proc(p: string) -> string {
+  return fs.read(p)
+}
+
+go :: proc(p: string) {
+  notes, err := fs.read("#{NOTES}/40 commit ✓.md")
+  if err != nil {
+    notes = "no notes"
+    $ echo #{err}
+  }
+  builder <- fs.read("#{NOTES}/prompt.md")
+  text, _ := (fs.read(p))
+  a, e := fs.read(p)
+  a, e = fs.read("#{NOTES}/日本.md")
+  _ = fs.read(p)
+  x := fs.read(p)
+  $ echo #{notes} #{text} #{a} #{e ?? "none"} #{len(x)} #{whole(p)}
+}
+"##,
+        "",
+    );
+}
+
+#[test]
+fn fs_read_errors_are_the_usual_ones() {
+    assert_main(
+        r#"
+both :: proc(p: string) -> (string, string?) {
+  return fs.read(p)
+}
+
+go :: proc(p: string) {
+  text, err := fs.read(p)
+  $ echo #{text} #{err}
+  a, b, c := fs.read(p)
+  s := ""
+  _, s = fs.read(p)
+  fs.read(p)
+  $ echo #{a} #{b} #{c} #{s}
+}
+"#,
+        r#"daemon.afkd:3:10: error: return gives 1 value, but proc "both" returns 2
+  return fs.read(p)
+         ^^^^^^^^^^
+  hint: give one value per return type, comma-separated: (string, string?)
+daemon.afkd:8:20: error: cannot interpolate a string?
+  $ echo #{text} #{err}
+                   ^^^
+  hint: err may be nil: #{err ?? "…"}, or check it first: if err != nil { … }
+daemon.afkd:9:14: error: 3 names, but fs.read(p) gives 2 values
+  a, b, c := fs.read(p)
+             ^^^^^^^^^^
+  hint: give one name per value; _ drops one
+daemon.afkd:11:10: error: expected string, found string?
+  _, s = fs.read(p)
+         ^^^^^^^^^^
+  note: s is declared here (daemon.afkd:10)
+  hint: fs.read(p) may be nil: give a fallback with fs.read(p) ?? …, or copy it into a local and check that: x := fs.read(p), then if x != nil { … }
+daemon.afkd:12:3: error: the string that fs.read returns is discarded
+  fs.read(p)
+  ^^^^^^^^^^
+  hint: use it, as in a condition or an assignment, or drop the call
+"#,
+    );
+}

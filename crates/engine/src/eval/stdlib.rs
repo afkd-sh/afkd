@@ -3,6 +3,8 @@
 //! `afkd.Result` or an `afkd.Process_Result`.
 
 use std::collections::BTreeMap;
+use std::io;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use afkd_config::{
@@ -24,6 +26,22 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 impl Evaluator<'_, '_> {
+    /// `fs.read(path)`: the file's text, or why it could not be read (§14.2). A fault
+    /// is an argument the checker rules out.
+    pub(super) fn fs_read(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Result<String, Unread>, Fault> {
+        let [path] = self.bind(frame, args, ["path"], ctx)?;
+        let path = ctx.resolve_path(&string(frame, path, "fs.read's path")?);
+        Ok(self.seams.fs.read(&path).map_err(|err| Unread {
+            reason: read_reason(&err),
+            path,
+        }))
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -47,11 +65,11 @@ impl Evaluator<'_, '_> {
                 [other] => Err(frame.fault(expected_opt("int's argument", "a float", other))),
             },
             (Some("fs"), "read") => {
-                let [path] = self.bind(frame, args, ["path"], ctx)?;
-                let path = ctx.resolve_path(&string(frame, path, "fs.read's path")?);
-                self.seams.fs.read(&path).map(Val::Str).map_err(|err| {
-                    frame.fault(format!("fs.read: cannot read {}: {err}", path.display()))
-                })
+                self.fs_read(frame, args, ctx)?
+                    .map(Val::Str)
+                    .map_err(|Unread { path, reason }| {
+                        frame.fault(format!("fs.read: cannot read {}: {reason}", path.display()))
+                    })
             }
             (Some("fs"), "is_file" | "is_dir" | "exists") => {
                 let [path] = self.bind(frame, args, ["path"], ctx)?;
@@ -381,6 +399,25 @@ fn props(flags: &[(&str, bool)]) -> SettingsTree {
     )
 }
 
+/// A file `fs.read` could not read, and why.
+pub(super) struct Unread {
+    pub(super) path: PathBuf,
+    /// `fs.read`'s second value (§14.2).
+    pub(super) reason: String,
+}
+
+/// Why a file could not be read, in the language's words: `no such file`, `permission
+/// denied`, `is a directory`, `not UTF-8 text`, else the host's own text.
+fn read_reason(err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::NotFound => "no such file".to_string(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+        io::ErrorKind::IsADirectory => "is a directory".to_string(),
+        io::ErrorKind::InvalidData => "not UTF-8 text".to_string(),
+        _ => err.to_string(),
+    }
+}
+
 /// A string argument, which the checker requires.
 pub(super) fn string(frame: &Frame, value: Option<Val>, what: &str) -> Result<String, Fault> {
     match value {
@@ -429,5 +466,23 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("git", _) => "14.5",
         ("env", _) => "14.6",
         _ => "14",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_reason_names_each_failure() {
+        let reason = |kind| read_reason(&io::Error::from(kind));
+        assert_eq!(reason(io::ErrorKind::NotFound), "no such file");
+        assert_eq!(reason(io::ErrorKind::PermissionDenied), "permission denied");
+        assert_eq!(reason(io::ErrorKind::IsADirectory), "is a directory");
+        assert_eq!(reason(io::ErrorKind::InvalidData), "not UTF-8 text");
+        assert_eq!(
+            read_reason(&io::Error::other("disk on fire")),
+            "disk on fire"
+        );
     }
 }
