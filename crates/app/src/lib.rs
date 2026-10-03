@@ -3367,7 +3367,7 @@ mod tests {
     /// The config of one `s :: service(interval)` whose `work_dir` is `work_dir`.
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
-            "\n\ns :: service(interval) {{\n  work_dir \"{work_dir}\"\n  \
+            "\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
              on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
@@ -3420,6 +3420,7 @@ mod tests {
             bot :: agent(claude) { model "opus-4-8" }
 
             s :: service(interval) {
+              every    1s
               work_dir "/repo"
               on_run(run: afkd.Run) {
                 bot <- "x"
@@ -3471,7 +3472,7 @@ mod tests {
             agent bot { worker claude { effort ludicrous } }
             service s {
               work_dir "/repo"
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_agent bot { prompt "x" } }
             }
             "#,
@@ -3550,6 +3551,7 @@ mod tests {
             bad :: sandbox { network none; enforcement required }
 
             s :: service(interval) {
+              every    1s
               work_dir "/repo"
               sandbox  bad
               on_run(run: afkd.Run) {
@@ -3846,7 +3848,7 @@ mod tests {
 
     #[test]
     fn run_with_services_describes_them() {
-        let cfg = load_src(&service_src("interval", ""));
+        let cfg = load_src(&service_src("interval", "every 1s"));
         match plan_run(&cfg) {
             RunPlan::Describe(lines) => assert_eq!(lines.len(), 1),
             other => panic!("expected describe, got {other:?}"),
@@ -4861,7 +4863,7 @@ mod tests {
         let cfg = v1::load_src(
             r#"
             agent bot { worker gizmo-cli }
-            service tick { trigger interval { } }
+            service tick { trigger interval { every 1s } }
             "#,
         );
         let process_groups = ChildProcessGroups::new();
@@ -4930,7 +4932,7 @@ mod tests {
             r#"
             agent coder { worker claude { effort low } }
             service tick {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_agent coder { worker { effort ludicrous } } }
             }
             "#,
@@ -4967,7 +4969,7 @@ mod tests {
             r#"
             agent coder { worker claude { effort low; model sonnet } }
             service tick {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_agent coder { prompt """ship it"""; worker { model opus } } }
             }
             "#,
@@ -5000,7 +5002,7 @@ mod tests {
             r#"
             agent coder { worker claude { effort low } }
             service tick {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_agent coder { worker { model opus } } }
             }
             "#,
@@ -5031,7 +5033,7 @@ mod tests {
             r#"
             agent coder { worker claude { effort low } }
             service tick {
-              trigger interval { }
+              trigger interval { every 1s }
               run {
                 in_parallel { run_agent coder { worker { model opus } } }
               }
@@ -5063,7 +5065,7 @@ mod tests {
             r#"
             agent coder { worker claude { effort low } }
             service tick {
-              trigger interval { }
+              trigger interval { every 1s }
               init { run_agent coder { worker { model opus } } }
               run {
                 in_env { LOG "1" } { run_agent coder { worker { model opus } } }
@@ -5133,11 +5135,11 @@ mod tests {
             sandbox repo-only { network none }
             workflow ship { in_sandbox repo-only { run_cmd "true" } }
             service applies {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_workflow ship }
             }
             service defines_only {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_cmd "true" }
             }
             "#,
@@ -5161,7 +5163,7 @@ mod tests {
             r#"
             sandbox bad { network none; enforcement required }
             workflow w { in_sandbox bad { run_cmd "true" } }
-            service s { work_dir "/repo"; trigger interval { } run { run_workflow w } }
+            service s { work_dir "/repo"; trigger interval { every 1s } run { run_workflow w } }
             "#,
         );
         let process_groups = ChildProcessGroups::new();
@@ -5224,6 +5226,7 @@ mod tests {
             coder :: agent(claude) { }
 
             tick :: service(interval) {
+              every 1s
               on_run(run: afkd.Run) {
                 coder <- "hi"
               }
@@ -5256,6 +5259,7 @@ mod tests {
             codexer :: agent(codex) { model "gpt-5.1-codex"; effort high }
 
             tick :: service(interval) {
+              every 1s
               on_run(run: afkd.Run) {
                 codexer <- "hi"
               }
@@ -5291,6 +5295,7 @@ mod tests {
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
             s :: service(interval) {
+              every    1s
               work_dir "/repo"
               sandbox  repo_only
               on_run(run: afkd.Run) {
@@ -5325,6 +5330,7 @@ mod tests {
             locked :: sandbox { network none; read_write [ "/repo" ] }
 
             boxed_idle :: service(interval) {
+              every    1s
               work_dir "/repo"
               sandbox  locked
               on_run(run: afkd.Run) { }
@@ -5357,6 +5363,7 @@ mod tests {
             repo_only :: sandbox { network none }
 
             s :: service(interval) {
+              every 1s
               on_run(run: afkd.Run) {
                 $ true
               }
@@ -5376,7 +5383,7 @@ mod tests {
         // No claude worker, no sandbox: nothing to probe. Triggers declare nothing
         // (they do not implement `DeclaresHostNeeds`, their only dependency is the
         // network, out of scope) — the SoC payoff (silence by omission).
-        let reqs = gather_for(&service_src("interval", ""));
+        let reqs = gather_for(&service_src("interval", "every 1s"));
         assert!(
             reqs.is_empty(),
             "interval-only config declares nothing: {reqs:?}"
@@ -5393,6 +5400,7 @@ mod tests {
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
             a :: service(interval) {
+              every    1s
               work_dir "/repo"
               sandbox  repo_only
               on_run(run: afkd.Run) {
@@ -5401,6 +5409,7 @@ mod tests {
             }
 
             b :: service(interval) {
+              every    1s
               work_dir "/repo"
               sandbox  repo_only
               on_run(run: afkd.Run) {
@@ -5441,6 +5450,7 @@ mod tests {
             a :: agent(claude) {{ skills [ "forge", "other" ] }}
 
             s :: service(interval) {{
+              every    1s
               work_dir "{}"
               on_run(run: afkd.Run) {{
                 a <- "x"
@@ -5473,6 +5483,7 @@ mod tests {
             "\n\n\
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
              discuss :: service(interval) {{\n\
+             \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
              \x20 on_run(run: afkd.Run) {{\n\
              \x20   bot <- \"x\"\n\
@@ -5491,7 +5502,7 @@ mod tests {
             "agent bot {{ worker claude {{ skills telegram/commenting }} }}\n\
              service discuss {{\n\
              \x20 work_dir \"{}\"\n\
-             \x20 trigger interval {{ }}\n\
+             \x20 trigger interval {{ every 1s }}\n\
              \x20 run {{ run_agent bot {{ prompt \"x\" }} }}\n\
              }}\n",
             work_dir.display()
@@ -5763,7 +5774,7 @@ mod tests {
             "agent bot {{ worker claude {{ skills inbox/triage @testplugs/webui/triage }} }}\n\
              service discuss {{\n\
              \x20 work_dir \"{}\"\n\
-             \x20 trigger interval {{ }}\n\
+             \x20 trigger interval {{ every 1s }}\n\
              \x20 run {{ run_agent bot {{ prompt \"x\" }} }}\n\
              }}\n",
             work.path().display()
@@ -5957,7 +5968,7 @@ mod tests {
                 "agent bot {{ worker claude {{ skills telegram }} }}\n\
                  service discuss {{\n\
                  \x20 work_dir \"{}\"\n\
-                 \x20 trigger interval {{ }}\n\
+                 \x20 trigger interval {{ every 1s }}\n\
                  \x20 run {{\n\
                  \x20   times 2 {{\n\
                  \x20     in_parallel {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}\n\
@@ -5997,7 +6008,7 @@ mod tests {
                 "agent bot {{ worker claude {{ skills telegram }} }}\n\
              service discuss {{\n\
              \x20 work_dir \"{}\"\n\
-             \x20 trigger interval {{ }}\n\
+             \x20 trigger interval {{ every 1s }}\n\
              \x20 run {{ run_agent bot {{ worker {{ skills telegram/commenting }} }} }}\n\
              }}\n",
                 tmp.path().display()
@@ -6028,7 +6039,7 @@ mod tests {
         // make `validate` warn about a name `doctor` calls bundled (or worse, the
         // reverse). Compared as VALUES over one adversarial fixture list, not against
         // hand-written expectations.
-        let config = load_src(&service_src("interval", ""));
+        let config = load_src(&service_src("interval", "every 1s"));
         let prep = skill_prep_for(&config.services[0], &ProviderRegistry::builtin());
         for name in [
             "telegram",             // really bundled
@@ -6070,6 +6081,7 @@ mod tests {
             a :: agent(claude) {{ skills [ "broken" ] }}
 
             s :: service(interval) {{
+              every    1s
               work_dir "{}"
               on_run(run: afkd.Run) {{
                 a <- "x"
@@ -6255,7 +6267,7 @@ from . import helper
     #[test]
     fn doctor_on_an_interval_only_config_is_ready() {
         // No host need declared ⇒ vacuously ready (empty report).
-        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("interval", ""))]);
+        let (_dir, path) = write_tree(&[("daemon.afkd", service_src("interval", "every 1s"))]);
         let report = doctor(&path, &ProviderRegistry::builtin()).expect("a valid config probes");
         assert!(report.is_ready());
         assert!(report.findings.is_empty());
@@ -6273,6 +6285,7 @@ from . import helper
             coder :: agent(claude) { }
 
             s :: service(interval) {
+              every 1s
               on_run(run: afkd.Run) {
                 coder <- "hi"
               }
@@ -6305,7 +6318,7 @@ from . import helper
         let cfg = v1::load_src(
             r#"
             agent bot { worker { effort ludicrous } }
-            service tick { trigger interval { } }
+            service tick { trigger interval { every 1s } }
             "#,
         );
         let process_groups = ChildProcessGroups::new();
@@ -7928,7 +7941,7 @@ probe_args = ["--version"]
         let src = r#"
             agent bot { worker linear-bot { model "fast" think_time 30s } }
             service cards {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_agent bot { prompt "hi" } }
             }
             "#;
@@ -7976,7 +7989,7 @@ probe_args = ["--version"]
             r#"
             agent bot { worker linear-bot { model "fast"; think_time 30s } }
             service cards {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_agent bot { prompt "hi" } }
             }
             "#,
@@ -8222,7 +8235,7 @@ probe_args = ["--version"]
                 r#"
             agent bot { worker linear-bot { } }
             service cards {
-              trigger interval { }
+              trigger interval { every 1s }
               run { run_agent bot { prompt "hi" } }
             }
             "#,
@@ -8249,6 +8262,7 @@ probe_args = ["--version"]
             coder :: agent(claude) { skills [ "telegram" ] }
 
             cards :: service(interval) {
+              every   1s
               sandbox tight
               on_run(run: afkd.Run) {
                 coder <- "hi"

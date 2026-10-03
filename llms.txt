@@ -1243,7 +1243,7 @@ other is an error with a did-you-mean. A setting that takes one or more values i
 
 | Kind       | Key        | Type                                       | Default            |
 |------------|------------|--------------------------------------------|--------------------|
-| `interval` | `every`    | `duration` or a jitter range               | `1s`               |
+| `interval` | `every`    | `duration` or a jitter range               | **required**       |
 | `interval` | `catch_up` | `bool`                                     | `false`            |
 | `hourly`   | `at`       | `list[string]` of `":MM"`                  | **required**       |
 | `hourly`   | `between`  | `list[string]` of two `"HH:MM"`, half-open | all day            |

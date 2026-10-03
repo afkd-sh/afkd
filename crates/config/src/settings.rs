@@ -240,7 +240,7 @@ impl SettingsTree {
     /// A range whose bounds fail [`DurationSpec::bounds_ok`] (`lo == hi` or
     /// `lo > hi`) is a [`SettingsError`] naming the key and line, so `validate`
     /// surfaces it without ever sampling.
-    pub(crate) fn duration_spec(&self, key: &str) -> Result<DurationSpec, SettingsError> {
+    pub fn duration_spec(&self, key: &str) -> Result<DurationSpec, SettingsError> {
         let entry = self.require(key)?;
         match &entry.value {
             Some(SettingsValue::Scalar(s)) => {

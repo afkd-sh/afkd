@@ -534,6 +534,7 @@ report :: proc(outcome: afkd.Outcome) {
 }
 
 ticker :: service(interval) {
+  every 1s
   on_run(run: afkd.Run) {
     ask()
     $ echo #{run.id} #{CARD}

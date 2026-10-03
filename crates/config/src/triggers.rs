@@ -405,13 +405,16 @@ pub fn none_config(settings: &SettingsTree) -> Result<(), SettingsError> {
     settings.reject_unknown(NONE_KEYS, NONE_REPEATABLE_KEYS)
 }
 
-/// Validate an `interval` trigger's settings: purely the reject-unknown seam, since its
-/// one typed key (`every`) is read inline by the app's trigger factory and `catch_up` is a
-/// plain boolean. There is no typed output — this keeps `interval`'s strictness uniform
-/// with the other kinds (ADR-0069: the old silent-ignore leniency is removed, not aliased),
-/// so a misspelled `evry`/`catch_upp` is a load error with a "did you mean …?" hint.
+/// Validate an `interval` trigger's settings: the reject-unknown seam plus the presence of
+/// `every`, since that one typed key is read inline by the app's trigger factory and
+/// `catch_up` is a plain boolean. There is no typed output — this keeps `interval`'s
+/// strictness uniform with the other kinds (ADR-0069: the old silent-ignore leniency is
+/// removed, not aliased), so a misspelled `evry`/`catch_upp` is a load error with a "did
+/// you mean …?" hint. `every` is required (lang-v2 §13.1): a forgotten one would otherwise
+/// run the service every second, so its absence faults at the block line instead.
 pub fn interval_config(settings: &SettingsTree) -> Result<(), SettingsError> {
-    settings.reject_unknown(INTERVAL_KEYS, INTERVAL_REPEATABLE_KEYS)
+    settings.reject_unknown(INTERVAL_KEYS, INTERVAL_REPEATABLE_KEYS)?;
+    settings.require_present("every")
 }
 
 /// A validated `webhook` trigger configuration (ADR-0055): a service runs when an
@@ -1042,8 +1045,17 @@ mod tests {
             scalar("catch_up", "yes"),
         ]))
         .expect("every + catch_up are the interval vocabulary");
-        // An empty block is still valid — `every` defaults.
-        interval_config(&tree(Vec::new())).expect("an empty interval block is valid");
+        // `every` is required: an empty block, or one setting only `catch_up`, faults on
+        // the missing key rather than running every second.
+        for settings in [Vec::new(), vec![scalar("catch_up", "yes")]] {
+            let err = interval_config(&tree(settings)).expect_err("every is required");
+            assert_eq!(err.key, "every");
+            assert!(
+                err.problem.contains("missing required setting"),
+                "the fault names the missing key; got {}",
+                err.problem
+            );
+        }
 
         let err = interval_config(&tree(vec![
             scalar("every", "24h"),

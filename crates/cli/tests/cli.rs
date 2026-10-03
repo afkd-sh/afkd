@@ -183,6 +183,7 @@ coder :: agent(claude) {
 }
 
 s :: service(interval) {
+  every 1s
   on_run(run: afkd.Run) {
     coder <- "hi"
   }
@@ -935,6 +936,7 @@ bot :: agent(claude) {
 }
 
 s :: service(interval) {
+  every 1s
   on_run(run: afkd.Run) {
     bot <- "x"
   }
@@ -1187,6 +1189,7 @@ bot :: agent(claude) {{
 }}
 
 discuss :: service(interval) {{
+  every    1s
   work_dir "{root}"
 
   on_run(run: afkd.Run) {{
@@ -1500,6 +1503,7 @@ bot :: agent(claude) {
 }
 
 s :: service(interval) {
+  every    1s
   work_dir "/tmp"
 
   on_run(run: afkd.Run) {
@@ -2396,6 +2400,7 @@ fn run_with_a_typoed_property_suggests_a_correction() {
 
 s :: service(interval) {
   work_dr "/x"
+  every   1s
 
   on_run(run: afkd.Run) {
     $ true

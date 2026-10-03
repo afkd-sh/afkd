@@ -3196,8 +3196,6 @@ mod tests {
         assert_eq!(label_of("interval", "every 30s"), "Every 30s");
         // A jittered range echoes whole, as the `lo..hi` the config holds.
         assert_eq!(label_of("interval", "every 1m to 3m"), "Every 1m..3m");
-        // No `every` set ⇒ the bare display noun (the config carries no scalar to echo).
-        assert_eq!(label_of("interval", ""), "Interval");
     }
 
     #[test]

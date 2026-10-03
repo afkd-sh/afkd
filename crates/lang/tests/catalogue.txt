@@ -1338,6 +1338,11 @@ daemon.afkd:1:1: error: missing required setting "at" for service(daily)
 nightly :: service(daily) {
 ^^^^^^^
   hint: add at [ … ]
+== settings/interval_needs_every ==
+daemon.afkd:1:1: error: missing required setting "every" for service(interval)
+heartbeat :: service(interval) {
+^^^^^^^^^
+  hint: add every 5m
 == settings/unknown_setting ==
 daemon.afkd:2:3: error: unknown setting "lanes" for queue
   lanes 2

@@ -612,11 +612,10 @@ mod tests {
     use crate::testconfig::{load_src, v1};
     use crate::{confinable_stacks, sandbox_registry, uses_in_sandbox};
 
-    /// A `service(interval)` named `name` whose `on_run` runs `cmd`, with `settings` (each
-    /// line ending in a newline). It sets no `every`, so no declared duration differs
-    /// between the raw and the canonical config a stash compares.
+    /// A `service(interval)` named `name` whose `on_run` runs `cmd`, with `every 1s` and
+    /// `settings` (each line ending in a newline).
     fn service(name: &str, settings: &str, cmd: &str) -> String {
-        format!("{name} :: service(interval) {{\n{settings}  on_run(run: afkd.Run) {{\n    $ {cmd}\n  }}\n}}\n")
+        format!("{name} :: service(interval) {{\n  every 1s\n{settings}  on_run(run: afkd.Run) {{\n    $ {cmd}\n  }}\n}}\n")
     }
 
     /// The one-file program holding `services`.
@@ -844,15 +843,16 @@ mod tests {
         let old = cor(&a_and_b());
         let r = reconcile(&old, &load_src(&only_a()), &running(&["a", "b"]));
         assert_eq!(r.orphaned, vec!["b"]);
-        let b = old
-            .config
+        // The stash is canonical by design, so it is read against the canonical OLD config.
+        let old_config = canonical(&old.config, &crate::factories::BuiltinSchema);
+        let b = old_config
             .services
             .iter()
             .find(|s| s.name == "b")
             .expect("the fixture defines `b`");
         assert_eq!(
             r.orphan_defs.get("b"),
-            Some(&effective_def(&old.config, b)),
+            Some(&effective_def(&old_config, b)),
             "orphaning stashes the def from the OLD config, before the swap"
         );
         swap(load_src(&only_a()), r)

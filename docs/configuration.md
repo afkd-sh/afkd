@@ -1476,10 +1476,10 @@ period before it runs at all. The one exception is [`catch_up`](#catch-up).
 
 Runs when a fixed duration elapses.
 
-| Key        | Type                         | Default | Notes |
-|------------|------------------------------|---------|-------|
-| `every`    | `duration` or a jitter range | `1s`    | the gap between runs |
-| `catch_up` | `bool`                       | `false` | see [Catch-up](#catch-up) |
+| Key        | Type                         | Default  | Notes |
+|------------|------------------------------|----------|-------|
+| `every`    | `duration` or a jitter range | required | the gap between runs |
+| `catch_up` | `bool`                       | `false`  | see [Catch-up](#catch-up) |
 
 `every` is the **gap between** runs, not a rate: the next wait begins when a run finishes,
 so runs never overlap. The **first run is after one full period**, not at startup — running

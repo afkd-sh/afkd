@@ -21,8 +21,8 @@ use std::time::Duration;
 use afkd_config::{
     daily_config, fswatch_config, hourly_config, instance_base, interval_config, monthly_config,
     none_config, webhook_config, Agent, Config, ConfigError, ConfigWarning, DayTargetToken,
-    DurationSpec, EventKindToken, Finding, Guard, OrdinalDayToken, OrdinalToken, SettingsError,
-    SettingsSchema, SettingsTree, Step, TriggerHook,
+    EventKindToken, Finding, Guard, OrdinalDayToken, OrdinalToken, SettingsError, SettingsSchema,
+    SettingsTree, Step, TriggerHook,
 };
 use afkd_engine::context::{RunContext, RunToken};
 use afkd_engine::fswatch::EventKind;
@@ -1100,7 +1100,7 @@ fn codex_worker_factory(
 }
 
 /// The built-in interval trigger's factory: read `every` (a fixed duration or a
-/// `2m..3m` range sampled per cycle, defaulting when absent) and build the trigger.
+/// `2m..3m` range sampled per cycle, required) and build the trigger.
 /// A malformed or out-of-bounds `every` is a config error, like every other
 /// duration key.
 fn interval_trigger_factory(
@@ -1109,15 +1109,12 @@ fn interval_trigger_factory(
     _process_groups: &Arc<ChildProcessGroups>,
 ) -> Result<BuiltTrigger, ConfigError> {
     // `interval`'s reject seam (ADR-0069): unlike the other kinds it has no typed config
-    // reader, so the whitelist is applied here, before anything is read — a misspelled
-    // `catch_upp` must not silently keep the old behaviour on the service that asked to
-    // leave it.
+    // reader, so the whitelist (and `every`'s presence) is applied here, before anything
+    // is read — a misspelled `catch_upp` must not silently keep the old behaviour on the
+    // service that asked to leave it.
     interval_config(settings).map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
     let every = settings
-        .opt_duration_spec(
-            "every",
-            DurationSpec::Fixed(IntervalTrigger::DEFAULT_INTERVAL),
-        )
+        .duration_spec("every")
         .map_err(|e| invalid_setting(INTERVAL_KIND, e))?;
     let base = RunContext::new(&ctx.root, ctx.scratch_root.clone(), RunToken::new("base"));
     let mut trigger = IntervalTrigger::new(every, base).with_report(ctx.report.clone());

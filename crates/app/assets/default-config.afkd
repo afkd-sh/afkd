@@ -151,7 +151,7 @@ welcome :: service(interval) {
 
 // ---- interval: a simple clock-driven job -----------------------------------
 // nightly_docs :: service(interval) {
-//   every 1h                         // the gap between runs          (default: 1s)
+//   every 1h                         // the gap between runs          (required)
 //
 //   work_dir  "/REPLACE_ME/project"  // where commands run            (default: afkd's cwd)
 //   autostart false                  // boot parked; start it with `s` in `afkd top`

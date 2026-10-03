@@ -304,6 +304,55 @@ fn a_leading_tilde_in_fswatch_paths_fails_the_real_validate_binary() {
 }
 
 #[test]
+fn an_interval_service_without_every_fails_validate() {
+    // `every` has no default: a forgotten one used to validate and then run the service
+    // every second, forever. Its absence is a load error on the service — the location
+    // and excerpt name the service, the message names the key, the hint is the fix — and
+    // a `catch_up` beside it does not stand in for it.
+    let body = "    $ echo still alive — 生きてる ✓\n";
+    let dir = dir_with_config(&main(&service(
+        "heartbeat",
+        "interval",
+        "  catch_up true",
+        body,
+    )));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(1),
+        "an interval without `every` is a load error\n{stdout}{stderr}"
+    );
+    assert!(
+        stderr.contains(
+            "daemon.afkd:3:1: error: missing required setting \"every\" for service(interval)\n\
+             heartbeat :: service(interval) {\n\
+             ^^^^^^^^^\n  \
+             hint: add every 5m\n"
+        ),
+        "{stderr}"
+    );
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
+
+    // A misspelt `every` is one error, the did-you-mean, not a second "missing" one.
+    let typo = dir_with_config(&main(&service("heartbeat", "interval", "  evry 30m", body)));
+    let (stdout, stderr, code) = validate(typo.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(stderr.contains("hint: did you mean \"every\"?"), "{stderr}");
+    assert!(!stderr.contains("missing required setting"), "{stderr}");
+    assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
+
+    // The control: the service as the hint writes it validates.
+    let ok = dir_with_config(&main(&service(
+        "heartbeat",
+        "interval",
+        "  every    30m\n  catch_up true",
+        body,
+    )));
+    let (stdout, stderr, code) = validate(ok.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+}
+
+#[test]
 fn errors_and_warnings_interleave_in_source_order() {
     // AC C: errors and warnings render in ONE run sorted by `file:line`, NOT "all errors
     // then all warnings". A paused-queue warning on line 9 sits BETWEEN the two

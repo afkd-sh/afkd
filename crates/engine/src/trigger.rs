@@ -186,7 +186,7 @@ pub struct IntervalTrigger {
 }
 
 impl IntervalTrigger {
-    /// The default interval used when the configuration names none.
+    /// The interval [`Self::with_default_interval`] uses.
     pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(1);
 
     /// An interval trigger running every `every`, building each run from `base`. A

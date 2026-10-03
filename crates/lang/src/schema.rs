@@ -579,9 +579,7 @@ pub fn trigger(kind: &str) -> Option<KindSchema> {
     let at = || Key::new("at", strings()).required();
     let keys = match kind {
         "interval" => vec![
-            Key::new("every", ValueType::Duration)
-                .jitter()
-                .default(ms(SECOND)),
+            Key::new("every", ValueType::Duration).jitter().required(),
             catch_up(),
         ],
         "daily" => vec![at(), days(), timezone(), catch_up()],

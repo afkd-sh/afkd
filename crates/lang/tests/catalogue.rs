@@ -1513,6 +1513,11 @@ fn cases() -> Vec<Case> {
             "nightly :: service(daily) {\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
+            "settings/interval_needs_every",
+            "missing required setting \"every\" for service(interval)",
+            "heartbeat :: service(interval) {\n  on_run(run: afkd.Run) {\n    $ echo still alive\n  }\n}\n",
+        ),
+        main_case(
             "settings/unknown_setting",
             "unknown setting \"lanes\" for queue",
             "heavy :: queue {\n  lanes 2\n}\n",
