@@ -503,9 +503,9 @@ and is empty when it did not. Neither is a condition: `if`, `&&`, `||` and `!` t
 **Values are copied** on assignment and on every call, so a proc never changes its
 caller's variables. Collections change through the name holding them: `m.k = v`,
 `m[key] = v`, `delete_key(m, "k")`, `xs += [ item ]`, `xs[0] = v`. There is no `null`: a
-value can be absent only as an unset or empty environment variable or a missing map key,
-and `left ?? right` supplies the value used then (a left side that can never be absent
-is an error).
+value can be absent only as an unset environment variable or a missing map key (an empty
+variable is `""`), and `left ?? right` supplies the value used then (a left side that can
+never be absent is an error).
 
 **Structs**: `Name :: struct { field: type, … }` declares one, and a literal
 `Name{ field: value, … }` names every field — no defaults, and a missing or unknown field
@@ -1563,8 +1563,9 @@ env.vars(vars: map[string]) -> afkd.Scope          overlay variables for a block
   **`git.worktree`** cuts a throwaway worktree from `rev` on the branch
   `afkd/run/<identity>/<token>` and removes both afterwards. Everything else is
   `sh("git …")`.
-- **`env.NAME`** reads the daemon's own environment at load, and unset or empty is an
-  error unless `??` follows; **`env[name]`** is for computed names, read when evaluated.
+- **`env.NAME`** reads the daemon's own environment at load, and unset is an error
+  unless `??` follows (empty is `""`); **`env[name]`** is for computed names, read when
+  evaluated.
   Neither sees a service's `env` or an `env.vars` overlay, which are for child processes.
   A `$VAR` in a string is the shell's: `work_dir "$HOME/repo"` keeps the dollar sign,
   `work_dir "#{env.HOME}/repo"` is the path you meant.

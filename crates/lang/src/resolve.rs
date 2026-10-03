@@ -28,7 +28,7 @@
 //!   bindings alike: none may reuse a visible local, parameter or loop variable, a
 //!   top-level name of the package, or a name imported in the file.
 //! - **`env.NAME` is read wherever it is written** (§14.6), code included, so an unset
-//!   or empty one is an error there too unless it is the direct left side of `??`.
+//!   one is an error there too unless it is the direct left side of `??`.
 //!   `env.vars(…)` is the withable, not a read.
 //! - **There is no `run` namespace** (§14.7). Run data is a run slot's first parameter,
 //!   so `run` is a name like any other, and an unbound one is an unknown name whose hint
@@ -1115,8 +1115,8 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
-    /// Reads `env.NAME` from the daemon's environment. `Some(None)` is an unset or
-    /// empty variable where `absent_ok` allows one; `None` is one reported.
+    /// Reads `env.NAME` from the daemon's environment. `Some(None)` is an unset
+    /// variable where `absent_ok` allows one; `None` is one reported.
     pub(crate) fn read_env(
         &mut self,
         file: FileId,
@@ -1124,17 +1124,15 @@ impl<'p> Resolver<'p, '_> {
         name: &str,
         absent_ok: bool,
     ) -> Option<Option<String>> {
-        let state = match (self.opts.env)(name) {
-            Some(value) if !value.is_empty() => return Some(Some(value)),
-            Some(_) => "empty",
-            None => "not set",
-        };
+        if let Some(value) = (self.opts.env)(name) {
+            return Some(Some(value));
+        }
         if absent_ok {
             return Some(None);
         }
         self.push(
             file,
-            Diagnostic::error(span, format!("environment variable {name} is {state}")).hint(
+            Diagnostic::error(span, format!("environment variable {name} is not set")).hint(
                 format!(
                     "set it in the daemon's environment, or give a default: env.{name} ?? \"…\""
                 ),

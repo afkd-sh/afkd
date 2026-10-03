@@ -1192,6 +1192,25 @@ fn a_setting_reads_the_same_in_a_definition_and_a_settings_file() {
 }
 
 #[test]
+fn an_empty_variable_in_a_setting_is_checked_as_the_empty_string() {
+    // An empty variable is a value, not unset: the setting's own checks see "".
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        "\nhook :: service(webhook) {\n  secret env.HOOK_SECRET\n  on_run(run: afkd.Run, request: afkd.Webhook_Request) {\n    $ make\n  }\n}\n",
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[("HOOK_SECRET", "")],
+        r#"daemon.afkd:3:10: warning: webhook secret is shorter than 32 characters
+  secret env.HOOK_SECRET
+         ^^^^^^^^^^^^^^^
+  note: the secret is the only credential the trigger has
+"#,
+    );
+}
+
+#[test]
 fn a_provider_without_a_proto_2_manifest_is_an_error_at_each_import() {
     // `@test/legacy` is installed but has no schema: its manifest is proto 1. Each file
     // importing it is told so once, at its import line, and a kind of it is not reported

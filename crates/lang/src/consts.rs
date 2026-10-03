@@ -11,7 +11,7 @@
 //! - **Type errors are the checker's.** An operand of the wrong type (`"a" + 1`) makes
 //!   the constant fail without a message here, so one mistake is not reported twice.
 //!   Failures of the value itself are reported: overflow, division by zero, a missing
-//!   key without `??`, a list index out of range, an unset or empty `env.NAME`.
+//!   key without `??`, a list index out of range, an unset `env.NAME`.
 //! - **No cascades.** A failed constant has no value, and whatever reads it fails
 //!   silently.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
@@ -336,7 +336,7 @@ struct Cx<'b, 'p> {
 /// An evaluation's outcome.
 enum Ev {
     Value(Value),
-    /// An unset or empty `env.NAME`, or a missing key, where `??` allows one.
+    /// An unset `env.NAME`, or a missing key, where `??` allows one.
     Absent,
     /// An error, reported already, or one that is the checker's.
     Failed,

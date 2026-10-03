@@ -1413,9 +1413,9 @@ impl FileCx<'_> {
         }
     }
 
-    /// `env.NAME`'s value, when set and not empty.
+    /// `env.NAME`'s value, when set.
     fn read(&self, name: &str) -> Option<String> {
-        (self.env)(name).filter(|v| !v.is_empty())
+        (self.env)(name)
     }
 
     fn typed(&mut self, expr: &Expr, expected: Option<&Type>, absent_ok: bool) -> Type {
@@ -1515,13 +1515,8 @@ impl FileCx<'_> {
                 if absent_ok || self.read(name).is_some() {
                     return Type::String;
                 }
-                let state = if (self.env)(name).is_some() {
-                    "empty"
-                } else {
-                    "not set"
-                };
                 self.diags.push(
-                    Diagnostic::error(expr.span, format!("environment variable {name} is {state}"))
+                    Diagnostic::error(expr.span, format!("environment variable {name} is not set"))
                         .hint(format!(
                         "set it in the daemon's environment, or give a default: env.{name} ?? \"…\""
                     )),

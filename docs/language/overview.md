@@ -442,7 +442,7 @@ Full rules: [structs](../lang-v2.md#58-structs).
 
 ### Absent values
 
-There is no null. A value can be absent in exactly two places: an environment variable that is unset or empty, and a map key that is missing. Reading either needs `??`, which gives the value to use instead; reading `env.NAME` without it is a load error.
+There is no null. A value can be absent in exactly two places: an environment variable that is unset, and a map key that is missing. An empty variable is a value: `""`. Reading either needs `??`, which gives the value to use instead; reading `env.NAME` without it is a load error.
 
 ```afkd
 HOOK  :: env.HOOK_URL ?? "http://localhost:8788"

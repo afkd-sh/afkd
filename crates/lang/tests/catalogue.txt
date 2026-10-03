@@ -680,11 +680,6 @@ daemon.afkd:1:6: error: environment variable HOME_DIR is not set
 X :: env.HOME_DIR
      ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.HOME_DIR ?? "…"
-== resolve/env_empty ==
-daemon.afkd:1:6: error: environment variable HOME_DIR is empty
-X :: env.HOME_DIR
-     ^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.HOME_DIR ?? "…"
 == resolve/field_declared_twice ==
 daemon.afkd:1:31: error: field "url" is declared twice
 Repo :: struct { url: string, url: string }

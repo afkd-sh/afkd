@@ -3377,8 +3377,10 @@ fn daemon_reset_slots_restores_the_declared_slots() {
 
 #[test]
 fn env_index_reads_the_daemons_environment_when_evaluated() {
+    // A name only this test sets, and never removes: an empty variable is a value.
+    std::env::set_var("AFKD_EVAL_EMPTY_7F3A", "");
     let h = Harness::new(
-        "a := \"PA\"\nname := \"#{a}TH\"\n$ echo #{env[name]}\nmissing := \"AFKD_EVAL_UNSET_7F3A_ÜNÏ\"\n$ echo #{env[missing] ?? \"fallback ünï\"}\n$ echo #{env[missing]}",
+        "a := \"PA\"\nname := \"#{a}TH\"\n$ echo #{env[name]}\nempty := \"AFKD_EVAL_EMPTY_7F3A\"\n$ echo #{env[empty] ?? \"fallback ünï\"}\n$ echo [#{env[empty]}]\nmissing := \"AFKD_EVAL_UNSET_7F3A_ÜNÏ\"\n$ echo #{env[missing] ?? \"fallback ünï\"}\n$ echo #{env[missing]}",
         "",
     );
     let path = std::env::var("PATH").expect("the test runs with a PATH");
@@ -3393,6 +3395,8 @@ fn env_index_reads_the_daemons_environment_when_evaluated() {
         h.commands.seen(),
         [
             format!("echo {}", super::value::shell_quote(&path)),
+            "echo ''".to_string(),
+            "echo ['']".to_string(),
             "echo 'fallback ünï'".to_string(),
         ]
     );

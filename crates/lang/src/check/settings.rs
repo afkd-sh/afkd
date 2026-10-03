@@ -955,9 +955,7 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 match self.lookup(sc.file, name)? {
-                    Target::Std("env") => {
-                        Value::Str((self.opts.env)(&member_key(member)).filter(|v| !v.is_empty())?)
-                    }
+                    Target::Std("env") => Value::Str((self.opts.env)(&member_key(member))?),
                     Target::Package(pkg) => {
                         match self
                             .resolved

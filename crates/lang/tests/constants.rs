@@ -74,7 +74,7 @@ KEY    :: SITES.shop ?? { dir: "/srv/shop", port: 1 }
         r#"BACK [BACK] = -5m
 BLOG [BLOG] = "/srv/blog"
 CHECKS [CHECKS] = true
-EMPTY [EMPTY] = "dev-hook"
+EMPTY [EMPTY] = ""
 EQ [EQ] = [ true, true, true ]
 IN [IN] = [ true, true, false ]
 KEY [KEY] = { dir: "/srv/shop", port: 1 }
@@ -190,7 +190,7 @@ CLAIM   :: run.claim ?? "none"
 }
 
 #[test]
-fn env_unset_or_empty_without_a_default() {
+fn env_unset_without_a_default() {
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
@@ -219,10 +219,6 @@ builder :: agent(claude) {
 TOKEN  :: env.GH_TOKEN
           ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-daemon.afkd:4:11: error: environment variable EMPTY_VAR is empty
-EMPTY  :: env.EMPTY_VAR
-          ^^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.EMPTY_VAR ?? "…"
 daemon.afkd:5:14: error: environment variable GH_TOKEN is not set
 INSIDE :: "#{env.GH_TOKEN}" ?? "x"
              ^^^^^^^^^^^^
@@ -434,4 +430,31 @@ NEG   :: [ 1 ][-1]
     let out = evaluated(dir.path(), &[], &[], "main");
     assert!(out.contains("AFTER [AFTER] = -\n"), "{out}");
     assert!(out.contains("TYPE [TYPE] = -\n"), "{out}");
+}
+
+#[test]
+fn env_empty_is_the_empty_string() {
+    // Only an unset variable is absent: an empty one is a value, so `??` keeps it.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+
+EMPTY   :: env.EMPTY_VAR
+FALLS   :: env.EMPTY_VAR ?? "x"
+UNSET   :: env.UNSET_VAR ?? "x"
+CHAINED :: env.UNSET_VAR ?? env.EMPTY_VAR ?? "x"
+WRAPPED :: "[#{env.EMPTY_VAR}] 挨拶 ✓"
+"##,
+    )]);
+    let vars = [("EMPTY_VAR", "")];
+    assert_check(dir.path(), &[], &vars, "");
+    assert_text(
+        &evaluated(dir.path(), &[], &vars, "main"),
+        r#"CHAINED [CHAINED] = ""
+EMPTY [EMPTY] = ""
+FALLS [FALLS] = ""
+UNSET [UNSET] = "x"
+WRAPPED [WRAPPED] = "[] 挨拶 ✓"
+"#,
+    );
 }

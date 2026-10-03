@@ -63,8 +63,8 @@
 //!   return. `wait=true` on one fails the run.
 //! - **`git.is_merged`** is exit 0 `true`, exit 1 `false`, and any other end a failure
 //!   naming git's stderr.
-//! - **`env[name]`** reads the daemon's environment when evaluated; unset or empty is
-//!   absent, and a value that is not unicode fails the run.
+//! - **`env[name]`** reads the daemon's environment when evaluated; unset is absent,
+//!   empty is the empty string, and a value that is not unicode fails the run.
 //! - **A `with` scope tears down on every way out** (§15, §19.7): `with sandbox(s)`
 //!   pushes the sandbox onto the context's confinement stack, so nested ones stack outer
 //!   to inner and the spawn chokepoint takes their meet (§10.2); `with

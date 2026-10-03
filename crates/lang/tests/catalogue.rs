@@ -37,8 +37,6 @@ struct Case {
     raw: Vec<(&'static str, &'static [u8])>,
     /// The installed plugins, by install name and shape.
     installed: Vec<(&'static str, PluginShape)>,
-    /// The daemon's environment.
-    env: Vec<(&'static str, &'static str)>,
     /// Why its error carries no hint, when the message alone is the fix.
     bare: Option<&'static str>,
     /// A `top.afkd` checked alone, in place of the tree.
@@ -53,7 +51,6 @@ fn case(name: &'static str, expect: &'static str, files: &[(&'static str, &str)]
         files: files.iter().map(|(p, t)| (*p, t.to_string())).collect(),
         raw: Vec::new(),
         installed: Vec::new(),
-        env: Vec::new(),
         bare: None,
         top: None,
     }
@@ -83,11 +80,6 @@ impl Case {
         self
     }
 
-    fn env(mut self, vars: &[(&'static str, &'static str)]) -> Self {
-        self.env = vars.to_vec();
-        self
-    }
-
     fn bare(mut self, why: &'static str) -> Self {
         self.bare = Some(why);
         self
@@ -97,7 +89,7 @@ impl Case {
     /// with [`TestSchemas`], and every diagnostic, the loader's, the resolver's then the
     /// checker's, each rendered. A `top.afkd` case is parsed and checked alone.
     fn run(&self) -> Run {
-        let env = env_of(&self.env);
+        let env = env_of(&[]);
         if let Some(text) = self.top {
             let parsed = parse_settings(text);
             let file = SettingsFile {
@@ -860,12 +852,6 @@ fn cases() -> Vec<Case> {
             "environment variable HOME_DIR is not set",
             "X :: env.HOME_DIR\n",
         ),
-        main_case(
-            "resolve/env_empty",
-            "environment variable HOME_DIR is empty",
-            "X :: env.HOME_DIR\n",
-        )
-        .env(&[("HOME_DIR", "")]),
         main_case(
             "resolve/field_declared_twice",
             "field \"url\" is declared twice",

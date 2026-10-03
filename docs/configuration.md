@@ -293,8 +293,8 @@ SITES :: {
 }
 ```
 
-`env.NAME` reads the daemon's own environment at load; an unset or empty variable is an
-error unless `??` supplies a value.
+`env.NAME` reads the daemon's own environment at load; an unset variable is an error
+unless `??` supplies a value, and an empty one is `""`.
 
 ### Definitions
 
@@ -418,9 +418,9 @@ names and a proc can never change its caller's variables. A collection is change
 the name that holds it: `m.key = v`, `m[name] = v`, `delete_key(m, "key")`,
 `xs += [ item ]`, `xs[0] = v` (out of range fails the run).
 
-There is no `null`. A value can be absent in exactly two places — an unset or empty
-environment variable and a missing map key — and `left ?? right` supplies the value used
-when `left` is absent. It is not a falsy check: a left side that can never be absent is an
+There is no `null`. A value can be absent in exactly two places — an unset environment
+variable and a missing map key — and `left ?? right` supplies the value used when `left`
+is absent; an empty variable is `""`, not absent. It is not a falsy check: a left side that can never be absent is an
 error, and both sides have one type.
 
 ### Structs
@@ -2050,8 +2050,8 @@ if !git.is_merged("HEAD", into="origin/master") {
 
 | Form | Type | Resolved |
 |------|------|----------|
-| `env.NAME` | `string` | at load; unset or empty is an error unless followed by `??` |
-| `env[name]` | `string` | when evaluated, for a computed name (`env["HOOK_#{repo}"]`); unset or empty fails the run unless followed by `??` |
+| `env.NAME` | `string` | at load; unset is an error unless followed by `??`, empty is `""` |
+| `env[name]` | `string` | when evaluated, for a computed name (`env["HOOK_#{repo}"]`); unset fails the run unless followed by `??`, empty is `""` |
 | `env.vars(vars: map[string]) -> afkd.Scope` | withable | overlays variables for the commands and agents in its block |
 
 `env.NAME` and `env[…]` read the **daemon's** environment only. They never see a service's

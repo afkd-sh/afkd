@@ -235,18 +235,18 @@ impl Evaluator<'_, '_> {
                     .map_err(|m| frame.fault(m))?;
                 Val::from_value(&value)
             }
-            // §14.6: the daemon's own environment, read now; unset or empty is absent.
+            // §14.6: the daemon's own environment, read now; only an unset one is absent.
             Expr::EnvIndex(name) => {
                 let name = self.text(frame, name, ctx)?;
                 match std::env::var(&name) {
-                    Ok(value) if !value.is_empty() => Val::Str(value),
+                    Ok(value) => Val::Str(value),
                     Err(VarError::NotUnicode(_)) => {
                         return Err(frame.fault(format!(
                             "the environment variable {name} is not valid unicode"
                         )))
                     }
-                    Ok(_) | Err(VarError::NotPresent) if absent_ok => return Ok(None),
-                    Ok(_) | Err(VarError::NotPresent) => {
+                    Err(VarError::NotPresent) if absent_ok => return Ok(None),
+                    Err(VarError::NotPresent) => {
                         return Err(
                             frame.fault(format!("the environment variable {name} is not set"))
                         )

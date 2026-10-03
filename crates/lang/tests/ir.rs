@@ -356,14 +356,19 @@ groom :: service(kanban) {
   on_run(run: afkd.Run, card: kanban.Card) {
     label := env.AFKD_LABEL ?? "ラベル"
     other := env.AFKD_OTHER ?? "d"
+    empty := env.AFKD_EMPTY ?? "d"
     daemon.stop(develop.1)
     $ echo #{label} #{other}
   }
 }
 "#,
     )]);
-    let program = build_ir(dir.path(), &installed, &[("AFKD_OTHER", "set")])
-        .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+    let program = build_ir(
+        dir.path(),
+        &installed,
+        &[("AFKD_OTHER", "set"), ("AFKD_EMPTY", "")],
+    )
+    .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
     let groom = service(&program, "groom");
     assert_eq!(
         program.services[1].kind,
@@ -416,8 +421,16 @@ groom :: service(kanban) {
             value: coalesce(Expr::Value(text("set")), "d"),
         }
     );
+    // Only an unset variable is absent: an empty one is the value "".
     assert_eq!(
         body[2].kind,
+        StmtKind::Let {
+            name: "empty".into(),
+            value: coalesce(Expr::Value(text("")), "d"),
+        }
+    );
+    assert_eq!(
+        body[3].kind,
         StmtKind::Expr(Expr::Call {
             callee: Callee::Std {
                 ns: Some("daemon"),
@@ -433,7 +446,7 @@ groom :: service(kanban) {
         })
     );
     assert_eq!(
-        body[3].kind,
+        body[4].kind,
         StmtKind::Shell(vec![
             Part::Text("echo ".into()),
             Part::Interp(Expr::Local("label".into())),
@@ -583,6 +596,34 @@ fn every_installed_companion_is_an_item() {
                 settings: Settings::default(),
             },
         ]
+    );
+}
+
+#[test]
+fn an_empty_variable_in_a_settings_file_is_a_value() {
+    // A companion's file reads `env.NAME` through its own checker: empty is "", not unset.
+    let dir = config_dir(&[
+        ("daemon.afkd", "\n"),
+        (
+            "plugins/@examples/web_ui.afkd",
+            "// 監視 — the token is deliberately emptied\ntoken env.WEB_UI_TOKEN\n",
+        ),
+    ]);
+    let installed = [companion(dir.path(), "@examples/web_ui")];
+    let program = build_ir(dir.path(), &installed, &[("WEB_UI_TOKEN", "")])
+        .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+    assert_eq!(
+        program.companions,
+        [Companion {
+            install: "@examples/web_ui".into(),
+            settings: Settings {
+                entries: vec![Setting {
+                    key: "token".into(),
+                    value: SettingValue::Value(text("")),
+                    line: 2,
+                }],
+            },
+        }]
     );
 }
 

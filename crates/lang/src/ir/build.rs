@@ -814,9 +814,9 @@ impl<'a> Builder<'a> {
         None
     }
 
-    /// The daemon's variable `name`; an empty one is unset (§14.6).
+    /// The daemon's variable `name`, when set (§14.6).
     fn env(&self, name: &str) -> Option<String> {
-        (self.opts.env)(name).filter(|value| !value.is_empty())
+        (self.opts.env)(name)
     }
 
     fn unset_env(&mut self, file: FileId, span: Span, name: &str) {

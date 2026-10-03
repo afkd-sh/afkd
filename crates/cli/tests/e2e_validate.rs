@@ -1125,3 +1125,58 @@ fn validate_is_static_and_creates_no_run_artifacts() {
     );
     assert!(run_logs(dir.path(), "worker").is_empty());
 }
+
+#[test]
+fn an_empty_environment_variable_validates() {
+    // Only an unset variable is absent: `NAME=""` is the value "", so `env.NAME` without
+    // `??` loads.
+    let dir = dir_with_config(&main(&format!(
+        "LABEL :: env.AFKD_E2E_EMPTY_LABEL\n\n{}",
+        service("greet", "manual", "", "    $ echo \"[#{LABEL}] 挨拶 ✓\"\n"),
+    )));
+    let empty = [("AFKD_E2E_EMPTY_LABEL", "")];
+    let out = run_subcommand_with_env(dir.path(), "validate", &empty);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    assert!(!stderr.contains("AFKD_E2E_EMPTY_LABEL"), "{stderr}");
+
+    // The control: unset, the same read is a load error.
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("environment variable AFKD_E2E_EMPTY_LABEL is not set"),
+        "{stderr}"
+    );
+
+    // A deliberately emptied webhook secret is read as "" and still refused: the
+    // trigger's own guard, not the variable's absence, keeps the door shut.
+    let hook = dir_with_config(&main(
+        &service(
+            "hook",
+            "webhook",
+            "  secret env.AFKD_E2E_EMPTY_LABEL\n",
+            "    $ make\n",
+        )
+        .replace(
+            "on_run(run: afkd.Run)",
+            "on_run(run: afkd.Run, request: afkd.Webhook_Request)",
+        ),
+    ));
+    let out = run_subcommand_with_env(hook.path(), "validate", &empty);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("setting `id` must not be empty"),
+        "{stdout}{stderr}"
+    );
+    assert!(
+        stderr.contains("warning: webhook secret is shorter than 32 characters"),
+        "{stderr}"
+    );
+}
