@@ -304,6 +304,7 @@ fn expr(e: &mut Expr) {
         | ExprKind::Float(_)
         | ExprKind::Duration { .. }
         | ExprKind::Bool(_)
+        | ExprKind::Nil
         | ExprKind::SelfRef
         | ExprKind::Name(_)
         | ExprKind::Error => {}
@@ -322,7 +323,7 @@ fn string(lit: &mut StrLit) {
 fn ty(t: &mut Type) {
     clear(&mut t.span);
     match &mut t.kind {
-        TypeKind::List(item) | TypeKind::Map(item) => ty(item),
+        TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => ty(item),
         TypeKind::Named(name) => qname(name),
         TypeKind::Error
         | TypeKind::Int

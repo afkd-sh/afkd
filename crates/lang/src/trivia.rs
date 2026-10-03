@@ -270,6 +270,7 @@ impl<'t> Tree<'t> {
             | ExprKind::Duration { .. }
             | ExprKind::Str(_)
             | ExprKind::Bool(_)
+            | ExprKind::Nil
             | ExprKind::SelfRef
             | ExprKind::Name(_)
             | ExprKind::EnumValue(_)

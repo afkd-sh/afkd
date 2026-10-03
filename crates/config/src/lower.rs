@@ -303,6 +303,11 @@ impl Lowering {
                 );
                 return None;
             }
+            // The checker refuses `nil` for every setting, which takes a plain type.
+            Value::Nil => {
+                self.error(at, format!("{key}: nil is not a setting value"));
+                return None;
+            }
         };
         self.literal(at, key, text)
     }

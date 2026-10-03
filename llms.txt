@@ -287,9 +287,9 @@ discard name, legal only as a `for` binding.
 
 **Reserved words** may not be declared as any name: the keywords `package` `import`
 `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct`
-`enum` `true` `false` `self`; the definition kinds `agent` `sandbox` `queue` `service` `daemon`;
-the std namespaces `fs` `daemon` `git` `env`; `afkd`, the built-in types' namespace; and
-the prelude `sh` `sleep` `sandbox` `len` `delete_key` `int` `float`.
+`enum` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue`
+`service` `daemon`; the std namespaces `fs` `daemon` `git` `env`; `afkd`, the built-in
+types' namespace; and the prelude `sh` `sleep` `sandbox` `len` `delete_key` `int` `float`.
 
 **Literals.**
 
@@ -506,10 +506,28 @@ and is empty when it did not. Neither is a condition: `if`, `&&`, `||` and `!` t
 
 **Values are copied** on assignment and on every call, so a proc never changes its
 caller's variables. Collections change through the name holding them: `m.k = v`,
-`m[key] = v`, `delete_key(m, "k")`, `xs += [ item ]`, `xs[0] = v`. There is no `null`: a
-value can be absent only as an unset environment variable or a missing map key (an empty
-variable is `""`), and `left ?? right` supplies the value used then (a left side that can
-never be absent is an error).
+`m[key] = v`, `delete_key(m, "k")`, `xs += [ item ]`, `xs[0] = v`.
+
+**`nil` and `T?`.** Only a type that says so holds `nil`: `T?` is a `T` or `nil`, and a
+plain `T` never is. A `T` fits where a `T?` is wanted, not the reverse, and `nil` is
+written only where a `T?` is expected (`x := nil` is an error). A `T?` is checked before
+it is used as a `T`: inside `if x != nil { … }`, and after `if x == nil { return }`, `x`
+is a `T` (a local or parameter, not reassigned in between). `left ?? right` gives `right`
+when `left` is `nil` (a left side that is never `nil` is an error). A map key read is a
+`V?` (a missing key is `nil`) and so is `env[name]`; a constant read with written keys
+(`SITES.blog.dir`) is checked at load and is a plain `V`. `env.NAME` stays a `string`
+read at load (`env.NAME ?? "x"` covers an unset one), and an empty variable is `""`.
+
+```conf
+Problem :: struct { reason: string }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "missing" }
+  }
+  return 1, nil
+}
+```
 
 **Structs**: `Name :: struct { field: type, … }` declares one, and a literal
 `Name{ field: value, … }` names every field — no defaults, and a missing or unknown field
@@ -623,9 +641,9 @@ used one does not**:
 | assigned: `r := sh("cargo test")`     | nothing; inspect `r.ok`, `r.code`, `r.error`    |
 
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's
-failure reaches its caller and cannot be caught), an index out of range, a missing map key
-without `??`, a division by zero, an overflow (a float that would be infinite too), a
-timeout on anything not assigned.
+failure reaches its caller and cannot be caught), an index out of range, adding to a
+missing map key (`m[k] += v`), a division by zero, an overflow (a float that would be
+infinite too), a timeout on anything not assigned.
 
 **`$` lines.** A line starting with `$` runs the rest of the line with `/bin/sh -c`, and a
 non-zero exit fails the run. It is a statement only — no result, no options — and the
@@ -1537,7 +1555,7 @@ git.is_merged(commit: string, ~into: string) -> bool
 git.worktree(rev: string) -> afkd.Scope
 
 env.NAME                                           a string, read at load
-env[name]                                          a string, read when evaluated
+env[name]                                          a string?, read when evaluated (nil when unset)
 env.vars(vars: map[string]) -> afkd.Scope          overlay variables for a block
 ```
 
@@ -1573,7 +1591,7 @@ env.vars(vars: map[string]) -> afkd.Scope          overlay variables for a block
   `sh("git …")`.
 - **`env.NAME`** reads the daemon's own environment at load, and unset is an error
   unless `??` follows (empty is `""`); **`env[name]`** is for computed names, read when
-  evaluated.
+  evaluated, and is a `string?`: `nil` when unset.
   Neither sees a service's `env` or an `env.vars` overlay, which are for child processes.
   A `$VAR` in a string is the shell's: `work_dir "$HOME/repo"` keeps the dollar sign,
   `work_dir "#{env.HOME}/repo"` is the path you meant.
@@ -1832,8 +1850,9 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   shadowing, assigning a constant, a definition or a loop variable.
 - **types**: every expression, argument, return and setting value; a member outside its
   enum, a `.member` with no enum expected, a string where an enum is expected; a non-`bool`
-  condition; `??` on a never-absent left side; untyped empty literals; interpolating a
-  list, map, struct, result or handle.
+  condition; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted,
+  `x := nil`; `??` on a left side that is never `nil`; untyped empty literals;
+  interpolating a list, map, struct, result or handle.
 - **procs and calls**: a path missing its `return`, recursion, a discarded non-call
   statement, unknown or repeated arguments, a named-only parameter passed positionally,
   `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the

@@ -60,6 +60,19 @@
 //!   Only a struct is built from a literal: a handle or an `afkd` value is not.
 //! - **Load-time ints** (`daemon.set_slots`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
+//! - **Optionals (§5.7).** `nil` takes its type from what is expected, never from the
+//!   items around it, and gives a local none (`x := nil` is an error). A `T?` local or
+//!   parameter is narrowed to its `T` by `x != nil` and `x == nil` in a condition, through
+//!   `&&`, `||`, `!` and parentheses: in the branch the condition holds for, on the right
+//!   of `&&` and `||`, and after an `if` with no `else` whose block returns or fails. An
+//!   `=` to the local ends its narrowing from there on, and a `for` that assigns it
+//!   anywhere ends it before the loop, since a loop is the only way back; `+=` keeps it.
+//!   A narrowing lasts to the end of the block it was made in. A field path never
+//!   narrows.
+//! - **A map key read is a `V?`**, except along a literal key path off a constant or a
+//!   template binding ([`Expr::literal_path_root`]), whose keys the IR builder reads at
+//!   load. `env[name]` is a `string?`; `env.NAME` stays a `string`, and `??` takes it on
+//!   its left, since an unset one is not an error there.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
 //!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
 //!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$` line
@@ -223,8 +236,9 @@ struct Checker<'a> {
     sigs: HashMap<DeclKey, Rc<Signature>>,
     /// Each template `for` head's binding types, by file and head start.
     heads: HashMap<(FileId, usize), Vec<Type>>,
-    /// Reads that may be absent (§5.7): `env.NAME`, `env[e]`, `m.k`, `m[k]`.
-    absent: HashSet<(FileId, usize, usize)>,
+    /// `env.NAME` reads, and `??`s whose right side is one, that may be unset at load,
+    /// so `??` takes them on its left though they are a plain `string` (§5.7, §14.6).
+    unset_ok: HashSet<(FileId, usize, usize)>,
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
@@ -285,6 +299,19 @@ struct Local<'a> {
     span: Span,
     /// A loop variable, whose assignment the resolver reports.
     loop_var: bool,
+    /// A template `for`'s binding, whose value is known at load (§4.4).
+    load_time: bool,
+}
+
+/// A `T?` local known not to be `nil` (§5.7), by a condition the walk is under or an
+/// `if x == nil { return }` before it.
+#[derive(Clone)]
+struct Narrowed<'a> {
+    name: &'a str,
+    /// The local's declaration, which [`Local::span`] matches.
+    at: Span,
+    /// Cleared by an assignment to the local, from there on.
+    live: bool,
 }
 
 /// Where the walk is: the file, the scope stack, and the context.
@@ -297,6 +324,8 @@ struct Scope<'a> {
     branch: usize,
     /// The enclosing `for`s, counted per branch level, innermost last.
     loops: Vec<usize>,
+    /// The locals narrowed here, innermost last; a block drops those it added.
+    narrowed: Vec<Narrowed<'a>>,
 }
 
 impl<'a> Scope<'a> {
@@ -308,6 +337,7 @@ impl<'a> Scope<'a> {
             code: Code::None,
             branch: 0,
             loops: vec![0],
+            narrowed: Vec::new(),
         }
     }
 
@@ -329,6 +359,31 @@ impl<'a> Scope<'a> {
             .rev()
             .flat_map(|frame| frame.iter().rev())
             .find(|local| local.name == name)
+    }
+
+    /// The type a read of `local` has here: its `T` where it is narrowed, else the type
+    /// it was declared with.
+    fn local_ty(&self, local: &Local<'a>) -> Type {
+        let narrowed = self
+            .narrowed
+            .iter()
+            .any(|n| n.live && n.name == local.name && n.at == local.span);
+        match &local.ty {
+            Type::Optional(inner) if narrowed => (**inner).clone(),
+            ty => ty.clone(),
+        }
+    }
+
+    /// The type a read of `name` has, when it is a local.
+    fn local_read(&self, name: &str) -> Option<Type> {
+        self.local(name).map(|local| self.local_ty(local))
+    }
+
+    /// Ends every narrowing of local `name` from here on (§5.7): it was assigned.
+    fn kill(&mut self, name: &str) {
+        for n in self.narrowed.iter_mut().filter(|n| n.name == name) {
+            n.live = false;
+        }
     }
 }
 
@@ -433,8 +488,8 @@ struct Head {
     ty: Type,
     /// How many members it took.
     used: usize,
-    /// `env.NAME`, which may be absent.
-    absent: bool,
+    /// `env.NAME`, which may be unset at load.
+    unset: bool,
 }
 
 impl Head {
@@ -442,7 +497,7 @@ impl Head {
         Self {
             ty,
             used,
-            absent: false,
+            unset: false,
         }
     }
 
@@ -466,7 +521,7 @@ impl<'a> Checker<'a> {
             typing: HashSet::new(),
             sigs: HashMap::new(),
             heads: HashMap::new(),
-            absent: HashSet::new(),
+            unset_ok: HashSet::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -545,26 +600,7 @@ impl<'a> Checker<'a> {
             }
         }
         let mut diag = Diagnostic::error(expr.span, format!("expected {expected}, found {found}"));
-        let note = match why {
-            Why::Plain => None,
-            Why::Param { param, callee } => Some(match param.at {
-                Some((file, at)) => format!(
-                    "parameter {} of {callee} is declared here {}",
-                    param.name,
-                    self.at(file, at)
-                ),
-                None => format!("parameter {} of {callee} takes {}", param.name, a(expected)),
-            }),
-            Why::Return { proc, ty, at } => {
-                Some(format!("{proc} returns {ty} {}", self.at(sc.file, at)))
-            }
-            Why::Declared {
-                what,
-                at: (file, at),
-            } => Some(format!("{what} is declared here {}", self.at(file, at))),
-            Why::Setting { key, takes } => Some(format!("setting \"{key}\" takes {}", a(takes))),
-        };
-        if let Some(note) = note {
+        if let Some(note) = self.why_note(sc, expected, &why) {
             diag = diag.note(note);
         }
         if let Some((file, at, name)) = binding {
@@ -579,6 +615,29 @@ impl<'a> Checker<'a> {
             diag = diag.hint(hint);
         }
         self.push(sc.file, diag);
+    }
+
+    /// The note under a mismatch that says why `expected` is wanted.
+    fn why_note(&self, sc: &Scope<'a>, expected: &Type, why: &Why) -> Option<String> {
+        match why {
+            Why::Plain => None,
+            Why::Param { param, callee } => Some(match param.at {
+                Some((file, at)) => format!(
+                    "parameter {} of {callee} is declared here {}",
+                    param.name,
+                    self.at(file, at)
+                ),
+                None => format!("parameter {} of {callee} takes {}", param.name, a(expected)),
+            }),
+            Why::Return { proc, ty, at } => {
+                Some(format!("{proc} returns {ty} {}", self.at(sc.file, *at)))
+            }
+            Why::Declared {
+                what,
+                at: (file, at),
+            } => Some(format!("{what} is declared here {}", self.at(*file, *at))),
+            Why::Setting { key, takes } => Some(format!("setting \"{key}\" takes {}", a(takes))),
+        }
     }
 
     /// The constant, local or parameter `expr` names, with its declaration's file and
@@ -727,7 +786,7 @@ impl<'a> Checker<'a> {
             }
             Item::For(tfor) => {
                 let types = self.for_types(sc, &tfor.head, true);
-                sc.frames.push(bind_locals(&tfor.head, types, 0));
+                sc.frames.push(bind_locals(&tfor.head, types, 0, true));
                 for item in &tfor.items {
                     self.walk_item(sc, item);
                 }
@@ -749,11 +808,13 @@ impl<'a> Checker<'a> {
         let code = std::mem::replace(&mut sc.code, code);
         let branch = std::mem::take(&mut sc.branch);
         let loops = std::mem::replace(&mut sc.loops, vec![0]);
+        let narrowed = std::mem::take(&mut sc.narrowed);
         let out = f(self, sc);
         sc.site = site;
         sc.code = code;
         sc.branch = branch;
         sc.loops = loops;
+        sc.narrowed = narrowed;
         out
     }
 
@@ -897,7 +958,7 @@ impl<'a> Checker<'a> {
         let mut sc = Scope::new(file, Site::LoadTime);
         for head in fors {
             let types = self.for_types(&mut sc, head, true);
-            sc.frames.push(bind_locals(head, types, 0));
+            sc.frames.push(bind_locals(head, types, 0, true));
         }
         sc.site = site;
         sc
@@ -1032,11 +1093,16 @@ impl<'a> Checker<'a> {
                     (Some(types), _) => types,
                     (None, true) => vec![Type::Unknown; n],
                     (None, false) => {
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(iter.span, format!("cannot iterate {}", a(&ty)))
+                        let diag = match ty {
+                            Type::Optional(_) => Diagnostic::error(
+                                iter.span,
+                                format!("cannot iterate {}, which may be nil", a(&ty)),
+                            )
+                            .hint(nil_hint(self.text(sc.file, iter.span))),
+                            _ => Diagnostic::error(iter.span, format!("cannot iterate {}", a(&ty)))
                                 .hint("a for iterates a list, a map or a range such as 0..<n"),
-                        );
+                        };
+                        self.push(sc.file, diag);
                         vec![Type::Unknown; n]
                     }
                 }
@@ -1113,6 +1179,7 @@ impl<'a> Checker<'a> {
                     branch: 0,
                     span: param.name.span,
                     loop_var: false,
+                    load_time: false,
                 })
                 .collect();
             sc.frames.push(params);
@@ -1280,7 +1347,9 @@ impl<'a> Checker<'a> {
                     .iter()
                     .all(|(_, field, ..)| self.comparable_in(field, seen))
             }
-            Type::List(item) | Type::Map(item) => self.comparable_in(item, seen),
+            Type::List(item) | Type::Map(item) | Type::Optional(item) => {
+                self.comparable_in(item, seen)
+            }
             ty => ty.comparable(),
         }
     }
@@ -1332,14 +1401,20 @@ impl<'a> Checker<'a> {
 
     fn block(&mut self, sc: &mut Scope<'a>, block: &'a Block) {
         sc.frames.push(Vec::new());
+        let narrowed = sc.narrowed.len();
         for stmt in &block.stmts {
             self.stmt(sc, stmt);
         }
+        sc.narrowed.truncate(narrowed);
         sc.frames.pop();
     }
 
     fn stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a Stmt) {
         match &stmt.kind {
+            StmtKind::Let { name, value } if is_nil(value) => {
+                self.untyped_nil(sc, name, strip_parens(value).span);
+                self.declare(sc, name, Type::Unknown);
+            }
             StmtKind::Let { name, value } => {
                 let ty = self.expr(sc, value, None, VALUE);
                 self.declare(sc, name, ty);
@@ -1367,11 +1442,20 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            StmtKind::If(stmt) => {
-                let mut next: Option<&'a IfStmt> = Some(stmt);
+            StmtKind::If(first) => {
+                // Each condition is checked, and each block walked, under what the
+                // conditions before it being false say; each block under its own being
+                // true.
+                let mark = sc.narrowed.len();
+                let mut next: Option<&'a IfStmt> = Some(first);
                 while let Some(stmt) = next {
                     self.condition(sc, &stmt.cond);
+                    let (then, otherwise) = Self::nil_facts(sc, &stmt.cond);
+                    let before = sc.narrowed.len();
+                    sc.narrowed.extend(then);
                     self.block(sc, &stmt.then);
+                    sc.narrowed.truncate(before);
+                    sc.narrowed.extend(otherwise);
                     next = match &stmt.else_ {
                         Some(Else::If(stmt)) => Some(stmt),
                         Some(Else::Block(block)) => {
@@ -1380,6 +1464,13 @@ impl<'a> Checker<'a> {
                         }
                         None => None,
                     };
+                }
+                sc.narrowed.truncate(mark);
+                // `if x == nil { return }`: the rest of the block runs only when the
+                // condition was false.
+                if first.else_.is_none() && terminates(&first.then) {
+                    let (_, otherwise) = Self::nil_facts(sc, &first.cond);
+                    sc.narrowed.extend(otherwise);
                 }
             }
             StmtKind::For(stmt) => self.for_stmt(sc, stmt),
@@ -1442,6 +1533,7 @@ impl<'a> Checker<'a> {
             branch: sc.branch,
             span: name.span,
             loop_var: false,
+            load_time: false,
         };
         sc.frames
             .last_mut()
@@ -1511,9 +1603,20 @@ impl<'a> Checker<'a> {
             ExprKind::Name(name) => sc.local(name).map(|local| (local.name, local.span)),
             _ => None,
         };
-        let (ty, root) = self.place(sc, target);
+        let (mut ty, root) = self.place(sc, target);
         if let Some((name, span)) = root {
             self.outer_assign(sc, target, name, span);
+        }
+        match (&target.kind, op) {
+            // `x = v` may put `nil` back: `x` is its declared `T?` from here on.
+            (ExprKind::Name(name), ast::AssignOp::Set) => {
+                self.expect_assigned(sc, value, &ty, declared);
+                sc.kill(name);
+                return;
+            }
+            // `x += v` keeps a narrowed `x` a `T`.
+            (ExprKind::Name(name), _) => ty = sc.local_read(name).unwrap_or(ty),
+            _ => {}
         }
         let takes = match op {
             ast::AssignOp::Set => true,
@@ -1526,14 +1629,7 @@ impl<'a> Checker<'a> {
             }
         };
         if takes {
-            let why = match declared {
-                Some((name, span)) => Why::Declared {
-                    what: name.to_string(),
-                    at: (sc.file, span),
-                },
-                None => Why::Plain,
-            };
-            self.expect(sc, value, &ty, VALUE, why);
+            self.expect_assigned(sc, value, &ty, declared);
             return;
         }
         let needs = match op {
@@ -1556,6 +1652,25 @@ impl<'a> Checker<'a> {
             .hint(hint),
         );
         self.expr(sc, value, None, VALUE);
+    }
+
+    /// `value` assigned to a place of type `ty`, the local `declared` names when it is
+    /// a bare local or parameter.
+    fn expect_assigned(
+        &mut self,
+        sc: &mut Scope<'a>,
+        value: &'a Expr,
+        ty: &Type,
+        declared: Option<(&'a str, Span)>,
+    ) {
+        let why = match declared {
+            Some((name, span)) => Why::Declared {
+                what: name.to_string(),
+                at: (sc.file, span),
+            },
+            None => Why::Plain,
+        };
+        self.expect(sc, value, ty, VALUE, why);
     }
 
     /// Reports `target`, rooted at `name` declared at `span` outside the `parallel`
@@ -1582,6 +1697,9 @@ impl<'a> Checker<'a> {
         let (expected, root) = self.place(sc, target);
         if let Some((name, span)) = root {
             self.outer_assign(sc, target, name, span);
+        }
+        if let ExprKind::Name(name) = &target.kind {
+            sc.kill(name);
         }
         if ty.fits(&expected) {
             return;
@@ -1637,7 +1755,8 @@ impl<'a> Checker<'a> {
     }
 
     /// An assignment target's type, and its root local when a `parallel` branch may
-    /// not assign it.
+    /// not assign it. A bare local is its declared type, which `nil` fits when it is a
+    /// `T?`; one written through (`x.f = v`) is read, so it must be narrowed.
     fn place(&mut self, sc: &mut Scope<'a>, target: &'a Expr) -> (Type, Option<(&'a str, Span)>) {
         match &target.kind {
             ExprKind::Name(name) => match sc.local(name) {
@@ -1649,7 +1768,15 @@ impl<'a> Checker<'a> {
                 None => (Type::Unknown, None),
             },
             ExprKind::Field { base, member } => {
-                let (ty, root) = self.place(sc, base);
+                let (ty, root) = self.place_base(sc, base);
+                if let Type::Optional(_) = ty {
+                    let local = match &base.kind {
+                        ExprKind::Name(name) if sc.local(name).is_some() => Some(name.as_str()),
+                        _ => None,
+                    };
+                    self.nil_member(sc, base.span, local, &ty, member);
+                    return (Type::Unknown, root);
+                }
                 if matches!(ty, Type::Map(_) | Type::Struct { .. } | Type::Unknown) {
                     return (self.member(sc, &ty, member).0, root);
                 }
@@ -1662,16 +1789,43 @@ impl<'a> Checker<'a> {
                 (Type::Unknown, root)
             }
             ExprKind::Index { base, index } => {
-                let (ty, root) = self.place(sc, base);
+                let (ty, root) = self.place_base(sc, base);
                 (self.index_value(sc, &ty, base, index), root)
             }
             _ => (Type::Unknown, None),
         }
     }
 
+    /// [`Checker::place`] of `base`, a target's base, which a write reads: a bare local
+    /// as it reads here.
+    fn place_base(
+        &mut self,
+        sc: &mut Scope<'a>,
+        base: &'a Expr,
+    ) -> (Type, Option<(&'a str, Span)>) {
+        let (ty, root) = self.place(sc, base);
+        match &base.kind {
+            ExprKind::Name(name) => (sc.local_read(name).unwrap_or(ty), root),
+            _ => (ty, root),
+        }
+    }
+
+    /// Ends the narrowing of every local `body` assigns: the loop's next pass reads what
+    /// this one assigned (§5.7).
+    fn loop_kills(sc: &mut Scope<'a>, body: &Block) {
+        let names: Vec<&'a str> = sc.narrowed.iter().map(|n| n.name).collect();
+        for name in names {
+            if assigns(body, name) {
+                sc.kill(name);
+            }
+        }
+    }
+
     fn for_stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a ForStmt) {
+        Self::loop_kills(sc, &stmt.body);
         let types = self.for_types(sc, &stmt.head, false);
-        sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
+        sc.frames
+            .push(bind_locals(&stmt.head, types, sc.branch, false));
         *sc.loops.last_mut().expect("a loop count per branch") += 1;
         self.block(sc, &stmt.body);
         *sc.loops.last_mut().expect("a loop count per branch") -= 1;
@@ -1699,9 +1853,11 @@ impl<'a> Checker<'a> {
             }
             ParallelBody::For(stmt) => {
                 // The `for` is the branch: its body cannot break it.
+                Self::loop_kills(sc, &stmt.body);
                 let types = self.for_types(sc, &stmt.head, false);
                 self.branch(sc, |this, sc| {
-                    sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
+                    sc.frames
+                        .push(bind_locals(&stmt.head, types, sc.branch, false));
                     this.block(sc, &stmt.body);
                     sc.frames.pop();
                 });
@@ -1831,6 +1987,10 @@ impl<'a> Checker<'a> {
             Type::Float => format!("compare it: {shown} > 0.0"),
             Type::Duration => format!("compare it: {shown} > 0s"),
             Type::List(_) | Type::Map(_) => format!("test its length: len({shown}) > 0"),
+            Type::Optional(inner) if **inner == Type::Bool => {
+                format!("{shown} may be nil: give a fallback, {shown} ?? false")
+            }
+            Type::Optional(_) => format!("compare it with nil: {shown} != nil"),
             _ => "write a comparison, such as a == b".to_string(),
         };
         self.push(
@@ -1856,6 +2016,22 @@ impl<'a> Checker<'a> {
             ExprKind::Float(_) => Type::Float,
             ExprKind::Duration { .. } => Type::Duration,
             ExprKind::Bool(_) => Type::Bool,
+            ExprKind::Nil => match expected {
+                Some(ty @ (Type::Optional(_) | Type::Unknown)) => ty.clone(),
+                Some(ty) => {
+                    self.nil_mismatch(sc, expr, ty, Why::Plain);
+                    Type::Unknown
+                }
+                None => {
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(expr.span, "nil has no type here").hint(
+                            "nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place",
+                        ),
+                    );
+                    Type::Unknown
+                }
+            },
             ExprKind::Str(lit) => self.string(sc, expr, lit),
             ExprKind::SelfRef => match (sc.site, &sc.code) {
                 (Site::Code, Code::Slot { .. }) => Type::Service,
@@ -1863,9 +2039,12 @@ impl<'a> Checker<'a> {
                 _ => Type::Unknown,
             },
             ExprKind::Name(name) => self.name(sc, name, expr.span, pos),
-            ExprKind::EnumValue(member) => self.enum_value(sc, expr, member, expected),
-            ExprKind::List(items) => self.list(sc, expr.span, items, expected),
-            ExprKind::Map(entries) => self.map(sc, expr.span, entries, expected),
+            // Where a `T?` is expected, a literal takes its type from the `T`.
+            ExprKind::EnumValue(member) => {
+                self.enum_value(sc, expr, member, expected.map(Type::non_nil))
+            }
+            ExprKind::List(items) => self.list(sc, expr.span, items, expected.map(Type::non_nil)),
+            ExprKind::Map(entries) => self.map(sc, expr.span, entries, expected.map(Type::non_nil)),
             ExprKind::StructLit { name, fields } => self.struct_lit(sc, expr, name, fields),
             ExprKind::Paren(inner) => self.expr(
                 sc,
@@ -1886,17 +2065,20 @@ impl<'a> Checker<'a> {
                     if matches!(ty, Type::Int | Type::Float | Type::Duration | Type::Unknown) {
                         return ty;
                     }
+                    let hint = match ty {
+                        Type::Optional(_) => nil_hint(self.text(sc.file, operand.span)),
+                        _ => "- negates an int, float or duration".to_string(),
+                    };
                     self.push(
                         sc.file,
-                        Diagnostic::error(expr.span, format!("cannot apply - to {ty}"))
-                            .hint("- negates an int, float or duration"),
+                        Diagnostic::error(expr.span, format!("cannot apply - to {ty}")).hint(hint),
                     );
                     Type::Unknown
                 }
             },
             ExprKind::Binary { op, lhs, rhs, .. } => self.binary(sc, expr, *op, lhs, rhs, expected),
             ExprKind::Field { .. } => self.chain(sc, expr),
-            ExprKind::Index { base, index } => self.index(sc, expr, base, index),
+            ExprKind::Index { base, index } => self.index(sc, base, index),
             ExprKind::Call { callee, args } => {
                 match self.call(sc, expr, callee, args, pos).as_slice() {
                     [] => {
@@ -1951,6 +2133,10 @@ impl<'a> Checker<'a> {
         pos: Pos,
         why: Why,
     ) -> Type {
+        if is_nil(expr) && !matches!(expected, Type::Optional(_) | Type::Unknown) {
+            self.nil_mismatch(sc, expr, expected, why);
+            return Type::Unknown;
+        }
         if matches!(expected, Type::Handle { .. }) && is_literal(expr) {
             // A handle comes only from run data or a plugin; a struct literal naming the
             // handle type is refused here too.
@@ -2079,8 +2265,8 @@ impl<'a> Checker<'a> {
             // Reported by the resolver.
             return Type::Unknown;
         }
-        if let Some(local) = sc.local(name) {
-            return local.ty.clone();
+        if let Some(ty) = sc.local_read(name) {
+            return ty;
         }
         match self.lookup(sc.file, name) {
             None => {
@@ -2261,6 +2447,12 @@ impl<'a> Checker<'a> {
                             let shown = self.text(sc.file, value.span);
                             format!("interpolate one of its fields: #{{{shown}.<field>}}")
                         }
+                        Type::Optional(_) => {
+                            let x = snippet(self.text(sc.file, value.span));
+                            format!(
+                                "{x} may be nil: #{{{x} ?? \"…\"}}, or check it first: if {x} != nil {{ … }}"
+                            )
+                        }
                         _ => "#{…} takes a string, int, duration or bool".to_string(),
                     };
                     self.push(
@@ -2381,8 +2573,13 @@ impl<'a> Checker<'a> {
         use BinaryOp::*;
         match op {
             And | Or => {
+                // The right side runs only when the left is true for `&&`, false for `||`.
                 self.condition(sc, lhs);
+                let (then, otherwise) = Self::nil_facts(sc, lhs);
+                let before = sc.narrowed.len();
+                sc.narrowed.extend(if op == And { then } else { otherwise });
                 self.condition(sc, rhs);
+                sc.narrowed.truncate(before);
                 Type::Bool
             }
             Coalesce => self.coalesce(sc, expr, lhs, rhs, expected),
@@ -2399,7 +2596,12 @@ impl<'a> Checker<'a> {
                     _ => None,
                 };
                 ty.unwrap_or_else(|| {
-                    let hint = if op == Add && (l.is_string() || r.is_string()) {
+                    let maybe = [(lhs, &l), (rhs, &r)]
+                        .into_iter()
+                        .find(|(_, ty)| ty.is_optional());
+                    let hint = if let Some((side, _)) = maybe {
+                        nil_hint(self.text(sc.file, side.span))
+                    } else if op == Add && (l.is_string() || r.is_string()) {
                         self.concat_hint(sc.file, lhs, rhs)
                     } else if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
                         hint
@@ -2428,6 +2630,10 @@ impl<'a> Checker<'a> {
                 self.expr(sc, rhs, None, VALUE);
                 Type::Bool
             }
+            Eq | Ne if is_nil(lhs) || is_nil(rhs) => {
+                self.nil_comparison(sc, expr, lhs, rhs);
+                Type::Bool
+            }
             Eq | Ne | Lt | Le | Gt | Ge => {
                 let (l, r) = self.operands(sc, lhs, rhs, None);
                 match l.join(&r) {
@@ -2450,11 +2656,15 @@ impl<'a> Checker<'a> {
                         );
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
+                        let side = if l.is_optional() { lhs } else { rhs };
                         let hint = match ty {
                             Type::Enum(_) => {
                                 "enum values are not ordered: compare them with == or !="
+                                    .to_string()
                             }
-                            _ => "<, <=, > and >= take ints, floats, durations and strings",
+                            Type::Optional(_) => nil_hint(self.text(sc.file, side.span)),
+                            _ => "<, <=, > and >= take ints, floats, durations and strings"
+                                .to_string(),
                         };
                         self.push(
                             sc.file,
@@ -2587,7 +2797,9 @@ impl<'a> Checker<'a> {
         (l, r)
     }
 
-    /// `left ?? right` (§6.4): the left side may be absent, and both sides share a type.
+    /// `left ?? right` (§6.4): the left side is a `T?`, or an `env.NAME` that may be
+    /// unset at load, and the right side gives the `T` when it is `nil`. The result is
+    /// a `T`, or a `T?` when the right side is one too, so `a ?? b ?? c` chains.
     fn coalesce(
         &mut self,
         sc: &mut Scope<'a>,
@@ -2596,55 +2808,262 @@ impl<'a> Checker<'a> {
         rhs: &'a Expr,
         expected: Option<&Type>,
     ) -> Type {
-        let left = strip_parens(lhs);
-        let l = self.expr(sc, lhs, expected, VALUE);
-        if l != Type::Unknown && !self.is_absent(sc, left) {
+        let l = self.expr(sc, lhs, None, VALUE);
+        if !matches!(l, Type::Optional(_) | Type::Unknown)
+            && !self.is_unset_ok(sc, strip_parens(lhs))
+        {
             self.push(
                 sc.file,
-                Diagnostic::error(lhs.span, "the left side of ?? can never be absent").hint(
-                    "?? supplies a value for an unset env.NAME or env[name], or a missing map key m.k or m[key]",
+                Diagnostic::error(lhs.span, "the left side of ?? is never nil").hint(
+                    "?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME",
                 ),
             );
         }
-        let ty = if l == Type::Unknown {
+        let base = l.non_nil().clone();
+        let ty = if is_nil(rhs) {
+            // `x ?? nil` is `x`: the fallback is a `T`.
+            self.expect(sc, rhs, &base, VALUE, Why::Plain);
+            base
+        } else if base == Type::Unknown {
             self.expr(sc, rhs, expected, VALUE)
         } else {
-            self.expect(sc, rhs, &l, VALUE, Why::Plain);
-            l
+            // A `T` is the fallback; a `T?` chains on to another `??`.
+            let maybe = Type::optional(base.clone());
+            let r = self.expr(sc, rhs, Some(&maybe), VALUE);
+            if !r.fits(&maybe) {
+                self.mismatch(sc, rhs, &base, &r, Why::Plain);
+            }
+            if r.fits(&base) {
+                base
+            } else {
+                maybe
+            }
         };
-        // `a ?? b ?? c` reads `(a ?? b) ?? c`: absent when `b` may be.
-        if self.is_absent(sc, strip_parens(rhs)) {
-            self.absent
+        // `a ?? env.B ?? c` reads `(a ?? env.B) ?? c`: unset when `env.B` may be.
+        if self.is_unset_ok(sc, strip_parens(rhs)) {
+            self.unset_ok
                 .insert((sc.file, expr.span.start, expr.span.end));
         }
         ty
     }
 
-    fn is_absent(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
-        self.absent
+    fn is_unset_ok(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
+        self.unset_ok
             .contains(&(sc.file, expr.span.start, expr.span.end))
     }
 
-    fn mark_absent(&mut self, sc: &Scope<'a>, span: Span) {
-        self.absent.insert((sc.file, span.start, span.end));
+    /// `left == nil` or `left != nil`, either way round (§6.3): the other side must be a
+    /// `T?`.
+    fn nil_comparison(&mut self, sc: &mut Scope<'a>, expr: &'a Expr, lhs: &'a Expr, rhs: &'a Expr) {
+        let other = match (is_nil(lhs), is_nil(rhs)) {
+            (true, true) => {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(expr.span, "nil compared with nil")
+                        .hint("compare a T? value with nil: if x != nil { … }"),
+                );
+                return;
+            }
+            (true, false) => rhs,
+            _ => lhs,
+        };
+        let ty = self.expr(sc, other, None, VALUE);
+        if matches!(ty, Type::Optional(_) | Type::Unknown) {
+            return;
+        }
+        let shown = snippet(self.text(sc.file, other.span));
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                expr.span,
+                format!("{shown} is {}, which is never nil", a(&ty)),
+            )
+            .hint(format!(
+                "only a T? may be nil, and {} always holds a value: drop the comparison",
+                a(&ty)
+            )),
+        );
+    }
+
+    /// The locals `cond` proves are not `nil` when it is true, and when it is false
+    /// (§5.7): `x != nil` and `x == nil` of a `T?` local or parameter, through `&&`, `||`,
+    /// `!` and parentheses.
+    fn nil_facts(sc: &Scope<'a>, cond: &Expr) -> (Vec<Narrowed<'a>>, Vec<Narrowed<'a>>) {
+        match &strip_parens(cond).kind {
+            ExprKind::Binary {
+                op: op @ (BinaryOp::Eq | BinaryOp::Ne),
+                lhs,
+                rhs,
+                ..
+            } => {
+                let other = match (is_nil(lhs), is_nil(rhs)) {
+                    (false, true) => lhs,
+                    (true, false) => rhs,
+                    _ => return (Vec::new(), Vec::new()),
+                };
+                let facts: Vec<Narrowed<'a>> = match &strip_parens(other).kind {
+                    ExprKind::Name(name) => sc
+                        .local(name)
+                        .filter(|local| local.ty.is_optional())
+                        .map(|local| Narrowed {
+                            name: local.name,
+                            at: local.span,
+                            live: true,
+                        })
+                        .into_iter()
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                if *op == BinaryOp::Ne {
+                    (facts, Vec::new())
+                } else {
+                    (Vec::new(), facts)
+                }
+            }
+            ExprKind::Binary {
+                op: BinaryOp::And,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let (mut then, _) = Self::nil_facts(sc, lhs);
+                then.extend(Self::nil_facts(sc, rhs).0);
+                (then, Vec::new())
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Or,
+                lhs,
+                rhs,
+                ..
+            } => {
+                let (_, mut otherwise) = Self::nil_facts(sc, lhs);
+                otherwise.extend(Self::nil_facts(sc, rhs).1);
+                (Vec::new(), otherwise)
+            }
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => {
+                let (then, otherwise) = Self::nil_facts(sc, operand);
+                (otherwise, then)
+            }
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    /// `x := nil` at `span`, for local `name`: `nil` gives a local no type (§5.7).
+    fn untyped_nil(&mut self, sc: &Scope<'a>, name: &Ident, span: Span) {
+        let x = &name.name;
+        self.push(
+            sc.file,
+            Diagnostic::error(span, "nil has no type of its own").hint(format!(
+                "{x} := takes its type from its value: start {x} from a T? (a T? parameter, a proc \
+                 that returns T?, env[name], a map read m[k]), then check it with if {x} != nil {{ … }} \
+                 or read it with {x} ?? …"
+            )),
+        );
+    }
+
+    /// `nil` where a plain `expected`, which is never nil, is wanted, with the note `why`
+    /// gives (§5.7).
+    fn nil_mismatch(&mut self, sc: &Scope<'a>, expr: &Expr, expected: &Type, why: Why) {
+        let mut diag = Diagnostic::error(expr.span, format!("expected {expected}, found nil"));
+        if let Some(note) = self.why_note(sc, expected, &why) {
+            diag = diag.note(note);
+        }
+        let hint = match why {
+            Why::Param { param, .. } if param.at.is_some() => {
+                let p = &param.name;
+                format!(
+                    "declare {p}: {expected}? to take nil, then check it with if {p} != nil {{ … }}"
+                )
+            }
+            Why::Return { ty, .. } => format!("declare the return type {ty}? to return nil"),
+            Why::Declared { what, .. } if is_identifier(&what) => format!(
+                "{what} is {}: a local that may be nil starts from a {expected}? value",
+                a(expected)
+            ),
+            Why::Declared { what, .. } => format!("make {what} {}? to hold nil", a(expected)),
+            _ => format!("only a {expected}? holds nil; {} never does", a(expected)),
+        };
+        self.push(sc.file, diag.hint(hint));
+    }
+
+    /// Field `member` read off `base` at `base_span`, a `T?` of type `ty` that may be nil
+    /// (§5.7); `local` is the local `base` is, when it is one bare.
+    fn nil_member(
+        &mut self,
+        sc: &Scope<'a>,
+        base_span: Span,
+        local: Option<&str>,
+        ty: &Type,
+        member: &Member,
+    ) {
+        let field = member_key(member);
+        let hint = match local {
+            Some(x) => format!("check it first: if {x} != nil {{ … {x}.{field} … }}"),
+            None => {
+                let shown = snippet(self.text(sc.file, base_span));
+                format!(
+                    "copy it into a local and check that: x := {shown}, then if x != nil {{ … }}"
+                )
+            }
+        };
+        let span = Span::new(base_span.start, member_span(member).end);
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                span,
+                format!("cannot read .{field} of {}, which may be nil", a(ty)),
+            )
+            .hint(hint),
+        );
+    }
+
+    /// Whether `expr` is a literal key path off a constant or a template binding (§5.7):
+    /// the IR builder reads its keys at load and reports a missing one, so its map reads
+    /// are never nil.
+    fn constant_path(sc: &Scope<'a>, expr: &Expr) -> bool {
+        expr.literal_path_root()
+            .is_some_and(|(_, name)| match sc.local(name) {
+                Some(local) => local.load_time,
+                None => name != "_",
+            })
     }
 
     // --- Fields and indexing (§6.5) ---------------------------------------------------
 
     /// A field chain, `a.b.c`: its static part, a package's or template's member or a
     /// std namespace's, then each field of the value.
+    /// A map key read along it is a `V?`, unless the chain is a literal key path off a
+    /// constant (§5.7).
     fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
         let (root, members) = flatten(expr);
         let head = self.chain_head(sc, root, &members);
-        let mut ty = head.ty;
-        let mut absent = head.absent && head.used == members.len();
-        for &(member, _) in members.iter().skip(head.used) {
-            let (next, key) = self.member(sc, &ty, member);
-            ty = next;
-            absent = key;
+        if head.unset && head.used == members.len() {
+            self.unset_ok
+                .insert((sc.file, expr.span.start, expr.span.end));
         }
-        if absent {
-            self.mark_absent(sc, expr.span);
+        let constant = Self::constant_path(sc, root);
+        // The bare local the first member is read off, for a nil check's hint.
+        let local = match &root.kind {
+            ExprKind::Name(name) if head.used == 0 && sc.local(name).is_some() => {
+                Some(name.as_str())
+            }
+            _ => None,
+        };
+        let mut ty = head.ty;
+        for (i, &(member, base)) in members.iter().enumerate().skip(head.used) {
+            if ty.is_optional() {
+                self.nil_member(sc, base, local.filter(|_| i == 0), &ty, member);
+                return Type::Unknown;
+            }
+            let (next, key) = self.member(sc, &ty, member);
+            ty = if key && !constant {
+                Type::optional(next)
+            } else {
+                next
+            };
         }
         ty
     }
@@ -2662,8 +3081,8 @@ impl<'a> Checker<'a> {
         if name == "_" {
             return Head::done(all);
         }
-        if let Some(local) = sc.local(name) {
-            return Head::value(local.ty.clone(), 0);
+        if let Some(ty) = sc.local_read(name) {
+            return Head::value(ty, 0);
         }
         // Undefined, which the resolver reports.
         let Some(target) = self.lookup(sc.file, name) else {
@@ -2727,7 +3146,7 @@ impl<'a> Checker<'a> {
                 Member::Name(_) => Head {
                     ty: Type::String,
                     used: 1,
-                    absent: true,
+                    unset: true,
                 },
                 Member::Copy { span, .. } => {
                     let key = member_key(member);
@@ -2891,13 +3310,9 @@ impl<'a> Checker<'a> {
         (Type::Unknown, false)
     }
 
-    fn index(
-        &mut self,
-        sc: &mut Scope<'a>,
-        expr: &'a Expr,
-        base: &'a Expr,
-        index: &'a Expr,
-    ) -> Type {
+    /// `base[index]`: a map's key read is a `V?`, unless the IR builder reads it at
+    /// load (§5.7).
+    fn index(&mut self, sc: &mut Scope<'a>, base: &'a Expr, index: &'a Expr) -> Type {
         let root = match &base.kind {
             ExprKind::Name(name) if name != "_" && sc.local(name).is_none() => Some(name),
             _ => None,
@@ -2909,11 +3324,11 @@ impl<'a> Checker<'a> {
                     self.expr(sc, index, None, VALUE);
                     return Type::Unknown;
                 }
+                // A computed name is read when evaluated: unset is `nil` (§14.6).
                 Some(Target::Std("env")) => {
                     self.expect(sc, index, &Type::String, VALUE, Why::Plain);
                     self.plain_key(sc, index, "env");
-                    self.mark_absent(sc, expr.span);
-                    return Type::String;
+                    return Type::optional(Type::String);
                 }
                 Some(Target::Std(ns)) => {
                     self.push(
@@ -2945,8 +3360,9 @@ impl<'a> Checker<'a> {
         }
         let ty = self.expr(sc, base, None, VALUE);
         let item = self.index_value(sc, &ty, base, index);
-        if matches!(ty, Type::Map(_)) {
-            self.mark_absent(sc, expr.span);
+        let literal = matches!(&index.kind, ExprKind::Str(lit) if lit.plain().is_some());
+        if matches!(ty, Type::Map(_)) && !(literal && Self::constant_path(sc, base)) {
+            return Type::optional(item);
         }
         item
     }
@@ -2977,6 +3393,18 @@ impl<'a> Checker<'a> {
             Type::Service => {
                 self.expect(sc, index, &Type::Int, VALUE, Why::Plain);
                 Type::Service
+            }
+            Type::Optional(_) => {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        base.span,
+                        format!("cannot index {}, which may be nil", a(ty)),
+                    )
+                    .hint(nil_hint(self.text(sc.file, base.span))),
+                );
+                self.expr(sc, index, None, VALUE);
+                Type::Unknown
             }
             other => {
                 self.push(
@@ -3320,7 +3748,9 @@ impl<'a> Checker<'a> {
     /// manifest does not declare is reported (§5.9, §16.4).
     fn plugin_types(&mut self, file: FileId, ty: &ast::Type) {
         match &ty.kind {
-            ast::TypeKind::List(item) | ast::TypeKind::Map(item) => self.plugin_types(file, item),
+            ast::TypeKind::List(item)
+            | ast::TypeKind::Map(item)
+            | ast::TypeKind::Optional(item) => self.plugin_types(file, item),
             ast::TypeKind::Named(name) => {
                 let [plugin, handle] = name.segments.as_slice() else {
                     return;
@@ -3607,13 +4037,14 @@ impl<'a> Checker<'a> {
                         _ => (matches!(ty, Type::Map(_) | Type::Unknown), "a map"),
                     };
                     if !fits {
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(
-                                arg.value.span,
-                                format!("expected {wanted}, found {ty}"),
-                            ),
+                        let mut diag = Diagnostic::error(
+                            arg.value.span,
+                            format!("expected {wanted}, found {ty}"),
                         );
+                        if ty.is_optional() {
+                            diag = diag.hint(nil_hint(self.text(sc.file, arg.value.span)));
+                        }
+                        self.push(sc.file, diag);
                     }
                 }
             }
@@ -3870,13 +4301,17 @@ impl<'a> Checker<'a> {
             Type::Agent(kind) => Type::Reply(kind),
             Type::Unknown => Type::Unknown,
             other => {
+                let hint = match other {
+                    Type::Optional(_) => nil_hint(self.text(sc.file, agent.span)),
+                    _ => "send to an agent definition: <agent> <- prompt".to_string(),
+                };
                 self.push(
                     sc.file,
                     Diagnostic::error(
                         agent.span,
                         format!("only an afkd.Agent can be sent to, found {other}"),
                     )
-                    .hint("send to an agent definition: <agent> <- prompt"),
+                    .hint(hint),
                 );
                 Type::Unknown
             }
@@ -3918,6 +4353,7 @@ pub(crate) fn mismatch_hint(
         &shown[inner.span.start - expr.span.start..inner.span.end - expr.span.start]
     };
     Some(match (expected, found) {
+        (_, Type::Optional(item)) if item.fits(expected) => nil_hint(text),
         (Type::Enum(e), Type::String) => match enum_literal_hint(inner, expected) {
             Some(hint) => hint,
             None => {
@@ -3952,6 +4388,21 @@ pub(crate) fn mismatch_hint(
         (Type::List(item), found) if found.fits(item) => format!("write [ {text} ]"),
         _ => return None,
     })
+}
+
+/// The hint for a `T?`, written `shown`, used where a `T` is needed (§5.7). Only a bare
+/// local narrows, so anything else is copied into one first.
+fn nil_hint(shown: &str) -> String {
+    let x = snippet(shown);
+    if is_identifier(shown) {
+        format!(
+            "{x} may be nil: check it first with if {x} != nil {{ … }}, or give a fallback: {x} ?? …"
+        )
+    } else {
+        format!(
+            "{x} may be nil: give a fallback with {x} ?? …, or copy it into a local and check that: x := {x}, then if x != nil {{ … }}"
+        )
+    }
 }
 
 /// The scopes `with` enters, as a hint lists them: `sandbox(…), git.worktree(…) or …`.
@@ -4011,12 +4462,19 @@ fn param_local(name: &Ident, ty: Type) -> Local<'_> {
         branch: 0,
         span: name.span,
         loop_var: false,
+        load_time: false,
     }
 }
 
 /// A `for` head's names as loop variables of `types`, at `branch`, an agent's kind
-/// dropped as [`Checker::declare`] drops it; `_` binds nothing.
-fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'a>> {
+/// dropped as [`Checker::declare`] drops it; `_` binds nothing. A template `for`'s are
+/// known at load.
+fn bind_locals<'a>(
+    head: &'a ForHead,
+    types: Vec<Type>,
+    branch: usize,
+    load_time: bool,
+) -> Vec<Local<'a>> {
     head.binds
         .iter()
         .zip(types)
@@ -4027,6 +4485,7 @@ fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Lo
             branch,
             span: bind.span,
             loop_var: true,
+            load_time,
         })
         .collect()
 }
@@ -4134,13 +4593,18 @@ fn is_empty_literal(expr: &Expr) -> bool {
     }
 }
 
-/// An empty literal or a `.member`, which take their type from the items around it.
+/// An empty literal, a `.member` or `nil`, which take their type from the items around
+/// it.
 fn takes_context(expr: &Expr) -> bool {
-    is_empty_literal(expr) || matches!(strip_parens(expr).kind, ExprKind::EnumValue(_))
+    is_empty_literal(expr)
+        || matches!(
+            strip_parens(expr).kind,
+            ExprKind::EnumValue(_) | ExprKind::Nil
+        )
 }
 
-/// An empty literal, a plain string literal or a `.member`: each takes its type from
-/// the other side of an operator.
+/// An empty literal, a plain string literal, a `.member` or `nil`: each takes its type
+/// from the other side of an operator.
 fn contextual(expr: &Expr) -> bool {
     takes_context(expr)
         || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
@@ -4236,6 +4700,38 @@ fn names_for(n: usize) -> String {
         .map(|c| char::from(c).to_string())
         .collect();
     names.join(", ")
+}
+
+/// Whether `block` assigns local `name` anywhere, a nested block included: with `=`,
+/// `+=`, `-=` or in a destructuring.
+fn assigns(block: &Block, name: &str) -> bool {
+    let target = |t: &Expr| matches!(&t.kind, ExprKind::Name(n) if n == name);
+    block.stmts.iter().any(|stmt| match &stmt.kind {
+        StmtKind::Assign { target: t, .. } => target(t),
+        StmtKind::AssignMany { targets, .. } => targets.iter().any(target),
+        StmtKind::If(stmt) => if_assigns(stmt, name),
+        StmtKind::For(stmt) => assigns(&stmt.body, name),
+        StmtKind::Parallel { body, .. } => match body {
+            ParallelBody::Block(block) => assigns(block, name),
+            ParallelBody::For(stmt) => assigns(&stmt.body, name),
+        },
+        StmtKind::With { body, .. } | StmtKind::Block(body) => assigns(body, name),
+        _ => false,
+    })
+}
+
+fn if_assigns(stmt: &IfStmt, name: &str) -> bool {
+    assigns(&stmt.then, name)
+        || match &stmt.else_ {
+            Some(Else::If(next)) => if_assigns(next, name),
+            Some(Else::Block(block)) => assigns(block, name),
+            None => false,
+        }
+}
+
+/// Whether `expr` is `nil`, parentheses aside.
+fn is_nil(expr: &Expr) -> bool {
+    matches!(strip_parens(expr).kind, ExprKind::Nil)
 }
 
 /// §7.6: whether every path through `block` ends in `return` or `fail`.

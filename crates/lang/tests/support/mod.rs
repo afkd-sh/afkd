@@ -386,6 +386,7 @@ fn ty(ty: &Type) -> String {
         TypeKind::Duration => "duration".into(),
         TypeKind::List(item) => format!("list[{}]", self::ty(item)),
         TypeKind::Map(item) => format!("map[{}]", self::ty(item)),
+        TypeKind::Optional(item) => format!("{}?", self::ty(item)),
         TypeKind::Named(name) => qname(name),
         TypeKind::Error => "<error>".into(),
     }
@@ -403,6 +404,7 @@ fn expr(e: &Expr) -> String {
         ExprKind::Duration { value, unit } => format!("{value}{}", unit.as_str()),
         ExprKind::Str(lit) => string(lit),
         ExprKind::Bool(value) => value.to_string(),
+        ExprKind::Nil => "nil".into(),
         ExprKind::SelfRef => "self".into(),
         ExprKind::Name(name) => name.clone(),
         ExprKind::EnumValue(member) => format!(".{}", member.name),
@@ -871,6 +873,7 @@ fn hold_expr<'a>(expr: &'a Expr, out: &mut Vec<Holder<'a>>) {
         | ExprKind::Duration { .. }
         | ExprKind::Str(_)
         | ExprKind::Bool(_)
+        | ExprKind::Nil
         | ExprKind::SelfRef
         | ExprKind::Name(_)
         | ExprKind::EnumValue(_)

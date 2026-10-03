@@ -971,3 +971,37 @@ fn a_destructuring_of_only_discards_keeps_nothing() {
 "#,
     );
 }
+
+#[test]
+fn a_type_is_optional_once() {
+    // `T??` lexes as `T` then `??`, and `T? ?` as two marks: each type is one error, and
+    // it still reads as `T?`, so `a ?? 0` after it does not cascade.
+    assert_diagnostics(
+        "f :: proc(a: string??, b: list[Repo]? ?) -> int?? {\n  return a ?? 0\n}\n",
+        r#"kanban/kanban.afkd:1:20: error: a type is optional once
+f :: proc(a: string??, b: list[Repo]? ?) -> int?? {
+                   ^^
+  hint: write `string?`
+kanban/kanban.afkd:1:39: error: a type is optional once
+f :: proc(a: string??, b: list[Repo]? ?) -> int?? {
+                                      ^
+  hint: write `list[Repo]?`
+kanban/kanban.afkd:1:48: error: a type is optional once
+f :: proc(a: string??, b: list[Repo]? ?) -> int?? {
+                                               ^^
+  hint: write `int?`
+"#,
+    );
+}
+
+#[test]
+fn a_stray_question_mark_is_one_error() {
+    assert_diagnostics(
+        "f :: proc(ok: bool) {\n  n := ok ? 1 : 2\n  $ echo \"日本 #{n}\"\n}\n",
+        r#"kanban/kanban.afkd:2:11: error: unexpected `?`
+  n := ok ? 1 : 2
+          ^
+  hint: `??` gives a fallback for nil; `T?` is an optional type
+"#,
+    );
+}

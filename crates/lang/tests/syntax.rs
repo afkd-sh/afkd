@@ -4,7 +4,9 @@
 
 mod support;
 
-use afkd_lang::ast::{Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart};
+use afkd_lang::ast::{
+    Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart, TypeKind,
+};
 use afkd_lang::{lex, parse, SourceFile, Span};
 use proptest::prelude::*;
 
@@ -401,6 +403,38 @@ fn several_return_values_and_destructurings() {
         "f :: proc() -> (\n  string,\n  int,\n) {\n  return \"\", 0\n}\n",
         "f :: proc() -> (string, int)\n  return \"\", 0\n",
     );
+}
+
+#[test]
+fn optional_types_and_nil() {
+    assert_tree(
+        r#"check :: proc(path: string?, repos: list[string?]?, by: map[Repo?], ~hint: string? = nil) -> (int, Problem?) {
+  if path != nil && by.x == nil {
+    return 0, nil
+  }
+  return 1, Problem{ reason: path ?? "日本 missing", hint: nil }
+}
+"#,
+        r#"check :: proc(path: string?, repos: list[string?]?, by: map[Repo?], ~hint: string? = nil) -> (int, Problem?)
+  if ((path != nil) && (by.x == nil))
+    return 0, nil
+  return 1, Problem{reason: (path ?? "日本 missing"), hint: nil}
+"#,
+    );
+    // The mark is part of the type's span, and one `?` wraps it once.
+    let src = "f :: proc(x: list[string]?) {\n}\n";
+    let Item::Decl(decl) = &parse(src).file.items[0] else {
+        panic!("a declaration")
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc")
+    };
+    let ty = proc.params[0].ty.as_ref().unwrap();
+    assert_eq!(&src[ty.span.start..ty.span.end], "list[string]?");
+    let TypeKind::Optional(inner) = &ty.kind else {
+        panic!("an optional type")
+    };
+    assert!(matches!(inner.kind, TypeKind::List(_)));
 }
 
 #[test]

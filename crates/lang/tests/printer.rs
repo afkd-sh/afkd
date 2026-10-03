@@ -610,6 +610,37 @@ pair :: proc() -> (string, list[int]) {
 }
 
 #[test]
+fn optional_types_print_their_mark_and_nil_keeps_its_annotation() {
+    // A `nil` default says nothing of its type, so its `T?` annotation stays; a `??`
+    // default takes the type of its fallback.
+    let before = r##"Problem::struct{reason:string,hint:string?}
+
+check::proc(path:string?,repos:list[string?]?,by:map[Problem?],~hint:string?=nil,~label:string=env.LABEL??"日本")->(int,Problem?) {
+  if path!=nil&&path!="" {
+    return 1,nil
+  }
+  return 0,Problem{reason:path??by.x??"missing",hint:nil}
+}
+"##;
+    let after = r##"Problem :: struct { reason: string, hint: string? }
+
+check :: proc(
+  path: string?,
+  repos: list[string?]?,
+  by: map[Problem?],
+  ~hint: string? = nil,
+  ~label := env.LABEL ?? "日本",
+) -> (int, Problem?) {
+  if path != nil && path != "" {
+    return 1, nil
+  }
+  return 0, Problem{ reason: path ?? by.x ?? "missing", hint: nil }
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
 fn brackets_and_braces_get_inner_space_parens_do_not() {
     let before = r##"A :: [1,2]
 B :: {lang:"ja"}

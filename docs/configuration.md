@@ -200,7 +200,7 @@ data and are not checked. `_` alone is the discard name, legal only as a `for` b
 
 | Group            | Words                                                                                              |
 |------------------|----------------------------------------------------------------------------------------------------|
-| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct` `enum` `true` `false` `self` |
+| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct` `enum` `true` `false` `nil` `self` |
 | definition kinds | `agent` `sandbox` `queue` `service` `daemon`                                                       |
 | std namespaces   | `fs` `daemon` `git` `env`                                                                          |
 | built-in types   | `afkd`                                                                                             |
@@ -418,17 +418,44 @@ the call failed (`timed out after 10m`), empty when it did not; `duration` is it
 time. A result is not a condition: `if`, `&&`, `||` and `!` take `bool` only, so write
 `if r.ok`, `if name != ""`, `if len(items) > 0`. There is no truthiness anywhere.
 
-### Values, absence and `??`
+### Values, `nil` and `??`
 
 Every value is **copied** on assignment and on every call, so nothing is shared between
 names and a proc can never change its caller's variables. A collection is changed through
 the name that holds it: `m.key = v`, `m[name] = v`, `delete_key(m, "key")`,
 `xs += [ item ]`, `xs[0] = v` (out of range fails the run).
 
-There is no `null`. A value can be absent in exactly two places — an unset environment
-variable and a missing map key — and `left ?? right` supplies the value used when `left`
-is absent; an empty variable is `""`, not absent. It is not a falsy check: a left side that can never be absent is an
-error, and both sides have one type.
+`nil` is the only "no value", and only a type that says so holds it: `T?` is a `T` or
+`nil`, and a plain `T` never is. A `T` fits where a `T?` is wanted, not the other way
+round. Before a `T?` is used as a `T` — a field read, an argument, an operand,
+interpolation — it is checked: inside `if x != nil { … }`, and after
+`if x == nil { return }`, `x` is a `T`. `left ?? right` gives `right` when `left` is
+`nil`, so `name ?? "unnamed"` is a `string`. A map key read is a `V?` (a missing key is
+`nil`) and so is `env[name]` (an unset variable is `nil`); a constant read with literal
+keys, `SITES.blog.dir`, is checked at load instead and is a plain `V`. `env.NAME` stays a
+`string`, read at load: `env.NAME ?? "fallback"` covers an unset one. An empty variable
+is `""`, not `nil`. `??` is not a falsy check: a left side that is never `nil` is an
+error.
+
+<!-- validate: decl -->
+```conf
+Problem :: struct { reason: string }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "missing" }
+  }
+  return 1, nil
+}
+
+report :: proc(path: string, name: string?) {
+  n, problem := check(path)
+  if problem != nil {
+    fail "#{problem.reason}"
+  }
+  $ echo #{n} #{name ?? "unnamed"}
+}
+```
 
 ### Structs
 
@@ -557,8 +584,8 @@ not**:
 | assigned: `r := sh("cargo test")`          | nothing; inspect `r.ok`, `r.code`, `r.error`           |
 
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's failure
-propagates to its caller and cannot be caught), an index out of range, a missing map key
-without `??`, a division by zero, an overflow (a float that would be infinite too), and a
+propagates to its caller and cannot be caught), an index out of range, adding to a missing
+map key (`m[k] += v`), a division by zero, an overflow (a float that would be infinite too), and a
 timeout on anything not assigned.
 
 <!-- validate: steps -->
@@ -2057,7 +2084,7 @@ if !git.is_merged("HEAD", into="origin/master") {
 | Form | Type | Resolved |
 |------|------|----------|
 | `env.NAME` | `string` | at load; unset is an error unless followed by `??`, empty is `""` |
-| `env[name]` | `string` | when evaluated, for a computed name (`env["HOOK_#{repo}"]`); unset fails the run unless followed by `??`, empty is `""` |
+| `env[name]` | `string?` | when evaluated, for a computed name (`env["HOOK_#{repo}"]`); unset is `nil`, empty is `""` |
 | `env.vars(vars: map[string]) -> afkd.Scope` | withable | overlays variables for the commands and agents in its block |
 
 `env.NAME` and `env[…]` read the **daemon's** environment only. They never see a service's
@@ -2451,8 +2478,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, shadowing, assigning a constant, a definition or a loop variable |
-| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; `??` on a never-absent left side; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
-| constants | a non-load-time expression, a cycle, an unset `env.NAME` without `??` |
+| types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
+| constants | a non-load-time expression, a cycle, an unset `env.NAME` without `??`, a missing literal key of a constant map, in a constant or in code |
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, a discarded non-call statement |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without parentheses or with more parameters than its kind passes, `self` outside a service's slots |

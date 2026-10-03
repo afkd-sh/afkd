@@ -261,11 +261,6 @@ fn cases() -> Vec<Case> {
         ),
         main_case("lexer/dot_dot", "`..` is not an operator", "X :: 2m..3m\n"),
         main_case(
-            "lexer/question_mark",
-            "unexpected `?`",
-            "A :: 1\nB :: 2\nX :: A ? B\n",
-        ),
-        main_case(
             "lexer/ampersand",
             "unexpected `&`",
             "A :: true\nB :: true\nX :: A & B\n",
@@ -439,6 +434,16 @@ fn cases() -> Vec<Case> {
             "parser/destructure_only_discards",
             "a destructuring of only _ keeps nothing",
             "split :: proc(s: string) -> (string, string) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  _, _ := split(\"a b\")\n}\n",
+        ),
+        main_case(
+            "parser/optional_twice",
+            "a type is optional once",
+            "go :: proc(name: string??) {\n  $ echo #{name ?? \"名無し\"}\n}\n",
+        ),
+        main_case(
+            "parser/stray_question",
+            "unexpected `?`",
+            "go :: proc(ok: bool) {\n  n := ok ? 1 : 2\n}\n",
         ),
         main_case(
             "parser/else_on_the_next_line",
@@ -794,8 +799,8 @@ fn cases() -> Vec<Case> {
         .bare("nothing visible is near it, and a guess would mislead"),
         main_case(
             "resolve/null_word",
-            "unknown name \"nil\"",
-            "X :: nil\n",
+            "unknown name \"null\"",
+            "X :: null\n",
         ),
         main_case(
             "resolve/boolean_word",
@@ -1370,9 +1375,49 @@ fn cases() -> Vec<Case> {
             "go :: proc(name: string) {\n  found := name in \"abc\"\n}\n",
         ),
         main_case(
-            "check/never_absent",
-            "can never be absent",
+            "check/never_nil_coalesce",
+            "is never nil",
             "go :: proc(n: int) {\n  m := n ?? 3\n}\n",
+        ),
+        main_case(
+            "check/nil_has_no_type",
+            "nil has no type here",
+            "X :: nil\n",
+        ),
+        main_case(
+            "check/nil_local",
+            "nil has no type of its own",
+            "go :: proc() {\n  last := nil\n  $ echo #{last}\n}\n",
+        ),
+        main_case(
+            "check/nil_for_a_plain_type",
+            "found nil",
+            "greet :: proc(name: string) {\n  $ echo \"こんにちは #{name}\"\n}\n\ngo :: proc() {\n  greet(nil)\n}\n",
+        ),
+        main_case(
+            "check/never_nil_compared",
+            "which is never nil",
+            "go :: proc(name: string) {\n  if name != nil {\n    $ echo #{name}\n  }\n}\n",
+        ),
+        main_case(
+            "check/nil_compared_with_nil",
+            "nil compared with nil",
+            "go :: proc() {\n  if nil == nil {\n    $ echo same\n  }\n}\n",
+        ),
+        main_case(
+            "check/field_of_an_optional",
+            "which may be nil",
+            "Problem :: struct { reason: string }\n\ngo :: proc(problem: Problem?) {\n  $ echo #{problem.reason}\n}\n",
+        ),
+        main_case(
+            "check/index_an_optional",
+            "cannot index a list[string]?",
+            "go :: proc(names: list[string]?) {\n  $ echo #{names[0]}\n}\n",
+        ),
+        main_case(
+            "check/iterate_an_optional",
+            "cannot iterate a list[string]?",
+            "go :: proc(names: list[string]?) {\n  for name in names {\n    $ echo #{name}\n  }\n}\n",
         ),
         main_case(
             "check/copy_selector",
@@ -1990,7 +2035,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 276;
+const SITES: usize = 285;
 
 #[test]
 fn the_catalogue_covers_every_site() {

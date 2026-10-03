@@ -117,11 +117,6 @@ daemon.afkd:1:8: error: `..` is not an operator
 X :: 2m..3m
        ^^
   hint: a jitter range is `2m to 3m`; `..<` is the loop range
-== lexer/question_mark ==
-daemon.afkd:3:8: error: unexpected `?`
-X :: A ? B
-       ^
-  hint: `??` gives a default for an absent value
 == lexer/ampersand ==
 daemon.afkd:3:8: error: unexpected `&`
 X :: A & B
@@ -301,6 +296,16 @@ daemon.afkd:6:3: error: a destructuring of only _ keeps nothing
   _, _ := split("a b")
   ^^^^
   hint: drop every value with `_ = …`
+== parser/optional_twice ==
+daemon.afkd:1:24: error: a type is optional once
+go :: proc(name: string??) {
+                       ^^
+  hint: write `string?`
+== parser/stray_question ==
+daemon.afkd:2:11: error: unexpected `?`
+  n := ok ? 1 : 2
+          ^
+  hint: `??` gives a fallback for nil; `T?` is an optional type
 == parser/else_on_the_next_line ==
 daemon.afkd:4:3: error: `else` must follow `}` on the same line
   else {
@@ -637,10 +642,10 @@ daemon.afkd:1:6: error: unknown name "nope"
 X :: nope
      ^^^^
 == resolve/null_word ==
-daemon.afkd:1:6: error: unknown name "nil"
-X :: nil
-     ^^^
-  hint: afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? ""`
+daemon.afkd:1:6: error: unknown name "null"
+X :: null
+     ^^^^
+  hint: afkd spells "no value" nil, and only a T? holds it
 == resolve/boolean_word ==
 daemon.afkd:1:6: error: unknown name "True"
 X :: True
@@ -865,7 +870,6 @@ daemon.afkd:2:14: error: constant map ROOTS has no key "blgo"
 API :: ROOTS.blgo
              ^^^^
   hint: did you mean "blog"?
-  hint: give a default with ?? where the key may be missing
 == consts/integer_overflow ==
 daemon.afkd:1:8: error: integer overflow
 BIG :: 9223372036854775807 + 1
@@ -1211,11 +1215,52 @@ daemon.afkd:2:20: error: in needs a list or map on the right, found string
   found := name in "abc"
                    ^^^^^
   hint: put the list or map to look in on the right
-== check/never_absent ==
-daemon.afkd:2:8: error: the left side of ?? can never be absent
+== check/never_nil_coalesce ==
+daemon.afkd:2:8: error: the left side of ?? is never nil
   m := n ?? 3
        ^
-  hint: ?? supplies a value for an unset env.NAME or env[name], or a missing map key m.k or m[key]
+  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+== check/nil_has_no_type ==
+daemon.afkd:1:6: error: nil has no type here
+X :: nil
+     ^^^
+  hint: nil is a value only where a T? is expected: an argument, a return, a field or an = to a T? place
+== check/nil_local ==
+daemon.afkd:2:11: error: nil has no type of its own
+  last := nil
+          ^^^
+  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env[name], a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
+== check/nil_for_a_plain_type ==
+daemon.afkd:6:9: error: expected string, found nil
+  greet(nil)
+        ^^^
+  note: parameter name of greet is declared here (daemon.afkd:1)
+  hint: declare name: string? to take nil, then check it with if name != nil { … }
+== check/never_nil_compared ==
+daemon.afkd:2:6: error: name is a string, which is never nil
+  if name != nil {
+     ^^^^^^^^^^^
+  hint: only a T? may be nil, and a string always holds a value: drop the comparison
+== check/nil_compared_with_nil ==
+daemon.afkd:2:6: error: nil compared with nil
+  if nil == nil {
+     ^^^^^^^^^^
+  hint: compare a T? value with nil: if x != nil { … }
+== check/field_of_an_optional ==
+daemon.afkd:4:12: error: cannot read .reason of a Problem?, which may be nil
+  $ echo #{problem.reason}
+           ^^^^^^^^^^^^^^
+  hint: check it first: if problem != nil { … problem.reason … }
+== check/index_an_optional ==
+daemon.afkd:2:12: error: cannot index a list[string]?, which may be nil
+  $ echo #{names[0]}
+           ^^^^^
+  hint: names may be nil: check it first with if names != nil { … }, or give a fallback: names ?? …
+== check/iterate_an_optional ==
+daemon.afkd:2:15: error: cannot iterate a list[string]?, which may be nil
+  for name in names {
+              ^^^^^
+  hint: names may be nil: check it first with if names != nil { … }, or give a fallback: names ?? …
 == check/copy_selector ==
 daemon.afkd:2:10: error: .1 selects a service's instance copy
   x := m.1

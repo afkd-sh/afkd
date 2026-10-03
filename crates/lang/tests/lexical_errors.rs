@@ -307,13 +307,10 @@ on_run() { $ make }
 
 #[test]
 fn stray_characters_and_a_non_ascii_identifier() {
+    // A lone `?` is a token, the optional type's mark: only the parser judges it.
     assert_diagnostics(
         "x :: a ? b & c @ d\n名前 :: café\n",
-        "kanban/kanban.afkd:1:8: error: unexpected `?`
-x :: a ? b & c @ d
-       ^
-  hint: `??` gives a default for an absent value
-kanban/kanban.afkd:1:12: error: unexpected `&`
+        "kanban/kanban.afkd:1:12: error: unexpected `&`
 x :: a ? b & c @ d
            ^
   hint: `&&` is logical and

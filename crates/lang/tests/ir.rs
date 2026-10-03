@@ -412,7 +412,7 @@ groom :: service(kanban) {
         body[0].kind,
         StmtKind::Let {
             name: "label".into(),
-            value: coalesce(Expr::Absent, "ラベル"),
+            value: coalesce(Expr::Value(Value::Nil), "ラベル"),
         }
     );
     assert_eq!(
@@ -763,26 +763,13 @@ site :: service(manual) {
         settings.get("work_dir"),
         Some(&SettingValue::Value(text("/srv/日本/afkd")))
     );
-    let repo = Value::Struct {
-        name: "Repo".into(),
-        fields: [
-            ("branch".to_string(), text("main")),
-            ("path".to_string(), text("/srv/日本/afkd")),
-        ]
-        .into(),
-    };
+    // A constant's field is a literal key path, read at load (§5.7).
     assert_eq!(
         slot(settings, "on_run")[0].kind,
         StmtKind::Let {
             name: "r".into(),
             value: Expr::Map(vec![
-                (
-                    "path".into(),
-                    Expr::Field {
-                        base: Box::new(Expr::Value(repo)),
-                        name: "path".into(),
-                    },
-                ),
+                ("path".into(), Expr::Value(text("/srv/日本/afkd"))),
                 ("branch".into(), Expr::Value(text("next"))),
             ]),
         }
@@ -804,7 +791,7 @@ site :: service(manual) {
     m := { k: "" }
     _, m.k = split(head)
     _ = sh("cargo fmt --check")
-    $ echo #{head} #{m.k}
+    $ echo #{head} #{m.k ?? ""}
   }
 }
 "#,
@@ -843,4 +830,89 @@ site :: service(manual) {
             args: vec![arg(Expr::Value(text("cargo fmt --check")))],
         })
     );
+}
+
+#[test]
+fn a_missing_literal_key_of_a_constant_fails_the_build() {
+    // The checker types `SITES.shop.dir` a plain `string`, so the key is checked at load,
+    // in code too, in the constant evaluator's words.
+    let errors = errors_of(
+        r#"
+
+SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+
+need :: proc(s: string) {
+  $ echo #{s}
+}
+
+go :: proc() {
+  need(SITES.shop.dir)
+  need(SITES["shop 日本"].dir)
+  need(SITES["web-uj"].dir)
+}
+"#,
+    );
+    assert_eq!(
+        errors,
+        r#"daemon.afkd:10:14: error: constant map SITES has no key "shop"
+  need(SITES.shop.dir)
+             ^^^^
+  hint: its keys are blog, web-ui
+daemon.afkd:11:14: error: constant map SITES has no key "shop 日本"
+  need(SITES["shop 日本"].dir)
+             ^^^^^^^^^^^
+  hint: its keys are blog, web-ui
+daemon.afkd:12:14: error: constant map SITES has no key "web-uj"
+  need(SITES["web-uj"].dir)
+             ^^^^^^^^
+  hint: did you mean "web-ui"?
+"#
+    );
+}
+
+#[test]
+fn constant_reads_fold_and_optional_reads_do_not() {
+    // The builder folds by the checker's rule (`optionals.rs`), the expression's shape: a
+    // literal key path off a constant is its value, and every read the checker types
+    // `V?` stays a read for the run, `nil` when missing.
+    let program = ir_of(
+        r#"
+
+SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    name := "shop"
+    a := SITES.blog.dir
+    b := SITES["web-ui"].dir
+    c := (SITES).shop ?? { dir: "x" }
+    d := SITES[name] ?? { dir: "y" }
+    e := { a: "1" }.b ?? "z"
+    $ echo #{a} #{b} #{c.dir ?? ""} #{d.dir ?? ""} #{e}
+  }
+}
+"#,
+        &[],
+    );
+    let body = slot(service(&program, "site"), "on_run");
+    let value = |i: usize| match &body[i].kind {
+        StmtKind::Let { value, .. } => value.clone(),
+        other => panic!("statement {i} is {other:?}"),
+    };
+    assert_eq!(value(1), Expr::Value(text("/srv/日本 blog")));
+    assert_eq!(value(2), Expr::Value(text("/srv/ui")));
+    for i in 3..=5 {
+        let Expr::Binary {
+            op: BinaryOp::Coalesce,
+            lhs,
+            ..
+        } = value(i)
+        else {
+            panic!("statement {i} is a ??");
+        };
+        assert!(
+            matches!(*lhs, Expr::Field { .. } | Expr::Index { .. }),
+            "statement {i} reads at run time: {lhs:?}"
+        );
+    }
 }

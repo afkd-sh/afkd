@@ -228,6 +228,7 @@ impl Canon {
             | ExprKind::Duration { .. }
             | ExprKind::Str(_)
             | ExprKind::Bool(_)
+            | ExprKind::Nil
             | ExprKind::SelfRef
             | ExprKind::Name(_)
             | ExprKind::EnumValue(_)
@@ -272,11 +273,9 @@ impl Canon {
             ExprKind::Binary { op, lhs, rhs, .. } => match op {
                 BinaryOp::Or | BinaryOp::And => TypeKind::Bool,
                 op if op.is_comparison() => TypeKind::Bool,
-                BinaryOp::Coalesce => match (self.infer(lhs, seen), self.infer(rhs, seen)) {
-                    (Some(l), Some(r)) if l != r => return None,
-                    (Some(ty), _) | (None, Some(ty)) => ty,
-                    (None, None) => return None,
-                },
+                // The left side is a `T?`, which no syntax alone gives; the right side's
+                // `T` is the result's.
+                BinaryOp::Coalesce => self.infer(rhs, seen)?,
                 _ => self.one_type([&**lhs, &**rhs].into_iter(), seen)?,
             },
             ExprKind::Name(name) => {

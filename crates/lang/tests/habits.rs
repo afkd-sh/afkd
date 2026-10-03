@@ -148,19 +148,19 @@ site :: service(manual) {
         r##"apps/habits.afkd:2:10: error: unknown name "null"
 TOKEN :: null
          ^^^^
-  hint: afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? ""`
-apps/habits.afkd:5:11: error: unknown name "nil"
-  last := nil
-          ^^^
-  hint: afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? ""`
+  hint: afkd spells "no value" nil, and only a T? holds it
 apps/habits.afkd:6:14: error: unknown name "undefined"
   if name == undefined {
              ^^^^^^^^^
-  hint: afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? ""`
+  hint: afkd spells "no value" nil, and only a T? holds it
+apps/habits.afkd:5:11: error: nil has no type of its own
+  last := nil
+          ^^^
+  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env[name], a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
 apps/habits.afkd:12:12: error: unknown name "None"
   work_dir None
            ^^^^
-  hint: afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? ""`
+  hint: afkd spells "no value" nil, and only a T? holds it
 "##,
     );
 }
@@ -451,16 +451,7 @@ fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
             "go :: proc() {{\n  fs.make_dir(\"/srv/キャッシュ\", parents={word})\n}}\n"
         ))
     };
-    for word in [
-        "yes",
-        "no",
-        "True",
-        "False",
-        "null",
-        "nil",
-        "None",
-        "undefined",
-    ] {
+    for word in ["yes", "no", "True", "False", "null", "None", "undefined"] {
         let in_code = code(word);
         assert_eq!(
             setting("autostart", word),
@@ -469,13 +460,18 @@ fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
         );
         assert_eq!(bare(word), in_code, "{word} as a bare-word argument");
     }
-    for word in ["null", "nil", "None", "undefined"] {
+    for word in ["null", "None", "undefined"] {
         assert_eq!(
             setting("work_dir", word),
             code(word),
             "{word} in a string setting"
         );
     }
+    // `nil` is a keyword, the value only a `T?` holds: no setting or bool parameter is one.
+    let never = "only a bool? holds nil; a bool never does";
+    assert_eq!(setting("autostart", "nil"), never);
+    assert_eq!(bare("nil"), never);
+    assert!(code("nil").starts_with("ok := takes its type from its value"));
 }
 
 #[test]

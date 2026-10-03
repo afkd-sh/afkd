@@ -792,6 +792,7 @@ impl<'s> Printer<'s> {
             TypeKind::Duration => "duration".into(),
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
+            TypeKind::Optional(inner) => format!("{}?", self.ty(inner)),
             TypeKind::Named(name) => qname(name),
             TypeKind::Error => self.slice(ty.span).to_string(),
         }
@@ -811,6 +812,7 @@ impl<'s> Printer<'s> {
             }
             ExprKind::Str(lit) => self.string(lit),
             ExprKind::Bool(value) => Doc::text(value.to_string()),
+            ExprKind::Nil => Doc::text("nil"),
             ExprKind::SelfRef => Doc::text("self"),
             ExprKind::Name(name) => Doc::text(name),
             ExprKind::EnumValue(member) => Doc::text(format!(".{}", member.name)),

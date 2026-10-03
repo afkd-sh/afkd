@@ -30,7 +30,8 @@
 //!   bindings alike: none may reuse a visible local, parameter or loop variable, a
 //!   top-level name of the package, or a name imported in the file.
 //! - **`env.NAME` is read wherever it is written** (§14.6), code included, so an unset
-//!   one is an error there too unless it is the direct left side of `??`.
+//!   one is an error there too unless it is the direct left side of `??`, which then
+//!   gives its fallback. `env[name]` is read when evaluated, and is `nil` when unset.
 //!   `env.vars(…)` is the withable, not a read.
 //! - **There is no `run` namespace** (§14.7). Run data is a run slot's first parameter,
 //!   so `run` is a name like any other, and an unbound one is an unknown name whose hint
@@ -90,7 +91,7 @@ pub(crate) const PRELUDE: [&str; 7] = [
 /// §2.5's reserved words: the keywords, the definition kinds and `daemon`, which is also
 /// a std namespace, the std namespaces, `afkd`, which holds the built-in types, and the
 /// prelude.
-const RESERVED: [&str; 33] = [
+const RESERVED: [&str; 34] = [
     "package",
     "import",
     "proc",
@@ -108,6 +109,7 @@ const RESERVED: [&str; 33] = [
     "enum",
     "true",
     "false",
+    "nil",
     "self",
     "agent",
     "sandbox",
@@ -1123,7 +1125,7 @@ impl<'p> Resolver<'p, '_> {
         keys: &[String],
     ) {
         let spellings: Vec<&str> = keys.iter().map(String::as_str).collect();
-        let diag = Diagnostic::error(span, format!("{shown} has no expansion \"{key}\""));
+        let diag = Diagnostic::error(span, crate::ir::no_expansion(shown, key));
         let diag = match nearest(key, &spellings) {
             Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
             None if keys.is_empty() => diag.note("it has no expansions"),
@@ -1321,7 +1323,9 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_type(&mut self, file: FileId, ty: &'p ast::Type, used: TypeUse) {
         match &ty.kind {
-            TypeKind::List(item) | TypeKind::Map(item) => self.walk_type(file, item, used),
+            TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => {
+                self.walk_type(file, item, used)
+            }
             TypeKind::Named(name) => self.check_type_name(file, name, used),
             _ => {}
         }
@@ -1649,6 +1653,7 @@ impl<'p> Resolver<'p, '_> {
             | ExprKind::Float(_)
             | ExprKind::Duration { .. }
             | ExprKind::Bool(_)
+            | ExprKind::Nil
             | ExprKind::EnumValue(_)
             | ExprKind::Error => {}
             ExprKind::SelfRef => match w.at {

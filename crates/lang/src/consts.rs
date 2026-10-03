@@ -11,7 +11,11 @@
 //! - **Type errors are the checker's.** An operand of the wrong type (`"a" + 1`) makes
 //!   the constant fail without a message here, so one mistake is not reported twice.
 //!   Failures of the value itself are reported: overflow, division by zero, a missing
-//!   key without `??`, a list index out of range, an unset `env.NAME`.
+//!   literal key of a constant map (`SITES.shop`, `SITES["shop"]`), a list index out of
+//!   range, an unset `env.NAME` that is not the left side of `??`.
+//! - **Every other missing value is `nil`** (§5.7): a key read through a computed key or
+//!   off a value that is not a constant (`SITES[name]`, `(SITES).shop`), and an unset
+//!   `env[name]`. The checker types those reads `T?`.
 //! - **No cascades.** A failed constant has no value, and whatever reads it fails
 //!   silently.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
@@ -73,6 +77,8 @@ pub enum Value {
         /// The fields.
         fields: BTreeMap<String, Value>,
     },
+    /// `nil`: a `T?` that holds nothing (§5.7).
+    Nil,
 }
 
 impl Value {
@@ -86,7 +92,7 @@ impl Value {
             Value::Float(value) => Some(value.to_string()),
             Value::Bool(value) => Some(value.to_string()),
             Value::Duration(ms) => Some(duration_text(*ms)),
-            Value::List(_) | Value::Map(_) | Value::Struct { .. } => None,
+            Value::List(_) | Value::Map(_) | Value::Struct { .. } | Value::Nil => None,
         }
     }
 
@@ -101,6 +107,7 @@ impl Value {
             Value::List(_) => "a list",
             Value::Map(_) => "a map",
             Value::Struct { .. } => "a struct",
+            Value::Nil => "nil",
         }
     }
 }
@@ -166,6 +173,7 @@ impl fmt::Display for Value {
                 f.write_str(name)?;
                 entries_text(fields, f)
             }
+            Value::Nil => f.write_str("nil"),
         }
     }
 }
@@ -334,30 +342,6 @@ struct Cx<'b, 'p> {
     file: FileId,
     binds: &'b [Bind<'p>],
     site: Site<'b>,
-}
-
-/// An evaluation's outcome.
-enum Ev {
-    Value(Value),
-    /// An unset `env.NAME`, or a missing key, where `??` allows one.
-    Absent,
-    /// An error, reported already, or one that is the checker's.
-    Failed,
-}
-
-impl Ev {
-    fn value(self) -> Option<Value> {
-        match self {
-            Ev::Value(value) => Some(value),
-            Ev::Absent | Ev::Failed => None,
-        }
-    }
-}
-
-impl From<Option<Value>> for Ev {
-    fn from(value: Option<Value>) -> Self {
-        value.map_or(Ev::Failed, Ev::Value)
-    }
 }
 
 const CONST_HINT: &str = "a constant holds literals, other constants, env.*, operators, \
@@ -866,19 +850,19 @@ impl<'p> Resolver<'p, '_> {
 
     // --- Evaluation (§4.1, §6) ----------------------------------------------------------
 
+    /// Evaluates `expr`; `None` is an error, reported already or the checker's.
     fn eval(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr) -> Option<Value> {
-        self.eval_absent(cx, expr, false).value()
+        self.eval_nil_ok(cx, expr, false)
     }
 
-    /// Evaluates `expr`, which may be absent when `absent_ok`: the direct left side of
-    /// `??` (§6.4).
-    fn eval_absent(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr, absent_ok: bool) -> Ev {
+    /// Evaluates `expr`, the direct left side of `??` (§6.4) when `nil_ok`: there an
+    /// unset `env.NAME` is `nil` rather than an error, and so is a missing literal key,
+    /// whose `??` the checker reports as never nil.
+    fn eval_nil_ok(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr, nil_ok: bool) -> Option<Value> {
         match &expr.kind {
-            ExprKind::Paren(inner) => self.eval_absent(cx, inner, absent_ok),
-            ExprKind::Field { .. } => self.eval_chain(cx, expr, absent_ok),
-            ExprKind::Index { base, index } => {
-                self.eval_index(cx, expr.span, base, index, absent_ok)
-            }
+            ExprKind::Paren(inner) => self.eval_nil_ok(cx, inner, nil_ok),
+            ExprKind::Field { .. } => self.eval_chain(cx, expr, nil_ok),
+            ExprKind::Index { base, index } => self.eval_index(cx, expr.span, base, index, nil_ok),
             ExprKind::Binary {
                 op: BinaryOp::Coalesce,
                 lhs,
@@ -886,15 +870,14 @@ impl<'p> Resolver<'p, '_> {
                 ..
             } => {
                 // Both sides are evaluated, so every name in them resolves.
-                let left = self.eval_absent(cx, lhs, true);
-                let right = self.eval_absent(cx, rhs, absent_ok);
-                match (left, right) {
-                    (Ev::Failed, _) | (_, Ev::Failed) => Ev::Failed,
-                    (Ev::Absent, right) => right,
-                    (Ev::Value(left), _) => Ev::Value(left),
+                let left = self.eval_nil_ok(cx, lhs, true);
+                let right = self.eval_nil_ok(cx, rhs, nil_ok);
+                match (left?, right?) {
+                    (Value::Nil, right) => Some(right),
+                    (left, _) => Some(left),
                 }
             }
-            _ => self.eval_value(cx, expr).into(),
+            _ => self.eval_value(cx, expr),
         }
     }
 
@@ -914,6 +897,7 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Str(lit) => self.interpolate(cx, lit),
             ExprKind::Bool(value) => Some(Value::Bool(*value)),
+            ExprKind::Nil => Some(Value::Nil),
             ExprKind::SelfRef => {
                 self.push(cx.file, self_outside(span, false));
                 None
@@ -951,7 +935,7 @@ impl<'p> Resolver<'p, '_> {
                 self.binary(cx, span, *op, lhs?, rhs?)
             }
             ExprKind::Paren(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                self.eval_absent(cx, expr, false).value()
+                self.eval_nil_ok(cx, expr, false)
             }
             ExprKind::Call { .. } => self.not_load_time(cx, span, "a call"),
             ExprKind::Send { .. } => self.not_load_time(cx, span, "an agent send"),
@@ -1105,7 +1089,7 @@ impl<'p> Resolver<'p, '_> {
 
     /// A field chain, `a.b.c` (§6.5): a package's or template's member, `env.NAME`, or a
     /// constant map's key.
-    fn eval_chain(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr, absent_ok: bool) -> Ev {
+    fn eval_chain(&mut self, cx: Cx<'_, 'p>, expr: &'p Expr, nil_ok: bool) -> Option<Value> {
         let (root, members) = flatten(expr);
         let (member, base_span) = members[0];
         let through = |m: &Member| Span::new(root.span.start, member_span(m).end);
@@ -1117,7 +1101,7 @@ impl<'p> Resolver<'p, '_> {
                         let Some((&base, top)) = self.tables[pkg].get_key_value(key.as_str())
                         else {
                             self.unknown_member(cx.file, member_span(member), pkg, &key);
-                            return Ev::Failed;
+                            return None;
                         };
                         match top.kind {
                             TopKind::Decl(
@@ -1125,58 +1109,47 @@ impl<'p> Resolver<'p, '_> {
                                     value: DeclValue::Enum(_),
                                     ..
                                 },
-                            ) if members.len() > 1 => match enum_member(decl, members[1].0) {
-                                Some(value) => (value, 2),
-                                None => return Ev::Failed,
-                            },
+                            ) if members.len() > 1 => (enum_member(decl, members[1].0)?, 2),
                             TopKind::Decl(decl) => {
-                                let Some(value) = self.decl_value(cx, through(member), pkg, decl)
-                                else {
-                                    return Ev::Failed;
-                                };
+                                let value = self.decl_value(cx, through(member), pkg, decl)?;
                                 (value, 1)
                             }
                             TopKind::Group(_) => {
                                 let Some(&(next, next_base)) = members.get(1) else {
                                     let what =
                                         format!("template {}", self.text(cx.file, through(member)));
-                                    return self.not_load_time(cx, through(member), &what).into();
+                                    return self.not_load_time(cx, through(member), &what);
                                 };
                                 let value = self.member_expansion(cx, pkg, base, next, next_base);
-                                let Some(value) = value else {
-                                    return Ev::Failed;
-                                };
+                                let value = value?;
                                 (value, 2)
                             }
                         }
                     }
                     Some(Target::Group { pkg, base }) => {
-                        let Some(value) = self.member_expansion(cx, pkg, base, member, base_span)
-                        else {
-                            return Ev::Failed;
-                        };
+                        let value = self.member_expansion(cx, pkg, base, member, base_span)?;
                         (value, 1)
                     }
                     Some(Target::Std("env")) => {
                         let Member::Name(var) = member else {
-                            return Ev::Failed;
+                            return None;
                         };
-                        let absent_ok = absent_ok && members.len() == 1;
-                        match self.read_env(cx.file, through(member), &var.name, absent_ok) {
+                        let nil_ok = nil_ok && members.len() == 1;
+                        match self.read_env(cx.file, through(member), &var.name, nil_ok) {
                             Some(Some(value)) => (Value::Str(value), 1),
-                            Some(None) => return Ev::Absent,
-                            None => return Ev::Failed,
+                            Some(None) => return Some(Value::Nil),
+                            None => return None,
                         }
                     }
                     Some(Target::Std(ns)) => {
                         let what = format!("{ns}.{}", member_key(member));
-                        return self.not_load_time(cx, through(member), &what).into();
+                        return self.not_load_time(cx, through(member), &what);
                     }
                     Some(Target::Plugin) => {
                         let what = format!("plugin value {name}.{}", member_key(member));
-                        return self.not_load_time(cx, through(member), &what).into();
+                        return self.not_load_time(cx, through(member), &what);
                     }
-                    Some(Target::Unknown) => return Ev::Failed,
+                    Some(Target::Unknown) => return None,
                     Some(Target::Decl {
                         decl:
                             decl @ ast::Decl {
@@ -1184,52 +1157,45 @@ impl<'p> Resolver<'p, '_> {
                                 ..
                             },
                         ..
-                    }) => match enum_member(decl, member) {
-                        Some(value) => (value, 1),
-                        None => return Ev::Failed,
-                    },
+                    }) => (enum_member(decl, member)?, 1),
                     Some(Target::Decl { .. } | Target::Prelude(_)) | None => {
-                        let Some(value) = self.eval(cx, root) else {
-                            return Ev::Failed;
-                        };
+                        let value = self.eval(cx, root)?;
                         (value, 0)
                     }
                 }
             }
             _ => {
-                let Some(value) = self.eval(cx, root) else {
-                    return Ev::Failed;
-                };
+                let value = self.eval(cx, root)?;
                 (value, 0)
             }
         };
+        let constant = root.literal_path_root().is_some();
         let mut value = value;
         for (i, &(member, base_span)) in members.iter().enumerate().skip(used) {
             let last = i + 1 == members.len();
             let mut entries = match value {
                 Value::Map(entries) => entries,
                 // A struct's missing field is the checker's.
-                Value::Struct { mut fields, .. } => match fields.remove(&member_key(member)) {
-                    Some(field) => {
-                        value = field;
-                        continue;
-                    }
-                    None => return Ev::Failed,
-                },
+                Value::Struct { mut fields, .. } => {
+                    value = fields.remove(&member_key(member))?;
+                    continue;
+                }
                 // A field of anything else is the checker's.
-                _ => return Ev::Failed,
+                _ => return None,
             };
             let key = member_key(member);
             value = match entries.remove(&key) {
                 Some(value) => value,
+                // Off a value that is not a constant the key is the checker's `V?`.
+                None if !constant || (nil_ok && last) => return Some(Value::Nil),
                 None => {
                     let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
-                    let span = member_span(member);
-                    return self.missing_key(cx, base_span, span, &key, &keys, absent_ok && last);
+                    self.missing_key(cx, base_span, member_span(member), &key, &keys);
+                    return None;
                 }
             };
         }
-        Ev::Value(value)
+        Some(value)
     }
 
     /// `base[index]` (§6.5, §14.6): an `env` variable by computed name, a templated
@@ -1240,41 +1206,39 @@ impl<'p> Resolver<'p, '_> {
         span: Span,
         base: &'p Expr,
         index: &'p Expr,
-        absent_ok: bool,
-    ) -> Ev {
+        nil_ok: bool,
+    ) -> Option<Value> {
         if let ExprKind::Name(name) = &base.kind {
             let local = name == "_" || cx.binds.iter().any(|b| b.name == *name);
             match self.lookup(cx.file, name).filter(|_| !local) {
                 Some(Target::Std("env")) => {
                     // A computed name that is not a string is the checker's.
                     let Some(Value::Str(var)) = self.eval(cx, index) else {
-                        return Ev::Failed;
+                        return None;
                     };
-                    return match self.read_env(cx.file, span, &var, absent_ok) {
-                        Some(Some(value)) => Ev::Value(Value::Str(value)),
-                        Some(None) => Ev::Absent,
-                        None => Ev::Failed,
-                    };
+                    // A computed name is read as a `string?`: unset is `nil`.
+                    let value = self.read_env(cx.file, span, &var, true)?;
+                    return Some(value.map_or(Value::Nil, Value::Str));
                 }
                 Some(Target::Group { pkg, base: group }) => {
                     let key = match self.eval(cx, index) {
                         Some(Value::Str(key)) => key,
                         Some(Value::Int(key)) => key.to_string(),
-                        _ => return Ev::Failed,
+                        _ => return None,
                     };
                     return match self.expansion(pkg, group, &key) {
-                        KeyLookup::Found(found) => self.expansion_value(cx, span, found).into(),
+                        KeyLookup::Found(found) => self.expansion_value(cx, span, found),
                         KeyLookup::Missing(keys) => {
                             let shown = self.text(cx.file, base.span);
                             self.unknown_expansion(cx.file, index.span, shown, &key, &keys);
-                            Ev::Failed
+                            None
                         }
-                        KeyLookup::Unknown => Ev::Failed,
+                        KeyLookup::Unknown => None,
                     };
                 }
                 Some(target @ (Target::Package(_) | Target::Plugin)) => {
                     self.not_a_value(cx.file, base.span, target, name);
-                    return Ev::Failed;
+                    return None;
                 }
                 _ => {}
             }
@@ -1283,7 +1247,7 @@ impl<'p> Resolver<'p, '_> {
         match (list, at) {
             (Some(Value::List(items)), Some(Value::Int(at))) => {
                 match usize::try_from(at).ok().and_then(|i| items.get(i)) {
-                    Some(item) => Ev::Value(item.clone()),
+                    Some(item) => Some(item.clone()),
                     None => {
                         let noun = if items.len() == 1 { "item" } else { "items" };
                         let hint = match items.len() {
@@ -1301,24 +1265,30 @@ impl<'p> Resolver<'p, '_> {
                             )
                             .hint(hint),
                         );
-                        Ev::Failed
+                        None
                     }
                 }
             }
             (Some(Value::Map(mut entries)), Some(Value::Str(key))) => match entries.remove(&key) {
-                Some(value) => Ev::Value(value),
+                Some(value) => Some(value),
+                // A computed key, or one off a value that is not a constant, is the
+                // checker's `V?`.
+                None if nil_ok || base.literal_path_root().is_none() || !plain(index) => {
+                    Some(Value::Nil)
+                }
                 None => {
                     let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
-                    self.missing_key(cx, base.span, index.span, &key, &keys, absent_ok)
+                    self.missing_key(cx, base.span, index.span, &key, &keys);
+                    None
                 }
             },
             // Another pairing is the checker's.
-            _ => Ev::Failed,
+            _ => None,
         }
     }
 
-    /// `key` is not in the constant map at `base_span`, whose keys are `keys`: absent
-    /// where `??` allows it, else an error (§6.5).
+    /// Reports `key`, a literal key, missing from the constant map at `base_span`, whose
+    /// keys are `keys` (§6.5).
     fn missing_key(
         &mut self,
         cx: Cx<'_, 'p>,
@@ -1326,20 +1296,10 @@ impl<'p> Resolver<'p, '_> {
         span: Span,
         key: &str,
         keys: &[&str],
-        absent_ok: bool,
-    ) -> Ev {
-        if absent_ok {
-            return Ev::Absent;
-        }
+    ) {
         let shown = self.text(cx.file, base_span);
-        let mut diag =
-            Diagnostic::error(span, format!("constant map {shown} has no key \"{key}\""));
-        if let Some(near) = nearest(key, keys) {
-            diag = diag.hint(format!("did you mean \"{near}\"?"));
-        }
-        let diag = diag.hint("give a default with ?? where the key may be missing");
+        let diag = missing_key(shown, span, key, keys);
         self.push(cx.file, diag);
-        Ev::Failed
     }
 
     /// A string's interpolations, folded into its text (§2.6).
@@ -1448,6 +1408,10 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
             a.extend(b);
             List(a)
         }
+        // `nil` equals only `nil` (§6.3); no other operator takes it.
+        (BinaryOp::Eq | BinaryOp::Ne, a, b) if a == Value::Nil || b == Value::Nil => {
+            Bool((a == b) == (op == BinaryOp::Eq))
+        }
         (BinaryOp::Eq | BinaryOp::Ne, a, b)
             if std::mem::discriminant(&a) == std::mem::discriminant(&b) =>
         {
@@ -1477,7 +1441,23 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
     Ok(Some(value))
 }
 
-/// `result` wrapped by `wrap`, or an overflow of `wrap`'s kind.
+/// "constant map {shown} has no key …" at `span`, a literal key missing from a map whose
+/// keys are `keys`, with the nearest key or, failing one, all of them. The IR builder
+/// reports a read in code with the same text.
+pub(crate) fn missing_key(shown: &str, span: Span, key: &str, keys: &[&str]) -> Diagnostic {
+    let diag = Diagnostic::error(span, format!("constant map {shown} has no key \"{key}\""));
+    match nearest(key, keys) {
+        Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
+        None if keys.is_empty() => diag.hint("the map is empty"),
+        None => diag.hint(format!("its keys are {}", keys.join(", "))),
+    }
+}
+
+/// Whether `index` is a plain string literal, a key known without evaluating anything.
+fn plain(index: &Expr) -> bool {
+    matches!(&index.kind, ExprKind::Str(lit) if lit.plain().is_some())
+}
+
 /// The value of `member` of enum `decl`, its name; `None` when the enum lacks it, which
 /// the checker reports.
 fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Value> {

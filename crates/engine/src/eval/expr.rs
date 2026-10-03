@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::env::VarError;
 
 use afkd_lang::ast::BinaryOp;
-use afkd_lang::ir::{Arg, Callee, Expr, Part};
+use afkd_lang::ir::{no_expansion, Arg, Callee, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
@@ -14,38 +14,19 @@ use super::{ms, self_ref, Evaluator, Fault};
 use crate::context::RunContext;
 
 impl Evaluator<'_, '_> {
-    /// `expr`'s value.
+    /// `expr`'s value. A missing map key and an unset `env[name]` are `nil` (§5.7).
     pub(super) fn eval(
         &self,
         frame: &mut Frame,
         expr: &Expr,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        match self.eval_absent(frame, expr, false, ctx)? {
-            Some(value) => Ok(value),
-            // Only `absent_ok` lets a value be absent.
-            None => Err(frame.fault("the value is absent")),
-        }
-    }
-
-    /// `expr`'s value, which may be absent (`None`) when `absent_ok`: the left side of
-    /// `??` (§6.4), where an unset `env.NAME` or a missing map key at the end of a
-    /// field or index chain is absent rather than a failure.
-    fn eval_absent(
-        &self,
-        frame: &mut Frame,
-        expr: &Expr,
-        absent_ok: bool,
-        ctx: &RunContext,
-    ) -> Result<Option<Val>, Fault> {
         // A field or item of a value known at load converts only what it reads.
         if let Some(value) = constant(expr) {
-            return Ok(Some(Val::from_value(value)));
+            return Ok(Val::from_value(value));
         }
         let value = match expr {
             Expr::Value(value) => Val::from_value(value),
-            Expr::Absent if absent_ok => return Ok(None),
-            Expr::Absent => return Err(frame.fault("the environment variable is not set")),
             Expr::Local(name) => match frame.get(name) {
                 Some(value) => value.clone(),
                 None if frame.is_unpassed(name) => return Err(frame.fault(not_passed(name))),
@@ -61,6 +42,29 @@ impl Evaluator<'_, '_> {
                     entries.insert(key.clone(), value);
                 }
                 Val::Map(entries)
+            }
+            // §4.4: an expansion is never `nil`, unlike a map's key.
+            Expr::Expansion { name, group, index } => {
+                let group = self.eval(frame, group, ctx)?;
+                let key = match self.eval(frame, index, ctx)? {
+                    Val::Str(key) => key,
+                    Val::Int(key) => key.to_string(),
+                    other => {
+                        return Err(frame
+                            .fault(format!("{name} cannot be indexed by {}", other.describe())))
+                    }
+                };
+                match group {
+                    Val::Map(mut entries) => match entries.remove(&key) {
+                        Some(value) => value,
+                        None => return Err(frame.fault(no_expansion(name, &key))),
+                    },
+                    other => {
+                        return Err(
+                            frame.fault(format!("{} is not a templated name", other.describe()))
+                        )
+                    }
+                }
             }
             Expr::List(items) => {
                 let mut values = Vec::with_capacity(items.len());
@@ -86,12 +90,10 @@ impl Evaluator<'_, '_> {
                 op: BinaryOp::Coalesce,
                 lhs,
                 rhs,
-            } => {
-                return match self.eval_absent(frame, lhs, true, ctx)? {
-                    Some(value) => Ok(Some(value)),
-                    None => self.eval_absent(frame, rhs, absent_ok, ctx),
-                };
-            }
+            } => match self.eval(frame, lhs, ctx)? {
+                Val::Nil => self.eval(frame, rhs, ctx)?,
+                value => value,
+            },
             Expr::Binary {
                 op: op @ (BinaryOp::And | BinaryOp::Or),
                 lhs,
@@ -111,11 +113,7 @@ impl Evaluator<'_, '_> {
                 binary(*op, &lhs, &rhs).map_err(|m| frame.fault(m))?
             }
             Expr::Field { base, name } => match self.eval(frame, base, ctx)? {
-                Val::Map(mut entries) => match entries.remove(name) {
-                    Some(value) => value,
-                    None if absent_ok => return Ok(None),
-                    None => return Err(frame.fault(missing_key(name))),
-                },
+                Val::Map(mut entries) => entries.remove(name).unwrap_or(Val::Nil),
                 Val::Result(result) => match name.as_str() {
                     "ok" => Val::Bool(result.ok),
                     "code" => Val::Int(result.code),
@@ -173,11 +171,9 @@ impl Evaluator<'_, '_> {
                             None => return Err(frame.fault(out_of_range(at, len))),
                         }
                     }
-                    (Val::Map(mut entries), Val::Str(key)) => match entries.remove(&key) {
-                        Some(value) => value,
-                        None if absent_ok => return Ok(None),
-                        None => return Err(frame.fault(missing_key(&key))),
-                    },
+                    (Val::Map(mut entries), Val::Str(key)) => {
+                        entries.remove(&key).unwrap_or(Val::Nil)
+                    }
                     (base, index) => {
                         return Err(frame.fault(format!(
                             "{} cannot be indexed by {}",
@@ -228,7 +224,7 @@ impl Evaluator<'_, '_> {
                     .map_err(|m| frame.fault(m))?;
                 Val::from_value(&value)
             }
-            // §14.6: the daemon's own environment, read now; only an unset one is absent.
+            // §14.6: the daemon's own environment, read now; an unset one is `nil`.
             Expr::EnvIndex(name) => {
                 let name = self.text(frame, name, ctx)?;
                 match std::env::var(&name) {
@@ -238,17 +234,12 @@ impl Evaluator<'_, '_> {
                             "the environment variable {name} is not valid unicode"
                         )))
                     }
-                    Err(VarError::NotPresent) if absent_ok => return Ok(None),
-                    Err(VarError::NotPresent) => {
-                        return Err(
-                            frame.fault(format!("the environment variable {name} is not set"))
-                        )
-                    }
+                    Err(VarError::NotPresent) => Val::Nil,
                 }
             }
             Expr::Send { agent, prompt } => self.send(frame, agent, prompt, ctx)?,
         };
-        Ok(Some(value))
+        Ok(value)
     }
 
     /// `install.action(args)` (§16.3), sent over the context's trigger child when it
@@ -314,7 +305,7 @@ impl Evaluator<'_, '_> {
 
 /// The load-time value `expr` reads when it and every base and index under it are
 /// known at load and the read finds it; `None` otherwise, for the evaluator to fail
-/// or find absent.
+/// or find `nil`.
 fn constant(expr: &Expr) -> Option<&Value> {
     match expr {
         Expr::Value(value) => Some(value),

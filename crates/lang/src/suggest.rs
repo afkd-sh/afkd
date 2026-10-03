@@ -5,7 +5,7 @@
 //! one rule is added in front of it: a candidate that differs only in case wins
 //! outright, since §2.4 makes `repo` for `REPO` the likeliest slip of all.
 //!
-//! Beside it sit the habits other languages leave: `null` and `nil`, `True` and `yes`,
+//! Beside it sit the habits other languages leave: `null` and `None`, `True` and `yes`,
 //! each with the hint naming its v2 form, and the short quote of source a hint echoes.
 
 /// The largest edit distance still treated as a plausible typo.
@@ -34,13 +34,12 @@ pub(crate) fn nearest<'c>(input: &str, candidates: &[&'c str]) -> Option<&'c str
         .map(|(candidate, _)| candidate)
 }
 
-/// The hint for a word another language uses for "no value": v2 has none.
-pub(crate) const NO_NULL: &str =
-    "afkd has no null: give a value that can be missing a default with `??`, as in `env.TOKEN ?? \"\"`";
+/// The hint for a word another language uses for "no value": v2 spells it `nil`.
+pub(crate) const NO_NULL: &str = "afkd spells \"no value\" nil, and only a T? holds it";
 
 /// Whether `word` is another language's spelling of "no value".
 pub(crate) fn null_word(word: &str) -> bool {
-    matches!(word, "null" | "nil" | "None" | "undefined")
+    matches!(word, "null" | "None" | "undefined")
 }
 
 /// The boolean `word` spells in a config format or another language: `yes`, `on`,

@@ -27,6 +27,10 @@
 //!   name: it fits only itself, never a map or a struct of the same shape. It prints
 //!   bare (`Repo`), as its own package writes it. Whether two values of one compare
 //!   depends on its fields, which the checker looks up.
+//! - **Optionals fit one way** (§5.7). A `T` fits a `T?`, and a `T?` a `U?` when `T`
+//!   fits `U`; a `T?` never fits a plain `T`. `T?` of a `T?` is the same `T?`
+//!   ([`Type::optional`]), so a `map[T?]`'s read is no `T??`. An optional neither orders
+//!   nor interpolates: a check or `??` makes it a `T` first.
 
 use std::fmt;
 use std::sync::Arc;
@@ -52,6 +56,9 @@ pub enum Type {
     List(Box<Type>),
     /// `map[T]`
     Map(Box<Type>),
+    /// `T?`: a `T` or `nil` (§5.7). Never of an `Optional` or of `Unknown`; build one
+    /// with [`Type::optional`].
+    Optional(Box<Type>),
     /// An enum (§5.2): a user one, or afkd's or a plugin's set of words.
     Enum(Arc<EnumType>),
     /// `afkd.Agent`. `Some(kind)` is the declaration's kind (`claude`, `kanban.fast`),
@@ -111,9 +118,31 @@ impl Type {
             TypeKind::Duration => Type::Duration,
             TypeKind::List(item) => Type::List(Box::new(Type::from_ast(item, named))),
             TypeKind::Map(item) => Type::Map(Box::new(Type::from_ast(item, named))),
+            TypeKind::Optional(inner) => Type::optional(Type::from_ast(inner, named)),
             TypeKind::Named(name) => named(name),
             TypeKind::Error => Type::Unknown,
         }
+    }
+
+    /// `T?`: `ty` or `nil`. An optional or `Unknown` is returned as it is.
+    pub fn optional(ty: Type) -> Type {
+        match ty {
+            Type::Optional(_) | Type::Unknown => ty,
+            ty => Type::Optional(Box::new(ty)),
+        }
+    }
+
+    /// The type a check or `??` leaves of this one: an optional's `T`, else itself.
+    pub fn non_nil(&self) -> &Type {
+        match self {
+            Type::Optional(inner) => inner,
+            ty => ty,
+        }
+    }
+
+    /// Whether this is a `T?`.
+    pub fn is_optional(&self) -> bool {
+        matches!(self, Type::Optional(_))
     }
 
     /// Built-in type `afkd.<name>`, if it is one.
@@ -139,10 +168,11 @@ impl Type {
     /// Whether only a local may hold a value of this type: it is never a parameter or
     /// a return (§5.1).
     pub fn local_only(&self) -> bool {
-        matches!(
-            self,
-            Type::Result | Type::ProcessResult | Type::Reply(_) | Type::Scope
-        )
+        match self {
+            Type::Result | Type::ProcessResult | Type::Reply(_) | Type::Scope => true,
+            Type::Optional(inner) => inner.local_only(),
+            _ => false,
+        }
     }
 
     /// This type with every agent's kind dropped, as a stored value holds it: a local
@@ -152,6 +182,7 @@ impl Type {
             Type::Agent(Some(_)) => Type::Agent(None),
             Type::List(item) => Type::List(Box::new(item.unkinded())),
             Type::Map(item) => Type::Map(Box::new(item.unkinded())),
+            Type::Optional(inner) => Type::optional(inner.unkinded()),
             ty => ty,
         }
     }
@@ -163,6 +194,9 @@ impl Type {
             (Type::Agent(_), Type::Agent(None)) => true,
             (Type::List(actual), Type::List(expected))
             | (Type::Map(actual), Type::Map(expected)) => actual.fits(expected),
+            (Type::Optional(actual), Type::Optional(expected)) => actual.fits(expected),
+            (Type::Optional(_), _) => false,
+            (actual, Type::Optional(expected)) => actual.fits(expected),
             (actual, expected) => actual == expected,
         }
     }
@@ -176,6 +210,9 @@ impl Type {
             (Type::Agent(_), Type::Agent(_)) => Type::Agent(None),
             (Type::List(a), Type::List(b)) => Type::List(Box::new(a.join(b)?)),
             (Type::Map(a), Type::Map(b)) => Type::Map(Box::new(a.join(b)?)),
+            (Type::Optional(_), _) | (_, Type::Optional(_)) => {
+                Type::optional(self.non_nil().join(other.non_nil())?)
+            }
             _ => return None,
         })
     }
@@ -191,7 +228,7 @@ impl Type {
             | Type::Run
             | Type::Outcome
             | Type::WebhookRequest => false,
-            Type::List(item) | Type::Map(item) => item.comparable(),
+            Type::List(item) | Type::Map(item) | Type::Optional(item) => item.comparable(),
             _ => true,
         }
     }
@@ -254,6 +291,7 @@ impl fmt::Display for Type {
             Type::Map(item) if **item == Type::Unknown => f.write_str("map"),
             Type::List(item) => write!(f, "list[{item}]"),
             Type::Map(item) => write!(f, "map[{item}]"),
+            Type::Optional(inner) => write!(f, "{inner}?"),
             Type::Enum(ty) => match &ty.name {
                 Some((_, name)) => f.write_str(name),
                 None => write!(f, "enum {{ {} }}", ty.members.join(", ")),
@@ -650,6 +688,42 @@ mod tests {
         assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "map[Repo]");
         assert!(!repo("main").interpolates() && !repo("main").ordered());
         assert!(!repo("main").local_only());
+    }
+
+    #[test]
+    fn an_optional_fits_one_way_and_joins_to_an_optional() {
+        let repo = Type::Struct {
+            pkg: "main".into(),
+            name: "Repo".into(),
+        };
+        let maybe = |ty: Type| Type::optional(ty);
+        assert!(Type::String.fits(&maybe(Type::String)));
+        assert!(maybe(Type::String).fits(&maybe(Type::String)));
+        assert!(!maybe(Type::String).fits(&Type::String));
+        assert!(!maybe(Type::Int).fits(&maybe(Type::String)));
+        assert!(maybe(Type::String).fits(&Type::Unknown) && Type::Unknown.fits(&maybe(Type::Int)));
+        assert!(Type::Agent(Some("claude".into())).fits(&maybe(Type::Agent(None))));
+        assert!(list(Type::String).fits(&list(maybe(Type::String))));
+        assert!(!list(maybe(Type::String)).fits(&list(Type::String)));
+        assert_eq!(maybe(repo.clone()).join(&repo), Some(maybe(repo.clone())));
+        assert_eq!(Type::Int.join(&maybe(Type::Int)), Some(maybe(Type::Int)));
+        assert_eq!(maybe(Type::Int).join(&Type::String), None);
+        assert_eq!(maybe(maybe(Type::Int)), maybe(Type::Int));
+        assert_eq!(maybe(Type::Unknown), Type::Unknown);
+        assert_eq!(maybe(Type::Int).non_nil(), &Type::Int);
+        assert_eq!(Type::Int.non_nil(), &Type::Int);
+        assert_eq!(
+            Type::Map(Box::new(maybe(list(repo.clone())))).to_string(),
+            "map[list[Repo]?]"
+        );
+        assert_eq!(with_article(&maybe(Type::Int)), "an int?");
+        assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
+        assert!(!maybe(Type::Int).ordered() && !maybe(Type::String).interpolates());
+        assert!(maybe(Type::Result).local_only() && !maybe(repo).local_only());
+        assert_eq!(
+            maybe(Type::Agent(Some("claude".into()))).unkinded(),
+            maybe(Type::Agent(None))
+        );
     }
 
     #[test]

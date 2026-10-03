@@ -131,7 +131,7 @@ floats :: proc(n: int, x: float, xs: list[float], m: map[float]) {
   y := x
   y += 1.5
   y -= 0.5
-  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m.k} #{LIMITS.hard}
+  $ echo #{a} #{b} #{c} #{d} #{e} #{f} #{r.value} #{y} #{xs[0]} #{m.k ?? 0.0} #{LIMITS.hard}
 }
 "##,
         ),
@@ -289,7 +289,9 @@ apps/conds.afkd:13:15: error: a condition is a bool, found list[string]
 }
 
 #[test]
-fn coalesce_needs_an_absent_able_left_side() {
+fn coalesce_takes_an_optional_or_an_unset_env_name() {
+    // `PORTS.shop` is a constant read, checked at load and never nil; `(PORTS).api` is
+    // not one, so it is an `int?`. `m.blog ?? m.api` is a `string?`, which chains.
     let dir = config_dir(&[
         MAIN,
         (
@@ -301,6 +303,7 @@ API   :: env.HOOK_API ?? "dev-hook"
 PORT  :: PORTS.shop ?? 8000
 BAD   :: false ?? true
 MIXED :: env.HOOK_API ?? 1
+LOOSE :: (PORTS).api ?? 8000
 
 hook :: proc(n: int, m: map[string]) {
   a := env["HOOK_#{n}"] ?? ""
@@ -310,6 +313,9 @@ hook :: proc(n: int, m: map[string]) {
   e := env.HOOK_API ?? env.HOOK_ALT ?? "none"
   f := n ?? 3
   g := m.blog ?? 3
+  h := m.blog ?? m.api ?? "日本 none"
+  i := m.blog ?? nil
+  $ echo #{a} #{b} #{c} #{d} #{e} #{h} #{LOOSE}
 }
 "##,
         ),
@@ -318,22 +324,30 @@ hook :: proc(n: int, m: map[string]) {
         dir.path(),
         &[],
         &[],
-        r#"apps/coalesce.afkd:6:10: error: the left side of ?? can never be absent
+        r#"apps/coalesce.afkd:5:10: error: the left side of ?? is never nil
+PORT  :: PORTS.shop ?? 8000
+         ^^^^^^^^^^
+  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+apps/coalesce.afkd:6:10: error: the left side of ?? is never nil
 BAD   :: false ?? true
          ^^^^^
-  hint: ?? supplies a value for an unset env.NAME or env[name], or a missing map key m.k or m[key]
+  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
 apps/coalesce.afkd:7:26: error: expected string, found int
 MIXED :: env.HOOK_API ?? 1
                          ^
   hint: write "1"
-apps/coalesce.afkd:15:8: error: the left side of ?? can never be absent
+apps/coalesce.afkd:16:8: error: the left side of ?? is never nil
   f := n ?? 3
        ^
-  hint: ?? supplies a value for an unset env.NAME or env[name], or a missing map key m.k or m[key]
-apps/coalesce.afkd:16:18: error: expected string, found int
+  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+apps/coalesce.afkd:17:18: error: expected string, found int
   g := m.blog ?? 3
                  ^
   hint: write "3"
+apps/coalesce.afkd:19:18: error: expected string, found nil
+  i := m.blog ?? nil
+                 ^^^
+  hint: only a string? holds nil; a string never does
 "#,
     );
 }

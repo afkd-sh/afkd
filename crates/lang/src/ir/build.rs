@@ -10,10 +10,16 @@
 //! Decisions the spec leaves to the builder:
 //! - **A setting is evaluated at load**, as §19.1 has it: literals, constants, template
 //!   bindings, `env.*`, operators, interpolation, lists, maps, and a constant map's
-//!   fields and a list's items. What cannot be (an overflow, a division by zero, a
-//!   missing key without `??`, an index out of range) is an error here, in the constant
-//!   evaluator's words: the checker skips a value it cannot know, and the evaluator only
-//!   judges constants.
+//!   fields and a list's items. What cannot be (an overflow, a division by zero, an
+//!   index out of range) is an error here, in the constant evaluator's words: the
+//!   checker skips a value it cannot know, and the evaluator only judges constants. A
+//!   missing key the checker typed `V?`, and an unset `env[name]`, are `nil` (§5.7).
+//! - **A literal key path off a constant is folded**, in code too: `SITES.blog.dir` and
+//!   `SITES["web-ui"]` become the value they read, and a key the constant lacks is an
+//!   error at load, so the checker's plain `V` for such a read holds. The rule is the
+//!   checker's, by the expression's shape ([`ast::Expr::literal_path_root`]), never by
+//!   the value's: `(SITES).shop` and `SITES[name]` are read at run time, `nil` when
+//!   missing.
 //! - **Code is not evaluated**: a proc body or slot keeps its operators and calls for the
 //!   run. Only a name is resolved, a value known at load becoming [`Expr::Value`].
 //! - **A struct is a map at run time** (§5.8): a literal in code builds an [`Expr::Map`]
@@ -23,8 +29,9 @@
 //!   the string `staging`, in code and in a setting alike, as the constant evaluator has
 //!   them.
 //! - **A templated name** read in code is its expansion when the index is known at load,
-//!   and a [`Expr::Group`] indexed at run time otherwise, so a key no expansion has fails
-//!   the run, not the load (the checker does not judge it there either).
+//!   and an [`Expr::Expansion`] picked at run time otherwise, so a key no expansion has
+//!   fails the run, not the load (the checker does not judge it there either), and the
+//!   read is the plain item the checker typed, never `nil`.
 //! - **Every installed companion is an item** (§16.1), whether or not a file configures
 //!   it: installing one is what runs it, so one with no file is there with no settings.
 //! - **A fault the checker should have caught** is an error too, never a panic: the
@@ -35,16 +42,16 @@ use std::path::Path;
 use std::ptr;
 
 use super::{
-    Agent, Arg, Block, Callee, Code, Companion, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
-    ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting, SettingValue,
-    Settings, Stmt, StmtKind,
+    no_expansion, Agent, Arg, Block, Callee, Code, Companion, Daemon, DefRef, Else, Expr, For, If,
+    Iter, Origin, ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting,
+    SettingValue, Settings, Stmt, StmtKind,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
     StrPart,
 };
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
-use crate::consts::{apply_binary, apply_unary, OpFault, Value};
+use crate::consts::{self, apply_binary, apply_unary, OpFault, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
@@ -145,17 +152,11 @@ impl Cx<'_> {
 /// How an expression is used, for the case that depends on it.
 #[derive(Clone, Copy, Default)]
 struct Pos {
-    /// The direct left side of `??`, where an unset `env.NAME` is absent.
-    absent_ok: bool,
+    /// The direct left side of `??`, where an unset `env.NAME` is `nil`.
+    nil_ok: bool,
 }
 
-const VALUE: Pos = Pos { absent_ok: false };
-
-/// A setting's value evaluated at load, which `??` lets be absent.
-enum Folded {
-    Value(Value),
-    Absent,
-}
+const VALUE: Pos = Pos { nil_ok: false };
 
 /// What a value is after a fault, which is reported: the build then returns its
 /// errors, so this never reaches a program.
@@ -555,32 +556,21 @@ impl<'a> Builder<'a> {
         self.fold_value(cx, expr).unwrap_or_else(poisoned)
     }
 
-    /// `expr`'s value at load, which may not be absent; `None` for a fault, reported.
+    /// `expr`'s value at load; `None` for a fault, reported.
     fn fold_value(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr) -> Option<Value> {
-        match self.fold_absent(cx, expr, false)? {
-            Folded::Value(value) => Some(value),
-            // Only `??` makes a value absent, and it is not here.
-            Folded::Absent => {
-                self.not_known(cx.file, expr.span);
-                None
-            }
-        }
+        self.fold_nil_ok(cx, expr, false)
     }
 
-    /// `expr`'s value at load, which may be absent when `absent_ok`: the direct left
-    /// side of `??` (§6.4). `None` for a fault, which is reported.
-    fn fold_absent(
-        &mut self,
-        cx: &mut Cx<'_>,
-        expr: &ast::Expr,
-        absent_ok: bool,
-    ) -> Option<Folded> {
+    /// `expr`'s value at load, the direct left side of `??` (§6.4) when `nil_ok`, where
+    /// an unset `env.NAME` is `nil`. `None` for a fault, which is reported.
+    fn fold_nil_ok(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Option<Value> {
         let file = cx.file;
         let value = match &expr.kind {
             ExprKind::Int(value) => Value::Int(*value),
             ExprKind::Float(value) => Value::Float(*value),
             ExprKind::Duration { value, unit } => self.duration(file, expr.span, *value, *unit)?,
             ExprKind::Bool(value) => Value::Bool(*value),
+            ExprKind::Nil => Value::Nil,
             ExprKind::EnumValue(member) => Value::Str(member.name.clone()),
             ExprKind::Str(lit) => self.fold_str(cx, lit)?,
             ExprKind::List(items) => {
@@ -604,7 +594,7 @@ impl<'a> Builder<'a> {
             ExprKind::StructLit { name, fields } => {
                 self.fold_struct(cx, expr.span, name, fields)?
             }
-            ExprKind::Paren(inner) => return self.fold_absent(cx, inner, absent_ok),
+            ExprKind::Paren(inner) => return self.fold_nil_ok(cx, inner, nil_ok),
             ExprKind::Unary { op, operand } => {
                 let value = self.fold_value(cx, operand)?;
                 self.applied(file, expr.span, apply_unary(*op, value))?
@@ -617,12 +607,12 @@ impl<'a> Builder<'a> {
             } => {
                 // Both sides are evaluated, as a constant's are.
                 let (left, right) = (
-                    self.fold_absent(cx, lhs, true),
-                    self.fold_absent(cx, rhs, absent_ok),
+                    self.fold_nil_ok(cx, lhs, true),
+                    self.fold_nil_ok(cx, rhs, nil_ok),
                 );
                 match (left?, right?) {
-                    (Folded::Absent, right) => return Some(right),
-                    (Folded::Value(left), _) => left,
+                    (Value::Nil, right) => right,
+                    (left, _) => left,
                 }
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
@@ -630,16 +620,15 @@ impl<'a> Builder<'a> {
                 self.applied(file, expr.span, apply_binary(*op, lhs?, rhs?))?
             }
             ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
-                let pos = Pos { absent_ok };
-                let built = self.expr(cx, expr, pos);
-                return self.settle(file, expr.span, built, absent_ok);
+                let built = self.expr(cx, expr, Pos { nil_ok });
+                self.settle(file, expr.span, built)?
             }
             ExprKind::SelfRef | ExprKind::Call { .. } | ExprKind::Send { .. } | ExprKind::Error => {
                 self.not_known(file, expr.span);
                 return None;
             }
         };
-        Some(Folded::Value(value))
+        Some(value)
     }
 
     /// A struct literal's value at load: its fields, under the struct's identity.
@@ -731,18 +720,15 @@ impl<'a> Builder<'a> {
     }
 
     /// What a name, a field chain or an index at `span`, built as `built`, is at load
-    /// (§6.5).
-    fn settle(&mut self, file: FileId, span: Span, built: Expr, absent_ok: bool) -> Option<Folded> {
+    /// (§6.5). A literal key path off a constant is folded already, so a key missing
+    /// here is a read the checker typed `V?`: `nil`.
+    fn settle(&mut self, file: FileId, span: Span, built: Expr) -> Option<Value> {
         let value = match built {
             Expr::Value(value) => value,
-            Expr::Absent => return Some(Folded::Absent),
-            Expr::Field { base, name } => match self.settle(file, span, *base, false)? {
-                Folded::Value(Value::Map(mut entries)) => match entries.remove(&name) {
-                    Some(value) => value,
-                    None => return self.missing_key(file, span, &name, absent_ok),
-                },
+            Expr::Field { base, name } => match self.settle(file, span, *base)? {
+                Value::Map(mut entries) => entries.remove(&name).unwrap_or(Value::Nil),
                 // A struct has every field, which the checker saw to.
-                Folded::Value(Value::Struct { mut fields, .. }) => match fields.remove(&name) {
+                Value::Struct { mut fields, .. } => match fields.remove(&name) {
                     Some(value) => value,
                     None => {
                         self.not_known(file, span);
@@ -755,10 +741,10 @@ impl<'a> Builder<'a> {
                 }
             },
             Expr::Index { base, index } => {
-                let base = self.settle(file, span, *base, false)?;
-                let index = self.settle(file, span, *index, false)?;
+                let base = self.settle(file, span, *base)?;
+                let index = self.settle(file, span, *index)?;
                 match (base, index) {
-                    (Folded::Value(Value::List(items)), Folded::Value(Value::Int(at))) => {
+                    (Value::List(items), Value::Int(at)) => {
                         match usize::try_from(at).ok().and_then(|i| items.get(i)) {
                             Some(item) => item.clone(),
                             None => {
@@ -772,11 +758,8 @@ impl<'a> Builder<'a> {
                             }
                         }
                     }
-                    (Folded::Value(Value::Map(mut entries)), Folded::Value(Value::Str(key))) => {
-                        match entries.remove(&key) {
-                            Some(value) => value,
-                            None => return self.missing_key(file, span, &key, absent_ok),
-                        }
+                    (Value::Map(mut entries), Value::Str(key)) => {
+                        entries.remove(&key).unwrap_or(Value::Nil)
                     }
                     _ => {
                         self.not_known(file, span);
@@ -784,15 +767,34 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            Expr::EnvIndex(name) => match self.settle(file, span, *name, false)? {
-                Folded::Value(Value::Str(name)) => match self.env(&name) {
-                    Some(value) => Value::Str(value),
-                    None if absent_ok => return Some(Folded::Absent),
-                    None => {
-                        self.unset_env(file, span, &name);
+            // A templated name's expansion is never `nil`: a missing one is an error.
+            Expr::Expansion { name, group, index } => {
+                let group = self.settle(file, span, *group)?;
+                let key = match self.settle(file, span, *index)? {
+                    Value::Str(key) => key,
+                    Value::Int(key) => key.to_string(),
+                    _ => {
+                        self.not_known(file, span);
                         return None;
                     }
-                },
+                };
+                match group {
+                    Value::Map(mut entries) => match entries.remove(&key) {
+                        Some(value) => value,
+                        None => {
+                            self.fault(file, span, no_expansion(&name, &key));
+                            return None;
+                        }
+                    },
+                    _ => {
+                        self.not_known(file, span);
+                        return None;
+                    }
+                }
+            }
+            // `env[name]` is a `string?`: unset is `nil`.
+            Expr::EnvIndex(name) => match self.settle(file, span, *name)? {
+                Value::Str(name) => self.env(&name).map_or(Value::Nil, Value::Str),
                 _ => {
                     self.not_known(file, span);
                     return None;
@@ -803,26 +805,17 @@ impl<'a> Builder<'a> {
                 return None;
             }
         };
-        Some(Folded::Value(value))
+        Some(value)
     }
 
-    fn missing_key(
-        &mut self,
-        file: FileId,
-        span: Span,
-        key: &str,
-        absent_ok: bool,
-    ) -> Option<Folded> {
-        if absent_ok {
-            return Some(Folded::Absent);
-        }
-        let shown = self.text(file, span);
+    /// Reports `key`, a literal key, missing from the constant map read as the text at
+    /// `base`, whose keys are `keys`, in the constant evaluator's words.
+    fn missing_key(&mut self, file: FileId, base: Span, span: Span, key: &str, keys: &[&str]) {
+        let shown = self.text(file, base);
         self.diags.push(FileDiagnostic {
             file,
-            diagnostic: Diagnostic::error(span, format!("{shown} has no key \"{key}\""))
-                .hint("give a default with ?? where the key may be missing"),
+            diagnostic: consts::missing_key(shown, span, key, keys),
         });
-        None
     }
 
     /// The daemon's variable `name`, when set (§14.6).
@@ -961,6 +954,7 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Str(lit) => self.string(cx, lit),
             ExprKind::Bool(value) => Expr::Value(Value::Bool(*value)),
+            ExprKind::Nil => Expr::Value(Value::Nil),
             ExprKind::EnumValue(member) => Expr::Value(Value::Str(member.name.clone())),
             ExprKind::SelfRef => Expr::SelfRef,
             ExprKind::Name(name) => self.name(cx, name, expr.span),
@@ -983,23 +977,16 @@ impl<'a> Builder<'a> {
                     .map(|field| (field.name.name.clone(), self.expr(cx, &field.value, VALUE)))
                     .collect(),
             ),
-            ExprKind::Paren(inner) => {
-                let pos = Pos {
-                    absent_ok: pos.absent_ok,
-                };
-                self.expr(cx, inner, pos)
-            }
+            ExprKind::Paren(inner) => self.expr(cx, inner, pos),
             ExprKind::Unary { op, operand } => Expr::Unary {
                 op: *op,
                 operand: Box::new(self.expr(cx, operand, VALUE)),
             },
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let coalesce = *op == BinaryOp::Coalesce;
-                let lhs_pos = Pos {
-                    absent_ok: coalesce,
-                };
+                let lhs_pos = Pos { nil_ok: coalesce };
                 let rhs_pos = Pos {
-                    absent_ok: coalesce && pos.absent_ok,
+                    nil_ok: coalesce && pos.nil_ok,
                 };
                 Expr::Binary {
                     op: *op,
@@ -1007,8 +994,8 @@ impl<'a> Builder<'a> {
                     rhs: Box::new(self.expr(cx, rhs, rhs_pos)),
                 }
             }
-            ExprKind::Field { .. } => self.chain(cx, expr, pos.absent_ok),
-            ExprKind::Index { base, index } => self.index(cx, base, index),
+            ExprKind::Field { .. } => self.chain(cx, expr, pos.nil_ok),
+            ExprKind::Index { base, index } => self.index(cx, base, index, pos.nil_ok),
             ExprKind::Call { callee, args } => self.call(cx, callee, args),
             ExprKind::Send { agent, prompt } => Expr::Send {
                 agent: Box::new(self.expr(cx, agent, VALUE)),
@@ -1130,8 +1117,9 @@ impl<'a> Builder<'a> {
     }
 
     /// A field chain, `a.b.c` (§6.5): its static part, a package's or template's
-    /// member, `env.NAME` or a plugin's member, then each field of the value.
-    fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, absent_ok: bool) -> Expr {
+    /// member, `env.NAME` or a plugin's member, then each field of the value, folded
+    /// while the chain is a literal key path off a constant.
+    fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Expr {
         let (root, members) = flatten(expr);
         let (file, span) = (cx.file, expr.span);
         let resolved = self.resolved;
@@ -1170,7 +1158,7 @@ impl<'a> Builder<'a> {
                     let var = member_key(first);
                     match self.env(&var) {
                         Some(value) => (Expr::Value(Value::Str(value)), 1),
-                        None if absent_ok && members.len() == 1 => (Expr::Absent, 1),
+                        None if nil_ok && members.len() == 1 => (Expr::Value(Value::Nil), 1),
                         None => {
                             self.unset_env(file, span, &var);
                             (Expr::Value(poisoned()), members.len())
@@ -1195,8 +1183,26 @@ impl<'a> Builder<'a> {
             },
             _ => (self.expr(cx, root, VALUE), 0),
         };
-        for &(member, _) in members.iter().skip(used) {
+        let constant = self.constant_path(cx, root);
+        for (i, &(member, base_span)) in members.iter().enumerate().skip(used) {
             value = match (member, value) {
+                (Member::Name(name), Expr::Value(Value::Map(mut entries))) if constant => {
+                    match entries.remove(&name.name) {
+                        Some(item) => Expr::Value(item),
+                        // The checker reports `??` on it as never nil.
+                        None if nil_ok && i + 1 == members.len() => Expr::Value(Value::Nil),
+                        None => {
+                            let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                            self.missing_key(file, base_span, name.span, &name.name, &keys);
+                            return Expr::Value(poisoned());
+                        }
+                    }
+                }
+                (Member::Name(name), Expr::Value(Value::Struct { mut fields, .. }))
+                    if constant && fields.contains_key(&name.name) =>
+                {
+                    Expr::Value(fields.remove(&name.name).unwrap_or_else(poisoned))
+                }
                 (Member::Name(name), base) => Expr::Field {
                     base: Box::new(base),
                     name: name.name.clone(),
@@ -1221,9 +1227,23 @@ impl<'a> Builder<'a> {
         value
     }
 
+    /// Whether `root`, the base of a chain or an index, is a literal key path off a
+    /// constant or a template binding (§5.7), whose reads are folded here and typed plain
+    /// by the checker.
+    fn constant_path(&self, cx: &Cx<'_>, root: &ast::Expr) -> bool {
+        root.literal_path_root()
+            .is_some_and(|(_, name)| name != "_" && !cx.is_local(name))
+    }
+
     /// `base[index]` (§6.5, §14.6): `env[name]`, a templated name's expansion, or a
-    /// list's, map's or service's item.
-    fn index(&mut self, cx: &mut Cx<'_>, base: &ast::Expr, index: &ast::Expr) -> Expr {
+    /// list's, map's or service's item. A plain literal key off a constant path is folded.
+    fn index(
+        &mut self,
+        cx: &mut Cx<'_>,
+        base: &ast::Expr,
+        index: &ast::Expr,
+        nil_ok: bool,
+    ) -> Expr {
         if let ExprKind::Name(name) = &base.kind {
             if cx.is_top(name) {
                 match self.lookup(cx.file, name) {
@@ -1241,8 +1261,9 @@ impl<'a> Builder<'a> {
                         {
                             return self.declared(cx.file, base.span, declared);
                         }
-                        return Expr::Index {
-                            base: Box::new(self.group(cx.file, base.span, pkg, group)),
+                        return Expr::Expansion {
+                            name: self.text(cx.file, base.span).to_string(),
+                            group: Box::new(self.group(cx.file, base.span, pkg, group)),
                             index: Box::new(index),
                         };
                     }
@@ -1250,9 +1271,26 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        Expr::Index {
-            base: Box::new(self.expr(cx, base, VALUE)),
-            index: Box::new(self.expr(cx, index, VALUE)),
+        let built = self.expr(cx, base, VALUE);
+        let key = match &index.kind {
+            ExprKind::Str(lit) if self.constant_path(cx, base) => lit.plain(),
+            _ => None,
+        };
+        match (built, key) {
+            (Expr::Value(Value::Map(mut entries)), Some(key)) => match entries.remove(&key) {
+                Some(item) => Expr::Value(item),
+                // The checker reports `??` on it as never nil.
+                None if nil_ok => Expr::Value(Value::Nil),
+                None => {
+                    let keys: Vec<&str> = entries.keys().map(String::as_str).collect();
+                    self.missing_key(cx.file, base.span, index.span, &key, &keys);
+                    Expr::Value(poisoned())
+                }
+            },
+            (built, _) => Expr::Index {
+                base: Box::new(built),
+                index: Box::new(self.expr(cx, index, VALUE)),
+            },
         }
     }
 

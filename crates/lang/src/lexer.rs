@@ -94,6 +94,8 @@ pub enum TokenKind {
     LArrow,
     /// `??`
     QuestionQuestion,
+    /// `?`, the optional type's suffix (`string?`).
+    Question,
     /// `!`
     Bang,
     /// `&&`
@@ -193,13 +195,15 @@ pub enum Keyword {
     True,
     /// `false`
     False,
+    /// `nil`
+    Nil,
     /// `self`
     SelfKw,
 }
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Keyword; 18] = [
+    pub const ALL: [Keyword; 19] = [
         Keyword::Package,
         Keyword::Import,
         Keyword::Proc,
@@ -217,6 +221,7 @@ impl Keyword {
         Keyword::Enum,
         Keyword::True,
         Keyword::False,
+        Keyword::Nil,
         Keyword::SelfKw,
     ];
 
@@ -240,6 +245,7 @@ impl Keyword {
             Keyword::Enum => "enum",
             Keyword::True => "true",
             Keyword::False => "false",
+            Keyword::Nil => "nil",
             Keyword::SelfKw => "self",
         }
     }
@@ -964,6 +970,7 @@ impl<'a> Lexer<'a> {
             (b'>', Some(b'=')) => (TokenKind::Ge, 2),
             (b'>', _) => (TokenKind::Gt, 1),
             (b'?', Some(b'?')) => (TokenKind::QuestionQuestion, 2),
+            (b'?', _) => (TokenKind::Question, 1),
             (b'!', Some(b'=')) => (TokenKind::BangEq, 2),
             (b'!', _) => (TokenKind::Bang, 1),
             (b'&', Some(b'&')) => (TokenKind::AndAnd, 2),
@@ -1019,8 +1026,6 @@ impl<'a> Lexer<'a> {
                 self.pos = start + c.len_utf8();
                 let span = Span::new(start, self.pos);
                 let diag = match c {
-                    '?' => Diagnostic::error(span, "unexpected `?`")
-                        .hint("`??` gives a default for an absent value"),
                     '&' => Diagnostic::error(span, "unexpected `&`").hint("`&&` is logical and"),
                     '\'' => {
                         // A single-quoted string is one invalid token to its closing `'` on

@@ -303,6 +303,8 @@ pub enum TypeKind {
     List(Box<Type>),
     /// `map[T]`
     Map(Box<Type>),
+    /// `T?`, a `T` or `nil` (lang-v2 §5.7).
+    Optional(Box<Type>),
     /// A named type: a built-in type such as `afkd.Run` or `afkd.Agent`, a plugin's
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
@@ -639,6 +641,21 @@ impl Expr {
     pub fn is_discard(&self) -> bool {
         matches!(&self.kind, ExprKind::Name(name) if name == "_")
     }
+
+    /// The root of a literal key path, with its name: a bare name, then only `.key`
+    /// members and `["plain"]` indexes (`SITES.blog.dir`, `SITES["web-ui"]`). Off a
+    /// constant every key along one is known at load, so its read is never nil
+    /// (lang-v2 §5.7). `None` for anything else, a parenthesized root included.
+    pub fn literal_path_root(&self) -> Option<(&Expr, &str)> {
+        match &self.kind {
+            ExprKind::Name(name) => Some((self, name)),
+            ExprKind::Field { base, .. } => base.literal_path_root(),
+            ExprKind::Index { base, index } if matches!(&index.kind, ExprKind::Str(lit) if lit.plain().is_some()) => {
+                base.literal_path_root()
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The expressions of lang-v2 §6.
@@ -659,6 +676,8 @@ pub enum ExprKind {
     Str(StrLit),
     /// `true` or `false`.
     Bool(bool),
+    /// `nil`, the value of a `T?` that holds nothing (lang-v2 §5.7).
+    Nil,
     /// `self`.
     SelfRef,
     /// A name: a local, constant, definition or namespace.

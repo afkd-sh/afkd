@@ -16,7 +16,7 @@ import "kanban/tools"
 /* a /* nested */ block */
 LIMIT :: 1_000
 poll :: 500ms to 4h
-gate :: proc(phase: string, ~build: string = "b", tries := 3) -> Verdict {
+gate :: proc(phase: string, ~build: string = "b", tries := 3) -> Verdict? {
   x := tries * 2 / 1 + 1 - 1_000.25
   x += 1; x -= 1 | 1
   for i in 0..<3 {
@@ -79,8 +79,9 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 8:61 RParen ")"
 8:63 Arrow "->"
 8:66 Ident(Verdict) "Verdict"
-8:74 LBrace "{"
-8:75 Newline "\n"
+8:73 Question "?"
+8:75 LBrace "{"
+8:76 Newline "\n"
 9:3 Ident(x) "x"
 9:5 ColonEq ":="
 9:8 Ident(tries) "tries"
@@ -249,6 +250,7 @@ fn name(kind: &TokenKind) -> &'static str {
         TokenKind::Arrow => "Arrow",
         TokenKind::LArrow => "LArrow",
         TokenKind::QuestionQuestion => "QuestionQuestion",
+        TokenKind::Question => "Question",
         TokenKind::Bang => "Bang",
         TokenKind::AndAnd => "AndAnd",
         TokenKind::OrOr => "OrOr",
@@ -283,7 +285,7 @@ fn name(kind: &TokenKind) -> &'static str {
 }
 
 /// Every name `name` can return, in its order.
-const ALL_NAMES: [&str; 45] = [
+const ALL_NAMES: [&str; 46] = [
     "Ident",
     "Kw",
     "Int",
@@ -299,6 +301,7 @@ const ALL_NAMES: [&str; 45] = [
     "Arrow",
     "LArrow",
     "QuestionQuestion",
+    "Question",
     "Bang",
     "AndAnd",
     "OrOr",

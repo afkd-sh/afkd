@@ -557,7 +557,7 @@ fn assignment_mutates_through_the_holding_name() {
         r#"m := { k: "a", keep: "z" }
 name := "web-ui"
 m.k = "b"
-$ echo #{m.k}
+$ echo #{m.k ?? "?"}
 m[name] = "c"
 xs := [ 1, 2 ]
 xs[0] = 7
@@ -569,7 +569,7 @@ d := 5s
 d -= 1500ms
 delete_key(m, "k")
 delete_key(m, "gone")
-$ echo #{m.keep} #{m[name]} #{len(m)} #{xs[0]} #{grid.row[1]} #{n} #{d}"#,
+$ echo #{m.keep ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0]} #{(grid.row ?? [ ])[1]} #{n} #{d}"#,
         "",
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -742,7 +742,7 @@ a, m.k = split(line)
 q, u := quote([ "a", "b c", "日本 x" ])
 _, rest := quote([])
 n, names := counted([ "it's", "" ])
-$ echo #{head} #{tail} #{head2} #{a} #{m.k}
+$ echo #{head} #{tail} #{head2} #{a} #{m.k ?? "?"}
 $ echo #{q} #{u} #{rest}
 $ echo #{n} #{names[0]} #{names[1]}"#,
         r#"
@@ -1772,11 +1772,6 @@ fn other_failures_always_fail() {
             "xs := [ 1, 2 ]\n$ echo #{xs[5]}",
             "index 5 is out of range for a list of 2 items",
         ),
-        ("m := { a: 1 }\n$ echo #{m.missing}", "no key \"missing\""),
-        (
-            "m := { a: 1 }\nkey := \"日本\"\n$ echo #{m[key]}",
-            "no key \"日本\"",
-        ),
         ("zero := 0\n$ echo #{1 / zero}", "division by zero"),
         (
             "big := 9223372036854775807\n$ echo #{big + 1}",
@@ -2000,6 +1995,115 @@ fn proc_calls_are_workflow_nodes() {
     // A used failed `sh` fails its own node, not its proc's.
     assert_eq!(h.closed("make lint").0, NodeStatus::Failed);
     assert_eq!(h.closed("lib.tidy").0, NodeStatus::Ok);
+}
+
+/// The optional types card's program (lang-v2 §5.7): a proc that may have no problem
+/// to hand back returns `nil` in a multi-value return, the caller narrows it with
+/// `!= nil`, and `??` gives a `string?` parameter its fallback.
+const OPTIONAL_CARD: &str = r##"
+Problem :: struct { reason: string, hint: string? }
+
+check :: proc(path: string) -> (int, Problem?) {
+  if !fs.is_file(path) {
+    return 0, Problem{ reason: "日本 missing: #{path}", hint: nil }
+  }
+  return 1, nil
+}
+
+go :: proc(p: string, name: string?) {
+  n, problem := check(p)
+  if problem != nil {
+    fail "#{problem.reason}"
+  }
+  label := name ?? "unnamed"
+  $ echo #{n} #{label}
+}
+"##;
+
+#[test]
+fn the_optional_example_runs() {
+    // The file is there: no problem, and `label` falls back only when `name` is nil.
+    let h = Harness::new(
+        "go(\"web/index.html\", nil)\ngo(\"web/index.html\", \"サイト ✓\")",
+        OPTIONAL_CARD,
+    );
+    tree(&h);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '1' 'unnamed'", "echo '1' 'サイト ✓'"]
+    );
+
+    // It is not: the problem is narrowed, and its reason fails the run.
+    let h = Harness::new("go(\"gone 日本.txt\", \"x\")\n$ echo after", OPTIONAL_CARD);
+    tree(&h);
+    assert_eq!(
+        h.run(),
+        h.fault("fail \"#{problem.reason}\"", "日本 missing: gone 日本.txt")
+    );
+    assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
+}
+
+#[test]
+fn missing_keys_and_unset_env_read_as_nil() {
+    // A key read off a local map is a `V?`: missing is `nil`, through a field or an
+    // index, and `nil` compares equal only to `nil`, deep inside a struct too.
+    let h = Harness::new(
+        r#"m := { "web-ui": "ウェブ", blog: "" }
+key := "日本"
+a := m.shop
+b := m[key]
+c := m["web-ui"]
+if a == nil && b == nil && c != nil {
+  $ echo #{c} [#{m.blog ?? "-"}]
+}
+unset := env["AFKD_EVAL_UNSET_9C1E_ÜNÏ"]
+if unset == nil {
+  $ echo unset
+}
+one := Pair{ left: "x", right: nil }
+two := Pair{ left: "x", right: nil }
+three := Pair{ left: "x", right: "" }
+if one == two && one != three && one.right == nil {
+  $ echo same
+}"#,
+        "Pair :: struct { left: string, right: string? }\n",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'ウェブ' ['']", "echo unset", "echo same"]
+    );
+}
+
+#[test]
+fn a_templated_name_picked_at_run_time_is_never_nil() {
+    // `ROOT[name]` is the plain item, unlike a map's key: a name no expansion has fails
+    // the run rather than handing `nil` to a `string` parameter.
+    let rest = r#"HOOKS :: { blog: "/srv/blog 日本", "web-ui": "/srv/ウェブ ui" }
+for key, dir in HOOKS {
+  ROOT[key] :: dir
+}
+need :: proc(s: string) {
+  $ echo #{s}
+}
+go :: proc(name: string) {
+  need(ROOT[name])
+}
+"#;
+    let h = Harness::new("go(\"web-ui\")\ngo(\"blog\")", rest);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo '/srv/ウェブ ui'", "echo '/srv/blog 日本'"]
+    );
+
+    let h = Harness::new("go(\"web-ui\")\ngo(\"日本 ✓\")\n$ echo after", rest);
+    assert_eq!(
+        h.run(),
+        h.fault("need(ROOT[name])", "ROOT has no expansion \"日本 ✓\"")
+    );
+    assert_eq!(h.commands.seen(), ["echo '/srv/ウェブ ui'"]);
 }
 
 #[test]
@@ -3448,20 +3552,29 @@ fn daemon_reset_slots_restores_the_declared_slots() {
 
 #[test]
 fn env_index_reads_the_daemons_environment_when_evaluated() {
-    // A name only this test sets, and never removes: an empty variable is a value.
+    // A name only this test sets, and never removes: an empty variable is a value, and
+    // an unset one is `nil` (§5.7, §14.6).
     std::env::set_var("AFKD_EVAL_EMPTY_7F3A", "");
     let h = Harness::new(
-        "a := \"PA\"\nname := \"#{a}TH\"\n$ echo #{env[name]}\nempty := \"AFKD_EVAL_EMPTY_7F3A\"\n$ echo #{env[empty] ?? \"fallback ünï\"}\n$ echo [#{env[empty]}]\nmissing := \"AFKD_EVAL_UNSET_7F3A_ÜNÏ\"\n$ echo #{env[missing] ?? \"fallback ünï\"}\n$ echo #{env[missing]}",
+        r##"a := "PA"
+name := "#{a}TH"
+$ echo #{env[name] ?? "no PATH"}
+empty := "AFKD_EVAL_EMPTY_7F3A"
+$ echo #{env[empty] ?? "fallback ünï"}
+set := env[empty]
+if set != nil {
+  $ echo [#{set}]
+}
+missing := "AFKD_EVAL_UNSET_7F3A_ÜNÏ"
+$ echo #{env[missing] ?? "fallback ünï"}
+unset := env[missing]
+if unset == nil {
+  $ echo unset
+}"##,
         "",
     );
     let path = std::env::var("PATH").expect("the test runs with a PATH");
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "$ echo #{env[missing]}",
-            "the environment variable AFKD_EVAL_UNSET_7F3A_ÜNÏ is not set"
-        )
-    );
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         [
@@ -3469,6 +3582,7 @@ fn env_index_reads_the_daemons_environment_when_evaluated() {
             "echo ''".to_string(),
             "echo ['']".to_string(),
             "echo 'fallback ünï'".to_string(),
+            "echo unset".to_string(),
         ]
     );
 }
@@ -3680,7 +3794,7 @@ pick :: proc(urgent: bool) -> Target {
     $ echo shipped to #{t} — 出荷
     counts := { staging: 1, production: 2 }
     if t in counts {
-      $ echo count #{counts[t]}
+      $ echo count #{counts[t] ?? 0}
     }
     delete_key(counts, t)
     if !(t in counts) && t != .staging {

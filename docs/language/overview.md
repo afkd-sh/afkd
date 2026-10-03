@@ -12,7 +12,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Comments](#comments)
    - [Literals](#literals): [strings and interpolation](#strings-and-interpolation), [backtick strings](#backtick-strings), [integers and durations](#integers-and-durations), [booleans](#booleans), [lists and maps](#lists-and-maps)
    - [Locals and constants](#locals-and-constants): [inference and annotation](#inference-and-annotation), [value semantics](#value-semantics)
-   - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [absent values](#absent-values), [handle types](#handle-types), [the afkd types](#the-afkd-types)
+   - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the afkd types](#the-afkd-types)
 2. **Control flow and procs**
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
    - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values)
@@ -330,7 +330,7 @@ tidy :: service(manual) {
     dirs[name] = "/srv/docs"
     delete_key(dirs, "shop")
 
-    $ echo #{len(a)} #{len(b)} #{len(dirs)} #{dirs.blog}
+    $ echo #{len(a)} #{len(b)} #{len(dirs)} #{dirs.blog ?? "none"}
   }
 }
 ```
@@ -365,7 +365,7 @@ announce :: proc(
   tags: list[string],
   owners: map[string],
 ) {
-  $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners.blog}
+  $ echo #{title} #{attempt} #{took} #{passed} #{len(tags)} #{owners.blog ?? "nobody"}
 }
 
 release :: service(manual) {
@@ -445,25 +445,40 @@ nightly :: service(daily) {
 
 Full rules: [structs](../lang-v2.md#58-structs).
 
-### Absent values
+### Nil and optional types
 
-There is no null. A value can be absent in exactly two places: an environment variable that is unset, and a map key that is missing. An empty variable is a value: `""`. Reading either needs `??`, which gives the value to use instead; reading `env.NAME` without it is a load error.
+`nil` means "nothing here", and only a type that says so can hold it: `string?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `string` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`.
+
+Reading a map key gives a `T?`, since the key may be missing, and so does `env[name]`, since the variable may be unset. A constant read with written keys, `PORTS.web`, is checked at load instead and is a plain value. `env.NAME` is read at load and is a plain `string`: an unset one is a load error, unless `??` gives a fallback. An empty variable is a value: `""`.
 
 ```afkd
 HOOK  :: env.HOOK_URL ?? "http://localhost:8788"
 PORTS :: { web: 8080, api: 9090 }
+
+Problem :: struct { reason: string }
+
+check :: proc(port: int) -> Problem? {
+  if port < 1024 {
+    return Problem{ reason: "port #{port} needs root" }
+  }
+  return nil
+}
 
 probe :: service(manual) {
   on_run(run: afkd.Run) {
     ports := PORTS
     name := "metrics"
     port := ports[name] ?? 9100
-    $ echo #{HOOK} #{port}
+    problem := check(port)
+    if problem != nil {
+      fail "#{problem.reason}"
+    }
+    $ echo #{HOOK} #{port} #{PORTS.web}
   }
 }
 ```
 
-Full rules: [absence](../lang-v2.md#57-absence).
+Full rules: [nil](../lang-v2.md#57-nil).
 
 ### Handle types
 
@@ -748,7 +763,7 @@ Full rules: [`return`](../lang-v2.md#76-return), [calling](../lang-v2.md#82-call
 
 ### Missing values
 
-A proc always returns a value of its type. When the value it looks up may be missing, it gives a fallback with `??`, as in [absent values](#absent-values). `key in map` asks whether a key is there before you read it.
+A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `key in map` asks whether a key is there before you read it.
 
 ```afkd
 OWNERS :: { blog: "ada", shop: "grace" }
@@ -769,7 +784,7 @@ page :: service(manual) {
 }
 ```
 
-Full rules: [`??`](../lang-v2.md#64-), [absence](../lang-v2.md#57-absence).
+Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
 
 ## Failures
 

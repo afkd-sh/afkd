@@ -47,7 +47,7 @@ go :: proc(line: string) -> (int, list[string]) {
       return 1, [ c, head ]
     }
   }
-  $ echo #{head} #{tail} #{head2} #{tail2} #{m.k} #{xs[1]} #{p.tail}
+  $ echo #{head} #{tail} #{head2} #{tail2} #{m.k ?? ""} #{xs[1]} #{p.tail}
   return len(head), [ tail ]
 }
 "#,

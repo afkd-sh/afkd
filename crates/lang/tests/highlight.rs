@@ -159,6 +159,17 @@ fn every_construct_paints_in_the_grammar_s_role() {
 }
 
 #[test]
+fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
+    let src =
+        "check :: proc(path: string?) -> (int, Problem?) {\n  return 1, path ?? nil // 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "nil", 0), Role::Literal);
+    assert_eq!(role_of(src, "?", 0), Role::Structure);
+    assert_eq!(role_of(src, "?", 1), Role::Structure);
+    assert_eq!(role_of(src, "??", 0), Role::Structure);
+    assert_tiles(src);
+}
+
+#[test]
 fn a_piece_is_cut_where_a_token_or_its_role_ends() {
     let src = "x :: \"a #{b} c\" // ✓\n";
     let pieces: Vec<(&str, Role)> = highlight(src)

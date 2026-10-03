@@ -3,10 +3,10 @@
 //! - comments and a line-1 `#!` are the aside;
 //! - strings and backtick strings, with their escapes, are strings, and a `##{` escape on
 //!   a `$` line too;
-//! - numbers, durations and `true`/`false` are literals;
+//! - numbers, durations and `true`/`false`/`nil` are literals;
 //! - a `#{…}` interpolation (a string inside it a string again) and the raw rest of a
 //!   `$` line are deferred, the `$` itself structure;
-//! - keywords, `self`, `::`, `:=`, `<-`, `??`, `->` and the definition kinds `agent`,
+//! - keywords, `self`, `::`, `:=`, `<-`, `??`, `?`, `->` and the definition kinds `agent`,
 //!   `sandbox`, `queue`, `service`, `daemon` are structure;
 //! - identity is a name being declared (`name ::` at the start of a line), the kind
 //!   argument of `service(…)`/`agent(…)`, the std namespaces `fs`, `git`, `env`, `afkd`
@@ -31,7 +31,7 @@ pub enum Role {
     Identity,
     /// A string or a backtick string, and its escapes: text written as is.
     String,
-    /// A number, a duration, `true`/`false`.
+    /// A number, a duration, `true`/`false`/`nil`.
     Literal,
     /// Resolved at run time or handed on: an interpolation, a `$` line.
     Deferred,
@@ -120,12 +120,13 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
 fn token_role(kind: &TokenKind) -> Option<Role> {
     Some(match kind {
         TokenKind::Int(_) | TokenKind::Float(_) | TokenKind::Duration { .. } => Role::Literal,
-        TokenKind::Kw(Keyword::True | Keyword::False) => Role::Literal,
+        TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil) => Role::Literal,
         TokenKind::Kw(_) => Role::Structure,
         TokenKind::ColonColon
         | TokenKind::ColonEq
         | TokenKind::LArrow
         | TokenKind::QuestionQuestion
+        | TokenKind::Question
         | TokenKind::Arrow => Role::Structure,
         _ => return None,
     })

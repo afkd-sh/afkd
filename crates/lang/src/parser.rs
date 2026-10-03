@@ -41,7 +41,9 @@
 //!   `map` is a named type (a struct or an enum) for the resolver to judge; only the
 //!   lowercase spellings of built-in types (`agent`, `result`, …) are reported here,
 //!   with their `afkd.` spelling. A set of strings, `"a" | "b"`, is read and reported
-//!   with the enum to declare in its place.
+//!   with the enum to declare in its place. A `?` after a type makes it optional (`T?`);
+//!   a second one, or `??` right after a type, is one error and the type still reads as
+//!   `T?`. A `?` anywhere else is reported with the `??` and `T?` it may have meant.
 //! - **Comparisons never chain (§6.1).** `a < b < c` is one error spanning the chain;
 //!   the chain still folds left so nothing cascades. Every other level associates
 //!   left to right, `??` included.
@@ -469,6 +471,8 @@ impl<'s> Parser<'s> {
                 "`to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`",
             ),
             TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`").hint("`||` is logical or"),
+            TokenKind::Question => Diagnostic::error(span, "unexpected `?`")
+                .hint("`??` gives a fallback for nil; `T?` is an optional type"),
             _ => diag(span, self.describe(token)),
         };
         self.diags.push(diag);
@@ -1182,10 +1186,43 @@ impl<'s> Parser<'s> {
             }
             _ => return Err(self.expected("a type")),
         };
-        Ok(Type {
+        let mut ty = Type {
             kind,
             span: self.since(start),
-        })
+        };
+        if self.eat(&TokenKind::Question).is_some() {
+            ty = Type {
+                kind: TypeKind::Optional(Box::new(ty)),
+                span: self.since(start),
+            };
+        }
+        // `T??` lexes as `T` then `??`; either way the extra mark is reported once, and
+        // every mark is eaten and the type read as `T?`, so nothing cascades.
+        let mut reported = false;
+        while matches!(
+            self.peek_kind(),
+            TokenKind::Question | TokenKind::QuestionQuestion
+        ) {
+            let mark = self.bump().span;
+            let inner = match ty.kind {
+                TypeKind::Optional(inner) => *inner,
+                _ => ty,
+            };
+            if !reported {
+                reported = true;
+                self.diags.push(
+                    Diagnostic::error(mark, "a type is optional once").hint(format!(
+                        "write `{}?`",
+                        &self.src[inner.span.start..inner.span.end]
+                    )),
+                );
+            }
+            ty = Type {
+                kind: TypeKind::Optional(Box::new(inner)),
+                span: self.since(start),
+            };
+        }
+        Ok(ty)
     }
 
     /// A top-level `for` whose body holds only declarations (§4.4).
@@ -1780,7 +1817,7 @@ impl<'s> Parser<'s> {
             | TokenKind::Duration { .. }
             | TokenKind::Str(_)
             | TokenKind::Fenced(_)
-            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::SelfKw)
+            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil | Keyword::SelfKw)
             | TokenKind::Bang => true,
             TokenKind::LParen => self.after_brackets(self.index(n)) == Some(&TokenKind::LBrace),
             _ => false,
@@ -2094,6 +2131,7 @@ impl<'s> Parser<'s> {
             &TokenKind::Duration { value, unit } => ExprKind::Duration { value, unit },
             TokenKind::Kw(Keyword::True) => ExprKind::Bool(true),
             TokenKind::Kw(Keyword::False) => ExprKind::Bool(false),
+            TokenKind::Kw(Keyword::Nil) => ExprKind::Nil,
             TokenKind::Kw(Keyword::SelfKw) => ExprKind::SelfRef,
             TokenKind::Ident(name) => ExprKind::Name(name.clone()),
             // `.member`, the name touching the dot; `. 5` is no operand.
@@ -2507,7 +2545,7 @@ fn starts_expr(kind: &TokenKind) -> bool {
             | TokenKind::Duration { .. }
             | TokenKind::Str(_)
             | TokenKind::Fenced(_)
-            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::SelfKw)
+            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil | Keyword::SelfKw)
             | TokenKind::LBracket
             | TokenKind::LBrace
             | TokenKind::LParen
@@ -2528,7 +2566,7 @@ fn starts_value(kind: &TokenKind) -> bool {
             | TokenKind::Duration { .. }
             | TokenKind::Str(_)
             | TokenKind::Fenced(_)
-            | TokenKind::Kw(Keyword::True | Keyword::False)
+            | TokenKind::Kw(Keyword::True | Keyword::False | Keyword::Nil)
             | TokenKind::LBrace
             | TokenKind::Minus
             | TokenKind::Bang

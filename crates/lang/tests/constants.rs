@@ -5,7 +5,9 @@
 mod support;
 
 use afkd_lang::{resolve, InstalledPlugin, PluginShape};
-use support::{assert_check, assert_text, config_dir, env_of, load_dir, values, with_env};
+use support::{
+    assert_check, assert_text, assert_typecheck, config_dir, env_of, load_dir, values, with_env,
+};
 
 /// Each top-level name of package `pkg` of `dir`'s config and its value.
 fn evaluated(
@@ -411,11 +413,10 @@ daemon.afkd:9:16: error: constant map SITES has no key "blgo"
 KEY   :: SITES.blgo
                ^^^^
   hint: did you mean "blog"?
-  hint: give a default with ?? where the key may be missing
 daemon.afkd:10:16: error: constant map SITES has no key "nope"
 QUOTE :: SITES["nope"]
                ^^^^^^
-  hint: give a default with ?? where the key may be missing
+  hint: its keys are blog
 daemon.afkd:11:10: error: index 5 is out of range for a list of 3 items
 AT    :: [ 1, 2, 3 ][5]
          ^^^^^^^^^^^^^^
@@ -455,6 +456,52 @@ EMPTY [EMPTY] = ""
 FALLS [FALLS] = ""
 UNSET [UNSET] = "x"
 WRAPPED [WRAPPED] = "[] 挨拶 ✓"
+"#,
+    );
+}
+
+#[test]
+fn a_literal_key_is_never_nil_and_a_computed_one_may_be() {
+    // `SITES.shop` is checked at load, so `??` on it is the checker's one error, and the
+    // evaluator, which reads it as `nil` there, adds no missing key.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+
+SITES :: { blog: "/srv/日本 blog" }
+KEY   :: SITES.shop ?? "x"
+"##,
+    )]);
+    assert_check(dir.path(), &[], &[], "");
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:4:10: error: the left side of ?? is never nil
+KEY   :: SITES.shop ?? "x"
+         ^^^^^^^^^^
+  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+"#,
+    );
+
+    // A computed key reads `nil` when it is missing, in a template's body too.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+
+SITES :: { blog: "/srv/日本 blog" }
+
+for name in [ "blog", "shop" ] {
+  DIRS[name] :: SITES[name] ?? "/srv/none"
+}
+"##,
+    )]);
+    assert_check(dir.path(), &[], &[], "");
+    assert_text(
+        &evaluated(dir.path(), &[], &[], "main"),
+        r#"DIRS[blog] [DIRS.blog] (name = "blog") = "/srv/日本 blog"
+DIRS[shop] [DIRS.shop] (name = "shop") = "/srv/none"
+SITES [SITES] = { blog: "/srv/日本 blog" }
 "#,
     );
 }

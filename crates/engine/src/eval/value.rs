@@ -31,6 +31,8 @@ pub(crate) enum Val {
     Def(DefRef),
     /// What a proc with no `-> T` and `delete_key` return.
     Unit,
+    /// `nil`: a `T?` that holds nothing (§5.7).
+    Nil,
     /// A multi-value proc's return (§7.6), which only a destructuring or `_ =` takes;
     /// never stored.
     Values(Vec<Val>),
@@ -98,6 +100,7 @@ impl Val {
             Value::Bool(v) => Val::Bool(*v),
             Value::Str(v) => Val::Str(v.clone()),
             Value::Duration(v) => Val::Duration(*v),
+            Value::Nil => Val::Nil,
             Value::List(items) => Val::List(items.iter().map(Val::from_value).collect()),
             // A struct is a map at run time (§5.8): the checker keeps the two apart.
             Value::Map(entries)
@@ -122,6 +125,7 @@ impl Val {
             Val::Bool(v) => Value::Bool(*v),
             Val::Str(v) => Value::Str(v.clone()),
             Val::Duration(v) => Value::Duration(*v),
+            Val::Nil => Value::Nil,
             Val::List(items) => Value::List(items.iter().map(Val::to_data).collect::<Option<_>>()?),
             Val::Map(entries) => Value::Map(
                 entries
@@ -177,6 +181,7 @@ impl Val {
             Val::Handle(_) => "a handle",
             Val::Def(_) => "a definition",
             Val::Unit => "nothing",
+            Val::Nil => "nil",
             Val::Values(_) => "several values",
         }
     }

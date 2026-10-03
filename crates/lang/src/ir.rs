@@ -425,9 +425,9 @@ pub enum ParallelBody {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
     /// A value known at load: a literal, a constant, a template binding, `env.NAME`.
+    /// [`Value::Nil`] is `nil`, written or an `env.NAME` that is not set on the left of
+    /// `??` (§5.7).
     Value(Value),
-    /// An `env.NAME` that is not set, on the left of `??` (§5.7).
-    Absent,
     /// A local, parameter or loop variable.
     Local(String),
     /// `self`, the running service (§8.4).
@@ -437,6 +437,16 @@ pub enum Expr {
     Def(DefRef),
     /// A templated name read whole, each expansion by key (§4.4).
     Group(Vec<(String, Expr)>),
+    /// `name[index]`, a templated name's expansion picked when evaluated (§4.4): unlike
+    /// a map read it is never `nil`, and a key no expansion has fails the run.
+    Expansion {
+        /// The templated name, as written.
+        name: String,
+        /// Its expansions, read whole.
+        group: Box<Expr>,
+        /// The key: a string, an int or an enum value.
+        index: Box<Expr>,
+    },
     /// A plugin's member read as a value: `kanban.me`.
     PluginValue {
         /// The plugin's install name.
@@ -546,4 +556,10 @@ pub struct DefRef {
     pub kind: DefKind,
     /// Its qualified identity.
     pub identity: String,
+}
+
+/// Templated name `name` read with `key`, a key none of its expansions has (§4.4): in
+/// the resolver's words, for the builder and the evaluator alike.
+pub fn no_expansion(name: &str, key: &str) -> String {
+    format!("{name} has no expansion \"{key}\"")
 }

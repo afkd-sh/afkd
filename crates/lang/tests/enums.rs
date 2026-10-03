@@ -96,7 +96,7 @@ develop :: service(kanban) {
     }
     counts := { staging: 1, production: 2 }
     if t in counts {
-      $ echo #{counts[t]} on #{PORTS[t]}
+      $ echo #{counts[t] ?? 0} on #{PORTS[t]}
     }
     counts[t] = 3
     delete_key(counts, t)
