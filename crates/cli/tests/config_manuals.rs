@@ -551,11 +551,13 @@ fn language_words() -> BTreeSet<String> {
 /// Note `none` is absent: it is already a schema enum word, and membership is tested
 /// against the union.
 const NON_KEY_TOKENS: &[&str] = &[
-    // The fields of the built-in types (lang-v2 §5.10; `crates/lang/src/types.rs`
-    // `PROCESS_RESULT_FIELDS`, `RUN_FIELDS`, `WEBHOOK_FIELDS` and the reply fields), which
-    // the lang crate keeps private. `id`, `duration` and `session` need no row: they are a
-    // handle's field, a primitive type and an agent key.
+    // The fields of the built-in types (lang-v2 §5.4, §5.10; `crates/lang/src/types.rs`
+    // `PROCESS_RESULT_FIELDS`, the error types' fields, `RUN_FIELDS`, `WEBHOOK_FIELDS` and
+    // the reply fields), which the lang crate keeps private. `id`, `duration`, `session`
+    // and `service` need no row: they are a handle's field, a primitive type, an agent key
+    // and a definition kind.
     "ok",
+    "message",
     "code",
     "stdout",
     "stderr",

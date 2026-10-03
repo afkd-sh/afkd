@@ -1132,7 +1132,7 @@ fn sh_statements_become_dollar_lines() {
 
 #[test]
 fn sh_values_become_dollar_values() {
-    let before = r##"ship :: proc() -> afkd.Process_Result {
+    let before = r##"ship :: proc() -> Process_Result {
   r := sh("cargo test --workspace")
   r = sh("cargo test --doc -- 名前")
   _ = sh("make lint")
@@ -1145,7 +1145,7 @@ fn sh_values_become_dollar_values() {
   return sh("cargo build --release")
 }
 "##;
-    let after = r##"ship :: proc() -> afkd.Process_Result {
+    let after = r##"ship :: proc() -> Process_Result {
   r := $ cargo test --workspace
   r = $ cargo test --doc -- 名前
   _ = $ make lint
@@ -1316,7 +1316,7 @@ fn a_one_line_block_holding_the_call_expands() {
 
 watch :: service(manual) { on_run(run: afkd.Run) { sh("make watch") } }
 
-ship :: proc(ok: bool) -> afkd.Process_Result? {
+ship :: proc(ok: bool) -> Process_Result? {
   if ok { return sh("make") }
   for _ in 0..<2 { _ = sh("cargo test -- --nocapture 名前") }
   with git.worktree("origin/main") { parallel { sh("make a") } }
@@ -1337,7 +1337,7 @@ watch :: service(manual) {
   }
 }
 
-ship :: proc(ok: bool) -> afkd.Process_Result? {
+ship :: proc(ok: bool) -> Process_Result? {
   if ok {
     return $ make
   }
@@ -1407,7 +1407,7 @@ fn shell_values_are_untouched_after_their_operator() {
     // past the width limit and a continuation's own indentation included.
     let long = "x".repeat(110);
     let before = format!(
-        "prep :: proc(name: string) -> afkd.Process_Result {{
+        "prep :: proc(name: string) -> Process_Result {{
   status :=$   git status   --porcelain   // the shell's
      _ =   $ docker stop #{{name}}
   m := {{ k: status }}
@@ -1419,7 +1419,7 @@ fn shell_values_are_untouched_after_their_operator() {
 "
     );
     let after = format!(
-        "prep :: proc(name: string) -> afkd.Process_Result {{
+        "prep :: proc(name: string) -> Process_Result {{
   status := $   git status   --porcelain   // the shell's
   _ = $ docker stop #{{name}}
   m := {{ k: status }}

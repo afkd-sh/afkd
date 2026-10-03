@@ -22,7 +22,7 @@
 //!   `"me": 42` for a `string` value is a fault naming what was supplied.
 //!
 //! Every fault names the action or value as `<install>.<name>`, the way the failure text
-//! of the `afkd.Result` it would have been names it.
+//! of the `<leaf>.Error` it would have been names it.
 
 use std::collections::BTreeMap;
 

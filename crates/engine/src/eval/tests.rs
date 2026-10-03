@@ -1761,7 +1761,7 @@ fn a_dollar_value_runs_as_sh_with_its_defaults() {
     // discarded or returned, its failure is used rather than failing the run (§7.9).
     let h = Harness::new(
         "p := \"a b;c\"\nr := $ make lint #{p} // the shell's\n_ = $ false\nt := tests()\n$ echo #{r.code} #{r.error} #{r.stdout} #{t.ok}",
-        "tests :: proc() -> afkd.Process_Result {\n  return $ cargo test \\\n    --workspace\n}\n",
+        "tests :: proc() -> Process_Result {\n  return $ cargo test \\\n    --workspace\n}\n",
     );
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::Exited(2),
@@ -1872,7 +1872,7 @@ fn an_sh_call_runs_as_the_dollar_line_afkd_fmt_writes_for_it() {
 fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
     // Passing a result on, returning it or storing it is a use (§7.9): the receiver
     // decides what its failure means.
-    let procs = "report :: proc(r: afkd.Process_Result) {\n  $ echo report: #{r.code} #{r.error}\n}\n\ncheck :: proc(r: afkd.Process_Result) -> bool {\n  if !r.ok {\n    $ notify \"tests failed: #{r.error}\"\n  }\n  return r.ok\n}\n\nlint :: proc() -> (int, afkd.Process_Result) {\n  return 1, sh(\"cargo clippy -- -D warnings\")\n}\n";
+    let procs = "report :: proc(r: Process_Result) {\n  $ echo report: #{r.code} #{r.error}\n}\n\ncheck :: proc(r: Process_Result) -> bool {\n  if !r.ok {\n    $ notify \"tests failed: #{r.error}\"\n  }\n  return r.ok\n}\n\nlint :: proc() -> (int, Process_Result) {\n  return 1, sh(\"cargo clippy -- -D warnings\")\n}\n";
     let h = Harness::new(
         "report(sh(\"false\"))\npassed := check(sh(\"cargo test\", timeout=30m))\nn, r := lint()\n$ echo #{passed} #{n} #{r.code}",
         procs,
@@ -1892,7 +1892,7 @@ fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
 
     let stored = Harness::new(
         "rs := [ sh(\"false\") ]\nran := Ran{ result: sh(\"make lint\") }\nby := { lint: sh(\"make lint\") }\nl := by.lint\nif l != nil {\n  $ echo #{rs[0].code} #{ran.result.error} #{l.ok}\n}",
-        "Ran :: struct { result: afkd.Process_Result }\n",
+        "Ran :: struct { result: Process_Result }\n",
     );
     for code in [1, 2, 2] {
         stored.commands.push_shell(exited(code));
@@ -1902,7 +1902,7 @@ fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
 
     // A proc that returns a result is a fallible call: on its own line its returned
     // failure fails the run, as `sh` does; dropped with `_ =`, it does not.
-    let keep = "keep :: proc(r: afkd.Process_Result) -> afkd.Process_Result {\n  return r\n}\n";
+    let keep = "keep :: proc(r: Process_Result) -> Process_Result {\n  return r\n}\n";
     let bare = Harness::new("keep(sh(\"make lint\"))\n$ echo next", keep);
     bare.commands.push_shell(exited(1));
     assert_eq!(
@@ -1917,6 +1917,28 @@ fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
     dropped.commands.push_shell(exited(1));
     assert_eq!(dropped.run(), Signal::Proceed);
     assert_eq!(dropped.commands.seen(), ["echo next"]);
+
+    // So is a proc that returns a package's error: a non-nil one fails the run on its own
+    // line with the failure of the call it came from; assigned, it does not.
+    let make = "make :: proc(p: string) -> fs.Error? {\n  return fs.make_dir(p)\n}\n";
+    let bare = Harness::new("make(\"logs/今日 ✓\")\n$ echo next", make);
+    assert_eq!(
+        bare.run(),
+        bare.fault("make(", "could not create logs/今日 ✓: parent missing")
+    );
+    assert!(
+        bare.commands.seen().is_empty(),
+        "the next line must not run"
+    );
+    let assigned = Harness::new(
+        "err := make(\"logs/今日 ✓\")\nif err != nil {\n  $ echo #{err.path}\n}\n$ echo next",
+        make,
+    );
+    assert_eq!(assigned.run(), Signal::Proceed);
+    assert_eq!(
+        assigned.commands.seen(),
+        ["echo 'logs/今日 ✓'", "echo next"]
+    );
 }
 
 #[test]
@@ -3309,14 +3331,19 @@ fn fs_read_reads_a_file_against_the_current_directory() {
 #[test]
 fn fs_read_destructured_hands_back_its_error() {
     let h = Harness::new(
-        "text, err := fs.read(\"gone.md\")\nif err != nil {\n    text = \"no notes\"\n}\nt2, e2 := fs.read(\"notes ünï.md\")\nt3, _ := (fs.read(\"gone.md\"))\na, y := fs.read(\"notes ünï.md\")\na, y = fs.read(\"gone.md\")\n_ = fs.read(\"gone.md\")\n$ printf %s #{text} #{err ?? \"none\"} #{t2} #{e2 ?? \"none\"} [#{t3}] [#{a}] #{y ?? \"none\"}",
+        "text, err := fs.read(\"gone.md\")\nreason := \"none\"\nif err != nil {\n    text = \"no notes\"\n    reason = \"#{err.message} at #{err.path}\"\n}\nt2, e2 := fs.read(\"notes ünï.md\")\nt3, _ := (fs.read(\"gone.md\"))\na, y := fs.read(\"notes ünï.md\")\na, y = fs.read(\"/srv/ノート/gone ✓.md\")\n_ = fs.read(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} #{e2 == nil} [#{t3}] [#{a}] #{y == nil}\nif y != nil {\n    $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
     assert_eq!(h.run(), Signal::Proceed);
+    // The error's path is the one the call was given, relative or not; its message the
+    // bare reason.
     assert_eq!(
         h.commands.seen(),
-        ["printf %s 'no notes' 'no such file' 'line one\nünï 日本 it'\\''s\n' 'none' [''] [''] 'no such file'"]
+        [
+            "printf %s 'no notes' 'no such file at gone.md' 'line one\nünï 日本 it'\\''s\n' 'true' [''] [''] 'false'",
+            "printf %s '/srv/ノート/gone ✓.md' 'no such file'",
+        ]
     );
 }
 
@@ -3341,7 +3368,9 @@ fn fs_read_alone_still_fails_the_run() {
 
     // The reason a destructuring hands back is the one the single form fails with.
     let destructured = Harness::new(
-        &format!("_, err := fs.read(\"{GONE}\")\n$ printf %s #{{err ?? \"none\"}}"),
+        &format!(
+            "_, err := fs.read(\"{GONE}\")\nif err != nil {{\n    $ printf %s #{{err.message}}\n}}"
+        ),
         "",
     );
     assert_eq!(destructured.run(), Signal::Proceed);
@@ -3403,7 +3432,7 @@ fn fs_exists_answers_for_anything() {
 #[test]
 fn fs_make_dir_makes_a_directory() {
     let h = Harness::new(
-        "a := fs.make_dir(\"out/ünï 日本\", parents=true)\nb := fs.make_dir(\"logs/today\")\n$ echo #{a.ok} #{b.ok} #{b.error}\nfs.make_dir(\"logs/today\")\n$ echo never",
+        "a := fs.make_dir(\"out/ünï 日本\", parents=true)\nb := fs.make_dir(\"logs/today\")\nif b != nil {\n    $ echo #{a == nil} #{b.path} #{b.message}\n}\nfs.make_dir(\"logs/today\")\n$ echo never",
         "",
     );
     assert_eq!(
@@ -3415,7 +3444,7 @@ fn fs_make_dir_makes_a_directory() {
     );
     assert_eq!(
         h.commands.seen(),
-        ["echo 'true' 'false' 'could not create logs/today: parent missing'"]
+        ["echo 'true' 'logs/today' 'could not create logs/today: parent missing'"]
     );
     assert!(h.fs.is_dir(Path::new("/work/out/ünï 日本")));
     assert_eq!(h.opened()[0].2, NodeKind::Fs);
@@ -3426,14 +3455,17 @@ fn fs_make_dir_makes_a_directory() {
 #[test]
 fn fs_remove_file_removes_a_file() {
     let h = Harness::new(
-        "a := fs.remove_file(\"gone.txt\")\nb := fs.remove_file(\"gone.txt\", force=true)\nc := fs.remove_file(\"notes ünï.txt\")\nd := fs.remove_file(\"web\", force=true)\n$ echo #{a.ok} #{a.error} #{b.ok} #{c.ok} #{d.ok} #{d.error}",
+        "a := fs.remove_file(\"gone.txt\")\nb := fs.remove_file(\"gone.txt\", force=true)\nc := fs.remove_file(\"notes ünï.txt\")\nd := fs.remove_file(\"web\", force=true)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil}\nif a != nil && d != nil {\n    $ echo #{a.path} #{a.message} #{d.path} #{d.message}\n}",
         "",
     );
     tree(&h);
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' 'file not found: gone.txt' 'true' 'true' 'false' 'not a file: web'"]
+        [
+            "echo 'false' 'true' 'true' 'false'",
+            "echo 'gone.txt' 'file not found: gone.txt' 'web' 'not a file: web'",
+        ]
     );
     assert_eq!(
         h.fs.deleted(),
@@ -3448,14 +3480,17 @@ fn fs_remove_file_removes_a_file() {
 #[test]
 fn fs_remove_dir_removes_a_directory() {
     let h = Harness::new(
-        "a := fs.remove_dir(\"web\")\nb := fs.remove_dir(\"web\", recursive=true)\nc := fs.remove_dir(\"web\")\nd := fs.remove_dir(\"web\", force=true)\n$ echo #{a.ok} #{a.error} #{b.ok} #{c.error} #{d.ok} #{fs.exists(\"web/index.html\")}",
+        "a := fs.remove_dir(\"web\")\nb := fs.remove_dir(\"web\", recursive=true)\nc := fs.remove_dir(\"web\")\nd := fs.remove_dir(\"web\", force=true)\n$ echo #{a == nil} #{b == nil} #{c == nil} #{d == nil} #{fs.exists(\"web/index.html\")}\nif a != nil && c != nil {\n    $ echo #{a.message} #{c.path} #{c.message}\n}",
         "",
     );
     tree(&h);
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' 'could not delete web: directory not empty' 'true' 'directory not found: web' 'true' 'false'"]
+        [
+            "echo 'false' 'true' 'false' 'true' 'false'",
+            "echo 'could not delete web: directory not empty' 'web' 'directory not found: web'",
+        ]
     );
 }
 
@@ -3551,20 +3586,20 @@ fn answered(h: &Harness, outcome: LifecycleOutcome) -> (Signal, ServiceControl, 
 
 #[test]
 fn daemon_start_starts_another_service_and_waits() {
-    let h = Harness::new("r := daemon.start(web)\n$ echo #{r.ok} #{r.error}", WEB);
+    let h = Harness::new("r := daemon.start(web)\n$ echo #{r == nil}", WEB);
     let (signal, command, scope) = answered(&h, LifecycleOutcome::Completed);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Start { name, recipe: None } if name == "web"));
     // A named service is its whole family.
     assert_eq!(scope, ControlScope::Family);
-    assert_eq!(h.commands.seen(), ["echo 'true' ''"]);
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
     assert_eq!(h.closed("daemon.start web").0, NodeStatus::Ok);
     assert_eq!(h.opened()[0].2, NodeKind::Lifecycle);
 }
 
 #[test]
 fn daemon_restart_restarts_another_service_and_waits() {
-    let h = Harness::new("r := daemon.restart(web)\n$ echo #{r.ok}", WEB);
+    let h = Harness::new("r := daemon.restart(web)\n$ echo #{r == nil}", WEB);
     let (signal, command, _) = answered(&h, LifecycleOutcome::NoOp);
     assert_eq!(signal, Signal::Proceed);
     assert!(matches!(command, ServiceControl::Restart { name } if name == "web"));
@@ -3575,7 +3610,7 @@ fn daemon_restart_restarts_another_service_and_waits() {
 #[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
-        "r := daemon.stop(web, wait=true, timeout=30s)\n$ echo #{r.ok} #{r.error}\ndaemon.stop(web, wait=true, timeout=30s)\n$ echo never",
+        "r := daemon.stop(web, wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.stop(web, wait=true, timeout=30s)\n$ echo never",
         WEB,
     );
     h.clock = SteppingClock::new([Tick::Elapsed, Tick::Elapsed], Duration::ZERO);
@@ -3584,7 +3619,7 @@ fn daemon_stop_that_times_out_is_a_failed_result() {
         h.run_over(&h.commands, &ctx),
         h.fault("    daemon.stop", "daemon.stop web: timed out after 30s")
     );
-    assert_eq!(h.commands.seen(), ["echo 'false' 'timed out after 30s'"]);
+    assert_eq!(h.commands.seen(), ["echo 'web' 'timed out after 30s'"]);
     assert_eq!(
         h.clock.inner.waits(),
         [Duration::from_secs(30), Duration::from_secs(30)]
@@ -3598,7 +3633,7 @@ fn daemon_stop_that_times_out_is_a_failed_result() {
 
 #[test]
 fn daemon_run_without_waiting_sends_and_returns() {
-    let h = Harness::new("r := daemon.run(web, wait=false)\n$ echo #{r.ok}", WEB);
+    let h = Harness::new("r := daemon.run(web, wait=false)\n$ echo #{r == nil}", WEB);
     let (ctx, rx) = h.controlled();
     assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
@@ -3633,7 +3668,7 @@ impl CommandRunner for WatchesControl {
 
 #[test]
 fn daemon_on_self_is_deferred_until_the_slot_ends() {
-    let h = Harness::new("r := daemon.stop(self)\n$ echo after #{r.ok}", "");
+    let h = Harness::new("r := daemon.stop(self)\n$ echo after #{r == nil}", "");
     let (ctx, rx) = h.controlled();
     let commands = WatchesControl {
         rx: Mutex::new(rx),
@@ -3682,7 +3717,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
 
 #[test]
 fn daemon_reload_asks_for_a_reload() {
-    let h = Harness::new("r := daemon.reload()\n$ echo #{r.ok}", "");
+    let h = Harness::new("r := daemon.reload()\n$ echo #{r == nil}", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert!(h.reporter.saw("reload_requested:site"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
@@ -3692,7 +3727,7 @@ fn daemon_reload_asks_for_a_reload() {
 
 #[test]
 fn daemon_quit_asks_to_quit() {
-    let h = Harness::new("r := daemon.quit()\n$ echo #{r.ok}", "");
+    let h = Harness::new("r := daemon.quit()\n$ echo #{r == nil}", "");
     assert_eq!(h.run(), Signal::Proceed);
     assert!(h.reporter.saw("quit_requested:site"));
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
@@ -3704,7 +3739,7 @@ const HEAVY: &str = "\nheavy :: queue {\n  slots 3\n}\n";
 #[test]
 fn daemon_set_slots_sets_a_lanes_slots() {
     let h = Harness::new(
-        "daemon.set_slots(heavy, 1)\ndaemon.set_slots(heavy, 0)\nn := 40\nr := daemon.set_slots(heavy, n)\nm := -1\nq := daemon.set_slots(heavy, m)\n$ echo #{r.ok} #{r.error} #{q.error}\ndaemon.set_slots(heavy, n)\n$ echo never",
+        "daemon.set_slots(heavy, 1)\ndaemon.set_slots(heavy, 0)\nn := 40\nr := daemon.set_slots(heavy, n)\nm := -1\nq := daemon.set_slots(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\ndaemon.set_slots(heavy, n)\n$ echo never",
         HEAVY,
     );
     assert_eq!(
@@ -3716,7 +3751,7 @@ fn daemon_set_slots_sets_a_lanes_slots() {
     );
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' 'slots must be 0 to 32, not 40' 'slots must be 0 to 32, not -1'"]
+        ["echo [''] 'slots must be 0 to 32, not 40' 'slots must be 0 to 32, not -1'"]
     );
     let requested: Vec<String> = h
         .reporter
@@ -3737,7 +3772,7 @@ fn daemon_set_slots_sets_a_lanes_slots() {
 #[test]
 fn daemon_reset_slots_restores_the_declared_slots() {
     let h = Harness::new(
-        "daemon.set_slots(heavy, 1)\nr := daemon.reset_slots(heavy)\n$ echo #{r.ok}",
+        "daemon.set_slots(heavy, 1)\nr := daemon.reset_slots(heavy)\n$ echo #{r == nil}",
         HEAVY,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -3746,7 +3781,7 @@ fn daemon_reset_slots_restores_the_declared_slots() {
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := daemon.reset_slots(heavy)\n$ echo #{r.ok} #{r.error}\ndaemon.reset_slots(heavy)",
+        "r := daemon.reset_slots(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\ndaemon.reset_slots(heavy)",
         HEAVY,
     );
     h.queues.clear();
@@ -3759,7 +3794,7 @@ fn daemon_reset_slots_restores_the_declared_slots() {
     );
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' 'no queue heavy is declared'"]
+        ["echo [''] 'no queue heavy is declared'"]
     );
     assert!(!h.reporter.saw("queue_parallelism_requested"));
 }
@@ -3931,8 +3966,8 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
     kanban.move_to("In Progress — 進行中 ✓", at=.top)
     kanban.add_member(kanban.me)
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
-    if !r.ok {
-      $ echo #{r.error} #{r.duration}
+    if r != nil {
+      $ echo #{r.message}
     }
   }"#,
         ),
@@ -3968,10 +4003,10 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
             ),
         ]
     );
-    // A failed action the code reads is a result, and fails nothing.
+    // A failed action the code reads is an error, and fails nothing.
     assert_eq!(
         h.commands.seen(),
-        ["echo 'board is read-only — 読み取り専用' '1500ms'"]
+        ["echo 'board is read-only — 読み取り専用'"]
     );
 }
 
@@ -4067,8 +4102,8 @@ fn an_unused_failed_action_fails_the_hook_naming_it() {
 #[test]
 fn what_the_plugin_cannot_take_fails_the_hook() {
     // The manifest declares `frobnicate`, which the running plugin refuses; and a value
-    // the checker leaves open, here what the withable `lock` returns when called outside
-    // `with`, can be one no plugin takes.
+    // the checker leaves open, here the error the withable `lock` returns when called
+    // outside `with` and refused, can be one no plugin takes.
     let h = Harness::files(&[(
         "daemon.afkd",
         &kanban(
@@ -4076,7 +4111,7 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
             "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    r := kanban.lock()\n    kanban.comment(r)\n  }",
         ),
     )]);
-    let plugin = Arc::new(RecordingActions::default());
+    let plugin = RecordingActions::refusing("lock", "the board is held — 保持中");
     let ctx = h.ctx().with_actions(ActionHandle::new(plugin.clone()));
     assert_eq!(
         h.run_hook("on_claim", &ctx),
@@ -4086,7 +4121,7 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
         h.run_hook("on_done", &ctx),
         h.fault(
             "kanban.comment",
-            "@test/kanban.comment: a call's result is not a value a plugin takes"
+            "@test/kanban.comment: an error is not a value a plugin takes"
         )
     );
     let calls: Vec<String> = plugin.calls().into_iter().map(|c| c.1).collect();
@@ -4258,7 +4293,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 }
 
 #[test]
-fn a_failed_per_call_action_is_a_result_and_unused_fails_the_run() {
+fn a_failed_per_call_action_is_an_error_and_unused_fails_the_run() {
     let h = Harness::files(&[(
         "daemon.afkd",
         r#"
@@ -4268,7 +4303,9 @@ import "@test/kanban"
 site :: service(manual) {
   on_run(run: afkd.Run) {
     r := kanban.note("read ✓")
-    $ echo #{r.ok} #{r.error} #{r.duration}
+    if r != nil {
+      $ echo #{r.message}
+    }
     kanban.note("unread ✓")
     $ echo after
   }
@@ -4288,9 +4325,79 @@ site :: service(manual) {
     );
     assert_eq!(
         h.commands.seen(),
-        ["echo 'false' 'the board is archived — 保管済み' '250ms'"]
+        ["echo 'the board is archived — 保管済み'"]
     );
     assert_eq!(h.per_calls().len(), 2);
+}
+
+#[test]
+fn package_errors_run_as_the_card_writes_them() {
+    let h = Harness::files(&[(
+        "daemon.afkd",
+        r#"
+
+import "@test/kanban"
+
+NOTES :: "notes/今日 — draft.md"
+
+heavy :: queue {
+  slots 3
+}
+
+Tried :: struct {
+  moved: kanban.Error?,
+  made: fs.Error?,
+}
+
+make :: proc(p: string) -> fs.Error? {
+  return fs.make_dir(p, parents=true)
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    err := fs.make_dir("cache ünï", parents=true)
+    if err != nil {
+      fail "cannot make cache: #{err.message} at #{err.path}"
+    }
+    text, read_err := fs.read(NOTES)
+    if read_err != nil {
+      $ echo no notes: #{read_err.message} #{read_err.path}
+    }
+    move_err := kanban.move_to("Review — 着地")
+    if move_err != nil {
+      $ echo cannot move: #{move_err.message}
+    }
+    slots := 40
+    slots_err := daemon.set_slots(heavy, slots)
+    if slots_err != nil {
+      $ echo [#{slots_err.service}] #{slots_err.message}
+    }
+    tried := Tried{ moved: move_err, made: make("out/日本 ✓") }
+    reload_err := daemon.reload()
+    $ echo #{err == nil} [#{text}] #{tried.moved == nil} #{tried.made == nil} #{reload_err == nil}
+    kanban.note("landed ✓")
+  }
+}
+"#,
+    )])
+    .with_plugin_calls(RecordingCalls::refusing(
+        "move_to",
+        "board is read-only — 読み取り専用",
+    ));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo no notes: 'no such file' 'notes/今日 — draft.md'",
+            "echo cannot move: 'board is read-only — 読み取り専用'",
+            "echo [''] 'slots must be 0 to 32, not 40'",
+            "echo 'true' [''] 'false' 'true' 'true'",
+        ]
+    );
+    assert!(h.fs.is_dir(Path::new("/work/cache ünï")));
+    assert!(h.fs.is_dir(Path::new("/work/out/日本 ✓")));
+    let called: Vec<String> = h.per_calls().into_iter().map(|c| c.1).collect();
+    assert_eq!(called, ["move_to", "note"]);
 }
 
 #[test]

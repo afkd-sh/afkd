@@ -40,7 +40,10 @@ upkeep :: service(manual) {{
     daemon.reset_slots(heavy)
     q := daemon.reload()
     daemon.quit()
-    $ echo "#{{r.ok}} in #{{r.duration}} — 再起動: #{{q.error}}"
+    $ echo "#{{r == nil}} — 再起動: #{{q == nil}}"
+    if q != nil {{
+      $ echo "#{{q.message}} #{{q.service}}"
+    }}
   }}
 }}
 "##

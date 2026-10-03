@@ -1,6 +1,6 @@
 //! The std namespaces (lang-v2 §14.2-§14.5) and `sleep`, `float` and `int` (§14.1): each
-//! over the seam or the v1 step that already does the same, its outcome a value, an
-//! `afkd.Result` or an `afkd.Process_Result`.
+//! over the seam or the v1 step that already does the same, its outcome a value, `nil` or
+//! a package's error, or a `Process_Result`.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,8 +15,8 @@ use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::Float;
 
 use super::frame::Frame;
-use super::value::{shell_quote, CallResult, Val};
-use super::{expected, ms, spelled, Evaluator, Fault, SelfAction};
+use super::value::{shell_quote, CallError, CallResult, Val};
+use super::{expected, spelled, Evaluator, Fault, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
 use crate::control::LifecycleOutcome;
@@ -35,10 +35,12 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Result<String, Unread>, Fault> {
         let [path] = self.bind(frame, args, ["path"], ctx)?;
-        let path = ctx.resolve_path(&string(frame, path, "fs.read's path")?);
+        let given = string(frame, path, "fs.read's path")?;
+        let path = ctx.resolve_path(&given);
         Ok(self.seams.fs.read(&path).map_err(|err| Unread {
             reason: read_reason(&err),
             path,
+            given,
         }))
     }
 
@@ -64,13 +66,10 @@ impl Evaluator<'_, '_> {
                 }),
                 [other] => Err(frame.fault(expected_opt("int's argument", "a float", other))),
             },
-            (Some("fs"), "read") => {
-                self.fs_read(frame, args, ctx)?
-                    .map(Val::Str)
-                    .map_err(|Unread { path, reason }| {
-                        frame.fault(format!("fs.read: cannot read {}: {reason}", path.display()))
-                    })
-            }
+            (Some("fs"), "read") => self
+                .fs_read(frame, args, ctx)?
+                .map(Val::Str)
+                .map_err(|unread| frame.fault(unread.failure())),
             (Some("fs"), "is_file" | "is_dir" | "exists") => {
                 let [path] = self.bind(frame, args, ["path"], ctx)?;
                 let path = ctx.resolve_path(&string(frame, path, "the path")?);
@@ -83,31 +82,34 @@ impl Evaluator<'_, '_> {
             }
             (Some("fs"), "make_dir") => {
                 let [path, parents] = self.bind(frame, args, ["path", "parents"], ctx)?;
+                let path = string(frame, path, "the path")?;
                 let step = Step::CreateDir {
-                    path: string(frame, path, "the path")?,
+                    path: path.clone(),
                     props: props(&[("create_parents", flag(frame, parents, "parents")?)]),
                 };
-                Ok(self.stepped(&step, ctx))
+                Ok(fs_error(path, self.stepped(&step, ctx)))
             }
             (Some("fs"), "remove_file") => {
                 let [path, force] = self.bind(frame, args, ["path", "force"], ctx)?;
+                let path = string(frame, path, "the path")?;
                 let step = Step::DeleteFile {
-                    path: string(frame, path, "the path")?,
+                    path: path.clone(),
                     props: props(&[("force", flag(frame, force, "force")?)]),
                 };
-                Ok(self.stepped(&step, ctx))
+                Ok(fs_error(path, self.stepped(&step, ctx)))
             }
             (Some("fs"), "remove_dir") => {
                 let [path, recursive, force] =
                     self.bind(frame, args, ["path", "recursive", "force"], ctx)?;
+                let path = string(frame, path, "the path")?;
                 let step = Step::DeleteDir {
-                    path: string(frame, path, "the path")?,
+                    path: path.clone(),
                     props: props(&[
                         ("recurse", flag(frame, recursive, "recursive")?),
                         ("force", flag(frame, force, "force")?),
                     ]),
                 };
-                Ok(self.stepped(&step, ctx))
+                Ok(fs_error(path, self.stepped(&step, ctx)))
             }
             (Some("daemon"), "start") => {
                 self.service_action(frame, LifecycleAction::Start, name, args, ctx)
@@ -123,11 +125,13 @@ impl Evaluator<'_, '_> {
             }
             (Some("daemon"), "reload") => {
                 self.bind(frame, args, [], ctx)?;
-                Ok(self.stepped(&Step::AfkdReload { line: frame.line }, ctx))
+                let fault = self.stepped(&Step::AfkdReload { line: frame.line }, ctx);
+                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault.clone(), fault)))
             }
             (Some("daemon"), "quit") => {
                 self.bind(frame, args, [], ctx)?;
-                Ok(self.stepped(&Step::AfkdQuit { line: frame.line }, ctx))
+                let fault = self.stepped(&Step::AfkdQuit { line: frame.line }, ctx);
+                Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault.clone(), fault)))
             }
             (Some("daemon"), "set_slots") => {
                 let [queue, slots] = self.bind(frame, args, ["q", "slots"], ctx)?;
@@ -147,10 +151,10 @@ impl Evaluator<'_, '_> {
                         let slots = i64::try_from(declared.parallelism).unwrap_or(i64::MAX);
                         self.set_slots("daemon.reset_slots", queue, slots, frame, ctx)
                     }
-                    None => failed(
-                        "daemon.reset_slots",
-                        format!("no queue {queue} is declared"),
-                    ),
+                    None => {
+                        let error = format!("no queue {queue} is declared");
+                        daemon_error("", format!("daemon.reset_slots: {error}"), error)
+                    }
                 })
             }
             (Some("git"), "fetch") => {
@@ -262,7 +266,7 @@ impl Evaluator<'_, '_> {
                 command: control_of(action, name),
                 family,
             });
-            return Ok(done(Duration::ZERO));
+            return Ok(Val::Nil);
         }
         let id = ctx
             .trace
@@ -286,14 +290,11 @@ impl Evaluator<'_, '_> {
         ctx.trace
             .closed(id, status, super::millis(elapsed), None, None, None, None);
         if !timed_out {
-            return Ok(done(elapsed));
+            return Ok(Val::Nil);
         }
         let error = format!("timed out after {}", spelled(timeout.unwrap_or_default()));
-        Ok(Val::Result(Box::new(CallResult {
-            failure: format!("daemon.{verb} {name}: {error}"),
-            duration_ms: ms(elapsed),
-            ..not_ok(error)
-        })))
+        let failure = format!("daemon.{verb} {name}: {error}");
+        Ok(daemon_error(&name, failure, error))
     }
 
     /// Sets `queue`'s slots to `slots` through v1's `afkd_queue`, or fails `function`
@@ -311,27 +312,25 @@ impl Evaluator<'_, '_> {
             .filter(|&slots| slots <= MAX_QUEUE_PARALLELISM);
         let Some(parallelism) = parallelism else {
             let error = format!("slots must be 0 to {MAX_QUEUE_PARALLELISM}, not {slots}");
-            return failed(function, error);
+            return daemon_error("", format!("{function}: {error}"), error);
         };
         let step = Step::AfkdQueue {
             queue,
             parallelism,
             line: frame.line,
         };
-        self.stepped(&step, ctx)
+        match self.stepped(&step, ctx) {
+            None => Val::Nil,
+            Some(fault) => daemon_error("", fault.clone(), fault),
+        }
     }
 
-    /// Runs v1's `step` as its own node: an ok `afkd.Result`, or one whose error, and
-    /// unused failure, is the step's fault.
-    fn stepped(&self, step: &Step, ctx: &RunContext) -> Val {
-        let called = self.seams.interp.call(step, ctx);
-        match called.signal {
-            Signal::Proceed | Signal::Break => done(called.elapsed),
-            Signal::Fault(error) => Val::Result(Box::new(CallResult {
-                failure: error.clone(),
-                duration_ms: ms(called.elapsed),
-                ..not_ok(error)
-            })),
+    /// Runs v1's `step` as its own node, which records its time: the step's fault, or
+    /// `None` when it proceeded.
+    fn stepped(&self, step: &Step, ctx: &RunContext) -> Option<String> {
+        match self.seams.interp.call(step, ctx) {
+            Signal::Proceed | Signal::Break => None,
+            Signal::Fault(error) => Some(error),
         }
     }
 
@@ -352,39 +351,23 @@ pub(super) fn captured(cmd: String) -> ShellRequest {
     }
 }
 
-/// An ok `afkd.Result` of a call that took `elapsed` and ran no process.
-fn done(elapsed: Duration) -> Val {
-    Val::Result(Box::new(CallResult {
-        failure: String::new(),
-        ok: true,
-        code: 0,
-        stdout: String::new(),
-        stderr: String::new(),
-        error: String::new(),
-        duration_ms: ms(elapsed),
-    }))
-}
-
-/// A failed `afkd.Result` of `function` that ran nothing, failing the run as
-/// `<function>: <error>` when unused.
-fn failed(function: &str, error: String) -> Val {
-    Val::Result(Box::new(CallResult {
-        failure: format!("{function}: {error}"),
-        ..not_ok(error)
-    }))
-}
-
-/// An `afkd.Result` that failed with `error` and no exit status, in no time.
-fn not_ok(error: String) -> CallResult {
-    CallResult {
-        failure: String::new(),
-        ok: false,
-        code: -1,
-        stdout: String::new(),
-        stderr: String::new(),
-        error,
-        duration_ms: 0,
+/// What an `fs` call on `path`, as the call was given it, returns: `nil`, or the
+/// `fs.Error` of its step's `fault`, which also fails the run when unused.
+fn fs_error(path: String, fault: Option<String>) -> Val {
+    match fault {
+        None => Val::Nil,
+        Some(fault) => Val::Error(Box::new(
+            CallError::new(fault.clone(), fault).with("path", path),
+        )),
     }
+}
+
+/// A `daemon.Error` naming `service` (empty for a call on no service), whose `message`
+/// is `message` and which fails the run with `failure` when unused.
+fn daemon_error(service: &str, failure: String, message: String) -> Val {
+    Val::Error(Box::new(
+        CallError::new(failure, message).with("service", service.to_string()),
+    ))
 }
 
 /// v1 props setting each of `flags` that is on.
@@ -406,8 +389,21 @@ fn props(flags: &[(&str, bool)]) -> SettingsTree {
 /// A file `fs.read` could not read, and why.
 pub(super) struct Unread {
     pub(super) path: PathBuf,
-    /// `fs.read`'s second value (§14.2).
+    /// The `message` of `fs.read`'s second value (§14.2).
     pub(super) reason: String,
+    /// The path as the call gave it: the error's `path`.
+    pub(super) given: String,
+}
+
+impl Unread {
+    /// What the run fails with when the read's error is not taken.
+    pub(super) fn failure(&self) -> String {
+        format!(
+            "fs.read: cannot read {}: {}",
+            self.path.display(),
+            self.reason
+        )
+    }
 }
 
 /// Why a file could not be read, in the language's words: `no such file`, `permission

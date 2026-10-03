@@ -9,8 +9,8 @@ use afkd_lang::ir::{no_expansion, Arg, Callee, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
-use super::value::{binary, unary, CallResult, Val};
-use super::{ms, self_ref, Evaluator, Fault};
+use super::value::{binary, unary, CallError, Val};
+use super::{self_ref, Evaluator, Fault};
 use crate::context::RunContext;
 
 impl Evaluator<'_, '_> {
@@ -122,6 +122,10 @@ impl Evaluator<'_, '_> {
                     "error" => Val::Str(result.error),
                     "duration" => Val::Duration(result.duration_ms),
                     _ => return Err(frame.fault(format!("a call's result has no field {name}"))),
+                },
+                Val::Error(mut error) => match error.fields.remove(name) {
+                    Some(value) => value,
+                    None => return Err(frame.fault(format!("an error has no field {name}"))),
                 },
                 Val::Reply(mut reply) => match name.as_str() {
                     "ok" => Val::Bool(reply.ok),
@@ -246,7 +250,8 @@ impl Evaluator<'_, '_> {
     /// `install.action(args)` (§16.3), sent over the context's trigger child when it
     /// serves `install`, and to a child of its own through the per-call seam otherwise:
     /// each argument evaluated to data, an enum value as its member's name, and the
-    /// plugin's answer an `afkd.Result`, carried with `code` 0 when ok and -1 otherwise.
+    /// plugin's answer `nil` when ok, and otherwise its `<leaf>.Error`, whose `message` is
+    /// the plugin's error.
     fn plugin_action(
         &self,
         frame: &mut Frame,
@@ -272,15 +277,11 @@ impl Evaluator<'_, '_> {
             self.seams.plugin_calls.call(install, action, values, ctx)
         }
         .map_err(|m| frame.fault(m))?;
-        Ok(Val::Result(Box::new(CallResult {
-            failure: format!("{install}.{action}: {}", end.error),
-            ok: end.ok,
-            code: if end.ok { 0 } else { -1 },
-            stdout: String::new(),
-            stderr: String::new(),
-            error: end.error,
-            duration_ms: ms(end.duration),
-        })))
+        if end.ok {
+            return Ok(Val::Nil);
+        }
+        let failure = format!("{install}.{action}: {}", end.error);
+        Ok(Val::Error(Box::new(CallError::new(failure, end.error))))
     }
 
     /// A string's text, each `#{…}` inserted as is (§2.6).

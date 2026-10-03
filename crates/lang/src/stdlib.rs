@@ -1,13 +1,13 @@
 //! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
 //! checker binds calls against them.
 //!
-//! A std function is *fallible* (§7.9) when it returns an `afkd.Result` or
-//! `afkd.Process_Result`, and a reply is only ever a send's; that is read off the return
+//! A std function is *fallible* (§7.9) when it returns a `Process_Result` or a package's
+//! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
 //! type rather than kept here. One function, `fs.read`, hands its failure back as a second
 //! value instead (`error_value`); where one value is expected it gives its first, and a
 //! failure fails the run.
 
-use crate::types::{ParamTy, Presence, SigParam, Signature, Type};
+use crate::types::{ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
 
 /// A type a std signature names, in a form a `static` can hold.
 #[derive(Debug, Clone, Copy)]
@@ -22,7 +22,10 @@ enum StdTy {
     Sandbox,
     Service,
     Queue,
-    Result,
+    /// `fs.Error?`
+    FsError,
+    /// `daemon.Error?`
+    DaemonError,
     ProcessResult,
     Scope,
     /// A list, map or string.
@@ -54,7 +57,8 @@ impl StdTy {
             StdTy::Sandbox => Type::Sandbox,
             StdTy::Service => Type::Service,
             StdTy::Queue => Type::Queue,
-            StdTy::Result => Type::Result,
+            StdTy::FsError => Type::optional(Type::Error(ErrorOf::Fs)),
+            StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
             StdTy::Sized | StdTy::AnyMap | StdTy::Key => Type::Unknown,
@@ -80,7 +84,7 @@ pub(crate) struct StdFn {
     pub(crate) name: &'static str,
     params: &'static [StdParam],
     ret: Option<StdTy>,
-    /// Hands its failure back as a second value, a `string?` that is `nil` on success
+    /// Hands its failure back as a second value, an `fs.Error?` that is `nil` on success
     /// (§14.2's `fs.read`); where one value is expected the call gives its first and a
     /// failure fails the run (§7.9).
     pub(crate) error_value: bool,
@@ -100,7 +104,9 @@ impl StdFn {
                 at: None,
             })
             .collect();
-        let error = self.error_value.then(|| Type::optional(Type::String));
+        let error = self
+            .error_value
+            .then(|| Type::optional(Type::Error(ErrorOf::Fs)));
         Signature {
             params,
             rets: self.ret.map(StdTy::ty).into_iter().chain(error).collect(),
@@ -217,7 +223,7 @@ static FUNCTIONS: &[StdFn] = &[
             pos("path", StdTy::Str),
             named("parents", StdTy::Bool, Presence::Default),
         ],
-        Some(StdTy::Result),
+        Some(StdTy::FsError),
     ),
     fun(
         Some("fs"),
@@ -226,7 +232,7 @@ static FUNCTIONS: &[StdFn] = &[
             pos("path", StdTy::Str),
             named("force", StdTy::Bool, Presence::Default),
         ],
-        Some(StdTy::Result),
+        Some(StdTy::FsError),
     ),
     fun(
         Some("fs"),
@@ -236,32 +242,47 @@ static FUNCTIONS: &[StdFn] = &[
             named("recursive", StdTy::Bool, Presence::Default),
             named("force", StdTy::Bool, Presence::Default),
         ],
-        Some(StdTy::Result),
+        Some(StdTy::FsError),
     ),
     // §14.3
-    fun(Some("daemon"), "start", SERVICE_ACTION, Some(StdTy::Result)),
-    fun(Some("daemon"), "stop", SERVICE_ACTION, Some(StdTy::Result)),
+    fun(
+        Some("daemon"),
+        "start",
+        SERVICE_ACTION,
+        Some(StdTy::DaemonError),
+    ),
+    fun(
+        Some("daemon"),
+        "stop",
+        SERVICE_ACTION,
+        Some(StdTy::DaemonError),
+    ),
     fun(
         Some("daemon"),
         "restart",
         SERVICE_ACTION,
-        Some(StdTy::Result),
+        Some(StdTy::DaemonError),
     ),
-    fun(Some("daemon"), "run", SERVICE_ACTION, Some(StdTy::Result)),
+    fun(
+        Some("daemon"),
+        "run",
+        SERVICE_ACTION,
+        Some(StdTy::DaemonError),
+    ),
     // §14.4
-    fun(Some("daemon"), "reload", &[], Some(StdTy::Result)),
-    fun(Some("daemon"), "quit", &[], Some(StdTy::Result)),
+    fun(Some("daemon"), "reload", &[], Some(StdTy::DaemonError)),
+    fun(Some("daemon"), "quit", &[], Some(StdTy::DaemonError)),
     fun(
         Some("daemon"),
         "set_slots",
         &[pos("q", StdTy::Queue), pos("slots", StdTy::Int)],
-        Some(StdTy::Result),
+        Some(StdTy::DaemonError),
     ),
     fun(
         Some("daemon"),
         "reset_slots",
         &[pos("q", StdTy::Queue)],
-        Some(StdTy::Result),
+        Some(StdTy::DaemonError),
     ),
     // §14.5
     fun(
@@ -376,7 +397,12 @@ mod tests {
     #[test]
     fn fs_read_alone_hands_back_its_error() {
         let read = lookup(Some("fs"), "read").unwrap().signature();
-        assert_eq!(read.rets, [Type::String, Type::optional(Type::String)]);
+        let fs_error = Type::optional(Type::Error(ErrorOf::Fs));
+        assert_eq!(read.rets, [Type::String, fs_error.clone()]);
+        let remove_dir = lookup(Some("fs"), "remove_dir").unwrap().signature();
+        assert_eq!(remove_dir.rets, [fs_error]);
+        let reload = lookup(Some("daemon"), "reload").unwrap().signature();
+        assert_eq!(reload.rets, [Type::optional(Type::Error(ErrorOf::Daemon))]);
         let erring: Vec<_> = FUNCTIONS
             .iter()
             .filter(|f| f.error_value)

@@ -747,7 +747,7 @@ pub enum ExprKind {
         prompt: Box<Expr>,
     },
     /// A `$` command as a value (lang-v2 §7.11): the whole right side of a `:=`, `=`
-    /// or `return`; an `afkd.Process_Result`.
+    /// or `return`; a `Process_Result`.
     Shell(StrLit),
     /// Stands in for what could not be parsed; the error is already reported.
     Error,

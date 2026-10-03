@@ -84,7 +84,7 @@ apps/exprs.afkd:13:8: error: cannot compare int with string
   k := n == name
        ^^^^^^^^^
   hint: compare values of one type
-apps/exprs.afkd:14:8: error: afkd.Process_Result values cannot be compared
+apps/exprs.afkd:14:8: error: Process_Result values cannot be compared
   l := sh("true") == sh("false")
        ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: compare their fields one by one
@@ -260,7 +260,7 @@ check :: proc(name: string, xs: list[string]) {
         dir.path(),
         &[],
         &[],
-        r#"apps/conds.afkd:6:6: error: a condition is a bool, found afkd.Process_Result
+        r#"apps/conds.afkd:6:6: error: a condition is a bool, found Process_Result
   if sh("cargo test") { return }
      ^^^^^^^^^^^^^^^^
   hint: test whether it succeeded: sh("cargo test").ok
@@ -499,7 +499,7 @@ apps/interp.afkd:10:12: error: cannot interpolate a list[string]
   $ echo #{repos}
            ^^^^^
   hint: #{…} takes a string, int, duration or bool
-apps/interp.afkd:12:27: error: cannot interpolate an afkd.Process_Result
+apps/interp.afkd:12:27: error: cannot interpolate a Process_Result
   builder <- "summarise #{r} and #{ports}"
                           ^
   hint: #{…} takes a string, int, duration or bool
@@ -602,7 +602,7 @@ ask :: proc(a: afkd.Agent, prompt: string, m: map[string]) -> string {
         dir.path(),
         &[],
         &[],
-        r#"apps/fields.afkd:10:24: error: afkd.Process_Result has no field "exit"
+        r#"apps/fields.afkd:10:24: error: Process_Result has no field "exit"
     code := r.code + r.exit
                        ^^^^
   hint: its fields are ok, code, stdout, stderr, error and duration

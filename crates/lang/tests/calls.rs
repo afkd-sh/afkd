@@ -283,7 +283,7 @@ apps/std.afkd:40:12: error: plugin kanban has no action "archive"
 #[test]
 fn a_plugin_action_binds_against_its_manifest() {
     // `@test/kanban` declares `move_to(card: kanban.Card, list: string, ~at: top|bottom = top)`
-    // and `comment(card: kanban.Card, text: string)`, each returning an afkd.Result; an
+    // and `comment(card: kanban.Card, text: string)`, each returning a kanban.Error?, nil when it worked; an
     // action it does not declare is an error. `at` is an enum of its words, written `.top`.
     let dir = config_dir(&[(
         "daemon.afkd",
@@ -307,7 +307,7 @@ develop :: service(kanban) {
     kanban.move_to(card, "x", at=tpo)
     kanban.move_to(card, list="x")
     r := kanban.comment(card, "landed ✓\nsecond line `$(id)`")
-    $ echo #{r.ok} #{r.code}
+    $ echo #{r == nil} #{r.message}
   }
   on_run(run: afkd.Run, card: kanban.Card) {
     $ make
@@ -374,11 +374,10 @@ daemon.afkd:19:26: error: list is positional
     kanban.move_to(card, list="x")
                          ^^^^
   hint: pass it without the name: "x"
-daemon.afkd:21:24: error: afkd.Result has no field "code"
-    $ echo #{r.ok} #{r.code}
-                       ^^^^
-  note: code is a field of afkd.Process_Result, which sh and git.fetch return
-  hint: its fields are ok, error and duration
+daemon.afkd:21:26: error: cannot read .message of a kanban.Error?, which may be nil
+    $ echo #{r == nil} #{r.message}
+                         ^^^^^^^^^
+  hint: check it first: if r != nil { … r.message … }
 daemon.afkd:31:20: error: expected kanban.Card, found kanban.Pull_Request
     kanban.move_to(pr, "Review — 査読")
                    ^^

@@ -721,12 +721,6 @@ fn prompt_token(prompt: &Prompt) -> String {
     }
 }
 
-/// How a step [`Interpreter::call`] ran for v2 code ended, and its span.
-pub(crate) struct Called {
-    pub(crate) signal: Signal,
-    pub(crate) elapsed: Duration,
-}
-
 /// How an agent a `run_agent` step named ended, for a v2 reply (lang-v2 §9.3).
 pub(crate) enum AgentEnd {
     /// The worker was never handed the task, and why: an unknown agent, or a prompt
@@ -1013,13 +1007,10 @@ impl<'a> Interpreter<'a> {
 
     /// Runs one step for v2 code, bracketed as [`Self::step_flow`] brackets it but not
     /// late-bound: the evaluator hands over values it already resolved, and text that
-    /// holds `@{run:` literally stays literal.
-    pub(crate) fn call(&self, step: &Step, ctx: &RunContext) -> Called {
-        let (flow, elapsed) = self.traced(step, ctx, |ctx| self.step_flow_inner(step, ctx));
-        Called {
-            signal: flow.signal,
-            elapsed,
-        }
+    /// holds `@{run:` literally stays literal. How it ended; its node records its time.
+    pub(crate) fn call(&self, step: &Step, ctx: &RunContext) -> Signal {
+        let (flow, _) = self.traced(step, ctx, |ctx| self.step_flow_inner(step, ctx));
+        flow.signal
     }
 
     /// Sends `prompt` to the agent named `agent` for v2 code (lang-v2 §9.3): a

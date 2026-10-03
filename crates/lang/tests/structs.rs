@@ -529,7 +529,7 @@ fn a_type_name_is_a_struct_or_an_error() {
 import "shared"
 
 Repo :: struct { path: string }
-Wrap :: struct { result: afkd.Result, scopes: map[afkd.Scope] }
+Wrap :: struct { result: fs.Error?, scopes: map[afkd.Scope] }
 
 a :: proc(x: decimal) { }
 b :: proc(x: strng) { }
@@ -553,14 +553,14 @@ site :: service(daily) {
         dir.path(),
         &[],
         &[],
-        r##"daemon.afkd:5:51: error: afkd.Scope cannot be a struct field's type
-Wrap :: struct { result: afkd.Result, scopes: map[afkd.Scope] }
-                                                  ^^^^^^^^^^
+        r##"daemon.afkd:5:49: error: afkd.Scope cannot be a struct field's type
+Wrap :: struct { result: fs.Error?, scopes: map[afkd.Scope] }
+                                                ^^^^^^^^^^
   hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 daemon.afkd:7:14: error: unknown type "decimal"
 a :: proc(x: decimal) { }
              ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, Process_Result, and qualified types: afkd types such as afkd.Agent, a package's error such as fs.Error, and a plugin's handle types such as kanban.Card
 daemon.afkd:8:14: error: unknown type "strng"
 b :: proc(x: strng) { }
              ^^^^^
@@ -588,11 +588,11 @@ G :: int{ x: 1 }
 daemon.afkd:19:15: error: unknown type "decimal"
   on_run(run: decimal) { }
               ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: afkd types such as afkd.Agent, and a plugin's handle types such as kanban.Card
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, Process_Result, and qualified types: afkd types such as afkd.Agent, a package's error such as fs.Error, and a plugin's handle types such as kanban.Card
 daemon.afkd:15:6: error: an afkd.Run cannot be built from a literal
 H :: afkd.Run{ id: "r-1" }
      ^^^^^^^^^^^^^^^^^^^^^
-  hint: afkd values come from slot parameters, calls and sends
+  hint: built-in values come from slot parameters, calls and sends
 "##,
     );
 }

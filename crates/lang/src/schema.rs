@@ -344,7 +344,7 @@ pub struct PluginSchema {
     pub workers: BTreeMap<String, KindSchema>,
     /// A companion's config file schema, if it declares one.
     pub config: Option<Schema>,
-    /// Its actions, by name: each returns an `afkd.Result`, and one that acts on an item
+    /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, and one that acts on an item
     /// takes its handle first (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
     /// Its values, by name.

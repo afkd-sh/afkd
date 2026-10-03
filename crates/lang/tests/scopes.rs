@@ -44,7 +44,7 @@ scoped :: proc() {
   with 3 {
        ^
   hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
-apps/with.afkd:9:8: error: with takes an afkd.Scope, found afkd.Process_Result
+apps/with.afkd:9:8: error: with takes an afkd.Scope, found Process_Result
   with sh("make") {
        ^^^^^^^^^^
   hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)

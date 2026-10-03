@@ -506,14 +506,12 @@ Full rules: [handle types](../lang-v2.md#59-handle-types).
 
 ### The afkd types
 
-Everything afkd itself hands you has a type in the reserved `afkd` namespace:
+What the runtime itself hands you has a type in the reserved `afkd` namespace:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `afkd.Run` | `id`, `scratch_dir` | the first parameter of every run slot |
 | `afkd.Outcome` | `ok`, `duration`, `error` | the finishing slots of tracker kinds |
-| `afkd.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch` |
-| `afkd.Result` | `ok`, `error`, `duration` | `fs`, `daemon` and plugin actions |
 | `afkd.Reply` | `ok`, `text`, `duration`, `error` | a send through a parameter typed `afkd.Agent` |
 | `afkd.Claude_Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
 | `afkd.Codex_Reply` | `ok`, `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
@@ -524,7 +522,16 @@ Everything afkd itself hands you has a type in the reserved `afkd` namespace:
 | `afkd.Sandbox` | none | a sandbox's name |
 | `afkd.Queue` | none | a queue's name |
 
-`afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results and replies included, go anywhere a type goes.
+What a call returns lives beside the call instead. `sh` returns a `Process_Result`, from the prelude like `sh` itself, and every other call that can fail returns its package's error, `nil` when it worked:
+
+| Type | Fields | Comes from |
+| --- | --- | --- |
+| `Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
+| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, and `fs.read`'s second value |
+| `daemon.Error?` | `message`, `service` | every `daemon` call |
+| `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
+
+`afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results, errors and replies included, go anywhere a type goes.
 
 ```afkd
 reviewer :: agent(claude) {
@@ -817,10 +824,10 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Used and unused failures
 
-A call that can fail returns a result: `sh`, `git.fetch`, the `fs` calls that change the disk, `daemon` calls, plugin actions and sends with `<-`. Whether its failure fails the run depends on whether you use its value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read, assigned, passed to a proc, returned or stored, it is yours to handle: `.ok` is `false`, `.error` says why, and the run carries on.
+A call that can fail returns a result, a reply or an error: `sh` and `git.fetch` return a result, a send with `<-` a reply, and the `fs` calls that change the disk, `daemon` calls and plugin actions their error, `nil` when they worked. Whether a failure fails the run depends on whether you use the value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read, assigned, passed to a proc, returned or stored, it is yours to handle: a result's `.ok` is `false` and its `.error` says why, an error is not `nil` and its `.message` says why, and the run carries on.
 
 ```afkd
-check :: proc(r: afkd.Process_Result) -> bool {
+check :: proc(r: Process_Result) -> bool {
   if !r.ok {
     $ notify "tests failed: #{r.error}"
   }
@@ -835,6 +842,11 @@ publish :: service(manual) {
       $ echo no old container to stop
     }
 
+    err := fs.remove_dir("dist/old — 古い", recursive=true)
+    if err != nil {
+      $ echo kept #{err.path}: #{err.message}
+    }
+
     if !check(sh("cargo test", timeout=20m)) {
       fail "tests failed"
     }
@@ -846,7 +858,7 @@ publish :: service(manual) {
 
 `r.error` reads `exit status 101` for a failing test run, or `timed out after 20m`.
 
-Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results](../lang-v2.md#54-results).
+Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results and errors](../lang-v2.md#54-results-and-errors).
 
 ### Reading a file
 
@@ -878,7 +890,7 @@ There are two ways to run a command: a `$` line for the everyday case, and `sh` 
 
 ### Shell lines
 
-A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run; as the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `afkd.Process_Result`, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line.
+A `$` line hands everything after `$ ` to `/bin/sh -c` as written, so `//`, `;`, `}` and `#` there belong to the shell. On its own line a `$` command is a statement, and a non-zero exit fails the run; as the right side of `:=`, `=` or `return`, as in `status := $ git status --porcelain`, its value is the command's `Process_Result`, and a failure is yours to handle. A line ending in `\` continues on the next one, and the whole thing is still one command in one shell: a `cd` holds for the continued lines, not for the next `$` line.
 
 ```afkd
 REPO :: "/srv/app"
@@ -947,7 +959,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 ### Command results
 
-`sh` returns an `afkd.Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. Using the result handles its failure, as in [used and unused failures](#used-and-unused-failures). `code` is `-1` when there is no exit status, as after a timeout, and `capture=false` leaves `stdout` and `stderr` empty.
+`sh` returns a `Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. Using the result handles its failure, as in [used and unused failures](#used-and-unused-failures). `code` is `-1` when there is no exit status, as after a timeout, and `capture=false` leaves `stdout` and `stderr` empty.
 
 ```afkd
 tidy_check :: service(manual) {
@@ -968,7 +980,7 @@ tidy_check :: service(manual) {
 }
 ```
 
-Full rules: [results](../lang-v2.md#54-results), [prelude](../lang-v2.md#141-prelude).
+Full rules: [results and errors](../lang-v2.md#54-results-and-errors), [prelude](../lang-v2.md#141-prelude).
 
 ## Agents
 
@@ -1722,7 +1734,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and pay
 
 ### Actions
 
-`kanban.action(card, ...)` sends one request to the plugin and returns an `afkd.Result`. An action on an item takes its handle first. As a statement a failed action fails the slot; assigning the result handles the failure instead. Actions can be called from any slot or proc of a file that imports the plugin, while a value such as `kanban.me` is read only in a service of the plugin's own kind.
+`kanban.action(card, ...)` sends one request to the plugin and returns a `kanban.Error?`: `nil` when the plugin did it, else the error, whose `message` is the plugin's reason. An action on an item takes its handle first. As a statement a failed action fails the slot; assigning the error handles the failure instead. Actions can be called from any slot or proc of a file that imports the plugin, while a value such as `kanban.me` is read only in a service of the plugin's own kind.
 
 ```afkd
 import "@acme/kanban"
@@ -1743,8 +1755,8 @@ develop :: service(kanban) {
     tests := sh("cargo test --workspace", timeout=30m)
     if !tests.ok {
       r := kanban.add_label(card, "needs-help")
-      if !r.ok {
-        $ echo could not label #{card.key}: #{r.error} >> #{run.scratch_dir}/notes.txt
+      if r != nil {
+        $ echo could not label #{card.key}: #{r.message} >> #{run.scratch_dir}/notes.txt
       }
       fail "the tests fail: #{tests.error}"
     }
@@ -1838,7 +1850,7 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ## The daemon
 
-`daemon.*` calls act on the running daemon from any slot: its services, its config and its queue lanes. Each returns an `afkd.Result`, so as a statement a failed call fails the slot.
+`daemon.*` calls act on the running daemon from any slot: its services, its config and its queue lanes. Each returns a `daemon.Error?`, `nil` when it worked, so as a statement a failed call fails the slot. The error's `service` names the service the call acted on, and is empty for the calls that name none.
 
 ### Controlling services
 
@@ -1953,9 +1965,9 @@ config_watch :: service(fswatch) {
     if !check.ok {
       fail "#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}"
     }
-    r := daemon.reload()
-    if !r.ok {
-      fail "#{r.error}"
+    err := daemon.reload()
+    if err != nil {
+      fail "reload: #{err.message}"
     }
   }
 }

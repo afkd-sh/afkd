@@ -255,8 +255,8 @@ import "@test/kanban"
 
 go :: proc(card: kanban.Card) {
   r := kanban.coment(card, "landed ✓")
-  if r.ok {
-    $ echo #{r.error}
+  if r != nil {
+    $ echo #{r.message}
   }
 }
 "#,

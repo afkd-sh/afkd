@@ -922,7 +922,7 @@ fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
         r#"
 
-tests :: proc() -> afkd.Process_Result {
+tests :: proc() -> Process_Result {
   return $ cargo test \
     --workspace
 }

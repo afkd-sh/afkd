@@ -2975,8 +2975,7 @@ r := last()
 $ printf '%s|%s|%s' #{r.ok} #{r.code} #{r.stdout} > ret
 $ false
 $ touch never"#;
-        let last =
-            "\nlast :: proc() -> afkd.Process_Result {\n  return $ printf 'ünï 日本\\nzwei'\n}\n";
+        let last = "\nlast :: proc() -> Process_Result {\n  return $ printf 'ünï 日本\\nzwei'\n}\n";
         let runner = v2_runner(&work, &(v2_site(body) + last));
         let signal = runner.run_once(&base_in(&work));
         let read = |name: &str| std::fs::read_to_string(work.path().join(name)).unwrap();

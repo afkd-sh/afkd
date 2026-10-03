@@ -1102,6 +1102,11 @@ name = "lock"
                 handle("_1", &[]),
                 "declares handle type `_1`, which is not Ada_Case; start it with a letter",
             ),
+            (
+                handle("Error", &[("board", "string")]),
+                "declares handle type `Error`, which afkd provides for every plugin as its \
+                 actions' error type; name the handle type otherwise",
+            ),
         ];
         for (tables, expected) in cases {
             assert_eq!(problem(&tables), expected, "{tables}");

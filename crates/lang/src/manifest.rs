@@ -16,7 +16,8 @@
 //!   the `param` list it is passed, each param a `name` and a `type`; its `[[kind.reply]]`
 //!   tables (workers only) are reply fields. `on_run` is a slot with no `when`, and every
 //!   other slot runs `when = "pre"` or `"post"` the run.
-//! - `[[action]]` with typed `[[action.param]]`s, each returning `afkd.Result`; `[[value]]`
+//! - `[[action]]` with typed `[[action.param]]`s, each returning the plugin's `<leaf>.Error?`,
+//!   `nil` when it worked; `[[value]]`
 //!   with a `type`; `[[withable]]` with params like an action, each returning `afkd.Scope`.
 //! - `[config]` with `[[config.setting]]`s: a companion's config file schema.
 //!
@@ -48,6 +49,8 @@
 //!   item it acts on (§16.3);
 //! - a handle type is `Ada_Case`, as every type is (§2.4): `Card`, `Pull_Request`;
 //! - a handle type declares neither `id` nor `key`, which every handle has;
+//! - no handle type is named `Error`, which afkd provides for every plugin as its actions'
+//!   error type, `<leaf>.Error` (§5.4);
 //! - a plugin's kinds, actions, values, withables and handle types share one namespace
 //!   (§16.3): a withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`,
 //!   so the two read alike, and a handle type as `leaf.Name`.
@@ -239,6 +242,13 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
     for decl in &manifest.handle {
         declared("handle type", &decl.name, "")?;
         ada_case(&decl.name)?;
+        if decl.name == "Error" {
+            return Err(
+                "declares handle type `Error`, which afkd provides for every plugin as \
+                 its actions' error type; name the handle type otherwise"
+                    .to_string(),
+            );
+        }
         claim(&mut names, &decl.name, "handle type")?;
         declared_handles.insert(decl.name.clone(), read_handle(decl)?);
     }

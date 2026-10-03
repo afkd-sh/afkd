@@ -72,7 +72,7 @@ use crate::package::{
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, snippet};
-use crate::types::{Type, AFKD_TYPES};
+use crate::types::{Type, AFKD_TYPES, PRELUDE_TYPES, STD_ERRORS};
 
 /// The std namespaces (§2.5, §14).
 pub(crate) const STD: [&str; 4] = ["fs", "daemon", "git", "env"];
@@ -487,7 +487,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
 
     fn reserved(&mut self, file: FileId, span: Span, name: &str) {
         let hint = if name == "afkd" {
-            format!("{AFKD_HINT}, such as afkd.Run and afkd.Result; pick another name")
+            format!("{AFKD_HINT}, such as afkd.Run and afkd.Outcome; pick another name")
         } else {
             "pick another name".to_string()
         };
@@ -1385,10 +1385,12 @@ impl<'p> Resolver<'p, '_> {
             .collect()
     }
 
-    /// Checks a named type (§5.1, §5.2, §5.8), written for `used`: `afkd.<Type>`, refused
-    /// as a signature or field type only when it is `afkd.Scope`; a handle type of a plugin
-    /// the file imports, whose names the plugin's manifest gives; or a struct or enum of
-    /// the file's package or of a package it imports.
+    /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: `afkd.<Type>`,
+    /// refused as a signature or field type only when it is `afkd.Scope`; a std package's
+    /// `<ns>.Error`; the prelude's `Process_Result`; a handle type of a plugin the file
+    /// imports, whose names the plugin's manifest gives, or its `<leaf>.Error`; or a
+    /// struct or enum of the file's package or of a package it imports. The retired
+    /// `afkd.Result` and `afkd.Process_Result` name their replacements.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         if self.struct_named(file, name).is_some() || self.enum_named(file, name).is_some() {
@@ -1418,7 +1420,17 @@ impl<'p> Resolver<'p, '_> {
                 );
                 return;
             }
+            (["afkd", "Result"], _) => "a call that can fail returns its package's error, nil \
+                 when it worked: fs.Error, git.Error, daemon.Error, or <plugin>.Error for a \
+                 plugin's actions"
+                .to_string(),
+            (["afkd", "Process_Result"], _) => {
+                "sh's result lives beside sh in the prelude: write Process_Result".to_string()
+            }
             (["afkd", ty], _) if Type::afkd(ty).is_some() => return,
+            ([ns, "Error"], _) if STD_ERRORS.contains(ns) => return,
+            ([ns, _], _) if STD_ERRORS.contains(ns) => format!("{ns}'s only type is {ns}.Error"),
+            ([word], _) if PRELUDE_TYPES.contains(word) => return,
             (["afkd", rest @ ..], _) => {
                 let near = match rest {
                     [ty] => nearest(ty, &AFKD_TYPES),
@@ -1449,14 +1461,16 @@ impl<'p> Resolver<'p, '_> {
             ([word], _) => {
                 let pkg = self.file_pkg[&file];
                 let mut candidates: Vec<&str> = PRIMITIVES.to_vec();
+                candidates.extend(PRELUDE_TYPES);
                 candidates.extend(self.type_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
                     None => {
                         "the types are int, float, bool, string, duration, list[T], map[T], an \
-                             enum or struct of this package or an imported one, and qualified \
-                             types: afkd types such as afkd.Agent, and a plugin's handle types \
-                             such as kanban.Card"
+                             enum or struct of this package or an imported one, Process_Result, \
+                             and qualified types: afkd types such as afkd.Agent, a package's \
+                             error such as fs.Error, and a plugin's handle types such as \
+                             kanban.Card"
                             .to_string()
                     }
                 }
@@ -1472,7 +1486,7 @@ impl<'p> Resolver<'p, '_> {
                     .map(|p| p.name.as_str())
                     .collect();
                 if installs.is_empty() {
-                    "a qualified type is afkd.<Type>, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_string()
+                    "a qualified type is afkd.<Type>, a package's error such as fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_string()
                 } else {
                     import_hint(first, &installs)
                 }

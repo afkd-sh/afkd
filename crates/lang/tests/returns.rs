@@ -297,13 +297,13 @@ daemon.afkd:7:3: error: "_" discards a value and declares nothing
 fn a_result_type_may_be_among_the_return_types() {
     assert_main(
         r#"
-fetch :: proc() -> (int, afkd.Result) {
+fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
 fetched :: proc() -> bool {
   n, r := fetch()
-  return n > 0 && r.ok
+  return n > 0 && r == nil
 }
 
 scoped :: proc() -> (int, afkd.Scope) {
@@ -359,7 +359,7 @@ go :: proc(p: string) {
   notes, err := fs.read("#{NOTES}/40 commit ✓.md")
   if err != nil {
     notes = "no notes"
-    $ echo #{err}
+    $ echo "#{err.message} — #{err.path}"
   }
   builder <- fs.read("#{NOTES}/prompt.md")
   text, _ := (fs.read(p))
@@ -367,7 +367,10 @@ go :: proc(p: string) {
   a, e = fs.read("#{NOTES}/日本.md")
   _ = fs.read(p)
   x := fs.read(p)
-  $ echo #{notes} #{text} #{a} #{e ?? "none"} #{len(x)} #{whole(p)}
+  if e != nil {
+    $ echo #{e.message}
+  }
+  $ echo #{notes} #{text} #{a} #{e == nil} #{len(x)} #{whole(p)}
 }
 "##,
         "",
@@ -378,7 +381,7 @@ go :: proc(p: string) {
 fn fs_read_errors_are_the_usual_ones() {
     assert_main(
         r#"
-both :: proc(p: string) -> (string, string?) {
+both :: proc(p: string) -> (string, fs.Error?) {
   return fs.read(p)
 }
 
@@ -395,20 +398,19 @@ go :: proc(p: string) {
         r#"daemon.afkd:3:10: error: return gives 1 value, but proc "both" returns 2
   return fs.read(p)
          ^^^^^^^^^^
-  hint: give one value per return type, comma-separated: (string, string?)
-daemon.afkd:8:20: error: cannot interpolate a string?
+  hint: give one value per return type, comma-separated: (string, fs.Error?)
+daemon.afkd:8:20: error: cannot interpolate an fs.Error?
   $ echo #{text} #{err}
                    ^^^
-  hint: err may be nil: #{err ?? "…"}, or check it first: if err != nil { … }
+  hint: err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }
 daemon.afkd:9:14: error: 3 names, but fs.read(p) gives 2 values
   a, b, c := fs.read(p)
              ^^^^^^^^^^
   hint: give one name per value; _ drops one
-daemon.afkd:11:10: error: expected string, found string?
+daemon.afkd:11:10: error: expected string, found fs.Error?
   _, s = fs.read(p)
          ^^^^^^^^^^
   note: s is declared here (daemon.afkd:10)
-  hint: fs.read(p) may be nil: give a fallback with fs.read(p) ?? …, or copy it into a local and check that: x := fs.read(p), then if x != nil { … }
 daemon.afkd:12:3: error: the string that fs.read returns is discarded
   fs.read(p)
   ^^^^^^^^^^

@@ -6,7 +6,9 @@
 //! typeable in this checker (a plugin's members, a setting's bare enum word). `Unknown`
 //! fits everywhere, so it only ever silences a report, never adds one.
 //!
-//! Every built-in type lives in `afkd` (§5.1): [`Type::afkd`] maps the names. What a
+//! The runtime's own types live in `afkd` (§5.1): [`Type::afkd`] maps the names.
+//! `Process_Result` lives in the prelude beside `sh`, and a package that can fail owns
+//! its error type, `fs.Error` or a plugin's `<leaf>.Error` ([`Type::Error`]). What a
 //! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
 //! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`], whose fields are `id`, `key`
 //! and the ones the plugin's manifest declares.
@@ -93,9 +95,11 @@ pub enum Type {
         /// The struct's name: `Repo`.
         name: String,
     },
-    /// `afkd.Result`: what a fallible call other than a process returns (§5.4).
-    Result,
-    /// `afkd.Process_Result`: what `sh` and `git.fetch` return (§5.4).
+    /// A package's error type (§5.4): what a fallible call other than a process
+    /// returns, as an optional that is `nil` when it worked.
+    Error(ErrorOf),
+    /// `Process_Result`: what `sh` and `git.fetch` return (§5.4). It lives in the
+    /// prelude beside `sh`.
     ProcessResult,
     /// What a send to an agent of the kind returns (§9.3): `afkd.Claude_Reply`,
     /// `afkd.Codex_Reply`, a plugin kind's `<leaf>.Reply`, or `afkd.Reply` for any agent.
@@ -149,8 +153,6 @@ impl Type {
         Some(match name {
             "Run" => Type::Run,
             "Outcome" => Type::Outcome,
-            "Process_Result" => Type::ProcessResult,
-            "Result" => Type::Result,
             "Reply" => Type::Reply(None),
             "Claude_Reply" => Type::Reply(Some("claude".into())),
             "Codex_Reply" => Type::Reply(Some("codex".into())),
@@ -210,7 +212,7 @@ impl Type {
     /// decide for it, which the checker judges.
     pub fn comparable(&self) -> bool {
         match self {
-            Type::Result
+            Type::Error(_)
             | Type::ProcessResult
             | Type::Reply(_)
             | Type::Scope
@@ -247,6 +249,48 @@ impl Type {
     /// Whether this is a string.
     pub fn is_string(&self) -> bool {
         matches!(self, Type::String)
+    }
+}
+
+/// Whose error type a [`Type::Error`] is (§5.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrorOf {
+    /// `fs.Error`: `message` and the `path` the call was given.
+    Fs,
+    /// `git.Error`: `message`.
+    Git,
+    /// `daemon.Error`: `message` and the `service` the call named.
+    Daemon,
+    /// A plugin's `<leaf>.Error`, which afkd provides for every imported provider.
+    Plugin {
+        /// The plugin's install name, `@scope/name`.
+        install: String,
+    },
+}
+
+impl ErrorOf {
+    /// The std package `ns`'s error, if it owns one.
+    pub fn std(ns: &str) -> Option<ErrorOf> {
+        Some(match ns {
+            "fs" => ErrorOf::Fs,
+            "git" => ErrorOf::Git,
+            "daemon" => ErrorOf::Daemon,
+            _ => return None,
+        })
+    }
+}
+
+/// The owning package as a file writes it: `fs`, or a plugin's leaf.
+impl fmt::Display for ErrorOf {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ErrorOf::Fs => f.write_str("fs"),
+            ErrorOf::Git => f.write_str("git"),
+            ErrorOf::Daemon => f.write_str("daemon"),
+            ErrorOf::Plugin { install } => {
+                f.write_str(install.rsplit('/').next().unwrap_or(install))
+            }
+        }
     }
 }
 
@@ -297,8 +341,8 @@ impl fmt::Display for Type {
                 write!(f, "{leaf}.{name}")
             }
             Type::Struct { name, .. } => f.write_str(name),
-            Type::Result => f.write_str("afkd.Result"),
-            Type::ProcessResult => f.write_str("afkd.Process_Result"),
+            Type::Error(of) => write!(f, "{of}.Error"),
+            Type::ProcessResult => f.write_str("Process_Result"),
             Type::Reply(None) => f.write_str("afkd.Reply"),
             Type::Reply(Some(kind)) => match kind.as_str() {
                 "claude" => f.write_str("afkd.Claude_Reply"),
@@ -315,10 +359,12 @@ impl fmt::Display for Type {
     }
 }
 
-/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`, `an Item`.
+/// `ty` with its article: `an int`, `an afkd.Agent`, `a list[string]`, `an Item`,
+/// `an fs.Error` (said "ef-ess").
 pub(crate) fn with_article(ty: &Type) -> String {
     let shown = ty.to_string();
-    let article = if shown.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']) {
+    let vowel = shown.starts_with(['a', 'e', 'i', 'o', 'u', 'A', 'E', 'I', 'O', 'U']);
+    let article = if vowel || shown.starts_with("fs.") {
         "an"
     } else {
         "a"
@@ -333,11 +379,9 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
 }
 
 /// The built-in types, `afkd.<name>` (§5.1), as [`Type::afkd`] maps them.
-pub(crate) const AFKD_TYPES: [&str; 13] = [
+pub(crate) const AFKD_TYPES: [&str; 11] = [
     "Run",
     "Outcome",
-    "Process_Result",
-    "Result",
     "Reply",
     "Claude_Reply",
     "Codex_Reply",
@@ -349,12 +393,24 @@ pub(crate) const AFKD_TYPES: [&str; 13] = [
     "Queue",
 ];
 
-/// The fields of an `afkd.Process_Result` (§5.4).
+/// The built-in types a file names bare, from the prelude (§5.4).
+pub(crate) const PRELUDE_TYPES: [&str; 1] = ["Process_Result"];
+
+/// The std packages that own an error type, `<ns>.Error` (§5.4).
+pub(crate) const STD_ERRORS: [&str; 3] = ["fs", "git", "daemon"];
+
+/// The fields of a `Process_Result` (§5.4).
 pub(crate) const PROCESS_RESULT_FIELDS: [&str; 6] =
     ["ok", "code", "stdout", "stderr", "error", "duration"];
 
-/// The fields of an `afkd.Result` (§5.4).
-pub(crate) const RESULT_FIELDS: [&str; 3] = ["ok", "error", "duration"];
+/// The fields of an `fs.Error` (§5.4).
+pub(crate) const FS_ERROR_FIELDS: [&str; 2] = ["message", "path"];
+
+/// The fields of a `daemon.Error` (§5.4).
+pub(crate) const DAEMON_ERROR_FIELDS: [&str; 2] = ["message", "service"];
+
+/// The fields of a `git.Error` and a plugin's `<leaf>.Error` (§5.4).
+pub(crate) const ERROR_FIELDS: [&str; 1] = ["message"];
 
 /// The fields of an `afkd.Run` (§14.7).
 pub(crate) const RUN_FIELDS: [&str; 2] = ["id", "scratch_dir"];
@@ -382,15 +438,14 @@ pub(crate) fn builtin_field(
             },
             &PROCESS_RESULT_FIELDS,
         ),
-        Type::Result => (
-            match name {
-                "ok" => Some(Type::Bool),
-                "error" => Some(Type::String),
-                "duration" => Some(Type::Duration),
-                _ => None,
-            },
-            &RESULT_FIELDS,
-        ),
+        Type::Error(of) => {
+            let fields: &[&str] = match of {
+                ErrorOf::Fs => &FS_ERROR_FIELDS,
+                ErrorOf::Daemon => &DAEMON_ERROR_FIELDS,
+                ErrorOf::Git | ErrorOf::Plugin { .. } => &ERROR_FIELDS,
+            };
+            (fields.contains(&name).then_some(Type::String), fields)
+        }
         Type::Run => (
             RUN_FIELDS.contains(&name).then_some(Type::String),
             &RUN_FIELDS,
@@ -592,7 +647,8 @@ mod tests {
         assert_eq!(Type::Int.unkinded(), Type::Int);
         assert!(!Type::Reply(Some("claude".into())).fits(&Type::Reply(None)));
         assert!(Type::Unknown.fits(&claude));
-        assert!(Type::Result.fits(&Type::Unknown));
+        assert!(Type::Error(ErrorOf::Fs).fits(&Type::Unknown));
+        assert!(!Type::Error(ErrorOf::Fs).fits(&Type::Error(ErrorOf::Daemon)));
         assert!(!Type::Int.fits(&Type::Duration));
     }
 
@@ -646,6 +702,31 @@ mod tests {
             Type::Reply(Some("codex".into())).to_string(),
             "afkd.Codex_Reply"
         );
+    }
+
+    #[test]
+    fn package_errors_print_as_their_package_names_them() {
+        let kanban = ErrorOf::Plugin {
+            install: "@acme/kanban".into(),
+        };
+        let shown: Vec<String> = [ErrorOf::Fs, ErrorOf::Git, ErrorOf::Daemon, kanban]
+            .into_iter()
+            .map(|of| Type::Error(of).to_string())
+            .collect();
+        assert_eq!(
+            shown,
+            ["fs.Error", "git.Error", "daemon.Error", "kanban.Error"]
+        );
+        assert_eq!(with_article(&Type::Error(ErrorOf::Fs)), "an fs.Error");
+        assert_eq!(
+            with_article(&Type::optional(Type::Error(ErrorOf::Daemon))),
+            "a daemon.Error?"
+        );
+        assert_eq!(Type::ProcessResult.to_string(), "Process_Result");
+        assert!(!Type::Error(ErrorOf::Fs).comparable());
+        assert!(!Type::Error(ErrorOf::Fs).interpolates());
+        assert_eq!(ErrorOf::std("daemon"), Some(ErrorOf::Daemon));
+        assert_eq!(ErrorOf::std("afkd"), None);
     }
 
     #[test]
@@ -744,7 +825,15 @@ mod tests {
         );
         assert_eq!(builtin_field(&card, "id"), None);
         assert_eq!(
-            builtin_field(&Type::Result, "code").map(|(ty, _)| ty),
+            builtin_field(&Type::Error(ErrorOf::Fs), "code").map(|(ty, _)| ty),
+            Some(None)
+        );
+        assert_eq!(
+            builtin_field(&Type::Error(ErrorOf::Daemon), "service"),
+            Some((Some(Type::String), &DAEMON_ERROR_FIELDS[..]))
+        );
+        assert_eq!(
+            builtin_field(&Type::Error(ErrorOf::Git), "path").map(|(ty, _)| ty),
             Some(None)
         );
         assert_eq!(

@@ -1118,8 +1118,8 @@ fn on_stop_hook(home: &Path) -> String {
 
 /// `stopper`, beside `develop`: once `key` appears under `home` it sends `develop` a stop
 /// with a bounded wait, which times out — `develop` cannot settle while it is held — and
-/// only then writes the wait's `ok` into `release`, letting `develop` move on. The timeout
-/// is the barrier that the supervisor has dispatched the stop first.
+/// only then writes whether the wait worked into `release`, letting `develop` move on. The
+/// timeout is the barrier that the supervisor has dispatched the stop first.
 fn stopper(home: &Path, key: &str, release: &str) -> String {
     format!(
         r#"
@@ -1130,7 +1130,7 @@ stopper :: service(interval) {{
     if fs.is_file("{key}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
       r := daemon.stop(develop, wait=true, timeout=1s)
-      $ echo #{{r.ok}} > '{release}'
+      $ echo #{{r == nil}} > '{release}'
     }}
   }}
 }}

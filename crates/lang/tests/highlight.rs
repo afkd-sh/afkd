@@ -173,7 +173,7 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is structure and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the interpolation is deferred.
-    let src = "f :: proc() -> afkd.Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
+    let src = "f :: proc() -> Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
     for (needle, nth, role) in [
         ("$", 0, Role::Structure),
         (" git status // 日本 }", 0, Role::Deferred),

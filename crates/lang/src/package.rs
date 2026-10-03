@@ -1139,7 +1139,7 @@ fn check_path(path: &str, span: Span) -> Option<Diagnostic> {
 fn directory_name_error(path: &str, name: &str, span: Span) -> Diagnostic {
     let (why, hint) = if is_reserved_word(name) {
         let hint = if name == "afkd" {
-            format!("{AFKD_HINT}, such as afkd.Run and afkd.Result; rename the directory")
+            format!("{AFKD_HINT}, such as afkd.Run and afkd.Outcome; rename the directory")
         } else {
             "rename the directory".into()
         };

@@ -2685,7 +2685,6 @@ fn lowercase_builtin(word: &str) -> Option<&'static str> {
         "sandbox" => "afkd.Sandbox",
         "queue" => "afkd.Queue",
         "service" => "afkd.Service",
-        "result" => "afkd.Result",
         "reply" => "afkd.Reply",
         "scope" => "afkd.Scope",
         _ => return None,

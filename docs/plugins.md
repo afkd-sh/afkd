@@ -475,6 +475,8 @@ anything is placed, and names the rule.
 - **A handle parameter that is not the item the call acts on**: not its call's first,
   `named_only`, not `required`, or with a `default` or `values`.
 - **A handle field `id` or `key`**, which every handle has.
+- **A handle type named `Error`**: afkd provides `<leaf>.Error` for every provider, the
+  type its actions' failures have, so a config always reads `inbox.Error` as that.
 - **Two of the plugin's kinds, actions, values, withables and handle types sharing a
   name**: they share one namespace, so `move_to` cannot be both an action and a value.
 - A slot not starting `on_`, a `when` on `on_run` or a missing or other `when` elsewhere, a
@@ -951,7 +953,9 @@ provider can supply: a verb a service's own code calls — archive an item, post
 move a card — declared as an [`[[action]]`](#the-tables) and called under the leaf a file
 imports your plugin as: `inbox.archive(item)`.
 
-An action returns an `afkd.Result`. Your plugin does the work, with its own API and its
+An action returns your plugin's error type, `<leaf>.Error?` (`inbox.Error?`), which afkd
+provides without your manifest declaring it: `nil` when the action was done, else an error
+whose `message` is your reason. Your plugin does the work, with its own API and its
 own credentials, and afkd never retries it: your implementation owns its retries.
 
 Owning them means retrying **after** you answer, not inside the call: afkd waits 60 seconds
@@ -983,9 +987,9 @@ else, an action gets [a child for one call](#a-child-for-one-call).
 What a failure does is the language's rule for any fallible call
 ([lang-v2 §7.9](lang-v2.md), §13.8), not one actions invent:
 
-- **A refused action is a false `afkd.Result`**, not a fault. Code that reads it — `if
-  inbox.archive(item).ok { … }` — carries on either way; a call left as a statement fails
-  its slot.
+- **A refused action is an `inbox.Error`**, not a fault, its `message` your `error`. Code
+  that reads it — `if inbox.archive(item) != nil { … }` — carries on either way; a call
+  left as a statement fails its slot.
 - **A failing `on_claim`** releases the claim and fails the run: `on_run` never starts.
 - **A failing post-run hook** is logged, and never changes the run's outcome.
 
@@ -1020,8 +1024,8 @@ answers it.
 - **A handle is the item you handed over**, as `{"id":…,"key":…}`: the `id` and `key` of
   the unit your `poll` returned. The request has no `key` of its own, so act on the handle
   in `args` — a hook may pass another item than the one its run claimed.
-- **Your reply is the call's `afkd.Result`**: `ok`, and your `error`, or `the plugin
-  refused the action` when you send none.
+- **Your reply is the call's `<leaf>.Error?`**: `nil` when `ok`, else an error whose
+  `message` is your `error`, or `the plugin refused the action` when you send none.
 
 ### A child for one call
 

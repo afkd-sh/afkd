@@ -567,7 +567,7 @@ mod tests {
     }
 
     /// The ways the wire breaks, each a false result naming the problem — the call's
-    /// `afkd.Result`, which the code may read — and each leaving **no** tracked group.
+    /// `<leaf>.Error`, which the code may read — and each leaving **no** tracked group.
     ///
     /// A child speaking **out of turn** before the call is a race a live fixture pins only
     /// probabilistically; the rule is [`Precall`]'s, pinned in `plugincommand`'s tests.

@@ -1102,10 +1102,15 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/mismatch_return",
-            "expected bool, found afkd.Result",
+            "expected bool, found fs.Error?",
             "made :: proc() -> bool {\n  return fs.make_dir(\"/srv/キャッシュ\")\n}\n",
         )
         .bare("the message names both types; no one change turns one into the other"),
+        main_case(
+            "check/error_has_no_ok",
+            "fs.Error? has no field \"ok\"",
+            "go :: proc() {\n  made := fs.make_dir(\"/srv/キャッシュ ✓\")\n  if made.ok {\n    $ echo made\n  }\n}\n",
+        ),
         main_case(
             "check/default_not_known_at_load",
             "a default is a load-time value",
@@ -2035,7 +2040,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 285;
+const SITES: usize = 286;
 
 #[test]
 fn the_catalogue_covers_every_site() {

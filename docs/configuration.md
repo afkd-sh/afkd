@@ -376,11 +376,14 @@ return types are written.
 | enum types       | a member of a set you declare           | `Target.staging`, `.staging`              |
 | struct types     | records you declare                     | `Repo{ path: "/srv" }`                    |
 | handle types     | items a plugin declares                 | `trello.Card`                             |
-| `afkd.*` types   | built-in values                         | `afkd.Run`, `afkd.Process_Result`         |
+| `afkd.*` types   | the runtime's values                    | `afkd.Run`, `afkd.Claude_Reply`           |
+| `Process_Result` | what a program run returned             | `Process_Result`                          |
+| error types      | why a call failed                       | `fs.Error`, `trello.Error`                |
 
 `int`, `float`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and only
-the primitives are global: every declared type lives in a namespace — `afkd` for the
-built-in ones, a plugin's name for its handles, a package for its structs and enums. An
+they and `Process_Result` are global: every declared type lives in a namespace — `afkd` for
+the runtime's own, a std namespace for its error type, a plugin's name for its handles and
+its error type, a package for its structs and enums. An
 empty list or map literal takes its element type from context, and where there is none
 (`x := [ ]`) it is an error. An `int` and a `float` never mix: `1 + 0.5` is an error whose
 hint writes `float(1) + 0.5`, and `int(x)` drops a float's fraction, rounding toward zero.
@@ -403,20 +406,39 @@ an argument. In code their values are written the same way, `at=.top`; in a sett
 are bare words, `effort high`, `network none`, `keep_runs on_fail`, valid only where that
 enum is expected.
 
-### Results and conditions
+### Results, errors and conditions
 
-Command-like calls return one of two built-in types:
+A call that runs a program returns a `Process_Result`, which lives beside `sh` in the
+prelude; any other call that can fail returns only its package's error, `nil` when it
+worked:
 
-| Type                   | Fields                                                 | Returned by                          |
-|------------------------|--------------------------------------------------------|--------------------------------------|
-| `afkd.Process_Result`  | `ok`, `code`, `stdout`, `stderr`, `error`, `duration`  | `sh(…)`, `git.fetch(…)`              |
-| `afkd.Result`          | `ok`, `error`, `duration`                              | the `fs` actions, `daemon.*`, plugin actions |
+| Type             | Fields                                                 | Returned by                                  |
+|------------------|--------------------------------------------------------|----------------------------------------------|
+| `Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration`  | `sh(…)`, `git.fetch(…)`, a `$` value         |
+| `fs.Error?`      | `message`, `path`                                      | `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.read`'s second value |
+| `daemon.Error?`  | `message`, `service`                                   | every `daemon.*` call                        |
+| `trello.Error?`  | `message`                                              | a plugin's actions, `trello.move_to` here    |
 
-`ok` says whether the call succeeded; `code` is the exit status (`-1` when there is none,
-as after a timeout); `stdout` and `stderr` are the process's own output; `error` says why
-the call failed (`timed out after 10m`), empty when it did not; `duration` is its wall
-time. A result is not a condition: `if`, `&&`, `||` and `!` take `bool` only, so write
-`if r.ok`, `if name != ""`, `if len(items) > 0`. There is no truthiness anywhere.
+`ok` says whether the program succeeded; `code` is the exit status (`-1` when there is
+none, as after a timeout); `stdout` and `stderr` are the process's own output; `error` says
+why the call failed (`timed out after 10m`), empty when it did not; `duration` is its wall
+time. An error's `message` says why its call failed; an `fs.Error`'s `path` is the path as
+the call was given it, and a `daemon.Error`'s `service` the service the call named (empty
+for `reload`, `quit` and the slot calls). afkd provides `<leaf>.Error` for every provider
+plugin. An error has no `ok`: test `err != nil`, and read `err.message` there.
+
+```
+err := fs.make_dir("cache", parents=true)      // err: fs.Error?
+if err != nil { fail "cannot make cache: #{err.message}" }
+
+text, read_err := fs.read(NOTES)               // read_err: fs.Error?
+stop_err := daemon.stop(develop)               // daemon.Error?
+move_err := trello.move_to(card, "Review")     // trello.Error?
+```
+
+Neither a result nor an error is a condition: `if`, `&&`, `||` and `!` take `bool` only, so
+write `if r.ok`, `if err != nil`, `if name != ""`, `if len(items) > 0`. There is no
+truthiness anywhere.
 
 ### Values, `nil` and `??`
 
@@ -493,14 +515,12 @@ acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)
 handle of the wrong type is a load error. Every handle carries `id`, the plugin's own id
 for the item, and `key`, the key afkd holds its claim under.
 
-The built-in types live in the reserved namespace `afkd`:
+The runtime's own types live in the reserved namespace `afkd`:
 
 | Type                    | Fields                                                   | Where it comes from                         |
 |-------------------------|----------------------------------------------------------|---------------------------------------------|
 | `afkd.Run`              | `id`, `scratch_dir`                                      | a run slot's first parameter                |
 | `afkd.Outcome`          | `ok`, `duration`, `error`                                | the last parameter of a post-run hook       |
-| `afkd.Process_Result`   | `ok`, `code`, `stdout`, `stderr`, `error`, `duration`    | `sh`, `git.fetch`                           |
-| `afkd.Result`           | `ok`, `error`, `duration`                                | `fs`, `daemon.*`, plugin actions            |
 | `afkd.Claude_Reply`     | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | `<-` to a claude agent                 |
 | `afkd.Codex_Reply`      | `ok`, `text`, `duration`, `error`, `turns`, `session`    | `<-` to a codex agent                       |
 | `afkd.Reply`            | `ok`, `text`, `duration`, `error`                        | `<-` through an `afkd.Agent` parameter      |
@@ -572,22 +592,22 @@ for _ in 0..<3 {
 
 ### Failure
 
-A **fallible** call returns an `afkd.Result`, an `afkd.Process_Result` or a reply: `sh`,
-the `fs` actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as
-a value. What its failure does depends only on how its value is used — **an unused failure
+A **fallible** call returns a `Process_Result`, a package's error or a reply: `sh`, the `fs`
+actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as a value. What its failure does depends only on how its value is used — **an unused failure
 fails the run, a used one does not**:
 
 | Use                                         | On failure                                      |
 |---------------------------------------------|-------------------------------------------------|
 | a statement on its own, or a `$` line       | the run fails                                   |
 | read: `if sh("cargo test").ok { … }`        | nothing; `.ok` is `false` and the run continues |
-| assigned: `r := sh(…)`, `r := $ cargo test` | nothing; inspect `r.ok`, `r.code`, `r.error`    |
+| read: `if fs.make_dir(p) != nil { … }`      | nothing; the error is not `nil`, the run continues |
+| assigned: `r := sh(…)`, `err := fs.make_dir(p)` | nothing; inspect `r.ok`, `r.code`, `r.error`, or `err.message` |
 | discarded: `_ = sh(…)`, `_ = $ make lint`   | nothing; the value and its failure are dropped  |
 | passed, returned or stored: `check(sh(…))`  | nothing; the receiver decides                   |
 
-`fs.read` hands its failure back as a second value: `text, err := fs.read(p)` uses it, so
-the run carries on with the reason in the second value, and `text, _ := fs.read(p)` ignores
-it. Where one value is expected, as in `builder <- fs.read(p)`, a failure fails the run.
+`fs.read` hands its failure back as a second value, an `fs.Error?`: `text, err := fs.read(p)`
+uses it, so the run carries on with the reason in `err.message`, and `text, _ := fs.read(p)`
+ignores it. Where one value is expected, as in `builder <- fs.read(p)`, a failure fails the run.
 
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, adding to a missing
@@ -612,7 +632,7 @@ way to run a command.
 
 - **A statement, or a value.** On its own line a `$` command yields nothing, and a non-zero
   exit fails the run. As the whole right side of `:=`, `=` (`_ =` included) or `return`,
-  its value is the `afkd.Process_Result` that `sh` returns: stdout and stderr are captured,
+  its value is the `Process_Result` that `sh` returns: stdout and stderr are captured,
   the output still reaches the run log, and a failure is used, so it does not fail the run.
   Anywhere else — a condition, an argument, after `+=` — a `$` is a load error.
 - **The raw rest of the line.** Everything after `$ ` goes to the shell as written, with
@@ -1969,7 +1989,7 @@ a default is optional where its notes say so.
 
 | Signature | Notes |
 |-----------|-------|
-| `sh(cmd: string, ~timeout: duration, ~detached: bool = false, ~capture: bool = true, ~cwd: string = ".", ~env: map[string] = { }) -> afkd.Process_Result` | runs `cmd` with `/bin/sh -c` in its own process group. `#{}` in `cmd` is ordinary interpolation and is **not** quoted. `timeout` is optional — absent, there is no limit; on expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is `ok=false`, `code=-1`. `detached=true` returns once spawned, and with `timeout` is an error. `capture=false` streams output to the run log only and leaves `stdout`/`stderr` empty; otherwise all output is captured. `cwd` resolves against the current directory, and `env` overlays the variables in effect. |
+| `sh(cmd: string, ~timeout: duration, ~detached: bool = false, ~capture: bool = true, ~cwd: string = ".", ~env: map[string] = { }) -> Process_Result` | runs `cmd` with `/bin/sh -c` in its own process group. `#{}` in `cmd` is ordinary interpolation and is **not** quoted. `timeout` is optional — absent, there is no limit; on expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is `ok=false`, `code=-1`. `detached=true` returns once spawned, and with `timeout` is an error. `capture=false` streams output to the run log only and leaves `stdout`/`stderr` empty; otherwise all output is captured. `cwd` resolves against the current directory, and `env` overlays the variables in effect. |
 | `sleep(d: duration)` | waits; a statement only. Stopping the service or draining the daemon wakes it at once, and that is not a fault. |
 | `sandbox(s: afkd.Sandbox) -> afkd.Scope` | the withable that confines a block ([Sandboxes](#sandboxes)) |
 | `len(x) -> int` | the items in a list, entries in a map, or characters in a string |
@@ -1986,16 +2006,17 @@ command `git.fetch`, `git.is_merged` or an `fs` action covers —
 
 | Signature | Notes |
 |-----------|-------|
-| `fs.read(path: string) -> (string, string?)` | reads a text file at run time; the second value is `nil`, or why it could not be read (`no such file`, `permission denied`, …) with the text `""`. Where one value is expected it gives the text, and a failure fails the run |
+| `fs.read(path: string) -> (string, fs.Error?)` | reads a text file at run time; the second value is `nil`, or an `fs.Error` whose `message` is why it could not be read (`no such file`, `permission denied`, …) with the text `""`. Where one value is expected it gives the text, and a failure fails the run |
 | `fs.is_file(path: string) -> bool` | a regular file exists |
 | `fs.is_dir(path: string) -> bool` | a directory exists |
 | `fs.exists(path: string) -> bool` | anything exists at the path |
-| `fs.make_dir(path: string, ~parents: bool = false) -> afkd.Result` | `parents=true` is `mkdir -p` |
-| `fs.remove_file(path: string, ~force: bool = false) -> afkd.Result` | a missing file fails unless `force` |
-| `fs.remove_dir(path: string, ~recursive: bool = false, ~force: bool = false) -> afkd.Result` | plain `rmdir` by default; `recursive=true` removes a tree |
+| `fs.make_dir(path: string, ~parents: bool = false) -> fs.Error?` | `parents=true` is `mkdir -p` |
+| `fs.remove_file(path: string, ~force: bool = false) -> fs.Error?` | a missing file fails unless `force` |
+| `fs.remove_dir(path: string, ~recursive: bool = false, ~force: bool = false) -> fs.Error?` | plain `rmdir` by default; `recursive=true` removes a tree |
 
-The three predicates return `bool`, not a result: they cannot fail, only answer, so using
-one as a statement is an error.
+The three predicates return `bool`, not an error: they cannot fail, only answer, so using
+one as a statement is an error. `fs.make_dir`, `fs.remove_file` and `fs.remove_dir` return
+`nil` when they worked, else an `fs.Error`.
 
 ### `daemon`
 
@@ -2004,14 +2025,14 @@ lanes.
 
 | Signature | Completes when |
 |-----------|----------------|
-| `daemon.start(s: afkd.Service, ~wait: bool, ~timeout: duration) -> afkd.Result` | the service is started — before its `on_start()` has finished |
-| `daemon.stop(s: afkd.Service, ~wait: bool, ~timeout: duration) -> afkd.Result` | it is stopped: drained and `on_stop()` done |
-| `daemon.restart(s: afkd.Service, ~wait: bool, ~timeout: duration) -> afkd.Result` | it is started again |
-| `daemon.run(s: afkd.Service, ~wait: bool, ~timeout: duration) -> afkd.Result` | the run is delivered, not finished |
-| `daemon.reload() -> afkd.Result` | the reload is queued: config is re-read and reconciled in place, between runs |
-| `daemon.quit() -> afkd.Result` | the daemon drains and exits 0 for its process manager to relaunch it |
-| `daemon.set_slots(q: afkd.Queue, slots: int) -> afkd.Result` | the lane admits `slots` (0 to 32) at once, in memory only |
-| `daemon.reset_slots(q: afkd.Queue) -> afkd.Result` | the lane is back at its declared number |
+| `daemon.start(s: afkd.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | the service is started — before its `on_start()` has finished |
+| `daemon.stop(s: afkd.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | it is stopped: drained and `on_stop()` done |
+| `daemon.restart(s: afkd.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | it is started again |
+| `daemon.run(s: afkd.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | the run is delivered, not finished |
+| `daemon.reload() -> daemon.Error?` | the reload is queued: config is re-read and reconciled in place, between runs |
+| `daemon.quit() -> daemon.Error?` | the daemon drains and exits 0 for its process manager to relaunch it |
+| `daemon.set_slots(q: afkd.Queue, slots: int) -> daemon.Error?` | the lane admits `slots` (0 to 32) at once, in memory only |
+| `daemon.reset_slots(q: afkd.Queue) -> daemon.Error?` | the lane is back at its declared number |
 
 - `s` is a service's name, `self`, or a templated expansion. A name addresses the service
   **and every live copy of it**; `self` never fans out.
@@ -2019,7 +2040,8 @@ lanes.
   the running service named explicitly, and for the base of the family the running copy
   belongs to — a wait there could only ever block on itself, so `wait=true` on the running
   service is an error. `timeout` is optional too, and without a wait to bound it is an error.
-  A wait never blocks the daemon, only the waiting service; on expiry the call fails.
+  A wait never blocks the daemon, only the waiting service; on expiry the call fails with a
+  `daemon.Error` whose `service` is `s`.
 - An action on `self` is **deferred** until the current slot returns: `daemon.stop(self)`
   finishes the run, `on_stop()` included, and then stops the service, which stays stopped
   across a reload until it is started. `daemon.start(self)` is an error.
@@ -2078,7 +2100,7 @@ release :: service(manual) {
 
 | Signature | Notes |
 |-----------|-------|
-| `git.fetch(remote: string, ref: string) -> afkd.Process_Result` | `git fetch <remote> <ref>` |
+| `git.fetch(remote: string, ref: string) -> Process_Result` | `git fetch <remote> <ref>` |
 | `git.is_merged(commit: string, ~into: string) -> bool` | whether `commit` is reachable from `into`; `false` when not, and any other failure (not a repo, an unknown ref) fails the run |
 | `git.worktree(rev: string) -> afkd.Scope` | the withable that cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch `afkd/run/<identity>/<token>` afterwards |
 
@@ -2130,7 +2152,7 @@ A plugin is installed under the config directory's `plugins/` by its scoped name
 |-----------------------------------|--------------------------------------|----------------------------------------|
 | its main kind, if it marks one    | `service(leaf)`, `agent(leaf)`       | `service(gitea)`                       |
 | any other kind                    | `service(leaf.kind)`, `agent(leaf.kind)` | `service(gitea.pr)`, `agent(acme.fast)` |
-| actions, each an `afkd.Result`    | `leaf.action(args)`                  | `trello.move_to(card, "Review", at=.top)` |
+| actions, each a `leaf.Error?`     | `leaf.action(args)`                  | `trello.move_to(card, "Review", at=.top)` |
 | values                            | `leaf.value`                         | `trello.me`                            |
 | withables                         | `with leaf.name(args) { … }`         |                                        |
 | handle types                      | `leaf.Type`                          | `trello.Card`                          |

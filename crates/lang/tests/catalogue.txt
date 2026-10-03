@@ -543,7 +543,7 @@ daemon.afkd:2:3: error: "sh" is a reserved word and cannot be a name
 daemon.afkd:2:3: error: "afkd" is a reserved word and cannot be a name
   afkd := 1
   ^^^^
-  hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; pick another name
+  hint: afkd holds the built-in types, such as afkd.Run and afkd.Outcome; pick another name
 == resolve/discard_declared ==
 daemon.afkd:1:1: error: "_" discards a value and declares nothing
 _ :: 1
@@ -940,10 +940,15 @@ daemon.afkd:7:9: error: expected Repo, found map[string]
   note: parameter r of build is declared here (daemon.afkd:3)
   hint: build a Repo with Repo{ … }
 == check/mismatch_return ==
-daemon.afkd:2:10: error: expected bool, found afkd.Result
+daemon.afkd:2:10: error: expected bool, found fs.Error?
   return fs.make_dir("/srv/キャッシュ")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: made returns bool (daemon.afkd:1)
+== check/error_has_no_ok ==
+daemon.afkd:3:11: error: fs.Error? has no field "ok"
+  if made.ok {
+          ^^
+  hint: a call that can fail returns its error, nil when it worked: test made == nil, and read made.message once made != nil
 == check/default_not_known_at_load ==
 daemon.afkd:1:22: error: a default is a load-time value: literals and constants
 stamp :: proc(~at := sh("date")) {
@@ -995,7 +1000,7 @@ daemon.afkd:2:3: error: recursive call: plan -> review -> plan
   ^^^^^^^^
   hint: a proc cannot call itself, directly or through other procs
 == check/with_takes_a_scope ==
-daemon.afkd:2:8: error: with takes an afkd.Scope, found afkd.Process_Result
+daemon.afkd:2:8: error: with takes an afkd.Scope, found Process_Result
   with sh("make") {
        ^^^^^^^^^^
   hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
@@ -1099,7 +1104,7 @@ daemon.afkd:4:18: error: a kanban.Card cannot be built from a literal
 daemon.afkd:2:8: error: an afkd.Run cannot be built from a literal
   r := afkd.Run{ id: "1" }
        ^^^^^^^^^^^^^^^^^^^
-  hint: afkd values come from slot parameters, calls and sends
+  hint: built-in values come from slot parameters, calls and sends
 == check/field_set_twice ==
 daemon.afkd:3:35: error: field "url" is set twice
 MAIN_REPO :: Repo{ url: "/srv/a", url: "/srv/リポ", branch: "main" }
@@ -1196,7 +1201,7 @@ daemon.afkd:2:11: error: cannot compare int with string
           ^^^^^^^^^
   hint: compare values of one type
 == check/values_cannot_be_compared ==
-daemon.afkd:2:11: error: afkd.Process_Result values cannot be compared
+daemon.afkd:2:11: error: Process_Result values cannot be compared
   same := sh("true") == sh("false")
           ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: compare their fields one by one

@@ -23,9 +23,10 @@
 //!   or `{ }` takes that type. A key the schema does not know, or a body whose kind is
 //!   not known, is typed for its own consistency only.
 //! - **Plugin members bind against the manifest.** An action the plugin's schema
-//!   declares is bound like a std call and returns `afkd.Result`; its enum parameter is an
-//!   enum of its words, written `.word` (§5.2). A bare word there is reported with its
-//!   `.word` spelling, and one for any other parameter as an unknown name.
+//!   declares is bound like a std call and returns its plugin's `<leaf>.Error?`; its enum
+//!   parameter is an enum of its words, written `.word` (§5.2). A bare word there is
+//!   reported with its `.word` spelling, and one for any other parameter as an unknown
+//!   name.
 //!   A withable and a plugin's values are known but stay open (`Unknown`), and a plugin
 //!   agent's reply has typed core fields only. A member or handle type the schema does
 //!   not declare is an error; a plugin with no schema stays open, its import reported.
@@ -49,10 +50,12 @@
 //! - **A proc taking an `afkd.Run`** cannot be called in `on_start` or `on_stop`, which
 //!   are part of no run. That is judged where the call is written: a proc can hold a run
 //!   only when it was given one.
-//! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, and a
-//!   provider plugin's handle types, `kanban.Card`, whose fields are `id` and `key`,
-//!   strings, and the ones its manifest declares. A handle type the manifest does not
-//!   declare is reported, and open.
+//! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, a
+//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, and `<leaf>.Error`
+//!   for every imported provider plugin), and a provider plugin's handle types,
+//!   `kanban.Card`, whose fields are `id` and `key`, strings, and the ones its manifest
+//!   declares. A handle type the manifest does not declare is reported, and open.
+//!   `Process_Result` is the prelude's, named bare after the package's own types.
 //! - **Structs (§5.8)** are nominal: a literal sets every field of its type once, each to
 //!   a value of the field's type, and a missing field has no default. A struct compares
 //!   with `==` when every field type does, recursively. Its fields are assignable where a
@@ -101,8 +104,8 @@ use crate::schema::{
 use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
-    builtin_field, kind_text, reply_field, show_types, with_article as a, EnumType, ParamTy,
-    Presence, ReplyField, SigParam, Signature, Type, REPLY_FIELDS,
+    builtin_field, kind_text, reply_field, show_types, with_article as a, EnumType, ErrorOf,
+    ParamTy, Presence, ReplyField, SigParam, Signature, Type, PRELUDE_TYPES, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -1270,8 +1273,9 @@ impl<'a> Checker<'a> {
     }
 
     /// The type `name` names in `file`: a struct or enum of the file's package or of a
-    /// package it imports, a type of `afkd`, or a handle type of a provider plugin the
-    /// file imports; anything else is the resolver's, and `Unknown` here.
+    /// package it imports, the prelude's `Process_Result`, a type of `afkd`, a package's
+    /// error type, or a handle type of a provider plugin the file imports; anything else
+    /// is the resolver's, and `Unknown` here.
     fn named_type(&self, file: FileId, name: &QName) -> Type {
         if let Some((pkg, decl)) = self.resolved.struct_named(self.program, file, name) {
             return Type::Struct {
@@ -1282,7 +1286,13 @@ impl<'a> Checker<'a> {
         if let Some((pkg, decl)) = self.resolved.enum_named(self.program, file, name) {
             return enum_type(pkg, decl);
         }
+        if let [ns, ty] = name.segments.as_slice() {
+            if let (Some(of), "Error") = (ErrorOf::std(&ns.name), ty.name.as_str()) {
+                return Type::Error(of);
+            }
+        }
         match name.segments.as_slice() {
+            [ty] if PRELUDE_TYPES.contains(&ty.name.as_str()) => Type::ProcessResult,
             [ns, ty] if ns.name == "afkd" => Type::afkd(&ty.name).unwrap_or(Type::Unknown),
             [plugin, ty] => {
                 let imported = self
@@ -1291,6 +1301,11 @@ impl<'a> Checker<'a> {
                     .get(&file)
                     .and_then(|scope| scope.plugins.get(&plugin.name));
                 match imported {
+                    Some(p) if p.shape == Some(PluginShape::Provider) && ty.name == "Error" => {
+                        Type::Error(ErrorOf::Plugin {
+                            install: p.install.clone(),
+                        })
+                    }
                     Some(p) if p.shape == Some(PluginShape::Provider) => Type::Handle {
                         install: p.install.clone(),
                         name: ty.name.clone(),
@@ -1555,14 +1570,18 @@ impl<'a> Checker<'a> {
                 let (message, hint) = match rets.as_slice() {
                     [] => return,
                     [ty] => {
-                        if matches!(
-                            ty,
-                            Type::Result
-                                | Type::ProcessResult
-                                | Type::Reply(_)
-                                | Type::Scope
-                                | Type::Unknown
-                        ) {
+                        let fallible = match ty {
+                            Type::Optional(inner) => matches!(**inner, Type::Error(_)),
+                            ty => matches!(
+                                ty,
+                                Type::ProcessResult
+                                    | Type::Error(_)
+                                    | Type::Reply(_)
+                                    | Type::Scope
+                                    | Type::Unknown
+                            ),
+                        };
+                        if fallible {
                             return;
                         }
                         (
@@ -1992,7 +2011,7 @@ impl<'a> Checker<'a> {
         }
         let shown = self.text(sc.file, cond.span);
         let hint = match &ty {
-            Type::Result | Type::ProcessResult | Type::Reply(_) => {
+            Type::ProcessResult | Type::Reply(_) => {
                 format!("test whether it succeeded: {shown}.ok")
             }
             Type::String => format!("compare it: {shown} != \"\""),
@@ -2195,7 +2214,7 @@ impl<'a> Checker<'a> {
                 Type::Enum(_) => {
                     Some("an enum value is Name.member, or .member where its type is known")
                 }
-                _ => Some("afkd values come from slot parameters, calls and sends"),
+                _ => Some("built-in values come from slot parameters, calls and sends"),
             };
             if let Some(hint) = hint {
                 self.push(
@@ -2460,9 +2479,15 @@ impl<'a> Checker<'a> {
                 let ty = self.expr(sc, value, None, VALUE);
                 if !ty.interpolates() {
                     let hint = match ty {
-                        Type::Handle { .. } | Type::Struct { .. } => {
+                        Type::Handle { .. } | Type::Struct { .. } | Type::Error(_) => {
                             let shown = self.text(sc.file, value.span);
                             format!("interpolate one of its fields: #{{{shown}.<field>}}")
+                        }
+                        Type::Optional(ref inner) if matches!(**inner, Type::Error(_)) => {
+                            let x = snippet(self.text(sc.file, value.span));
+                            format!(
+                                "{x} is nil when the call worked: check it first, then read a field: if {x} != nil {{ … #{{{x}.message}} … }}"
+                            )
                         }
                         Type::Optional(_) => {
                             let x = snippet(self.text(sc.file, value.span));
@@ -2666,10 +2691,17 @@ impl<'a> Checker<'a> {
                         );
                     }
                     Some(ty) if matches!(op, Eq | Ne) && !self.comparable(&ty) => {
+                        let hint = match ty.non_nil() {
+                            Type::Error(_) => {
+                                let x = snippet(self.text(sc.file, lhs.span));
+                                format!("an error compares only with nil: {x} != nil")
+                            }
+                            _ => "compare their fields one by one".to_string(),
+                        };
                         self.push(
                             sc.file,
                             Diagnostic::error(expr.span, format!("{ty} values cannot be compared"))
-                                .hint("compare their fields one by one"),
+                                .hint(hint),
                         );
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
@@ -3037,6 +3069,38 @@ impl<'a> Checker<'a> {
         );
     }
 
+    /// `.ok` or `.error` read off `base` at `base_span`, a package's error `ty`, an `E` or
+    /// `E?` (§5.4): what a call that can fail returned before it returned its error.
+    /// `local` is the local `base` is, when it is one bare.
+    fn retired_error_field(
+        &mut self,
+        sc: &Scope<'a>,
+        base_span: Span,
+        local: Option<&str>,
+        ty: &Type,
+        field: &Ident,
+    ) {
+        let (copy, x) = match local {
+            Some(x) => (String::new(), x),
+            None => {
+                let shown = snippet(self.text(sc.file, base_span));
+                (
+                    format!("copy it into a local, err := {shown}, then "),
+                    "err",
+                )
+            }
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(field.span, format!("{ty} has no field \"{}\"", field.name)).hint(
+                format!(
+                    "a call that can fail returns its error, nil when it worked: {copy}test \
+                     {x} == nil, and read {x}.message once {x} != nil"
+                ),
+            ),
+        );
+    }
+
     /// Whether `expr` is a literal key path off a constant or a template binding (§5.7):
     /// the IR builder reads its keys at load and reports a missing one, so its map reads
     /// are never nil.
@@ -3071,6 +3135,12 @@ impl<'a> Checker<'a> {
         };
         let mut ty = head.ty;
         for (i, &(member, base)) in members.iter().enumerate().skip(head.used) {
+            if let (Type::Error(_), Member::Name(name)) = (ty.non_nil(), member) {
+                if matches!(name.name.as_str(), "ok" | "error") {
+                    self.retired_error_field(sc, base, local.filter(|_| i == 0), &ty, name);
+                    return Type::Unknown;
+                }
+            }
             if ty.is_optional() {
                 self.nil_member(sc, base, local.filter(|_| i == 0), &ty, member);
                 return Type::Unknown;
@@ -3279,7 +3349,7 @@ impl<'a> Checker<'a> {
                 self.push(sc.file, no_field(name.span, ty, field, &names));
                 return (Type::Unknown, false);
             }
-            Type::Result
+            Type::Error(_)
             | Type::ProcessResult
             | Type::Run
             | Type::Outcome
@@ -3310,19 +3380,15 @@ impl<'a> Checker<'a> {
         if let Some(found) = found {
             return (found, false);
         }
-        let mut diag = Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""));
-        if *ty == Type::Result && matches!(field, "code" | "stdout" | "stderr") {
-            diag = diag.note(format!(
-                "{field} is a field of afkd.Process_Result, which sh and git.fetch return"
-            ));
-        }
-        diag = diag.hint(match nearest(field, fields) {
-            Some(near) => format!("did you mean \"{near}\"?"),
-            None if fields.is_empty() => {
-                "a field is read off a struct, a handle, a map or an afkd value".to_string()
-            }
-            None => format!("its fields are {}", and_list(fields)),
-        });
+        let diag = Diagnostic::error(name.span, format!("{ty} has no field \"{field}\"")).hint(
+            match nearest(field, fields) {
+                Some(near) => format!("did you mean \"{near}\"?"),
+                None if fields.is_empty() => {
+                    "a field is read off a struct, a handle, a map or an afkd value".to_string()
+                }
+                None => format!("its fields are {}", and_list(fields)),
+            },
+        );
         self.push(sc.file, diag);
         (Type::Unknown, false)
     }
@@ -3671,7 +3737,7 @@ impl<'a> Checker<'a> {
             return Callee::Open;
         };
         if let Some(call) = plugin.schema.actions.get(&member.name) {
-            return Callee::Action(Rc::new(action_sig(call)));
+            return Callee::Action(Rc::new(action_sig(call, plugin.install)));
         }
         if !plugin.schema.withables.contains_key(&member.name) {
             self.no_plugin_member(sc, root, plugin, member, Use::Call);
@@ -3784,7 +3850,8 @@ impl<'a> Checker<'a> {
                 else {
                     return;
                 };
-                if schema.handles.contains_key(&handle.name) {
+                // afkd provides every provider's error type (§16.3).
+                if handle.name == "Error" || schema.handles.contains_key(&handle.name) {
                     return;
                 }
                 let names: Vec<&str> = schema.handles.keys().map(String::as_str).collect();
@@ -4543,8 +4610,8 @@ fn is_literal(expr: &Expr) -> bool {
 }
 
 /// What a call of the plugin action the manifest declares as `call` binds against
-/// (§16.3): its parameters as declared, and an `afkd.Result`.
-fn action_sig(call: &CallSchema) -> Signature {
+/// (§16.3): its parameters as declared, and the plugin `install`'s `<leaf>.Error?`.
+fn action_sig(call: &CallSchema, install: &str) -> Signature {
     let params = call
         .params
         .iter()
@@ -4565,7 +4632,9 @@ fn action_sig(call: &CallSchema) -> Signature {
         .collect();
     Signature {
         params,
-        rets: vec![Type::Result],
+        rets: vec![Type::optional(Type::Error(ErrorOf::Plugin {
+            install: install.to_string(),
+        }))],
         at: None,
     }
 }

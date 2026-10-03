@@ -1,9 +1,10 @@
-//! Built-in types live in `afkd` (lang-v2 §5, amendment §5 and §11): `afkd.Result` and
-//! `afkd.Process_Result` are two types, a send's reply is its agent kind's with no
-//! subtyping, the result and reply types go anywhere a type goes but `afkd.Scope` only
-//! after `with`, a plugin's
-//! handle types are opaque, and `afkd` names nothing a config declares. Each load error
-//! is a golden of the full §18.1 text a user reads.
+//! Built-in types (lang-v2 §5, amendment §5 and §11): the runtime's own live in `afkd`,
+//! `sh`'s `Process_Result` in the prelude, and each package that can fail owns its error
+//! type (`fs.Error`, `daemon.Error`, a plugin's `<leaf>.Error`), which a call returns as
+//! an optional that is `nil` when it worked. A send's reply is its agent kind's with no
+//! subtyping, the result, error and reply types go anywhere a type goes but `afkd.Scope`
+//! only after `with`, a plugin's handle types are opaque, and `afkd` names nothing a
+//! config declares. Each load error is a golden of the full §18.1 text a user reads.
 //!
 //! A handle "built from a literal" is any literal where a handle is expected, a struct
 //! literal naming the handle type (`kanban.Card{…}`) included.
@@ -46,7 +47,7 @@ fn a_package_named_afkd_is_an_error() {
         r##"daemon.afkd:1:8: error: directory "afkd/" cannot be a package: "afkd" is a reserved word
 import "afkd"
        ^^^^^^
-  hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; rename the directory
+  hint: afkd holds the built-in types, such as afkd.Run and afkd.Outcome; rename the directory
 "##,
     );
 }
@@ -217,7 +218,7 @@ cards :: service(kanban) {
     card.id = "x"
     ^^^^^^^
   hint: copy it into a local with :=
-daemon.afkd:20:5: error: fields of afkd.Process_Result are read-only
+daemon.afkd:20:5: error: fields of Process_Result are read-only
     r.ok = false
     ^^^^
   hint: copy it into a local with :=
@@ -307,7 +308,7 @@ daemon.afkd:13:18: error: afkd.Reply has no field "turns"
 }
 
 #[test]
-fn process_result_and_result_have_their_own_fields() {
+fn process_result_and_errors_have_their_own_fields() {
     assert_types(
         r##"
 
@@ -315,26 +316,37 @@ site :: service(manual) {
   on_run(run: afkd.Run) {
     r := sh("cargo test")
     $ echo "#{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error} #{r.duration}"
-    d := fs.make_dir("out/ünï")
-    $ echo "#{d.ok} #{d.error} #{d.duration}"
-    $ echo #{d.code}
+    d := fs.make_dir("out/ünï 日本")
+    if d != nil {
+      $ echo "#{d.message} — #{d.path}"
+      $ echo #{d.code}
+    }
     f := git.fetch("origin", "main")
     $ echo #{f.stdout}
+    s := daemon.reload()
+    if s != nil {
+      $ echo "#{s.message} #{s.service}"
+      $ echo #{s.path}
+    }
     q := fs.remove_file("x")
-    $ echo #{q.stdout}
+    if q != nil {
+      $ echo #{q.stdout}
+    }
   }
 }
 "##,
-        r##"daemon.afkd:9:16: error: afkd.Result has no field "code"
-    $ echo #{d.code}
-               ^^^^
-  note: code is a field of afkd.Process_Result, which sh and git.fetch return
-  hint: its fields are ok, error and duration
-daemon.afkd:13:16: error: afkd.Result has no field "stdout"
-    $ echo #{q.stdout}
-               ^^^^^^
-  note: stdout is a field of afkd.Process_Result, which sh and git.fetch return
-  hint: its fields are ok, error and duration
+        r##"daemon.afkd:10:18: error: fs.Error has no field "code"
+      $ echo #{d.code}
+                 ^^^^
+  hint: its fields are message and path
+daemon.afkd:17:18: error: daemon.Error has no field "path"
+      $ echo #{s.path}
+                 ^^^^
+  hint: its fields are message and service
+daemon.afkd:21:18: error: fs.Error has no field "stdout"
+      $ echo #{q.stdout}
+                 ^^^^^^
+  hint: its fields are message and path
 "##,
     );
 }
@@ -348,19 +360,19 @@ builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 Ran :: struct {
-  result: afkd.Process_Result,
+  result: Process_Result,
   replies: list[afkd.Claude_Reply],
   last: afkd.Codex_Reply?,
 }
 
-check :: proc(r: afkd.Process_Result) -> bool {
+check :: proc(r: Process_Result) -> bool {
   if !r.ok {
     $ notify "tests failed: #{r.error}"
   }
   return r.ok
 }
 
-fetch :: proc() -> (int, afkd.Result) {
+fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
@@ -372,14 +384,14 @@ draft :: proc(task: string) -> afkd.Claude_Reply {
   return builder <- task
 }
 
-settle :: proc(r: afkd.Result? = nil) -> string {
+settle :: proc(r: fs.Error? = nil) -> string {
   if r != nil {
-    return r.error
+    return r.message
   }
-  return "nothing made"
+  return "nothing failed"
 }
 
-tally :: proc(runs: list[Ran], made: map[afkd.Result]) -> int {
+tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
   n := 0
   for ran in runs {
     if ran.result.ok && len(ran.replies) > 0 {
@@ -416,18 +428,22 @@ fn result_and_reply_types_do_not_fit_each_other() {
 
 builder :: agent(claude) { model "opus" }
 
-Ran :: struct { result: afkd.Process_Result }
+Ran :: struct { result: Process_Result }
 
 said :: proc(r: afkd.Reply) -> string {
   return r.text
 }
 
-exited :: proc(r: afkd.Process_Result) -> int {
+exited :: proc(r: Process_Result) -> int {
   return r.code
 }
 
-made :: proc() -> afkd.Result {
+made :: proc() -> fs.Error? {
   return sh("cargo build --release")
+}
+
+stopped :: proc() -> daemon.Error? {
+  return fs.remove_dir("/srv/キャッシュ", recursive=true)
 }
 
 site :: service(manual) {
@@ -439,23 +455,27 @@ site :: service(manual) {
     if a == b {
       $ echo same
     }
-    $ echo #{made().ok}
+    $ echo "#{made() == nil} #{stopped() == nil}"
   }
 }
 "##,
-        r##"daemon.afkd:16:10: error: expected afkd.Result, found afkd.Process_Result
+        r##"daemon.afkd:16:10: error: expected fs.Error?, found Process_Result
   return sh("cargo build --release")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  note: made returns afkd.Result (daemon.afkd:15)
-daemon.afkd:21:19: error: expected afkd.Reply, found afkd.Claude_Reply
+  note: made returns fs.Error? (daemon.afkd:15)
+daemon.afkd:20:10: error: expected daemon.Error?, found fs.Error?
+  return fs.remove_dir("/srv/キャッシュ", recursive=true)
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  note: stopped returns daemon.Error? (daemon.afkd:19)
+daemon.afkd:25:19: error: expected afkd.Reply, found afkd.Claude_Reply
     $ echo #{said(builder <- "plan the release")}
                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: parameter r of said is declared here (daemon.afkd:7)
-daemon.afkd:22:21: error: expected afkd.Process_Result, found afkd.Result
+daemon.afkd:26:21: error: expected Process_Result, found fs.Error?
     $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: parameter r of exited is declared here (daemon.afkd:11)
-daemon.afkd:25:8: error: Ran values cannot be compared
+daemon.afkd:29:8: error: Ran values cannot be compared
     if a == b {
        ^^^^^^
   hint: compare their fields one by one
@@ -468,8 +488,8 @@ fn scope_is_never_a_parameter_return_or_field() {
     assert_types(
         r##"
 
-keep :: proc(r: afkd.Result) { }
-proc_out :: proc(p: afkd.Process_Result) { }
+keep :: proc(r: fs.Error?) { }
+proc_out :: proc(p: Process_Result) { }
 reply_out :: proc() -> afkd.Claude_Reply {
   fail "never"
 }
@@ -494,7 +514,7 @@ typo :: proc(s: afkd.Servce) { }
 daemon.afkd:12:19: error: unknown type "afkd.Widget"
 widget :: proc(w: afkd.Widget) { }
                   ^^^^^^^^^^^
-  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Process_Result, afkd.Result, afkd.Reply, afkd.Claude_Reply, afkd.Codex_Reply, afkd.Scope, afkd.Webhook_Request, afkd.Service, afkd.Agent, afkd.Sandbox, afkd.Queue
+  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Reply, afkd.Claude_Reply, afkd.Codex_Reply, afkd.Scope, afkd.Webhook_Request, afkd.Service, afkd.Agent, afkd.Sandbox, afkd.Queue
 daemon.afkd:13:26: error: afkd.Scope cannot be a parameter or return type
 scopes :: proc() -> list[afkd.Scope]? {
                          ^^^^^^^^^^
@@ -518,7 +538,6 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
         ),
         ("sandbox", "write `afkd.Sandbox`"),
         ("queue", "write `afkd.Queue`"),
-        ("result", "write `afkd.Result`"),
         ("reply", "write `afkd.Reply`"),
         ("scope", "write `afkd.Scope`"),
     ] {
@@ -561,11 +580,11 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"daemon.afkd:6:10: error: expected int, found afkd.Process_Result
+        r##"daemon.afkd:6:10: error: expected int, found Process_Result
   return sh("make")
          ^^^^^^^^^^
   note: code returns int (daemon.afkd:5)
-daemon.afkd:10:10: error: expected bool, found afkd.Result
+daemon.afkd:10:10: error: expected bool, found fs.Error?
   return fs.make_dir("d")
          ^^^^^^^^^^^^^^^^
   note: made returns bool (daemon.afkd:9)
@@ -635,6 +654,137 @@ daemon.afkd:25:16: error: expected string, found int
                ^^^^^^^^^
   note: parameter text of limit is declared here (daemon.afkd:4)
   hint: interpolate it: "#{pr.number}"
+"##,
+    );
+}
+
+#[test]
+fn package_errors_are_optional_returns() {
+    // A proc returning one stands alone on its line as the call it wraps does.
+    assert_types(
+        r##"
+import "@test/kanban"
+
+NOTES :: "notes/今日 — draft.md"
+
+Tried :: struct {
+  last: daemon.Error?,
+  moved: kanban.Error?,
+  fetched: git.Error?,
+}
+
+make :: proc(p: string) -> fs.Error? {
+  return fs.make_dir(p, parents=true)
+}
+
+exited :: proc(r: Process_Result) -> int {
+  return r.code
+}
+
+develop :: service(kanban) {
+  BOARD
+  on_run(run: afkd.Run, card: kanban.Card) {
+    err := fs.make_dir("cache ünï", parents=true)
+    if err != nil {
+      fail "cannot make cache: #{err.message} at #{err.path}"
+    }
+    text, read_err := fs.read(NOTES)
+    if read_err != nil {
+      $ echo "no notes: #{read_err.message} (#{read_err.path})"
+    }
+    move_err := kanban.move_to(card, "Review — 着地")
+    if move_err != nil {
+      $ echo "cannot move #{card.title}: #{move_err.message}"
+    }
+    tried := Tried{ last: daemon.stop(site), moved: move_err, fetched: nil }
+    make("out/日本")
+    code := exited(sh("make"))
+    $ echo "#{text} #{code} #{tried.moved == nil} #{tried.last == nil}"
+  }
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    stop_err := daemon.stop(develop)
+    if stop_err != nil {
+      $ echo "#{stop_err.service}: #{stop_err.message}"
+    }
+  }
+}
+"##,
+        "",
+    );
+}
+
+#[test]
+fn retired_result_types_name_their_replacement() {
+    assert_types(
+        r##"
+import "@test/kanban"
+
+keep :: proc(r: afkd.Result) { }
+ran :: proc(p: afkd.Process_Result) { }
+typo :: proc(e: fs.Eror) { }
+odd :: proc(w: kanban.Widget, e: kanban.Error?) { }
+
+develop :: service(kanban) {
+  BOARD
+  on_run(run: afkd.Run, card: kanban.Card) {
+    if fs.make_dir("cache ünï").ok {
+      $ echo made
+    }
+    err := fs.remove_dir("old/日本", recursive=true)
+    err2 := fs.remove_file("old/notes — 古い.txt")
+    if err != nil {
+      $ echo #{err.error}
+      $ echo "failed: #{err}"
+    }
+    if err == err2 {
+      $ echo same
+    }
+    moved := kanban.move_to(card, "Done ✓")
+    if moved {
+      $ echo moved
+    }
+  }
+}
+"##,
+        r##"daemon.afkd:4:17: error: unknown type "afkd.Result"
+keep :: proc(r: afkd.Result) { }
+                ^^^^^^^^^^^
+  hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, or <plugin>.Error for a plugin's actions
+daemon.afkd:5:16: error: unknown type "afkd.Process_Result"
+ran :: proc(p: afkd.Process_Result) { }
+               ^^^^^^^^^^^^^^^^^^^
+  hint: sh's result lives beside sh in the prelude: write Process_Result
+daemon.afkd:6:17: error: unknown type "fs.Eror"
+typo :: proc(e: fs.Eror) { }
+                ^^^^^^^
+  hint: fs's only type is fs.Error
+daemon.afkd:7:16: error: plugin kanban has no handle type "Widget"
+odd :: proc(w: kanban.Widget, e: kanban.Error?) { }
+               ^^^^^^^^^^^^^
+  hint: its handle types are kanban.Card or kanban.Pull_Request
+daemon.afkd:12:33: error: fs.Error? has no field "ok"
+    if fs.make_dir("cache ünï").ok {
+                                ^^
+  hint: a call that can fail returns its error, nil when it worked: copy it into a local, err := fs.make_dir("cache ünï"), then test err == nil, and read err.message once err != nil
+daemon.afkd:18:20: error: fs.Error has no field "error"
+      $ echo #{err.error}
+                   ^^^^^
+  hint: a call that can fail returns its error, nil when it worked: test err == nil, and read err.message once err != nil
+daemon.afkd:19:25: error: cannot interpolate an fs.Error
+      $ echo "failed: #{err}"
+                        ^^^
+  hint: interpolate one of its fields: #{err.<field>}
+daemon.afkd:21:8: error: fs.Error? values cannot be compared
+    if err == err2 {
+       ^^^^^^^^^^^
+  hint: an error compares only with nil: err != nil
+daemon.afkd:25:8: error: a condition is a bool, found kanban.Error?
+    if moved {
+       ^^^^^
+  hint: compare it with nil: moved != nil
 "##,
     );
 }

@@ -19,7 +19,7 @@
 //!   signal`: the command seam's status carries no signal number, where `sh`'s result
 //!   names it (`killed by SIGTERM`).
 //! - **A `$` command used as a value runs as `sh` with its defaults** (§7.11):
-//!   captured, in the current directory, no timeout, so its `afkd.Process_Result`,
+//!   captured, in the current directory, no timeout, so its `Process_Result`,
 //!   trace node and unused-failure text are `sh`'s. Only the statement form goes
 //!   through the plain command seam.
 //! - **`result.error`** is empty when ok, else `exit status N`, `killed by SIGTERM`,
@@ -99,9 +99,9 @@
 //! - **A plugin action is one request to the plugin** (§16.3, [`crate::action`]): over the
 //!   running trigger child the context carries when it serves that plugin, and otherwise
 //!   to a child [`Seams::plugin_calls`] starts for that one call. Its arguments are
-//!   evaluated to data, a bare enum word as its text, its answer an `afkd.Result` carried
-//!   with `code` 0 when ok and -1 otherwise, empty `stdout`/`stderr`, and, left unused when
-//!   it failed, the failure `<install>.<action>: <error>`. An action its plugin does not
+//!   evaluated to data, a bare enum word as its text, its answer `nil` when ok and
+//!   otherwise a `<leaf>.Error` whose `message` is the plugin's error and which, left
+//!   unused, fails the run with `<install>.<action>: <error>`. An action its plugin does not
 //!   declare, and a value read where no trigger of its plugin runs, fail the run.
 //! - **A slot is passed its run's data by position** (§12.6, [`slot`]): `run`, then the
 //!   payload its trigger stamped, then the outcome after the run, bound to the names the
@@ -133,8 +133,12 @@
 //! - **A multi-value return is one `Val::Values`**, unpacked by a destructuring and
 //!   dropped by `_ =`; `_ = call` is a use under §7.9, so its failure does not fail the
 //!   run.
+//! - **A package's error** (§5.4) is a `Val::Error`, and `nil` when the call worked. Its
+//!   `path` is the path as the call was given it, not as the work dir resolves it, and its
+//!   `message` is what the run fails with when it is unused, but for `fs.read`, whose
+//!   message is the bare reason (`no such file`).
 //! - **`fs.read` gives its error only where it is destructured or under `_ =`** (§14.2):
-//!   there it is a `Val::Values` of the text, `""` on failure, and `nil` or the reason;
+//!   there it is a `Val::Values` of the text, `""` on failure, and `nil` or its `fs.Error`;
 //!   anywhere else it is the text, and a failure fails the run.
 //! - **What a later change builds fails the run** with a located message naming the
 //!   construct and its section: plugin withables.
@@ -175,7 +179,7 @@ use crate::trace::{NodeKind, NodeStatus};
 
 use frame::{located, Frame, PathStep};
 use stdlib::captured;
-use value::{shell_quote, CallResult, Val};
+use value::{shell_quote, CallError, CallResult, Val};
 
 /// The seams and registries the evaluator borrows from its interpreter.
 pub(crate) struct Seams<'a> {
@@ -334,7 +338,13 @@ impl Evaluator<'_, '_> {
         };
         Ok(Val::Values(match self.fs_read(frame, args, ctx)? {
             Ok(text) => vec![Val::Str(text), Val::Nil],
-            Err(unread) => vec![Val::Str(String::new()), Val::Str(unread.reason)],
+            Err(unread) => {
+                let error = CallError::new(unread.failure(), unread.reason);
+                vec![
+                    Val::Str(String::new()),
+                    Val::Error(Box::new(error.with("path", unread.given))),
+                ]
+            }
         }))
     }
 
@@ -406,9 +416,10 @@ impl Evaluator<'_, '_> {
                 return Err(frame.fault(reason));
             }
             StmtKind::Block(block) => return self.block(frame, block, ctx),
-            // §7.9: a failed result or reply nothing uses fails the run.
+            // §7.9: a failed result or reply, or an error, nothing uses fails the run.
             StmtKind::Expr(value) => match self.eval(frame, value, ctx)? {
                 Val::Result(result) if !result.ok => return Err(frame.fault(result.failure)),
+                Val::Error(error) => return Err(frame.fault(error.failure)),
                 Val::Reply(reply) if !reply.ok => return Err(frame.fault(reply.failure)),
                 _ => {}
             },
@@ -536,7 +547,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// A `$` command as a value (§7.11): its [command line](Self::command_line) run as
-    /// `sh` runs one with its defaults, its outcome an `afkd.Process_Result` that the
+    /// `sh` runs one with its defaults, its outcome a `Process_Result` that the
     /// statement holding it uses (§7.9).
     fn dollar_value(
         &self,
@@ -643,7 +654,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `sh(cmd, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): a `Cmd` node
-    /// whose outcome is an `afkd.Process_Result` (§5.4), never a fault of its own.
+    /// whose outcome is a `Process_Result` (§5.4), never a fault of its own.
     fn sh(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [cmd, timeout, detached, capture, cwd, env] = self.bind(
             frame,
@@ -688,7 +699,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and
-    /// its outcome as an `afkd.Process_Result` whose unused failure names the command.
+    /// its outcome as a `Process_Result` whose unused failure names the command.
     fn shell(
         &self,
         req: ShellRequest,

@@ -21,8 +21,11 @@ pub(crate) enum Val {
     List(Vec<Val>),
     /// In byte-wise key order.
     Map(BTreeMap<String, Val>),
-    /// What `sh(...)` or another fallible std function returned (§5.4).
+    /// What `sh(...)`, a `$` command or `git.fetch` returned: a `Process_Result` (§5.4).
     Result(Box<CallResult>),
+    /// A package's error (§5.4): what a fallible call other than a process returned
+    /// when it failed; a call that worked gives `nil`.
+    Error(Box<CallError>),
     /// What an agent send returned (§9.3).
     Reply(Box<Reply>),
     /// A tracker's claimed item (§13.8).
@@ -38,8 +41,8 @@ pub(crate) enum Val {
     Values(Vec<Val>),
 }
 
-/// An `afkd.Result` or `afkd.Process_Result` (§5.4), which the checker tells apart, plus
-/// the message its failure fails the run with when nothing uses it (§7.9).
+/// A `Process_Result` (§5.4), plus the message its failure fails the run with when
+/// nothing uses it (§7.9).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallResult {
     pub(crate) failure: String,
@@ -49,6 +52,32 @@ pub(crate) struct CallResult {
     pub(crate) stderr: String,
     pub(crate) error: String,
     pub(crate) duration_ms: i64,
+}
+
+/// A package's error (§5.4): `fs.Error`, `daemon.Error` or a plugin's `<leaf>.Error`,
+/// which the checker tells apart, plus the message it fails the run with when nothing
+/// uses it (§7.9).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CallError {
+    pub(crate) failure: String,
+    /// Always `message`; `path` for an `fs.Error`, `service` for a `daemon.Error`.
+    pub(crate) fields: BTreeMap<String, Val>,
+}
+
+impl CallError {
+    /// An error whose `message` is `message`, failing the run with `failure` when unused.
+    pub(crate) fn new(failure: String, message: String) -> Self {
+        CallError {
+            failure,
+            fields: BTreeMap::from([("message".to_string(), Val::Str(message))]),
+        }
+    }
+
+    /// This error with its type's other field `field` set to `value`.
+    pub(crate) fn with(mut self, field: &str, value: String) -> Self {
+        self.fields.insert(field.to_string(), Val::Str(value));
+        self
+    }
 }
 
 /// A reply of any kind (§9.3), plus the message its failure fails the run with when
@@ -145,9 +174,12 @@ impl Val {
                 }
                 Value::Map(entries)
             }
-            Val::Result(_) | Val::Reply(_) | Val::Def(_) | Val::Unit | Val::Values(_) => {
-                return None
-            }
+            Val::Result(_)
+            | Val::Error(_)
+            | Val::Reply(_)
+            | Val::Def(_)
+            | Val::Unit
+            | Val::Values(_) => return None,
         })
     }
 
@@ -174,9 +206,10 @@ impl Val {
             Val::Duration(_) => "a duration",
             Val::List(_) => "a list",
             Val::Map(_) => "a map",
-            // Not a type: an afkd.Result and an afkd.Process_Result are one value here,
-            // and so is every kind's reply.
+            // Not a type: every package's error is one value here, and so is every
+            // kind's reply.
             Val::Result(_) => "a call's result",
+            Val::Error(_) => "an error",
             Val::Reply(_) => "an agent's reply",
             Val::Handle(_) => "a handle",
             Val::Def(_) => "a definition",

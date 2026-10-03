@@ -450,7 +450,7 @@ import "05-jobs"
 daemon.afkd:3:8: error: directory "afkd/" cannot be a package: "afkd" is a reserved word
 import "afkd"
        ^^^^^^
-  hint: afkd holds the built-in types, such as afkd.Run and afkd.Result; rename the directory
+  hint: afkd holds the built-in types, such as afkd.Run and afkd.Outcome; rename the directory
 daemon.afkd:4:8: error: directory "queue/" cannot be a package: "queue" is a reserved word
 import "queue"
        ^^^^^^^

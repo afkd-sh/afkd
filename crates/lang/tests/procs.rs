@@ -137,7 +137,7 @@ TRIES :: 3
 retry :: proc(cmd: string, tries := TRIES, pause) { }
 ship :: proc(target: string, ~dry: bool = false, force: bool) { }
 poll :: proc(tries := 3, cmd: string) { }
-outcome :: proc(cmd: string) -> afkd.Result { }
+outcome :: proc(cmd: string) -> fs.Error? { }
 scoped :: proc(s: afkd.Scope) { }
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
 "##,
@@ -171,9 +171,9 @@ apps/params.afkd:7:26: error: required parameter cmd follows a defaulted one
 poll :: proc(tries := 3, cmd: string) { }
                          ^^^
   hint: move cmd before the defaulted parameters, or give it a default
-apps/params.afkd:8:47: error: proc "outcome" can reach its end without returning afkd.Result
-outcome :: proc(cmd: string) -> afkd.Result { }
-                                              ^
+apps/params.afkd:8:45: error: proc "outcome" can reach its end without returning fs.Error?
+outcome :: proc(cmd: string) -> fs.Error? { }
+                                            ^
   hint: end every path with return or fail
 apps/params.afkd:10:32: error: expected int, found string
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
