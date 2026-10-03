@@ -520,7 +520,7 @@ apps/repos.afkd:12:3: error: struct "Repo" is not callable
 
 #[test]
 fn a_type_name_is_a_struct_or_an_error() {
-    // Unknown bare and qualified type names, a local-only type as a field's, and
+    // Unknown bare and qualified type names, afkd.Scope as a field's type, and
     // literals of what is not a struct.
     let dir = config_dir(&[
         (
@@ -553,14 +553,10 @@ site :: service(daily) {
         dir.path(),
         &[],
         &[],
-        r##"daemon.afkd:5:26: error: afkd.Result cannot be a struct field's type
-Wrap :: struct { result: afkd.Result, scopes: map[afkd.Scope] }
-                         ^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-daemon.afkd:5:51: error: afkd.Scope cannot be a struct field's type
+        r##"daemon.afkd:5:51: error: afkd.Scope cannot be a struct field's type
 Wrap :: struct { result: afkd.Result, scopes: map[afkd.Scope] }
                                                   ^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 daemon.afkd:7:14: error: unknown type "decimal"
 a :: proc(x: decimal) { }
              ^^^^^^^

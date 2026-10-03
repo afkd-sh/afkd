@@ -1,11 +1,10 @@
 //! The types the checker gives expressions (lang-v2 §5.1), and how they relate.
 //!
 //! [`Type`] is the checked type, which is richer than the written one of
-//! [`ast::Type`]: it also covers what only a local can hold, `afkd.Result`,
-//! `afkd.Process_Result`, the reply types and `afkd.Scope` ([`Type::local_only`]), and
-//! [`Type::Unknown`], the type of whatever is already reported or not typeable in this
-//! checker (a plugin's members, a setting's bare enum word). `Unknown` fits everywhere,
-//! so it only ever silences a report, never adds one.
+//! [`ast::Type`]: it also covers `afkd.Scope`, which only `with` takes and no signature
+//! may name, and [`Type::Unknown`], the type of whatever is already reported or not
+//! typeable in this checker (a plugin's members, a setting's bare enum word). `Unknown`
+//! fits everywhere, so it only ever silences a report, never adds one.
 //!
 //! Every built-in type lives in `afkd` (§5.1): [`Type::afkd`] maps the names. What a
 //! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
@@ -163,16 +162,6 @@ impl Type {
             "Queue" => Type::Queue,
             _ => return None,
         })
-    }
-
-    /// Whether only a local may hold a value of this type: it is never a parameter or
-    /// a return (§5.1).
-    pub fn local_only(&self) -> bool {
-        match self {
-            Type::Result | Type::ProcessResult | Type::Reply(_) | Type::Scope => true,
-            Type::Optional(inner) => inner.local_only(),
-            _ => false,
-        }
     }
 
     /// This type with every agent's kind dropped, as a stored value holds it: a local
@@ -586,7 +575,7 @@ mod tests {
             words(&["top", "bottom"]),
         ] {
             assert!(ty.comparable() && ty.interpolates(), "{ty}");
-            assert!(!ty.ordered() && !ty.is_string() && !ty.local_only(), "{ty}");
+            assert!(!ty.ordered() && !ty.is_string(), "{ty}");
         }
     }
 
@@ -687,7 +676,6 @@ mod tests {
         assert_eq!(repo("shared").to_string(), "Repo");
         assert_eq!(Type::Map(Box::new(repo("main"))).to_string(), "map[Repo]");
         assert!(!repo("main").interpolates() && !repo("main").ordered());
-        assert!(!repo("main").local_only());
     }
 
     #[test]
@@ -719,7 +707,6 @@ mod tests {
         assert_eq!(with_article(&maybe(Type::Int)), "an int?");
         assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
         assert!(!maybe(Type::Int).ordered() && !maybe(Type::String).interpolates());
-        assert!(maybe(Type::Result).local_only() && !maybe(repo).local_only());
         assert_eq!(
             maybe(Type::Agent(Some("claude".into()))).unkinded(),
             maybe(Type::Agent(None))
@@ -764,11 +751,6 @@ mod tests {
             builtin_field(&Type::ProcessResult, "code"),
             Some((Some(Type::Int), &PROCESS_RESULT_FIELDS[..]))
         );
-        for ty in [Type::Result, Type::ProcessResult, Type::Scope] {
-            assert!(ty.local_only(), "{ty}");
-        }
-        assert!(Type::Reply(Some("claude".into())).local_only());
-        assert!(!Type::Service.local_only() && !Type::Run.local_only());
     }
 
     #[test]

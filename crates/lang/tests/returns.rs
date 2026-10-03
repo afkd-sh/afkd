@@ -294,17 +294,26 @@ daemon.afkd:7:3: error: "_" discards a value and declares nothing
 }
 
 #[test]
-fn a_result_type_is_never_among_the_return_types() {
+fn a_result_type_may_be_among_the_return_types() {
     assert_main(
         r#"
 fetch :: proc() -> (int, afkd.Result) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
+
+fetched :: proc() -> bool {
+  n, r := fetch()
+  return n > 0 && r.ok
+}
+
+scoped :: proc() -> (int, afkd.Scope) {
+  fail "never"
+}
 "#,
-        r#"daemon.afkd:2:26: error: afkd.Result cannot be a parameter or return type
-fetch :: proc() -> (int, afkd.Result) {
-                         ^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+        r#"daemon.afkd:11:27: error: afkd.Scope cannot be a parameter or return type
+scoped :: proc() -> (int, afkd.Scope) {
+                          ^^^^^^^^^^
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 "#,
     );
 }

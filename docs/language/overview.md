@@ -524,7 +524,7 @@ Everything afkd itself hands you has a type in the reserved `afkd` namespace:
 | `afkd.Sandbox` | none | a sandbox's name |
 | `afkd.Queue` | none | a queue's name |
 
-`afkd.Result`, `afkd.Process_Result`, the three reply types and `afkd.Scope` live only in locals: no parameter or return type may name them. The rest go anywhere a type goes.
+`afkd.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results and replies included, go anywhere a type goes.
 
 ```afkd
 reviewer :: agent(claude) {
@@ -817,9 +817,16 @@ Full rules: [`fail`](../lang-v2.md#710-fail), [failure semantics](../lang-v2.md#
 
 ### Used and unused failures
 
-A call that can fail returns a result: `sh`, `git.fetch`, the `fs` calls that change the disk, `daemon` calls, plugin actions and sends with `<-`. Whether its failure fails the run depends on whether you use its value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read or assigned, it is yours to handle: `.ok` is `false`, `.error` says why, and the run carries on.
+A call that can fail returns a result: `sh`, `git.fetch`, the `fs` calls that change the disk, `daemon` calls, plugin actions and sends with `<-`. Whether its failure fails the run depends on whether you use its value. Left unused, as a statement on its own or a `$` line, a failed call fails the run. Read, assigned, passed to a proc, returned or stored, it is yours to handle: `.ok` is `false`, `.error` says why, and the run carries on.
 
 ```afkd
+check :: proc(r: afkd.Process_Result) -> bool {
+  if !r.ok {
+    $ notify "tests failed: #{r.error}"
+  }
+  return r.ok
+}
+
 publish :: service(manual) {
   on_run(run: afkd.Run) {
     $ cargo build --release
@@ -828,9 +835,8 @@ publish :: service(manual) {
       $ echo no old container to stop
     }
 
-    r := sh("cargo test", timeout=20m)
-    if !r.ok {
-      fail "tests failed: #{r.error}"
+    if !check(sh("cargo test", timeout=20m)) {
+      fail "tests failed"
     }
 
     sh("./upload target/release/app")

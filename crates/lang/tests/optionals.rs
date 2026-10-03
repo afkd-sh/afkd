@@ -524,18 +524,14 @@ daemon.afkd:18:8: error: the left side of ?? is never nil
 fn optional_types_are_refused_where_their_type_is() {
     assert_main(
         r##"
-bad :: proc(r: afkd.Result?) -> afkd.Process_Result? {
+bad :: proc(r: afkd.Result?) -> afkd.Scope? {
   return nil
 }
 "##,
-        r##"daemon.afkd:2:16: error: afkd.Result cannot be a parameter or return type
-bad :: proc(r: afkd.Result?) -> afkd.Process_Result? {
-               ^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-daemon.afkd:2:33: error: afkd.Process_Result cannot be a parameter or return type
-bad :: proc(r: afkd.Result?) -> afkd.Process_Result? {
-                                ^^^^^^^^^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+        r##"daemon.afkd:2:33: error: afkd.Scope cannot be a parameter or return type
+bad :: proc(r: afkd.Result?) -> afkd.Scope? {
+                                ^^^^^^^^^^
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 "##,
     );
 }

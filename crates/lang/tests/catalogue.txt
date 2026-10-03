@@ -707,16 +707,16 @@ Repo :: struct { url: string, url: string }
                               ^^^
   note: the first is here (daemon.afkd:1)
   hint: delete one
-== resolve/local_only_type_as_a_parameter ==
-daemon.afkd:1:15: error: afkd.Result cannot be a parameter or return type
-go :: proc(r: afkd.Result) {
-              ^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
 == resolve/primitive_literal ==
 daemon.afkd:1:6: error: int is not a struct
 X :: int{ a: 1 }
      ^^^
   hint: a literal Name{ field: value } builds a struct, declared with Name :: struct { … }
+== resolve/scope_type_as_a_parameter ==
+daemon.afkd:1:15: error: afkd.Scope cannot be a parameter or return type
+go :: proc(s: afkd.Scope) {
+              ^^^^^^^^^^
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 == resolve/unknown_type ==
 daemon.afkd:1:15: error: unknown type "Rpo"
 go :: proc(r: Rpo) {

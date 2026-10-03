@@ -878,14 +878,14 @@ fn cases() -> Vec<Case> {
             "Repo :: struct { url: string, url: string }\n",
         ),
         main_case(
-            "resolve/local_only_type_as_a_parameter",
-            "cannot be a parameter or return type",
-            "go :: proc(r: afkd.Result) {\n}\n",
-        ),
-        main_case(
             "resolve/primitive_literal",
             "int is not a struct",
             "X :: int{ a: 1 }\n",
+        ),
+        main_case(
+            "resolve/scope_type_as_a_parameter",
+            "cannot be a parameter or return type",
+            "go :: proc(s: afkd.Scope) {\n}\n",
         ),
         main_case(
             "resolve/unknown_type",

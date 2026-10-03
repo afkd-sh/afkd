@@ -1385,8 +1385,8 @@ impl<'p> Resolver<'p, '_> {
             .collect()
     }
 
-    /// Checks a named type (§5.1, §5.2, §5.8), written for `used`: `afkd.<Type>`, which
-    /// only a local holds when it is a result, reply or scope; a handle type of a plugin
+    /// Checks a named type (§5.1, §5.2, §5.8), written for `used`: `afkd.<Type>`, refused
+    /// as a signature or field type only when it is `afkd.Scope`; a handle type of a plugin
     /// the file imports, whose names the plugin's manifest gives; or a struct or enum of
     /// the file's package or of a package it imports.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
@@ -1402,18 +1402,18 @@ impl<'p> Resolver<'p, '_> {
             _ => None,
         };
         let hint = match (segments.as_slice(), package) {
-            (["afkd", ty], _) if Type::afkd(ty).is_some_and(|t| t.local_only()) => {
+            (["afkd", "Scope"], _) => {
                 let message = match used {
-                    TypeUse::Signature => format!("afkd.{ty} cannot be a parameter or return type"),
-                    TypeUse::Field => format!("afkd.{ty} cannot be a struct field's type"),
+                    TypeUse::Signature => "afkd.Scope cannot be a parameter or return type",
+                    TypeUse::Field => "afkd.Scope cannot be a struct field's type",
                     // Building one is the checker's to report.
                     TypeUse::Literal => return,
                 };
                 self.push(
                     file,
                     Diagnostic::error(name.span, message).hint(
-                        "afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist \
-                         only as locals; pass or return the field you need, such as r.ok",
+                        "an afkd.Scope is valid only directly after with: call the withable \
+                         there, as in with git.worktree(rev) { … }",
                     ),
                 );
                 return;

@@ -1756,6 +1756,57 @@ fn a_discarded_failed_sh_does_not_fail_the_run() {
 }
 
 #[test]
+fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
+    // Passing a result on, returning it or storing it is a use (§7.9): the receiver
+    // decides what its failure means.
+    let procs = "report :: proc(r: afkd.Process_Result) {\n  $ echo report: #{r.code} #{r.error}\n}\n\ncheck :: proc(r: afkd.Process_Result) -> bool {\n  if !r.ok {\n    $ notify \"tests failed: #{r.error}\"\n  }\n  return r.ok\n}\n\nlint :: proc() -> (int, afkd.Process_Result) {\n  return 1, sh(\"cargo clippy -- -D warnings\")\n}\n";
+    let h = Harness::new(
+        "report(sh(\"false\"))\npassed := check(sh(\"cargo test\", timeout=30m))\nn, r := lint()\n$ echo #{passed} #{n} #{r.code}",
+        procs,
+    );
+    for code in [1, 101, 2] {
+        h.commands.push_shell(exited(code));
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo report: '1' 'exit status 1'",
+            "notify \"tests failed: 'exit status 101'\"",
+            "echo 'false' '1' '2'",
+        ]
+    );
+
+    let stored = Harness::new(
+        "rs := [ sh(\"false\") ]\nran := Ran{ result: sh(\"make lint\") }\nby := { lint: sh(\"make lint\") }\nl := by.lint\nif l != nil {\n  $ echo #{rs[0].code} #{ran.result.error} #{l.ok}\n}",
+        "Ran :: struct { result: afkd.Process_Result }\n",
+    );
+    for code in [1, 2, 2] {
+        stored.commands.push_shell(exited(code));
+    }
+    assert_eq!(stored.run(), Signal::Proceed);
+    assert_eq!(stored.commands.seen(), ["echo '1' 'exit status 2' 'false'"]);
+
+    // A proc that returns a result is a fallible call: on its own line its returned
+    // failure fails the run, as `sh` does; dropped with `_ =`, it does not.
+    let keep = "keep :: proc(r: afkd.Process_Result) -> afkd.Process_Result {\n  return r\n}\n";
+    let bare = Harness::new("keep(sh(\"make lint\"))\n$ echo next", keep);
+    bare.commands.push_shell(exited(1));
+    assert_eq!(
+        bare.run(),
+        bare.fault("keep(", "command failed: make lint (exit status 1)")
+    );
+    assert!(
+        bare.commands.seen().is_empty(),
+        "the next line must not run"
+    );
+    let dropped = Harness::new("_ = keep(sh(\"make lint\"))\n$ echo next", keep);
+    dropped.commands.push_shell(exited(1));
+    assert_eq!(dropped.run(), Signal::Proceed);
+    assert_eq!(dropped.commands.seen(), ["echo next"]);
+}
+
+#[test]
 fn other_failures_always_fail() {
     // A failing proc: its fault reaches the caller unchanged, naming the proc's line.
     let h = Harness::new(

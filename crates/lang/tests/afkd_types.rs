@@ -1,6 +1,7 @@
 //! Built-in types live in `afkd` (lang-v2 §5, amendment §5 and §11): `afkd.Result` and
 //! `afkd.Process_Result` are two types, a send's reply is its agent kind's with no
-//! subtyping, the result, reply and scope types exist only as locals, a plugin's
+//! subtyping, the result and reply types go anywhere a type goes but `afkd.Scope` only
+//! after `with`, a plugin's
 //! handle types are opaque, and `afkd` names nothing a config declares. Each load error
 //! is a golden of the full §18.1 text a user reads.
 //!
@@ -339,7 +340,131 @@ daemon.afkd:13:16: error: afkd.Result has no field "stdout"
 }
 
 #[test]
-fn local_only_types_are_never_parameters_or_returns() {
+fn result_and_reply_types_are_ordinary_types() {
+    assert_types(
+        r##"
+
+builder :: agent(claude) { model "opus" }
+reviewer :: agent(codex) { model "gpt-5.1-codex" }
+
+Ran :: struct {
+  result: afkd.Process_Result,
+  replies: list[afkd.Claude_Reply],
+  last: afkd.Codex_Reply?,
+}
+
+check :: proc(r: afkd.Process_Result) -> bool {
+  if !r.ok {
+    $ notify "tests failed: #{r.error}"
+  }
+  return r.ok
+}
+
+fetch :: proc() -> (int, afkd.Result) {
+  return 1, fs.make_dir("/srv/キャッシュ")
+}
+
+ask :: proc(who: afkd.Agent, q: string) -> afkd.Reply {
+  return who <- q
+}
+
+draft :: proc(task: string) -> afkd.Claude_Reply {
+  return builder <- task
+}
+
+settle :: proc(r: afkd.Result? = nil) -> string {
+  if r != nil {
+    return r.error
+  }
+  return "nothing made"
+}
+
+tally :: proc(runs: list[Ran], made: map[afkd.Result]) -> int {
+  n := 0
+  for ran in runs {
+    if ran.result.ok && len(ran.replies) > 0 {
+      n += ran.replies[0].turns
+    }
+    last := ran.last
+    if last != nil {
+      n += last.turns
+    }
+  }
+  return n + len(made)
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    passed := check(sh("cargo test", timeout=30m))
+    n, r := fetch()
+    made := { cache: r }
+    made.logs = fs.make_dir("/var/log/ログ 📦")
+    ran := Ran{ result: sh("make lint"), replies: [ draft("fix the lint"), builder <- "again" ], last: reviewer <- "review it" }
+    plain := ask(reviewer, "summarise #{run.id}")
+    $ echo "#{passed} #{n} #{settle(r)} #{settle()} #{tally([ ran ], made)} #{plain.text} #{ran.result.code}"
+  }
+}
+"##,
+        "",
+    );
+}
+
+#[test]
+fn result_and_reply_types_do_not_fit_each_other() {
+    assert_types(
+        r##"
+
+builder :: agent(claude) { model "opus" }
+
+Ran :: struct { result: afkd.Process_Result }
+
+said :: proc(r: afkd.Reply) -> string {
+  return r.text
+}
+
+exited :: proc(r: afkd.Process_Result) -> int {
+  return r.code
+}
+
+made :: proc() -> afkd.Result {
+  return sh("cargo build --release")
+}
+
+site :: service(manual) {
+  on_run(run: afkd.Run) {
+    $ echo #{said(builder <- "plan the release")}
+    $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
+    a := Ran{ result: sh("make") }
+    b := Ran{ result: sh("make") }
+    if a == b {
+      $ echo same
+    }
+    $ echo #{made().ok}
+  }
+}
+"##,
+        r##"daemon.afkd:16:10: error: expected afkd.Result, found afkd.Process_Result
+  return sh("cargo build --release")
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  note: made returns afkd.Result (daemon.afkd:15)
+daemon.afkd:21:19: error: expected afkd.Reply, found afkd.Claude_Reply
+    $ echo #{said(builder <- "plan the release")}
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  note: parameter r of said is declared here (daemon.afkd:7)
+daemon.afkd:22:21: error: expected afkd.Process_Result, found afkd.Result
+    $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  note: parameter r of exited is declared here (daemon.afkd:11)
+daemon.afkd:25:8: error: Ran values cannot be compared
+    if a == b {
+       ^^^^^^
+  hint: compare their fields one by one
+"##,
+    );
+}
+
+#[test]
+fn scope_is_never_a_parameter_return_or_field() {
     assert_types(
         r##"
 
@@ -353,27 +478,15 @@ replies :: proc(l: list[afkd.Reply]) { }
 fine :: proc(s: afkd.Service, q: afkd.Queue, x: afkd.Sandbox, a: afkd.Agent, run: afkd.Run) { }
 typo :: proc(s: afkd.Servce) { }
 widget :: proc(w: afkd.Widget) { }
+scopes :: proc() -> list[afkd.Scope]? {
+  return nil
+}
+Held :: struct { scope: afkd.Scope? }
 "##,
-        r##"daemon.afkd:3:17: error: afkd.Result cannot be a parameter or return type
-keep :: proc(r: afkd.Result) { }
-                ^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-daemon.afkd:4:21: error: afkd.Process_Result cannot be a parameter or return type
-proc_out :: proc(p: afkd.Process_Result) { }
-                    ^^^^^^^^^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-daemon.afkd:5:24: error: afkd.Claude_Reply cannot be a parameter or return type
-reply_out :: proc() -> afkd.Claude_Reply {
-                       ^^^^^^^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-daemon.afkd:8:19: error: afkd.Scope cannot be a parameter or return type
+        r##"daemon.afkd:8:19: error: afkd.Scope cannot be a parameter or return type
 scoped :: proc(s: afkd.Scope) { }
                   ^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
-daemon.afkd:9:25: error: afkd.Reply cannot be a parameter or return type
-replies :: proc(l: list[afkd.Reply]) { }
-                        ^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 daemon.afkd:11:17: error: unknown type "afkd.Servce"
 typo :: proc(s: afkd.Servce) { }
                 ^^^^^^^^^^^
@@ -382,6 +495,14 @@ daemon.afkd:12:19: error: unknown type "afkd.Widget"
 widget :: proc(w: afkd.Widget) { }
                   ^^^^^^^^^^^
   hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Process_Result, afkd.Result, afkd.Reply, afkd.Claude_Reply, afkd.Codex_Reply, afkd.Scope, afkd.Webhook_Request, afkd.Service, afkd.Agent, afkd.Sandbox, afkd.Queue
+daemon.afkd:13:26: error: afkd.Scope cannot be a parameter or return type
+scopes :: proc() -> list[afkd.Scope]? {
+                         ^^^^^^^^^^
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+daemon.afkd:16:25: error: afkd.Scope cannot be a struct field's type
+Held :: struct { scope: afkd.Scope? }
+                        ^^^^^^^^^^
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 "##,
     );
 }

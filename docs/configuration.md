@@ -509,8 +509,8 @@ The built-in types live in the reserved namespace `afkd`:
 | `afkd.Agent`, `afkd.Sandbox`, `afkd.Queue` | none                                  | a definition's name                         |
 | `afkd.Scope`            | none                                                     | a withable, only directly after `with`      |
 
-There is no subtyping. The results, the replies and `afkd.Scope` exist only as locals: they
-cannot be a parameter or a return type.
+There is no subtyping. Results and replies are ordinary types: a parameter, a return, a
+field, an item or a local. `afkd.Scope` is valid only directly after `with`.
 
 ---
 
@@ -582,6 +582,7 @@ not**:
 | a statement on its own, or a `$` line      | the run fails                                          |
 | read: `if sh("cargo test").ok { … }`       | nothing; `.ok` is `false` and the run continues        |
 | assigned: `r := sh("cargo test")`          | nothing; inspect `r.ok`, `r.code`, `r.error`           |
+| passed, returned or stored: `check(sh(…))` | nothing; the receiver decides                          |
 
 `fs.read` hands its failure back as a second value: `text, err := fs.read(p)` uses it, so
 the run carries on with the reason in the second value, and `text, _ := fs.read(p)` ignores

@@ -151,14 +151,10 @@ defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir
 retry :: proc(cmd: string, tries := TRIES, pause) { }
                                            ^^^^^
   hint: write `pause: T`, `pause := default` or `pause: T = default`
-apps/params.afkd:8:33: error: afkd.Result cannot be a parameter or return type
-outcome :: proc(cmd: string) -> afkd.Result { }
-                                ^^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
 apps/params.afkd:9:19: error: afkd.Scope cannot be a parameter or return type
 scoped :: proc(s: afkd.Scope) { }
                   ^^^^^^^^^^
-  hint: afkd.Result, afkd.Process_Result, the reply types and afkd.Scope exist only as locals; pass or return the field you need, such as r.ok
+  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 apps/params.afkd:10:71: error: self is valid only in a service's own slots
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                                                       ^^^^
