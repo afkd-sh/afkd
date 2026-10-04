@@ -60,7 +60,7 @@ reindexer :: service(interval) {
 // No `priority` at all: the default `normal`. It goes ahead of the reindexer and
 // behind the hotfix.
 builder :: service(fswatch) {
-  paths [ "src" ]
+  paths "src"
 
   work_dir "/path/to/repo"
   queue    heavy

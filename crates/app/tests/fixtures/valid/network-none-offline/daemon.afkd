@@ -14,8 +14,8 @@ import "core:schedule"
 
 offline :: sandbox {
   network    none
-  read_write [ "/home/user/Projects/acme" ]
-  read_only  [ "/usr", "/etc/ssl" ]
+  read_write "/home/user/Projects/acme"
+  read_only  "/usr", "/etc/ssl"
 }
 
 offline_build :: service(interval) {

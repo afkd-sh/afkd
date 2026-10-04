@@ -15,8 +15,8 @@ heavy :: queue { slots 2 }
 docs :: queue
 
 builder :: service(fswatch) {
-  paths    [ "src" ]
-  match    [ "**/*.rs" ]
+  paths    "src"
+  match    "**/*.rs"
   debounce 1s
   work_dir "/home/user/Projects/acme"
   queue    heavy

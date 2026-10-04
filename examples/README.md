@@ -29,7 +29,7 @@ Three kinds of example live here:
   `afkd install ./examples/plugins/@examples/web_ui` is the whole opt-in: every installed
   companion runs, with its settings in `plugins/@examples/web_ui.afkd`. It also ships a
   [skill](../docs/plugins.md#shipping-a-skill), `board-tour`, which an agent reaches as
-  `skills [ "@examples/web_ui/board-tour" ]` once the plugin is installed.
+  `skills "@examples/web_ui/board-tour"` once the plugin is installed.
 
 **Every example reads define-before-use:** a name is declared above the first line that
 uses it, so reading a file top to bottom you never meet a `<-` send, a proc call, a
@@ -45,7 +45,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 |--------|---------|
 | [`02-interval-job`](gallery/02-interval-job/) | `service(interval)` + `every 1h` — run on a fixed interval; afkd as a plain scheduler. |
 | [`03-daily-schedule`](gallery/03-daily-schedule/) | `service(daily)` + `at` / `days` / `timezone` / `catch_up` — wall-clock times on chosen weekdays. |
-| [`04-hourly-window`](gallery/04-hourly-window/) | `service(hourly)` + `at [ ":MM" ]` / `between` — minutes past the hour, inside an active window. |
+| [`04-hourly-window`](gallery/04-hourly-window/) | `service(hourly)` + `at ":MM"` / `between` — minutes past the hour, inside an active window. |
 | [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run(run: core.Run, changes: list[string])` — react to filesystem changes. |
 | [`06-sandbox`](gallery/06-sandbox/) | A reusable `name :: sandbox { … }` policy applied two ways: a `with sandbox(name) { … }` region and the whole-service `sandbox name` setting. |
 | [`07-worktree`](gallery/07-worktree/) | `with git.worktree("<rev>") { for _ in 0..<3 { … if sh("cmd").ok { break } } }` — an isolated worktree with a retry loop. |

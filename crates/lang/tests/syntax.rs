@@ -714,3 +714,79 @@ fn a_typed_local_needs_its_value() {
          hint: separate them with `;`, or put each on its own line\n"
     );
 }
+
+#[test]
+fn a_settings_list_reads_bare_as_it_reads_bracketed() {
+    // §4.3: `key a, b` is the list `[ a, b ]`, in a definition's body, a nested body and
+    // a one-line body alike, whatever its items are.
+    let bare = r##"docs :: service(fswatch) {
+  paths  "docs", "日本/設計 ノート", "#{ROOT}/README.md"
+  events create, modify
+  day    1, last, -1, DAYS
+  keys   { global { quit "q", "ctrl-c" } }
+}
+"##;
+    let bracketed = r##"docs :: service(fswatch) {
+  paths  [ "docs", "日本/設計 ノート", "#{ROOT}/README.md" ]
+  events [ create, modify ]
+  day    [ 1, last, -1, DAYS ]
+  keys   { global { quit [ "q", "ctrl-c" ] } }
+}
+"##;
+    assert_tree(
+        bare,
+        r##"docs :: service(fswatch)
+  paths ["docs", "日本/設計 ノート", "#{ROOT}/README.md"]
+  events [create, modify]
+  day [1, last, (-1), DAYS]
+  keys {body}
+    global {body}
+      quit ["q", "ctrl-c"]
+"##,
+    );
+    assert_eq!(support::tree(bracketed), support::tree(bare));
+    // The bare list spans its items, from the first to the last.
+    let file = parse(bare).file;
+    let Item::Decl(decl) = &file.items[0] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Def(def) = &decl.value else {
+        panic!("a definition");
+    };
+    let SettingValue::Expr(paths) = &def.body.as_ref().unwrap().settings[0].value else {
+        panic!("a value");
+    };
+    assert!(matches!(paths.kind, ExprKind::List(_)));
+    assert_eq!(
+        &bare[paths.span.start..paths.span.end],
+        r##""docs", "日本/設計 ノート", "#{ROOT}/README.md""##
+    );
+    // A settings file reads them the same.
+    assert_eq!(
+        support::settings_tree("keys {\n  global { quit \"q\", \"ctrl-c\" }\n}\n"),
+        support::settings_tree("keys {\n  global { quit [ \"q\", \"ctrl-c\" ] }\n}\n")
+    );
+}
+
+#[test]
+fn a_line_ending_in_a_comma_carries_a_settings_list_on() {
+    // Over a blank line and a comment line, one item per line, to the line that does not
+    // end in `,`; the next setting is its own.
+    assert_tree(
+        r#"docs :: service(fswatch) {
+  ignore "**/node_modules/**",
+
+         // build output, ünïcode ✓
+         "target/**",
+         "*.tmp"
+  debounce 500ms
+  match [ ]
+}
+"#,
+        r#"docs :: service(fswatch)
+  ignore ["**/node_modules/**", "target/**", "*.tmp"]
+  debounce 500ms
+  match []
+"#,
+    );
+}

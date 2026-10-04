@@ -420,7 +420,7 @@ import "core:schedule"
 import "shared"
 
 nightly :: service(daily) {
-  at       [ "02:30" ]
+  at       "02:30"
   timezone "Europe/Oslo"
 
   work_dir "/srv/reports"
@@ -654,7 +654,7 @@ check_all :: proc(repos: list[Repo]) -> int {
 }
 
 nightly :: service(daily) {
-  at [ "03:00" ]
+  at "03:00"
 
   on_run(run: core.Run) {
     if check_all(REPOS) > 0 {
@@ -760,8 +760,8 @@ import "core:time"
 
 repo_only :: sandbox {
   network    loopback
-  read_write [ "/srv/widgets" ]
-  read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf" ]
+  read_write "/srv/widgets"
+  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
 CHECKS :: [ "cargo test -p widgets", "cargo test -p gadgets", "cargo clippy" ]
@@ -840,7 +840,7 @@ builder :: agent(claude) {
 critic :: agent(claude) {
   timeout 20m
   model   "opus"
-  deny    [ "Edit", "Write" ]
+  deny    "Edit", "Write"
 }
 
 Verdict :: enum { blocked, approved, rejected }
@@ -973,9 +973,9 @@ reviewer :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode dont_ask
-  skills          [ "code/review" ]
-  allow           [ "Read", "Bash(git diff *)" ]
-  deny            [ "Bash(git push *)", "Bash(git commit *)" ]
+  skills          "code/review"
+  allow           "Read", "Bash(git diff *)"
+  deny            "Bash(git push *)", "Bash(git commit *)"
 }
 
 nightly_codex :: agent(codex) {
@@ -986,7 +986,7 @@ nightly_codex :: agent(codex) {
 }
 
 nightly_review :: service(daily) {
-  at [ "02:00" ]
+  at "02:00"
 
   work_dir "/srv/repo"
 
@@ -1072,13 +1072,13 @@ TRUST :: [ "/usr/", "/etc/ssl/" ]
 
 repo_only :: sandbox {
   network    loopback
-  read_write [ REPO ]
+  read_write REPO
   read_only  TRUST + [ "/etc/resolv.conf" ]
 }
 
 offline :: sandbox {
   network   none
-  read_only [ REPO ]
+  read_only REPO
 }
 
 fixer :: agent(claude) {
@@ -1177,7 +1177,7 @@ heavy :: queue { slots 2 }
 light :: queue
 
 builder :: service(fswatch) {
-  paths [ "src" ]
+  paths "src"
 
   work_dir "/srv/app"
   queue    heavy
@@ -1212,7 +1212,7 @@ hotfix :: service(manual) {
 }
 
 docs :: service(daily) {
-  at [ "04:00" ]
+  at "04:00"
 
   queue light
 
@@ -1333,8 +1333,8 @@ REPO :: "/home/user/Projects/widgets"
 
 repo_jail :: sandbox {
   network    loopback
-  read_write [ REPO ]
-  read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf" ]
+  read_write REPO
+  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
 heavy :: queue { slots 2 }
@@ -1356,8 +1356,8 @@ ship :: proc(run: core.Run, target: Target) {
 }
 
 nightly :: service(daily) {
-  at       [ "02:30" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       "02:30"
+  days     mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir     REPO
@@ -1388,8 +1388,10 @@ block. Seven kinds are compiled in, each imported from its std package — `inte
 `hourly`, `daily`, `monthly` and `manual` from `core:schedule`, `fswatch` from
 `core:fswatch` and `webhook` from `core:webhook` — and an imported plugin adds its own
 (issue trackers, below); any other is an error with a did-you-mean. A setting that takes
-one or more values is a `list` and always takes brackets, even for one item:
-`at [ "09:00" ]`. Runs never overlap.
+one or more values is a `list`, written as its items with commas between them:
+`at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,`
+carries the list onto the next, and only the empty list keeps brackets: `[ ]`. Runs never
+overlap.
 
 | Kind       | Key        | Type                                       | Default            |
 |------------|------------|--------------------------------------------|--------------------|
@@ -1490,9 +1492,9 @@ heartbeat :: service(interval) {
 }
 
 sweep :: service(hourly) {
-  at       [ ":15", ":45" ]
-  between  [ "09:00", "17:00" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       ":15", ":45"
+  between  "09:00", "17:00"
+  days     mon, tue, wed, thu, fri
   timezone "Europe/Lisbon"
 
   on_run(run: core.Run) {
@@ -1501,8 +1503,8 @@ sweep :: service(hourly) {
 }
 
 reports :: service(daily) {
-  at       [ "09:00", "17:30" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       "09:00", "17:30"
+  days     mon, tue, wed, thu, fri
   timezone "Africa/Nairobi"
   catch_up true
 
@@ -1514,8 +1516,8 @@ reports :: service(daily) {
 }
 
 reconcile :: service(monthly) {
-  day      [ 1, 15, last, first_mon, last_weekday ]
-  at       [ "18:00" ]
+  day      1, 15, last, first_mon, last_weekday
+  at       "18:00"
   timezone "UTC"
 
   on_run(run: core.Run) {
@@ -1524,10 +1526,10 @@ reconcile :: service(monthly) {
 }
 
 rebuild_docs :: service(fswatch) {
-  paths    [ "docs", "README.md" ]
-  events   [ create, modify ]
-  match    [ "**/*.md" ]
-  ignore   [ "**/target/**", "*.tmp" ]
+  paths    "docs", "README.md"
+  events   create, modify
+  match    "**/*.md"
+  ignore   "**/target/**", "*.tmp"
   debounce 500ms
 
   work_dir "/srv/repo"
@@ -1951,19 +1953,19 @@ password env.AFKD_PASSWORD
 color    truecolor
 
 keys {
-  global { quit [ "ctrl-q" ] } // `q` no longer quits
+  global { quit "ctrl-q" } // `q` no longer quits
   overview {
-    filter        [ "s" ]      // takes `s` from service_start: a warned steal
-    service_start [ "ctrl-s" ]
-    service_run   [ "F", "t" ] // two alternatives; either runs the service
-    show_info     [ ]          // unbound: `i` now opens nothing
+    filter        "s"      // takes `s` from service_start: a warned steal
+    service_start "ctrl-s"
+    service_run   "F", "t" // two alternatives; either runs the service
+    show_info     [ ]      // unbound: `i` now opens nothing
   }
   output {
-    focus_next [ "w" ]
-    tree { follow_frontier [ "ctrl-g" ] }
+    focus_next "w"
+    tree { follow_frontier "ctrl-g" }
     log {
-      half_up   [ "ctrl-b" ]
-      half_down [ "ctrl-f" ]
+      half_up   "ctrl-b"
+      half_down "ctrl-f"
     }
   }
 }
@@ -2050,7 +2052,7 @@ import "core:fs"
 import "core:schedule"
 
 backup :: service(daily) {
-  at       [ "03:30" ]
+  at       "03:30"
   timezone "America/Vancouver"
 
   work_dir "/srv/data"
@@ -2138,8 +2140,8 @@ GIT_WRITES :: [ "Bash(git commit *)", "Bash(git push *)", "Bash(git reset *)" ]
 // The run's scratch dir is bound automatically.
 repo_only :: sandbox {
   network    loopback
-  read_write [ REPO ]
-  read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf" ]
+  read_write REPO
+  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
 builder :: agent(claude) {
@@ -2147,7 +2149,7 @@ builder :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode bypass_permissions
-  skills          [ "telegram" ]
+  skills          "telegram"
 }
 
 critic :: agent(claude) {

@@ -27,6 +27,13 @@
 //!   per line, each ending in `,`. Fit is measured without alignment padding or trailing
 //!   comments, so alignment never changes a line's layout. Operator chains and strings
 //!   never break.
+//! - **Settings lists.** A setting's list prints bare, `paths "docs", "README.md"`,
+//!   and a list of one as its item; wrapped, one item per line under the first, every
+//!   line but the last ending in `,`, blank lines between items dropped as in a code
+//!   list. The empty list prints `[ ]`, and a list keeps its brackets where the bare
+//!   form would not read back: a list or map as its one item, a comment on a list of one
+//!   or before the first item, a map first, or a backtick string ending an item before
+//!   the last.
 //! - **Short blocks.** A code block or settings body with one statement or setting, as
 //!   a struct with its fields and an enum with its members, stays on one line when the
 //!   author wrote it on one, it holds no comment, and it fits; otherwise one per line.

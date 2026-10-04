@@ -17,7 +17,7 @@ lint_and_test :: proc() {
 
 // Nightly full run on a wall-clock schedule.
 nightly_check :: service(daily) {
-  at [ "02:00" ]
+  at "02:00"
 
   work_dir "/path/to/repo"
 
@@ -28,8 +28,8 @@ nightly_check :: service(daily) {
 
 // The same routine again, this time on every source change.
 check_on_change :: service(fswatch) {
-  paths    [ "src" ]
-  match    [ "**/*.rs" ]
+  paths    "src"
+  match    "**/*.rs"
   debounce 1s
 
   work_dir "/path/to/repo"

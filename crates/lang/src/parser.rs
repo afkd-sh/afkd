@@ -13,7 +13,9 @@
 //!   the line break a backtick string's closing fence must end its line with is the
 //!   string's own too, so `sh(` a backtick string `)` needs no trailing comma. A list
 //!   that spans lines ends every item with `,`, and a list on one line ends without
-//!   one. Empty lists are exempt.
+//!   one. Empty lists are exempt. A setting's value may be a bare comma list, `a, b`,
+//!   read as the list `[ a, b ]` (§4.3), where a line ending in `,` carries the list onto
+//!   the next; code, constants and literals keep their brackets.
 //! - **Settings bodies (§4.3)** are read without the schema. After `key {`, a map
 //!   entry (`IDENT :` or `STRING :`, but not a typed local) makes the braces a map
 //!   literal, and `IDENT` then a value on the same line (a name, literal, `{`, `-` or
@@ -1367,6 +1369,8 @@ impl<'s> Parser<'s> {
                     let hi = self.expr()?;
                     let span = Span::new(lo.span.start, hi.span.end);
                     SettingValue::Jitter { lo, hi, span }
+                } else if self.at(&TokenKind::Comma) {
+                    SettingValue::Expr(self.bare_list(&key, lo)?)
                 } else {
                     SettingValue::Expr(lo)
                 }
@@ -1378,6 +1382,70 @@ impl<'s> Parser<'s> {
             value,
             trivia: Trivia::NONE,
         })
+    }
+
+    /// The rest of a setting's bare list `first, b, …`, at the `,` after `first`: the
+    /// same list `[ first, b, … ]` reads as. A line ending in `,` carries the list onto
+    /// the next line, blank and comment lines skipped. A `,` no item follows is
+    /// reported, and so is one before a line that does not read as an item ending at a
+    /// `,` or the line's end: the next setting, which the parser steps back to.
+    fn bare_list(&mut self, key: &Ident, first: Expr) -> PResult<Expr> {
+        let start = first.span.start;
+        let mut items = vec![first];
+        while let Some(comma) = self.eat(&TokenKind::Comma) {
+            let (pos, last_end, depth, too_deep, diags) = (
+                self.pos,
+                self.last_end,
+                self.depth,
+                self.too_deep,
+                self.diags.len(),
+            );
+            let mut wrapped = false;
+            while self.eat(&TokenKind::Newline).is_some() {
+                wrapped = true;
+            }
+            // `key { … }` on the next line is the next setting, never an item: read as
+            // an expression it would be a struct literal.
+            let next_setting = matches!(
+                (self.peek_kind(), self.nth(1)),
+                (TokenKind::Ident(_), TokenKind::LBrace)
+            );
+            let item = match starts_expr(self.peek_kind()) {
+                true if !wrapped => Some(self.expr()?),
+                true if next_setting => None,
+                true => self.expr().ok().filter(|_| {
+                    self.diags.len() == diags
+                        && (self.at(&TokenKind::Comma) || self.at_terminator())
+                }),
+                false => None,
+            };
+            match item {
+                Some(item) => items.push(item),
+                None => {
+                    (self.pos, self.last_end, self.depth, self.too_deep) =
+                        (pos, last_end, depth, too_deep);
+                    self.diags.truncate(diags);
+                    self.dangling_comma(key, comma);
+                    break;
+                }
+            }
+        }
+        Ok(Expr::new(ExprKind::List(items), self.since(start)))
+    }
+
+    /// Reports the `,` at `comma`, ending the bare list after `key`, as followed by no
+    /// item.
+    fn dangling_comma(&mut self, key: &Ident, comma: Span) {
+        self.diags.push(
+            Diagnostic::error(
+                comma,
+                format!(
+                    "the list after `{}` ends in `,`, but no item follows",
+                    key.name
+                ),
+            )
+            .hint("a trailing `,` carries the list onto the next line: remove it, or write the next item there"),
+        );
     }
 
     /// The `{ … }` after a setting's key: a map literal, a nested body or a code

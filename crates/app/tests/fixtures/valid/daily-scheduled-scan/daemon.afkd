@@ -16,7 +16,7 @@ scanner :: agent(claude) {
 }
 
 scheduled_scan :: service(daily) {
-  at       [ "02:00", "14:00" ]
+  at       "02:00", "14:00"
   timezone "UTC"
 
   work_dir "/home/user/Projects/acme"

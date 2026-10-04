@@ -12,7 +12,7 @@ nightly_deploy :: proc() {
 }
 
 acme :: service(daily) {
-  at [ "03:00" ]
+  at "03:00"
 
   work_dir "/home/user/Projects/acme"
 

@@ -395,7 +395,8 @@ pub struct Setting {
 /// takes what was written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingValue {
-    /// An expression: a literal, a name, a bare enum word, a list, a map literal.
+    /// An expression: a literal, a name, a bare enum word, a list, a map literal. A bare
+    /// comma list, `a, b`, is the [`ExprKind::List`] `[ a, b ]` is, spanning its items.
     Expr(Expr),
     /// `lo to hi`, a jittered duration.
     Jitter {
@@ -412,7 +413,7 @@ pub enum SettingValue {
     Block(Block),
     /// A code slot: `on_run(run: core.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
     Slot(Slot),
-    /// A nested settings body: `keys { global { quit [ "ctrl-q" ] } }`.
+    /// A nested settings body: `keys { global { quit "ctrl-q" } }`.
     Body(Body),
 }
 

@@ -15,15 +15,15 @@ builder :: agent(claude) {
   timeout         30m
   model           "sonnet"
   permission_mode accept_edits
-  tools           [ "Read", "Edit", "Bash", "Grep", "Glob" ]
-  allow           [ "Bash(git *)", "Bash(cargo *)" ]
+  tools           "Read", "Edit", "Bash", "Grep", "Glob"
+  allow           "Bash(git *)", "Bash(cargo *)"
 }
 
 critic :: agent(claude) {
   timeout 20m
   model   "opus"
   effort  high
-  deny    [ "Write", "Edit", "Bash(git commit *)" ]
+  deny    "Write", "Edit", "Bash(git commit *)"
 }
 
 build_and_critique :: service(interval) {

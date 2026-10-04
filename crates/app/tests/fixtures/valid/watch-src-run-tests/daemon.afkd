@@ -8,9 +8,9 @@ import "core"
 import "core:fswatch"
 
 test_on_change :: service(fswatch) {
-  paths    [ "src" ]
-  match    [ "**/*.rs" ]
-  events   [ create, modify ]
+  paths    "src"
+  match    "**/*.rs"
+  events   create, modify
   debounce 1s
 
   work_dir "/home/user/Projects/acme"

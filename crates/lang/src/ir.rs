@@ -190,7 +190,7 @@ pub enum SettingValue {
     /// A bare enum word the key takes (§5.2): `effort high`, `password none`.
     Word(String),
     /// A list whose items take enum words, each item a word or a value:
-    /// `day [ 1, first_mon ]`.
+    /// `day 1, first_mon`.
     List(Vec<SettingValue>),
     /// A jittered duration, `lo to hi` (§2.6).
     Jitter(Value, Value),

@@ -528,7 +528,7 @@ fn a_settings_block_goes_through_the_settings_printer() {
     let top = "endpoint \"orion:8788\" // the box ✓\ncolor truecolor // 24-bit\nkeys {\n  global { quit [\"Q\"] }\n}\n";
     assert_eq!(
         format_block(Shape::Top, top).unwrap(),
-        "endpoint \"orion:8788\" // the box ✓\ncolor    truecolor    // 24-bit\nkeys {\n  global { quit [ \"Q\" ] }\n}\n"
+        "endpoint \"orion:8788\" // the box ✓\ncolor    truecolor    // 24-bit\nkeys {\n  global { quit \"Q\" }\n}\n"
     );
     let companion = "port   8080 // the dashboard\nbind \"127.0.0.1\" // loopback ✓\n";
     assert_eq!(

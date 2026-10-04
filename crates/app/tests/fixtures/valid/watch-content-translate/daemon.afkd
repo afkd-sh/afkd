@@ -16,9 +16,9 @@ translator :: agent(claude) {
 }
 
 translate_content :: service(fswatch) {
-  paths    [ "content/en" ]
-  match    [ "**/*.md" ]
-  events   [ create ]
+  paths    "content/en"
+  match    "**/*.md"
+  events   create
   debounce 2s
 
   work_dir "/home/user/Projects/site"

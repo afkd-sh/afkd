@@ -19,10 +19,10 @@ reviewer :: agent(claude) {
 }
 
 standup_digest :: service(daily) {
-  at       [ "09:00" ]                 // one or more wall-clock times (24h)
-  days     [ mon, tue, wed, thu, fri ] // default: every day
-  timezone "America/Chicago"           // default: system local
-  catch_up true                        // default: false - make up one missed 09:00
+  at       "09:00"                 // one or more wall-clock times (24h)
+  days     mon, tue, wed, thu, fri // default: every day
+  timezone "America/Chicago"       // default: system local
+  catch_up true                    // default: false - make up one missed 09:00
 
   work_dir "/path/to/repo"
 

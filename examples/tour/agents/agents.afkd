@@ -23,15 +23,15 @@ coder :: agent(claude) {
   model           "sonnet"
   effort          medium
   permission_mode accept_edits
-  skills          [ "telegram" ] // skill names, here a bundled one (default: none)
+  skills          "telegram" // skill names, here a bundled one (default: none)
 
   // Tool permissions: three optional lists that scope what THIS agent may do, each
   // forwarded to a `claude` flag verbatim. They are SCOPING, not confinement: the
   // sandbox stays the security boundary. Unattended, `allow` is what actually
   // ENABLES a capability, so reason about it together with `permission_mode`.
-  tools [ "Read", "Edit", "Bash", "Grep", "Glob" ] // the loaded universe
-  allow [ "Bash(git *)", "Bash(cargo *)" ]         // auto-approved
-  deny  [ "Bash(rm *)", "WebFetch" ]               // blocked (deny wins)
+  tools "Read", "Edit", "Bash", "Grep", "Glob" // the loaded universe
+  allow "Bash(git *)", "Bash(cargo *)"         // auto-approved
+  deny  "Bash(rm *)", "WebFetch"               // blocked (deny wins)
 }
 
 // The same worker for a strict read-only review. There are no call-site overrides:
@@ -40,7 +40,7 @@ reviewer :: agent(claude) {
   timeout 20m
   model   "opus"
   effort  high // more thorough than the coder's `medium`
-  deny    [ "Write", "Edit", "Bash(git commit *)" ]
+  deny    "Write", "Edit", "Bash(git commit *)"
 }
 
 // The second worker kind. codex takes `model` (forwarded verbatim), its OWN `effort`

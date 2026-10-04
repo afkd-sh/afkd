@@ -90,7 +90,7 @@ import "core:schedule"
 import "shared"
 
 nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
 
   work_dir shared.REPO
   queue    shared.heavy
@@ -129,7 +129,7 @@ BUILD :: 42
 TAG   :: "build #{BUILD}" // `#` opens interpolation and nothing else
 
 nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
 
   on_run(run: core.Run) {
     $ echo #{TAG}   # the shell's comment, not afkd's
@@ -479,7 +479,7 @@ verify :: proc(repo: Repo) {
 }
 
 nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
 
   on_run(run: core.Run) {
     release := APP
@@ -658,7 +658,7 @@ CHECKS :: [ "build", "clippy", "test" ]
 SITES  :: { blog: "/srv/blog", shop: "/srv/shop" }
 
 nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
 
   on_run(run: core.Run) {
     for check in CHECKS {
@@ -738,7 +738,7 @@ rotate :: proc(path: string) {
 }
 
 rotate_logs :: service(daily) {
-  at [ "04:00" ]
+  at "04:00"
 
   on_run(run: core.Run) {
     if fs.is_file("/srv/app/MAINTENANCE") {
@@ -1109,8 +1109,8 @@ builder :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode bypass_permissions
-  tools           [ "Bash", "Edit", "Read", "Write" ]
-  allow           [ "Bash(cargo:*)" ]
+  tools           "Bash", "Edit", "Read", "Write"
+  allow           "Bash(cargo:*)"
 }
 
 reviewer :: agent(codex) {
@@ -1292,8 +1292,8 @@ REPO :: "/srv/app"
 
 repo_jail :: sandbox {
   network    loopback
-  read_write [ REPO ]
-  read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf" ]
+  read_write REPO
+  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
 fixer :: agent(claude) {
@@ -1301,7 +1301,7 @@ fixer :: agent(claude) {
 }
 
 nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
 
   work_dir REPO
   sandbox  repo_jail
@@ -1327,8 +1327,8 @@ import "core:schedule"
 
 offline :: sandbox {
   network    none
-  read_write [ "/srv/app" ]
-  read_only  [ "/usr/", "/opt/cargo/" ]
+  read_write "/srv/app"
+  read_only  "/usr/", "/opt/cargo/"
 }
 
 build :: service(manual) {
@@ -1426,8 +1426,8 @@ REPO :: "/srv/app"
 
 repo_jail :: sandbox {
   network    loopback
-  read_write [ REPO ]
-  read_only  [ "/usr/" ]
+  read_write REPO
+  read_only  "/usr/"
 }
 
 release_check :: service(manual) {
@@ -1505,7 +1505,7 @@ import "core:schedule"
 SITES :: { blog: "/srv/blog", shop: "/srv/shop", "web-ui": "/srv/web-ui" }
 
 backup :: service(daily) {
-  at [ "03:00" ]
+  at "03:00"
 
   on_run(run: core.Run) {
     parallel(max=2) for name, path in SITES {
@@ -1601,7 +1601,7 @@ collect :: proc(run: core.Run, title: string) {
 }
 
 metrics :: service(daily) {
-  at [ "07:00" ]
+  at "07:00"
 
   work_dir "/srv/app"
 
@@ -1639,7 +1639,7 @@ push_hook :: service(webhook) {
 }
 
 docs_watch :: service(fswatch) {
-  paths [ "docs" ]
+  paths "docs"
 
   work_dir "/srv/app"
 
@@ -1653,7 +1653,7 @@ Full rules: [slots and payloads](../lang-v2.md#126-slots-and-payloads).
 
 ## Triggers
 
-The trigger kind is the argument of `service(...)`, and its settings sit flat in the service block. Seven kinds are compiled in, and plugins add more. A key that takes several values is a list and always takes brackets, even for one: `at [ "09:00" ]`.
+The trigger kind is the argument of `service(...)`, and its settings sit flat in the service block. Seven kinds are compiled in, and plugins add more. A key that takes several values is a list, written as its items with commas between them: `at "09:00", "17:30"`. One item needs nothing more (`at "09:00"`), a line ending in `,` carries the list onto the next, and only the empty list keeps brackets: `[ ]`.
 
 ### `interval`
 
@@ -1688,8 +1688,8 @@ import "core"
 import "core:schedule"
 
 standup :: service(daily) {
-  at       [ "09:00", "16:30" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       "09:00", "16:30"
+  days     mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir "/srv/app"
@@ -1712,9 +1712,9 @@ import "core"
 import "core:schedule"
 
 sweep :: service(hourly) {
-  at      [ ":15", ":45" ]
-  between [ "08:00", "18:00" ]
-  days    [ mon, tue, wed, thu, fri ]
+  at      ":15", ":45"
+  between "08:00", "18:00"
+  days    mon, tue, wed, thu, fri
 
   work_dir "/srv/uploads"
 
@@ -1737,8 +1737,8 @@ import "core"
 import "core:schedule"
 
 invoices :: service(monthly) {
-  day      [ 1, 15, last_weekday ]
-  at       [ "06:00" ]
+  day      1, 15, last_weekday
+  at       "06:00"
   timezone "UTC"
   catch_up true
 
@@ -1761,10 +1761,10 @@ import "core"
 import "core:fswatch"
 
 render :: service(fswatch) {
-  paths    [ "src", "docs" ]
-  events   [ create, modify ]
-  match    [ "**/*.rs", "**/*.md" ]
-  ignore   [ "**/target/**" ]
+  paths    "src", "docs"
+  events   create, modify
+  match    "**/*.rs", "**/*.md"
+  ignore   "**/target/**"
   debounce 2s
 
   work_dir "/srv/app"
@@ -2014,7 +2014,7 @@ heavy :: queue { slots 2 }
 light :: queue
 
 build_api :: service(fswatch) {
-  paths [ "api/src" ]
+  paths "api/src"
 
   work_dir "/srv/app"
   queue    heavy
@@ -2025,7 +2025,7 @@ build_api :: service(fswatch) {
 }
 
 build_web :: service(fswatch) {
-  paths [ "web/src" ]
+  paths "web/src"
 
   work_dir "/srv/app"
   queue    heavy
@@ -2070,7 +2070,7 @@ release :: service(manual) {
 }
 
 nightly :: service(daily) {
-  at [ "01:00" ]
+  at "01:00"
 
   work_dir "/srv/app"
   queue    deploys
@@ -2175,8 +2175,8 @@ builds :: service(interval) {
 }
 
 business_hours :: service(daily) {
-  at   [ "08:00" ]
-  days [ mon, tue, wed, thu, fri ]
+  at   "08:00"
+  days mon, tue, wed, thu, fri
 
   on_run(run: core.Run) {
     daemon.set_slots(heavy, 1)
@@ -2184,8 +2184,8 @@ business_hours :: service(daily) {
 }
 
 after_hours :: service(daily) {
-  at   [ "18:00" ]
-  days [ mon, tue, wed, thu, fri ]
+  at   "18:00"
+  days mon, tue, wed, thu, fri
 
   on_run(run: core.Run) {
     daemon.set_slots(heavy, 4)
@@ -2207,8 +2207,8 @@ import "core:fswatch"
 import "core:schedule"
 
 config_watch :: service(fswatch) {
-  paths    [ "#{env.HOME}/.config/afkd" ]
-  match    [ "**/*.afkd" ]
+  paths    "#{env.HOME}/.config/afkd"
+  match    "**/*.afkd"
   debounce 2s
 
   on_run(run: core.Run, changes: list[string]) {

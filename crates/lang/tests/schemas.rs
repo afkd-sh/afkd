@@ -57,7 +57,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r##"selfdev/selfdev.afkd:152:1: error: missing required setting "board" for service(kanban)
+        r##"selfdev/selfdev.afkd:148:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
@@ -167,10 +167,6 @@ apps/settings.afkd:9:48: error: read_write takes an absolute path, not "srv/rela
   read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ]
                                                ^^^^^^^^^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
-apps/settings.afkd:10:14: error: read_only takes a list, even of one item
-  read_only  "/usr/"
-             ^^^^^^^
-  hint: write [ "/usr/" ]
 apps/settings.afkd:13:23: error: slots must be 0 to 32, not 33
 lane :: queue { slots 33 }
                       ^^
@@ -178,10 +174,6 @@ apps/settings.afkd:15:1: error: sandbox "open" sets none of network, read_only a
 open :: sandbox { }
 ^^^^
   hint: set at least one of them
-apps/settings.afkd:18:12: error: at takes a list, even of one item
-  at       "09:00"
-           ^^^^^^^
-  hint: write [ "09:00" ]
 apps/settings.afkd:19:19: error: tue is a bare word here
   days     [ mon, "tue", fri ]
                   ^^^^^
@@ -211,7 +203,7 @@ apps/settings.afkd:24:12: error: work_dir takes an absolute path, not "."
 apps/settings.afkd:31:1: error: missing required setting "at" for service(hourly)
 hourly_job :: service(hourly) {
 ^^^^^^^^^^
-  hint: add at [ … ]
+  hint: add at "…"
 apps/settings.afkd:39:14: error: a path in paths cannot start with ~
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
              ^^^^^^^
@@ -1004,10 +996,6 @@ top.afkd:4:10: error: a settings file value is a literal or env.NAME
 password run.id
          ^^^^^^
   hint: write the value itself, or env.NAME to read it from the environment
-top.afkd:6:17: error: quit takes a list, even of one item
-  global { quit "ctrl-q" }
-                ^^^^^^^^
-  hint: write [ "ctrl-q" ]
 top.afkd:7:30: error: expected string, found int
   output { focus_next [ "w", 1 ] }
                              ^
@@ -1108,6 +1096,37 @@ keys {
             ],
         }
     );
+}
+
+#[test]
+fn a_top_conf_reads_bare_and_lone_chords_as_lists() {
+    // The client's own reader shapes a leaf by the `keys` tree's type: a lone chord is a
+    // list of one, and bare or wrapped chords the list their brackets make.
+    let leaves = |keys: &str| {
+        let read = top_read(&format!("color ansi\nkeys {{\n{keys}}}\n"), &[]).expect("reads clean");
+        let Some(IrValue::Tree(keys)) = read.settings.get("keys").cloned() else {
+            panic!("keys is a tree: {:?}", read.settings);
+        };
+        keys
+    };
+    let bare = leaves("  global { quit \"ctrl-q\" }\n  output {\n    focus_next \"w\",\n               \"→\"\n  }\n");
+    let bracketed = leaves(
+        "  global { quit [ \"ctrl-q\" ] }\n  output {\n    focus_next [ \"w\", \"→\" ]\n  }\n",
+    );
+    let leaf = |tree: &Settings, scope: &str, key: &str| match tree.get(scope) {
+        Some(IrValue::Tree(scope)) => scope.get(key).cloned(),
+        other => panic!("{scope} is a tree: {other:?}"),
+    };
+    for (scope, key, chords) in [
+        ("global", "quit", &["ctrl-q"][..]),
+        ("output", "focus_next", &["w", "→"]),
+    ] {
+        let list = IrValue::Value(Value::List(
+            chords.iter().map(|c| Value::Str((*c).into())).collect(),
+        ));
+        assert_eq!(leaf(&bare, scope, key), Some(list.clone()), "{scope}.{key}");
+        assert_eq!(leaf(&bracketed, scope, key), Some(list), "{scope}.{key}");
+    }
 }
 
 #[test]
@@ -1253,6 +1272,145 @@ import "@test/legacy"
 ^^^^^^^^^^^^^^^^^^^^^
   note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
   hint: `afkd update @test/legacy` once its author ships one
+"##,
+    );
+}
+
+#[test]
+fn a_lone_value_of_a_list_key_is_one_item_judged_as_one() {
+    // §4.3: a list key takes one item alone, and a constant list as itself. The item is
+    // judged as a written item is, and the program's rules over a list (skills, monthly
+    // days, a sandbox's binds) read it too.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/lists.afkd",
+            r##"import "core"; import "core:fswatch"; import "core:schedule"; import "vendor:claude"
+
+DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
+EVENTS    :: [ "create" ]
+
+jail :: sandbox {
+  read_write "/srv/api"
+  read_only  run.scratch_dir
+}
+
+loose :: sandbox {
+  read_only "./相対"
+}
+
+coder :: agent(claude) {
+  skills "missing-日本"
+  tools  "Bash"
+}
+
+docs :: service(fswatch) {
+  paths  DOC_PATHS
+  events modify
+  match  "**/*.md"
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+
+home :: service(fswatch) {
+  paths  "~/src/日本"
+  events "modify"
+  on_run(run: core.Run, changes: list[string]) {
+    $ make
+  }
+}
+
+typo :: service(fswatch) {
+  paths  "src"
+  events modfy
+  ignore EVENTS
+  on_run(run: core.Run, changes: list[string]) {
+    $ make
+  }
+}
+
+words :: service(fswatch) {
+  paths  "src"
+  events EVENTS
+  on_run(run: core.Run, changes: list[string]) {
+    $ make
+  }
+}
+
+month_end :: service(monthly) {
+  day      31
+  at       "02:00"
+  work_dir "/srv/api/sub"
+  sandbox  jail
+  on_run(run: core.Run) {
+    $ make
+  }
+}
+
+late :: service(monthly) {
+  day 32
+  at  5
+  on_run(run: core.Run) {
+    $ make
+  }
+}
+
+last :: service(monthly) {
+  day last
+  at  "03:00"
+  on_run(run: core.Run) {
+    $ make
+  }
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"apps/lists.afkd:8:14: warning: the run's scratch dir is bound automatically
+  read_only  run.scratch_dir
+             ^^^^^^^^^^^^^^^
+  hint: remove it: every sandbox binds the run's scratch dir read-write
+apps/lists.afkd:12:13: error: read_only takes an absolute path, not "./相対"
+  read_only "./相対"
+            ^^^^^^^^
+  hint: start it with /; a relative path, "." included, is an error here
+apps/lists.afkd:16:10: warning: skill "missing-日本" is not bundled or provided by an installed plugin
+  skills "missing-日本"
+         ^^^^^^^^^^^^^^
+  note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
+apps/lists.afkd:30:10: error: a path in paths cannot start with ~
+  paths  "~/src/日本"
+         ^^^^^^^^^^^^
+  hint: write "#{env.HOME}/…"
+apps/lists.afkd:31:10: error: modify is a bare word here
+  events "modify"
+         ^^^^^^^^
+  hint: write modify, without quotes
+apps/lists.afkd:39:10: error: events has no value "modfy"
+  events modfy
+         ^^^^^
+  hint: did you mean "modify"?
+  note: events takes create, modify or delete
+apps/lists.afkd:48:10: error: events takes a bare word
+  events EVENTS
+         ^^^^^^
+  hint: write one of create, modify or delete
+apps/lists.afkd:55:12: warning: day 31 never runs in a month shorter than 31 days
+  day      31
+           ^^
+  note: such a month is skipped, not shifted to its last day
+  hint: use last or a last_<weekday> token for the end of every month
+apps/lists.afkd:65:7: error: day must be 1 to 31 or last, first_mon, first_tue, first_wed, first_thu, first_fri, first_sat, first_sun, first_weekday, second_mon, second_tue, second_wed, …, not 32
+  day 32
+      ^^
+apps/lists.afkd:66:7: error: expected list[string], found int
+  at  5
+      ^
+  note: setting "at" takes a list[string]
 "##,
     );
 }

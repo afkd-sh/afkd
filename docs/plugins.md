@@ -532,12 +532,12 @@ import "vendor:claude"
 
 sorter :: agent(claude) {
   model  "sonnet"
-  skills [ "@local/inbox/triage" ]
+  skills "@local/inbox/triage"
 }
 ```
 
 A scoped plugin's install name is its own, so `@examples/web_ui` supplying `board-tour` is
-written `skills [ "@examples/web_ui/board-tour" ]`. (afkd flattens that to a
+written `skills "@examples/web_ui/board-tour"`. (afkd flattens that to a
 single directory segment when it stages the skill for the agent's CLI, dropping the `@` —
 which is why a skill directory's own name should be kebab-case.)
 

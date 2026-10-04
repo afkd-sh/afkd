@@ -961,3 +961,174 @@ site :: service(manual) {
         StmtKind::Discard(Expr::Shell(vec![Part::Text("false".into())]))
     );
 }
+
+#[test]
+fn bare_and_bracketed_settings_lists_build_the_same() {
+    // Only the code slot's line moves.
+    let settings = |src: &str| -> Vec<(String, SettingValue)> {
+        let program = ir_of(src, &[]);
+        service(&program, "rebuild_docs")
+            .entries
+            .iter()
+            .filter(|s| !matches!(s.value, SettingValue::Code(_)))
+            .map(|s| (s.key.clone(), s.value.clone()))
+            .collect()
+    };
+    let bracketed = settings(support::BRACKETED_LISTS);
+    assert_eq!(settings(support::BARE_LISTS), bracketed);
+    let get = |key: &str| bracketed.iter().find(|(k, _)| k == key).map(|(_, v)| v);
+    let strings =
+        |items: &[&str]| SettingValue::Value(Value::List(items.iter().map(|i| text(i)).collect()));
+    assert_eq!(get("paths"), Some(&strings(&["docs", "README.md"])));
+    assert_eq!(
+        get("events"),
+        Some(&SettingValue::List(vec![
+            SettingValue::Word("create".into()),
+            SettingValue::Word("modify".into()),
+        ]))
+    );
+    assert_eq!(get("match"), Some(&strings(&["**/*.md"])));
+    assert_eq!(
+        get("ignore"),
+        Some(&strings(&["**/node_modules/**", "*.tmp"]))
+    );
+}
+
+#[test]
+fn a_lone_value_of_a_list_key_is_a_list_of_one_and_a_list_stays_one() {
+    let program = ir_of(
+        r##"import "core"; import "core:fswatch"; import "core:schedule"
+
+DOC_PATHS :: [ "docs", "日本/設計 ノート" ]
+
+jail :: sandbox {
+  read_write "/srv/リポ"
+  read_only  run.scratch_dir
+}
+
+docs :: service(fswatch) {
+  paths  DOC_PATHS
+  events modify
+  match  "**/*.md"
+  sandbox jail
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+
+mid :: service(monthly) {
+  day 15
+  at  "02:00"
+  on_run(run: core.Run) {
+    $ make
+  }
+}
+
+end :: service(monthly) {
+  day last, 1
+  at  "23:30", "06:00"
+  on_run(run: core.Run) {
+    $ make
+  }
+}
+"##,
+        &[],
+    );
+    let docs = service(&program, "docs");
+    // A constant list is that list, not a list holding it.
+    assert_eq!(
+        docs.get("paths"),
+        Some(&SettingValue::Value(Value::List(vec![
+            text("docs"),
+            text("日本/設計 ノート"),
+        ])))
+    );
+    assert_eq!(
+        docs.get("events"),
+        Some(&SettingValue::List(vec![SettingValue::Word(
+            "modify".into()
+        )]))
+    );
+    assert_eq!(
+        docs.get("match"),
+        Some(&SettingValue::Value(Value::List(vec![text("**/*.md")])))
+    );
+    // A list of words or values shapes a lone value as it shapes each written item.
+    let mid = service(&program, "mid");
+    assert_eq!(
+        mid.get("day"),
+        Some(&SettingValue::List(vec![SettingValue::Value(Value::Int(
+            15
+        ))]))
+    );
+    assert_eq!(
+        mid.get("at"),
+        Some(&SettingValue::Value(Value::List(vec![text("02:00")])))
+    );
+    let end = service(&program, "end");
+    assert_eq!(
+        end.get("day"),
+        Some(&SettingValue::List(vec![
+            SettingValue::Word("last".into()),
+            SettingValue::Value(Value::Int(1)),
+        ]))
+    );
+    assert_eq!(
+        end.get("at"),
+        Some(&SettingValue::Value(Value::List(vec![
+            text("23:30"),
+            text("06:00"),
+        ])))
+    );
+    // A lone path is a list of one, and a lone listed scratch dir binds nothing more.
+    let jail = &program.sandboxes[0].settings;
+    assert_eq!(
+        jail.get("read_write"),
+        Some(&SettingValue::Value(Value::List(vec![text("/srv/リポ")])))
+    );
+    assert_eq!(
+        jail.get("read_only"),
+        Some(&SettingValue::Value(Value::List(Vec::new())))
+    );
+}
+
+#[test]
+fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
+    // The companion's file goes through the settings-file reader, not the IR builder: a
+    // lone string, a bare list of words and a wrapped list come back as their bracketed
+    // spellings do.
+    let read = |file: &str| {
+        let dir = config_dir(&[
+            ("daemon.afkd", "\n"),
+            ("plugins/@examples/web_ui.afkd", file),
+        ]);
+        let installed = [companion(dir.path(), "@examples/web_ui")];
+        let program = build_ir(dir.path(), &installed, &[("WEB_UI_TOKEN", "監視")])
+            .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+        program.companions[0].settings.clone()
+    };
+    let bare = read(
+        "token   env.WEB_UI_TOKEN\norigins \"https://例え.jp\"\npanels  board,\n        log\n",
+    );
+    let bracketed =
+        read("token   env.WEB_UI_TOKEN\norigins [ \"https://例え.jp\" ]\npanels  [ board, log ]\n");
+    assert_eq!(bare.get("origins"), bracketed.get("origins"));
+    assert_eq!(bare.get("panels"), bracketed.get("panels"));
+    assert_eq!(
+        bare.get("origins"),
+        Some(&SettingValue::Value(Value::List(vec![text(
+            "https://例え.jp"
+        )])))
+    );
+    assert_eq!(
+        bare.get("panels"),
+        Some(&SettingValue::List(vec![
+            SettingValue::Word("board".into()),
+            SettingValue::Word("log".into()),
+        ]))
+    );
+    assert_eq!(
+        read("token env.WEB_UI_TOKEN\npanels runs\n").get("panels"),
+        Some(&SettingValue::List(vec![SettingValue::Word("runs".into())]))
+    );
+}

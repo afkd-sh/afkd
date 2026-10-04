@@ -181,7 +181,7 @@ import "core:schedule"
 import "shared"
 
 nightly :: service(daily) {
-  at       [ "02:30" ]
+  at       "02:30"
   timezone "Europe/Oslo"
 
   work_dir "/srv/reports"
@@ -377,7 +377,7 @@ builder :: agent(claude) {
   timeout 4h
   model   "opus"
   effort  high
-  tools   [ "Bash", "Edit", "Read" ]
+  tools   "Bash", "Edit", "Read"
 }
 ```
 
@@ -864,8 +864,8 @@ builder :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode bypass_permissions
-  skills          [ "code/review" ]
-  tools           [ "Bash", "Edit", "Read", "Write" ]
+  skills          "code/review"
+  tools           "Bash", "Edit", "Read", "Write"
 }
 
 reviewer :: agent(codex) {
@@ -931,7 +931,7 @@ critic :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode dont_ask
-  allow           [ "Bash(cargo test *)", "Read" ]
+  allow           "Bash(cargo test *)", "Read"
   deny            [ "Edit", "Write" ] + GIT_WRITES
 }
 ```
@@ -1094,8 +1094,8 @@ REPO :: "/path/to/repo"
 // The run's scratch dir needs no entry: every sandbox binds it.
 repo_only :: sandbox {
   network    none
-  read_write [ REPO ]
-  read_only  [ "/usr/", "/etc/ssl/" ]
+  read_write REPO
+  read_only  "/usr/", "/etc/ssl/"
 }
 
 fixer :: agent(claude) {
@@ -1131,7 +1131,7 @@ import "core:schedule"
 heavy :: queue
 
 builder :: service(fswatch) {
-  paths [ "src" ]
+  paths "src"
 
   work_dir "/path/to/repo"
   queue    heavy
@@ -1365,8 +1365,8 @@ REPO :: "/home/user/Projects/widgets"
 
 repo_jail :: sandbox {
   network    loopback
-  read_write [ REPO ]
-  read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf" ]
+  read_write REPO
+  read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
 heavy :: queue { slots 2 }
@@ -1380,8 +1380,8 @@ ship :: proc(target: Target) {
 }
 
 nightly :: service(daily) {
-  at       [ "02:30" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       "02:30"
+  days     mon, tue, wed, thu, fri
   timezone "Europe/Oslo"
 
   work_dir    REPO
@@ -1635,8 +1635,10 @@ from:
 | `manual`   | you ask for a run (on demand only)            | [`22-on-demand`](../examples/gallery/22-on-demand/) |
 
 A kind nothing provides is an error with a did-you-mean. A setting that took one or more
-values is a `list`, and always takes brackets, even for one item: `at [ "09:00" ]`. Runs
-never overlap, and the `r`-restart, stop and reload behaviour below holds for every kind.
+values is a `list`, written as its items with commas between them: `at "09:00", "17:30"`.
+One item needs nothing more (`at "09:00"`), a line ending in `,` carries the list onto the
+next, and only the empty list keeps brackets: `[ ]`. Runs never overlap, and the
+`r`-restart, stop and reload behaviour below holds for every kind.
 
 ### Durations and jitter
 
@@ -1693,9 +1695,9 @@ Runs at minutes past the hour, optionally within a window, on chosen weekdays.
 <!-- validate: decl -->
 ```conf
 sweep :: service(hourly) {
-  at       [ ":15", ":45" ]
-  between  [ "09:00", "17:00" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       ":15", ":45"
+  between  "09:00", "17:00"
+  days     mon, tue, wed, thu, fri
   timezone "Europe/Lisbon"
 
   on_run(run: core.Run) {
@@ -1723,8 +1725,8 @@ hand leaves the civil target untouched.
 <!-- validate: decl -->
 ```conf
 reports :: service(daily) {
-  at       [ "09:00", "17:30" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       "09:00", "17:30"
+  days     mon, tue, wed, thu, fri
   timezone "America/Chicago"
 
   work_dir "/srv/reports"
@@ -1769,8 +1771,8 @@ month holds exactly 20 business days), so none of those ever warns.
 <!-- validate: decl -->
 ```conf
 reconcile :: service(monthly) {
-  day      [ 1, 15, last, first_mon, last_weekday ]
-  at       [ "18:00" ]
+  day      1, 15, last, first_mon, last_weekday
+  at       "18:00"
   timezone "Asia/Kolkata"
 
   on_run(run: core.Run) {
@@ -1811,10 +1813,10 @@ absolute, each once, sorted. A run asked for by hand gets an empty list.
 <!-- validate: decl -->
 ```conf
 rebuild_docs :: service(fswatch) {
-  paths    [ "docs", "README.md" ]
-  events   [ create, modify ]
-  match    [ "**/*.md" ]
-  ignore   [ "**/node_modules/**", "*.tmp" ]
+  paths    "docs", "README.md"
+  events   create, modify
+  match    "**/*.md"
+  ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms
 
   work_dir "/path/to/repo"
@@ -1917,20 +1919,20 @@ housekeeping :: service(interval) {
   on_run(run: core.Run) { }
 }
 nightly_report :: service(daily) {
-  at       [ "02:00" ]
+  at       "02:00"
   catch_up true
 
   on_run(run: core.Run) { }
 }
 sweep :: service(hourly) {
-  at       [ ":15" ]
+  at       ":15"
   catch_up true
 
   on_run(run: core.Run) { }
 }
 invoices :: service(monthly) {
-  day      [ 1 ]
-  at       [ "06:00" ]
+  day      1
+  at       "06:00"
   catch_up true
 
   on_run(run: core.Run) { }
@@ -2186,8 +2188,8 @@ watchdog :: service(interval) {
 }
 
 self_update :: service(monthly) {
-  day [ last ]
-  at  [ "03:00" ]
+  day last
+  at  "03:00"
 
   work_dir "/srv/afkd"
 
@@ -2389,7 +2391,7 @@ that run rather than poisoning its source.
 ```conf
 helper :: agent(claude) {
   model  "sonnet"
-  skills [ "telegram", "code/review", "@afkd/trello/trello" ]
+  skills "telegram", "code/review", "@afkd/trello/trello"
 }
 ```
 
@@ -2439,8 +2441,8 @@ mention keeps its stock chords. So a real `keys` block is usually a few lines:
 <!-- validate: top -->
 ```conf
 keys {
-  global { quit [ "Q" ] } // `q` no longer quits by accident
-  overview { service_stop [ "d" ] } // stop is `d`, not `x`
+  global { quit "Q" } // `q` no longer quits by accident
+  overview { service_stop "d" } // stop is `d`, not `x`
 }
 ```
 
@@ -2535,19 +2537,19 @@ shape of a rebind.
 <!-- validate: top -->
 ```conf
 keys {
-  global { quit [ "ctrl-q" ] }
+  global { quit "ctrl-q" }
   overview {
-    filter        [ "s" ]      // takes `s` from service_start: a warned steal
-    service_start [ "ctrl-s" ]
-    service_run   [ "F", "t" ] // two alternatives; either runs the service
-    show_info     [ ]          // unbound: `i` now opens nothing
+    filter        "s"      // takes `s` from service_start: a warned steal
+    service_start "ctrl-s"
+    service_run   "F", "t" // two alternatives; either runs the service
+    show_info     [ ]      // unbound: `i` now opens nothing
   }
   output {
-    focus_next [ "w" ]
-    tree { follow_frontier [ "ctrl-g" ] }
+    focus_next "w"
+    tree { follow_frontier "ctrl-g" }
     log {
-      half_up   [ "ctrl-b" ]
-      half_down [ "ctrl-f" ]
+      half_up   "ctrl-b"
+      half_down "ctrl-f"
     }
   }
 }

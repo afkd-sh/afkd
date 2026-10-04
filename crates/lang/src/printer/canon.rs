@@ -17,6 +17,11 @@
 //!   `$` line reads differently keep the call. A comment trailing the statement moves to
 //!   the line above, since nothing may follow a `$` command on its line.
 //!
+//! - a setting's list of one item is that item (§4.3), as a list key reads a lone value
+//!   as a list of one: `match [ "**/*.md" ]` prints `match "**/*.md"`. A list or map item
+//!   keeps its brackets, since `key [ a ]` and `key { }` would read as something else,
+//!   and so does a list holding a comment, which has nowhere else to go.
+//!
 //! The interpolations of strings print as written, so nothing inside one is rewritten.
 
 use std::collections::HashMap;
@@ -119,7 +124,10 @@ impl Canon {
     fn body(&self, body: &mut Body) {
         for setting in &mut body.settings {
             match &mut setting.value {
-                SettingValue::Expr(value) => self.expr(value),
+                SettingValue::Expr(value) => {
+                    unwrap_one(value);
+                    self.expr(value);
+                }
                 SettingValue::Jitter { lo, hi, .. } => {
                     self.expr(lo);
                     self.expr(hi);
@@ -408,5 +416,22 @@ fn fits_a_dollar_line(text: &str) -> bool {
 fn unquote(key: &mut MapKey) {
     if key.quoted && is_identifier(&key.name) && Keyword::from_word(&key.name).is_none() {
         key.quoted = false;
+    }
+}
+
+/// A setting's list of one item, `value`, as the item, unless the item is a list or a
+/// map or a comment is on either.
+fn unwrap_one(value: &mut Expr) {
+    let ExprKind::List(items) = &mut value.kind else {
+        return;
+    };
+    let [item] = items.as_mut_slice() else {
+        return;
+    };
+    if value.trivia.is_empty()
+        && item.trivia.is_empty()
+        && !matches!(item.kind, ExprKind::List(_) | ExprKind::Map(_))
+    {
+        *value = items.pop().expect("the list holds one item");
     }
 }

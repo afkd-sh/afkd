@@ -17,7 +17,7 @@ import "core:schedule"
 
 build_box :: sandbox {
   network    none
-  read_write [ "/home/user/Projects/acme" ]
+  read_write "/home/user/Projects/acme"
 }
 
 matrix_build :: service(interval) {

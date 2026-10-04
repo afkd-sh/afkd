@@ -5,7 +5,7 @@ import "core"
 import "core:schedule"
 
 nightly_backup :: service(daily) {
-  at [ "03:00" ]
+  at "03:00"
 
   work_dir "/path/to/repo"
 

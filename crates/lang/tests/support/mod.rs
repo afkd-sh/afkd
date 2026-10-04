@@ -29,6 +29,53 @@ use tempfile::TempDir;
 /// The path fixtures render their diagnostics against.
 pub(crate) const PATH: &str = "kanban/kanban.afkd";
 
+pub(crate) const BRACKETED_LISTS: &str = r#"import "core"; import "core:fswatch"
+
+rebuild_docs :: service(fswatch) {
+  paths    [ "docs", "README.md" ]
+  events   [ create, modify ]
+  match    [ "**/*.md" ]
+  ignore   [ "**/node_modules/**", "*.tmp" ]
+  debounce 500ms
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+"#;
+
+/// Its second: the same settings bare, one of them wrapped over two lines.
+pub(crate) const BARE_LISTS: &str = r#"import "core"; import "core:fswatch"
+
+rebuild_docs :: service(fswatch) {
+  paths    "docs", "README.md"
+  events   create, modify
+  match    "**/*.md"
+  ignore   "**/node_modules/**",
+           "*.tmp"
+  debounce 500ms
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+"#;
+
+/// What `afkd fmt` writes for both: every list bare, and `ignore` joined, as it fits.
+pub(crate) const FORMATTED_LISTS: &str = r#"import "core"
+import "core:fswatch"
+
+rebuild_docs :: service(fswatch) {
+  paths    "docs", "README.md"
+  events   create, modify
+  match    "**/*.md"
+  ignore   "**/node_modules/**", "*.tmp"
+  debounce 500ms
+
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+"#;
+
 /// Every diagnostic `lex` raises for `src`, in the §18.1 text form, back to back.
 pub(crate) fn diagnostics(src: &str) -> String {
     let file = SourceFile::new(PATH, src);
@@ -983,8 +1030,8 @@ pub(crate) fn assert_check(
 ///   `agent(scribe.deep)`;
 /// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
 ///   `@test/kanban`'s;
-/// - `@examples/web_ui`, a companion with a config schema, and `@local/quiet`, one
-///   without.
+/// - `@examples/web_ui`, a companion with a config schema (two lists among its keys,
+///   `origins` of strings and `panels` of words), and `@local/quiet`, one without.
 pub(crate) struct TestSchemas {
     plugins: BTreeMap<String, PluginSchema>,
 }
@@ -1147,6 +1194,11 @@ impl TestSchemas {
                 ),
                 Key::new("theme", ValueType::words(&["light", "dark"])),
                 Key::new("token", string()).required(),
+                Key::new("origins", ValueType::list(string())),
+                Key::new(
+                    "panels",
+                    ValueType::list(ValueType::words(&["board", "runs", "log"])),
+                ),
             ])),
             ..PluginSchema::default()
         };

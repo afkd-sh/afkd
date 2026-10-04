@@ -26,8 +26,8 @@ periodic_cleanup :: service(interval) {
 }
 
 check_on_change :: service(fswatch) {
-  paths    [ "src" ]
-  match    [ "**/*.rs" ]
+  paths    "src"
+  match    "**/*.rs"
   debounce 1s
   work_dir "/home/user/Projects/acme"
 
@@ -37,7 +37,7 @@ check_on_change :: service(fswatch) {
 }
 
 nightly_full :: service(daily) {
-  at       [ "02:00" ]
+  at       "02:00"
   work_dir "/home/user/Projects/acme"
 
   on_run(run: core.Run) {

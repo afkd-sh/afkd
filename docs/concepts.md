@@ -25,7 +25,7 @@ import "core"
 import "core:schedule"
 
 nightly_report :: service(daily) {
-  at [ "02:00" ]
+  at "02:00"
 
   work_dir "/srv/reports"
 
@@ -160,8 +160,8 @@ unconfined; that is what `afkd doctor` is checking when it prints a
 ```conf
 repo_only :: sandbox {
   network    none
-  read_only  [ "/usr/", "/etc/" ]
-  read_write [ "/srv/project" ]
+  read_only  "/usr/", "/etc/"
+  read_write "/srv/project"
 }
 ```
 
@@ -231,8 +231,8 @@ bump :: proc() {
 
 weekly_bump :: service(daily) {
   work_dir "/path/to/repo"
-  at       [ "06:00" ]
-  days     [ mon ]
+  at       "06:00"
+  days     mon
 
   on_run(run: core.Run) {
     git.fetch("origin", "main")

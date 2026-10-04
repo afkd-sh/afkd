@@ -35,9 +35,9 @@ REPO :: "/home/user/Projects/acme"
 // absolute. Every sandbox also binds the run's own scratch dir read-write, so it is
 // never listed.
 repo_only :: sandbox {
-  network    host                   // the agents reach their vendor's API
-  read_write [ REPO ]               // the working tree is writable
-  read_only  [ "/usr", "/etc/ssl" ] // toolchain + TLS roots visible, not writable
+  network    host               // the agents reach their vendor's API
+  read_write REPO               // the working tree is writable
+  read_only  "/usr", "/etc/ssl" // toolchain + TLS roots visible, not writable
 }
 
 // ---- A reusable proc ------------------------------------------------------------
@@ -118,9 +118,9 @@ nightly_docs :: service(interval) {
 // `daily` runs at one or more times of day (24h `HH:MM`), on a set of weekdays
 // (default every day), in a named IANA zone (default system local).
 standup_prep :: service(daily) {
-  at       [ "09:00", "13:30", "17:00" ] // one or more wall-clock times (24h)
-  days     [ mon, tue, wed, thu, fri ]   // default: every day
-  timezone "America/New_York"            // default: system local
+  at       "09:00", "13:30", "17:00" // one or more wall-clock times (24h)
+  days     mon, tue, wed, thu, fri   // default: every day
+  timezone "America/New_York"        // default: system local
 
   work_dir REPO
 
@@ -133,10 +133,10 @@ standup_prep :: service(daily) {
 // `hourly` runs at minutes past each hour (`:MM`), optionally only inside an
 // active window, on a set of weekdays.
 poll_inbox :: service(hourly) {
-  at       [ ":15", ":45" ]            // one or more minutes past the hour
-  between  [ "08:00", "20:00" ]        // optional active window; default: all day
-  days     [ mon, tue, wed, thu, fri ] // default: every day
-  timezone "Pacific/Auckland"          // default: system local
+  at       ":15", ":45"            // one or more minutes past the hour
+  between  "08:00", "20:00"        // optional active window; default: all day
+  days     mon, tue, wed, thu, fri // default: every day
+  timezone "Pacific/Auckland"      // default: system local
 
   work_dir REPO
 
@@ -151,11 +151,11 @@ poll_inbox :: service(hourly) {
 // depth), so there is no `recursive` key. `events` picks which changes count,
 // `ignore` excludes paths, and `debounce` collapses a burst of saves into one run.
 rebuild_docs :: service(fswatch) {
-  paths    [ "docs", "README.md" ] // a directory and a file
-  events   [ create, modify ]      // new or changed files, not deletes
-  match    [ "**/*.md" ]           // only markdown, at any depth
-  ignore   [ "**/node_modules/**", "*.tmp" ]
-  debounce 500ms                   // run once the tree is quiet for 500ms
+  paths    "docs", "README.md" // a directory and a file
+  events   create, modify      // new or changed files, not deletes
+  match    "**/*.md"           // only markdown, at any depth
+  ignore   "**/node_modules/**", "*.tmp"
+  debounce 500ms               // run once the tree is quiet for 500ms
 
   work_dir REPO
 

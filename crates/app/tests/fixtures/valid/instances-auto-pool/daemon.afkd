@@ -12,8 +12,8 @@ import "core"
 import "core:fswatch"
 
 docs_intake :: service(fswatch) {
-  paths    [ "src" ]
-  match    [ "**/*.md" ]
+  paths    "src"
+  match    "**/*.md"
   debounce 2s
 
   work_dir  "/home/user/Projects/acme"

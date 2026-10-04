@@ -8,10 +8,10 @@ import "core"
 import "core:fswatch"
 
 optimize_assets :: service(fswatch) {
-  paths    [ "assets/images" ]
-  match    [ "**/*.{png,jpg}" ]
-  events   [ create, modify ]
-  ignore   [ "**/*.opt.*" ]
+  paths    "assets/images"
+  match    "**/*.{png,jpg}"
+  events   create, modify
+  ignore   "**/*.opt.*"
   debounce 750ms
 
   work_dir "/home/user/Projects/site"

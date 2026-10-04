@@ -1,15 +1,15 @@
 // A sandbox `read_write` path is relative; sandbox paths must be absolute.
 //@ expect: err
 //@ message: read_write takes an absolute path, not "./workspace"
-//@ span: 11:16-11:29
+//@ span: 11:14-11:27
 
 import "core"
 import "core:schedule"
 
 repo_only :: sandbox {
   network    none
-  read_write [ "./workspace" ]
-  read_only  [ "/usr", "/home/user/Projects/acme" ]
+  read_write "./workspace"
+  read_only  "/usr", "/home/user/Projects/acme"
 }
 
 acme :: service(interval) {

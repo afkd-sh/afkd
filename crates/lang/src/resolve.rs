@@ -1583,26 +1583,30 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
+    /// Warns that sandbox path `item`, the run's scratch dir, is bound already.
+    fn scratch_bound(&mut self, w: &Walk<'p>, item: &Expr) {
+        self.push(
+            w.file,
+            Diagnostic::warning(item.span, "the run's scratch dir is bound automatically")
+                .hint("remove it: every sandbox binds the run's scratch dir read-write"),
+        );
+    }
+
     /// A definition's or the `daemon` block's settings, `def` being the definition's
     /// kind.
     fn walk_body(&mut self, w: &mut Walk<'p>, body: &'p Body, def: Option<DefKind>) {
         for setting in &body.settings {
+            // A sandbox path list, whose items, a lone one included, may name the run's
+            // scratch dir.
+            let paths = def == Some(DefKind::Sandbox)
+                && matches!(setting.key.name.as_str(), "read_write" | "read_only");
             match &setting.value {
                 SettingValue::Expr(value) => match &value.kind {
                     ExprKind::Name(_) => self.walk_expr(w, value, ENUM),
                     ExprKind::List(items) => {
-                        let paths = def == Some(DefKind::Sandbox)
-                            && matches!(setting.key.name.as_str(), "read_write" | "read_only");
                         for item in items {
                             if paths && listed_scratch(item) && w.local("run").is_none() {
-                                self.push(
-                                    w.file,
-                                    Diagnostic::warning(
-                                        item.span,
-                                        "the run's scratch dir is bound automatically",
-                                    )
-                                    .hint("remove it: every sandbox binds the run's scratch dir read-write"),
-                                );
+                                self.scratch_bound(w, item);
                                 continue;
                             }
                             let pos = match item.kind {
@@ -1611,6 +1615,9 @@ impl<'p> Resolver<'p, '_> {
                             };
                             self.walk_expr(w, item, pos);
                         }
+                    }
+                    _ if paths && listed_scratch(value) && w.local("run").is_none() => {
+                        self.scratch_bound(w, value);
                     }
                     _ => self.walk_expr(w, value, VALUE),
                 },

@@ -348,11 +348,12 @@ impl<'a> Checker<'a> {
                 .iter()
                 .map(|item| (item.span, self.load_value(sc, item)))
                 .collect(),
+            // A constant list, or one skill alone.
             _ => match self.load_value(sc, skills) {
                 Some(Value::List(values)) => {
                     values.into_iter().map(|v| (skills.span, Some(v))).collect()
                 }
-                _ => Vec::new(),
+                value => vec![(skills.span, value)],
             },
         };
         for (span, value) in items {
@@ -457,14 +458,16 @@ impl<'a> Checker<'a> {
                 }
             }
             "monthly" => {
-                if let Some(Expr {
-                    kind: ExprKind::List(days),
-                    ..
-                }) = expr_of(&set, "day")
-                {
-                    for day in days {
-                        self.monthly_day(sc, day);
-                    }
+                // A list of days, or one day alone.
+                let days: Vec<&Expr> = match expr_of(&set, "day") {
+                    Some(Expr {
+                        kind: ExprKind::List(days),
+                        ..
+                    }) => days.iter().collect(),
+                    day => day.into_iter().collect(),
+                };
+                for day in days {
+                    self.monthly_day(sc, day);
                 }
             }
             _ => {}
@@ -661,9 +664,12 @@ impl<'a> Checker<'a> {
                     .filter(|item| !listed_scratch(item))
                     .map(|item| self.load_value(&jail_sc, item))
                     .collect::<Option<Vec<_>>>(),
+                _ if listed_scratch(value) => Some(Vec::new()),
+                // A constant list, or one path alone.
                 _ => match self.load_value(&jail_sc, value) {
                     Some(Value::List(items)) => Some(items),
-                    _ => None,
+                    Some(value) => Some(vec![value]),
+                    None => None,
                 },
             };
             match loaded {

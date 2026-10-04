@@ -85,7 +85,7 @@ welcome :: service(interval) {
 //   model           "sonnet"
 //   effort          medium
 //   permission_mode accept_edits
-//   skills          [ "code/review" ]    // skill names             (default: none)
+//   skills          "code/review"        // skill names             (default: none)
 //
 //   // Where skills live: ~/.config/afkd/skills is YOURS - drop overrides there and
 //   // they always win; afkd never writes to it. The bundled skills ship inside the
@@ -96,9 +96,9 @@ welcome :: service(interval) {
 //   // forwarded to claude verbatim. These are SCOPING, not confinement: the sandbox
 //   // stays the security boundary. Unattended, `allow` is what actually ENABLES a
 //   // capability, so reason about it together with `permission_mode`.
-//   tools [ "Read", "Edit", "Bash", "Grep", "Glob" ]    // the loaded tool universe
-//   allow [ "Bash(git *)", "Bash(cargo *)" ]            // auto-approved
-//   deny  [ "Bash(rm *)", "WebFetch" ]                  // blocked (deny wins)
+//   tools "Read", "Edit", "Bash", "Grep", "Glob"        // the loaded tool universe
+//   allow "Bash(git *)", "Bash(cargo *)"                // auto-approved
+//   deny  "Bash(rm *)", "WebFetch"                      // blocked (deny wins)
 // }
 //
 // reviewer :: agent(codex) {
@@ -116,8 +116,8 @@ welcome :: service(interval) {
 //
 // repo_only :: sandbox {
 //   network    none                        // no network at all
-//   read_write [ "/REPLACE_ME/project" ]    // the working tree is writable
-//   read_only  [ "/usr", "/etc/ssl" ]       // toolchain + TLS roots, read-only
+//   read_write "/REPLACE_ME/project"        // the working tree is writable
+//   read_only  "/usr", "/etc/ssl"           // toolchain + TLS roots, read-only
 // }
 
 // ===========================================================================
@@ -182,8 +182,8 @@ welcome :: service(interval) {
 
 // ---- daily: a wall-clock daily schedule -------------------------------------
 // standup_prep :: service(daily) {
-//   at       [ "09:00", "13:30", "17:00" ]    // one or more times of day (24h)
-//   days     [ mon, tue, wed, thu, fri ]      // default: every day
+//   at       "09:00", "13:30", "17:00"        // one or more times of day (24h)
+//   days     mon, tue, wed, thu, fri          // default: every day
 //   timezone "America/New_York"               // default: system local
 //
 //   work_dir "/REPLACE_ME/project"
@@ -195,9 +195,9 @@ welcome :: service(interval) {
 
 // ---- hourly: minutes past each hour ------------------------------------------
 // poll_inbox :: service(hourly) {
-//   at      [ ":15", ":45" ]             // one or more minutes past the hour
-//   between [ "08:00", "20:00" ]         // an active window            (default: all day)
-//   days    [ mon, tue, wed, thu, fri ]
+//   at      ":15", ":45"                 // one or more minutes past the hour
+//   between "08:00", "20:00"             // an active window            (default: all day)
+//   days    mon, tue, wed, thu, fri
 //
 //   work_dir "/REPLACE_ME/project"
 //
@@ -208,8 +208,8 @@ welcome :: service(interval) {
 
 // ---- monthly: days of the month -------------------------------------------------
 // reconcile :: service(monthly) {
-//   day      [ 1, 15, last, last_weekday ]   // a date, `last`, or `<ordinal>_<weekday>`
-//   at       [ "18:00" ]
+//   day      1, 15, last, last_weekday       // a date, `last`, or `<ordinal>_<weekday>`
+//   at       "18:00"
 //   timezone "UTC"
 //
 //   work_dir "/REPLACE_ME/project"
@@ -224,10 +224,10 @@ welcome :: service(interval) {
 // `*.md` is top-level only, `**/*.md` any depth. `debounce` collapses a burst of
 // saves into one run once the tree is quiet.
 // rebuild_docs :: service(fswatch) {
-//   paths    [ "docs", "README.md" ]
-//   events   [ create, modify ]                   // default: create, modify and delete
-//   match    [ "**/*.md" ]                        // default: everything
-//   ignore   [ "**/node_modules/**", "*.tmp" ]
+//   paths    "docs", "README.md"
+//   events   create, modify                       // default: create, modify and delete
+//   match    "**/*.md"                            // default: everything
+//   ignore   "**/node_modules/**", "*.tmp"
 //   debounce 500ms
 //
 //   work_dir "/REPLACE_ME/project"

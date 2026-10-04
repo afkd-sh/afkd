@@ -36,8 +36,8 @@ builder :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode bypass_permissions
-  skills          [ "@test/kanban/kanban" ]
-  tools           [ "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ]
+  skills          "@test/kanban/kanban"
+  tools           "Bash", "Edit", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
 }
 
 // Gates each phase, review-only. Commits stay denied even under bypass_permissions.
@@ -46,8 +46,8 @@ critic :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode bypass_permissions
-  skills          [ "@test/kanban/kanban" ]
-  tools           [ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write" ]
+  skills          "@test/kanban/kanban"
+  tools           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "Write"
   deny            GIT_WRITES
 }
 
@@ -56,34 +56,30 @@ critic :: agent(claude) {
 repo_jail :: sandbox {
   network host
 
-  read_write [
-    REPO,
-    PLUGINS,
-    "#{env.HOME}/.config/afkd/",
-    "#{env.HOME}/.cargo/",
-    "#{env.HOME}/.cache/pnpm/",
-    "#{env.HOME}/.claude/",
-    "#{env.HOME}/.claude.json",
-    "#{PNPM_STORE}/",
-  ]
+  read_write REPO,
+             PLUGINS,
+             "#{env.HOME}/.config/afkd/",
+             "#{env.HOME}/.cargo/",
+             "#{env.HOME}/.cache/pnpm/",
+             "#{env.HOME}/.claude/",
+             "#{env.HOME}/.claude.json",
+             "#{PNPM_STORE}/"
 
   // NOTE: granting ~/.ssh exposes private keys to the agent.
-  read_only [
-    "/etc/ca-certificates/",
-    "/etc/group",
-    "/etc/hosts",
-    "/etc/nsswitch.conf",
-    "/etc/passwd",
-    "/etc/resolv.conf",
-    "/etc/ssl/",
-    "/usr/",
-    "#{env.HOME}/.gitconfig",
-    "#{env.HOME}/.local/bin/",
-    "#{env.HOME}/.local/share/claude/",
-    "#{env.HOME}/.local/share/nvm/",
-    "#{env.HOME}/.rustup/",
-    "#{env.HOME}/.ssh/",
-  ]
+  read_only "/etc/ca-certificates/",
+            "/etc/group",
+            "/etc/hosts",
+            "/etc/nsswitch.conf",
+            "/etc/passwd",
+            "/etc/resolv.conf",
+            "/etc/ssl/",
+            "/usr/",
+            "#{env.HOME}/.gitconfig",
+            "#{env.HOME}/.local/bin/",
+            "#{env.HOME}/.local/share/claude/",
+            "#{env.HOME}/.local/share/nvm/",
+            "#{env.HOME}/.rustup/",
+            "#{env.HOME}/.ssh/"
 }
 
 // Fresh marker state each run, and a tree that starts where master is.
@@ -197,8 +193,8 @@ discusser :: agent(claude) {
   model           "opus"
   effort          high
   permission_mode bypass_permissions
-  skills          [ "@test/kanban/kanban" ]
-  tools           [ "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch" ]
+  skills          "@test/kanban/kanban"
+  tools           "Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch"
   deny            GIT_WRITES
   session         per_claim
 }

@@ -51,7 +51,7 @@ skills are named by the plugin, then the skill, so a config reaches this one as:
 
 ```conf
 watcher :: agent(claude) {
-  skills [ "@examples/web_ui/board-tour" ]
+  skills "@examples/web_ui/board-tour"
 }
 ```
 

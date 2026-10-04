@@ -23,8 +23,8 @@ reporter :: agent(claude) {
 
 // A monthly report on the first of the month.
 monthly_report :: service(monthly) {
-  day      [ 1 ]        // one or more days of the month (1 to 31, or `last`)
-  at       [ "09:00" ]  // one or more wall-clock times (24h)
+  day      1            // one or more days of the month (1 to 31, or `last`)
+  at       "09:00"      // one or more wall-clock times (24h)
   timezone "Asia/Tokyo" // default: system local
 
   work_dir "/path/to/repo"
@@ -37,8 +37,8 @@ monthly_report :: service(monthly) {
 // A month-end reconcile on the actual last day (`last` runs every month and never
 // overshoots). A numeric `31` would instead skip the short months.
 month_end_reconcile :: service(monthly) {
-  day [ last ] // the real last day of each month
-  at  [ "18:00" ]
+  day last // the real last day of each month
+  at  "18:00"
 
   work_dir "/path/to/repo"
 
@@ -52,8 +52,8 @@ month_end_reconcile :: service(monthly) {
 // would run on the weekend, and on the 1st in one opening on a Tuesday (September
 // 2026), where `first_mon` would wait until the 7th. No other token tracks both.
 business_day_kickoff :: service(monthly) {
-  day [ first_weekday ] // the first Mon-Fri day of each month
-  at  [ "08:30" ]
+  day first_weekday // the first Mon-Fri day of each month
+  at  "08:30"
 
   work_dir "/path/to/repo"
 

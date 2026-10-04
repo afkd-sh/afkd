@@ -16,7 +16,7 @@ import "core:schedule"
 import "shared"
 
 nightly_review :: service(daily) {
-  at [ "02:00" ]
+  at "02:00"
 
   work_dir "/path/to/repo"
 

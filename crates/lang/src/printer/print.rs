@@ -536,8 +536,14 @@ impl<'s> Printer<'s> {
         };
         match &setting.value {
             SettingValue::Expr(value) => {
-                let doc = Doc::Concat(vec![Doc::text(format!("{key} ")), self.expr(value)]);
-                keyed(doc, key)
+                let value = match &value.kind {
+                    ExprKind::List(items) if self.bare(items) => {
+                        let list = self.bare_list(items, key.width() + 1);
+                        self.with_trivia(value.span, &value.trivia, list)
+                    }
+                    _ => self.expr(value),
+                };
+                keyed(Doc::Concat(vec![Doc::text(format!("{key} ")), value]), key)
             }
             SettingValue::Jitter { lo, hi, .. } => {
                 let doc = Doc::Concat(vec![
@@ -566,6 +572,47 @@ impl<'s> Printer<'s> {
                 self.body(body),
             ])),
         }
+    }
+
+    /// Whether a setting's list of `items` prints bare, `a, b` (§4.3): two items or more,
+    /// unless the first is a map, which `key {` reads as a body or a block, or has a
+    /// comment before it, which cannot sit between the key and its value, or an item
+    /// before the last ends in a backtick string, whose closing fence ends its line
+    /// before the `,`. The empty list prints `[ ]` and a list of one is its item
+    /// (`canon`).
+    fn bare(&self, items: &[Expr]) -> bool {
+        let [first, rest @ ..] = items else {
+            return false;
+        };
+        !rest.is_empty()
+            && !matches!(first.kind, ExprKind::Map(_))
+            && first.trivia.leading().is_empty()
+            && !items[..items.len() - 1]
+                .iter()
+                .any(|item| self.slice(item.span).ends_with('`'))
+    }
+
+    /// A setting's bare list, starting `column` columns into its line: on that line when
+    /// it fits and holds no comment, otherwise one item per line under the first, each
+    /// but the last ending in `,`. The last item's trailing comments are the setting's,
+    /// as they read back, so they align with the run's.
+    fn bare_list(&mut self, items: &[Expr], column: usize) -> Doc {
+        let last = items.len() - 1;
+        let mut docs = Vec::new();
+        for (i, item) in items.iter().enumerate() {
+            let doc = self.expr_kind(item);
+            if i == last {
+                docs.extend(self.leading(item.trivia.leading()));
+                docs.push(doc);
+                self.hoisted.extend(item.trivia.trailing().iter().cloned());
+            } else {
+                let item = self.list_item(&item.trivia, doc);
+                docs.extend([item.doc, Doc::text(",")]);
+                docs.extend(item.trailing);
+                docs.push(Doc::Line);
+            }
+        }
+        Doc::Align(column, Box::new(Doc::group(Doc::Concat(docs))))
     }
 
     // --- Statements --------------------------------------------------------------

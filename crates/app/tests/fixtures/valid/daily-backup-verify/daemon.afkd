@@ -8,8 +8,8 @@ import "core"
 import "core:schedule"
 
 backup_verify :: service(daily) {
-  at       [ "06:30" ]
-  days     [ mon, tue, wed, thu, fri ]
+  at       "06:30"
+  days     mon, tue, wed, thu, fri
   timezone "America/Vancouver"
 
   work_dir "/home/user/Projects/acme"

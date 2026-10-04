@@ -6,7 +6,7 @@
 mod support;
 
 use afkd_lang::ast::{DeclValue, SettingValue};
-use afkd_lang::{parse, Item};
+use afkd_lang::{parse, parse_settings, Item, SourceFile};
 
 #[track_caller]
 fn assert_diagnostics(src: &str, expected: &str) {
@@ -1044,5 +1044,94 @@ const X = $ ls
   ^^^
   hint: a local is declared with `:=`: write `status := $ git status --porcelain`
 "#,
+    );
+}
+
+#[test]
+fn a_settings_list_ending_in_a_comma_no_item_follows() {
+    // One error at the `,`, whichever way the list ends: at its body's `}`, at the end of
+    // a settings file, or before the next setting or a slot, which still parse.
+    assert_diagnostics(
+        "w :: service(fswatch) { paths \"日本\", }\n",
+        r##"kanban/kanban.afkd:1:35: error: the list after `paths` ends in `,`, but no item follows
+w :: service(fswatch) { paths "日本", }
+                                    ^
+  hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
+"##,
+    );
+    let settings = "quit \"q\",\n\n";
+    let file = SourceFile::new(support::PATH, settings);
+    let rendered: String = parse_settings(settings)
+        .diagnostics
+        .iter()
+        .map(|d| d.render(&file))
+        .collect();
+    assert_eq!(
+        rendered,
+        r##"kanban/kanban.afkd:1:9: error: the list after `quit` ends in `,`, but no item follows
+quit "q",
+        ^
+  hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
+"##
+    );
+    let src = r#"w :: service(fswatch) {
+  paths    "docs",
+  debounce 500ms
+  match    "**/*.md",
+  on_run(run: core.Run, changes: list[string]) {
+    $ make docs
+  }
+}
+"#;
+    assert_diagnostics(
+        src,
+        r##"kanban/kanban.afkd:2:18: error: the list after `paths` ends in `,`, but no item follows
+  paths    "docs",
+                 ^
+  hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
+kanban/kanban.afkd:4:21: error: the list after `match` ends in `,`, but no item follows
+  match    "**/*.md",
+                    ^
+  hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
+"##,
+    );
+    assert_eq!(
+        support::tree(src),
+        "w :: service(fswatch)\n  paths [\"docs\"]\n  debounce 500ms\n  match [\"**/*.md\"]\n  on_run(run: core.Run, changes: list[string])\n    $ make docs\n"
+    );
+    // A next setting whose value is braced would read as a struct literal item.
+    let src = "w :: service(fswatch) {\n  paths \"docs\",\n  env { FOO: \"ß 日本\" }\n  events create, modify\n}\n";
+    assert_diagnostics(
+        src,
+        r##"kanban/kanban.afkd:2:15: error: the list after `paths` ends in `,`, but no item follows
+  paths "docs",
+              ^
+  hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
+"##,
+    );
+    assert_eq!(
+        support::tree(src),
+        "w :: service(fswatch)\n  paths [\"docs\"]\n  env {FOO: \"ß 日本\"}\n  events [create, modify]\n"
+    );
+}
+
+#[test]
+fn code_and_constants_take_no_bare_list() {
+    // A comma after a value is a settings line's only: elsewhere it ends nothing.
+    assert_diagnostics(
+        "X :: \"a\", \"b\"\n",
+        r##"kanban/kanban.afkd:1:9: error: missing `;` between two declarations on one line
+X :: "a", "b"
+        ^
+  hint: separate them with `;`, or put each on its own line
+"##,
+    );
+    assert_diagnostics(
+        "go :: proc() {\n  xs := \"a\", \"b\"\n}\n",
+        r##"kanban/kanban.afkd:2:12: error: missing `;` between two statements on one line
+  xs := "a", "b"
+           ^
+  hint: separate them with `;`, or put each on its own line
+"##,
     );
 }

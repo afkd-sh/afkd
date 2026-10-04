@@ -20,6 +20,8 @@
 //!   checker's, by the expression's shape ([`ast::Expr::literal_path_root`]), never by
 //!   the value's: `(SITES).shop` and `SITES[name]` are read at run time, `nil` when
 //!   missing.
+//! - **A lone value of a list key is a list of one** (§4.3), shaped as a written list
+//!   of one is, and a value that already is a list is that list, never nested.
 //! - **Code is not evaluated**: a proc body or slot keeps its operators and calls for the
 //!   run. Only a name is resolved, a value known at load becoming [`Expr::Value`].
 //! - **A struct is a map at run time** (§5.8): a literal in code builds an [`Expr::Map`]
@@ -252,18 +254,20 @@ impl<'a> Builder<'a> {
                 .plugin(&plugin.name)
                 .and_then(|p| p.config.as_ref());
             let settings = match (self.program.plugin_configs.get(&plugin.name), schema) {
-                (Some(file), Some(_)) => match schema::file_settings(file, self.opts.env) {
-                    Ok(settings) => settings,
-                    Err(diagnostic) => {
-                        if let Some(id) = file.file {
-                            self.diags.push(FileDiagnostic {
-                                file: id,
-                                diagnostic,
-                            });
+                (Some(file), Some(schema)) => {
+                    match schema::file_settings(file, schema, self.opts.env) {
+                        Ok(settings) => settings,
+                        Err(diagnostic) => {
+                            if let Some(id) = file.file {
+                                self.diags.push(FileDiagnostic {
+                                    file: id,
+                                    diagnostic,
+                                });
+                            }
+                            Settings::default()
                         }
-                        Settings::default()
                     }
-                },
+                }
                 _ => Settings::default(),
             };
             self.out.companions.push(Companion {
@@ -431,7 +435,14 @@ impl<'a> Builder<'a> {
                         kind: ExprKind::List(items),
                         ..
                     }),
-                ) => items,
+                ) => items.as_slice(),
+                // A lone scratch dir binds nothing more; any other lone path is the
+                // list of it, as `typed` shapes it.
+                ("read_write" | "read_only", ast::SettingValue::Expr(value))
+                    if listed_scratch(value) =>
+                {
+                    std::slice::from_ref(value)
+                }
                 _ => {
                     entries.extend(self.setting(cx, setting, &schema));
                     continue;
@@ -537,6 +548,13 @@ impl<'a> Builder<'a> {
                 if matches!(**item, ValueType::Enum(_) | ValueType::Or(..)) =>
             {
                 SettingValue::List(items.iter().map(|i| self.typed(cx, item, i)).collect())
+            }
+            // A lone item is a list of one; a value that already is a list is that list.
+            (ValueType::List(item), kind) if !matches!(kind, ExprKind::List(_)) => {
+                match schema::item_word(item, expr) {
+                    Some(word) => SettingValue::List(vec![SettingValue::Word(word.to_string())]),
+                    None => schema::lone_value(item, self.fold(cx, expr)),
+                }
             }
             (ValueType::Sandbox | ValueType::Queue, _) => match self.expr(cx, expr, VALUE) {
                 Expr::Def(def) => SettingValue::Ref(def),

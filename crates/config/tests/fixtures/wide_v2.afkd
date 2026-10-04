@@ -15,7 +15,7 @@ light :: queue
 
 jail :: sandbox {
   network   none
-  read_only [ "/usr", "/etc/ssl" ]
+  read_only "/usr", "/etc/ssl"
 }
 
 planner :: agent(claude) {
@@ -23,15 +23,15 @@ planner :: agent(claude) {
   model           "opus"
   effort          xhigh
   permission_mode accept_edits
-  allow           [ "Read" ]
-  tools           [ "Bash", "Edit", "Grep" ]
-  skills          [ "code/review", "git/commit" ]
+  allow           "Read"
+  tools           "Bash", "Edit", "Grep"
+  skills          "code/review", "git/commit"
 }
 
 auditor :: agent(claude) {
   model           "claude-sonnet-5"
   permission_mode bypass_permissions
-  deny            [ "Edit", "Write", "Bash(git push *)" ]
+  deny            "Edit", "Write", "Bash(git push *)"
 }
 
 asker :: agent(claude) {
@@ -57,8 +57,8 @@ coder :: agent(codex) {
 }
 
 nightly :: service(monthly) {
-  day      [ 1, first_mon, last ]
-  at       [ "09:00", "21:30" ]
+  day      1, first_mon, last
+  at       "09:00", "21:30"
   timezone "Europe/Berlin"
 
   work_dir     "/srv/runs/nightly"
@@ -78,10 +78,10 @@ nightly :: service(monthly) {
 }
 
 watch :: service(fswatch) {
-  paths    [ "src", "docs" ]
-  events   [ create, modify ]
-  match    [ "*.rs" ]
-  ignore   [ "target/**" ]
+  paths    "src", "docs"
+  events   create, modify
+  match    "*.rs"
+  ignore   "target/**"
   debounce 2s
 
   queue     light

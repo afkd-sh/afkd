@@ -8,7 +8,7 @@ import "core"
 import "core:schedule"
 
 health_check :: service(hourly) {
-  at       [ ":00" ]
+  at       ":00"
   timezone "UTC"
 
   work_dir "/home/user/Projects/acme"

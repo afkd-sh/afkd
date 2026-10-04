@@ -411,6 +411,11 @@ fn cases() -> Vec<Case> {
             "import \"vendor:claude\"\nsite :: agent(claude) {\n  model\n}\n",
         ),
         main_case(
+            "parser/dangling_list_comma",
+            "the list after `paths` ends in `,`, but no item follows",
+            "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/設計\",\n  debounce 500ms\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
+        ),
+        main_case(
             "parser/typed_local_without_value",
             "expected `=` and the local's value",
             "import \"vendor:claude\"\n\ngo :: proc() {\n  reply: claude.Reply\n}\n",
@@ -944,7 +949,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "resolve/scratch_dir_listed",
             "scratch dir is bound automatically",
-            "jail :: sandbox {\n  read_write [ \"/srv/リポ\", run.scratch_dir ]\n}\n",
+            "jail :: sandbox {\n  read_write \"/srv/リポ\", run.scratch_dir\n}\n",
         ),
         main_case(
             "resolve/assign_to_a_constant",
@@ -1672,7 +1677,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/setting_of_the_other_kind",
             "unknown setting \"tools\" for agent(codex)",
-            "import \"vendor:codex\"\nfixer :: agent(codex) {\n  tools [ \"Read\" ]\n}\n",
+            "import \"vendor:codex\"\nfixer :: agent(codex) {\n  tools \"Read\"\n}\n",
         ),
         main_case(
             "settings/slot_needs_parentheses",
@@ -1697,7 +1702,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/no_jitter_range",
             "takes no jitter range",
-            "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths    [ \"docs/日本\" ]\n  debounce 1s to 2s\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
+            "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/日本\"\n  debounce 1s to 2s\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_end_not_a_duration",
@@ -1735,19 +1740,9 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  instances \"auto\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "settings/list_of_one",
-            "takes a list, even of one item",
-            "import \"core\"; import \"core:schedule\"\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
-        ),
-        main_case(
             "settings/env_name",
             "is not an environment variable name",
             "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  env {\n    \"GH-TOKEN\": \"ghp_日本\",\n  }\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
-        ),
-        main_case(
-            "settings/bare_words_in_a_list",
-            "takes bare words in a [ … ] list",
-            "import \"core\"; import \"core:fswatch\"\nEVENTS :: [ \"create\" ]\n\ndocs :: service(fswatch) {\n  paths  [ \"docs\" ]\n  events EVENTS\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/mismatch",
@@ -1774,7 +1769,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/home_path",
             "cannot start with ~",
-            "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths [ \"~/src/日本\" ]\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
+            "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths \"~/src/日本\"\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/takes_a_bare_word",
@@ -1906,7 +1901,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_claim",
             "session per_claim needs a trigger that claims work",
-            "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at [ \"03:00\" ]\n  on_run(run: core.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
         ),
         main_case(
             "settings/name_of_a_copy",
@@ -1977,7 +1972,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/unresolved_skill",
             "is not bundled or provided",
-            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  skills [ \"review-日本\" ]\n}\n",
+            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  skills \"review-日本\"\n}\n",
         ),
         main_case(
             "warn/weak_webhook_secret",
@@ -1998,12 +1993,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/monthly_day",
             "never runs in a month shorter than 31 days",
-            "import \"core\"; import \"core:schedule\"\nreport :: service(monthly) {\n  day [ 31 ]\n  at  [ \"09:00\" ]\n  on_run(run: core.Run) {\n    $ make report\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nreport :: service(monthly) {\n  day 31\n  at  \"09:00\"\n  on_run(run: core.Run) {\n    $ make report\n  }\n}\n",
         ),
         main_case(
             "warn/work_dir_not_bound",
             "is not under a path the sandbox binds",
-            "import \"core\"; import \"core:schedule\"\njail :: sandbox {\n  read_write [ \"/srv/ブログ\" ]\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\njail :: sandbox {\n  read_write \"/srv/ブログ\"\n}\n\nsite :: service(manual) {\n  work_dir \"/srv/api\"\n  sandbox  jail\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "warn/password_none",
@@ -2110,7 +2105,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 295;
+const SITES: usize = 294;
 
 #[test]
 fn the_catalogue_covers_every_site() {

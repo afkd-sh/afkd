@@ -8,8 +8,8 @@ import "core"
 import "core:fswatch"
 
 audit_deps :: service(fswatch) {
-  paths    [ "Cargo.lock", "Cargo.toml" ]
-  events   [ modify ]
+  paths    "Cargo.lock", "Cargo.toml"
+  events   modify
   debounce 1s
 
   work_dir "/home/user/Projects/acme"

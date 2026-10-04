@@ -18,8 +18,8 @@ import "core:webhook"
 
 scan_box :: sandbox {
   network    none
-  read_write [ "/home/user/Projects/acme" ]
-  read_only  [ "/usr" ]
+  read_write "/home/user/Projects/acme"
+  read_only  "/usr"
 }
 
 verify :: proc() {
@@ -40,8 +40,8 @@ doorbell :: service(webhook) {
 }
 
 nightly_scan :: service(hourly) {
-  at      [ ":00" ]
-  between [ "22:00", "23:59" ]
+  at      ":00"
+  between "22:00", "23:59"
 
   work_dir "/home/user/Projects/acme"
   sandbox  scan_box
@@ -52,9 +52,9 @@ nightly_scan :: service(hourly) {
 }
 
 on_change :: service(fswatch) {
-  paths    [ "src" ]
-  match    [ "**/*.rs" ]
-  events   [ modify ]
+  paths    "src"
+  match    "**/*.rs"
+  events   modify
   debounce 2s
 
   work_dir "/home/user/Projects/acme"

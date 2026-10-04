@@ -271,6 +271,11 @@ daemon.afkd:3:3: error: setting `model` has no value
   model
   ^^^^^
   hint: write `model value` or `model { ... }`
+== parser/dangling_list_comma ==
+daemon.afkd:3:21: error: the list after `paths` ends in `,`, but no item follows
+  paths    "docs/設計",
+                      ^
+  hint: a trailing `,` carries the list onto the next line: remove it, or write the next item there
 == parser/typed_local_without_value ==
 daemon.afkd:4:22: error: expected `=` and the local's value, found a line break
   reply: claude.Reply
@@ -785,9 +790,9 @@ go :: proc(r: Rpo) {
               ^^^
   hint: did you mean "Repo"?
 == resolve/scratch_dir_listed ==
-daemon.afkd:2:27: warning: the run's scratch dir is bound automatically
-  read_write [ "/srv/リポ", run.scratch_dir ]
-                            ^^^^^^^^^^^^^^^
+daemon.afkd:2:25: warning: the run's scratch dir is bound automatically
+  read_write "/srv/リポ", run.scratch_dir
+                          ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
 == resolve/assign_to_a_constant ==
 daemon.afkd:3:3: error: cannot assign to constant "X"
@@ -1506,7 +1511,7 @@ daemon.afkd:3:3: error: setting "slots" is set twice
 daemon.afkd:2:1: error: missing required setting "at" for service(daily)
 nightly :: service(daily) {
 ^^^^^^^
-  hint: add at [ … ]
+  hint: add at "…"
 == settings/interval_needs_every ==
 daemon.afkd:2:1: error: missing required setting "every" for service(interval)
 heartbeat :: service(interval) {
@@ -1519,7 +1524,7 @@ daemon.afkd:2:3: error: unknown setting "lanes" for queue
   hint: its settings are slots
 == settings/setting_of_the_other_kind ==
 daemon.afkd:3:3: error: unknown setting "tools" for agent(codex)
-  tools [ "Read" ]
+  tools "Read"
   ^^^^^
   note: tools is a setting of claude
   hint: remove it, or declare agent(claude)
@@ -1585,23 +1590,12 @@ daemon.afkd:3:13: error: auto is a bare word here
   instances "auto"
             ^^^^^^
   hint: write auto, without quotes
-== settings/list_of_one ==
-daemon.afkd:3:6: error: at takes a list, even of one item
-  at "03:00"
-     ^^^^^^^
-  hint: write [ "03:00" ]
 == settings/env_name ==
 daemon.afkd:4:5: error: "GH-TOKEN" is not an environment variable name
     "GH-TOKEN": "ghp_日本",
     ^^^^^^^^^^
   note: a name is letters, digits and _, not starting with a digit
   hint: write GH_TOKEN
-== settings/bare_words_in_a_list ==
-daemon.afkd:6:10: error: events takes bare words in a [ … ] list
-  events EVENTS
-         ^^^^^^
-  note: events takes create, modify or delete
-  hint: write events [ create ]
 == settings/mismatch ==
 daemon.afkd:2:9: error: expected int, found string
   slots "4"
@@ -1624,9 +1618,9 @@ daemon.afkd:3:12: error: work_dir takes an absolute path, not "srv/リポ"
            ^^^^^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
 == settings/home_path ==
-daemon.afkd:3:11: error: a path in paths cannot start with ~
-  paths [ "~/src/日本" ]
-          ^^^^^^^^^^^^
+daemon.afkd:3:9: error: a path in paths cannot start with ~
+  paths "~/src/日本"
+        ^^^^^^^^^^^^
   hint: write "#{env.HOME}/…"
 == settings/takes_a_bare_word ==
 daemon.afkd:6:12: error: priority takes a bare word
@@ -1779,7 +1773,7 @@ keys "ctrl-q"
 top.afkd:3:10: error: quit takes a list of chords
     quit 1s to 2s
          ^^^^^^^^
-  hint: write quit [ "ctrl-x" ]
+  hint: write quit "ctrl-x"
 == top/cannot_interpolate ==
 top.afkd:1:13: error: cannot interpolate a list[int]
 endpoint "#{[ 1 ]}:8788"
@@ -1807,9 +1801,9 @@ daemon.afkd:2:9: warning: queue "heavy" is paused at slots 0
   note: every run on it waits until the lane gets a slot
   hint: give it a slot, or open it at run time with daemon.set_slots
 == warn/unresolved_skill ==
-daemon.afkd:3:12: warning: skill "review-日本" is not bundled or provided by an installed plugin
-  skills [ "review-日本" ]
-           ^^^^^^^^^^^^^
+daemon.afkd:3:10: warning: skill "review-日本" is not bundled or provided by an installed plugin
+  skills "review-日本"
+         ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/
 == warn/weak_webhook_secret ==
 daemon.afkd:3:10: warning: webhook secret is shorter than 32 characters
@@ -1828,9 +1822,9 @@ daemon.afkd:11:13: warning: instances auto on a 1-slot lane never grows
   note: queue "lane" (daemon.afkd:3) admits one run at a time
   hint: give the lane more slots, or drop instances auto
 == warn/monthly_day ==
-daemon.afkd:3:9: warning: day 31 never runs in a month shorter than 31 days
-  day [ 31 ]
-        ^^
+daemon.afkd:3:7: warning: day 31 never runs in a month shorter than 31 days
+  day 31
+      ^^
   note: such a month is skipped, not shifted to its last day
   hint: use last or a last_<weekday> token for the end of every month
 == warn/work_dir_not_bound ==

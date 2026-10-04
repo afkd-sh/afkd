@@ -8,9 +8,9 @@ import "core"
 import "core:fswatch"
 
 regen_docs :: service(fswatch) {
-  paths    [ "docs", "README.md" ]
-  match    [ "**/*.md" ]
-  ignore   [ "**/node_modules/**", "*.tmp" ]
+  paths    "docs", "README.md"
+  match    "**/*.md"
+  ignore   "**/node_modules/**", "*.tmp"
   debounce 500ms
 
   work_dir "/home/user/Projects/acme"

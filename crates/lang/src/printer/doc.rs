@@ -45,6 +45,8 @@ pub(super) enum Doc {
     Concat(Vec<Doc>),
     /// Its document one level deeper: the lines it breaks start [`INDENT`] further in.
     Indent(Box<Doc>),
+    /// Its document aligned: the lines it breaks start this many columns further in.
+    Align(usize, Box<Doc>),
     /// A choice between one line and breaking its own lines.
     Group(Box<Group>),
     /// A backtick string.
@@ -107,7 +109,7 @@ impl Doc {
             Doc::HardLine => true,
             Doc::Raw(text) => text.contains('\n'),
             Doc::Concat(docs) => docs.iter().any(Doc::breaks_line),
-            Doc::Indent(doc) => doc.breaks_line(),
+            Doc::Indent(doc) | Doc::Align(_, doc) => doc.breaks_line(),
             Doc::Group(group) => group.hard && group.doc.breaks_line(),
             Doc::Text(_)
             | Doc::Line
@@ -124,7 +126,7 @@ impl Doc {
             Doc::HardLine | Doc::BreakParent => true,
             Doc::Raw(text) => text.contains('\n'),
             Doc::Concat(docs) => docs.iter().any(Doc::is_hard),
-            Doc::Indent(doc) => doc.is_hard(),
+            Doc::Indent(doc) | Doc::Align(_, doc) => doc.is_hard(),
             Doc::Group(group) => group.hard,
             Doc::Text(_) | Doc::Line | Doc::SoftLine | Doc::IfBreak(_) | Doc::Fenced(_) => false,
         }
@@ -168,6 +170,7 @@ pub(super) fn render(doc: &Doc, indent: usize) -> String {
             }
             Doc::Concat(docs) => stack.extend(docs.iter().rev().map(|doc| (ind, mode, doc))),
             Doc::Indent(doc) => stack.push((ind + INDENT, mode, doc)),
+            Doc::Align(n, doc) => stack.push((ind + n, mode, doc)),
             Doc::Group(group) => {
                 let mode = match mode {
                     Mode::Flat => Mode::Flat,
@@ -367,6 +370,7 @@ impl Measure {
                 }
                 Doc::Concat(docs) => cmds.extend(docs.iter().rev().map(|doc| (ind, mode, doc))),
                 Doc::Indent(doc) => cmds.push((ind + INDENT, mode, doc)),
+                Doc::Align(n, doc) => cmds.push((ind + n, mode, doc)),
                 Doc::Group(group) => {
                     let mode = if group.hard { Mode::Break } else { mode };
                     cmds.push((ind, mode, &group.doc));
@@ -458,6 +462,35 @@ mod tests {
             Doc::text(")"),
         ]));
         assert_eq!(render(&doc, 2), "f(\n    a // why\n  )");
+    }
+
+    #[test]
+    fn an_aligned_group_breaks_its_lines_under_its_first_column() {
+        // A settings list after `paths `: a break lands under its first item, 6 columns
+        // past the line's indent, wide glyphs counting two columns toward the width.
+        let item = |text: &str| Doc::text(format!("\"{text}\""));
+        let list = |items: &[&str]| {
+            let mut docs = Vec::new();
+            for (i, text) in items.iter().enumerate() {
+                if i > 0 {
+                    docs.extend([Doc::text(","), Doc::Line]);
+                }
+                docs.push(item(text));
+            }
+            Doc::Concat(vec![
+                Doc::text("paths "),
+                Doc::Align(6, Box::new(Doc::group(Doc::Concat(docs)))),
+            ])
+        };
+        assert_eq!(
+            render(&list(&["docs", "設計"]), 2),
+            "paths \"docs\", \"設計\""
+        );
+        let long = "設計".repeat(24);
+        assert_eq!(
+            render(&list(&["docs", &long, "README.md"]), 2),
+            format!("paths \"docs\",\n        \"{long}\",\n        \"README.md\"")
+        );
     }
 
     #[test]

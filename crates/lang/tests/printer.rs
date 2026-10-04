@@ -140,7 +140,7 @@ fn every_v2_file_in_the_repo_is_formatted() {
 
 #[test]
 fn indent_is_two_spaces() {
-    let before = "builder :: agent(claude) {\n\tmodel \"opus\"\n\tskills [ \"review\" ]\n}
+    let before = "builder :: agent(claude) {\n\tmodel \"opus\"\n\tskills \"review\"\n}
 
 sync :: proc(run: core.Run) {
     if run.ok {
@@ -153,7 +153,7 @@ sync :: proc(run: core.Run) {
 ";
     let after = r##"builder :: agent(claude) {
   model  "opus"
-  skills [ "review" ]
+  skills "review"
 }
 
 sync :: proc(run: core.Run) {
@@ -224,7 +224,7 @@ fn slots_get_one_blank_line_between_them_and_after_the_settings() {
     let back_to_back = r##"REPO :: "/srv/リポジトリ"
 
 nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
   work_dir REPO
   description "夜間ビルド 🌙"
   on_start() { fs.make_dir("cache", parents=true) }
@@ -252,7 +252,7 @@ develop :: service(kanban) {
     let spread_out = r##"REPO :: "/srv/リポジトリ"
 
 nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
   work_dir REPO
   description "夜間ビルド 🌙"
 
@@ -300,7 +300,7 @@ develop :: service(kanban) {
     let after = r##"REPO :: "/srv/リポジトリ"
 
 nightly :: service(daily) {
-  at          [ "02:30" ]
+  at          "02:30"
   work_dir    REPO
   description "夜間ビルド 🌙"
 
@@ -340,14 +340,14 @@ fn a_block_or_body_value_keeps_the_authors_spacing() {
     let before = r##"svc :: service(interval) {
   every 1h
   env { }
-  keys { global { quit [ "ctrl-q" ] } }
+  keys { global { quit "ctrl-q" } }
   queue heavy
 }
 "##;
     let after = r##"svc :: service(interval) {
   every 1h
   env { }
-  keys { global { quit [ "ctrl-q" ] } }
+  keys { global { quit "ctrl-q" } }
   queue heavy
 }
 "##;
@@ -501,7 +501,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   priority high // c
   // on its own line
   timeout 30m // d
-  tags [ "nightly" ] // e
+  tags "nightly" // e
   on_run(run: core.Run) { task(run) } // f
   keep_runs on_fail // g
   description "the nightly build" // h
@@ -517,8 +517,8 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
 
   priority high // c
   // on its own line
-  timeout 30m           // d
-  tags    [ "nightly" ] // e
+  timeout 30m       // d
+  tags    "nightly" // e
 
   on_run(run: core.Run) { task(run) } // f
 
@@ -1355,7 +1355,7 @@ ship :: proc(ok: bool) -> core.Process_Result? {
 }
 "##;
     let after = r##"nightly :: service(daily) {
-  at [ "02:30" ]
+  at "02:30"
 
   on_run(run: core.Run) {
     $ make
@@ -1743,6 +1743,138 @@ fn a_trailing_comment_after_a_fenced_call_stays_on_the_follower_line() {
     assert_format_keeps_values(before, after);
 }
 
+// --- Settings lists -------------------------------------------------------------------
+
+#[test]
+fn settings_lists_print_bare() {
+    // Its first example formats to its second, whose hand-wrapped `ignore`
+    // joins since it fits; both read as the same settings (`ir.rs`).
+    assert_format(support::BRACKETED_LISTS, support::FORMATTED_LISTS);
+    assert_format(support::BARE_LISTS, support::FORMATTED_LISTS);
+    // A list of one is its item, and the empty list keeps its brackets, in a nested body
+    // as in a definition's.
+    assert_format(
+        "top :: service(manual) {\n  match [ \"設計/**/*.md\" ]\n  ignore [ ]\n  keys { global { quit [ \"ctrl-q\" ] } }\n}\n",
+        "top :: service(manual) {\n  match  \"設計/**/*.md\"\n  ignore [ ]\n  keys { global { quit \"ctrl-q\" } }\n}\n",
+    );
+}
+
+#[test]
+fn a_settings_list_too_long_for_a_line_wraps_under_its_first_item() {
+    let before = r##"jail :: sandbox {
+  network    host
+  read_only  [ "/usr/", "/etc/ssl/", "/etc/resolv.conf", "/srv/リポジトリ/設計 ノート/", "#{env.HOME}/.cargo/" ]
+  read_write [ REPO ]
+}
+"##;
+    let after = r##"jail :: sandbox {
+  network host
+  read_only "/usr/",
+            "/etc/ssl/",
+            "/etc/resolv.conf",
+            "/srv/リポジトリ/設計 ノート/",
+            "#{env.HOME}/.cargo/"
+  read_write REPO
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
+fn comments_in_a_settings_list_stay_with_their_items() {
+    // A comment after an item breaks the list, and one on a line of its own stays there;
+    // one after the last item is the setting's, so the list joins and the comment aligns.
+    let before = r#"w :: service(fswatch) {
+  paths [
+    "docs", // the manual
+    "README.md",
+  ]
+  ignore [
+    "a",
+    // build output
+    "target/**",
+  ]
+  match [
+    "**/*.md",
+    "**/*.rs", // top level ✓
+  ]
+  events [ ]
+}
+"#;
+    let after = r#"w :: service(fswatch) {
+  paths "docs", // the manual
+        "README.md"
+  ignore "a",
+         // build output
+         "target/**"
+  match  "**/*.md", "**/*.rs" // top level ✓
+  events [ ]
+}
+"#;
+    assert_format(before, after);
+}
+
+#[test]
+fn a_settings_list_keeps_brackets_where_bare_would_read_otherwise() {
+    // A map first would open a body, a comment before the first item has no place after
+    // the key, a list or map alone or a commented item alone would lose what it is, and
+    // a backtick string before the last item ends its line before the `,`. One ending
+    // the list prints bare.
+    let before = r#"w :: service(fswatch) {
+  env [ { a: 1 }, { b: 2 } ]
+  paths [ /* the docs */ "docs", "README.md" ]
+  match [ "**/*.md", // markdown
+  ]
+  deep [ [ "a" ] ]
+  one [ { a: 1 } ]
+  prompts [ ```
+    first
+    ```
+    , "second" ]
+  last [ "first", ```
+    second
+    ```
+  ]
+}
+"#;
+    let after = r#"w :: service(fswatch) {
+  env [ { a: 1 }, { b: 2 } ]
+  paths [
+    /* the docs */ "docs",
+    "README.md",
+  ]
+  match [
+    "**/*.md", // markdown
+  ]
+  deep [ [ "a" ] ]
+  one  [ { a: 1 } ]
+  prompts [ ```
+    first
+    ```
+  , "second" ]
+  last "first", ```
+    second
+    ```
+}
+"#;
+    assert_format(before, after);
+}
+
+#[test]
+fn code_and_constants_keep_their_list_brackets() {
+    let src = r#"PATHS :: [ "docs", "日本" ]
+ONE   :: [ "a" ]
+
+go :: proc() {
+  xs := [ "a", "b" ]
+  for x in [ "c" ] {
+    $ echo #{x}
+  }
+}
+"#;
+    assert_format_keeps_values(src, src);
+}
+
 // --- Settings files and safety ---------------------------------------------------------
 
 #[test]
@@ -1769,10 +1901,10 @@ color    truecolor
 keys {
   // Global: live in every view.
   global {
-    quit   [ "q", "ctrl-c" ] // quit afkd top
-    reload [ "ctrl-r" ]      // reload the config in place
+    quit   "q", "ctrl-c" // quit afkd top
+    reload "ctrl-r"      // reload the config in place
   }
-  info { back [ "i", "esc" ] } // return to the overview
+  info { back "i", "esc" } // return to the overview
   modal { accept: [ "y" ] }
 }
 "##;
