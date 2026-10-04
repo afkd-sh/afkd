@@ -43,6 +43,18 @@
 //!   `Agent` trace node, narration, deadline, skills and task facts, so `session
 //!   per_claim` keys a conversation by claim, service and agent as `@{run:thread}` does
 //!   (§9.4). Its usage folds into the slot's, as a `run_agent`'s folds into its run.
+//! - **A session value** (§9.5) is its agent and its conversation's key. `session_open`
+//!   given a key keeps it as is, so it is the key space of the agent's `session`
+//!   setting: the provider folds it with the service and agent names, and it resumes
+//!   across runs. Without one the key is `<run token>/session-<n>`, `n` from the run's
+//!   counter (`RunContext::session_seq`), unique across the run's slots, procs and
+//!   branches, so nothing else can name that conversation. An empty key fails the run.
+//!   Two sessions are `==` when they name one conversation.
+//! - **A send on a session is a send** whose task carries the key, which wins over
+//!   the agent's setting; its reply, timeout and unused-failure text are a plain send's.
+//!   Within a run, sends on one conversation take turns on its gate, whichever handle
+//!   they go through; one that waited its turn checks for a stop before it sends, so a
+//!   cancelled `parallel` branch ends `stopped` rather than starting an agent.
 //! - **A reply's fields** (`claude.Reply`, `codex.Reply`, a plugin kind's `<leaf>.Reply`):
 //!   `session` is the conversation id the provider resumed or created, `""` on a cold
 //!   start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when unreported; `turns` is 0
@@ -156,7 +168,7 @@ mod value;
 mod tests;
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use afkd_config::{Queue, Step, Workflow};
@@ -256,6 +268,7 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
         seams,
         usage: Mutex::default(),
         deferred: Mutex::default(),
+        sessions: Mutex::default(),
     };
     let signal = if code.params.is_empty() {
         let mut frame = Frame::slot(
@@ -300,7 +313,13 @@ struct Evaluator<'s, 'a> {
     usage: Mutex<Usage>,
     /// The actions on the running service, in the order they were called.
     deferred: Mutex<Vec<SelfAction>>,
+    /// The gates of the conversations the run's session values name (§9.5).
+    sessions: Mutex<Gates>,
 }
+
+/// One gate per conversation, by agent and key: a send on a session holds its
+/// conversation's for the whole send, so the conversation's sends take turns.
+type Gates = BTreeMap<(String, String), Arc<Mutex<()>>>;
 
 impl Evaluator<'_, '_> {
     /// Runs `block` in its own scope (§7.1).

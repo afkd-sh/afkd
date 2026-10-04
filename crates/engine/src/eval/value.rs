@@ -32,6 +32,8 @@ pub(crate) enum Val {
     Handle(Box<Handle>),
     /// A definition, by identity: `self`, a service, an agent.
     Def(DefRef),
+    /// A conversation with an agent (§9.5): copies name the same one.
+    Session(Box<Session>),
     /// What a proc with no `-> T` and `delete_key` return.
     Unit,
     /// `nil`: a `T?` that holds nothing (§5.7).
@@ -99,6 +101,17 @@ pub(crate) struct Reply {
     pub(crate) fields: BTreeMap<String, Val>,
 }
 
+/// A conversation with an agent (§9.5), what `claude.session_open` returns. Two are
+/// `==` when they name one conversation: the same agent and key.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Session {
+    /// The agent's identity.
+    pub(crate) agent: String,
+    /// The conversation's key: the one `session_open` was given, or the run-scoped
+    /// `<run>/session-<n>`.
+    pub(crate) key: String,
+}
+
 /// A plugin's handle (§13.8): its `id` and `key`, and every field its type declares
 /// beyond them, `None` the ones the plugin did not send, so a read can name who left
 /// one out.
@@ -145,7 +158,7 @@ impl Val {
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
-    /// shares; `None` for a result, a reply, a definition or nothing. A handle is the
+    /// shares; `None` for a result, a reply, a definition, a session or nothing. A handle is the
     /// map of its `id`, its `key` and the fields its plugin sent.
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
@@ -178,6 +191,7 @@ impl Val {
             | Val::Error(_)
             | Val::Reply(_)
             | Val::Def(_)
+            | Val::Session(_)
             | Val::Unit
             | Val::Values(_) => return None,
         })
@@ -213,6 +227,7 @@ impl Val {
             Val::Reply(_) => "an agent's reply",
             Val::Handle(_) => "a handle",
             Val::Def(_) => "a definition",
+            Val::Session(_) => "a session",
             Val::Unit => "nothing",
             Val::Nil => "nil",
             Val::Values(_) => "several values",

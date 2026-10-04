@@ -1,6 +1,7 @@
 //! The std namespaces (lang-v2 §14.2-§14.5) and `sleep`, `float` and `int` (§14.1): each
 //! over the seam or the v1 step that already does the same, its outcome a value, `nil` or
-//! a package's error, or a `core.Process_Result`.
+//! a package's error, or a `core.Process_Result`; and the vendor packages'
+//! `session_open` (§9.5), which only makes a value.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,7 +16,7 @@ use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::Float;
 
 use super::frame::Frame;
-use super::value::{shell_quote, CallError, CallResult, Val};
+use super::value::{shell_quote, CallError, CallResult, Session, Val};
 use super::{expected, spelled, Evaluator, Fault, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
@@ -187,6 +188,19 @@ impl Evaluator<'_, '_> {
                         Err(frame.fault(message))
                     }
                 }
+            }
+            (Some(kind @ ("claude" | "codex")), "session_open") => {
+                let [agent, key] = self.bind(frame, args, ["agent", "key"], ctx)?;
+                let agent = def(frame, agent, DefKind::Agent)?;
+                let key = match key {
+                    None => format!("{}/session-{}", ctx.run_token.as_str(), ctx.next_session()),
+                    Some(Val::Str(key)) if key.is_empty() => {
+                        return Err(frame.fault(format!("{kind}.session_open: the key is empty")))
+                    }
+                    Some(Val::Str(key)) => key,
+                    Some(other) => return Err(frame.fault(expected("the key", "a string", &other))),
+                };
+                Ok(Val::Session(Box::new(Session { agent, key })))
             }
             // The withables are values only `with` takes, which reads them itself.
             (None, "sandbox") | (Some("git"), "worktree") | (Some("env"), "vars") => {

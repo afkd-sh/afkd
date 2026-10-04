@@ -341,7 +341,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §9.5, §18.3: a skill no bundled or installed plugin skill has.
+    /// §9.6, §18.3: a skill no bundled or installed plugin skill has.
     fn skills(&mut self, sc: &Scope<'a>, skills: &'a Expr) {
         let items: Vec<(Span, Option<Value>)> = match &skills.kind {
             ExprKind::List(items) => items

@@ -558,7 +558,7 @@ Full rules: [handle types](../lang-v2.md#59-handle-types).
 
 ### The core types
 
-What the runtime itself hands you has a type in `import "core"`, a webhook's request in `import "core:webhook"`, and each agent kind's two types in its `vendor` package, `import "vendor:claude"` and `import "vendor:codex"`:
+What the runtime itself hands you has a type in `import "core"`, a webhook's request in `import "core:webhook"`, and each agent kind's types in its `vendor` package, `import "vendor:claude"` and `import "vendor:codex"`:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
@@ -570,6 +570,7 @@ What the runtime itself hands you has a type in `import "core"`, a webhook's req
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `core.Service` | `name` | `self`, and a service's name |
 | `claude.Agent`, `codex.Agent` | none | an agent's name, of that kind |
+| `claude.Session`, `codex.Session` | none | `claude.session_open`, `codex.session_open` |
 | `core.Sandbox` | none | a sandbox's name |
 | `core.Queue` | none | a queue's name |
 
@@ -1093,7 +1094,7 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you send p
 
 ### Declaring an agent
 
-`name :: agent(kind) { ... }` declares one. `claude` and `codex` are built in, each imported from its vendor package like any other name: `import "vendor:claude"` gives `agent(claude)` and its types `claude.Agent` and `claude.Reply`. Every setting sits flat in the block: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A setting the kind does not take is a load error.
+`name :: agent(kind) { ... }` declares one. `claude` and `codex` are built in, each imported from its vendor package like any other name: `import "vendor:claude"` gives `agent(claude)`, its types `claude.Agent`, `claude.Reply` and `claude.Session`, and `claude.session_open`. Every setting sits flat in the block: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A setting the kind does not take is a load error.
 
 ```afkd
 import "core"
@@ -1239,7 +1240,38 @@ chat :: service(manual) {
 }
 ```
 
-Full rules: [sessions](../lang-v2.md#94-sessions).
+The setting governs every plain send. Code that picks which sends share a conversation opens one as a value: `claude.session_open(agent)` starts a conversation that lasts the run, and `claude.session_open(agent, key)` resumes the one kept under `key` for this service and agent, across runs. Sending to it continues the conversation, with the same reply as a plain send. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Sends on one conversation take turns, even from two `parallel` branches.
+
+```afkd
+import "core"
+import "core:schedule"
+import "vendor:claude"
+
+pairing :: agent(claude) {
+  timeout 30m
+}
+
+review :: proc(chat: claude.Session) {
+  r := chat <- "List the risks in what you just wrote."
+  if !r.ok {
+    fail "#{r.error}"
+  }
+}
+
+change :: service(manual) {
+  on_run(run: core.Run) {
+    chat := claude.session_open(pairing)
+    chat <- "Read task.md and plan the change."
+    chat <- "Now implement the plan."
+    review(chat)
+
+    notes := claude.session_open(pairing, "release-notes")
+    notes <- "Add today's change to the notes — 変更点."
+  }
+}
+```
+
+Full rules: [sessions](../lang-v2.md#94-sessions) and [session values](../lang-v2.md#95-session-values).
 
 ## Sandboxes and scopes
 

@@ -9,7 +9,8 @@
 //! The runtime's own types live in `import "core"` (§5.1): [`Type::core`] maps the
 //! names, `Process_Result` among them. An agent kind owns its agent and reply types,
 //! `claude.Agent` and `claude.Reply` from `import "vendor:claude"`, or a plugin worker
-//! kind's `<leaf>.Agent` and `<leaf>.Reply` ([`AgentKind`]). A package that can fail
+//! kind's `<leaf>.Agent` and `<leaf>.Reply` ([`AgentKind`]); a vendor kind also owns
+//! its session type, `claude.Session` ([`Type::Session`]). A package that can fail
 //! owns its error type,
 //! `fs.Error` or a plugin's `<leaf>.Error` ([`Type::Error`]). What a
 //! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
@@ -105,6 +106,9 @@ pub enum Type {
     /// What a send to an agent of the kind returns (§9.3): `claude.Reply`,
     /// `codex.Reply`, a plugin worker kind's `<leaf>.Reply` or `<leaf>.<Kind>_Reply`.
     Reply(AgentKind),
+    /// A conversation with an agent of the kind (§9.5): `claude.Session`,
+    /// `codex.Session`. A handle: copies name one conversation.
+    Session(AgentKind),
     /// `core.Scope`: what a withable returns, for `with` only (§15).
     Scope,
     /// Already reported, or not typeable here; fits everything.
@@ -252,8 +256,9 @@ pub enum AgentKind {
 }
 
 impl AgentKind {
-    /// The kind's type `suffix` (`Agent` or `Reply`) as a file writes it under the
-    /// package's own name: `claude.Reply`, `acme.Reply`, `acme.Fast_Reply`.
+    /// The kind's type `suffix` (`Agent`, `Reply` or a vendor kind's `Session`) as a
+    /// file writes it under the package's own name: `claude.Reply`, `acme.Reply`,
+    /// `acme.Fast_Reply`.
     pub fn type_name(&self, suffix: &str) -> String {
         match self {
             AgentKind::Vendor(kind) => format!("{kind}.{suffix}"),
@@ -283,6 +288,10 @@ pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
 /// The two types each agent kind gives (§9.3): a reference to an agent of it, and what
 /// a send to one returns.
 pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
+
+/// The types a vendor package gives its kind: [`AGENT_TYPES`], and a conversation with
+/// an agent of it (§9.5), which no plugin worker kind has.
+pub(crate) const VENDOR_TYPES: [&str; 3] = ["Agent", "Reply", "Session"];
 
 /// Whose error type a [`Type::Error`] is (§5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -376,6 +385,7 @@ impl fmt::Display for Type {
             Type::Error(of) => write!(f, "{of}.Error"),
             Type::ProcessResult => f.write_str("core.Process_Result"),
             Type::Reply(kind) => f.write_str(&kind.type_name("Reply")),
+            Type::Session(kind) => f.write_str(&kind.type_name("Session")),
             Type::Scope => f.write_str("core.Scope"),
             // Never shown: a mismatch with it is never reported.
             Type::Unknown => f.write_str("unknown"),
@@ -660,6 +670,11 @@ mod tests {
         assert!(!claude.fits(&Type::Agent(fast())));
         assert!(list(claude.clone()).fits(&list(Type::Agent(CLAUDE))));
         assert!(!Type::Reply(CLAUDE).fits(&Type::Reply(CODEX)));
+        assert!(!Type::Session(CLAUDE).fits(&Type::Session(CODEX)));
+        assert!(!Type::Session(CLAUDE).fits(&Type::Agent(CLAUDE)));
+        assert!(!Type::Agent(CLAUDE).fits(&Type::Session(CLAUDE)));
+        // A session is a handle (§9.5): `==` compares it, `#{…}` does not take it.
+        assert!(Type::Session(CLAUDE).comparable() && !Type::Session(CLAUDE).interpolates());
         assert!(!Type::Reply(fast()).fits(&Type::Reply(AgentKind::Plugin {
             install: "@test/kanban".into(),
             kind: "card".into(),
@@ -723,6 +738,8 @@ mod tests {
         };
         assert_eq!(card.to_string(), "kanban.Card");
         assert_eq!(Type::Reply(CODEX).to_string(), "codex.Reply");
+        assert_eq!(Type::Session(CLAUDE).to_string(), "claude.Session");
+        assert_eq!(with_article(&Type::Session(CODEX)), "a codex.Session");
     }
 
     #[test]

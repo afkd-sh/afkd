@@ -127,8 +127,8 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "core:schedule"` | the service kinds `interval`, `daily`, `hourly`, `monthly`, `manual`     |
 | `import "core:fswatch"`  | the service kind `fswatch`                                               |
 | `import "core:webhook"`  | the service kind `webhook`, and `webhook.Request`                        |
-| `import "vendor:claude"` | the agent kind `claude`, `claude.Agent` and `claude.Reply`               |
-| `import "vendor:codex"`  | the agent kind `codex`, `codex.Agent` and `codex.Reply`                  |
+| `import "vendor:claude"` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session` and `claude.session_open` |
+| `import "vendor:codex"`  | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session` and `codex.session_open` |
 
 - A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `fswatch`, `webhook`,
   `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
@@ -565,17 +565,18 @@ The runtime's own types live in `import "core"`, a webhook's request in
 `import "core:webhook"`, and each agent kind's types in its vendor package
 ([Std imports](#std-imports)):
 
-| Type                                  | Fields                                                        | Where it comes from                    |
-|---------------------------------------|---------------------------------------------------------------|----------------------------------------|
-| `core.Run`                            | `id`, `scratch_dir`                                           | a run slot's first parameter           |
-| `core.Outcome`                        | `ok`, `duration`, `error`                                     | the last parameter of a post-run hook  |
-| `claude.Reply`                        | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | `<-` to a claude agent                 |
-| `codex.Reply`                         | `ok`, `text`, `duration`, `error`, `turns`, `session`         | `<-` to a codex agent                  |
-| `webhook.Request`                     | `method`, `path`, `body`, `headers`                           | a webhook service's run slot           |
-| `core.Service`                        | `name`                                                        | `self`, a service name                 |
-| `claude.Agent`, `codex.Agent`         | none                                                          | an agent's name, of that kind          |
-| `core.Sandbox`, `core.Queue`          | none                                                          | a definition's name                    |
-| `core.Scope`                          | none                                                          | a withable, only directly after `with` |
+| Type                              | Fields                                                        | Where it comes from                         |
+|-----------------------------------|---------------------------------------------------------------|---------------------------------------------|
+| `core.Run`                        | `id`, `scratch_dir`                                           | a run slot's first parameter                |
+| `core.Outcome`                    | `ok`, `duration`, `error`                                     | the last parameter of a post-run hook       |
+| `claude.Reply`                    | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | `<-` to a claude agent                      |
+| `codex.Reply`                     | `ok`, `text`, `duration`, `error`, `turns`, `session`         | `<-` to a codex agent                       |
+| `webhook.Request`                 | `method`, `path`, `body`, `headers`                           | a webhook service's run slot                |
+| `core.Service`                    | `name`                                                        | `self`, a service name                      |
+| `claude.Agent`, `codex.Agent`     | none                                                          | an agent's name, of that kind               |
+| `claude.Session`, `codex.Session` | none                                                          | `claude.session_open`, `codex.session_open` |
+| `core.Sandbox`, `core.Queue`      | none                                                          | a definition's name                         |
+| `core.Scope`                      | none                                                          | a withable, only directly after `with`      |
 
 A plugin's worker kind has its own two types too: `acme.Agent` and `acme.Reply` for its
 main kind, `acme.Fast_Agent` and `acme.Fast_Reply` for `agent(acme.fast)`
@@ -1010,6 +1011,38 @@ session is scoped to its working directory too, so a service that sends from a f
 Underneath, claude is told an id afkd derives, while codex mints its own, so afkd remembers
 each codex conversation id in `~/.local/state/afkd/codex-sessions.json`. A conversation the
 CLI has since pruned is not a fault: that send starts cold and the new id replaces it.
+
+The setting governs every plain send. Code that picks which sends share a conversation
+opens one as a value, with the proc of the agent kind's package:
+
+<!-- validate: decl -->
+```conf
+plan_and_build :: proc(coder: claude.Agent, key: string) {
+  chat := claude.session_open(coder) // a new conversation, for this run
+  chat <- "read task.md and plan the change"
+  chat <- "now implement the plan"   // the same conversation
+  review(chat)
+
+  notes := claude.session_open(coder, key) // resumed across runs under this key
+  notes <- "record what changed — 変更点"
+}
+
+review :: proc(chat: claude.Session) {
+  r := chat <- "list the risks in what you just wrote"
+  if !r.ok { fail "#{r.error}" }
+}
+```
+
+`claude.session_open(agent, key)` resumes the conversation kept under `key` for this
+service and agent, or starts it: the same key space as the setting, so a key of `shared`
+is the conversation `session shared` keeps, and an empty key fails the run. Without a key
+the conversation is the run's own. A send on a session is a send to its agent — same
+reply type, timeout and failure rules — that continues the conversation, whatever the
+agent's setting. A `claude.Session` (or `codex.Session`) is a handle: copies are one
+conversation, it can be passed, returned and stored, `==` is true for the same agent and
+key, and it does not interpolate. Sends on one conversation take turns, so two `parallel`
+branches may share a session. No plugin worker kind has sessions yet, so
+`acme.session_open(…)` is a load error.
 
 ---
 

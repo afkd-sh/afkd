@@ -1609,7 +1609,7 @@ fn cases() -> Vec<Case> {
         .bare("the message names the range"),
         main_case(
             "check/send_to_a_non_agent",
-            "only an agent can be sent to",
+            "only an agent or a session can be sent to",
             "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",
         ),
         // --- Daemon and plugins -------------------------------------------------------
@@ -1619,6 +1619,12 @@ fn cases() -> Vec<Case> {
             "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  kanban.archive(card)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/plugin_has_no_sessions",
+            "plugin scribe has no sessions",
+            "import \"@test/scribe\"\n\nwriter :: agent(scribe) { model \"scribe-2\" }\n\ngo :: proc() -> string {\n  chat := scribe.session_open(writer, \"notes — メモ\")\n  return (chat <- \"draft\").text\n}\n",
+        )
+        .installed(&[("@test/scribe", Provider)]),
         main_case(
             "check/plugin_member_of_another_role",
             "kanban.comment is an action of plugin kanban, not a value",
@@ -2099,7 +2105,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 293;
+const SITES: usize = 294;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -4,13 +4,15 @@
 //! `import "vendor:claude"`. Beyond the keywords and the prelude nothing is ambient,
 //! and no std name is reserved.
 //!
-//! [`PACKAGES`] is both collections. Each package binds one name in the file that
-//! imports it, its default or the import's `as` name, except `core:schedule`, whose five
-//! kinds are written bare. A file's [`StdBindings`] are the std imports it made. The
-//! resolver and the checker read every std name through the same four lookups here, a
-//! value's namespace ([`StdBindings::value_target`]), a service kind
-//! ([`StdBindings::service_kind`]), an agent kind ([`StdBindings::agent_kind`]) and a
-//! named type ([`StdBindings::std_type`]), so the two cannot disagree.
+//! [`PACKAGES`] is both collections. Each package binds one name in the file that imports
+//! it, its default or the import's `as` name, except `core:schedule`, whose five kinds
+//! are written bare. A `vendor` package also provides its kind's procs, read off its name
+//! as a namespace's functions are: `claude.session_open` (§9.5). A file's [`StdBindings`]
+//! are the std imports it made. The resolver and the checker read every std name through
+//! the same four lookups here, a value's namespace ([`StdBindings::value_target`]), a
+//! service kind ([`StdBindings::service_kind`]), an agent kind
+//! ([`StdBindings::agent_kind`]) and a named type ([`StdBindings::std_type`]), so the two
+//! cannot disagree.
 //!
 //! **Staging.** While configs move to the imports, a std name a file uses without its
 //! import still resolves as it did when it was ambient, and the lookup says so with a
@@ -25,8 +27,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{Diagnostic, LabelKind, Severity, Span};
+use crate::stdlib;
 use crate::suggest::nearest;
-use crate::types::{AgentKind, ErrorOf, Type, AGENT_TYPES};
+use crate::types::{AgentKind, ErrorOf, Type, VENDOR_TYPES};
 
 /// The std collections, by the name an import path starts with: `core`, `core:fs`,
 /// `vendor:claude`.
@@ -122,7 +125,7 @@ pub const PACKAGES: [StdPackage; 10] = [
         binds: Some("claude"),
         kinds: &[],
         agent: Some("claude"),
-        types: &AGENT_TYPES,
+        types: &VENDOR_TYPES,
         namespace: false,
     },
     StdPackage {
@@ -130,7 +133,7 @@ pub const PACKAGES: [StdPackage; 10] = [
         binds: Some("codex"),
         kinds: &[],
         agent: Some("codex"),
-        types: &AGENT_TYPES,
+        types: &VENDOR_TYPES,
         namespace: false,
     },
 ];
@@ -248,18 +251,23 @@ pub(crate) fn no_value(
     member: &str,
 ) -> Option<Diagnostic> {
     let package = by_name(ns).filter(|p| !p.namespace)?;
-    Some(if package.types.contains(&member) {
-        Diagnostic::error(whole, format!("{name}.{member} is a type, not a value")).hint(format!(
-            "write it where a type goes, as in p: {name}.{member}"
-        ))
-    } else {
-        Diagnostic::error(at, format!("std package {name} has no value \"{member}\""))
-            .hint(declares_only(package, name))
-    })
+    if package.types.contains(&member) {
+        return Some(
+            Diagnostic::error(whole, format!("{name}.{member} is a type, not a value")).hint(
+                format!("write it where a type goes, as in p: {name}.{member}"),
+            ),
+        );
+    }
+    let hint = match nearest(member, &stdlib::members(ns)) {
+        Some(near) => format!("did you mean \"{name}.{near}\"?"),
+        None => declares_only(package, name),
+    };
+    Some(Diagnostic::error(at, format!("std package {name} has no value \"{member}\"")).hint(hint))
 }
 
 /// What `package`, which declares no values and which the file binds as `name`, declares
-/// instead: `core declares only types, such as core.Run`.
+/// instead: `core declares only types, such as core.Run`, or for a vendor package its
+/// kind, its types and its procs.
 fn declares_only(package: &StdPackage, name: &str) -> String {
     // A package with a name binds it to its one kind.
     let kinds = if package.agent.is_some() {
@@ -272,8 +280,24 @@ fn declares_only(package: &StdPackage, name: &str) -> String {
         [only] => Some(format!("type {name}.{only}")),
         [first, ..] => Some(format!("types, such as {name}.{first}")),
     };
-    let what: Vec<String> = kinds.into_iter().chain(types).collect();
-    format!("{name} declares only {}", what.join(" and "))
+    let procs: Vec<String> = package
+        .binds
+        .map(stdlib::members)
+        .unwrap_or_default()
+        .iter()
+        .map(|p| format!("{name}.{p}"))
+        .collect();
+    let procs = match procs.as_slice() {
+        [] => None,
+        [only] => Some(format!("the proc {only}")),
+        all => Some(format!("the procs {}", all.join(", "))),
+    };
+    let what: Vec<String> = kinds.into_iter().chain(types).chain(procs).collect();
+    let listed = match what.as_slice() {
+        [head @ .., last] if head.len() > 1 => format!("{}, and {last}", head.join(", ")),
+        _ => what.join(" and "),
+    };
+    format!("{name} declares only {listed}")
 }
 
 /// The std imports of one file (§3.4).
@@ -562,6 +586,7 @@ fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     if let Some(kind) = package.agent {
         return match ty {
             "Agent" => Some(Type::Agent(AgentKind::Vendor(kind))),
+            "Session" => Some(Type::Session(AgentKind::Vendor(kind))),
             _ => Some(Type::Reply(AgentKind::Vendor(kind))),
         };
     }

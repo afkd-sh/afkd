@@ -1,11 +1,11 @@
-//! End-to-end **statement** tests through the real binary for the constructs whose
-//! dispatch is otherwise only pinned at the evaluator seam: proc calls and the failure
-//! that crosses them, agent sends, `with env.vars`, `parallel`, `if`/`else` with the
-//! boolean guards (`&&`, `||`, `!`, parens), the terminal `fail`, `sh(…, detached=true)`
-//! and the `fs.*` predicates and actions. Plus the load-time **name resolution** every
-//! reference shares (lang-v2 §3.5): that an undefined name is rejected by `validate`,
-//! and that a bare one inside a package reaches its own package's definition and runs —
-//! the send half over a `claude` stub, never the real binary.
+//! End-to-end **statement** tests through the real binary for the constructs whose dispatch
+//! is otherwise only pinned at the evaluator seam: proc calls and the failure that crosses
+//! them, agent sends and sends on a session value, `with env.vars`, `parallel`, `if`/`else`
+//! with the boolean guards (`&&`, `||`, `!`, parens), the terminal `fail`,
+//! `sh(…, detached=true)` and the `fs.*` predicates and actions. Plus the load-time **name
+//! resolution** every reference shares (lang-v2 §3.5): that an undefined name is rejected
+//! by `validate`, and that a bare one inside a package reaches its own package's definition
+//! and runs — the send half over a `claude` stub, never the real binary.
 //!
 //! The run-driving tests use the sentinel-guard + `wait_or_kill` idioms from
 //! `common`, so assertions are invariant to how many times the interval runs.
@@ -700,5 +700,165 @@ worker :: service(interval) {
     assert!(
         dir.path().join("after.marker").exists(),
         "the statement after the detached sh ran while the child was still blocked"
+    );
+}
+
+/// Write a `claude` stub under `root` that remembers its conversations, as the real CLI
+/// does, and return its directory. Each invocation appends its argv, one line, to
+/// `root/argv.log` (a newline inside an argument folded to a space); `--session-id X`
+/// mints X, and `--resume X` continues a minted X and otherwise fails with the CLI's
+/// not-found marker, so afkd respawns it in create mode.
+fn session_claude_dir(root: &Path) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let stub = root.join("stub");
+    std::fs::create_dir_all(&stub).expect("mk stub dir");
+    let log = root.join("argv.log");
+    let minted = root.join("minted");
+    let ok = r#"printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done","num_turns":1}'; exit 0"#;
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "afkd-stub-claude 0.0.0"; exit 0; fi
+printf '%s ' "$@" | tr '\n' ' ' >> '{log}'
+echo >> '{log}'
+known=$(cat '{minted}' 2>/dev/null)
+prev=''
+for a in "$@"; do
+  case "$prev" in
+    --resume)
+      case "
+$known
+" in
+        *"
+$a
+"*) {ok} ;;
+      esac
+      echo 'No conversation found with session ID: x' >&2; exit 1 ;;
+    --session-id) echo "$a" >> '{minted}'; {ok} ;;
+  esac
+  prev="$a"
+done
+{ok}
+"#,
+        log = log.display(),
+        minted = minted.display(),
+    );
+    let claude = stub.join("claude");
+    std::fs::write(&claude, script).expect("write stub claude");
+    std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).expect("mark +x");
+    stub
+}
+
+#[test]
+fn session_values_continue_and_resume_over_the_claude_stub() {
+    let dir = dir_with_config(
+        r##"import "core"; import "core:fs"; import "core:schedule"; import "vendor:claude"
+
+coder :: agent(claude) {
+  timeout 1m
+}
+
+review :: proc(chat: claude.Session) {
+  r := chat <- "list the risks in what you just wrote — リスク"
+  if !r.ok { fail "#{r.error}" }
+}
+
+ticker :: service(interval) {
+  every 150ms
+
+  on_run(run: core.Run) {
+    if sh("test ! -f done.marker").ok {
+      $ echo RUN >> argv.log
+      chat := claude.session_open(coder)
+      chat <- "read task.md and plan the change — 計画"
+      chat <- `
+        now implement the plan
+        and run the tests ✓
+        `
+      review(chat)
+
+      memory := claude.session_open(coder, "notes-日本")
+      memory <- "the reviewer asked for changes, apply them"
+
+      coder <- "summarise the repo"
+      if fs.is_file("first.marker") {
+        $ touch done.marker
+      } else {
+        $ touch first.marker
+      }
+    }
+  }
+}
+"##,
+    );
+    let stub = session_claude_dir(dir.path());
+    let path = format!(
+        "{}:{}",
+        stub.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+
+    let child = spawn_headless_with_env(dir.path(), &[], &[("PATH", &path)]);
+    let appeared = wait_for(&dir.path().join(DONE), Duration::from_secs(20));
+    signal_child(&child, libc::SIGINT);
+    let out = wait_or_kill(child, Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(appeared, "both runs completed; stderr=\n{stderr}");
+
+    let log = std::fs::read_to_string(dir.path().join("argv.log")).expect("argv.log");
+    let runs: Vec<Vec<&str>> = log
+        .split("RUN\n")
+        .skip(1)
+        .map(|run| run.lines().collect())
+        .collect();
+    assert_eq!(runs.len(), 2, "two guarded runs:\n{log}");
+    // Each invocation as the flag it carried and the id after it.
+    let flag = |line: &str| -> (&'static str, String) {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        for name in ["--resume", "--session-id"] {
+            if let Some(at) = words.iter().position(|w| *w == name) {
+                return (name, words[at + 1].to_string());
+            }
+        }
+        ("", String::new())
+    };
+    let flags: Vec<Vec<(&str, String)>> = runs
+        .iter()
+        .map(|run| run.iter().map(|line| flag(line)).collect())
+        .collect();
+    let id = |run: usize, at: usize| flags[run][at].1.clone();
+    let (a, k, b) = (id(0, 0), id(0, 4), id(1, 0));
+    let plain = ("", String::new());
+    assert_eq!(
+        flags[0],
+        [
+            ("--resume", a.clone()),
+            ("--session-id", a.clone()),
+            ("--resume", a.clone()),
+            ("--resume", a.clone()),
+            ("--resume", k.clone()),
+            ("--session-id", k.clone()),
+            plain.clone(),
+        ],
+        "run 1:\n{log}"
+    );
+    assert_eq!(
+        flags[1],
+        [
+            ("--resume", b.clone()),
+            ("--session-id", b.clone()),
+            ("--resume", b.clone()),
+            ("--resume", b.clone()),
+            ("--resume", k.clone()),
+            plain,
+        ],
+        "run 2 resumes memory's conversation and opens a new chat:\n{log}"
+    );
+    assert_ne!(a, b, "each run's chat is its own conversation");
+    assert!(![&a, &b].contains(&&k));
+    // The multi-line prompt reached the stub whole, on the conversation's resume.
+    assert!(
+        runs[0][2].contains("now implement the plan and run the tests ✓"),
+        "{}",
+        runs[0][2]
     );
 }

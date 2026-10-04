@@ -1461,7 +1461,7 @@ daemon.afkd:5:27: error: slots must be 0 to 32, not 33
   daemon.set_slots(heavy, 33)
                           ^^
 == check/send_to_a_non_agent ==
-daemon.afkd:2:12: error: only an agent can be sent to, found string
+daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"
            ^^^^
   hint: send to an agent definition: <agent> <- prompt
@@ -1470,6 +1470,12 @@ daemon.afkd:4:10: error: plugin kanban has no action "archive"
   kanban.archive(card)
          ^^^^^^^
   hint: its actions are add_label, add_member, comment or move_to
+== check/plugin_has_no_sessions ==
+daemon.afkd:6:11: error: plugin scribe has no sessions
+  chat := scribe.session_open(writer, "notes — メモ")
+          ^^^^^^^^^^^^^^^^^^^
+  note: its worker kinds deep and scribe declare no session support
+  hint: send to the agent itself: <agent> <- prompt, which its session setting governs
 == check/plugin_member_of_another_role ==
 daemon.afkd:4:11: error: kanban.comment is an action of plugin kanban, not a value
   post := kanban.comment

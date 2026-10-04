@@ -335,8 +335,9 @@ impl Worker for ClaudeWorker {
                 );
             }
         }
-        // Session plan (ADR-0067): resolve the `session "<key>"` setting against this
-        // run's claim and fold it into a deterministic id. `None` ⇒ a
+        // Session plan (ADR-0067): the key of the session value the task was sent on,
+        // else the `session "<key>"` setting resolved against this run's claim, folded
+        // into a deterministic id. `None` ⇒ a
         // cold session (absent setting, or an `@{run:thread}` key on a claimless run —
         // the defensive cold-start fallback). The resume-vs-create *decision* is made
         // here (try resume first), while `build_args` stays a pure emitter of the
@@ -464,14 +465,17 @@ fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.stderr.contains(RESUME_MISS)
 }
 
-/// Build this run's session plan (ADR-0067) from the agent's `session` setting: resolve
-/// its `@{run:thread}` against the task's claim, fold `<service>/<agent>/<key>` into the
-/// deterministic id, and return a `Resume` [`SessionArgs`](crate::args::SessionArgs) —
-/// the worker tries resume first. `None` when the setting is absent, or when a
-/// `@{run:thread}` key has no claim (the cold-start fallback).
+/// Build this run's session plan (ADR-0067): the key of the session value the task was
+/// sent on (lang-v2 §9.5), taken as is, else the agent's `session` setting with its
+/// `@{run:thread}` resolved against the task's claim. Fold `<service>/<agent>/<key>` into
+/// the deterministic id, and return a `Resume` [`SessionArgs`](crate::args::SessionArgs)
+/// — the worker tries resume first. `None` for a plain send when the setting is absent,
+/// or when a `@{run:thread}` key has no claim (the cold-start fallback).
 fn plan_session(cfg: &ClaudeAgentConfig, task: &WorkerTask) -> Option<crate::args::SessionArgs> {
-    let raw = cfg.session.as_deref()?;
-    let key = crate::session::resolve_key(raw, task.claim.as_deref())?;
+    let key = match &task.session {
+        Some(key) => key.clone(),
+        None => crate::session::resolve_key(cfg.session.as_deref()?, task.claim.as_deref())?,
+    };
     let id = crate::session::session_id(task.service_name.as_deref(), &task.agent_name, &key);
     Some(crate::args::SessionArgs {
         mode: crate::args::SessionMode::Resume,
@@ -1458,6 +1462,49 @@ mod tests {
         assert_eq!(id(task("site ✓", "builder", None)), mine);
         assert_ne!(id(task("other", "builder", Some("card 42"))), mine);
         assert_ne!(id(task("site ✓", "reviewer", Some("card 42"))), mine);
+    }
+
+    #[test]
+    fn a_session_values_key_wins_over_the_setting_and_carries_across_runs() {
+        // A send on a session value (lang-v2 §9.5) names its key: it wins over the
+        // agent's setting, is taken verbatim (no `@{run:thread}` substitution), needs
+        // no setting at all, and folds with service and agent as a setting key does, so
+        // the same key in another run (another token) is the same conversation.
+        let per_claim = ClaudeAgentConfig {
+            session: Some("@{run:thread}".into()),
+            ..Default::default()
+        };
+        let task = |run: &str, key: &str| {
+            WorkerTask::new("bot", "claude", "go", ".")
+                .with_run_token(run)
+                .with_service_name(Some("site ✓".into()))
+                .with_claim(Some("card 42".into()))
+                .with_session(Some(key.into()))
+        };
+        let plan = plan_session(&per_claim, &task("run1", "notes ✓")).expect("a plan");
+        assert_eq!(plan.mode, crate::args::SessionMode::Resume);
+        assert_eq!(plan.name, "notes ✓");
+        assert_eq!(
+            plan.id,
+            crate::session::session_id(Some("site ✓"), "bot", "notes ✓")
+        );
+        let id = |cfg: &ClaudeAgentConfig, t: WorkerTask| plan_session(cfg, &t).map(|p| p.id);
+        assert_eq!(
+            id(&ClaudeAgentConfig::default(), task("run2", "notes ✓")),
+            Some(plan.id.clone()),
+            "no setting needed, and another run resumes it"
+        );
+        let literal = id(&per_claim, task("run1", "@{run:thread}"));
+        assert_eq!(
+            literal,
+            Some(crate::session::session_id(
+                Some("site ✓"),
+                "bot",
+                "@{run:thread}"
+            )),
+            "the key is not substituted"
+        );
+        assert_ne!(id(&per_claim, task("run1", "other")), Some(plan.id));
     }
 
     #[test]

@@ -236,6 +236,10 @@ pub struct RunContext {
     /// the context: each branch token is drawn from it, so no two branches anywhere
     /// in one run, across its slots and nested `parallel`s, share a token.
     pub(crate) branch_seq: Arc<AtomicUsize>,
+    /// The run's session counter (lang-v2 §9.5), shared by every clone of the context
+    /// as `branch_seq` is: each `session_open` without a key draws its number from it,
+    /// so no two run-scoped sessions anywhere in one run share a key.
+    pub(crate) session_seq: Arc<AtomicUsize>,
 }
 
 impl std::fmt::Debug for RunContext {
@@ -264,6 +268,7 @@ impl std::fmt::Debug for RunContext {
             .field("post_run", &self.post_run)
             .field("payload", &self.payload)
             .field("branch_seq", &self.branch_seq)
+            .field("session_seq", &self.session_seq)
             .finish()
     }
 }
@@ -297,6 +302,7 @@ impl RunContext {
             post_run: None,
             payload: None,
             branch_seq: Arc::new(AtomicUsize::new(0)),
+            session_seq: Arc::new(AtomicUsize::new(0)),
         }
     }
 
@@ -305,6 +311,12 @@ impl RunContext {
     pub(crate) fn next_branch_token(&self) -> RunToken {
         let n = self.branch_seq.fetch_add(1, Ordering::Relaxed) + 1;
         self.run_token.branch(n)
+    }
+
+    /// The number of the run's next run-scoped session, from 1, drawn from the run's
+    /// shared counter.
+    pub(crate) fn next_session(&self) -> usize {
+        self.session_seq.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     /// A copy of this context running under `token`, a `parallel` branch's, so the

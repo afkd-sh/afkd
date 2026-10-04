@@ -1368,7 +1368,7 @@ fn validate_is_silent_for_a_bundled_skill_name() {
 /// `@local/inbox`), carrying `skills`, and declaring `requires-executables: [<exe>]` on each
 /// (ADR-0044/ADR-0082 amendment). A proto 2 `conf-pack` shape, because a skill is data:
 /// the shape rules that gate `exec` do not apply, and the shape with no executable is the
-/// one that proves it. Its skills are named `<plugin>/<skill>` (lang-v2 §9.5).
+/// one that proves it. Its skills are named `<plugin>/<skill>` (lang-v2 §9.6).
 fn install_plugin_with_skills(home: &TempDir, plugin: &str, skills: &[&str], exe: &str) {
     let dir = config_dir_in(home.path()).join("plugins").join(plugin);
     std::fs::create_dir_all(&dir).expect("mk the plugin dir");

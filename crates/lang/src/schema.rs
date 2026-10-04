@@ -403,7 +403,7 @@ pub trait Schemas {
     /// The schema of installed plugin `install` (`@scope/name`), if its manifest has one.
     fn plugin(&self, install: &str) -> Option<&PluginSchema>;
 
-    /// Whether skill `name` is bundled or provided by an installed plugin (§9.5).
+    /// Whether skill `name` is bundled or provided by an installed plugin (§9.6).
     fn has_skill(&self, name: &str) -> bool;
 }
 

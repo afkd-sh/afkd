@@ -380,14 +380,17 @@ fn is_resume_miss(c: &Collected) -> bool {
     matches!(c.outcome, RunOutcome::NoReply) && c.thread_id.is_none()
 }
 
-/// Build this run's session plan (ADR-0067) from the agent's `session` setting:
-/// resolve its `@{run:thread}` against the task's claim and fold
-/// `<service>/<agent>/<key>` into the key [`crate::store`] remembers a thread id under.
-/// `None` when the setting is absent, or when a `@{run:thread}` key has no claim (the
-/// cold-start fallback).
+/// Build this run's session plan (ADR-0067): the key of the session value the task was
+/// sent on (lang-v2 §9.5), taken as is, else the agent's `session` setting with its
+/// `@{run:thread}` resolved against the task's claim. Fold `<service>/<agent>/<key>` into
+/// the key [`crate::store`] remembers a thread id under. `None` for a plain send when the
+/// setting is absent, or when a `@{run:thread}` key has no claim (the cold-start
+/// fallback).
 fn plan_session(cfg: &CodexAgentConfig, task: &WorkerTask) -> Option<String> {
-    let raw = cfg.session.as_deref()?;
-    let key = crate::session::resolve_key(raw, task.claim.as_deref())?;
+    let key = match &task.session {
+        Some(key) => key.clone(),
+        None => crate::session::resolve_key(cfg.session.as_deref()?, task.claim.as_deref())?,
+    };
     Some(crate::session::store_key(
         task.service_name.as_deref(),
         &task.agent_name,
@@ -787,6 +790,36 @@ mod tests {
         assert_eq!(key(task("site ✓", "reviewer", None)), mine);
         assert_ne!(key(task("other", "reviewer", Some("card 42"))), mine);
         assert_ne!(key(task("site ✓", "builder", Some("card 42"))), mine);
+    }
+
+    #[test]
+    fn a_session_values_key_wins_over_the_setting_and_carries_across_runs() {
+        // A send on a session value (lang-v2 §9.5) names its key: it wins over the
+        // agent's setting, is taken verbatim, needs no setting, and folds into the same
+        // store key in another run, so that run resumes the recorded thread.
+        let per_claim = CodexAgentConfig {
+            session: Some("@{run:thread}".into()),
+            ..Default::default()
+        };
+        let task = |run: &str, key: &str| {
+            WorkerTask::new("reviewer", crate::WORKER_KIND, "go", ".")
+                .with_run_token(run)
+                .with_service_name(Some("site ✓".into()))
+                .with_claim(Some("card 42".into()))
+                .with_session(Some(key.into()))
+        };
+        let mine = plan_session(&per_claim, &task("run1", "notes ✓"));
+        assert_eq!(mine.as_deref(), Some("site ✓/reviewer/notes ✓"));
+        assert_eq!(
+            plan_session(&CodexAgentConfig::default(), &task("run2", "notes ✓")),
+            mine
+        );
+        assert_eq!(
+            plan_session(&per_claim, &task("run1", "@{run:thread}")).as_deref(),
+            Some("site ✓/reviewer/@{run:thread}"),
+            "the key is not substituted"
+        );
+        assert_ne!(plan_session(&per_claim, &task("run1", "other")), mine);
     }
 
     #[test]

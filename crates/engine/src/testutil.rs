@@ -347,11 +347,20 @@ impl FileSystem for MockFs {
 /// A [`Worker`] that replays scripted outcomes, as
 /// [`MockWorker`](crate::worker::MockWorker) does, and records every task it was handed,
 /// so a test can read back the prompt, working dir and run facts a send built.
-/// `Mutex`-backed so it is `Sync`, as every seam must be.
+/// `Mutex`-backed so it is `Sync`, as every seam must be. Each run can be made to take
+/// real time ([`Self::set_dwell`]), so a test can see how many overlap
+/// ([`Self::peak_in_flight`]) and act while one is running ([`Self::wait_for_runs`]).
 #[derive(Default)]
 pub struct RecordingWorker {
     scripted: Mutex<VecDeque<Result<RunOutcome, WorkerError>>>,
     tasks: Mutex<Vec<WorkerTask>>,
+    /// Notified as each task is recorded.
+    recorded: Condvar,
+    /// How long each run sleeps after it records its task.
+    dwell: Mutex<Duration>,
+    /// The runs under way now, and the most there ever were at once.
+    in_flight: AtomicUsize,
+    peak: AtomicUsize,
     /// What [`Worker::blank_reply_fields`] answers, by worker kind; a kind absent here
     /// has none, as every compiled-in kind has none.
     blank_fields: Mutex<BTreeMap<String, BTreeMap<String, afkd_lang::Value>>>,
@@ -379,6 +388,27 @@ impl RecordingWorker {
         lock(&self.tasks).clone()
     }
 
+    /// Make each later [`Worker::run`] sleep `dwell` in real time once it has recorded
+    /// its task, as a real agent takes time.
+    pub fn set_dwell(&self, dwell: Duration) {
+        *lock(&self.dwell) = dwell;
+    }
+
+    /// The most [`Worker::run`]s that were ever under way at once.
+    pub fn peak_in_flight(&self) -> usize {
+        self.peak.load(Ordering::SeqCst)
+    }
+
+    /// Blocks until `n` tasks are recorded, or `timeout` passes: whether they were.
+    pub fn wait_for_runs(&self, n: usize, timeout: Duration) -> bool {
+        let tasks = lock(&self.tasks);
+        let (tasks, _) = self
+            .recorded
+            .wait_timeout_while(tasks, timeout, |tasks| tasks.len() < n)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        tasks.len() >= n
+    }
+
     /// Give `worker_kind` the extra reply fields `fields`, each at the value a send of it
     /// that did not finish reads — what a plugin kind's worker declares from its manifest.
     pub fn set_blank_reply_fields(
@@ -392,10 +422,19 @@ impl RecordingWorker {
 
 impl Worker for RecordingWorker {
     fn run(&self, task: &WorkerTask) -> Result<RunOutcome, WorkerError> {
+        let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
         lock(&self.tasks).push(task.clone());
-        lock(&self.scripted)
+        self.recorded.notify_all();
+        let dwell = *lock(&self.dwell);
+        if !dwell.is_zero() {
+            std::thread::sleep(dwell);
+        }
+        let outcome = lock(&self.scripted)
             .pop_front()
-            .unwrap_or(Err(WorkerError::MockExhausted))
+            .unwrap_or(Err(WorkerError::MockExhausted));
+        self.in_flight.fetch_sub(1, Ordering::SeqCst);
+        outcome
     }
 
     fn blank_reply_fields(&self, worker_kind: &str) -> BTreeMap<String, afkd_lang::Value> {

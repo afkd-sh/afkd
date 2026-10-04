@@ -137,6 +137,11 @@ pub struct WorkerTask {
     /// as the first component of the `<service>/<agent>/<key>` id input, so two services
     /// grooming the same unit never share one conversation.
     pub service_name: Option<String>,
+    /// The conversation key a v2 session value names (lang-v2 §9.5), already resolved:
+    /// it wins over the agent's `session` setting, and a provider folds it with the
+    /// service and agent names exactly as it folds a resolved setting key. `None` for a
+    /// plain send, which the setting governs.
+    pub session: Option<String>,
 }
 
 impl WorkerTask {
@@ -168,6 +173,7 @@ impl WorkerTask {
             inbox: Inbox::detached(),
             claim: None,
             service_name: None,
+            session: None,
         }
     }
 
@@ -283,6 +289,13 @@ impl WorkerTask {
     /// `ctx.service` onto the task.
     pub fn with_service_name(mut self, service_name: Option<String>) -> Self {
         self.service_name = service_name;
+        self
+    }
+
+    /// Set the conversation key a session value names (lang-v2 §9.5). Left `None` (the
+    /// agent's `session` setting decides) unless a v2 send on a session stamped it.
+    pub fn with_session(mut self, session: Option<String>) -> Self {
+        self.session = session;
         self
     }
 }

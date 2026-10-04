@@ -1,22 +1,28 @@
 //! Agent sends (lang-v2 §9.3): `agent <- prompt`, run as the interpreter's own
-//! `run_agent`, its outcome its kind's reply (`claude.Reply`, `codex.Reply`, `<leaf>.Reply`).
+//! `run_agent`, its outcome its kind's reply (`claude.Reply`, `codex.Reply`, `<leaf>.Reply`);
+//! and sends on a session value (§9.5), `chat <- prompt`, the same send continuing the
+//! session's conversation.
 
 use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
 use afkd_lang::ast::DefKind;
 use afkd_lang::ir::{DefRef, Expr};
 use afkd_lang::Value;
 
 use super::frame::Frame;
-use super::value::{dollars, Reply, Val};
+use super::value::{dollars, Reply, Session, Val};
 use super::{expected, ms, spelled, Evaluator, Fault};
 use crate::context::RunContext;
 use crate::interp::AgentEnd;
+use crate::sync::lock;
 use crate::worker::RunOutcome;
 
 impl Evaluator<'_, '_> {
-    /// `agent <- prompt`: the agent, then the prompt, evaluated, and the send as an
-    /// `Agent` node. Its outcome is a reply, never a fault of its own.
+    /// `agent <- prompt` or `session <- prompt`: the target, then the prompt, evaluated,
+    /// and the send as an `Agent` node, a session's once its conversation's turn comes.
+    /// Its outcome is a reply, never a fault of its own, but for a stop that came while
+    /// it waited its turn.
     pub(super) fn send(
         &self,
         frame: &mut Frame,
@@ -24,15 +30,29 @@ impl Evaluator<'_, '_> {
         prompt: &Expr,
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
-        let identity = match self.eval(frame, agent, ctx)? {
+        let (identity, session) = match self.eval(frame, agent, ctx)? {
             Val::Def(DefRef {
                 kind: DefKind::Agent,
                 identity,
-            }) => identity,
-            other => return Err(frame.fault(expected("a send's target", "an agent", &other))),
+            }) => (identity, None),
+            Val::Session(session) => (session.agent.clone(), Some(*session)),
+            other => {
+                let wanted = "an agent or a session";
+                return Err(frame.fault(expected("a send's target", wanted, &other)));
+            }
         };
         let prompt = self.text(frame, prompt, ctx)?;
-        let sent = self.seams.interp.send(&identity, prompt, ctx);
+        let sent = match session {
+            None => self.seams.interp.send(&identity, prompt, None, ctx),
+            Some(Session { key, .. }) => {
+                let gate = self.gate(&identity, &key);
+                let _turn = lock(&gate);
+                if ctx.stop.is_cancelled() {
+                    return Err(frame.fault("stopped"));
+                }
+                self.seams.interp.send(&identity, prompt, Some(key), ctx)
+            }
+        };
         self.fold_usage(sent.cost, sent.turns, sent.tokens);
         let duration_ms = ms(sent.elapsed);
         let error = match sent.end {
@@ -81,6 +101,15 @@ impl Evaluator<'_, '_> {
             session: String::new(),
             fields: vals(&sent.blank_fields),
         })))
+    }
+
+    /// The gate of the conversation `key` with agent `agent`, made on its first send.
+    fn gate(&self, agent: &str, key: &str) -> Arc<Mutex<()>> {
+        let mut gates = lock(&self.sessions);
+        let gate = gates
+            .entry((agent.to_string(), key.to_string()))
+            .or_default();
+        Arc::clone(gate)
     }
 }
 

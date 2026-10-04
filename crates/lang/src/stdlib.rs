@@ -6,8 +6,11 @@
 //! type rather than kept here. One function, `fs.read`, hands its failure back as a second
 //! value instead (`error_value`); where one value is expected it gives its first, and a
 //! failure fails the run.
+//!
+//! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
+//! `codex.session_open` open a conversation with an agent of that kind.
 
-use crate::types::{ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
+use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
 
 /// A type a std signature names, in a form a `static` can hold.
 #[derive(Debug, Clone, Copy)]
@@ -28,6 +31,10 @@ enum StdTy {
     DaemonError,
     ProcessResult,
     Scope,
+    /// The vendor kind's `<kind>.Agent`.
+    Agent(&'static str),
+    /// The vendor kind's `<kind>.Session`.
+    Session(&'static str),
     /// A list, map or string.
     Sized,
     /// A map of any value type.
@@ -61,6 +68,8 @@ impl StdTy {
             StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
+            StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
+            StdTy::Session(kind) => Type::Session(AgentKind::Vendor(kind)),
             StdTy::Sized | StdTy::AnyMap | StdTy::Key => Type::Unknown,
         }
     }
@@ -124,6 +133,16 @@ const fn pos(name: &'static str, ty: StdTy) -> StdParam {
     }
 }
 
+/// A positional parameter a call may leave out, absent when it does.
+const fn opt(name: &'static str, ty: StdTy) -> StdParam {
+    StdParam {
+        name,
+        ty,
+        named_only: false,
+        presence: Presence::Optional,
+    }
+}
+
 const fn named(name: &'static str, ty: StdTy, presence: Presence) -> StdParam {
     StdParam {
         name,
@@ -155,6 +174,9 @@ const fn fun(
         error_value: false,
     }
 }
+
+/// The proc a vendor package opens a conversation with (§9.5).
+pub(crate) const SESSION_OPEN: &str = "session_open";
 
 /// Every prelude and std function.
 static FUNCTIONS: &[StdFn] = &[
@@ -313,6 +335,19 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("vars", StdTy::Env)],
         Some(StdTy::Scope),
     ),
+    // §9.5
+    fun(
+        Some("claude"),
+        SESSION_OPEN,
+        &[pos("agent", StdTy::Agent("claude")), opt("key", StdTy::Str)],
+        Some(StdTy::Session("claude")),
+    ),
+    fun(
+        Some("codex"),
+        SESSION_OPEN,
+        &[pos("agent", StdTy::Agent("codex")), opt("key", StdTy::Str)],
+        Some(StdTy::Session("codex")),
+    ),
 ];
 
 /// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`.
@@ -387,6 +422,8 @@ mod tests {
         assert_eq!(namespaces_of("reload"), ["daemon"]);
         assert_eq!(namespaces_of("run"), ["daemon"]);
         assert_eq!(namespaces_of("set_slots"), ["daemon"]);
+        assert_eq!(namespaces_of("session_open"), ["claude", "codex"]);
+        assert_eq!(members("claude"), ["session_open"]);
         assert!(namespaces_of("sh").is_empty());
         assert!(lookup(Some("fs"), "sh").is_none());
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();

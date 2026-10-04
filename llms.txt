@@ -388,8 +388,8 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | `"core:schedule"` | the kinds `interval`, `daily`, `hourly`, `monthly` and `manual`     |
 | `"core:fswatch"`  | the kind `fswatch`                                                  |
 | `"core:webhook"`  | the kind `webhook` and `webhook.Request`                            |
-| `"vendor:claude"` | the agent kind `claude`, `claude.Agent` and `claude.Reply` (§9)     |
-| `"vendor:codex"`  | the agent kind `codex`, `codex.Agent` and `codex.Reply` (§9)        |
+| `"vendor:claude"` | the agent kind `claude`, its types and `claude.session_open` (§9)   |
+| `"vendor:codex"`  | the agent kind `codex`, its types and `codex.session_open` (§9)     |
 
 Every definition has a **qualified identity**, `pkg.name` — plain `name` in `main` — and
 it is the one spelling everywhere: a reference from another package (`shared.heavy`),
@@ -609,6 +609,8 @@ from a literal, and an action that acts on an item takes its handle first:
 | `core.Service`    | `name`                                                | a service name |
 | `claude.Agent`    | none                                                  | a claude agent |
 | `codex.Agent`     | none                                                  | a codex agent  |
+| `claude.Session`  | none                                                  | opening one    |
+| `codex.Session`   | none                                                  | opening one    |
 | `core.Sandbox`    | none                                                  | a sandbox name |
 | `core.Queue`      | none                                                  | a lane's name  |
 | `core.Scope`      | none                                                  | a withable     |
@@ -927,6 +929,16 @@ a claude session also by working directory, so a service sending from a fresh
 `git.worktree` every run resumes within a run, never across runs. Codex mints its own
 ids, which afkd remembers in `~/.local/state/afkd/codex-sessions.json`; a conversation
 the CLI has pruned is not an error, that send just starts cold.
+
+The setting governs every plain send. Code that picks which sends share a conversation
+opens one as a value: `chat := claude.session_open(coder)` starts a conversation that
+lives as long as the run, and `claude.session_open(coder, card.key)` resumes the one kept
+under that key for this service and agent, across runs, the key space of the setting.
+`chat <- prompt` is a send like `coder <- prompt`, same reply and failure rules, that
+continues the conversation. A `claude.Session` (or `codex.Session`) is a handle: pass it
+to a proc, store it, compare it with `==`; it does not interpolate. Sends on one
+conversation take turns, so two `parallel` branches may share one. No plugin worker kind
+has sessions yet, so `acme.session_open(…)` is a load error.
 
 **Permissions are not the boundary.** `tools`, `allow` and `deny` carry Claude permission
 rules such as `"Bash(git *)"`; afkd forwards them verbatim and never parses the grammar.

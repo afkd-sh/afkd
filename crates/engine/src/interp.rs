@@ -1016,8 +1016,15 @@ impl<'a> Interpreter<'a> {
     /// Sends `prompt` to the agent named `agent` for v2 code (lang-v2 §9.3): a
     /// `run_agent` step with an inline prompt and no override, run as
     /// [`Self::call`] runs a step, so the task carries exactly the facts, skills and
-    /// deadline a v1 `run_agent` gives it.
-    pub(crate) fn send(&self, agent: &str, prompt: String, ctx: &RunContext) -> Sent {
+    /// deadline a v1 `run_agent` gives it. `session` is the conversation key of a send
+    /// on a session value (§9.5), `None` for a plain send.
+    pub(crate) fn send(
+        &self,
+        agent: &str,
+        prompt: String,
+        session: Option<String>,
+        ctx: &RunContext,
+    ) -> Sent {
         let over = AgentOverride {
             prompt: Prompt::Inline(prompt),
             ..AgentOverride::default()
@@ -1029,7 +1036,7 @@ impl<'a> Interpreter<'a> {
         };
         let mut end = AgentEnd::NotRun(String::new());
         let (flow, elapsed) = self.traced(&step, ctx, |ctx| {
-            let (flow, ended) = self.agent_flow(agent, &over, ctx);
+            let (flow, ended) = self.agent_flow(agent, &over, session, ctx);
             end = ended;
             flow
         });
@@ -1058,7 +1065,7 @@ impl<'a> Interpreter<'a> {
     /// `@{run:…}` literal.
     fn step_flow_inner(&self, step: &Step, ctx: &RunContext) -> Flow {
         match step {
-            Step::RunAgent { name, over } => self.agent_flow(name, over, ctx).0,
+            Step::RunAgent { name, over } => self.agent_flow(name, over, None, ctx).0,
             Step::RunWorkflow { name } => {
                 ctx.report.step_entered(&format!("run_workflow {name}"));
                 let Some(workflow) = self.workflows.iter().find(|w| &w.name == name) else {
@@ -1713,9 +1720,16 @@ impl<'a> Interpreter<'a> {
         flow
     }
 
-    /// A `run_agent` of the agent named `name` with the call-site `over`: the step's
-    /// [`Flow`], and how the agent ended, for a v2 send to read its reply from.
-    fn agent_flow(&self, name: &str, over: &AgentOverride, ctx: &RunContext) -> (Flow, AgentEnd) {
+    /// A `run_agent` of the agent named `name` with the call-site `over`, continuing the
+    /// conversation keyed `session` when a v2 send on a session value names one: the
+    /// step's [`Flow`], and how the agent ended, for a v2 send to read its reply from.
+    fn agent_flow(
+        &self,
+        name: &str,
+        over: &AgentOverride,
+        session: Option<String>,
+        ctx: &RunContext,
+    ) -> (Flow, AgentEnd) {
         // Breadcrumb for an attached observer (ADR-0024); a no-op handle
         // (the default) makes this zero-cost, so behavior is unchanged.
         ctx.report.step_entered(&format!("▶ {name}"));
@@ -1831,7 +1845,10 @@ impl<'a> Interpreter<'a> {
         // the claude `session` id folds `<service>/<agent>/<key>`, so two
         // services grooming one unit never share a conversation. `None` outside
         // a supervised service.
-        .with_service_name(ctx.service.clone());
+        .with_service_name(ctx.service.clone())
+        // A send on a session value (lang-v2 §9.5) names its conversation's key, which
+        // the provider prefers over the agent's `session` setting; `None` otherwise.
+        .with_session(session);
         // The start line and the result lines share one label — `run_agent:
         // <name>` plus the prompt token — so the reader pairs them. Emit the
         // start before the deadline race; measure the span across it through

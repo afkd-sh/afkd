@@ -230,6 +230,8 @@ fn service(body: &str, rest: &str) -> String {
         ("core:git", &["git."]),
         ("core:env", &["env.", "env["]),
         ("core:daemon", &["daemon."]),
+        ("vendor:claude", &["claude."]),
+        ("vendor:codex", &["codex."]),
     ] {
         if uses.iter().any(|u| body.contains(u) || rest.contains(u)) {
             imports.push(path);
@@ -1286,6 +1288,7 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
         seams: &seams,
         usage: Mutex::default(),
         deferred: Mutex::default(),
+        sessions: Mutex::default(),
     };
     let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
     let plugin = ir::Expr::Call {
@@ -3117,6 +3120,303 @@ fn session_none_per_claim_and_shared_key_by_service_and_agent() {
             (site, "keeper".to_string(), claim),
         ]
     );
+}
+
+// --- §9.5 session values ----------------------------------------------------------------
+
+/// The claude agent `coder` and the codex agent `reviewer`, beside `site`.
+const CODERS: &str =
+    "\ncoder :: agent(claude) {\n  timeout 20m\n}\n\nreviewer :: agent(codex) {\n  timeout 5m\n}\n";
+
+/// The session key each task the worker was handed carried, in order.
+fn session_keys(h: &Harness) -> Vec<Option<String>> {
+    h.worker
+        .tasks()
+        .into_iter()
+        .map(|task| task.session)
+        .collect()
+}
+
+/// A context for run `run` of `site`, as [`Harness::ctx`] makes run1's.
+fn run_ctx(run: &str) -> RunContext {
+    RunContext::new("/work", format!("/scratch/{run}"), RunToken::new(run)).with_service("site")
+}
+
+/// Each task carries its conversation's key and the plain one none, so the agent's
+/// setting decides it as before.
+#[test]
+fn a_session_continues_its_conversation_and_a_plain_send_is_unaffected() {
+    let src = r##"import "core"
+import "vendor:claude"
+import "@test/kanban"
+
+coder :: agent(claude) {
+  model "opus"
+}
+
+site :: service(kanban) {
+  on_claim(run: core.Run, card: kanban.Card) {
+    chat := claude.session_open(coder)                 // a new conversation
+    chat <- "read task.md and plan the change"
+    chat <- `
+      now implement the plan — 計画を実装する
+      and run the tests
+      `
+    review(chat)
+
+    memory := claude.session_open(coder, card.key)     // resumes this card's conversation across runs
+    memory <- "the reviewer asked for changes, apply them"
+
+    coder <- "summarise the repo"                      // a plain send is unchanged
+  }
+  on_run(run: core.Run, card: kanban.Card) {
+    $ true
+  }
+}
+
+review :: proc(chat: claude.Session) {
+  r := chat <- "list the risks in what you just wrote"
+  if !r.ok { fail "#{r.error}" }
+}
+"##;
+    let h = Harness::files(&[("daemon.afkd", src)]);
+    let mut item = Item::new("c-7", "kanban:c-7 ✓ 日本");
+    item.plugin = "@test/kanban".into();
+    item.handle = "Card".into();
+    let ctx = h.ctx().with_payload(Payload::Item(item));
+    for _ in 0..5 {
+        h.worker.push(RunOutcome::finished());
+    }
+    assert_eq!(h.run_hook("on_claim", &ctx), Signal::Proceed);
+    let chat = Some("run1/session-1".to_string());
+    assert_eq!(
+        session_keys(&h),
+        [
+            chat.clone(),
+            chat.clone(),
+            chat,
+            Some("kanban:c-7 ✓ 日本".to_string()),
+            None,
+        ]
+    );
+    let tasks = h.worker.tasks();
+    assert!(tasks.iter().all(|task| task.agent_name == "coder"));
+    assert_eq!(
+        tasks[1].prompt,
+        "now implement the plan — 計画を実装する\nand run the tests"
+    );
+    assert_eq!(tasks[2].prompt, "list the risks in what you just wrote");
+    // Each send is the same `Agent` node a plain send is.
+    let agents = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, kind, _)| *kind == NodeKind::Agent)
+        .count();
+    assert_eq!(agents, 5);
+}
+
+#[test]
+fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
+    let h = Harness::new(
+        "chat := claude.session_open(coder)\nagain := claude.session_open(coder)\nmemory := claude.session_open(coder, \"notes — メモ ✓\")\nchat <- \"one\"\nagain <- \"two\"\nmemory <- \"three\"",
+        CODERS,
+    );
+    for run in ["run1", "run2"] {
+        for _ in 0..3 {
+            h.worker.push(RunOutcome::finished());
+        }
+        assert_eq!(
+            h.run_over(&h.commands, &run_ctx(run)),
+            Signal::Proceed,
+            "{run}"
+        );
+    }
+    let key = |k: &str| Some(k.to_string());
+    assert_eq!(
+        session_keys(&h),
+        [
+            key("run1/session-1"),
+            key("run1/session-2"),
+            key("notes — メモ ✓"),
+            key("run2/session-1"),
+            key("run2/session-2"),
+            key("notes — メモ ✓"),
+        ]
+    );
+}
+
+#[test]
+fn session_keys_are_unique_across_slots_procs_and_branches() {
+    let h = Harness::new(
+        "a := claude.session_open(coder)\nparallel {\n  open() <- \"in a branch\"\n  open() <- \"in another\"\n}\na <- \"after\"\nopen() <- \"from a proc\"",
+        &format!("{CODERS}\nopen :: proc() -> claude.Session {{\n  return claude.session_open(coder)\n}}\n"),
+    );
+    h.worker.set_dwell(Duration::from_millis(1));
+    for _ in 0..8 {
+        h.worker.push(RunOutcome::finished());
+    }
+    // Two slots of one run share its counter, as the run's context's clones do.
+    let ctx = h.ctx();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    let keys: Vec<String> = session_keys(&h).into_iter().map(Option::unwrap).collect();
+    assert_eq!(keys.len(), 8);
+    let numbers: BTreeSet<&str> = keys
+        .iter()
+        .map(|key| key.rsplit_once("/session-").unwrap().1)
+        .collect();
+    assert_eq!(numbers.len(), 8, "{keys:?}");
+    // A branch's sessions are under its own token, the rest under the run's.
+    let branched = keys.iter().filter(|key| key.starts_with("run1+")).count();
+    assert_eq!(branched, 4, "{keys:?}");
+    assert!(keys.iter().all(|key| key.starts_with("run1")), "{keys:?}");
+}
+
+#[test]
+fn an_empty_session_key_fails_the_run() {
+    let h = Harness::new(
+        "key := \"\"\nnotes := claude.session_open(coder, key)\nnotes <- \"never sent\"",
+        CODERS,
+    );
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "session_open(coder, key)",
+            "claude.session_open: the key is empty"
+        )
+    );
+    assert!(h.worker.tasks().is_empty());
+}
+
+#[test]
+fn a_failed_send_on_a_session_follows_7_9() {
+    let h = Harness::new(
+        "chat := codex.session_open(reviewer, \"review ✓\")\nr := chat <- \"assigned\"\n$ echo #{r.ok} #{r.error}\nchat <- \"unused\"\n$ echo never",
+        CODERS,
+    );
+    h.worker.push(RunOutcome::Unfinished);
+    h.worker.push(RunOutcome::NoReply);
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "chat <- \"unused\"",
+            "agent reviewer did not finish: no reply"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' 'stopped at its turn limit'"]
+    );
+    assert_eq!(
+        session_keys(&h),
+        [Some("review ✓".to_string()), Some("review ✓".to_string())]
+    );
+}
+
+#[test]
+fn session_equality_is_the_conversation() {
+    let h = Harness::new(
+        "a := claude.session_open(coder)\ncopy := a\nb := claude.session_open(coder)\nk1 := claude.session_open(coder, \"notes\")\nk2 := claude.session_open(coder, \"notes\")\nother := claude.session_open(critic, \"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{b in both} #{k2 in both}",
+        &format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n"),
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'true' 'false' 'true' 'false' 'false' 'true'"]
+    );
+}
+
+#[test]
+fn a_session_stored_in_a_map_or_a_struct_field_is_the_same_conversation() {
+    let h = Harness::new(
+        "chat := claude.session_open(coder)\nby_name := { first: chat }\npair := Pair{ chat: chat, label: \"naïve — 素朴\" }\nchat <- \"one\"\n(by_name.first ?? chat) <- \"two\"\npair.chat <- \"three\"\n$ echo #{pair.chat == chat} #{pair.label}",
+        &format!("{CODERS}\nPair :: struct {{\n  chat: claude.Session,\n  label: string,\n}}\n"),
+    );
+    for _ in 0..3 {
+        h.worker.push(RunOutcome::finished());
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    let chat = Some("run1/session-1".to_string());
+    assert_eq!(session_keys(&h), [chat.clone(), chat.clone(), chat]);
+    assert_eq!(h.commands.seen(), ["echo 'true' 'naïve — 素朴'"]);
+}
+
+#[test]
+fn parallel_sends_on_one_session_run_one_at_a_time() {
+    let h = Harness::new(
+        "chat := claude.session_open(coder)\nparallel {\n  chat <- \"a ✓\"\n  chat <- \"b ✓\"\n}",
+        CODERS,
+    );
+    h.worker.set_dwell(Duration::from_millis(100));
+    h.worker.push(RunOutcome::finished());
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.worker.peak_in_flight(), 1);
+    let chat = Some("run1/session-1".to_string());
+    assert_eq!(session_keys(&h), [chat.clone(), chat]);
+}
+
+#[test]
+fn parallel_plain_sends_still_overlap() {
+    // The control for the test above: without a session the two sends overlap, so the
+    // probe can see two at once.
+    let h = Harness::new(
+        "parallel {\n  coder <- \"a ✓\"\n  coder <- \"b ✓\"\n}",
+        CODERS,
+    );
+    h.worker.set_dwell(Duration::from_millis(300));
+    h.worker.push(RunOutcome::finished());
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.worker.peak_in_flight(), 2);
+    assert_eq!(session_keys(&h), [None, None]);
+}
+
+#[test]
+fn two_handles_on_one_key_share_a_gate() {
+    let h = Harness::new(
+        "x := claude.session_open(coder, \"notes\")\ny := claude.session_open(coder, \"notes\")\nz := claude.session_open(critic, \"notes\")\nparallel {\n  x <- \"a\"\n  y <- \"b\"\n}",
+        &format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n"),
+    );
+    h.worker.set_dwell(Duration::from_millis(100));
+    h.worker.push(RunOutcome::finished());
+    h.worker.push(RunOutcome::finished());
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.worker.peak_in_flight(), 1);
+}
+
+#[test]
+fn a_cancelled_branch_waiting_on_a_session_does_not_send() {
+    // One branch's send is in the worker, holding the conversation, while the other
+    // waits its turn; the run is stopped then. The waiting send ends `stopped` and the
+    // worker never sees it, though it got the conversation once the first was done.
+    let h = Harness::new(
+        "chat := claude.session_open(coder)\nparallel {\n  chat <- \"a ✓\"\n  chat <- \"b ✓\"\n}",
+        CODERS,
+    );
+    h.worker.set_dwell(Duration::from_millis(300));
+    h.worker.push(RunOutcome::finished());
+    h.worker.push(RunOutcome::finished());
+    let stop = StopToken::new();
+    let ctx = h.ctx().with_stop(stop.clone());
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&h.commands, &ctx));
+        let started = h.worker.wait_for_runs(1, Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(50));
+        stop.stop();
+        let signal = run.join().unwrap_or_else(|_| panic!("the run panicked"));
+        (started, signal)
+    });
+    let (started, signal) = signal;
+    assert!(started, "a send reached the worker");
+    let tasks = h.worker.tasks();
+    assert_eq!(tasks.len(), 1);
+    let waiting = if tasks[0].prompt == "a ✓" {
+        "chat <- \"b ✓\""
+    } else {
+        "chat <- \"a ✓\""
+    };
+    assert_eq!(signal, h.fault(waiting, "stopped"));
 }
 
 #[test]

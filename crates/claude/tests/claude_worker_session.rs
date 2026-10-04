@@ -12,6 +12,10 @@
 //!    marker (a spawn *success* that classifies `NoReply`) is respawned once under the
 //!    same id in `--session-id` create mode, yielding `Finished` — proving the miss
 //!    detection, the respawn, and the stable id across both.
+//! 3. **session values** — a task sent on a v2 session value (lang-v2 §9.5) carries its
+//!    key, which an agent with no `session` setting folds into the id as a setting key
+//!    is: its first send mints the conversation, a later one resumes it, and another
+//!    key is another conversation.
 
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
@@ -223,4 +227,95 @@ fn a_cold_run_reports_no_session() {
             "{outcome:?}"
         );
     }
+}
+
+#[test]
+fn a_session_values_key_resumes_through_the_flags() {
+    // A stub that remembers the ids it minted: `--session-id X` mints X, and `--resume X`
+    // hits only a minted X, else misses with the marker, as the real CLI does.
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let log = dir.path().join("argv.log");
+    let minted = dir.path().join("minted");
+    let body = format!(
+        r#"echo "$@" >> '{log}'
+known=$(cat '{minted}' 2>/dev/null)
+prev=''
+for a in "$@"; do
+  case "$prev" in
+    --resume)
+      case "
+$known
+" in
+        *"
+$a
+"*) printf '%s\n' '{SUCCESS_ENVELOPE}'; exit 0 ;;
+      esac
+      echo 'No conversation found with session ID: x' >&2; exit 1 ;;
+    --session-id) echo "$a" >> '{minted}'; printf '%s\n' '{SUCCESS_ENVELOPE}'; exit 0 ;;
+  esac
+  prev="$a"
+done
+printf '%s\n' '{SUCCESS_ENVELOPE}'
+exit 0"#,
+        log = log.display(),
+        minted = minted.display(),
+    );
+    let (_stub_dir, stub) = shell_stub(&body);
+    // No `session` setting: the session value alone keys the conversation.
+    let worker = ClaudeWorker::with_program(
+        stub.to_string_lossy().into_owned(),
+        ChildProcessGroups::new(),
+        BTreeMap::new(),
+    );
+    let sent_on = |run: &str, key: &str| {
+        WorkerTask::new("bot", WORKER_KIND, "go", dir.path())
+            .with_run_token(run)
+            .with_service_name(Some("svc".into()))
+            .with_session(Some(key.into()))
+    };
+    let chat = session_id(Some("svc"), "bot", "run1/session-1");
+    let notes = session_id(Some("svc"), "bot", "notes — メモ ✓");
+    for task in [
+        sent_on("run1", "run1/session-1"),
+        sent_on("run1", "run1/session-1"),
+        sent_on("run1", "notes — メモ ✓"),
+        sent_on("run2", "notes — メモ ✓"),
+    ] {
+        let outcome = run_until_finished(&worker, &task);
+        assert!(
+            matches!(
+                &outcome,
+                RunOutcome::Finished {
+                    session: Some(_),
+                    ..
+                }
+            ),
+            "{outcome:?}"
+        );
+    }
+    let lines = argv_lines(&log);
+    let flags: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|line| match value_after(line, "--resume") {
+            Some(id) => ("--resume", id),
+            None => (
+                "--session-id",
+                value_after(line, "--session-id").unwrap_or(""),
+            ),
+        })
+        .collect();
+    assert_eq!(
+        flags,
+        [
+            ("--resume", chat.as_str()),
+            ("--session-id", chat.as_str()),
+            ("--resume", chat.as_str()),
+            ("--resume", notes.as_str()),
+            ("--session-id", notes.as_str()),
+            ("--resume", notes.as_str()),
+        ],
+        "{lines:?}"
+    );
+    // The mint is labelled with the key.
+    assert_eq!(value_after(&lines[1], "-n"), Some("run1/session-1"));
 }

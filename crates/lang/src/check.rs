@@ -3826,10 +3826,32 @@ impl<'a> Checker<'a> {
         if let Some(call) = plugin.schema.actions.get(&member.name) {
             return Callee::Action(Rc::new(action_sig(call, plugin.install)));
         }
-        if !plugin.schema.withables.contains_key(&member.name) {
+        if member.name == stdlib::SESSION_OPEN && !plugin.schema.workers.is_empty() {
+            self.no_sessions(sc, root, plugin, member);
+        } else if !plugin.schema.withables.contains_key(&member.name) {
             self.no_plugin_member(sc, root, plugin, member, Use::Call);
         }
         Callee::Open
+    }
+
+    /// Reports `<leaf>.session_open(…)` on `plugin`, which declares worker kinds: no
+    /// plugin worker kind supports sessions yet (§9.5).
+    fn no_sessions(&mut self, sc: &Scope<'a>, root: &Expr, plugin: PluginOf<'a>, member: &Ident) {
+        let name = plugin.name;
+        let kinds: Vec<&str> = plugin.schema.workers.keys().map(String::as_str).collect();
+        let declared = match kinds.as_slice() {
+            [one] => format!("its worker kind {one} declares"),
+            all => format!("its worker kinds {} declare", and_list(all)),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                Span::new(root.span.start, member.span.end),
+                format!("plugin {name} has no sessions"),
+            )
+            .note(format!("{declared} no session support"))
+            .hint("send to the agent itself: <agent> <- prompt, which its session setting governs"),
+        );
     }
 
     /// Member `member` of the plugin `root`, read as a value: one of the values its
@@ -4497,7 +4519,7 @@ impl<'a> Checker<'a> {
         let ty = self.expr(sc, agent, None, VALUE);
         self.expect(sc, prompt, &Type::String, VALUE, Why::Plain);
         match ty {
-            Type::Agent(kind) => Type::Reply(kind),
+            Type::Agent(kind) | Type::Session(kind) => Type::Reply(kind),
             Type::Unknown => Type::Unknown,
             other => {
                 let hint = match other {
@@ -4508,7 +4530,7 @@ impl<'a> Checker<'a> {
                     sc.file,
                     Diagnostic::error(
                         agent.span,
-                        format!("only an agent can be sent to, found {other}"),
+                        format!("only an agent or a session can be sent to, found {other}"),
                     )
                     .hint(hint),
                 );
