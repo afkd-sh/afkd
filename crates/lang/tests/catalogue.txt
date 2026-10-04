@@ -401,7 +401,7 @@ daemon.afkd:1:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:schedule, core:fswatch, core:webhook
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:schedule, core:fswatch, core:webhook
 == package/unknown_vendor_package ==
 daemon.afkd:1:8: error: unknown vendor package "vendor:gemini"
 import "vendor:gemini"

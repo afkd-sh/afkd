@@ -125,14 +125,15 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "core:env"`      | `env.NAME`, `env[name]`, `env.vars`                                      |
 | `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_slots`, `daemon.reset_slots`, `daemon.Error` |
 | `import "core:time"`     | `time.sleep`                                                             |
+| `import "core:strconv"`  | `strconv.parse_int`, `strconv.parse_float`                               |
 | `import "core:schedule"` | the service kinds `interval`, `daily`, `hourly`, `monthly`, `manual`     |
 | `import "core:fswatch"`  | the service kind `fswatch`                                               |
 | `import "core:webhook"`  | the service kind `webhook`, and `webhook.Request`                        |
 | `import "vendor:claude"` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session` and `claude.session_open` |
 | `import "vendor:codex"`  | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session` and `codex.session_open` |
 
-- A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `time`, `fswatch`,
-  `webhook`, `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
+- A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`,
+  `fswatch`, `webhook`, `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
   name: its kinds are written bare, `service(daily)`.
 - `as` renames a std import: `import "core:fs" as std_fs` gives `std_fs.read` and
   `std_fs.Error`, and `import "core:webhook" as hook` gives `service(hook)`. A file that
@@ -254,8 +255,8 @@ data and are not checked. `_` alone is the discard name, legal only as a `for` b
 
 `sandbox` and `queue` deliberately serve several roles (a definition kind, a service
 setting, and for `sandbox` a prelude function). Nothing else is reserved: `core`, `fs`,
-`git`, `env`, `daemon`, `time` and the service kinds are names a std import binds in the file that
-writes it ([Std imports](#std-imports)), and free names anywhere else; `daemon { … }` is
+`git`, `env`, `daemon`, `time`, `strconv` and the service kinds are names a std import binds in
+the file that writes it ([Std imports](#std-imports)), and free names anywhere else; `daemon { … }` is
 the settings block wherever it stands.
 
 ### Literals
@@ -2090,8 +2091,8 @@ installed ([CLI](cli.md#afkd-plugins--what-is-installed)); writing one is
 ## Standard library
 
 The prelude is unqualified and needs no import; everything else lives in a std package —
-`fs`, `daemon`, `git`, `env` and `time` — that a file imports where it uses it, `import "core:fs"`
-([Std imports](#std-imports)). Paths are relative to the current
+`fs`, `daemon`, `git`, `env`, `time` and `strconv` — that a file imports where it uses it,
+`import "core:fs"` ([Std imports](#std-imports)). Paths are relative to the current
 directory: the service's `work_dir`, or the worktree inside `with git.worktree(…)`. In the
 signatures below, `~` marks a named-only parameter; a named-only std parameter shown without
 a default is optional where its notes say so.
@@ -2257,6 +2258,28 @@ for _ in 0..<10 {
   if fs.is_file("#{run.scratch_dir}/準備完了 — ready") { break }
   time.sleep(30s)
 }
+```
+
+### `strconv`
+
+| Signature | Notes |
+|-----------|-------|
+| `strconv.parse_int(s: string) -> int?` | `s` as an `int`, or `nil` when it is not one |
+| `strconv.parse_float(s: string) -> float?` | `s` as a `float`, or `nil` when it is not one |
+
+They turn text — a file, a reply, a `$` command's output — into a number, and `??` gives
+the fallback. Leading and trailing whitespace is trimmed first, so a trailing newline is
+fine; after that the whole string must be the number, so `"42abc"` is `nil`. Digits are
+decimal, with an optional `+` or `-` and `_` between two digits, as in a literal.
+`strconv.parse_int` is `nil` outside the 64-bit range. `strconv.parse_float` also reads
+`.5`, `1.` and an exponent such as `1e3` or `2.5e-3`; `"nan"`, `"inf"` and a value too large
+for a double are `nil`.
+
+<!-- validate: steps -->
+```conf
+count := strconv.parse_int(fs.read("count.txt")) ?? 0
+ratio := strconv.parse_float(" 0.75\n") ?? 0.5
+$ echo "#{count + 1} #{ratio}"
 ```
 
 ---

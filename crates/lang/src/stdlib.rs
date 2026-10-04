@@ -29,6 +29,10 @@ enum StdTy {
     FsError,
     /// `daemon.Error?`
     DaemonError,
+    /// `int?`
+    OptInt,
+    /// `float?`
+    OptFloat,
     ProcessResult,
     Scope,
     /// The vendor kind's `<kind>.Agent`.
@@ -66,6 +70,8 @@ impl StdTy {
             StdTy::Queue => Type::Queue,
             StdTy::FsError => Type::optional(Type::Error(ErrorOf::Fs)),
             StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
+            StdTy::OptInt => Type::optional(Type::Int),
+            StdTy::OptFloat => Type::optional(Type::Float),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
             StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
@@ -336,6 +342,19 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     // §14.8
     fun(Some("time"), "sleep", &[pos("d", StdTy::Duration)], None),
+    // §14.9
+    fun(
+        Some("strconv"),
+        "parse_int",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::OptInt),
+    ),
+    fun(
+        Some("strconv"),
+        "parse_float",
+        &[pos("s", StdTy::Str)],
+        Some(StdTy::OptFloat),
+    ),
     // §9.5
     fun(
         Some("claude"),
@@ -420,6 +439,8 @@ mod tests {
         assert_eq!(members("time"), ["sleep"]);
         assert!(lookup(None, "sleep").is_none());
         assert_eq!(namespaces_of("sleep"), ["time"]);
+        assert_eq!(members("strconv"), ["parse_int", "parse_float"]);
+        assert!(lookup(None, "parse_int").is_none());
         assert!(members("svc").is_empty());
         assert!(members("queue").is_empty());
         assert!(members("afkd").is_empty());
@@ -450,5 +471,24 @@ mod tests {
             .map(|f| (f.ns, f.name))
             .collect();
         assert_eq!(erring, [(Some("fs"), "read")]);
+    }
+
+    #[test]
+    fn strconv_parses_return_optionals() {
+        for (name, ty) in [("parse_int", Type::Int), ("parse_float", Type::Float)] {
+            let sig = lookup(Some("strconv"), name).unwrap().signature();
+            assert_eq!(sig.rets, [Type::optional(ty)], "{name}");
+            let [s] = sig.params.as_slice() else {
+                panic!("{name} takes one parameter: {:?}", sig.params)
+            };
+            assert_eq!(s.name, "s");
+            assert!(!s.named_only);
+            assert_eq!(s.presence, Presence::Required);
+            assert!(
+                matches!(&s.ty, ParamTy::Is(Type::String)),
+                "{name}: {:?}",
+                s.ty
+            );
+        }
     }
 }

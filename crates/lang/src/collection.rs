@@ -55,7 +55,7 @@ pub struct StdPackage {
 }
 
 /// The std collections, `core` first, then `vendor`.
-pub const PACKAGES: [StdPackage; 11] = [
+pub const PACKAGES: [StdPackage; 12] = [
     StdPackage {
         path: "core",
         binds: Some("core"),
@@ -99,6 +99,14 @@ pub const PACKAGES: [StdPackage; 11] = [
     StdPackage {
         path: "core:time",
         binds: Some("time"),
+        kinds: &[],
+        agent: None,
+        types: &[],
+        namespace: true,
+    },
+    StdPackage {
+        path: "core:strconv",
+        binds: Some("strconv"),
         kinds: &[],
         agent: None,
         types: &[],
@@ -172,7 +180,7 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `time`, `fswatch`, `webhook`, `claude`, `codex`.
+/// `git`, `env`, `daemon`, `time`, `strconv`, `fswatch`, `webhook`, `claude`, `codex`.
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().filter_map(|p| p.binds).collect()
 }
@@ -745,6 +753,7 @@ mod tests {
                 "core:env",
                 "core:daemon",
                 "core:time",
+                "core:strconv",
                 "core:schedule",
                 "core:fswatch",
                 "core:webhook",
@@ -755,8 +764,8 @@ mod tests {
         assert_eq!(
             std_names(),
             [
-                "core", "fs", "git", "env", "daemon", "time", "fswatch", "webhook", "claude",
-                "codex"
+                "core", "fs", "git", "env", "daemon", "time", "strconv", "fswatch", "webhook",
+                "claude", "codex"
             ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();

@@ -379,12 +379,12 @@ import "core:git" as StdGit
 import "core:gti"
        ^^^^^^^^^^
   hint: did you mean import "core:git"?
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:schedule, core:fswatch, core:webhook
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:schedule, core:fswatch, core:webhook
 daemon.afkd:2:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:schedule, core:fswatch, core:webhook
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:strconv, core:schedule, core:fswatch, core:webhook
 daemon.afkd:3:8: error: unknown vendor package "vendor:gemini"
 import "vendor:gemini"
        ^^^^^^^^^^^^^^^
@@ -811,6 +811,161 @@ import "core:time"
        ^^^^^^^^^^^
   note: the declaration is here (apps/apps.afkd:3)
   hint: rename the declaration, or import the std package under another name: import "core:time" as std_time
+"#,
+    );
+}
+
+/// The §14.9 example: a count from a file, a ratio from a reply and an argument that
+/// must be a number.
+const STRCONV_EXAMPLE: &str = r##"import "core:fs"
+import "core:strconv"
+import "vendor:claude"
+
+budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
+  count := strconv.parse_int(fs.read("count.txt")) ?? 0
+  ratio := strconv.parse_float(reply.text) ?? 0.5
+  if strconv.parse_int(input) == nil { fail "not a number: #{input}" }
+  return count, ratio
+}
+"##;
+
+#[test]
+fn strconv_example_type_checks() {
+    let spec = include_str!("../../../docs/lang-v2.md");
+    assert!(spec.contains(&format!("```\n{STRCONV_EXAMPLE}```\n")));
+    let dir = config_dir(&[("daemon.afkd", STRCONV_EXAMPLE)]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+/// A service that reads numbers out of text with `core:strconv`, the file's std imports
+/// `imports` and the package read off `ns`.
+fn tally(imports: &str, ns: &str) -> String {
+    format!(
+        r##"import "core"; import "core:schedule"{imports}
+
+tally :: service(manual) {{
+  on_run(run: core.Run) {{
+    n := {ns}.parse_int(" 42\n")
+    f := {ns}.parse_float("日本 — 0.5 ✓")
+    $ echo "#{{n ?? 0}} #{{f ?? 0.0}}"
+  }}
+}}
+"##
+    )
+}
+
+/// The std functions `tally`'s slot binds locals to, as the IR lowers them.
+fn std_lets(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> {
+    let program = build_ir(dir, &[], &[]).unwrap_or_else(|errors| panic!("lowers:\n{errors}"));
+    let Some(SettingValue::Code(code)) = program.services[0].settings.get("on_run") else {
+        panic!("on_run is a code slot");
+    };
+    code.body
+        .stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Let {
+                value:
+                    Expr::Call {
+                        callee: Callee::Std { ns, name },
+                        ..
+                    },
+                ..
+            } => Some((*ns, *name)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn strconv_is_core_strconv() {
+    // `strconv.parse_int` and `strconv.parse_float` are `core:strconv`'s (§14.9), read
+    // off the name the file binds; without the import they are staged like every
+    // `core:` namespace, and lower.
+    let parses = [
+        (Some("strconv"), "parse_int"),
+        (Some("strconv"), "parse_float"),
+    ];
+    let imported = config_dir(&[(
+        "daemon.afkd",
+        &tally("; import \"core:strconv\"", "strconv"),
+    )]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_lets(imported.path()), parses);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &tally("; import \"core:strconv\" as conv", "conv"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_lets(aliased.path()), parses);
+
+    let staged = config_dir(&[("daemon.afkd", &tally("", "strconv"))]);
+    assert_typecheck(
+        staged.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:5:10: warning: strconv is not imported in this file
+    n := strconv.parse_int(" 42\n")
+         ^^^^^^^
+  hint: add import "core:strconv" at the top of the file
+  note: a name from a std collection needs its import in each file that uses it
+"#,
+    );
+    assert_eq!(std_lets(staged.path()), parses);
+
+    let misspelt = config_dir(&[(
+        "daemon.afkd",
+        &tally("; import \"core:strconv\"", "strconv")
+            .replace("strconv.parse_float", "strconv.parse_number"),
+    )]);
+    assert_typecheck(
+        misspelt.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:6:18: error: std namespace strconv has no member "parse_number"
+    f := strconv.parse_number("日本 — 0.5 ✓")
+                 ^^^^^^^^^^^^
+  hint: its members are parse_int and parse_float
+"#,
+    );
+}
+
+#[test]
+fn strconv_results_are_optional() {
+    // A parse gives `int?` or `float?` (§14.9): `??` makes the number, a plain `int`
+    // does not take one, and it is not a call whose result may be dropped.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core:strconv"
+
+total :: proc(text: string) -> int {
+  sure: int = strconv.parse_int(text)
+  n := strconv.parse_int(text) ?? 0
+  ratio := strconv.parse_float(1) ?? 0.5
+  strconv.parse_int("合計 — 7")
+  return sure + n + 1
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:4:15: error: expected int, found int?
+  sure: int = strconv.parse_int(text)
+              ^^^^^^^^^^^^^^^^^^^^^^^
+  note: local sure is declared here (daemon.afkd:4)
+  hint: strconv.parse_int(text) may be nil: give a fallback with strconv.parse_int(text) ?? …, or copy it into a local and check that: x := strconv.parse_int(text), then if x != nil { … }
+daemon.afkd:6:32: error: expected string, found int
+  ratio := strconv.parse_float(1) ?? 0.5
+                               ^
+  note: parameter s of strconv.parse_float takes a string
+  hint: write "1"
+daemon.afkd:7:3: error: the int? that strconv.parse_int returns is discarded
+  strconv.parse_int("合計 — 7")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: use it, as in a condition or an assignment, or drop the call
 "#,
     );
 }

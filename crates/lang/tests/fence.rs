@@ -46,7 +46,8 @@ fn rendered(found: &[Found]) -> String {
 /// The std imports a partial block's frame opens with when the block clashes with none.
 const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:git\"\n\
                              import \"core:env\"\nimport \"core:daemon\"\n\
-                             import \"core:time\"\nimport \"core:schedule\"\nimport \"core:fswatch\"\n\
+                             import \"core:time\"\nimport \"core:strconv\"\n\
+                             import \"core:schedule\"\nimport \"core:fswatch\"\n\
                              import \"core:webhook\"\nimport \"vendor:claude\"\n\
                              import \"vendor:codex\"\n";
 

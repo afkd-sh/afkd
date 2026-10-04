@@ -184,6 +184,17 @@ fn time_is_a_namespace_only_before_a_dot() {
 }
 
 #[test]
+fn strconv_is_a_namespace_only_before_a_dot() {
+    // Like `time`, `strconv` paints as the std package only when a `.` follows it.
+    let src = "count :: proc(strconv: string) -> int {\n  return strconv.parse_int(strconv) ?? 0 // 日本 ✓\n}\n";
+    assert_eq!(role_of(src, "strconv", 0), Role::Plain);
+    assert_eq!(role_of(src, "strconv", 1), Role::Identity);
+    assert_eq!(role_of(src, "parse_int", 0), Role::Plain);
+    assert_eq!(role_of(src, "strconv", 2), Role::Plain);
+    assert_tiles(src);
+}
+
+#[test]
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is structure and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the interpolation is deferred.

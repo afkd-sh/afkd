@@ -289,8 +289,8 @@ discard name, legal only as a `for` binding.
 `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct`
 `enum` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue`
 `service`; and the prelude `sh` `sandbox` `len` `delete_key` `int` `float`.
-Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time` and the service kinds are
-bound by a std import in the file that writes one (§3), and are free names anywhere else.
+Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv` and the service
+kinds are bound by a std import in the file that writes one (§3), and are free names anywhere else.
 
 **Literals.**
 
@@ -386,6 +386,7 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | `"core:env"`      | `env.NAME`, `env[name]` and `env.vars`                              |
 | `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
 | `"core:time"`     | `time.sleep`                                                        |
+| `"core:strconv"`  | `strconv.parse_int` and `strconv.parse_float`                       |
 | `"core:schedule"` | the kinds `interval`, `daily`, `hourly`, `monthly` and `manual`     |
 | `"core:fswatch"`  | the kind `fswatch`                                                  |
 | `"core:webhook"`  | the kind `webhook` and `webhook.Request`                            |
@@ -1648,10 +1649,9 @@ develop :: service(trello) {
 ## 14. Standard library
 
 The prelude is unqualified and needs no import; the rest lives in the std packages `fs`,
-`daemon`, `git`, `env` and `time`, each imported where it is used — `import "core:fs"` (§3). Paths
-are relative to the current
-directory: the service's `work_dir`, or the worktree inside `with git.worktree(…)`. `~`
-marks a named-only parameter.
+`daemon`, `git`, `env`, `time` and `strconv`, each imported where it is used —
+`import "core:fs"` (§3). Paths are relative to the current directory: the service's
+`work_dir`, or the worktree inside `with git.worktree(…)`. `~` marks a named-only parameter.
 
 ```text
 sh(cmd: string, ~timeout: duration, ~detached: bool = false, ~capture: bool = true,
@@ -1693,6 +1693,9 @@ env[name]                                          a string?, read when evaluate
 env.vars(vars: map[string]) -> core.Scope          overlay variables for a block
 
 time.sleep(d: duration)                            a statement; a stop wakes it, not a fault
+
+strconv.parse_int(s: string) -> int?               s as an int, or nil when it is not one
+strconv.parse_float(s: string) -> float?           s as a float, or nil when it is not one
 ```
 
 - **`sh`** runs `cmd` with `/bin/sh -c` in its own process group. Its `timeout` is
@@ -1733,6 +1736,10 @@ time.sleep(d: duration)                            a statement; a stop wakes it,
   `work_dir "#{env.HOME}/repo"` is the path you meant.
 - **`time.sleep`** waits, from `import "core:time"`. There is no prelude `sleep(…)`: a
   bare `sleep(30s)` is an error whose hint writes `time.sleep(30s)`.
+- **`strconv.parse_int`** and **`strconv.parse_float`** turn text into a number, from
+  `import "core:strconv"`: whitespace is trimmed, then the whole string must be one decimal
+  number (a sign, `_` between digits), else `nil`. `strconv.parse_int` is `nil` outside the
+  64-bit range; `strconv.parse_float` also reads `.5`, `1.` and `1e3`, never `"nan"` or `"inf"`.
 
 ---
 
