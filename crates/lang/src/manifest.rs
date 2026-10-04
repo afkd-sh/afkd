@@ -51,6 +51,10 @@
 //! - a handle type declares neither `id` nor `key`, which every handle has;
 //! - no handle type is named `Error`, which afkd provides for every plugin as its actions'
 //!   error type, `<leaf>.Error` (§5.4);
+//! - no handle type is named as a worker kind's agent or reply type, which afkd provides
+//!   for every worker kind (§9.3): `Agent` and `Reply` for the main kind, a config writing
+//!   `<leaf>.Agent` and `<leaf>.Reply`, and `Fast_Agent` and `Fast_Reply` for a kind
+//!   `fast`, written `<leaf>.Fast_Agent`;
 //! - a plugin's kinds, actions, values, withables and handle types share one namespace
 //!   (§16.3): a withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`,
 //!   so the two read alike, and a handle type as `leaf.Name`.
@@ -71,7 +75,7 @@ use crate::schema::{
     self, CallSchema, HandleSchema, Key, KindSchema, MapKeys, ParamSchema, ParamType, PluginSchema,
     Schema, SlotParam, SlotSig, Timing, ValueType, HANDLE_CORE,
 };
-use crate::types::Type;
+use crate::types::{worker_type, Type, AGENT_TYPES};
 
 /// The v2 tables of a manifest, read from the same text as its header. Unknown fields are
 /// tolerated, as in the header's `Manifest`: the proto 1 tables are refused by the caller,
@@ -286,6 +290,23 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
             }
         };
         listing.push(format!("{role} {written}"));
+    }
+    // afkd names each worker kind's agent and reply types (§9.3), so no handle type may.
+    for (kind, main) in schema
+        .workers
+        .keys()
+        .map(|kind| (kind, schema.main.as_deref() == Some(kind.as_str())))
+    {
+        for suffix in AGENT_TYPES {
+            let name = worker_type(kind, main, suffix);
+            if declared_handles.contains_key(&name) {
+                let what = if suffix == "Agent" { "agent" } else { "reply" };
+                return Err(format!(
+                    "declares handle type `{name}`, which afkd provides for worker kind \
+                     `{kind}` as its {what} type; name the handle type otherwise"
+                ));
+            }
+        }
     }
     for decl in &manifest.action {
         declared("action", &decl.name, "")?;

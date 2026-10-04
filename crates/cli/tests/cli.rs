@@ -929,7 +929,7 @@ fn doctor_prints_config_warnings_before_the_host_section() {
     // so this spawns `/bin/sh -c '<bin> doctor 2>&1'` to fold stderr into stdout; the
     // child inherits the empty PATH (the shell is found by its absolute path, not PATH).
     let home = home_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:schedule"; import "vendor:claude"
 
 bot :: agent(claude) {
   model "gpt-5"
@@ -1188,7 +1188,7 @@ fn skills_config(root: &Path, skills: &[&str]) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:schedule"; import "vendor:claude"
 
 bot :: agent(claude) {{
   skills [ {skills} ]

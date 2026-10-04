@@ -596,8 +596,20 @@ impl<'s> Printer<'s> {
 
     fn stmt(&mut self, stmt: &Stmt) -> Doc {
         match &stmt.kind {
-            StmtKind::Let { name, value } => Doc::Concat(vec![
+            StmtKind::Let {
+                name,
+                ty: None,
+                value,
+            } => Doc::Concat(vec![
                 Doc::text(format!("{} := ", name.name)),
+                self.expr(value),
+            ]),
+            StmtKind::Let {
+                name,
+                ty: Some(ty),
+                value,
+            } => Doc::Concat(vec![
+                Doc::text(format!("{}: {} = ", name.name, self.ty(ty))),
                 self.expr(value),
             ]),
             StmtKind::LetMany { names, value } => {

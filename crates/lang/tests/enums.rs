@@ -192,7 +192,7 @@ fn misuses_are_errors_with_hints() {
         MAIN,
         (
             "apps/misuse.afkd",
-            r##"import "core"
+            r##"import "core"; import "vendor:claude"
 import "shared"
 import "@test/kanban"
 

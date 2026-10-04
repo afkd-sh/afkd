@@ -77,7 +77,7 @@ pub enum ImportKind {
     Package,
     /// An installed plugin: `import "@scope/name"`.
     Plugin,
-    /// A std package of the core collection: `import "core"`, `import "core:fs"`.
+    /// A std package: `import "core"`, `import "core:fs"`, `import "vendor:claude"`.
     Std,
 }
 
@@ -309,7 +309,7 @@ pub enum TypeKind {
     Map(Box<Type>),
     /// `T?`, a `T` or `nil` (lang-v2 §5.7).
     Optional(Box<Type>),
-    /// A named type: a built-in type such as `core.Run` or `core.Agent`, a plugin's
+    /// A named type: a std type such as `core.Run` or `claude.Agent`, a plugin's
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
@@ -492,10 +492,12 @@ impl Stmt {
 /// The statements of lang-v2 §7.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StmtKind {
-    /// `name := value`.
+    /// `name := value`, or `name: T = value` when `ty` is set (lang-v2 §7.2).
     Let {
         /// The new local.
         name: Ident,
+        /// Its written type, if it has one.
+        ty: Option<Type>,
         /// Its value.
         value: Expr,
     },

@@ -1,4 +1,4 @@
-//! The catalogue: every diagnostic the lexer, parser, package loader, core collection,
+//! The catalogue: every diagnostic the lexer, parser, package loader, std collections,
 //! resolver, naming check, constant evaluator and type checker raise (lang-v2 §18.1, §18.2, §18.3), each
 //! raised once by the smallest tree that shows it, rendered into one golden,
 //! `catalogue.txt`, so a reviewer reads every message in one place and a changed message
@@ -336,7 +336,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/missing_semicolon",
             "missing `;`",
-            "site :: agent(claude) { model \"opus\" effort high }\n",
+            "import \"vendor:claude\"\nsite :: agent(claude) { model \"opus\" effort high }\n",
         ),
         main_case("parser/unclosed", "unclosed `[`", "X :: [1, 2\n"),
         main_case("parser/nesting_too_deep", "nesting too deep", &deep),
@@ -408,7 +408,12 @@ fn cases() -> Vec<Case> {
         main_case(
             "parser/setting_without_value",
             "has no value",
-            "site :: agent(claude) {\n  model\n}\n",
+            "import \"vendor:claude\"\nsite :: agent(claude) {\n  model\n}\n",
+        ),
+        main_case(
+            "parser/typed_local_without_value",
+            "expected `=` and the local's value",
+            "import \"vendor:claude\"\n\ngo :: proc() {\n  reply: claude.Reply\n}\n",
         ),
         main_case(
             "parser/fail_without_string",
@@ -521,12 +526,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "package/unknown_collection",
             "unknown collection",
-            "import \"vendor:claude\"\n",
+            "import \"acme:claude\"\n",
         ),
         main_case(
             "package/unknown_std_package",
             "unknown std package",
             "import \"core:filesystem\"\n",
+        ),
+        main_case(
+            "package/unknown_vendor_package",
+            "unknown vendor package",
+            "import \"vendor:gemini\"\n",
         ),
         main_case("package/not_utf8", "not UTF-8", "import \"apps\"\n")
             .raw("apps/bad.afkd", b"X :: 1\n// caf\xe9\n"),
@@ -746,6 +756,21 @@ fn cases() -> Vec<Case> {
             "resolve/std_old_spelling",
             "afkd.Run is now core.Run",
             "go :: proc(run: afkd.Run) { }\n",
+        ),
+        main_case(
+            "resolve/agent_kind_not_imported",
+            "agent kind claude is not imported",
+            "reviewer :: agent(claude) {\n  model \"opus\"\n}\n",
+        ),
+        main_case(
+            "resolve/agent_kind_imported_as",
+            "unknown agent kind \"claude\"",
+            "import \"vendor:claude\" as claude_agent\n\nreviewer :: agent(claude) { }\n",
+        ),
+        main_case(
+            "resolve/kind_neutral_agent_type",
+            "unknown type \"core.Agent\"",
+            "import \"core\"\n\nask :: proc(a: core.Agent) { }\n",
         ),
         case(
             "resolve/plugin_named_like_a_package",
@@ -1308,8 +1333,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/reply_field_of_another_kind",
-            "core.Codex_Reply has no field \"cost\"",
-            "reviewer :: agent(codex) {\n}\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n  $ echo #{reply.cost}\n}\n",
+            "codex.Reply has no field \"cost\"",
+            "import \"vendor:codex\"\nreviewer :: agent(codex) {\n}\n\ngo :: proc() {\n  reply := reviewer <- \"review the diff — 差分\"\n  $ echo #{reply.cost}\n}\n",
         ),
         main_case(
             "check/unknown_bare_word",
@@ -1507,7 +1532,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/agent_called",
             "is sent to, not called",
-            "reviewer :: agent(claude) {\n}\n\ngo :: proc() {\n  reviewer(\"review the diff\")\n}\n",
+            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n}\n\ngo :: proc() {\n  reviewer(\"review the diff\")\n}\n",
         ),
         main_case(
             "check/not_callable",
@@ -1584,7 +1609,7 @@ fn cases() -> Vec<Case> {
         .bare("the message names the range"),
         main_case(
             "check/send_to_a_non_agent",
-            "only a core.Agent can be sent to",
+            "only an agent can be sent to",
             "go :: proc(name: string) {\n  reply := name <- \"review — 査読\"\n}\n",
         ),
         // --- Daemon and plugins -------------------------------------------------------
@@ -1636,7 +1661,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/setting_of_the_other_kind",
             "unknown setting \"tools\" for agent(codex)",
-            "fixer :: agent(codex) {\n  tools [ \"Read\" ]\n}\n",
+            "import \"vendor:codex\"\nfixer :: agent(codex) {\n  tools [ \"Read\" ]\n}\n",
         ),
         main_case(
             "settings/slot_needs_parentheses",
@@ -1769,7 +1794,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/agent_timeout",
             "timeout must be longer than 0s",
-            "reviewer :: agent(claude) {\n  timeout 0s\n}\n",
+            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  timeout 0s\n}\n",
         ),
         main_case(
             "settings/priority_needs_a_queue",
@@ -1870,7 +1895,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/session_per_claim",
             "session per_claim needs a trigger that claims work",
-            "import \"core\"; import \"core:schedule\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at [ \"03:00\" ]\n  on_run(run: core.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at [ \"03:00\" ]\n  on_run(run: core.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
         ),
         main_case(
             "settings/name_of_a_copy",
@@ -1941,7 +1966,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "warn/unresolved_skill",
             "is not bundled or provided",
-            "reviewer :: agent(claude) {\n  skills [ \"review-日本\" ]\n}\n",
+            "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  skills [ \"review-日本\" ]\n}\n",
         ),
         main_case(
             "warn/weak_webhook_secret",

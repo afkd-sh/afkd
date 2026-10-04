@@ -7,6 +7,7 @@
 
 import "core"
 import "core:fswatch"
+import "vendor:claude"
 
 summarizer :: agent(claude) {
   timeout 10m

@@ -4,6 +4,8 @@
 // "shared" can send to as `shared.reviewer`. More files in this directory would join
 // the same package, and all their names would be visible to every importer.
 
+import "vendor:claude"
+
 reviewer :: agent(claude) {
   timeout 20m
   model   "opus"

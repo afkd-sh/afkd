@@ -9,6 +9,7 @@
 
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 builder :: agent(claude) {
   timeout         30m

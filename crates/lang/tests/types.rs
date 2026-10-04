@@ -238,7 +238,7 @@ fn conditions_take_bool_only() {
         MAIN,
         (
             "apps/conds.afkd",
-            r##"
+            r##"import "vendor:claude"
 
 critic :: agent(claude) { model "opus" }
 
@@ -264,7 +264,7 @@ check :: proc(name: string, xs: list[string]) {
   if sh("cargo test") { return }
      ^^^^^^^^^^^^^^^^
   hint: test whether it succeeded: sh("cargo test").ok
-apps/conds.afkd:10:6: error: a condition is a bool, found core.Claude_Reply
+apps/conds.afkd:10:6: error: a condition is a bool, found claude.Reply
   if reply { return }
      ^^^^^
   hint: test whether it succeeded: reply.ok
@@ -463,7 +463,7 @@ fn interpolation_rules() {
         MAIN,
         (
             "apps/interp.afkd",
-            r##"
+            r##"import "vendor:claude"
 
 MODEL :: "opus"
 
@@ -569,7 +569,7 @@ fn fields_and_reply_kinds() {
         MAIN,
         (
             "apps/fields.afkd",
-            r##"import "core"; import "core:fs"; import "core:schedule"
+            r##"import "core"; import "core:fs"; import "core:schedule"; import "vendor:codex"
 
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
@@ -589,9 +589,9 @@ develop :: service(manual) {
   }
 }
 
-ask :: proc(a: core.Agent, prompt: string, m: map[string]) -> string {
+ask :: proc(a: codex.Agent, prompt: string, m: map[string]) -> string {
   r := a <- prompt
-  s := r.session
+  s := r.cost
   x := m.1
   return r.text
 }
@@ -606,11 +606,11 @@ ask :: proc(a: core.Agent, prompt: string, m: map[string]) -> string {
     code := r.code + r.exit
                        ^^^^
   hint: its fields are ok, code, stdout, stderr, error and duration
-apps/fields.afkd:12:19: error: core.Codex_Reply has no field "cost"
+apps/fields.afkd:12:19: error: codex.Reply has no field "cost"
     cost := reply.cost
                   ^^^^
-  note: cost is a field of core.Claude_Reply
-  hint: read it from a core.Claude_Reply
+  note: cost is a field of claude.Reply
+  hint: read it from a claude.Reply
 apps/fields.afkd:14:15: error: std namespace fs has no member "scrtch_dir"
     dir := fs.scrtch_dir
               ^^^^^^^^^^
@@ -623,11 +623,11 @@ apps/fields.afkd:17:19: error: core.Service has no field "names"
     other := self.names
                   ^^^^^
   hint: did you mean "name"?
-apps/fields.afkd:23:10: error: core.Reply has no field "session"
-  s := r.session
-         ^^^^^^^
-  note: session is a field of core.Claude_Reply and core.Codex_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
+apps/fields.afkd:23:10: error: codex.Reply has no field "cost"
+  s := r.cost
+         ^^^^
+  note: cost is a field of claude.Reply
+  hint: read it from a claude.Reply
 apps/fields.afkd:24:10: error: .1 selects a service's instance copy
   x := m.1
          ^
@@ -773,7 +773,7 @@ fn settings_values_are_typed() {
         MAIN,
         (
             "apps/settings.afkd",
-            r##"import "core"; import "core:schedule"
+            r##"import "core"; import "core:schedule"; import "vendor:claude"
 
 REPOS :: [ "blog", "api" ]
 

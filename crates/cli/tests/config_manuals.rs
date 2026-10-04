@@ -2422,7 +2422,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     );
     // A send to a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
-    let bound = "ask :: proc(a: core.Agent, prompt: string) -> string {\n  r := a <- prompt\n  \
+    let bound = "ask :: proc(a: claude.Agent, prompt: string) -> string {\n  r := a <- prompt\n  \
                  for b in [ a ] {\n    b <- r.text\n  }\n  return r.text\n}\n";
     assert_eq!(frame_definitions(bound), "");
 

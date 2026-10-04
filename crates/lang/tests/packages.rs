@@ -123,7 +123,7 @@ fn the_selfdev_fixture_loads_clean() {
     let program = load(&entry, &LoadOptions::default());
     assert_eq!(
         program.render_diagnostics(),
-        r#"selfdev/selfdev.afkd:10:8: error: plugin "@test/kanban" is not installed
+        r#"selfdev/selfdev.afkd:11:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
        ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin

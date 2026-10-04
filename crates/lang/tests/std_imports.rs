@@ -52,17 +52,17 @@ fn the_example_without_its_imports_warns_once_per_missing_import() {
 nightly :: service(daily) {
                    ^^^^^
   hint: add import "core:schedule" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:4:15: warning: core is not imported in this file
   on_run(run: core.Run) {
               ^^^^
   hint: add import "core" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:5:14: warning: fs is not imported in this file
     notes := fs.read("#{run.scratch_dir}/notes.md")
              ^^
   hint: add import "core:fs" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 "##,
     );
     // A warning, not an error: the program still lowers.
@@ -105,17 +105,17 @@ weekly :: service(hourly) {
 check :: proc(run: core.Run, path: string) -> bool {
                    ^^^^
   hint: add import "core" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:3:10: warning: fs is not imported in this file
   return fs.exists("#{run.scratch_dir}/#{path}") && fs.is_file(path)
          ^^
   hint: add import "core:fs" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:6:20: warning: service kind daily is not imported in this file
 nightly :: service(daily) {
                    ^^^^^
   hint: add import "core:schedule" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 "##,
     );
 }
@@ -163,17 +163,17 @@ again :: proc(run: afkd.Run) -> core.Process_Result {
 notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
                    ^^^^^^^^
   hint: write core.Run, and add import "core" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:3:35: warning: Process_Result is now core.Process_Result
 notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
                                   ^^^^^^^^^^^^^^
   hint: write core.Process_Result, and add import "core" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:3:54: warning: afkd.Outcome is now core.Outcome
 notes :: proc(run: afkd.Run, ran: Process_Result) -> afkd.Outcome? {
                                                      ^^^^^^^^^^^^
   hint: write core.Outcome, and add import "core" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:8:17: error: unknown type "afkd.Result"
 keep :: proc(r: afkd.Result) { }
                 ^^^^^^^^^^^
@@ -182,17 +182,17 @@ daemon.afkd:10:17: warning: service kind webhook is not imported in this file
 hook :: service(webhook) {
                 ^^^^^^^
   hint: add import "core:webhook" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:13:34: warning: afkd.Webhook_Request is now webhook.Request
   on_run(run: afkd.Run, request: afkd.Webhook_Request) {
                                  ^^^^^^^^^^^^^^^^^^^^
   hint: write webhook.Request, and add import "core:webhook" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 web/web.afkd:3:20: warning: afkd.Run is now core.Run
 again :: proc(run: afkd.Run) -> core.Process_Result {
                    ^^^^^^^^
   hint: write core.Run
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 "#,
     );
 }
@@ -364,7 +364,7 @@ fn std_import_errors() {
         "daemon.afkd",
         r##"import "core:gti"
 import "core:filesystem"
-import "vendor:claude"
+import "vendor:gemini"
 import "core:fs"
 import "core:fs"
 import "core:schedule" as clock
@@ -385,10 +385,11 @@ import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
   note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:schedule, core:fswatch, core:webhook
-daemon.afkd:3:8: error: unknown collection "vendor"
-import "vendor:claude"
+daemon.afkd:3:8: error: unknown vendor package "vendor:gemini"
+import "vendor:gemini"
        ^^^^^^^^^^^^^^^
-  hint: std packages come from core, as in import "core:fs"
+  hint: import one of the packages the note lists
+  note: the vendor packages are vendor:claude, vendor:codex
 daemon.afkd:5:8: error: "core:fs" is imported twice in this file
 import "core:fs"
        ^^^^^^^^^
@@ -429,7 +430,7 @@ deploy :: service(hook) {
   secret "short"
 
   on_run(run: core.Run, request: hook.Request) {
-    $ echo #{request.method} #{request.headers["x-github-event"] ?? "—"}
+    $ echo #{request.method} #{request.headers["x-kanban-event"] ?? "—"}
   }
 }
 

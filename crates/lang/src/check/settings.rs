@@ -50,8 +50,7 @@ use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target, TopName};
 use crate::schema::{
     self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, Schema, Schemas,
-    SettingsCx, SlotSig, Timing, ValueType, AGENT_KINDS, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH,
-    MIN_SECRET_LEN,
+    SettingsCx, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH, MIN_SECRET_LEN,
 };
 use crate::suggest::nearest;
 use crate::types::{kind_text, Type};
@@ -300,15 +299,19 @@ impl<'a> Checker<'a> {
         let Some(kind) = &def.arg else {
             return self.untyped_body(sc, body, None);
         };
-        let Some(FoundKind { schema: found, .. }) = self.kind_schema(sc.file, DefKind::Agent, kind)
+        let Some(FoundKind {
+            kind: found_kind,
+            schema: found,
+        }) = self.kind_schema(sc.file, DefKind::Agent, kind)
         else {
             return self.untyped_body(sc, body, None);
         };
         let written = kind_text(kind);
-        // A compiled-in kind notes a key the other compiled-in kind has.
-        let other = match written.as_str() {
-            "claude" => Some("codex"),
-            "codex" => Some("claude"),
+        // A compiled-in kind, under whatever name the file imports it as, notes a key the
+        // other compiled-in kind has.
+        let other = match &found_kind {
+            ir::Kind::Builtin(k) if k == "claude" => Some("codex"),
+            ir::Kind::Builtin(k) if k == "codex" => Some("claude"),
             _ => None,
         }
         .and_then(|k| Some((k, schema::agent(k)?)));
@@ -751,7 +754,7 @@ impl<'a> Checker<'a> {
     // --- Kinds (§4.2, §9.2, §13, §16.3) -----------------------------------------------
 
     /// Kind `kind` of an `agent(…)` or `service(…)` in `file`, with its schema: a
-    /// compiled-in kind, or a kind of a provider plugin the file imports. `None` when the
+    /// std package's kind, or a kind of a provider plugin the file imports. `None` when the
     /// kind is not one, which is reported here or already by the resolver.
     pub(super) fn kind_schema(
         &mut self,
@@ -1284,9 +1287,9 @@ pub(crate) enum KindFault {
     Unknown { install: String, names: Vec<String> },
 }
 
-/// Kind `kind` of an `agent(…)` (`role` [`DefKind::Agent`]) or `service(…)` in `file`: a
-/// compiled-in agent kind, a service kind of a std package (§13), by its canonical name
-/// whatever the file imports the package as, or a kind of a provider plugin the file
+/// Kind `kind` of an `agent(…)` (`role` [`DefKind::Agent`]) or `service(…)` in `file`: an
+/// agent kind of a `vendor` package or a service kind of a `core` one (§9.2, §13), by its
+/// canonical name whatever the file imports the package as, or a kind of a provider plugin the file
 /// imports (§16.3), with its schema. The checker reports a fault; the IR builder only
 /// runs on a program with none.
 pub(crate) fn find_kind(
@@ -1298,13 +1301,12 @@ pub(crate) fn find_kind(
 ) -> Result<FoundKind, KindFault> {
     let first = kind.segments[0].name.as_str();
     let scope = resolved.files.get(&file).ok_or(KindFault::Reported)?;
+    let plugin = scope.plugins.contains_key(first);
     let builtin = match role {
-        DefKind::Agent => AGENT_KINDS.iter().find(|k| **k == first).copied(),
-        _ => {
-            let plugin = scope.plugins.contains_key(first);
-            scope.std.service_kind(first, plugin).map(|(kind, _)| kind)
-        }
-    };
+        DefKind::Agent => scope.std.agent_kind(first, plugin),
+        _ => scope.std.service_kind(first, plugin),
+    }
+    .map(|(kind, _)| kind);
     if let Some(builtin) = builtin {
         // A compiled-in kind with more segments is the resolver's.
         if kind.segments.len() > 1 {

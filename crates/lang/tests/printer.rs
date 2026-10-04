@@ -1789,3 +1789,36 @@ fn a_file_with_a_syntax_error_is_not_formatted() {
         Err(FormatError::Syntax(_))
     ));
 }
+
+#[test]
+fn a_typed_local_keeps_its_annotation() {
+    // Unlike a parameter's default, a local's type is the author's: fmt never drops it.
+    assert_format_keeps_values(
+        r##"import "vendor:claude"
+
+implement :: proc(a: claude.Agent, task: string) -> bool {
+  reply:claude.Reply=a <- task
+  notes :   list[string]  = [ "café",   "日本" ]
+  prompt: string = `
+    Review the diff — 差分を確認.
+    #{task}
+    `
+  if reply.ok { last: string? = nil }
+  return reply.ok && len(notes) > 0 && prompt != ""
+}
+"##,
+        r##"import "vendor:claude"
+
+implement :: proc(a: claude.Agent, task: string) -> bool {
+  reply: claude.Reply = a <- task
+  notes: list[string] = [ "café", "日本" ]
+  prompt: string = `
+    Review the diff — 差分を確認.
+    #{task}
+    `
+  if reply.ok { last: string? = nil }
+  return reply.ok && len(notes) > 0 && prompt != ""
+}
+"##,
+    );
+}

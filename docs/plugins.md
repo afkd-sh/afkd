@@ -213,6 +213,14 @@ main = true
   type = "int"
 ```
 
+A config that imports this plugin declares `reviewer :: agent(echoer)` and names the
+kind's two types, which afkd provides and no manifest declares: `echoer.Agent`, the type of
+a parameter that takes such an agent, and `echoer.Reply`, what a send to one returns, whose
+`words` field the `[[kind.reply]]` table above adds to `ok`, `text`, `duration` and
+`error`. Each worker kind has its own pair: a second, non-main kind `deep` would be
+`agent(echoer.deep)`, with `echoer.Deep_Agent` and `echoer.Deep_Reply`. A proc that takes
+an `echoer.Agent` takes no claude or other kind's agent (lang-v2 §9.3).
+
 A conf pack — no `exec`, no `build`, no kinds; its `.afkd` files are the
 [package an import loads](lang-v2.md):
 
@@ -478,6 +486,9 @@ anything is placed, and names the rule.
 - **A handle field `id` or `key`**, which every handle has.
 - **A handle type named `Error`**: afkd provides `<leaf>.Error` for every provider, the
   type its actions' failures have, so a config always reads `inbox.Error` as that.
+- **A handle type named as a worker kind's agent or reply type**: afkd provides `Agent`
+  and `Reply` for the main worker kind and `<Kind>_Agent` and `<Kind>_Reply` for any other
+  (`Deep_Reply` for a kind `deep`), so a config always reads `echoer.Reply` as the reply.
 - **Two of the plugin's kinds, actions, values, withables and handle types sharing a
   name**: they share one namespace, so `move_to` cannot be both an action and a value.
 - A slot not starting `on_`, a `when` on `on_run` or a missing or other `when` elsewhere, a
@@ -517,6 +528,8 @@ nothing nested under `skills/<name>/` is a second skill.
 An operator names it with **your plugin's install name, then the skill's**:
 
 ```conf
+import "vendor:claude"
+
 sorter :: agent(claude) {
   model  "sonnet"
   skills [ "@local/inbox/triage" ]

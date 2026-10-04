@@ -85,7 +85,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         panic!("one proc: {:?}", program.procs);
     };
     assert_eq!(task.origin.identity, "task");
-    assert_eq!(task.origin.line, 26);
+    assert_eq!(task.origin.line, 27);
     assert_eq!(
         task.code.params,
         [Param {
@@ -153,7 +153,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         stmts[2].kind,
         StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
     );
-    assert_eq!(stmts[2].line, 35);
+    assert_eq!(stmts[2].line, 36);
 
     // The service's slot passes its run to the proc, called by identity; its settings
     // are as written.

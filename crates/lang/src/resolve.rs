@@ -334,7 +334,7 @@ pub(crate) enum Target<'p> {
 /// Where a type is named, which decides what it may be.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TypeUse {
-    /// A parameter or return type.
+    /// A parameter, return or local type.
     Signature,
     /// A struct field's type.
     Field,
@@ -721,7 +721,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             };
             if let Some((what, at)) = other {
                 let note = format!("the {what} import is here {}", self.at(id, at));
-                let alias = collection::alias_for(package.binds.unwrap_or(name));
+                let alias = collection::alias_for(package);
                 self.push(
                     id,
                     Diagnostic::error(
@@ -783,7 +783,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
                         let hint = format!(
                             "rename the declaration, or import the std package under another name: import \"{}\" as {}",
                             package.path,
-                            collection::alias_for(package.binds.unwrap_or(name))
+                            collection::alias_for(package)
                         );
                         Some((name.to_string(), span, hint))
                     }))
@@ -1474,11 +1474,12 @@ impl<'p> Resolver<'p, '_> {
 
     /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: a struct or enum
     /// of the file's package or of a package it imports; a handle type of a plugin the
-    /// file imports, whose names the plugin's manifest gives, or its `<leaf>.Error`; or a
-    /// std package's type, `core.Run` or `fs.Error`, refused as a signature or field type
+    /// file imports, whose names the plugin's manifest gives, its `<leaf>.Error`, or a worker
+    /// kind's agent or reply type, which the checker judges; or a std package's type,
+    /// `core.Run`, `fs.Error` or `claude.Reply`, refused as a signature or field type
     /// only when it is `core.Scope`. A std type the file does not import, and the old
-    /// spellings `afkd.Run` and `Process_Result`, are staged; the retired `afkd.Result`
-    /// names its replacement.
+    /// spellings `afkd.Run`, `Process_Result` and `core.Claude_Reply`, are staged; the
+    /// retired `afkd.Result`, `core.Agent` and `core.Reply` name their replacements.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         if self.struct_named(file, name).is_some() || self.enum_named(file, name).is_some() {
@@ -1552,7 +1553,7 @@ impl<'p> Resolver<'p, '_> {
                     None => {
                         "the types are int, float, bool, string, duration, list[T], map[T], an \
                              enum or struct of this package or an imported one, and qualified \
-                             types: a std package's types such as core.Agent and fs.Error, and a \
+                             types: a std package's types such as claude.Agent and fs.Error, and a \
                              plugin's handle types such as kanban.Card"
                             .to_string()
                     }
@@ -1651,7 +1652,10 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_stmt(&mut self, w: &mut Walk<'p>, stmt: &'p Stmt) {
         match &stmt.kind {
-            StmtKind::Let { name, value } => {
+            StmtKind::Let { name, ty, value } => {
+                if let Some(ty) = ty {
+                    self.walk_type(w.file, ty, TypeUse::Signature);
+                }
                 self.walk_expr(w, value, VALUE);
                 self.declare(w, name, Role::Local);
             }
@@ -2205,27 +2209,33 @@ impl<'p> Resolver<'p, '_> {
         None
     }
 
-    /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §13, §16.3): a
-    /// compiled-in agent kind, a service kind of a std package (staged when the file does
-    /// not import it), or a provider plugin this file imports, whose kinds the checker
-    /// looks up in the plugin's schema.
+    /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §13, §16.3): an agent
+    /// kind of a `vendor` package or a service kind of a `core` one (staged when the file
+    /// does not import it), or a provider plugin this file imports, whose kinds the
+    /// checker looks up in the plugin's schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {
         let first = kind.segments[0].name.as_str();
         let names = &self.names[&file];
+        let plugin = names.plugins.contains_key(first);
         let (compiled, is_compiled): (&[&str], bool) = match def {
-            DefKind::Agent => (&AGENT_KINDS, AGENT_KINDS.contains(&first)),
-            DefKind::Service => {
-                let plugin = names.plugins.contains_key(first);
-                match names.std.service_kind(first, plugin) {
-                    Some((_, staged)) if kind.segments.len() == 1 => {
-                        if let Some(staged) = staged {
-                            self.stage(file, kind.span, staged);
-                        }
-                        return;
+            DefKind::Agent => match names.std.agent_kind(first, plugin) {
+                Some((_, staged)) if kind.segments.len() == 1 => {
+                    if let Some(staged) = staged {
+                        self.stage(file, kind.span, staged);
                     }
-                    found => (&TRIGGER_KINDS, found.is_some()),
+                    return;
                 }
-            }
+                found => (&AGENT_KINDS, found.is_some()),
+            },
+            DefKind::Service => match names.std.service_kind(first, plugin) {
+                Some((_, staged)) if kind.segments.len() == 1 => {
+                    if let Some(staged) = staged {
+                        self.stage(file, kind.span, staged);
+                    }
+                    return;
+                }
+                found => (&TRIGGER_KINDS, found.is_some()),
+            },
             DefKind::Queue | DefKind::Sandbox => return,
         };
         if is_compiled && kind.segments.len() == 1 {

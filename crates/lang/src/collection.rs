@@ -1,32 +1,36 @@
-//! The core collection (lang-v2 §3.4, §14): the std packages afkd ships, which a file
-//! imports by path as it imports a config package or a plugin, `import "core"` and
-//! `import "core:fs"`. Beyond the keywords and the prelude nothing is ambient, and no
-//! std name is reserved.
+//! The std collections (lang-v2 §3.4, §14): `core`, the packages afkd ships, and
+//! `vendor`, its compiled-in agent kinds. A file imports a std package by path as it
+//! imports a config package or a plugin, `import "core"`, `import "core:fs"` and
+//! `import "vendor:claude"`. Beyond the keywords and the prelude nothing is ambient,
+//! and no std name is reserved.
 //!
-//! [`PACKAGES`] is the collection. Each package binds one name in the file that imports
-//! it, its default or the import's `as` name, except `core:schedule`, whose five kinds
-//! are written bare. A file's [`StdBindings`] are the std imports it made. The resolver
-//! and the checker read every std name through the same three lookups here, a value's
-//! namespace ([`StdBindings::value_target`]), a service kind
-//! ([`StdBindings::service_kind`]) and a named type ([`StdBindings::std_type`]), so the
-//! two cannot disagree.
+//! [`PACKAGES`] is both collections. Each package binds one name in the file that
+//! imports it, its default or the import's `as` name, except `core:schedule`, whose five
+//! kinds are written bare. A file's [`StdBindings`] are the std imports it made. The
+//! resolver and the checker read every std name through the same four lookups here, a
+//! value's namespace ([`StdBindings::value_target`]), a service kind
+//! ([`StdBindings::service_kind`]), an agent kind ([`StdBindings::agent_kind`]) and a
+//! named type ([`StdBindings::std_type`]), so the two cannot disagree.
 //!
 //! **Staging.** While configs move to the imports, a std name a file uses without its
 //! import still resolves as it did when it was ambient, and the lookup says so with a
 //! [`Staged`], which the resolver reports as one warning per missing import
 //! ([`staging_warning`]). The old spellings resolve the same way: `afkd.Run` is
-//! `core.Run`, the bare `Process_Result` is `core.Process_Result` and
-//! `afkd.Webhook_Request` is `webhook.Request`. A name the file imports under another
-//! name has no fallback: `import "core:fs" as std_fs` leaves `fs` unknown.
+//! `core.Run`, the bare `Process_Result` is `core.Process_Result`,
+//! `afkd.Webhook_Request` is `webhook.Request` and `core.Claude_Reply` is `claude.Reply`.
+//! A name the file imports under another name has no fallback: `import "core:fs" as
+//! std_fs` leaves `fs` unknown. The retired `core.Agent` and `core.Reply` are not staged:
+//! every agent and reply type names its kind.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::diag::{Diagnostic, LabelKind, Severity, Span};
 use crate::suggest::nearest;
-use crate::types::{ErrorOf, Type};
+use crate::types::{AgentKind, ErrorOf, Type, AGENT_TYPES};
 
-/// The collection a std import path names: `core`, or `core:<package>`.
-pub const COLLECTION: &str = "core";
+/// The std collections, by the name an import path starts with: `core`, `core:fs`,
+/// `vendor:claude`.
+pub const COLLECTIONS: [&str; 2] = ["core", "vendor"];
 
 /// One std package.
 #[derive(Debug, PartialEq, Eq)]
@@ -38,6 +42,8 @@ pub struct StdPackage {
     pub binds: Option<&'static str>,
     /// The service kinds it provides (§13).
     pub kinds: &'static [&'static str],
+    /// The agent kind it provides (§9.2): a `vendor` package's.
+    pub agent: Option<&'static str>,
     /// The types it declares, written `<name>.<Type>`.
     pub types: &'static [&'static str],
     /// Whether code reads functions or values off its name (§14): a namespace that was
@@ -45,12 +51,13 @@ pub struct StdPackage {
     namespace: bool,
 }
 
-/// The core collection, `core` first.
-pub const PACKAGES: [StdPackage; 8] = [
+/// The std collections, `core` first, then `vendor`.
+pub const PACKAGES: [StdPackage; 10] = [
     StdPackage {
         path: "core",
         binds: Some("core"),
         kinds: &[],
+        agent: None,
         types: &crate::types::CORE_TYPES,
         namespace: false,
     },
@@ -58,6 +65,7 @@ pub const PACKAGES: [StdPackage; 8] = [
         path: "core:fs",
         binds: Some("fs"),
         kinds: &[],
+        agent: None,
         types: &["Error"],
         namespace: true,
     },
@@ -65,6 +73,7 @@ pub const PACKAGES: [StdPackage; 8] = [
         path: "core:git",
         binds: Some("git"),
         kinds: &[],
+        agent: None,
         types: &["Error"],
         namespace: true,
     },
@@ -72,6 +81,7 @@ pub const PACKAGES: [StdPackage; 8] = [
         path: "core:env",
         binds: Some("env"),
         kinds: &[],
+        agent: None,
         types: &[],
         namespace: true,
     },
@@ -79,6 +89,7 @@ pub const PACKAGES: [StdPackage; 8] = [
         path: "core:daemon",
         binds: Some("daemon"),
         kinds: &[],
+        agent: None,
         types: &["Error"],
         namespace: true,
     },
@@ -86,6 +97,7 @@ pub const PACKAGES: [StdPackage; 8] = [
         path: "core:schedule",
         binds: None,
         kinds: &["interval", "daily", "hourly", "monthly", "manual"],
+        agent: None,
         types: &[],
         namespace: false,
     },
@@ -93,6 +105,7 @@ pub const PACKAGES: [StdPackage; 8] = [
         path: "core:fswatch",
         binds: Some("fswatch"),
         kinds: &["fswatch"],
+        agent: None,
         types: &[],
         namespace: false,
     },
@@ -100,7 +113,24 @@ pub const PACKAGES: [StdPackage; 8] = [
         path: "core:webhook",
         binds: Some("webhook"),
         kinds: &["webhook"],
+        agent: None,
         types: &["Request"],
+        namespace: false,
+    },
+    StdPackage {
+        path: "vendor:claude",
+        binds: Some("claude"),
+        kinds: &[],
+        agent: Some("claude"),
+        types: &AGENT_TYPES,
+        namespace: false,
+    },
+    StdPackage {
+        path: "vendor:codex",
+        binds: Some("codex"),
+        kinds: &[],
+        agent: Some("codex"),
+        types: &AGENT_TYPES,
         namespace: false,
     },
 ];
@@ -125,13 +155,18 @@ fn of_kind(kind: &str) -> Option<&'static StdPackage> {
     PACKAGES.iter().find(|p| p.kinds.contains(&kind))
 }
 
-/// The names the std imports bind by default, in the collection's order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `fswatch`, `webhook`.
+/// The std package that provides agent kind `kind`.
+fn of_agent(kind: &str) -> Option<&'static StdPackage> {
+    PACKAGES.iter().find(|p| p.agent == Some(kind))
+}
+
+/// The names the std imports bind by default, in the collections' order: `core`, `fs`,
+/// `git`, `env`, `daemon`, `fswatch`, `webhook`, `claude`, `codex`.
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().filter_map(|p| p.binds).collect()
 }
 
-/// Every std import path, in the collection's order.
+/// Every std import path, in the collections' order.
 pub fn paths() -> Vec<&'static str> {
     PACKAGES.iter().map(|p| p.path).collect()
 }
@@ -139,35 +174,48 @@ pub fn paths() -> Vec<&'static str> {
 /// Whether an import path names a std package rather than a config package: `core`,
 /// or any path with a `:`, which a directory's never has.
 pub(crate) fn is_std_path(path: &str) -> bool {
-    path == COLLECTION || path.contains(':')
+    path == COLLECTIONS[0] || path.contains(':')
 }
 
 /// The std package import path `path` names, or the error at `span` saying why it names
-/// none: an unknown collection, or no such package in `core`.
+/// none: an unknown collection, or no such package in its collection.
 pub(crate) fn find(path: &str, span: Span) -> Result<&'static StdPackage, Diagnostic> {
     if let Some(package) = package(path) {
         return Ok(package);
     }
     let collection = path.split(':').next().unwrap_or(path);
-    if collection != COLLECTION {
+    if !COLLECTIONS.contains(&collection) {
         return Err(
-            Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(format!(
-                "std packages come from {COLLECTION}, as in import \"core:fs\""
-            )),
+            Diagnostic::error(span, format!("unknown collection \"{collection}\"")).hint(
+                "std packages come from core, as in import \"core:fs\", and agent kinds from \
+                 vendor, as in import \"vendor:claude\"",
+            ),
         );
     }
-    let all = paths();
-    let diagnostic = Diagnostic::error(span, format!("unknown std package \"{path}\""));
+    let all: Vec<&str> = paths()
+        .into_iter()
+        .filter(|p| p.split(':').next() == Some(collection))
+        .collect();
+    let (what, listed) = match collection {
+        "vendor" => ("vendor package", "the vendor packages are"),
+        _ => ("std package", "the core packages are"),
+    };
+    let diagnostic = Diagnostic::error(span, format!("unknown {what} \"{path}\""));
     let diagnostic = match nearest(path, &all) {
         Some(near) => diagnostic.hint(format!("did you mean import \"{near}\"?")),
         None => diagnostic.hint("import one of the packages the note lists"),
     };
-    Err(diagnostic.note(format!("the core packages are {}", all.join(", "))))
+    Err(diagnostic.note(format!("{listed} {}", all.join(", "))))
 }
 
-/// The name to suggest after `as` for a std package whose import binds `name`.
-pub(crate) fn alias_for(name: &str) -> String {
-    format!("std_{name}")
+/// The name to suggest after `as` for std package `package`: `std_fs`, and
+/// `claude_agent` for an agent kind.
+pub(crate) fn alias_for(package: &StdPackage) -> String {
+    match (package.agent, package.binds) {
+        (Some(kind), _) => format!("{kind}_agent"),
+        (None, Some(name)) => format!("std_{name}"),
+        (None, None) => format!("std_{}", package.path.rsplit(':').next().unwrap_or("")),
+    }
 }
 
 /// What a message calls the std package a value target `ns` names: a std namespace when
@@ -214,7 +262,11 @@ pub(crate) fn no_value(
 /// instead: `core declares only types, such as core.Run`.
 fn declares_only(package: &StdPackage, name: &str) -> String {
     // A package with a name binds it to its one kind.
-    let kinds = (!package.kinds.is_empty()).then(|| format!("service kind {name}"));
+    let kinds = if package.agent.is_some() {
+        Some(format!("agent kind {name}"))
+    } else {
+        (!package.kinds.is_empty()).then(|| format!("service kind {name}"))
+    };
     let types = match package.types {
         [] => None,
         [only] => Some(format!("type {name}.{only}")),
@@ -323,11 +375,34 @@ impl StdBindings {
         }
     }
 
-    /// The import path and bound name of the std package providing service kind `kind`,
-    /// when the file imports it under another name: `service(webhook)` beside
-    /// `import "core:webhook" as hook`.
+    /// The compiled-in agent kind `agent(name)` names in the file, by its canonical
+    /// name, and how it is staged: a `vendor` import bound to `name`, or the kind of
+    /// that default name when the file imports its package under no name and imports no
+    /// plugin as `name` (`plugin`), which wins over it.
+    pub(crate) fn agent_kind(
+        &self,
+        name: &str,
+        plugin: bool,
+    ) -> Option<(&'static str, Option<Staged>)> {
+        if let Some(package) = self.bound(name) {
+            return package.agent.map(|kind| (kind, None));
+        }
+        let package = of_agent(name).filter(|p| !plugin && !self.imports(p.path))?;
+        let staged = Staged::Import {
+            path: package.path,
+            what: format!("agent kind {name}"),
+        };
+        package.agent.map(|kind| (kind, Some(staged)))
+    }
+
+    /// The import path and bound name of the std package providing service or agent
+    /// kind `kind`, when the file imports it under another name: `service(webhook)`
+    /// beside `import "core:webhook" as hook`, `agent(claude)` beside
+    /// `import "vendor:claude" as claude_agent`.
     pub(crate) fn renamed_kind(&self, kind: &str) -> Option<(&'static str, &str)> {
-        let package = of_kind(kind).filter(|p| self.imports(p.path))?;
+        let package = of_kind(kind)
+            .or_else(|| of_agent(kind))
+            .filter(|p| self.imports(p.path))?;
         let bound = self.name_of(package);
         (package.binds.is_some() && bound != kind).then_some((package.path, bound))
     }
@@ -378,25 +453,19 @@ impl StdBindings {
         match segments {
             [name, ty] => {
                 if let Some(package) = self.bound(name) {
-                    return match type_of(package, ty) {
-                        Some(found) => StdType::Found(found, None),
-                        None => StdType::Unknown(types_hint(package, name, ty)),
-                    };
+                    return self.type_in(package, name, ty, None);
                 }
                 if *name == "afkd" {
                     return self.afkd_type(ty);
                 }
                 match by_name(name).filter(|p| !self.imports(p.path)) {
-                    Some(package) => match type_of(package, ty) {
-                        Some(found) => {
-                            let staged = Staged::Import {
-                                path: package.path,
-                                what: name.to_string(),
-                            };
-                            StdType::Found(found, Some(staged))
-                        }
-                        None => StdType::Unknown(types_hint(package, name, ty)),
-                    },
+                    Some(package) => {
+                        let staged = Staged::Import {
+                            path: package.path,
+                            what: name.to_string(),
+                        };
+                        self.type_in(package, name, ty, Some(staged))
+                    }
                     None => StdType::NotStd,
                 }
             }
@@ -405,9 +474,52 @@ impl StdBindings {
         }
     }
 
+    /// Type `ty` of `package`, which the file names `name`, staged as `staged`; a retired
+    /// agent type of `core` is the error or rename [`agent_type`](Self::agent_type) says.
+    fn type_in(
+        &self,
+        package: &'static StdPackage,
+        name: &str,
+        ty: &str,
+        staged: Option<Staged>,
+    ) -> StdType {
+        if package.path == "core" {
+            if let Some(found) = self.agent_type(&format!("{name}.{ty}"), ty) {
+                return found;
+            }
+        }
+        match type_of(package, ty) {
+            Some(found) => StdType::Found(found, staged),
+            None => StdType::Unknown(types_hint(package, name, ty)),
+        }
+    }
+
+    /// `old`, the `core` or `afkd` spelling of agent type `ty`, which moved to its kind's
+    /// package: `core.Claude_Reply` is `claude.Reply`; `core.Agent` and `core.Reply`,
+    /// which named no kind, are gone. `None` for any other type.
+    fn agent_type(&self, old: &str, ty: &str) -> Option<StdType> {
+        let removed = |what: &str, suffix: &str| {
+            StdType::Unknown(format!(
+                "{what}'s type names its kind: claude.{suffix} from import \"vendor:claude\", \
+                 codex.{suffix} from import \"vendor:codex\", or a plugin worker kind's \
+                 <leaf>.{suffix}"
+            ))
+        };
+        Some(match ty {
+            "Agent" => removed("an agent", "Agent"),
+            "Reply" => removed("a reply", "Reply"),
+            "Claude_Reply" => self.renamed(old, known("vendor:claude"), "Reply"),
+            "Codex_Reply" => self.renamed(old, known("vendor:codex"), "Reply"),
+            _ => return None,
+        })
+    }
+
     /// `afkd.<ty>`, the old spelling of a `core` type or of `webhook.Request`.
     fn afkd_type(&self, ty: &str) -> StdType {
         let old = format!("afkd.{ty}");
+        if let Some(found) = self.agent_type(&old, ty) {
+            return found;
+        }
         match ty {
             "Result" => StdType::Unknown(
                 "a call that can fail returns its package's error, nil when it worked: \
@@ -446,6 +558,12 @@ fn kind_in(package: &'static StdPackage, name: &str) -> &'static str {
 fn type_of(package: &StdPackage, ty: &str) -> Option<Type> {
     if !package.types.contains(&ty) {
         return None;
+    }
+    if let Some(kind) = package.agent {
+        return match ty {
+            "Agent" => Some(Type::Agent(AgentKind::Vendor(kind))),
+            _ => Some(Type::Reply(AgentKind::Vendor(kind))),
+        };
     }
     match package.path {
         "core" => Type::core(ty),
@@ -528,9 +646,10 @@ pub(crate) enum StagedKey {
     Renamed(String),
 }
 
-/// What every staging warning notes, and [`needs_std_import`] looks for.
+/// What every staging warning notes, and [`needs_std_import`] looks for: of either
+/// collection, `core` or `vendor`.
 const STAGING_NOTE: &str =
-    "a name from the core collection needs its import in each file that uses it";
+    "a name from a std collection needs its import in each file that uses it";
 
 /// The warning for `staged`, first used at `span`.
 pub(crate) fn staging_warning(span: Span, staged: &Staged) -> Diagnostic {
@@ -569,7 +688,7 @@ pub fn needs_std_import(diagnostic: &Diagnostic) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::CORE_TYPES;
+    use crate::types::{AgentKind, CORE_TYPES};
 
     fn bindings(imports: &[(&'static str, &str)]) -> StdBindings {
         let mut std = StdBindings::default();
@@ -594,12 +713,20 @@ mod tests {
                 "core:daemon",
                 "core:schedule",
                 "core:fswatch",
-                "core:webhook"
+                "core:webhook",
+                "vendor:claude",
+                "vendor:codex"
             ]
         );
         assert_eq!(
             std_names(),
-            ["core", "fs", "git", "env", "daemon", "fswatch", "webhook"]
+            ["core", "fs", "git", "env", "daemon", "fswatch", "webhook", "claude", "codex"]
+        );
+        let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
+        assert_eq!(
+            agents,
+            crate::schema::AGENT_KINDS,
+            "every compiled agent kind has one vendor package"
         );
         let kinds: Vec<&str> = PACKAGES
             .iter()
@@ -627,6 +754,16 @@ mod tests {
             type_of(package("core:daemon").unwrap(), "Error").map(|t| t.to_string()),
             Some("daemon.Error".into())
         );
+        for (path, ty, shown) in [
+            ("vendor:claude", "Agent", "claude.Agent"),
+            ("vendor:claude", "Reply", "claude.Reply"),
+            ("vendor:codex", "Reply", "codex.Reply"),
+        ] {
+            assert_eq!(
+                type_of(package(path).unwrap(), ty).map(|t| t.to_string()),
+                Some(shown.into())
+            );
+        }
     }
 
     #[test]
@@ -642,8 +779,130 @@ mod tests {
         assert!(near.labels[1]
             .message
             .starts_with("the core packages are core, core:fs"));
-        let vendor = find("vendor:claude", Span::default()).unwrap_err();
-        assert_eq!(vendor.message, "unknown collection \"vendor\"");
+        assert_eq!(
+            find("vendor:codex", Span::default()).unwrap().agent,
+            Some("codex")
+        );
+        let gemini = find("vendor:gemini", Span::default()).unwrap_err();
+        assert_eq!(gemini.message, "unknown vendor package \"vendor:gemini\"");
+        assert_eq!(
+            gemini.labels[1].message,
+            "the vendor packages are vendor:claude, vendor:codex"
+        );
+        let near = find("vendor:claud", Span::default()).unwrap_err();
+        assert_eq!(
+            near.labels[0].message,
+            "did you mean import \"vendor:claude\"?"
+        );
+        let acme = find("acme:x", Span::default()).unwrap_err();
+        assert_eq!(acme.message, "unknown collection \"acme\"");
+        assert_eq!(alias_for(known("vendor:claude")), "claude_agent");
+        assert_eq!(alias_for(known("core:fs")), "std_fs");
+    }
+
+    #[test]
+    fn agent_kinds_resolve_through_their_vendor_import_or_are_staged() {
+        let none = bindings(&[]);
+        let (kind, staged) = none.agent_kind("claude", false).unwrap();
+        assert_eq!(kind, "claude");
+        assert_eq!(
+            staged.unwrap(),
+            Staged::Import {
+                path: "vendor:claude",
+                what: "agent kind claude".into()
+            }
+        );
+        assert_eq!(none.agent_kind("claude", true), None, "a plugin wins");
+        assert_eq!(none.agent_kind("gemini", false), None);
+        assert_eq!(none.agent_kind("fs", false), None, "fs is no agent kind");
+
+        let aliased = bindings(&[("vendor:claude", "claude_agent"), ("vendor:codex", "codex")]);
+        assert_eq!(
+            aliased.agent_kind("claude_agent", false),
+            Some(("claude", None))
+        );
+        assert_eq!(aliased.agent_kind("codex", true), Some(("codex", None)));
+        assert_eq!(
+            aliased.agent_kind("claude", false),
+            None,
+            "imported under another name"
+        );
+        assert_eq!(
+            aliased.renamed_kind("claude"),
+            Some(("vendor:claude", "claude_agent"))
+        );
+        assert_eq!(aliased.renamed_kind("codex"), None);
+        let reply = Type::Reply(AgentKind::Vendor("claude"));
+        assert_eq!(
+            aliased.std_type(&["claude_agent", "Reply"]),
+            StdType::Found(reply.clone(), None)
+        );
+        assert!(matches!(
+            none.std_type(&["claude", "Reply"]),
+            StdType::Found(
+                _,
+                Some(Staged::Import {
+                    path: "vendor:claude",
+                    ..
+                })
+            )
+        ));
+    }
+
+    #[test]
+    fn retired_core_agent_types_are_renamed_or_removed() {
+        let claude = Type::Reply(AgentKind::Vendor("claude"));
+        for (imports, written) in [
+            (&[][..], ["core", "Claude_Reply"]),
+            (&[("core", "core")][..], ["core", "Claude_Reply"]),
+            (&[("core", "c")][..], ["c", "Claude_Reply"]),
+            (&[][..], ["afkd", "Claude_Reply"]),
+        ] {
+            let std = bindings(imports);
+            let StdType::Found(
+                ty,
+                Some(Staged::Renamed {
+                    old,
+                    new,
+                    path,
+                    add_import,
+                }),
+            ) = std.std_type(&written)
+            else {
+                panic!("{written:?} is renamed");
+            };
+            assert_eq!(ty, claude);
+            assert_eq!(old, written.join("."));
+            assert_eq!(
+                (new.as_str(), path, add_import),
+                ("claude.Reply", "vendor:claude", true)
+            );
+        }
+        let imported = bindings(&[("vendor:codex", "cx")]);
+        let StdType::Found(
+            _,
+            Some(Staged::Renamed {
+                new, add_import, ..
+            }),
+        ) = imported.std_type(&["afkd", "Codex_Reply"])
+        else {
+            panic!("afkd.Codex_Reply is renamed");
+        };
+        assert_eq!((new.as_str(), add_import), ("cx.Reply", false));
+        for written in [
+            ["core", "Agent"],
+            ["afkd", "Agent"],
+            ["core", "Reply"],
+            ["afkd", "Reply"],
+        ] {
+            let StdType::Unknown(hint) = bindings(&[("core", "core")]).std_type(&written) else {
+                panic!("{written:?} is removed");
+            };
+            assert!(
+                hint.contains("claude.") && hint.contains("<leaf>."),
+                "{hint}"
+            );
+        }
     }
 
     #[test]

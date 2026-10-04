@@ -268,8 +268,20 @@ fn dump_stmts(block: &Block, depth: usize, out: &mut String) {
 
 fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
     match &stmt.kind {
-        StmtKind::Let { name, value } => {
+        StmtKind::Let {
+            name,
+            ty: None,
+            value,
+        } => {
             line(out, depth, &format!("{} := {}", name.name, expr(value)));
+        }
+        StmtKind::Let {
+            name,
+            ty: Some(written),
+            value,
+        } => {
+            let shown = format!("{}: {} = {}", name.name, ty(written), expr(value));
+            line(out, depth, &shown);
         }
         StmtKind::LetMany { names, value } => {
             let names: Vec<&str> = names.iter().map(|n| n.name.as_str()).collect();
@@ -966,6 +978,9 @@ pub(crate) fn assert_check(
 ///   `move_to(card, list, ~at)` with `at` `top` or `bottom`, defaulting to `top`, and
 ///   `comment(card, text)`; its one value is `me`, a string, as the real tracker's;
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
+/// - `@test/scribe`, a provider of workers only: its main kind `scribe` (a `model`
+///   string), written `agent(scribe)`, and `deep` (a `tier`, `small` or `large`), written
+///   `agent(scribe.deep)`;
 /// - `@acme/kanban`, a provider that declares nothing, whose leaf clashes with
 ///   `@test/kanban`'s;
 /// - `@examples/web_ui`, a companion with a config schema, and `@local/quiet`, one
@@ -1105,6 +1120,22 @@ impl TestSchemas {
             workers: BTreeMap::new(),
             ..PluginSchema::default()
         };
+        let worker = |key: Key| KindSchema {
+            settings: Schema::new(vec![key]),
+            claims: false,
+            ..KindSchema::default()
+        };
+        let scribe = PluginSchema {
+            main: Some("scribe".into()),
+            workers: BTreeMap::from([
+                ("scribe".into(), worker(Key::new("model", string()))),
+                (
+                    "deep".into(),
+                    worker(Key::new("tier", ValueType::words(&["small", "large"]))),
+                ),
+            ]),
+            ..PluginSchema::default()
+        };
         let web_ui = PluginSchema {
             config: Some(Schema::new(vec![
                 Key::new(
@@ -1122,6 +1153,7 @@ impl TestSchemas {
         let plugins = BTreeMap::from([
             ("@test/kanban".into(), kanban),
             ("@test/plain".into(), plain),
+            ("@test/scribe".into(), scribe),
             ("@acme/kanban".into(), PluginSchema::default()),
             ("@examples/web_ui".into(), web_ui),
             ("@local/quiet".into(), PluginSchema::default()),

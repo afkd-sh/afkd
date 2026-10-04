@@ -562,7 +562,7 @@ Wrap :: struct { result: fs.Error?, scopes: map[core.Scope] }
 daemon.afkd:7:14: error: unknown type "decimal"
 a :: proc(x: decimal) { }
              ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as core.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
 daemon.afkd:8:14: error: unknown type "strng"
 b :: proc(x: strng) { }
              ^^^^^
@@ -590,7 +590,7 @@ G :: int{ x: 1 }
 daemon.afkd:19:15: error: unknown type "decimal"
   on_run(run: decimal) { }
               ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as core.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
 daemon.afkd:15:6: error: a core.Run cannot be built from a literal
 H :: core.Run{ id: "r-1" }
      ^^^^^^^^^^^^^^^^^^^^^

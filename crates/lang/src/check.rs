@@ -28,7 +28,12 @@
 //!   reported with its `.word` spelling, and one for any other parameter as an unknown
 //!   name.
 //!   A withable and a plugin's values are known but stay open (`Unknown`), and a plugin
-//!   agent's reply has typed core fields only. A member or handle type the schema does
+//!   agent's reply has typed core fields only.
+//! - **An agent's type is its kind's** (§9.3): an agent definition, and every local,
+//!   parameter or item that holds it, is its kind's `<kind>.Agent`, and a send to it is
+//!   its kind's reply, so agents of two kinds share no type.
+//! - **A typed local** (§7.2), `name: T = value`, is checked as a parameter's default
+//!   is: its value must fit `T`, and the local has type `T`. A member or handle type the schema does
 //!   not declare is an error; a plugin with no schema stays open, its import reported.
 //! - **Arguments bind by kind** (§6.6, §8.1): a parameter without `~` only
 //!   positionally, defaulted or not, and one with `~` only by name.
@@ -51,10 +56,13 @@
 //!   are part of no run. That is judged where the call is written: a proc can hold a run
 //!   only when it was given one.
 //! - **Qualified types** are a std package's types, `core.Run`, `core.Outcome`,
-//!   `core.Process_Result` and `webhook.Request`, under the name the file imports the
-//!   package as ([`collection`](crate::collection)); a package's error type (`fs.Error`,
-//!   `git.Error`, `daemon.Error`, and `<leaf>.Error` for every imported provider plugin);
-//!   and a provider plugin's handle types, `kanban.Card`, whose fields are `id` and
+//!   `core.Process_Result`, `webhook.Request`, `claude.Agent` and `claude.Reply`, under
+//!   the name the file imports the package as ([`collection`](crate::collection)); a
+//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, and `<leaf>.Error` for
+//!   every imported provider plugin); each worker kind's agent and reply type of a
+//!   provider plugin, `<leaf>.Agent` and `<leaf>.Reply` for its main kind and
+//!   `<leaf>.Fast_Agent` and `<leaf>.Fast_Reply` for a kind `fast` (§9.3); and a provider
+//!   plugin's handle types, `kanban.Card`, whose fields are `id` and
 //!   `key`, strings, and the ones its manifest declares. A handle type the manifest does
 //!   not declare is reported, and open.
 //! - **Structs (§5.8)** are nominal: a literal sets every field of its type once, each to
@@ -94,6 +102,7 @@ use crate::ast::{
 use crate::collection::{self, StdType};
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
+use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::resolve::{
@@ -101,13 +110,14 @@ use crate::resolve::{
     PRELUDE,
 };
 use crate::schema::{
-    or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
+    or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
 };
 use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
-    builtin_field, kind_text, reply_field, show_types, with_article as a, EnumType, ErrorOf,
-    ParamTy, Presence, ReplyField, SigParam, Signature, Type, REPLY_FIELDS,
+    builtin_field, kind_text, reply_field, show_types, with_article as a, worker_type, AgentKind,
+    EnumType, ErrorOf, ParamTy, Presence, ReplyField, SigParam, Signature, Type, AGENT_TYPES,
+    REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -1020,7 +1030,7 @@ impl<'a> Checker<'a> {
             DeclValue::Const(_) => self.const_type(decl),
             // Not known at load, which the evaluator reports.
             DeclValue::Def(_) | DeclValue::Proc(_) if sc.site == Site::LoadTime => Type::Unknown,
-            DeclValue::Def(def) => def_type(def),
+            DeclValue::Def(def) => self.def_type(decl, def),
             DeclValue::Proc(_) => {
                 let shown = self.text(sc.file, span);
                 self.push(
@@ -1063,7 +1073,7 @@ impl<'a> Checker<'a> {
             }
             let ty = match &decl.value {
                 DeclValue::Const(_) => self.const_type(decl),
-                DeclValue::Def(def) if sc.site != Site::LoadTime => def_type(def),
+                DeclValue::Def(def) if sc.site != Site::LoadTime => self.def_type(decl, def),
                 _ => return Type::Unknown,
             };
             common = match common {
@@ -1075,6 +1085,51 @@ impl<'a> Checker<'a> {
             };
         }
         common.unwrap_or(Type::Unknown)
+    }
+
+    /// The type of definition `def` of `decl` (§5.1). An agent's names its kind, read in
+    /// the file that declares it; one whose kind is not known, which is reported, is
+    /// `Unknown`.
+    fn def_type(&self, decl: &'a ast::Decl, def: &Definition) -> Type {
+        match def.kind {
+            DefKind::Queue => Type::Queue,
+            DefKind::Sandbox => Type::Sandbox,
+            DefKind::Service => Type::Service,
+            DefKind::Agent => self
+                .agent_kind(decl, def)
+                .map_or(Type::Unknown, Type::Agent),
+        }
+    }
+
+    /// The kind of agent definition `def` of `decl`, when it is known.
+    fn agent_kind(&self, decl: &'a ast::Decl, def: &Definition) -> Option<AgentKind> {
+        let file = self.sites.get(&key(decl))?.file;
+        let written = def.arg.as_ref()?;
+        let found = find_kind(
+            self.resolved,
+            self.opts.schemas,
+            file,
+            DefKind::Agent,
+            written,
+        )
+        .ok()?;
+        Some(match found.kind {
+            ir::Kind::Builtin(kind) => {
+                AgentKind::Vendor(AGENT_KINDS.into_iter().find(|k| *k == kind)?)
+            }
+            ir::Kind::Plugin { install, kind } => {
+                let main = self
+                    .opts
+                    .schemas
+                    .plugin(&install)
+                    .is_some_and(|schema| schema.main.as_deref() == Some(kind.as_str()));
+                AgentKind::Plugin {
+                    install,
+                    kind,
+                    main,
+                }
+            }
+        })
     }
 
     /// The types a `for` with `head` binds, in `head.binds` order. A template head's
@@ -1305,16 +1360,23 @@ impl<'a> Checker<'a> {
                 return Type::Unknown;
             }
             if let Some(p) = scope.plugins.get(&first.name) {
+                let worker = || {
+                    let schema = self.opts.schemas.plugin(&p.install)?;
+                    worker_types(&p.install, schema)
+                        .into_iter()
+                        .find(|(name, _)| *name == ty.name)
+                        .map(|(_, ty)| ty)
+                };
                 return match p.shape {
                     Some(PluginShape::Provider) if ty.name == "Error" => {
                         Type::Error(ErrorOf::Plugin {
                             install: p.install.clone(),
                         })
                     }
-                    Some(PluginShape::Provider) => Type::Handle {
+                    Some(PluginShape::Provider) => worker().unwrap_or_else(|| Type::Handle {
                         install: p.install.clone(),
                         name: ty.name.clone(),
-                    },
+                    }),
                     _ => Type::Unknown,
                 };
             }
@@ -1439,11 +1501,25 @@ impl<'a> Checker<'a> {
 
     fn stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a Stmt) {
         match &stmt.kind {
-            StmtKind::Let { name, value } if is_nil(value) => {
+            StmtKind::Let {
+                name,
+                ty: Some(ty),
+                value,
+            } => {
+                self.plugin_types(sc.file, ty);
+                let declared = self.written_type(sc.file, ty);
+                let why = Why::Declared {
+                    what: format!("local {}", name.name),
+                    at: (sc.file, ty.span),
+                };
+                self.expect(sc, value, &declared, VALUE, why);
+                self.declare(sc, name, declared);
+            }
+            StmtKind::Let { name, value, .. } if is_nil(value) => {
                 self.untyped_nil(sc, name, strip_parens(value).span);
                 self.declare(sc, name, Type::Unknown);
             }
-            StmtKind::Let { name, value } => {
+            StmtKind::Let { name, value, .. } => {
                 let ty = self.expr(sc, value, None, VALUE);
                 self.declare(sc, name, ty);
             }
@@ -1549,15 +1625,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Declares local `name` of `ty`, an agent's kind dropped: only a send straight to
-    /// the definition returns its kind's reply (§9.3).
+    /// Declares local `name` of `ty`.
     fn declare(&mut self, sc: &mut Scope<'a>, name: &'a Ident, ty: Type) {
         if name.name == "_" {
             return;
         }
         let local = Local {
             name: &name.name,
-            ty: ty.unkinded(),
+            ty,
             branch: sc.branch,
             span: name.span,
             loop_var: false,
@@ -3376,21 +3451,14 @@ impl<'a> Checker<'a> {
             | Type::Run
             | Type::Outcome
             | Type::WebhookRequest => builtin_field(ty, field).unwrap_or((None, &[])),
-            Type::Reply(kind) => match reply_field(kind.as_deref(), field) {
+            Type::Reply(kind) => match reply_field(kind, field) {
                 ReplyField::Found(ty) => (Some(ty), &[]),
                 ReplyField::Open => return (Type::Unknown, false),
                 ReplyField::NotForKind(owners) => {
-                    let mut diag =
+                    let diag =
                         Diagnostic::error(name.span, format!("{ty} has no field \"{field}\""))
-                            .note(format!("{field} is a field of {owners}"));
-                    diag = match kind {
-                        None => diag.hint(
-                            "only a send straight to a declared agent returns its kind's reply; \
-                             a send through a parameter or local returns core.Reply, which has \
-                             only ok, text, duration and error (no subtyping)",
-                        ),
-                        Some(_) => diag.hint(format!("read it from a {owners}")),
-                    };
+                            .note(format!("{field} is a field of {owners}"))
+                            .hint(format!("read it from a {owners}"));
                     self.push(sc.file, diag);
                     return (Type::Unknown, false);
                 }
@@ -3869,21 +3937,45 @@ impl<'a> Checker<'a> {
                 else {
                     return;
                 };
-                // afkd provides every provider's error type (§16.3).
-                if handle.name == "Error" || schema.handles.contains_key(&handle.name) {
+                // afkd provides every provider's error type (§16.3), and each of its
+                // worker kinds' agent and reply types (§9.3).
+                let workers: Vec<String> = worker_types(install, schema)
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
+                if handle.name == "Error"
+                    || schema.handles.contains_key(&handle.name)
+                    || workers.contains(&handle.name)
+                {
                     return;
                 }
-                let names: Vec<&str> = schema.handles.keys().map(String::as_str).collect();
+                let names: Vec<&str> = schema
+                    .handles
+                    .keys()
+                    .chain(&workers)
+                    .map(String::as_str)
+                    .collect();
+                let written = |names: &mut dyn Iterator<Item = &String>| -> Vec<String> {
+                    names.map(|n| format!("{leaf}.{n}")).collect()
+                };
+                let handles = written(&mut schema.handles.keys());
+                let agents = written(&mut workers.iter());
                 let hint = match nearest(&handle.name, &names) {
                     Some(near) => format!("did you mean \"{leaf}.{near}\"?"),
                     None if names.is_empty() => {
                         format!("plugin {install} declares no handle types")
                     }
-                    None => {
-                        let written: Vec<String> =
-                            names.iter().map(|n| format!("{leaf}.{n}")).collect();
-                        format!("its handle types are {}", or_list(&written))
+                    None if agents.is_empty() => {
+                        format!("its handle types are {}", or_list(&handles))
                     }
+                    None if handles.is_empty() => {
+                        format!("its worker kinds' types are {}", or_list(&agents))
+                    }
+                    None => format!(
+                        "its handle types are {}, and its worker kinds' types {}",
+                        or_list(&handles),
+                        or_list(&agents)
+                    ),
                 };
                 self.push(
                     file,
@@ -4416,7 +4508,7 @@ impl<'a> Checker<'a> {
                     sc.file,
                     Diagnostic::error(
                         agent.span,
-                        format!("only a core.Agent can be sent to, found {other}"),
+                        format!("only an agent can be sent to, found {other}"),
                     )
                     .hint(hint),
                 );
@@ -4535,14 +4627,27 @@ fn lexes_as(text: &str, ty: &Type) -> bool {
         )
 }
 
-/// A definition's type (§5.1).
-fn def_type(def: &Definition) -> Type {
-    match def.kind {
-        DefKind::Queue => Type::Queue,
-        DefKind::Sandbox => Type::Sandbox,
-        DefKind::Service => Type::Service,
-        DefKind::Agent => Type::Agent(def.arg.as_ref().map(kind_text)),
+/// The agent and reply types of the worker kinds of plugin `install` (§9.3), each with
+/// the name a file writes after the plugin's name: `Agent` and `Reply` for its main
+/// kind, `Fast_Agent` and `Fast_Reply` for a kind `fast`.
+fn worker_types(install: &str, schema: &PluginSchema) -> Vec<(String, Type)> {
+    let mut types = Vec::new();
+    for kind in schema.workers.keys() {
+        let main = schema.main.as_deref() == Some(kind.as_str());
+        let agent = AgentKind::Plugin {
+            install: install.to_string(),
+            kind: kind.clone(),
+            main,
+        };
+        for suffix in AGENT_TYPES {
+            let ty = match suffix {
+                "Agent" => Type::Agent(agent.clone()),
+                _ => Type::Reply(agent.clone()),
+            };
+            types.push((worker_type(kind, main, suffix), ty));
+        }
     }
+    types
 }
 
 /// The types a `for` over a value of type `ty` binds to its `n` names (§7.5), or
@@ -4573,9 +4678,8 @@ fn param_local(name: &Ident, ty: Type) -> Local<'_> {
     }
 }
 
-/// A `for` head's names as loop variables of `types`, at `branch`, an agent's kind
-/// dropped as [`Checker::declare`] drops it; `_` binds nothing. A template `for`'s are
-/// known at load.
+/// A `for` head's names as loop variables of `types`, at `branch`; `_` binds nothing.
+/// A template `for`'s are known at load.
 fn bind_locals<'a>(
     head: &'a ForHead,
     types: Vec<Type>,
@@ -4588,7 +4692,7 @@ fn bind_locals<'a>(
         .filter(|(bind, _)| bind.name != "_")
         .map(|(bind, ty)| Local {
             name: &bind.name,
-            ty: ty.unkinded(),
+            ty,
             branch,
             span: bind.span,
             loop_var: true,

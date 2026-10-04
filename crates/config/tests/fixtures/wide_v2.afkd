@@ -5,6 +5,8 @@ import "core"
 import "core:fswatch"
 import "core:schedule"
 import "core:webhook"
+import "vendor:claude"
+import "vendor:codex"
 
 NIGHTLY_LABEL :: "nightly · 夜"
 

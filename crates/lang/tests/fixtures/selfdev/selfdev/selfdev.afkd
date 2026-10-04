@@ -5,6 +5,7 @@ import "core"
 import "core:env"
 import "core:fs"
 import "core:git"
+import "vendor:claude"
 import "shared"
 import "@test/kanban"
 

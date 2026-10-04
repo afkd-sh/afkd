@@ -15,7 +15,8 @@
 //!   that spans lines ends every item with `,`, and a list on one line ends without
 //!   one. Empty lists are exempt.
 //! - **Settings bodies (§4.3)** are read without the schema. After `key {`, a map
-//!   entry (`IDENT :` or `STRING :`) makes the braces a map literal, and `IDENT` then
+//!   entry (`IDENT :` or `STRING :`, but not a typed local) makes the braces a map
+//!   literal, and `IDENT` then
 //!   a value on the same line (a name, literal, `{`, `-` or `!`) makes them a nested
 //!   body. `IDENT [` looks past the matching `]`: a `(`, `.`, `[`, `<-` or assignment
 //!   there makes a statement through an index (`build[repo]()`), anything else a
@@ -28,19 +29,22 @@
 //!   parentheses reads as a code block, which the checker reports with the kind's
 //!   parameters.
 //! - **Struct literals (§5.8).** After a name or a dotted name, a `{` on the same line
-//!   starts a literal when the first thing inside it is `IDENT :`, which no block, body
-//!   or statement starts with, or when it is `}` and the `{` touches the name
-//!   (`Repo{}`, so an empty literal reports its missing fields). Anything else keeps its
-//!   meaning, so `if ok {`, `for r in repos {` and `if r == Repo{ path: p } {` need no
-//!   parentheses.
+//!   starts a literal when the first thing inside it is `IDENT :` that is not a typed
+//!   local, or when it is `}` and the `{` touches the name (`Repo{}`, so an empty
+//!   literal reports its missing fields). Anything else keeps its meaning, so `if ok {`,
+//!   `for r in repos {` and `if r == Repo{ path: p } {` need no parentheses.
+//! - **Typed locals (§7.2).** `name: T = value` declares a local of type `T`. Inside
+//!   braces, an `IDENT :` whose line reaches an `=` outside any brackets, before a `,`,
+//!   `;` or `}`, is one, so the braces are a block: no map entry or struct field holds a
+//!   bare `=`. `name: T` with no value is an error, and only a plain name takes a type.
 //! - **Enums (§5.2).** `Name :: enum { a, b }` declares one, its members read as a
 //!   struct's fields are, and an empty one is reported. A `.` where an operand starts,
 //!   followed by a name touching it, is an enum value whose type its context gives:
 //!   `.staging`.
 //! - **Type names.** A bare word in a type position other than a primitive, `list` and
 //!   `map` is a named type (a struct or an enum) for the resolver to judge; only the
-//!   lowercase spellings of built-in types (`agent`, `result`, …) are reported here,
-//!   with their `core.` spelling. A set of strings, `"a" | "b"`, is read and reported
+//!   lowercase spellings of built-in types (`agent`, `sandbox`, …) are reported here,
+//!   with their `core.` spelling, or their kind's for an agent or a reply. A set of strings, `"a" | "b"`, is read and reported
 //!   with the enum to declare in its place. A `?` after a type makes it optional (`T?`);
 //!   a second one, or `??` right after a type, is one error and the type still reads as
 //!   `T?`. A `?` anywhere else is reported with the `??` and `T?` it may have meant.
@@ -1168,12 +1172,7 @@ impl<'s> Parser<'s> {
                         }
                     }
                     _ => match lowercase_builtin(&word) {
-                        Some(builtin) => {
-                            let mut hint =
-                                format!("built-in types live in core: write `{builtin}`");
-                            if word == "agent" {
-                                hint.push_str("; an agent's kind is not part of its type");
-                            }
+                        Some(hint) => {
                             self.diags.push(
                                 Diagnostic::error(span, format!("unknown type `{word}`"))
                                     .hint(hint),
@@ -1407,7 +1406,8 @@ impl<'s> Parser<'s> {
         let first = &self.tokens[i].kind;
         let second = self.tokens.get(i + 1).map(|t| &t.kind);
         let (is_map, is_body) = match (first, second) {
-            (TokenKind::Ident(_) | TokenKind::Str(_), Some(TokenKind::Colon)) => (true, false),
+            (TokenKind::Ident(_), Some(TokenKind::Colon)) => (!self.typed_local_at(i), false),
+            (TokenKind::Str(_), Some(TokenKind::Colon)) => (true, false),
             (TokenKind::Ident(_), Some(TokenKind::LBracket)) => (
                 false,
                 !self.after_brackets(i + 1).is_some_and(continues_statement),
@@ -1587,11 +1587,14 @@ impl<'s> Parser<'s> {
         Ok(Stmt::new(kind, self.since(start)))
     }
 
-    /// An expression statement, `:=`, an assignment or a destructuring.
+    /// An expression statement, `:=`, a typed local, an assignment or a destructuring.
     fn expr_stmt(&mut self) -> PResult<StmtKind> {
         let target = self.expr()?;
         if self.at(&TokenKind::Comma) {
             return self.destructure(target);
+        }
+        if let (ExprKind::Name(_), TokenKind::Colon) = (&target.kind, self.peek_kind()) {
+            return self.typed_local(target);
         }
         let op = match self.peek_kind() {
             TokenKind::ColonEq => None,
@@ -1608,6 +1611,7 @@ impl<'s> Parser<'s> {
         match op {
             None => Ok(StmtKind::Let {
                 name: self.plain_name(target)?,
+                ty: None,
                 value,
             }),
             Some(op) => Ok(StmtKind::Assign {
@@ -1616,6 +1620,55 @@ impl<'s> Parser<'s> {
                 value,
             }),
         }
+    }
+
+    /// `name: T = value` (§7.2), at the `:` after `target`, a plain name.
+    fn typed_local(&mut self, target: Expr) -> PResult<StmtKind> {
+        let name = self.plain_name(target)?;
+        self.bump();
+        let ty = self.ty(Some(&name.name))?;
+        if self.eat(&TokenKind::Eq).is_none() {
+            let hint = "a local needs a value: write `name: T = value`";
+            return Err(self.expected_hint("`=` and the local's value", hint.to_string()));
+        }
+        let value = self.assigned()?;
+        Ok(StmtKind::Let {
+            name,
+            ty: Some(ty),
+            value,
+        })
+    }
+
+    /// Whether `IDENT :` at token `i` starts a typed local, `name: T = value`, rather
+    /// than a map entry or a struct field: an `=` follows on its line, outside any
+    /// brackets, before a `,`, `;` or `}` (see the module docs).
+    fn typed_local_at(&self, i: usize) -> bool {
+        if self.tokens.get(i + 1).map(|t| &t.kind) != Some(&TokenKind::Colon) {
+            return false;
+        }
+        let mut depth = 0usize;
+        for token in &self.tokens[i + 2..] {
+            match &token.kind {
+                TokenKind::LParen | TokenKind::LBracket | TokenKind::LBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace if depth > 0 => {
+                    depth -= 1;
+                }
+                TokenKind::Eq if depth == 0 => return true,
+                TokenKind::Eof => return false,
+                TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::RBrace
+                | TokenKind::Comma
+                | TokenKind::Semi
+                | TokenKind::Newline
+                    if depth == 0 =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `a, b := value` or `a, b = value` (§7.2, §7.3), at the `,` after the first
@@ -1868,6 +1921,7 @@ impl<'s> Parser<'s> {
                 value,
             }) => Some(StmtKind::Let {
                 name: Ident { name, span },
+                ty: None,
                 value,
             }),
             _ => None,
@@ -2117,7 +2171,7 @@ impl<'s> Parser<'s> {
             &self.tokens[i].kind,
             self.tokens.get(i + 1).map(|t| &t.kind),
         ) {
-            (TokenKind::Ident(_), Some(TokenKind::Colon)) => true,
+            (TokenKind::Ident(_), Some(TokenKind::Colon)) => !self.typed_local_at(i),
             (TokenKind::RBrace, _) => brace.start == expr.span.end,
             _ => false,
         }
@@ -2681,16 +2735,25 @@ fn is_place(expr: &Expr) -> bool {
     }
 }
 
-/// The `core.` spelling of a lowercase word that names a built-in type, for the error
-/// that reports it (§5.1).
-fn lowercase_builtin(word: &str) -> Option<&'static str> {
-    Some(match word {
-        "agent" => "core.Agent",
+/// The hint for a lowercase word that names a built-in type, for the error that reports
+/// it (§5.1): its `core.` spelling, or for an agent or a reply, its kind's.
+fn lowercase_builtin(word: &str) -> Option<String> {
+    let core = match word {
+        "agent" | "reply" => {
+            let (what, suffix) = match word {
+                "agent" => ("an agent", "Agent"),
+                _ => ("a reply", "Reply"),
+            };
+            return Some(format!(
+                "{what}'s type names its kind: write `claude.{suffix}`, `codex.{suffix}` or a \
+                 plugin's `<leaf>.{suffix}`"
+            ));
+        }
         "sandbox" => "core.Sandbox",
         "queue" => "core.Queue",
         "service" => "core.Service",
-        "reply" => "core.Reply",
         "scope" => "core.Scope",
         _ => return None,
-    })
+    };
+    Some(format!("built-in types live in core: write `{core}`"))
 }

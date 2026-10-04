@@ -145,7 +145,7 @@ mirrors[https://blog.example] [mirrors.https://blog.example] (u = "https://blog.
 fn iterating_a_non_constant() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r##"import "vendor:claude"
 
 builder :: agent(claude) { }
 NAME    :: "abc"

@@ -195,7 +195,7 @@ CLAIM   :: run.claim ?? "none"
 fn env_unset_without_a_default() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:env"
+        r##"import "core:env"; import "vendor:claude"
 
 TOKEN  :: env.GH_TOKEN
 EMPTY  :: env.EMPTY_VAR
@@ -296,7 +296,7 @@ A :: shared.B
 fn non_load_time_expressions() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:fs"
+        r##"import "core:fs"; import "vendor:claude"
 import "@test/kanban"
 
 builder :: agent(claude) { }

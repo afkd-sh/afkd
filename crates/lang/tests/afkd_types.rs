@@ -2,7 +2,8 @@
 //! `import "core"`, `sh`'s `core.Process_Result` among them, and each package that can fail
 //! owns its error type (`fs.Error`, `daemon.Error`, a plugin's `<leaf>.Error`), which a call
 //! returns as an optional that is `nil` when it worked. A send's reply is its agent kind's
-//! with no subtyping, the result, error and reply types go anywhere a type goes but
+//! (`claude.Reply` from `import "vendor:claude"`) with no subtyping and no kind-neutral
+//! agent or reply type, the result, error and reply types go anywhere a type goes but
 //! `core.Scope` only after `with`, and a plugin's handle types are opaque. Each load error
 //! is a golden of the full §18.1 text a user reads.
 //!
@@ -184,14 +185,14 @@ daemon.afkd:21:5: error: fields of core.Run are read-only
 }
 
 #[test]
-fn a_proc_taking_afkd_agent_cannot_read_cost() {
+fn a_proc_taking_a_codex_agent_cannot_read_cost() {
     assert_types(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
-ask :: proc(a: core.Agent) -> string {
+ask :: proc(a: codex.Agent) -> string {
   r := a <- "go"
   return r.cost
 }
@@ -199,30 +200,30 @@ ask :: proc(a: core.Agent) -> string {
 site :: service(manual) {
   on_run(run: core.Run) {
     b := builder <- "build it"
-    $ echo "#{b.cost} #{b.turns} #{b.session} #{ask(builder)}"
+    $ echo "#{b.cost} #{b.turns} #{b.session} #{ask(reviewer)}"
     c := reviewer <- "review it"
     $ echo "#{c.turns} #{c.cost}"
   }
 }
 "##,
-        r##"daemon.afkd:8:12: error: core.Reply has no field "cost"
+        r##"daemon.afkd:8:12: error: codex.Reply has no field "cost"
   return r.cost
            ^^^^
-  note: cost is a field of core.Claude_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
-daemon.afkd:16:28: error: core.Codex_Reply has no field "cost"
+  note: cost is a field of claude.Reply
+  hint: read it from a claude.Reply
+daemon.afkd:16:28: error: codex.Reply has no field "cost"
     $ echo "#{c.turns} #{c.cost}"
                            ^^^^
-  note: cost is a field of core.Claude_Reply
-  hint: read it from a core.Claude_Reply
+  note: cost is a field of claude.Reply
+  hint: read it from a claude.Reply
 "##,
     );
 }
 
 #[test]
-fn an_agent_stored_in_a_local_loses_its_kind() {
+fn an_agent_stored_in_a_local_keeps_its_kind() {
     assert_types(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
@@ -246,16 +247,16 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"daemon.afkd:10:16: error: core.Reply has no field "cost"
-    $ echo #{r.cost}
-               ^^^^
-  note: cost is a field of core.Claude_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
-daemon.afkd:13:18: error: core.Reply has no field "turns"
-      $ echo #{s.turns}
-                 ^^^^^
-  note: turns is a field of core.Claude_Reply and core.Codex_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
+        r##"daemon.afkd:15:9: error: expected claude.Agent, found codex.Agent
+    a = reviewer
+        ^^^^^^^^
+  note: a is declared here (daemon.afkd:8)
+daemon.afkd:17:11: error: expected claude.Agent, found codex.Agent
+    m.y = reviewer
+          ^^^^^^^^
+daemon.afkd:19:11: error: expected claude.Agent, found codex.Agent
+    l += [reviewer]
+          ^^^^^^^^
 "##,
     );
 }
@@ -307,15 +308,15 @@ daemon.afkd:21:18: error: fs.Error has no field "stdout"
 #[test]
 fn result_and_reply_types_are_ordinary_types() {
     assert_types(
-        r##"import "core"; import "core:fs"; import "core:schedule"
+        r##"import "core"; import "core:fs"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 Ran :: struct {
   result: core.Process_Result,
-  replies: list[core.Claude_Reply],
-  last: core.Codex_Reply?,
+  replies: list[claude.Reply],
+  last: codex.Reply?,
 }
 
 check :: proc(r: core.Process_Result) -> bool {
@@ -329,11 +330,11 @@ fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
-ask :: proc(who: core.Agent, q: string) -> core.Reply {
+ask :: proc(who: codex.Agent, q: string) -> codex.Reply {
   return who <- q
 }
 
-draft :: proc(task: string) -> core.Claude_Reply {
+draft :: proc(task: string) -> claude.Reply {
   return builder <- task
 }
 
@@ -377,13 +378,13 @@ site :: service(manual) {
 #[test]
 fn result_and_reply_types_do_not_fit_each_other() {
     assert_types(
-        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
 
 builder :: agent(claude) { model "opus" }
 
 Ran :: struct { result: core.Process_Result }
 
-said :: proc(r: core.Reply) -> string {
+said :: proc(r: codex.Reply) -> string {
   return r.text
 }
 
@@ -420,7 +421,7 @@ daemon.afkd:20:10: error: expected daemon.Error?, found fs.Error?
   return fs.remove_dir("/srv/キャッシュ", recursive=true)
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: stopped returns daemon.Error? (daemon.afkd:19)
-daemon.afkd:25:19: error: expected core.Reply, found core.Claude_Reply
+daemon.afkd:25:19: error: expected codex.Reply, found claude.Reply
     $ echo #{said(builder <- "plan the release")}
                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: parameter r of said is declared here (daemon.afkd:7)
@@ -439,16 +440,16 @@ daemon.afkd:29:8: error: Ran values cannot be compared
 #[test]
 fn scope_is_never_a_parameter_return_or_field() {
     assert_types(
-        r##"import "core"; import "core:fs"
+        r##"import "core"; import "core:fs"; import "vendor:claude"
 
 keep :: proc(r: fs.Error?) { }
 proc_out :: proc(p: core.Process_Result) { }
-reply_out :: proc() -> core.Claude_Reply {
+reply_out :: proc() -> claude.Reply {
   fail "never"
 }
 scoped :: proc(s: core.Scope) { }
-replies :: proc(l: list[core.Reply]) { }
-fine :: proc(s: core.Service, q: core.Queue, x: core.Sandbox, a: core.Agent, run: core.Run) { }
+replies :: proc(l: list[claude.Reply]) { }
+fine :: proc(s: core.Service, q: core.Queue, x: core.Sandbox, a: claude.Agent, run: core.Run) { }
 typo :: proc(s: afkd.Servce) { }
 widget :: proc(w: afkd.Widget) { }
 scopes :: proc() -> list[core.Scope]? {
@@ -467,7 +468,7 @@ typo :: proc(s: afkd.Servce) { }
 daemon.afkd:12:19: error: unknown type "afkd.Widget"
 widget :: proc(w: afkd.Widget) { }
                   ^^^^^^^^^^^
-  hint: the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result, core.Agent, core.Reply, core.Claude_Reply, core.Codex_Reply
+  hint: the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result
 daemon.afkd:13:26: error: core.Scope cannot be a parameter or return type
 scopes :: proc() -> list[core.Scope]? {
                          ^^^^^^^^^^
@@ -483,16 +484,24 @@ Held :: struct { scope: core.Scope? }
 #[test]
 fn lowercase_builtin_type_words_name_their_afkd_spelling() {
     // The parser stops a file at its first bad type, so each word gets a tree.
-    for (word, write) in [
-        ("service", "write `core.Service`"),
+    let core = |ty: &str| format!("built-in types live in core: write `core.{ty}`");
+    for (word, hint) in [
+        ("service", core("Service")),
         (
             "agent",
-            "write `core.Agent`; an agent's kind is not part of its type",
+            "an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a \
+             plugin's `<leaf>.Agent`"
+                .to_string(),
         ),
-        ("sandbox", "write `core.Sandbox`"),
-        ("queue", "write `core.Queue`"),
-        ("reply", "write `core.Reply`"),
-        ("scope", "write `core.Scope`"),
+        ("sandbox", core("Sandbox")),
+        ("queue", core("Queue")),
+        (
+            "reply",
+            "a reply's type names its kind: write `claude.Reply`, `codex.Reply` or a \
+             plugin's `<leaf>.Reply`"
+                .to_string(),
+        ),
+        ("scope", core("Scope")),
     ] {
         let src = format!("\n\nuse :: proc(x: {word}) {{ }}\n");
         let (dir, installed) = tree(&src);
@@ -501,7 +510,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
             "daemon.afkd:3:16: error: unknown type `{word}`\n\
              use :: proc(x: {word}) {{ }}\n\
              {:15}{carets}\n  \
-             hint: built-in types live in core: {write}\n",
+             hint: {hint}\n",
             "",
         );
         assert_eq!(typecheck(dir.path(), &installed, &[]), expected, "{word}");
@@ -511,7 +520,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
 #[test]
 fn std_signatures_print_afkd_types() {
     assert_types(
-        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"; import "vendor:claude"
 
 builder :: agent(claude) { model "opus" }
 
@@ -541,7 +550,7 @@ daemon.afkd:10:10: error: expected bool, found fs.Error?
   return fs.make_dir("d")
          ^^^^^^^^^^^^^^^^
   note: made returns bool (daemon.afkd:9)
-daemon.afkd:15:17: error: expected core.Service, found core.Agent
+daemon.afkd:15:17: error: expected core.Service, found claude.Agent
     daemon.stop(builder)
                 ^^^^^^^
   note: parameter s of daemon.stop takes a core.Service
@@ -713,7 +722,7 @@ typo :: proc(e: fs.Eror) { }
 daemon.afkd:7:16: error: plugin kanban has no handle type "Widget"
 odd :: proc(w: kanban.Widget, e: kanban.Error?) { }
                ^^^^^^^^^^^^^
-  hint: its handle types are kanban.Card or kanban.Pull_Request
+  hint: its handle types are kanban.Card or kanban.Pull_Request, and its worker kinds' types kanban.Fast_Agent or kanban.Fast_Reply
 daemon.afkd:12:33: error: fs.Error? has no field "ok"
     if fs.make_dir("cache ünï").ok {
                                 ^^

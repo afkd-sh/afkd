@@ -7,7 +7,10 @@
 //! fits everywhere, so it only ever silences a report, never adds one.
 //!
 //! The runtime's own types live in `import "core"` (§5.1): [`Type::core`] maps the
-//! names, `Process_Result` among them. A package that can fail owns its error type,
+//! names, `Process_Result` among them. An agent kind owns its agent and reply types,
+//! `claude.Agent` and `claude.Reply` from `import "vendor:claude"`, or a plugin worker
+//! kind's `<leaf>.Agent` and `<leaf>.Reply` ([`AgentKind`]). A package that can fail
+//! owns its error type,
 //! `fs.Error` or a plugin's `<leaf>.Error` ([`Type::Error`]). What a
 //! slot's parameters carry (§12.6, §14.7) is [`Type::Run`], [`Type::Outcome`],
 //! [`Type::WebhookRequest`] and a plugin's [`Type::Handle`], whose fields are `id`, `key`
@@ -21,9 +24,10 @@
 //!   a string.
 //! - **Collections are covariant.** `list[T]` fits `list[U]` when `T` fits `U`: values
 //!   are copied on assignment and call (§5.6), so nothing can write a wider item back.
-//! - **No subtyping.** Every agent is a `core.Agent`, and a reply of one kind fits no
-//!   other reply type. An agent value keeps its declaration's kind only to type a send
-//!   (§9.3), and loses it when stored ([`Type::unkinded`]).
+//! - **No subtyping.** Every agent and reply type names its kind (§9.3): an agent of
+//!   one kind fits no other kind's agent type, and a reply no other kind's reply type.
+//!   There is no kind-neutral agent or reply, so a value keeps its kind wherever it is
+//!   stored, and a send through a parameter or local has its kind's reply type.
 //! - **Structs are nominal** (§5.8). A struct type is its declaration, by package and
 //!   name: it fits only itself, never a map or a struct of the same shape. It prints
 //!   bare (`Repo`), as its own package writes it. Whether two values of one compare
@@ -38,6 +42,7 @@ use std::sync::Arc;
 
 use crate::ast::{self, TypeKind};
 use crate::diag::Span;
+use crate::naming::Case;
 use crate::package::FileId;
 
 /// A checked type.
@@ -62,12 +67,9 @@ pub enum Type {
     Optional(Box<Type>),
     /// An enum (§5.2): a user one, or afkd's or a plugin's set of words.
     Enum(Arc<EnumType>),
-    /// `core.Agent`. `Some(kind)` is the declaration's kind (`claude`, `kanban.fast`),
-    /// carried only by an expression that reaches the agent definition directly, and
-    /// used only to type a send (`builder <- p` is a `core.Claude_Reply`). It is erased
-    /// when the value is stored ([`Type::unkinded`]), so every local and parameter is
-    /// `Agent(None)`. Never shown.
-    Agent(Option<String>),
+    /// A reference to an agent of the kind: `claude.Agent`, `codex.Agent`, a plugin
+    /// worker kind's `<leaf>.Agent` or `<leaf>.<Kind>_Agent` (§9.3).
+    Agent(AgentKind),
     /// `core.Sandbox`
     Sandbox,
     /// `core.Queue`
@@ -100,9 +102,9 @@ pub enum Type {
     Error(ErrorOf),
     /// `core.Process_Result`: what `sh` and `git.fetch` return (§5.4).
     ProcessResult,
-    /// What a send to an agent of the kind returns (§9.3): `core.Claude_Reply`,
-    /// `core.Codex_Reply`, a plugin kind's `<leaf>.Reply`, or `core.Reply` for any agent.
-    Reply(Option<String>),
+    /// What a send to an agent of the kind returns (§9.3): `claude.Reply`,
+    /// `codex.Reply`, a plugin worker kind's `<leaf>.Reply` or `<leaf>.<Kind>_Reply`.
+    Reply(AgentKind),
     /// `core.Scope`: what a withable returns, for `with` only (§15).
     Scope,
     /// Already reported, or not typeable here; fits everything.
@@ -152,12 +154,8 @@ impl Type {
         Some(match name {
             "Run" => Type::Run,
             "Outcome" => Type::Outcome,
-            "Reply" => Type::Reply(None),
-            "Claude_Reply" => Type::Reply(Some("claude".into())),
-            "Codex_Reply" => Type::Reply(Some("codex".into())),
             "Scope" => Type::Scope,
             "Service" => Type::Service,
-            "Agent" => Type::Agent(None),
             "Sandbox" => Type::Sandbox,
             "Queue" => Type::Queue,
             "Process_Result" => Type::ProcessResult,
@@ -165,23 +163,10 @@ impl Type {
         })
     }
 
-    /// This type with every agent's kind dropped, as a stored value holds it: a local
-    /// or a `for` binding is a `core.Agent`, whatever it was assigned.
-    pub fn unkinded(self) -> Type {
-        match self {
-            Type::Agent(Some(_)) => Type::Agent(None),
-            Type::List(item) => Type::List(Box::new(item.unkinded())),
-            Type::Map(item) => Type::Map(Box::new(item.unkinded())),
-            Type::Optional(inner) => Type::optional(inner.unkinded()),
-            ty => ty,
-        }
-    }
-
     /// Whether a value of this type may stand where `expected` is wanted.
     pub fn fits(&self, expected: &Type) -> bool {
         match (self, expected) {
             (Type::Unknown, _) | (_, Type::Unknown) => true,
-            (Type::Agent(_), Type::Agent(None)) => true,
             (Type::List(actual), Type::List(expected))
             | (Type::Map(actual), Type::Map(expected)) => actual.fits(expected),
             (Type::Optional(actual), Type::Optional(expected)) => actual.fits(expected),
@@ -197,7 +182,6 @@ impl Type {
         Some(match (self, other) {
             (Type::Unknown, other) | (other, Type::Unknown) => other.clone(),
             (a, b) if a == b => a.clone(),
-            (Type::Agent(_), Type::Agent(_)) => Type::Agent(None),
             (Type::List(a), Type::List(b)) => Type::List(Box::new(a.join(b)?)),
             (Type::Map(a), Type::Map(b)) => Type::Map(Box::new(a.join(b)?)),
             (Type::Optional(_), _) | (_, Type::Optional(_)) => {
@@ -250,6 +234,55 @@ impl Type {
         matches!(self, Type::String)
     }
 }
+
+/// The kind an agent or reply type names (§9.2, §9.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentKind {
+    /// A compiled-in kind, of the vendor collection: `claude`, `codex`.
+    Vendor(&'static str),
+    /// A worker kind of a provider plugin.
+    Plugin {
+        /// The plugin's install name, `@scope/name`.
+        install: String,
+        /// The kind's name in the manifest: `fast`.
+        kind: String,
+        /// Whether it is the plugin's main kind, written as the bare leaf.
+        main: bool,
+    },
+}
+
+impl AgentKind {
+    /// The kind's type `suffix` (`Agent` or `Reply`) as a file writes it under the
+    /// package's own name: `claude.Reply`, `acme.Reply`, `acme.Fast_Reply`.
+    pub fn type_name(&self, suffix: &str) -> String {
+        match self {
+            AgentKind::Vendor(kind) => format!("{kind}.{suffix}"),
+            AgentKind::Plugin {
+                install,
+                kind,
+                main,
+            } => {
+                let leaf = install.rsplit('/').next().unwrap_or(install);
+                format!("{leaf}.{}", worker_type(kind, *main, suffix))
+            }
+        }
+    }
+}
+
+/// The name a plugin's worker kind `kind` gives its type `suffix` (`Agent` or `Reply`),
+/// after the plugin's leaf: the bare suffix for its main kind, else the kind in
+/// `Ada_Case` before it, `Fast_Agent`.
+pub(crate) fn worker_type(kind: &str, main: bool, suffix: &str) -> String {
+    if main {
+        suffix.to_string()
+    } else {
+        format!("{}_{suffix}", Case::Ada.spell(kind))
+    }
+}
+
+/// The two types each agent kind gives (§9.3): a reference to an agent of it, and what
+/// a send to one returns.
+pub(crate) const AGENT_TYPES: [&str; 2] = ["Agent", "Reply"];
 
 /// Whose error type a [`Type::Error`] is (§5.4).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -309,7 +342,7 @@ impl EnumType {
     }
 }
 
-/// The §5.1 spelling: `list[string]`, `Target`, `core.Agent`, `core.Claude_Reply`.
+/// The §5.1 spelling: `list[string]`, `Target`, `claude.Agent`, `claude.Reply`.
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -328,7 +361,7 @@ impl fmt::Display for Type {
                 Some((_, name)) => f.write_str(name),
                 None => write!(f, "enum {{ {} }}", ty.members.join(", ")),
             },
-            Type::Agent(_) => f.write_str("core.Agent"),
+            Type::Agent(kind) => f.write_str(&kind.type_name("Agent")),
             Type::Sandbox => f.write_str("core.Sandbox"),
             Type::Queue => f.write_str("core.Queue"),
             Type::Service => f.write_str("core.Service"),
@@ -342,15 +375,7 @@ impl fmt::Display for Type {
             Type::Struct { name, .. } => f.write_str(name),
             Type::Error(of) => write!(f, "{of}.Error"),
             Type::ProcessResult => f.write_str("core.Process_Result"),
-            Type::Reply(None) => f.write_str("core.Reply"),
-            Type::Reply(Some(kind)) => match kind.as_str() {
-                "claude" => f.write_str("core.Claude_Reply"),
-                "codex" => f.write_str("core.Codex_Reply"),
-                plugin => {
-                    let leaf = plugin.split('.').next().unwrap_or(plugin);
-                    write!(f, "{leaf}.Reply")
-                }
-            },
+            Type::Reply(kind) => f.write_str(&kind.type_name("Reply")),
             Type::Scope => f.write_str("core.Scope"),
             // Never shown: a mismatch with it is never reported.
             Type::Unknown => f.write_str("unknown"),
@@ -358,7 +383,7 @@ impl fmt::Display for Type {
     }
 }
 
-/// `ty` with its article: `an int`, `a core.Agent`, `a list[string]`, `an Item`,
+/// `ty` with its article: `an int`, `a claude.Agent`, `a list[string]`, `an Item`,
 /// `an fs.Error` (said "ef-ess").
 pub(crate) fn with_article(ty: &Type) -> String {
     let shown = ty.to_string();
@@ -378,7 +403,7 @@ pub(crate) fn kind_text(kind: &ast::QName) -> String {
 }
 
 /// The runtime types, `core.<name>` (§5.1), as [`Type::core`] maps them.
-pub(crate) const CORE_TYPES: [&str; 11] = [
+pub(crate) const CORE_TYPES: [&str; 7] = [
     "Run",
     "Outcome",
     "Scope",
@@ -386,10 +411,6 @@ pub(crate) const CORE_TYPES: [&str; 11] = [
     "Sandbox",
     "Queue",
     "Process_Result",
-    "Agent",
-    "Reply",
-    "Claude_Reply",
-    "Codex_Reply",
 ];
 
 /// The fields of a `core.Process_Result` (§5.4).
@@ -469,8 +490,8 @@ pub(crate) fn builtin_field(
 pub(crate) enum ReplyField {
     /// The kind has it, of this type.
     Found(Type),
-    /// Only the named reply types have it.
-    NotForKind(&'static str),
+    /// Only the named reply types have it: `claude.Reply`.
+    NotForKind(String),
     /// A plugin kind's field other than the core ones, which its manifest types.
     Open,
     /// No kind has it.
@@ -482,9 +503,8 @@ pub(crate) const REPLY_FIELDS: [&str; 7] = [
     "ok", "text", "duration", "error", "cost", "turns", "session",
 ];
 
-/// Field `name` of the reply of an agent of `kind`, or of `core.Reply` when `kind` is
-/// `None`.
-pub(crate) fn reply_field(kind: Option<&str>, name: &str) -> ReplyField {
+/// Field `name` of the reply of an agent of `kind`.
+pub(crate) fn reply_field(kind: &AgentKind, name: &str) -> ReplyField {
     let (ty, kinds): (Type, &[&str]) = match name {
         "ok" => (Type::Bool, &[]),
         "text" | "error" => (Type::String, &[]),
@@ -492,24 +512,18 @@ pub(crate) fn reply_field(kind: Option<&str>, name: &str) -> ReplyField {
         "cost" => (Type::String, &["claude"]),
         "turns" => (Type::Int, &["claude", "codex"]),
         "session" => (Type::String, &["claude", "codex"]),
-        _ if kind.is_some_and(is_plugin_kind) => return ReplyField::Open,
+        _ if matches!(kind, AgentKind::Plugin { .. }) => return ReplyField::Open,
         _ => return ReplyField::Missing,
     };
     match kind {
         _ if kinds.is_empty() => ReplyField::Found(ty),
-        Some(kind) if kinds.contains(&kind) => ReplyField::Found(ty),
-        Some(kind) if is_plugin_kind(kind) => ReplyField::Open,
-        _ => ReplyField::NotForKind(if kinds.len() == 1 {
-            "core.Claude_Reply"
-        } else {
-            "core.Claude_Reply and core.Codex_Reply"
-        }),
+        AgentKind::Vendor(kind) if kinds.contains(kind) => ReplyField::Found(ty),
+        AgentKind::Plugin { .. } => ReplyField::Open,
+        AgentKind::Vendor(_) => {
+            let owners: Vec<String> = kinds.iter().map(|k| format!("{k}.Reply")).collect();
+            ReplyField::NotForKind(owners.join(" and "))
+        }
     }
-}
-
-/// Whether an agent kind is a plugin's rather than compiled in (§9.2).
-fn is_plugin_kind(kind: &str) -> bool {
-    !matches!(kind, "claude" | "codex")
 }
 
 /// What a call binds its arguments against: a proc's, a prelude function's, a std
@@ -597,6 +611,17 @@ mod tests {
         Type::List(Box::new(item))
     }
 
+    fn fast() -> AgentKind {
+        AgentKind::Plugin {
+            install: "@test/kanban".into(),
+            kind: "fast".into(),
+            main: false,
+        }
+    }
+
+    const CLAUDE: AgentKind = AgentKind::Vendor("claude");
+    const CODEX: AgentKind = AgentKind::Vendor("codex");
+
     #[test]
     fn an_enum_fits_and_joins_only_itself_never_a_string() {
         let verdict = user_enum("main", "Verdict", &["blocked", "approved", "rejected"]);
@@ -628,17 +653,18 @@ mod tests {
     }
 
     #[test]
-    fn agent_kinds_only_type_a_send_and_replies_do_not_subtype() {
-        let claude = Type::Agent(Some("claude".into()));
-        assert!(claude.fits(&Type::Agent(None)));
-        assert!(!Type::Agent(None).fits(&claude));
-        assert!(!claude.fits(&Type::Agent(Some("kanban.fast".into()))));
-        assert_eq!(
-            list(Type::Map(Box::new(claude.clone()))).unkinded(),
-            list(Type::Map(Box::new(Type::Agent(None))))
-        );
-        assert_eq!(Type::Int.unkinded(), Type::Int);
-        assert!(!Type::Reply(Some("claude".into())).fits(&Type::Reply(None)));
+    fn agents_and_replies_of_one_kind_fit_no_other_kind() {
+        let claude = Type::Agent(CLAUDE);
+        assert!(claude.fits(&Type::Agent(CLAUDE)));
+        assert!(!claude.fits(&Type::Agent(CODEX)) && !Type::Agent(CODEX).fits(&claude));
+        assert!(!claude.fits(&Type::Agent(fast())));
+        assert!(list(claude.clone()).fits(&list(Type::Agent(CLAUDE))));
+        assert!(!Type::Reply(CLAUDE).fits(&Type::Reply(CODEX)));
+        assert!(!Type::Reply(fast()).fits(&Type::Reply(AgentKind::Plugin {
+            install: "@test/kanban".into(),
+            kind: "card".into(),
+            main: true,
+        })));
         assert!(Type::Unknown.fits(&claude));
         assert!(Type::Error(ErrorOf::Fs).fits(&Type::Unknown));
         assert!(!Type::Error(ErrorOf::Fs).fits(&Type::Error(ErrorOf::Daemon)));
@@ -647,14 +673,12 @@ mod tests {
 
     #[test]
     fn joins_widen_to_the_common_type() {
+        assert_eq!(Type::Agent(CLAUDE).join(&Type::Agent(CODEX)), None);
         assert_eq!(
-            Type::Agent(Some("claude".into())).join(&Type::Agent(Some("codex".into()))),
-            Some(Type::Agent(None))
+            Type::Agent(CLAUDE).join(&Type::Agent(CLAUDE)),
+            Some(Type::Agent(CLAUDE))
         );
-        assert_eq!(
-            Type::Reply(Some("claude".into())).join(&Type::Reply(Some("codex".into()))),
-            None
-        );
+        assert_eq!(Type::Reply(CLAUDE).join(&Type::Reply(CODEX)), None);
         assert_eq!(
             list(list(Type::Unknown)).join(&list(list(Type::Int))),
             Some(list(list(Type::Int)))
@@ -676,14 +700,20 @@ mod tests {
         let at = words(&["top", "bottom", "in_review"]);
         assert_eq!(at.to_string(), "enum { top, bottom, in_review }");
         assert_eq!(with_article(&at), "an enum { top, bottom, in_review }");
+        assert_eq!(Type::Agent(CLAUDE).to_string(), "claude.Agent");
+        assert_eq!(with_article(&Type::Agent(CODEX)), "a codex.Agent");
+        assert_eq!(Type::Agent(fast()).to_string(), "kanban.Fast_Agent");
+        assert_eq!(Type::Reply(fast()).to_string(), "kanban.Fast_Reply");
+        let main = AgentKind::Plugin {
+            install: "@you/echoer".into(),
+            kind: "echoer".into(),
+            main: true,
+        };
+        assert_eq!(Type::Reply(main.clone()).to_string(), "echoer.Reply");
+        assert_eq!(with_article(&Type::Agent(main)), "an echoer.Agent");
         assert_eq!(
-            Type::Agent(Some("kanban.fast".into())).to_string(),
-            "core.Agent"
-        );
-        assert_eq!(Type::Reply(None).to_string(), "core.Reply");
-        assert_eq!(
-            Type::Reply(Some("kanban.fast".into())).to_string(),
-            "kanban.Reply"
+            worker_type("deep_think", false, "Reply"),
+            "Deep_Think_Reply"
         );
         assert_eq!(Type::WebhookRequest.to_string(), "webhook.Request");
         assert_eq!(Type::ProcessResult.to_string(), "core.Process_Result");
@@ -692,10 +722,7 @@ mod tests {
             name: "Card".into(),
         };
         assert_eq!(card.to_string(), "kanban.Card");
-        assert_eq!(
-            Type::Reply(Some("codex".into())).to_string(),
-            "core.Codex_Reply"
-        );
+        assert_eq!(Type::Reply(CODEX).to_string(), "codex.Reply");
     }
 
     #[test]
@@ -764,7 +791,7 @@ mod tests {
         assert!(!maybe(Type::String).fits(&Type::String));
         assert!(!maybe(Type::Int).fits(&maybe(Type::String)));
         assert!(maybe(Type::String).fits(&Type::Unknown) && Type::Unknown.fits(&maybe(Type::Int)));
-        assert!(Type::Agent(Some("claude".into())).fits(&maybe(Type::Agent(None))));
+        assert!(Type::Agent(CLAUDE).fits(&maybe(Type::Agent(CLAUDE))));
         assert!(list(Type::String).fits(&list(maybe(Type::String))));
         assert!(!list(maybe(Type::String)).fits(&list(Type::String)));
         assert_eq!(maybe(repo.clone()).join(&repo), Some(maybe(repo.clone())));
@@ -781,10 +808,6 @@ mod tests {
         assert_eq!(with_article(&maybe(Type::Int)), "an int?");
         assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
         assert!(!maybe(Type::Int).ordered() && !maybe(Type::String).interpolates());
-        assert_eq!(
-            maybe(Type::Agent(Some("claude".into()))).unkinded(),
-            maybe(Type::Agent(None))
-        );
     }
 
     #[test]
@@ -795,6 +818,9 @@ mod tests {
         }
         assert_eq!(Type::core("Servce"), None);
         assert_eq!(Type::core("Webhook_Request"), None);
+        for retired in ["Agent", "Reply", "Claude_Reply", "Codex_Reply"] {
+            assert_eq!(Type::core(retired), None, "core.{retired}");
+        }
     }
 
     #[test]
@@ -838,24 +864,19 @@ mod tests {
 
     #[test]
     fn reply_fields_follow_the_kind() {
+        assert_eq!(reply_field(&CODEX, "turns"), ReplyField::Found(Type::Int));
         assert_eq!(
-            reply_field(Some("codex"), "turns"),
-            ReplyField::Found(Type::Int)
+            reply_field(&CODEX, "cost"),
+            ReplyField::NotForKind("claude.Reply".into())
         );
         assert_eq!(
-            reply_field(Some("codex"), "cost"),
-            ReplyField::NotForKind("core.Claude_Reply")
+            reply_field(&CLAUDE, "cost"),
+            ReplyField::Found(Type::String)
         );
-        assert_eq!(
-            reply_field(None, "session"),
-            ReplyField::NotForKind("core.Claude_Reply and core.Codex_Reply")
-        );
-        assert_eq!(reply_field(None, "text"), ReplyField::Found(Type::String));
-        assert_eq!(reply_field(Some("kanban.fast"), "cost"), ReplyField::Open);
-        assert_eq!(
-            reply_field(Some("kanban.fast"), "ok"),
-            ReplyField::Found(Type::Bool)
-        );
-        assert_eq!(reply_field(Some("claude"), "txt"), ReplyField::Missing);
+        assert_eq!(reply_field(&CODEX, "text"), ReplyField::Found(Type::String));
+        assert_eq!(reply_field(&fast(), "cost"), ReplyField::Open);
+        assert_eq!(reply_field(&fast(), "score"), ReplyField::Open);
+        assert_eq!(reply_field(&fast(), "ok"), ReplyField::Found(Type::Bool));
+        assert_eq!(reply_field(&CLAUDE, "txt"), ReplyField::Missing);
     }
 }

@@ -47,7 +47,8 @@ fn rendered(found: &[Found]) -> String {
 const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:git\"\n\
                              import \"core:env\"\nimport \"core:daemon\"\n\
                              import \"core:schedule\"\nimport \"core:fswatch\"\n\
-                             import \"core:webhook\"\n";
+                             import \"core:webhook\"\nimport \"vendor:claude\"\n\
+                             import \"vendor:codex\"\n";
 
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
 /// comment, and the use of a name the frame brings.
@@ -166,12 +167,23 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     assert!(found.is_empty(), "{}", rendered(&found));
 
     let decl = "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n\n\
-                env := 1\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n";
+                env := 1\ncodex := 2\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n";
     let imports = frame_imports(decl);
-    for kept in ["\"core\"", "\"core:daemon\"", "\"core:schedule\""] {
+    for kept in [
+        "\"core\"",
+        "\"core:daemon\"",
+        "\"core:schedule\"",
+        "\"vendor:claude\"",
+    ] {
         assert!(imports.contains(kept), "{kept} in {imports}");
     }
-    for dropped in ["core:git", "core:env", "core:fs\"", "core:webhook"] {
+    for dropped in [
+        "core:git",
+        "core:env",
+        "core:fs\"",
+        "core:webhook",
+        "vendor:codex",
+    ] {
         assert!(!imports.contains(dropped), "{dropped} in {imports}");
     }
     let found = block(

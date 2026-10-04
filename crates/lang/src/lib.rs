@@ -12,9 +12,9 @@
 //!   the entry file's directory as `main`, every file's imports followed by their path
 //!   from the config root, one package per directory and per name, and the
 //!   settings-only `top.afkd` and plugin config files;
-//! - [`collection`] is the core collection, the std packages a file imports as
-//!   `import "core"` and `import "core:fs"` (lang-v2 §3.4, §14), and the lookups of
-//!   their names the resolver and the checker share;
+//! - [`collection`] is the std collections, the packages a file imports as
+//!   `import "core"`, `import "core:fs"` and `import "vendor:claude"` (lang-v2 §3.4,
+//!   §14), and the lookups of their names the resolver and the checker share;
 //! - [`naming`] checks that every declared name is written in its case (lang-v2 §2.4):
 //!   `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else;
 //! - [`resolve`](mod@resolve) resolves every name of the loaded packages (lang-v2 §3.5,

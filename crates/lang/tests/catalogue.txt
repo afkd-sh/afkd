@@ -187,7 +187,7 @@ daemon.afkd:1:1: error: unmatched `}`
 ^
   hint: nothing before it opens it: delete it, or add the `{` it closes
 == parser/missing_semicolon ==
-daemon.afkd:1:38: error: missing `;` between two settings on one line
+daemon.afkd:2:38: error: missing `;` between two settings on one line
 site :: agent(claude) { model "opus" effort high }
                                      ^^^^^^
   hint: separate them with `;`, or put each on its own line
@@ -255,7 +255,7 @@ Target :: enum { }
 daemon.afkd:1:15: error: unknown type `agent`
 go :: proc(a: agent) {
               ^^^^^
-  hint: built-in types live in core: write `core.Agent`; an agent's kind is not part of its type
+  hint: an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent`
 == parser/daemon_in_template_for ==
 daemon.afkd:2:3: error: a template `for` holds only declarations
   daemon {
@@ -267,10 +267,15 @@ daemon.afkd:2:13: error: a `for` binds one or two names
             ^
   hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
 == parser/setting_without_value ==
-daemon.afkd:2:3: error: setting `model` has no value
+daemon.afkd:3:3: error: setting `model` has no value
   model
   ^^^^^
   hint: write `model value` or `model { ... }`
+== parser/typed_local_without_value ==
+daemon.afkd:4:22: error: expected `=` and the local's value, found a line break
+  reply: claude.Reply
+                     ^
+  hint: a local needs a value: write `name: T = value`
 == parser/fail_without_string ==
 daemon.afkd:2:8: error: `fail` takes a string
   fail 1
@@ -387,16 +392,22 @@ X :: "#{A B}"
           ^
   hint: an interpolation holds one expression
 == package/unknown_collection ==
-daemon.afkd:1:8: error: unknown collection "vendor"
-import "vendor:claude"
-       ^^^^^^^^^^^^^^^
-  hint: std packages come from core, as in import "core:fs"
+daemon.afkd:1:8: error: unknown collection "acme"
+import "acme:claude"
+       ^^^^^^^^^^^^^
+  hint: std packages come from core, as in import "core:fs", and agent kinds from vendor, as in import "vendor:claude"
 == package/unknown_std_package ==
 daemon.afkd:1:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
   note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:schedule, core:fswatch, core:webhook
+== package/unknown_vendor_package ==
+daemon.afkd:1:8: error: unknown vendor package "vendor:gemini"
+import "vendor:gemini"
+       ^^^^^^^^^^^^^^^
+  hint: import one of the packages the note lists
+  note: the vendor packages are vendor:claude, vendor:codex
 == package/not_utf8 ==
 apps/bad.afkd:1:1: error: the file is not UTF-8 text
 
@@ -604,13 +615,29 @@ daemon.afkd:2:7: warning: fs is not imported in this file
   _ = fs.exists("/srv/日本")
       ^^
   hint: add import "core:fs" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
 == resolve/std_old_spelling ==
 daemon.afkd:1:17: warning: afkd.Run is now core.Run
 go :: proc(run: afkd.Run) { }
                 ^^^^^^^^
   hint: write core.Run, and add import "core" at the top of the file
-  note: a name from the core collection needs its import in each file that uses it
+  note: a name from a std collection needs its import in each file that uses it
+== resolve/agent_kind_not_imported ==
+daemon.afkd:1:19: warning: agent kind claude is not imported in this file
+reviewer :: agent(claude) {
+                  ^^^^^^
+  hint: add import "vendor:claude" at the top of the file
+  note: a name from a std collection needs its import in each file that uses it
+== resolve/agent_kind_imported_as ==
+daemon.afkd:3:19: error: unknown agent kind "claude"
+reviewer :: agent(claude) { }
+                  ^^^^^^
+  hint: this file imports "vendor:claude" as claude_agent: write agent(claude_agent)
+== resolve/kind_neutral_agent_type ==
+daemon.afkd:3:16: error: unknown type "core.Agent"
+ask :: proc(a: core.Agent) { }
+               ^^^^^^^^^^
+  hint: an agent's type names its kind: claude.Agent from import "vendor:claude", codex.Agent from import "vendor:codex", or a plugin worker kind's <leaf>.Agent
 == resolve/plugin_named_like_a_package ==
 daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
 import "@test/tools"
@@ -1157,11 +1184,11 @@ daemon.afkd:3:16: error: core.Run has no field "cost"
                ^^^^
   hint: its fields are id and scratch_dir
 == check/reply_field_of_another_kind ==
-daemon.afkd:6:18: error: core.Codex_Reply has no field "cost"
+daemon.afkd:7:18: error: codex.Reply has no field "cost"
   $ echo #{reply.cost}
                  ^^^^
-  note: cost is a field of core.Claude_Reply
-  hint: read it from a core.Claude_Reply
+  note: cost is a field of claude.Reply
+  hint: read it from a claude.Reply
 == check/unknown_bare_word ==
 daemon.afkd:3:37: error: unknown name "yes"
   fs.make_dir("/srv/キャッシュ", parents=yes)
@@ -1359,7 +1386,7 @@ daemon.afkd:9:5: error: proc "keep" takes a core.Run, and on_start has no run
   note: on_start and on_stop are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
 == check/agent_called ==
-daemon.afkd:5:3: error: agent "reviewer" is sent to, not called
+daemon.afkd:6:3: error: agent "reviewer" is sent to, not called
   reviewer("review the diff")
   ^^^^^^^^
   hint: send it a prompt: reviewer <- prompt
@@ -1434,7 +1461,7 @@ daemon.afkd:5:27: error: slots must be 0 to 32, not 33
   daemon.set_slots(heavy, 33)
                           ^^
 == check/send_to_a_non_agent ==
-daemon.afkd:2:12: error: only a core.Agent can be sent to, found string
+daemon.afkd:2:12: error: only an agent can be sent to, found string
   reply := name <- "review — 査読"
            ^^^^
   hint: send to an agent definition: <agent> <- prompt
@@ -1480,7 +1507,7 @@ daemon.afkd:2:3: error: unknown setting "lanes" for queue
   ^^^^^
   hint: its settings are slots
 == settings/setting_of_the_other_kind ==
-daemon.afkd:2:3: error: unknown setting "tools" for agent(codex)
+daemon.afkd:3:3: error: unknown setting "tools" for agent(codex)
   tools [ "Read" ]
   ^^^^^
   note: tools is a setting of claude
@@ -1616,7 +1643,7 @@ jail :: sandbox
 ^^^^
   hint: set at least one of them
 == settings/agent_timeout ==
-daemon.afkd:2:11: error: timeout must be longer than 0s
+daemon.afkd:3:11: error: timeout must be longer than 0s
   timeout 0s
           ^^
   hint: write a duration above 0s, such as 30m
@@ -1769,7 +1796,7 @@ daemon.afkd:2:9: warning: queue "heavy" is paused at slots 0
   note: every run on it waits until the lane gets a slot
   hint: give it a slot, or open it at run time with daemon.set_slots
 == warn/unresolved_skill ==
-daemon.afkd:2:12: warning: skill "review-日本" is not bundled or provided by an installed plugin
+daemon.afkd:3:12: warning: skill "review-日本" is not bundled or provided by an installed plugin
   skills [ "review-日本" ]
            ^^^^^^^^^^^^^
   note: afkd doctor also looks in <work_dir>/.afkd/skills/ and the config directory's skills/

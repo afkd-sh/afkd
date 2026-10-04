@@ -57,7 +57,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r##"selfdev/selfdev.afkd:151:1: error: missing required setting "board" for service(kanban)
+        r##"selfdev/selfdev.afkd:152:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
@@ -71,7 +71,7 @@ fn settings_keys_are_checked() {
         MAIN,
         (
             "apps/settings.afkd",
-            r##"import "core"; import "core:fswatch"; import "core:schedule"
+            r##"import "core"; import "core:fswatch"; import "core:schedule"; import "vendor:claude"
 
 REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"
@@ -481,7 +481,7 @@ fn agents_are_checked() {
         MAIN,
         (
             "apps/agents.afkd",
-            r##"import "core"; import "core:schedule"
+            r##"import "core"; import "core:schedule"; import "vendor:claude"; import "vendor:codex"
 
 import "@test/kanban"
 
@@ -512,12 +512,12 @@ main_worker :: agent(kanban) {
   timeout 10m
 }
 
-use_fast :: proc(a: core.Agent) -> string {
+use_fast :: proc(a: kanban.Fast_Agent) -> string {
   r := a <- "go"
   return r.text
 }
 
-use_slow :: proc(a: core.Agent) {
+use_slow :: proc(a: kanban.Fast_Agent) {
   a <- "go"
 }
 
@@ -737,7 +737,7 @@ volume 3
 fn warnings_are_reported() {
     let main = format!(
         "{}{TIDY}",
-        r##"import "core"; import "core:env"; import "core:schedule"; import "core:webhook"
+        r##"import "core"; import "core:env"; import "core:schedule"; import "core:webhook"; import "vendor:claude"
 
 import "@test/kanban"
 

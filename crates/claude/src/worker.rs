@@ -94,7 +94,7 @@ pub fn classify(stdout: &str) -> RunOutcome {
             // present in the known envelope, while `total_cost_usd` and the token
             // `usage` block are read only when they appear. No duration field is
             // read — duration is measured at the narration site. The `result` string
-            // is the agent's final message, a v2 `core.Claude_Reply`'s text.
+            // is the agent's final message, a v2 `claude.Reply`'s text.
             let turns = value
                 .get("num_turns")
                 .and_then(serde_json::Value::as_u64)
@@ -945,7 +945,7 @@ mod tests {
 
     #[test]
     fn classify_success_envelope_carries_the_final_message_verbatim() {
-        // The `result` string is the agent's final message, a v2 `core.Claude_Reply`'s text:
+        // The `result` string is the agent's final message, a v2 `claude.Reply`'s text:
         // multi-line, unicode, quotes and escapes kept as the agent wrote them.
         let envelope = r#"{"type":"result","subtype":"success","is_error":false,
             "result":"yes\n\nThe diff only renames `ünï` — safe to ship ✓\n\"quoted\"","num_turns":7}"#;

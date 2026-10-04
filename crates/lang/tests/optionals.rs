@@ -377,7 +377,7 @@ daemon.afkd:13:8: error: the left side of ?? is never nil
 #[test]
 fn optional_values_are_not_used_as_values() {
     assert_main(
-        r##"
+        r##"import "vendor:claude"
 coder :: agent(claude) {
   model "opus"
 }

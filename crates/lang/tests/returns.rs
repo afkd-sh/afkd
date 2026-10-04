@@ -175,7 +175,7 @@ daemon.afkd:12:10: error: expected int, found string
 #[test]
 fn a_multi_value_call_stands_only_where_several_values_may() {
     assert_main(
-        r#"
+        r#"import "vendor:claude"
 critic :: agent(claude)
 
 Pair :: struct { head: string }
@@ -346,7 +346,7 @@ go :: proc(x: string) {
 #[test]
 fn fs_read_gives_its_error_destructured() {
     assert_main(
-        r##"import "core:fs"
+        r##"import "core:fs"; import "vendor:claude"
 NOTES :: "/srv/notes ünï"
 
 builder :: agent(claude)

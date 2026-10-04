@@ -1114,6 +1114,45 @@ name = "lock"
     }
 
     #[test]
+    fn a_handle_type_named_as_a_worker_kinds_agent_or_reply_type_is_refused() {
+        let main_worker = kind("echoer", "worker", "main = true\n");
+        let deep = kind("deep_think", "worker", "");
+        let cases = [
+            (
+                handle("Reply", &[("body", "string")]) + &main_worker,
+                "declares handle type `Reply`, which afkd provides for worker kind `echoer` \
+                 as its reply type; name the handle type otherwise",
+            ),
+            (
+                handle("Agent", &[]) + &main_worker,
+                "declares handle type `Agent`, which afkd provides for worker kind `echoer` \
+                 as its agent type; name the handle type otherwise",
+            ),
+            (
+                handle("Deep_Think_Agent", &[]) + &main_worker + &deep,
+                "declares handle type `Deep_Think_Agent`, which afkd provides for worker \
+                 kind `deep_think` as its agent type; name the handle type otherwise",
+            ),
+        ];
+        for (tables, expected) in cases {
+            assert_eq!(problem(&tables), expected, "{tables}");
+        }
+        // A worker kind that is not main gives no bare `Reply`, and a plugin with no worker
+        // kind gives none at all.
+        for tables in [
+            handle("Reply", &[]) + &deep,
+            handle("Reply", &[]) + &handle("Agent", &[]),
+        ] {
+            let read = read(
+                &format!("{HEADER}{tables}"),
+                "@acme/kanban",
+                Shape::Provider,
+            );
+            assert!(read.is_ok(), "{tables}: {read:?}");
+        }
+    }
+
+    #[test]
     fn a_slot_or_action_naming_an_undeclared_handle_type_is_refused() {
         let card =
             handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);

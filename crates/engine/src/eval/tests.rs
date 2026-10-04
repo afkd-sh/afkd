@@ -3185,7 +3185,7 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     assert_eq!(usage("reviewer"), (None, Some(1), Some(24_885)));
 }
 
-/// Parity: a `core.Claude_Reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
+/// Parity: a `claude.Reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
 /// `@{run:turns}` render the same run's facts, over one fixture of adversarial
 /// envelopes: rounding edges, absent fields, a huge count.
 #[test]

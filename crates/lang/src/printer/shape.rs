@@ -173,8 +173,15 @@ fn stmt(stmt: &mut Stmt) {
     clear(&mut stmt.span);
     stmt.trivia = Trivia::NONE;
     match &mut stmt.kind {
-        StmtKind::Let { name, value } => {
+        StmtKind::Let {
+            name,
+            ty: written,
+            value,
+        } => {
             ident(name);
+            if let Some(written) = written {
+                ty(written);
+            }
             expr(value);
         }
         StmtKind::LetMany { names, value } => {

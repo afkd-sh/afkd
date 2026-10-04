@@ -359,10 +359,12 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
   error, and so is a directory that does not exist or holds no `.afkd` file, which lists
   the importable directories. `import "@scope/name"` loads an installed plugin (§15).
 - `import "core"` and `import "core:fs"` load a **std package** of afkd's own `core`
-  collection (table below). Nothing outside the keywords and the prelude is ambient: a file
+  collection, and `import "vendor:claude"` one of its vendor collection, the compiled-in
+  agent kinds (table below). Nothing outside the keywords and the prelude is ambient: a file
   imports each std package it uses, as it imports a package or a plugin. A std import binds
   its name, `fs` for `core:fs`, in that file only, and `as` renames it —
-  `import "core:fs" as std_fs` beside a package of your own named `fs`. `core:schedule`
+  `import "core:fs" as std_fs` beside a package of your own named `fs`, and
+  `import "vendor:claude" as claude_agent` beside one named `claude`. `core:schedule`
   binds no name: its kinds are written bare, `service(daily)`. A value of a `core` type that
   arrives without the import (a slot's `run`, what `sh` returns) is usable; only naming the
   type needs `import "core"`. For now a std name used without its import still loads, with
@@ -386,6 +388,8 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | `"core:schedule"` | the kinds `interval`, `daily`, `hourly`, `monthly` and `manual`     |
 | `"core:fswatch"`  | the kind `fswatch`                                                  |
 | `"core:webhook"`  | the kind `webhook` and `webhook.Request`                            |
+| `"vendor:claude"` | the agent kind `claude`, `claude.Agent` and `claude.Reply` (§9)     |
+| `"vendor:codex"`  | the agent kind `codex`, `codex.Agent` and `codex.Reply` (§9)        |
 
 Every definition has a **qualified identity**, `pkg.name` — plain `name` in `main` — and
 it is the one spelling everywhere: a reference from another package (`shared.heavy`),
@@ -492,8 +496,10 @@ for name, site in SITES {
 
 ## 6. Types and values
 
-The language is statically typed. Constants and locals take their type from their right
-side and are never annotated; parameters and return types are written.
+The language is statically typed. Constants take their type from their right side and are
+never annotated; a local takes its type from its value, or carries one,
+`reply: claude.Reply = coder <- task`, which its value must fit; parameters and return
+types are written.
 
 | Type          | Values                            | Written                           |
 |---------------|-----------------------------------|-----------------------------------|
@@ -589,24 +595,29 @@ is an error.
 from a literal, and an action that acts on an item takes its handle first:
 `trello.move_to(card, "Review", at=.top)`.
 
-**The runtime's types** live in `import "core"`, and a webhook's request in
-`import "core:webhook"`:
+**The runtime's types** live in `import "core"`, a webhook's request in
+`import "core:webhook"`, and each agent kind's types in `import "vendor:claude"` and
+`import "vendor:codex"`:
 
-| Type                | Fields                                 | From            |
-|---------------------|----------------------------------------|-----------------|
-| `core.Run`          | `id`, `scratch_dir`                    | every run slot  |
-| `core.Outcome`      | `ok`, `duration`, `error`              | post-run hooks  |
-| `core.Reply`        | `ok`, `text`, `duration`, `error`      | a send, generic |
-| `core.Claude_Reply` | those four, `cost`, `turns`, `session` | a claude send   |
-| `core.Codex_Reply`  | those four, `turns`, `session`         | a codex send    |
-| `webhook.Request`   | `method`, `path`, `body`, `headers`    | a webhook run   |
-| `core.Service`      | `name`                                 | a service name  |
-| `core.Agent`        | none                                   | an agent's name |
-| `core.Sandbox`      | none                                   | a sandbox name  |
-| `core.Queue`        | none                                   | a lane's name   |
-| `core.Scope`        | none                                   | a withable      |
+| Type              | Fields                                                | From           |
+|-------------------|-------------------------------------------------------|----------------|
+| `core.Run`        | `id`, `scratch_dir`                                   | every run slot |
+| `core.Outcome`    | `ok`, `duration`, `error`                             | post-run hooks |
+| `codex.Reply`     | `ok`, `text`, `duration`, `error`, `turns`, `session` | a codex send   |
+| `claude.Reply`    | codex's six, and `cost`                               | a claude send  |
+| `webhook.Request` | `method`, `path`, `body`, `headers`                   | a webhook run  |
+| `core.Service`    | `name`                                                | a service name |
+| `claude.Agent`    | none                                                  | a claude agent |
+| `codex.Agent`     | none                                                  | a codex agent  |
+| `core.Sandbox`    | none                                                  | a sandbox name |
+| `core.Queue`      | none                                                  | a lane's name  |
+| `core.Scope`      | none                                                  | a withable     |
 
-There is no subtyping. Results and replies are ordinary types: a parameter, a return, a
+A plugin worker kind brings its own two: `acme.Agent` and `acme.Reply` for the plugin's
+main kind, `acme.Fast_Agent` and `acme.Fast_Reply` for `agent(acme.fast)`.
+
+There is no subtyping, and no type every agent or every reply fits: a parameter that takes
+an agent names its kind. Results and replies are ordinary types: a parameter, a return, a
 field, an item or a local. `core.Scope` is valid only directly after `with`.
 
 ```conf
@@ -659,6 +670,7 @@ opens a scope; a bare block is a statement too, mostly one `parallel` branch.
 | Statement                          | Does                                                 |
 |------------------------------------|------------------------------------------------------|
 | `name := expr`                     | declare a local, to the end of its block             |
+| `name: T = expr`                   | declare a local of type `T`; its value must fit      |
 | `name = expr`, `+=`, `-=`          | assign a local; `+=` also appends a list             |
 | `if c { … } else { … }`            | branch; braces required, `else if` chains            |
 | `for …`                            | loop, always bounded (below)                         |
@@ -810,6 +822,7 @@ nothing and is called only as a statement.
 import "core"
 import "core:fs"
 import "core:schedule"
+import "vendor:claude"
 
 PROMPTS :: "docs/agents"
 
@@ -871,8 +884,9 @@ pipeline :: service(interval) {
 ## 9. Agents
 
 An **agent** is a named, pre-tuned worker with a deadline. Its kind is fixed in the header
-— `claude` and `codex` are compiled in, and a plugin can add more (§15) — and every
-setting sits flat in its block.
+— `claude` and `codex` are compiled in, each imported from its vendor package,
+`import "vendor:claude"`, and a plugin can add more (§15) — and every setting sits flat in
+its block.
 
 | Key               | Kinds         | Value                                       | Default      |
 |-------------------|---------------|---------------------------------------------|--------------|
@@ -900,8 +914,9 @@ time. A send is fallible like any call (§7). There are no call-site overrides: 
 different timeout or model for one send is a second agent. Its value is the kind's reply:
 `ok`, `text` (the final message), `duration` and `error` for every kind, plus `turns` and
 `session` (the conversation id) for claude and codex and `cost` (formatted, `$0.42`) for
-claude — `core.Claude_Reply`, `core.Codex_Reply`, or `core.Reply` when the agent came
-through a `core.Agent` parameter. Reading a field the type lacks is a load error.
+claude — `claude.Reply` or `codex.Reply`, through a `claude.Agent` parameter as much as
+straight to the definition. Reading a field the type lacks is a load error, and passing a
+codex agent where a `claude.Agent` is wanted is one naming both kinds.
 
 **Sessions.** `session none`, the default, makes every send a cold start. `per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
@@ -934,6 +949,8 @@ symlinked in — prefer the key for a confined service.
 ```conf
 import "core"
 import "core:schedule"
+import "vendor:claude"
+import "vendor:codex"
 
 reviewer :: agent(claude) {
   timeout         15m
@@ -1032,6 +1049,7 @@ confinement carries into every proc called and every agent sent to inside.
 ```conf
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 REPO  :: "/srv/widgets"
 TRUST :: [ "/usr/", "/etc/ssl/" ]
@@ -1293,6 +1311,7 @@ import "core"
 import "core:env"
 import "core:fs"
 import "core:schedule"
+import "vendor:claude"
 
 REPO :: "/home/user/Projects/widgets"
 
@@ -1563,6 +1582,7 @@ its runs tree has less than 2 GiB free.
 
 ```conf
 import "core"
+import "vendor:claude"
 import "@afkd/trello"
 
 TRELLO_BOARD :: "https://trello.com/b/BOARDID/widgets"
@@ -2082,6 +2102,8 @@ daemon {
 
 <!-- validate: file selfdev/agents.afkd -->
 ```conf
+import "vendor:claude"
+
 REPO :: "/srv/widgets"
 
 // Git commands the reviewing agent may never run.

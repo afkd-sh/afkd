@@ -846,7 +846,7 @@ impl<'a> Builder<'a> {
 
     fn stmt(&mut self, cx: &mut Cx<'_>, stmt: &ast::Stmt) -> Stmt {
         let kind = match &stmt.kind {
-            ast::StmtKind::Let { name, value } => {
+            ast::StmtKind::Let { name, value, .. } => {
                 let value = self.expr(cx, value, VALUE);
                 cx.locals.push(name.name.clone());
                 StmtKind::Let {

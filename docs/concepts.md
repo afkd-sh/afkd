@@ -129,6 +129,8 @@ interprets them, so the vocabulary of a vendor lives entirely in the settings of
 `agent(<kind>) { … }` block. Swapping the vendor does not change the language.
 
 ```conf
+import "vendor:claude"
+
 reviewer :: agent(claude) {
   timeout 15m
   model   "opus"
@@ -205,6 +207,7 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 import "core"
 import "core:git"
 import "core:schedule"
+import "vendor:claude"
 
 upgrader :: agent(claude) {
   permission_mode auto

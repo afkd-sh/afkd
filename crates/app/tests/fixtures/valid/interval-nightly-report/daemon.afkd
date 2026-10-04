@@ -7,6 +7,7 @@
 
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 reporter :: agent(claude) {
   timeout 20m

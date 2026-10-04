@@ -43,7 +43,7 @@
 //!   `Agent` trace node, narration, deadline, skills and task facts, so `session
 //!   per_claim` keys a conversation by claim, service and agent as `@{run:thread}` does
 //!   (§9.4). Its usage folds into the slot's, as a `run_agent`'s folds into its run.
-//! - **A reply's fields** (`core.Reply`, `core.Claude_Reply`, `core.Codex_Reply`):
+//! - **A reply's fields** (`claude.Reply`, `codex.Reply`, a plugin kind's `<leaf>.Reply`):
 //!   `session` is the conversation id the provider resumed or created, `""` on a cold
 //!   start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when unreported; `turns` is 0
 //!   when unreported. A failed send has empty `text` and `session`, and an `error` in

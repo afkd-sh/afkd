@@ -35,7 +35,7 @@ fn callees_are_procs_and_functions() {
         PROCS,
         (
             "apps/callees.afkd",
-            r##"import "core:fs"; import "core:git"
+            r##"import "core:fs"; import "core:git"; import "vendor:claude"
 
 LIMIT :: 3
 critic :: agent(claude) { model "opus" }

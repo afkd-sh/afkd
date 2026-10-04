@@ -54,7 +54,7 @@ fn the_selfdev_fixture_resolves_clean() {
         &root,
         &installed,
         &SELFDEV_ENV[..3],
-        r#"selfdev/selfdev.afkd:22:13: error: environment variable GH_TOKEN is not set
+        r#"selfdev/selfdev.afkd:23:13: error: environment variable GH_TOKEN is not set
 GH_TOKEN :: env.GH_TOKEN
             ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
@@ -68,7 +68,7 @@ fn undefined_names_suggest_the_nearest() {
         MAIN,
         (
             "apps/agents.afkd",
-            "\n\nbuilder :: agent(claude) { model \"opus\" }\nREPO    :: \"/srv/afkd\"\n",
+            "import \"vendor:claude\"\n\nbuilder :: agent(claude) { model \"opus\" }\nREPO    :: \"/srv/afkd\"\n",
         ),
         (
             "apps/procs.afkd",
@@ -127,7 +127,7 @@ fn an_unknown_name_suggests_from_everything_visible() {
         ("shared/queues.afkd", "\ndevelop :: queue\n"),
         (
             "apps/agents.afkd",
-            "\n\nbuilder :: agent(claude) { model \"opus\" }\n",
+            "import \"vendor:claude\"\n\nbuilder :: agent(claude) { model \"opus\" }\n",
         ),
         (
             "apps/procs.afkd",
@@ -724,7 +724,7 @@ fn assignments_to_what_cannot_change() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"import "core:fs"
+            r#"import "core:fs"; import "vendor:claude"
 import "shared"
 import "@test/kanban"
 
@@ -941,7 +941,7 @@ b :: agent(clade) { }
 c :: service(interval.x) { }
 d :: service(kanban.pr) { }
 e :: agent(kanban) { }
-f :: proc(worker: core.Agent) { }
+f :: proc(worker: kanban.Fast_Agent) { }
 g :: service(zzzzzz) { }
 "#,
         ),
@@ -979,7 +979,7 @@ fn enum_words_only_where_a_schema_can_take_them() {
     let dir = config_dir(&[(
         "daemon.afkd",
         r#"
-import "@test/kanban"
+import "@test/kanban"; import "vendor:claude"
 
 gate :: proc(level: string) { }
 builder :: agent(claude) {

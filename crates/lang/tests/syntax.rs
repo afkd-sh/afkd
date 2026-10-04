@@ -66,7 +66,7 @@ retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) ->
   return true
 }
 names  :: proc() -> list[string] { return [ ] }
-pick   :: proc(a: core.Agent, b: core.Agent, m: map[list[int]]) -> core.Agent { return b }
+pick   :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent { return b }
 Target :: enum { staging, production }
 Verdict :: enum {
   ok,   // shipped
@@ -110,7 +110,7 @@ retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> 
   return true
 names :: proc() -> list[string]
   return []
-pick :: proc(a: core.Agent, b: core.Agent, m: map[list[int]]) -> core.Agent
+pick :: proc(a: claude.Agent, b: claude.Agent, m: map[list[int]]) -> claude.Agent
   return b
 Target :: enum { staging, production }
 Verdict :: enum { ok, no }
@@ -656,4 +656,61 @@ proptest! {
             .collect();
         prop_assert_eq!(attached, lex(&src).comments, "in {:?}", src);
     }
+}
+
+#[test]
+fn a_typed_local_names_its_type_and_its_braces_are_a_block() {
+    // `IDENT :` reaching a bare `=` on its line is a typed local, so the braces around it
+    // are a block; a struct literal and a map keep their meaning.
+    let body = r##"reply: claude.Reply = coder <- `
+    Review the café diff — 差分を確認.
+    `
+home: string? = nil
+status: core.Process_Result = $ git status --short
+if ok { r: claude.Reply = a <- "go #{n}" }
+for x in xs { n: list[int] = [ len(x) ] }
+if r == Repo{ path: p } {
+  use(r)
+}
+m := Repo{
+  a: f(x, y=1),
+  b: y,
+}"##;
+    assert_body(
+        body,
+        r##"reply: claude.Reply = (coder <- `Review the café diff — 差分を確認.`)
+home: string? = nil
+status: core.Process_Result = $ git status --short
+if ok
+  r: claude.Reply = (a <- "go #{n}")
+for x in xs
+  n: list[int] = [len(x)]
+if (r == Repo{path: p})
+  use(r)
+m := Repo{a: f(x, y=1), b: y}"##,
+    );
+    let src = "s :: service(manual) {\n  steps { n: int = 1 }\n  env { A: f(x=1) }\n}\n";
+    assert_tree(
+        src,
+        "s :: service(manual)\n  steps {code}\n    n: int = 1\n  env {A: f(x=1)}\n",
+    );
+}
+
+#[test]
+fn a_typed_local_needs_its_value() {
+    let diagnostics = support::parse_diagnostics("p :: proc() {\n  reply: claude.Reply\n}\n");
+    assert_eq!(
+        diagnostics,
+        "kanban/kanban.afkd:2:22: error: expected `=` and the local's value, found a line break\n  \
+         reply: claude.Reply\n                     ^\n  \
+         hint: a local needs a value: write `name: T = value`\n"
+    );
+    // Only a plain name takes a type: a field path keeps the statement error it had.
+    let diagnostics = support::parse_diagnostics("p :: proc() {\n  m.k: int = 1\n}\n");
+    assert_eq!(
+        diagnostics,
+        "kanban/kanban.afkd:2:6: error: missing `;` between two statements on one line\n  \
+         m.k: int = 1\n     ^\n  \
+         hint: separate them with `;`, or put each on its own line\n"
+    );
 }

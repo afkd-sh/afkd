@@ -252,7 +252,7 @@ fn an_expression_statement_is_a_call_or_a_send() {
         MAIN,
         (
             "apps/stmts.afkd",
-            r##"import "core:fs"; import "core:git"
+            r##"import "core:fs"; import "core:git"; import "vendor:claude"
 import "@test/kanban"
 
 critic :: agent(claude) { model "opus" }

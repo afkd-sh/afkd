@@ -278,7 +278,7 @@ fn there_is_no_run_namespace() {
     // Run data is a run slot's first parameter: code without one names no run, and a
     // setting or constant is read before any run.
     assert_slots(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:schedule"; import "vendor:claude"
 import "@test/kanban"
 
 SCRATCH :: "#{run.scratch_dir}/cache"
@@ -455,7 +455,7 @@ fn session_per_claim_needs_a_claiming_trigger() {
     // Reached directly from a slot or through a proc; one error per setting, at the
     // first service that reaches it.
     assert_slots(
-        r##"import "core"; import "core:schedule"
+        r##"import "core"; import "core:schedule"; import "vendor:claude"
 import "@test/kanban"
 
 groomer :: agent(claude) {
@@ -515,7 +515,7 @@ daemon.afkd:17:11: error: per_claim is a bare word here
     );
     // Under claiming services only, it is clean.
     assert_slots(
-        r##"import "core"
+        r##"import "core"; import "vendor:claude"
 import "@test/kanban"
 
 groomer :: agent(claude) {

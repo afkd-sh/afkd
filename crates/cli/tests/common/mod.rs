@@ -322,12 +322,18 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
 }
 
 /// The std imports `src` uses and does not write itself, on one line, `;`-separated: each
-/// package of the core collection whose names it spells. A fixture writer puts them on the
+/// std package, of the core and vendor collections, whose names it spells. A fixture writer puts them on the
 /// file's first line, which every fixture leaves blank, so line numbers stay put.
 pub(crate) fn std_imports(src: &str) -> String {
     let schedule =
         ["interval", "daily", "hourly", "monthly", "manual"].map(|k| format!("service({k})"));
-    let packages: [(&str, Vec<String>); 8] = [
+    let agent = |kind: &str| {
+        ["agent(", "Agent", "Reply"].map(|u| match u {
+            "agent(" => format!("agent({kind})"),
+            ty => format!("{kind}.{ty}"),
+        })
+    };
+    let packages: [(&str, Vec<String>); 10] = [
         ("core", vec!["core.".into()]),
         ("core:daemon", vec!["daemon.".into()]),
         ("core:env", vec!["env.".into(), "env[".into()]),
@@ -339,6 +345,8 @@ pub(crate) fn std_imports(src: &str) -> String {
             "core:webhook",
             vec!["service(webhook)".into(), "webhook.Request".into()],
         ),
+        ("vendor:claude", agent("claude").to_vec()),
+        ("vendor:codex", agent("codex").to_vec()),
     ];
     let imports: Vec<String> = packages
         .iter()

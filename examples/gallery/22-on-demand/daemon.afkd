@@ -12,6 +12,7 @@
 
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 // The agent the service below sends to. Minimal, so this file validates on its own.
 maintainer :: agent(claude) {

@@ -177,6 +177,7 @@ A run of backticks on its own line opens a multi-line string, and the same run o
 ```afkd
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 TRIES :: 3
 
@@ -310,7 +311,7 @@ Full rules: [constants](../lang-v2.md#41-constants), [locals](../lang-v2.md#72-d
 
 ### Inference and annotation
 
-Constants and locals take their type from the value and are never annotated. Parameters are: each one has a type (`cmd: string`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[string] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
+Constants take their type from the value and are never annotated. A local takes its type from its value too, or carries one, `reply: claude.Reply = coder <- task`, which its value must fit; `afkd fmt` keeps that annotation. Parameters are: each one has a type (`cmd: string`), a default whose value gives the type (`tries := RETRIES`, `~pause := 5s`), or both where the value alone would not give it (`~labels: list[string] = [ ]`, since an empty list says nothing of its items), and a proc that returns a value says so with `-> T`. A `~` makes a parameter named-only, so a caller writes `pause=30s`.
 
 ```afkd
 import "core"
@@ -557,19 +558,18 @@ Full rules: [handle types](../lang-v2.md#59-handle-types).
 
 ### The core types
 
-What the runtime itself hands you has a type in `import "core"`, and a webhook's request in `import "core:webhook"`:
+What the runtime itself hands you has a type in `import "core"`, a webhook's request in `import "core:webhook"`, and each agent kind's two types in its `vendor` package, `import "vendor:claude"` and `import "vendor:codex"`:
 
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `core.Run` | `id`, `scratch_dir` | the first parameter of every run slot |
 | `core.Outcome` | `ok`, `duration`, `error` | the finishing slots of tracker kinds |
-| `core.Reply` | `ok`, `text`, `duration`, `error` | a send through a parameter typed `core.Agent` |
-| `core.Claude_Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
-| `core.Codex_Reply` | `ok`, `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
+| `claude.Reply` | `ok`, `text`, `duration`, `error`, `cost`, `turns`, `session` | a send to a claude agent |
+| `codex.Reply` | `ok`, `text`, `duration`, `error`, `turns`, `session` | a send to a codex agent |
 | `core.Scope` | none | the calls `with` enters |
 | `webhook.Request` | `method`, `path`, `body`, `headers` | a webhook's `on_run` |
 | `core.Service` | `name` | `self`, and a service's name |
-| `core.Agent` | none | an agent's name |
+| `claude.Agent`, `codex.Agent` | none | an agent's name, of that kind |
 | `core.Sandbox` | none | a sandbox's name |
 | `core.Queue` | none | a queue's name |
 
@@ -582,18 +582,19 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 | `daemon.Error?` | `message`, `service` | every `daemon` call |
 | `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
 
-`core.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results, errors and replies included, go anywhere a type goes.
+`core.Scope` is the one exception: it is valid only directly after `with`, so no parameter, return or field type may name it. The rest, results, errors and replies included, go anywhere a type goes. No type fits every agent: a parameter that takes one names its kind, so `ask` below takes only a claude agent, and a codex one passed to it is a load error naming both kinds.
 
 ```afkd
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 reviewer :: agent(claude) {
   timeout 20m
   model   "opus"
 }
 
-ask :: proc(who: core.Agent, question: string) -> string {
+ask :: proc(who: claude.Agent, question: string) -> string {
   reply := who <- question
   return reply.text
 }
@@ -1092,11 +1093,13 @@ An agent is a named, pre-tuned worker with a deadline: a coding agent you send p
 
 ### Declaring an agent
 
-`name :: agent(kind) { ... }` declares one. `claude` and `codex` are built in. Every setting sits flat in the block: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A setting the kind does not take is a load error.
+`name :: agent(kind) { ... }` declares one. `claude` and `codex` are built in, each imported from its vendor package like any other name: `import "vendor:claude"` gives `agent(claude)` and its types `claude.Agent` and `claude.Reply`. Every setting sits flat in the block: `timeout` (an hour by default), `model`, `effort` and `skills` for both kinds, and `permission_mode`, `tools`, `allow` and `deny` for claude. A setting the kind does not take is a load error.
 
 ```afkd
 import "core"
 import "core:schedule"
+import "vendor:claude"
+import "vendor:codex"
 
 builder :: agent(claude) {
   timeout         4h
@@ -1133,6 +1136,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 import "core"
 import "core:fs"
 import "core:schedule"
+import "vendor:claude"
 
 PROMPTS :: "/srv/prompts"
 
@@ -1163,11 +1167,12 @@ Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
 
 ### Replies
 
-An assigned send is a reply. Every kind has `ok`, `text`, `duration` and `error`; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter typed `core.Agent` has the common four only, as in [the core types](#the-core-types).
+An assigned send is a reply. Every kind has `ok`, `text`, `duration` and `error`; a claude reply adds `cost`, `turns` and `session`, and a codex reply adds `turns` and `session`. Reading a field the kind lacks is a load error. A send through a parameter has its kind's reply too, since a parameter that takes an agent names its kind, `claude.Agent`, as in [the core types](#the-core-types).
 
 ```afkd
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 critic :: agent(claude) {
   timeout 15m
@@ -1203,6 +1208,7 @@ Full rules: [sending a prompt](../lang-v2.md#93-sending-a-prompt--).
 ```afkd
 import "core"
 import "core:schedule"
+import "vendor:claude"
 import "@acme/kanban"
 
 worker :: agent(claude) {
@@ -1246,6 +1252,7 @@ A sandbox confines what commands and agents can reach. `with` runs a block insid
 ```afkd
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 REPO :: "/srv/app"
 
@@ -1315,6 +1322,7 @@ Full rules: [`with`](../lang-v2.md#78-with), [`with` and withables](../lang-v2.m
 import "core"
 import "core:git"
 import "core:schedule"
+import "vendor:claude"
 
 REPO :: "/srv/app"
 
@@ -1840,6 +1848,7 @@ The plugin checks the tracker when the service starts and then every `poll_inter
 ```afkd
 import "core"
 import "core:fs"
+import "vendor:claude"
 import "@acme/kanban"
 
 coder :: agent(claude) {

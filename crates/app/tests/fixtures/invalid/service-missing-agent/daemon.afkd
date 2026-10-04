@@ -3,9 +3,10 @@
 // is the name that is unknown in `ops`: a package never sees `main`'s definitions.
 //@ expect: err
 //@ message: unknown name "coder"
-//@ span: 14:5-14:10
+//@ span: 15:5-15:10
 //@ file: ops/ops.afkd
 
+import "vendor:claude"
 import "ops"
 
 coder :: agent(claude) {

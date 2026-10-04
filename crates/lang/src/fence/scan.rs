@@ -278,7 +278,7 @@ fn is_use(tokens: &[Token<'_>], index: usize) -> bool {
     tokens[index].is_ident() && before != Some(".") && !matches!(after, Some(":" | "="))
 }
 
-/// The names `tokens` bind in code rather than declare: a parameter (`a: core.Agent`), a
+/// The names `tokens` bind in code rather than declare: a parameter (`a: claude.Agent`), a
 /// local (`r := …`) and a loop variable (`for i, v in …`). A partial block that sends to a
 /// parameter has an agent already, and one the frame declared too would clash with it.
 fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
@@ -301,8 +301,8 @@ fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
     bound
 }
 
-/// The std imports a **partial** block's frame brings, one line each: every package of
-/// the core collection, but one the block imports itself, and one whose name the block
+/// The std imports a **partial** block's frame brings, one line each: every std package,
+/// of the core and vendor collections, but one the block imports itself, and one whose name the block
 /// declares, binds or imports something else as, which would clash with it. A partial
 /// block is a fragment of a file whose imports sit above it, so it does not write them;
 /// a complete block is a file, and writes its own.

@@ -1,5 +1,6 @@
 import "core"
 import "core:schedule"
+import "vendor:claude"
 
 reviewer :: agent(claude) {
   model "sonnet"

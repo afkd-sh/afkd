@@ -65,6 +65,7 @@ tests and opens a pull request once they pass; a week with nothing to bump ends 
 import "core"
 import "core:git"
 import "core:schedule"
+import "vendor:claude"
 
 upgrader :: agent(claude) {
   permission_mode auto
