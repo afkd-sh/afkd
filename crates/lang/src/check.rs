@@ -28,13 +28,13 @@
 //!   reported with its `.word` spelling, and one for any other parameter as an unknown
 //!   name.
 //!   A withable and a plugin's values are known but stay open (`Unknown`), and a plugin
-//!   agent's reply has typed core fields only.
+//!   agent's reply has typed core fields only. A member or handle type the schema does
+//!   not declare is an error; a plugin with no schema stays open, its import reported.
 //! - **An agent's type is its kind's** (§9.3): an agent definition, and every local,
 //!   parameter or item that holds it, is its kind's `<kind>.Agent`, and a send to it is
 //!   its kind's reply, so agents of two kinds share no type.
 //! - **A typed local** (§7.2), `name: T = value`, is checked as a parameter's default
-//!   is: its value must fit `T`, and the local has type `T`. A member or handle type the schema does
-//!   not declare is an error; a plugin with no schema stays open, its import reported.
+//!   is: its value must fit `T`, and the local has type `T`.
 //! - **Arguments bind by kind** (§6.6, §8.1): a parameter without `~` only
 //!   positionally, defaulted or not, and one with `~` only by name.
 //! - **Enums (§5.2).** `.member` takes its enum from what the context expects: a

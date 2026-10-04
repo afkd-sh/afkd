@@ -16,13 +16,12 @@
 //!   one. Empty lists are exempt.
 //! - **Settings bodies (§4.3)** are read without the schema. After `key {`, a map
 //!   entry (`IDENT :` or `STRING :`, but not a typed local) makes the braces a map
-//!   literal, and `IDENT` then
-//!   a value on the same line (a name, literal, `{`, `-` or `!`) makes them a nested
-//!   body. `IDENT [` looks past the matching `]`: a `(`, `.`, `[`, `<-` or assignment
-//!   there makes a statement through an index (`build[repo]()`), anything else a
-//!   nested body whose first value is a list (`quit [ "ctrl-q" ]`). Everything else,
-//!   empty braces included, is a code block. The checker matches the result against
-//!   the key's schema.
+//!   literal, and `IDENT` then a value on the same line (a name, literal, `{`, `-` or
+//!   `!`) makes them a nested body. `IDENT [` looks past the matching `]`: a `(`, `.`,
+//!   `[`, `<-` or assignment there makes a statement through an index (`build[repo]()`),
+//!   anything else a nested body whose first value is a list (`quit [ "ctrl-q" ]`).
+//!   Everything else, empty braces included, is a code block. The checker matches the
+//!   result against the key's schema.
 //! - **Code slots (§12.6)** are `key(params) { … }`: a key followed by `(` is a slot
 //!   when the parentheses cannot hold an expression (`()`, a name then `,`, `:` or `{`)
 //!   or when a `{` follows them, so `key (expr)` still reads as a value. A slot without
@@ -44,10 +43,11 @@
 //! - **Type names.** A bare word in a type position other than a primitive, `list` and
 //!   `map` is a named type (a struct or an enum) for the resolver to judge; only the
 //!   lowercase spellings of built-in types (`agent`, `sandbox`, …) are reported here,
-//!   with their `core.` spelling, or their kind's for an agent or a reply. A set of strings, `"a" | "b"`, is read and reported
-//!   with the enum to declare in its place. A `?` after a type makes it optional (`T?`);
-//!   a second one, or `??` right after a type, is one error and the type still reads as
-//!   `T?`. A `?` anywhere else is reported with the `??` and `T?` it may have meant.
+//!   with their `core.` spelling, or their kind's for an agent or a reply. A set of
+//!   strings, `"a" | "b"`, is read and reported with the enum to declare in its place.
+//!   A `?` after a type makes it optional (`T?`); a second one, or `??` right after a
+//!   type, is one error and the type still reads as `T?`. A `?` anywhere else is
+//!   reported with the `??` and `T?` it may have meant.
 //! - **Comparisons never chain (§6.1).** `a < b < c` is one error spanning the chain;
 //!   the chain still folds left so nothing cascades. Every other level associates
 //!   left to right, `??` included.

@@ -131,8 +131,8 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "vendor:codex"`  | the agent kind `codex`, `codex.Agent` and `codex.Reply`                  |
 
 - A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `fswatch`, `webhook`,
-  `claude`, `codex` — in that file only, like every import. `core:schedule` binds no name: its kinds are
-  written bare, `service(daily)`.
+  `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
+  name: its kinds are written bare, `service(daily)`.
 - `as` renames a std import: `import "core:fs" as std_fs` gives `std_fs.read` and
   `std_fs.Error`, and `import "core:webhook" as hook` gives `service(hook)`. A file that
   imports two things with one name renames the std import, so a config package named `fs`

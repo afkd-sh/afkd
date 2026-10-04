@@ -322,8 +322,9 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
 }
 
 /// The std imports `src` uses and does not write itself, on one line, `;`-separated: each
-/// std package, of the core and vendor collections, whose names it spells. A fixture writer puts them on the
-/// file's first line, which every fixture leaves blank, so line numbers stay put.
+/// std package, of the core and vendor collections, whose names it spells. A fixture
+/// writer puts them on the file's first line, which every fixture leaves blank, so line
+/// numbers stay put.
 pub(crate) fn std_imports(src: &str) -> String {
     let schedule =
         ["interval", "daily", "hourly", "monthly", "manual"].map(|k| format!("service({k})"));

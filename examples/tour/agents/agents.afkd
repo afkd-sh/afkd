@@ -4,8 +4,9 @@
 // it belongs to it, and `daemon.afkd` loads it with `import "agents"`. Other files reach
 // its definitions as `agents.<name>`.
 //
-// An agent's kind (`claude` or `codex`) is fixed in its header and imported from its vendor
-// package, and every setting sits flat in the block. Every key is optional; the defaults are shown in comments.
+// An agent's kind (`claude` or `codex`) is fixed in its header and imported from its
+// vendor package, and every setting sits flat in the block. Every key is optional; the
+// defaults are shown in comments.
 
 import "vendor:claude"
 import "vendor:codex"

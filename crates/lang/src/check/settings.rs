@@ -1289,9 +1289,9 @@ pub(crate) enum KindFault {
 
 /// Kind `kind` of an `agent(…)` (`role` [`DefKind::Agent`]) or `service(…)` in `file`: an
 /// agent kind of a `vendor` package or a service kind of a `core` one (§9.2, §13), by its
-/// canonical name whatever the file imports the package as, or a kind of a provider plugin the file
-/// imports (§16.3), with its schema. The checker reports a fault; the IR builder only
-/// runs on a program with none.
+/// canonical name whatever the file imports the package as, or a kind of a provider
+/// plugin the file imports (§16.3), with its schema. The checker reports a fault; the IR
+/// builder only runs on a program with none.
 pub(crate) fn find_kind(
     resolved: &Resolved<'_>,
     schemas: &dyn Schemas,
