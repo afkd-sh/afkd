@@ -401,6 +401,11 @@ fn cases() -> Vec<Case> {
             "for k in [\"a\"] {\n  daemon {\n  }\n}\n",
         ),
         main_case(
+            "parser/daemon_in_a_proc",
+            "the daemon block is declared at the top level",
+            "go :: proc() {\n  daemon {\n    listen \"127.0.0.1:7070\"\n  }\n}\n",
+        ),
+        main_case(
             "parser/for_binds_three",
             "binds one or two names",
             "go :: proc() {\n  for a, b, c in [1] {\n  }\n}\n",
@@ -1005,6 +1010,41 @@ fn cases() -> Vec<Case> {
             "resolve/self_outside_a_slot",
             "self is valid only",
             "X :: self\n",
+        ),
+        main_case(
+            "resolve/local_service",
+            "a service is declared at the top level",
+            "import \"core:schedule\"\n\ngo :: proc() {\n  nightly :: service(interval) {\n    every 1h\n  }\n}\n",
+        ),
+        main_case(
+            "resolve/local_queue",
+            "a queue is declared at the top level",
+            "go :: proc() {\n  lane :: queue\n}\n",
+        ),
+        main_case(
+            "resolve/local_indexed_name",
+            "an indexed name is declared only in a top-level template for",
+            "go :: proc() {\n  for k in [\"a\"] {\n    HOOKS[k] :: 1\n  }\n}\n",
+        ),
+        main_case(
+            "resolve/local_declared_twice_in_a_block",
+            "is declared twice in this block",
+            "go :: proc() {\n  TRIES :: 3\n  TRIES :: 4\n}\n",
+        ),
+        main_case(
+            "resolve/local_definition_shadows",
+            "\"path\" is already declared",
+            "go :: proc(path: string) {\n  path :: proc() {\n  }\n}\n",
+        ),
+        main_case(
+            "resolve/local_definition_reads_a_local",
+            "cannot be read in a local definition",
+            "go :: proc(name: string) {\n  GREETING :: \"hello, #{name}\"\n}\n",
+        ),
+        main_case(
+            "resolve/local_proc_captures",
+            "cannot capture parameter",
+            "go :: proc(diff: string) {\n  helper :: proc() {\n    $ echo #{diff}\n  }\n  helper()\n}\n",
         ),
         main_case(
             "resolve/case_only_top_level",
@@ -2105,7 +2145,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 294;
+const SITES: usize = 301;
 
 #[test]
 fn the_catalogue_covers_every_site() {

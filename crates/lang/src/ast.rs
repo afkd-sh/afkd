@@ -556,6 +556,9 @@ pub enum StmtKind {
     Expr(Expr),
     /// A `$` line run as a statement (lang-v2 §7.11).
     Shell(StrLit),
+    /// A local `name :: value` (lang-v2 §4.5). Boxed, so no statement grows; its
+    /// trivia is the statement's, and the inner [`Decl::trivia`] stays empty.
+    Decl(Box<Decl>),
 }
 
 /// An assignment operator.

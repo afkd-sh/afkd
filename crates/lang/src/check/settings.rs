@@ -92,8 +92,8 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         self.checker.load_value(self.sc, expr)
     }
 
-    fn resolves(&self, name: &str) -> bool {
-        self.sc.local(name).is_some() || self.checker.lookup(self.sc.file, name).is_some()
+    fn resolves(&self, name: &str, span: Span) -> bool {
+        self.sc.local(name).is_some() || self.checker.lookup(self.sc.file, name, span).is_some()
     }
 
     fn mismatch(&mut self, expr: &'a Expr, key: &Key, want: &Type, found: &Type) {
@@ -706,16 +706,18 @@ impl<'a> Checker<'a> {
     /// The definition a setting's value names: `lane`, `pkg.lane`.
     fn def_ref(&self, sc: &Scope<'a>, expr: &Expr) -> Option<&'a ast::Decl> {
         match &expr.kind {
-            ExprKind::Name(name) if sc.local(name).is_none() => match self.lookup(sc.file, name)? {
-                Target::Decl { decl, .. } => Some(decl),
-                _ => None,
-            },
+            ExprKind::Name(name) if sc.local(name).is_none() => {
+                match self.lookup(sc.file, name, expr.span)? {
+                    Target::Decl { decl, .. } => Some(decl),
+                    _ => None,
+                }
+            }
             ExprKind::Field {
                 base,
                 member: Member::Name(member),
             } => match &base.kind {
                 ExprKind::Name(name) if sc.local(name).is_none() => {
-                    let Target::Package(pkg) = self.lookup(sc.file, name)? else {
+                    let Target::Package(pkg) = self.lookup(sc.file, name, base.span)? else {
                         return None;
                     };
                     match self.resolved.packages.get(pkg)?.names.get(&member.name)? {
@@ -961,10 +963,12 @@ impl<'a> Checker<'a> {
                     .map(|e| Some((e.key.name.clone(), self.load_value(sc, &e.value)?)))
                     .collect::<Option<_>>()?,
             ),
-            ExprKind::Name(name) if sc.local(name).is_none() => match self.lookup(sc.file, name)? {
-                Target::Decl { decl, .. } => self.const_value(decl)?.clone(),
-                _ => return None,
-            },
+            ExprKind::Name(name) if sc.local(name).is_none() => {
+                match self.lookup(sc.file, name, expr.span)? {
+                    Target::Decl { decl, .. } => self.const_value(decl)?.clone(),
+                    _ => return None,
+                }
+            }
             ExprKind::Field { .. } => {
                 let (root, members) = flatten(expr);
                 let ExprKind::Name(name) = &root.kind else {
@@ -973,7 +977,7 @@ impl<'a> Checker<'a> {
                 let ([(member, _)], None) = (members.as_slice(), sc.local(name)) else {
                     return None;
                 };
-                match self.lookup(sc.file, name)? {
+                match self.lookup(sc.file, name, root.span)? {
                     Target::Std("env") => Value::Str((self.opts.env)(&member_key(member))?),
                     Target::Package(pkg) => {
                         match self
@@ -998,6 +1002,14 @@ impl<'a> Checker<'a> {
     pub(super) fn const_value(&self, decl: &ast::Decl) -> Option<&'a Value> {
         let site = self.sites.get(&key(decl))?;
         let resolved: &'a crate::resolve::Resolved<'a> = self.resolved;
+        // A local one's (§4.5), when its owner is not templated.
+        if let Some(local) = resolved.local(site.file, decl) {
+            let mut values = local.values.values();
+            return match (values.next(), values.next()) {
+                (Some(value), None) => Some(value),
+                _ => None,
+            };
+        }
         match resolved
             .packages
             .get(site.pkg)?

@@ -398,6 +398,82 @@ fn package_identities_name_the_model() {
 }
 
 #[test]
+fn local_definitions_lower_under_their_hidden_identities() {
+    // A local agent, sandbox and proc (lang-v2 §4.5) are ordinary items of the model,
+    // named `<owner>::<name>` in the owner's namespace; the daemon's services are only
+    // the top-level one.
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let write = |path: &str, text: &str| {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("mkdir");
+        fs::write(path, text).expect("write");
+    };
+    write("daemon.afkd", "\n\nimport \"apps\"\n");
+    write(
+        "apps/review.afkd",
+        r##"import "core"; import "core:schedule"; import "vendor:claude"
+
+review :: proc(run: core.Run, diff: string) -> bool {
+  critic :: agent(claude) {
+    model  "opus"
+    effort high
+  }
+  jail :: sandbox {
+    network none
+    read_only "/srv/日本"
+  }
+  helper :: proc(text: string) {
+    with sandbox(jail) {
+      $ echo #{text}
+    }
+  }
+  MAX_TRIES :: 3
+
+  for _ in 0..<MAX_TRIES {
+    r := critic <- "is this diff safe to ship? #{diff}"
+    if r.ok && r.text == "yes" { return true }
+  }
+  helper(diff)
+  return false
+}
+
+site :: service(interval) {
+  every 30m
+  on_run(run: core.Run) {
+    ok := review(run, "rename ünï — 日本")
+    $ echo #{ok}
+  }
+}
+"##,
+    );
+    let config =
+        lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
+    let agents: Vec<(&str, &str)> = config
+        .agents
+        .iter()
+        .map(|a| (a.name.as_str(), a.namespace.as_str()))
+        .collect();
+    assert_eq!(agents, [("apps.review::critic", "apps")]);
+    let sandboxes: Vec<(&str, &str)> = config
+        .sandboxes
+        .iter()
+        .map(|s| (s.name.as_str(), s.namespace.as_str()))
+        .collect();
+    assert_eq!(sandboxes, [("apps.review::jail", "apps")]);
+    let workflows: Vec<(&str, &str)> = config
+        .workflows
+        .iter()
+        .map(|w| (w.name.as_str(), w.namespace.as_str()))
+        .collect();
+    assert_eq!(
+        workflows,
+        [("apps.review::helper", "apps"), ("apps.review", "apps")]
+    );
+    let services: Vec<&str> = config.services.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(services, ["apps.site"]);
+}
+
+#[test]
 fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
     let config = v2(
         r#"import "core"

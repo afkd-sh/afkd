@@ -634,7 +634,11 @@ impl<'s> Printer<'s> {
             .map(|(i, stmt)| {
                 let blank = if i == 0 { 0 } else { first_gap(&stmt.trivia) };
                 self.entry(indent, stmt.span, &stmt.trivia, blank, |p| {
-                    Code::new(p.stmt(stmt))
+                    match &stmt.kind {
+                        // A local constant aligns its `::` as a top-level one does.
+                        StmtKind::Decl(decl) => p.decl(decl),
+                        _ => Code::new(p.stmt(stmt)),
+                    }
                 })
             })
             .collect();
@@ -718,6 +722,7 @@ impl<'s> Printer<'s> {
             StmtKind::Block(block) => self.block(block),
             StmtKind::Expr(value) => self.expr(value),
             StmtKind::Shell(command) => self.string(command),
+            StmtKind::Decl(decl) => self.decl(decl).doc,
         }
     }
 
@@ -798,6 +803,8 @@ impl<'s> Printer<'s> {
                 ParallelBody::For(stmt) => self.short_block(&stmt.body),
             },
             StmtKind::With { body, .. } | StmtKind::Block(body) => self.short_block(body),
+            // A local definition with a body never shares its block's line.
+            StmtKind::Decl(decl) => matches!(decl.value, DeclValue::Const(_)),
             _ => true,
         }
     }

@@ -97,6 +97,9 @@ pub enum Type {
         pkg: String,
         /// The struct's name: `Repo`.
         name: String,
+        /// For a local one (§4.5), its file and the start of its name, so two of one
+        /// name are two types.
+        local: Option<(FileId, usize)>,
     },
     /// A package's error type (§5.4): what a fallible call other than a process
     /// returns, as an optional that is `nil` when it worked.
@@ -340,6 +343,9 @@ impl fmt::Display for ErrorOf {
 pub struct EnumType {
     /// A user enum's package and name; `None` for afkd's or a plugin's set of words.
     pub name: Option<(String, String)>,
+    /// For a local one (§4.5), its file and the start of its name, so two of one name
+    /// are two types.
+    pub local: Option<(FileId, usize)>,
     /// The members, in declaration order.
     pub members: Vec<String>,
 }
@@ -606,6 +612,7 @@ mod tests {
     fn user_enum(pkg: &str, name: &str, members: &[&str]) -> Type {
         Type::Enum(Arc::new(EnumType {
             name: Some((pkg.into(), name.into())),
+            local: None,
             members: members.iter().map(|s| s.to_string()).collect(),
         }))
     }
@@ -613,6 +620,7 @@ mod tests {
     fn words(members: &[&str]) -> Type {
         Type::Enum(Arc::new(EnumType {
             name: None,
+            local: None,
             members: members.iter().map(|s| s.to_string()).collect(),
         }))
     }
@@ -782,6 +790,7 @@ mod tests {
         let repo = |pkg: &str| Type::Struct {
             pkg: pkg.into(),
             name: "Repo".into(),
+            local: None,
         };
         let fields = Type::Map(Box::new(Type::String));
         assert!(repo("main").fits(&repo("main")));
@@ -801,6 +810,7 @@ mod tests {
         let repo = Type::Struct {
             pkg: "main".into(),
             name: "Repo".into(),
+            local: None,
         };
         let maybe = |ty: Type| Type::optional(ty);
         assert!(Type::String.fits(&maybe(Type::String)));

@@ -8,8 +8,8 @@
 //! the file's own if nothing else fits, so a broken file loses none either.
 
 use crate::ast::{
-    Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
-    IfStmt, Item, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
+    Block, Body, Comment, Decl, DeclName, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
+    ForStmt, IfStmt, Item, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
 };
 use crate::diag::Span;
 use crate::lexer::{Token, TokenKind};
@@ -90,10 +90,16 @@ impl<'t> Tree<'t> {
 
     fn decl(&mut self, decl: &'t mut Decl) {
         self.node(decl.span, &mut decl.trivia);
-        if let Some(index) = &mut decl.name.index {
+        self.decl_parts(&mut decl.name, &mut decl.value);
+    }
+
+    /// A declaration's parts, without the declaration itself: a local one's statement
+    /// is the node, at the same span (lang-v2 §4.5).
+    fn decl_parts(&mut self, name: &'t mut DeclName, value: &'t mut DeclValue) {
+        if let Some(index) = &mut name.index {
             self.expr(index);
         }
-        match &mut decl.value {
+        match value {
             DeclValue::Const(value) => self.expr(value),
             DeclValue::Def(def) => {
                 if let Some(body) = &mut def.body {
@@ -193,6 +199,7 @@ impl<'t> Tree<'t> {
             }
             StmtKind::Block(block) => self.block(block),
             StmtKind::Expr(value) => self.expr(value),
+            StmtKind::Decl(decl) => self.decl_parts(&mut decl.name, &mut decl.value),
             // A string's `#{…}`s hold no recorded comment.
             StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
         }

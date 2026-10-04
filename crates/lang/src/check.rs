@@ -557,6 +557,21 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // A local definition (§4.5) is at its owner's site: within its template `for`s.
+        for local in resolved.locals.defs.values() {
+            let fors = local
+                .owner
+                .and_then(|owner| checker.sites.get(&key(owner)))
+                .map(|site| site.fors.clone())
+                .unwrap_or_default();
+            let site = DeclSite {
+                decl: local.decl,
+                file: local.file,
+                pkg: local.pkg,
+                fors,
+            };
+            checker.sites.insert(key(local.decl), site);
+        }
         checker
     }
 
@@ -672,9 +687,13 @@ impl<'a> Checker<'a> {
                 if let Some(local) = sc.local(name) {
                     return Some((sc.file, local.span, name.clone()));
                 }
-                let Target::Decl { pkg, decl } = self.lookup(sc.file, name)? else {
+                let Target::Decl { pkg, decl } = self.lookup(sc.file, name, expr.span)? else {
                     return None;
                 };
+                if let Some(local) = self.resolved.local(sc.file, decl) {
+                    return matches!(decl.value, DeclValue::Const(_))
+                        .then(|| (local.file, decl.name.ident.span, name.clone()));
+                }
                 match self.resolved.packages.get(pkg)?.names.get(name)? {
                     TopName::Decl(declared) if std::ptr::eq(declared.decl, decl) => {
                         constant(declared, name.clone())
@@ -692,7 +711,7 @@ impl<'a> Checker<'a> {
                 if sc.local(root).is_some() {
                     return None;
                 }
-                let Target::Package(pkg) = self.lookup(sc.file, root)? else {
+                let Target::Package(pkg) = self.lookup(sc.file, root, base.span)? else {
                     return None;
                 };
                 match self.resolved.packages.get(pkg)?.names.get(&member.name)? {
@@ -763,8 +782,9 @@ impl<'a> Checker<'a> {
         );
     }
 
-    fn lookup(&self, file: FileId, name: &str) -> Option<Target<'a>> {
-        self.resolved.lookup(self.program, file, name)
+    /// What `name`, written at `span` of `file`, names, locals aside (§3.5).
+    fn lookup(&self, file: FileId, name: &str, span: Span) -> Option<Target<'a>> {
+        self.resolved.lookup(self.program, file, name, span)
     }
 
     // --- The walk ---------------------------------------------------------------------
@@ -788,27 +808,7 @@ impl<'a> Checker<'a> {
                 if let Some(index) = &decl.name.index {
                     self.expr(sc, index, None, VALUE);
                 }
-                match &decl.value {
-                    DeclValue::Const(_) => {
-                        self.const_type(decl);
-                    }
-                    DeclValue::Def(def) => {
-                        self.def_settings(sc, decl, def);
-                        if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
-                            self.slot_wrap(sc, decl, body);
-                        }
-                    }
-                    DeclValue::Proc(proc) => self.proc(sc, decl, proc),
-                    // Its field types are the resolver's, but for a plugin's handle types;
-                    // literals and reads type them.
-                    DeclValue::Struct(decl) => {
-                        for ty in decl.fields.iter().filter_map(|f| f.ty.as_ref()) {
-                            self.plugin_types(sc.file, ty);
-                        }
-                    }
-                    // Its members are the resolver's.
-                    DeclValue::Enum(_) => {}
-                }
+                self.decl(sc, decl);
             }
             Item::For(tfor) => {
                 let types = self.for_types(sc, &tfor.head, true);
@@ -820,6 +820,42 @@ impl<'a> Checker<'a> {
             }
             Item::Daemon(daemon) => self.daemon_settings(sc, daemon),
         }
+    }
+
+    /// Declaration `decl`, top-level or local (§4.5), in `sc` at its site.
+    fn decl(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl) {
+        match &decl.value {
+            DeclValue::Const(_) => {
+                self.const_type(decl);
+            }
+            DeclValue::Def(def) => {
+                self.def_settings(sc, decl, def);
+                if let (DefKind::Service, Some(body)) = (def.kind, &def.body) {
+                    self.slot_wrap(sc, decl, body);
+                }
+            }
+            DeclValue::Proc(proc) => self.proc(sc, decl, proc),
+            // Its field types are the resolver's, but for a plugin's handle types;
+            // literals and reads type them.
+            DeclValue::Struct(decl) => {
+                for ty in decl.fields.iter().filter_map(|f| f.ty.as_ref()) {
+                    self.plugin_types(sc.file, ty);
+                }
+            }
+            // Its members are the resolver's.
+            DeclValue::Enum(_) => {}
+        }
+    }
+
+    /// Local definition `decl` (§4.5), checked as a top-level one is: at its site, in a
+    /// scope of its own that holds none of the code's locals. One the resolver did not
+    /// register, having reported it, is skipped.
+    fn local_decl(&mut self, decl: &'a ast::Decl) {
+        if !self.sites.contains_key(&key(decl)) {
+            return;
+        }
+        let mut sc = self.site_scope(decl, Site::LoadTime);
+        self.decl(&mut sc, decl);
     }
 
     /// Runs `f` in `code` at `site`, outside any `parallel` branch or `for`.
@@ -965,7 +1001,7 @@ impl<'a> Checker<'a> {
         let ExprKind::Name(name) = &root.kind else {
             return None;
         };
-        match (self.lookup(file, name), members.as_slice()) {
+        match (self.lookup(file, name, root.span), members.as_slice()) {
             (Some(Target::Prelude("sandbox")), []) => Some(("sandbox", call)),
             (Some(Target::Std("env")), [(Member::Name(vars), _)]) if vars.name == "vars" => {
                 Some(("env.vars", call))
@@ -1347,10 +1383,11 @@ impl<'a> Checker<'a> {
             return Type::Struct {
                 pkg: pkg.to_string(),
                 name: decl.name.ident.name.clone(),
+                local: self.local_key(file, decl),
             };
         }
         if let Some((pkg, decl)) = self.resolved.enum_named(self.program, file, name) {
-            return enum_type(pkg, decl);
+            return enum_type(pkg, decl, self.local_key(file, decl));
         }
         let Some(scope) = self.resolved.files.get(&file) else {
             return Type::Unknown;
@@ -1388,17 +1425,31 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// Where `decl`, named in `file`, is declared when it is a local definition (§4.5):
+    /// what tells a local struct or enum from another of its name.
+    fn local_key(&self, file: FileId, decl: &ast::Decl) -> Option<(FileId, usize)> {
+        let local = self.resolved.local(file, decl)?;
+        Some((local.file, decl.name.ident.span.start))
+    }
+
     /// The fields of struct type `ty`, in declaration order, each typed in the
     /// declaration's file, with where it is declared; `None` when `ty` is not a struct.
     fn struct_fields(&self, ty: &Type) -> Option<Vec<(&'a str, Type, FileId, Span)>> {
-        let Type::Struct { pkg, name } = ty else {
+        let Type::Struct { pkg, name, local } = ty else {
             return None;
         };
         let resolved = self.resolved;
-        let Some(TopName::Decl(declared)) = resolved.packages.get(pkg)?.names.get(name) else {
-            return None;
+        let (decl, file) = match local {
+            Some(at) => {
+                let local = resolved.locals.defs.get(at)?;
+                (local.decl, local.file)
+            }
+            None => match resolved.packages.get(pkg)?.names.get(name)? {
+                TopName::Decl(declared) => (declared.decl, declared.file),
+                TopName::Group(_) => return None,
+            },
         };
-        let DeclValue::Struct(decl) = &declared.decl.value else {
+        let DeclValue::Struct(decl) = &decl.value else {
             return None;
         };
         let fields = decl
@@ -1406,12 +1457,12 @@ impl<'a> Checker<'a> {
             .iter()
             .map(|field| {
                 let ty = match &field.ty {
-                    Some(ty) => self.written_type(declared.file, ty),
+                    Some(ty) => self.written_type(file, ty),
                     // Reported by the parser.
                     None => Type::Unknown,
                 };
                 let at = field.ty.as_ref().map_or(field.span, |ty| ty.span);
-                (field.name.name.as_str(), ty, declared.file, at)
+                (field.name.name.as_str(), ty, file, at)
             })
             .collect();
         Some(fields)
@@ -1481,10 +1532,15 @@ impl<'a> Checker<'a> {
         (site.file, site.decl.span.start)
     }
 
-    /// A proc's qualified identity (§3.6), for a cycle's chain.
+    /// A proc's qualified identity (§3.6), for a cycle's chain; a local one's name as
+    /// written (§4.5).
     fn proc_name(&self, decl: DeclKey) -> String {
         let site = &self.sites[&decl];
-        identity(site.pkg, &site.decl.name.ident.name)
+        let name = &site.decl.name.ident.name;
+        match self.resolved.local(site.file, site.decl) {
+            Some(_) => name.clone(),
+            None => identity(site.pkg, name),
+        }
     }
 
     // --- Statements (§7) --------------------------------------------------------------
@@ -1622,6 +1678,7 @@ impl<'a> Checker<'a> {
             StmtKind::Fail(None) => {}
             StmtKind::Block(block) => self.block(sc, block),
             StmtKind::Expr(value) => self.expr_stmt(sc, value),
+            StmtKind::Decl(decl) => self.local_decl(decl),
         }
     }
 
@@ -2388,7 +2445,7 @@ impl<'a> Checker<'a> {
         if let Some(ty) = sc.local_read(name) {
             return ty;
         }
-        match self.lookup(sc.file, name) {
+        match self.lookup(sc.file, name, span) {
             None => {
                 // The resolver left a bare word here to the schema, which this parameter
                 // does not take one from.
@@ -2541,7 +2598,7 @@ impl<'a> Checker<'a> {
         shown: Span,
         member: &Member,
     ) -> Type {
-        let ty = enum_type(pkg, decl);
+        let ty = enum_type(pkg, decl, self.local_key(sc.file, decl));
         let Type::Enum(e) = &ty else {
             unreachable!("an enum's type is an enum");
         };
@@ -3256,7 +3313,7 @@ impl<'a> Checker<'a> {
             return Head::value(ty, 0);
         }
         // Undefined, which the resolver reports.
-        let Some(target) = self.lookup(sc.file, name) else {
+        let Some(target) = self.lookup(sc.file, name, root.span) else {
             return Head::done(all);
         };
         let (member, _) = members[0];
@@ -3491,7 +3548,7 @@ impl<'a> Checker<'a> {
             _ => None,
         };
         if let Some(name) = root {
-            match self.lookup(sc.file, name) {
+            match self.lookup(sc.file, name, base.span) {
                 // Reported by the resolver or the loader.
                 None | Some(Target::Package(_) | Target::Plugin | Target::Unknown) => {
                     self.expr(sc, index, None, VALUE);
@@ -3708,7 +3765,7 @@ impl<'a> Checker<'a> {
         // A name that is not a local: what it names decides the callee.
         let target = match &root.kind {
             ExprKind::Name(name) if name != "_" && sc.local(name).is_none() => {
-                Some(self.lookup(sc.file, name))
+                Some(self.lookup(sc.file, name, root.span))
             }
             _ => None,
         };
@@ -4301,7 +4358,7 @@ impl<'a> Checker<'a> {
     /// check as a whole argument of a plugin action.
     fn is_bare_word(&self, sc: &Scope<'a>, value: &Expr) -> bool {
         matches!(&value.kind, ExprKind::Name(word)
-            if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word).is_none())
+            if word != "_" && sc.local(word).is_none() && self.lookup(sc.file, word, value.span).is_none())
     }
 
     /// Bare word `value` passed for a plugin action's enum parameter of enum `e`, which
@@ -4442,10 +4499,11 @@ impl<'a> Checker<'a> {
 
     /// Whether `expr` names the running service (§14.3).
     fn is_running(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
-        match &strip_parens(expr).kind {
+        let expr = strip_parens(expr);
+        match &expr.kind {
             ExprKind::SelfRef => true,
             ExprKind::Name(name) if sc.local(name).is_none() => {
-                match (&sc.code, self.lookup(sc.file, name)) {
+                match (&sc.code, self.lookup(sc.file, name, expr.span)) {
                     (
                         Code::Slot {
                             service: Some(service),
@@ -4460,7 +4518,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `expr` as an int known at load: a literal, a negated one, or an int constant.
+    /// `expr` as an int known at load: a literal, a negated one, or an int constant. A
+    /// local constant (§4.5) is judged when it has one value, its owner not templated.
     fn load_int(&self, sc: &Scope<'a>, expr: &Expr) -> Option<i64> {
         let expr = strip_parens(expr);
         let constant =
@@ -4480,16 +4539,24 @@ impl<'a> Checker<'a> {
                 ExprKind::Int(n) => n.checked_neg(),
                 _ => None,
             },
-            ExprKind::Name(name) if sc.local(name).is_none() => match self.lookup(sc.file, name)? {
-                Target::Decl { pkg, .. } => constant(pkg, name),
-                _ => None,
-            },
+            ExprKind::Name(name) if sc.local(name).is_none() => {
+                match self.lookup(sc.file, name, expr.span)? {
+                    Target::Decl { decl, .. } if self.resolved.local(sc.file, decl).is_some() => {
+                        match self.const_value(decl)? {
+                            Value::Int(n) => Some(*n),
+                            _ => None,
+                        }
+                    }
+                    Target::Decl { pkg, .. } => constant(pkg, name),
+                    _ => None,
+                }
+            }
             ExprKind::Field {
                 base,
                 member: Member::Name(member),
             } => match &base.kind {
                 ExprKind::Name(name) if sc.local(name).is_none() => {
-                    match self.lookup(sc.file, name)? {
+                    match self.lookup(sc.file, name, base.span)? {
                         Target::Package(pkg) => constant(pkg, &member.name),
                         _ => None,
                     }
@@ -4789,6 +4856,7 @@ fn value_type(ty: &ValueType) -> Type {
     match ty {
         ValueType::Enum(words) => Type::Enum(Arc::new(EnumType {
             name: None,
+            local: None,
             members: words.clone(),
         })),
         ValueType::List(item) => Type::List(Box::new(value_type(item))),
@@ -4845,13 +4913,14 @@ fn contextual(expr: &Expr) -> bool {
         || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
 }
 
-/// The type of enum `decl` of package `pkg`.
-fn enum_type(pkg: &str, decl: &ast::Decl) -> Type {
+/// The type of enum `decl` of package `pkg`, at `local` when it is a local one (§4.5).
+fn enum_type(pkg: &str, decl: &ast::Decl, local: Option<(FileId, usize)>) -> Type {
     let DeclValue::Enum(e) = &decl.value else {
         unreachable!("only an enum declaration has an enum type");
     };
     Type::Enum(Arc::new(EnumType {
         name: Some((pkg.to_string(), decl.name.ident.name.clone())),
+        local,
         members: e.members.iter().map(|m| m.name.name.clone()).collect(),
     }))
 }

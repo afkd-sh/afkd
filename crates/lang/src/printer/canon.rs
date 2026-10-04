@@ -28,7 +28,7 @@ use std::collections::HashMap;
 
 use super::shape;
 use crate::ast::{
-    AssignOp, BinaryOp, Block, Body, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt,
+    AssignOp, BinaryOp, Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt,
     Ident, ImportKind, Item, MapKey, ParallelBody, Param, QName, SettingValue, Stmt, StmtKind,
     StrKind, StrLit, StrPart, Trivia, Type, TypeKind, UnaryOp,
 };
@@ -78,26 +78,7 @@ struct Canon {
 impl Canon {
     fn item(&self, item: &mut Item) {
         match item {
-            Item::Decl(decl) => {
-                if let Some(index) = &mut decl.name.index {
-                    self.expr(index);
-                }
-                match &mut decl.value {
-                    DeclValue::Const(value) => self.expr(value),
-                    DeclValue::Def(def) => {
-                        if let Some(body) = &mut def.body {
-                            self.body(body);
-                        }
-                    }
-                    DeclValue::Proc(proc) => {
-                        for param in &mut proc.params {
-                            self.param(param);
-                        }
-                        self.block(&mut proc.body);
-                    }
-                    DeclValue::Struct(_) | DeclValue::Enum(_) => {}
-                }
-            }
+            Item::Decl(decl) => self.decl(decl),
             Item::For(tfor) => {
                 self.for_iter(&mut tfor.head.iter);
                 for item in &mut tfor.items {
@@ -105,6 +86,29 @@ impl Canon {
                 }
             }
             Item::Daemon(daemon) => self.body(&mut daemon.body),
+        }
+    }
+
+    /// A declaration, top-level or local (§4.5). A local constant is not in
+    /// [`Self::consts`], so a default naming one keeps its annotation.
+    fn decl(&self, decl: &mut Decl) {
+        if let Some(index) = &mut decl.name.index {
+            self.expr(index);
+        }
+        match &mut decl.value {
+            DeclValue::Const(value) => self.expr(value),
+            DeclValue::Def(def) => {
+                if let Some(body) = &mut def.body {
+                    self.body(body);
+                }
+            }
+            DeclValue::Proc(proc) => {
+                for param in &mut proc.params {
+                    self.param(param);
+                }
+                self.block(&mut proc.body);
+            }
+            DeclValue::Struct(_) | DeclValue::Enum(_) => {}
         }
     }
 
@@ -191,6 +195,7 @@ impl Canon {
             }
             StmtKind::Expr(value) => self.expr(value),
             StmtKind::Block(block) => self.block(block),
+            StmtKind::Decl(decl) => self.decl(decl),
             StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
         }
         dollar(stmt);

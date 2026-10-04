@@ -715,8 +715,9 @@ pub(crate) trait SettingsCx<'a> {
     fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type;
     /// `expr`'s value, when known at load.
     fn value(&mut self, expr: &'a Expr) -> Option<Value>;
-    /// Whether bare `name` names something here, so it is not an unknown word.
-    fn resolves(&self, name: &str) -> bool;
+    /// Whether bare `name`, written at `span`, names something here, so it is not an
+    /// unknown word.
+    fn resolves(&self, name: &str, span: Span) -> bool;
     /// Reports `expr`, a value of setting `key` or an item or entry of one, as of type
     /// `found` where `want` is.
     fn mismatch(&mut self, expr: &'a Expr, key: &Key, want: &Type, found: &Type);
@@ -989,7 +990,7 @@ fn list_value<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, expr: &'a Expr, item
         }
     }
     if let ExprKind::Name(word) = &expr.kind {
-        if !cx.resolves(word) {
+        if !cx.resolves(word, expr.span) {
             unknown_word(cx, word, expr.span, item);
             return;
         }
@@ -1023,7 +1024,7 @@ fn or_word<'a, C: SettingsCx<'a>>(
         if words.contains(word) {
             return true;
         }
-        if !cx.resolves(word) {
+        if !cx.resolves(word, expr.span) {
             let base = base.ty().map_or_else(String::new, |ty| format!("{ty} or "));
             let takes = format!("{key} takes {base}{}", or_list(words));
             cx.push(word_error(expr.span, key, word, words, takes));
@@ -1052,7 +1053,7 @@ fn scalar<'a, C: SettingsCx<'a>>(
     words: &[String],
 ) {
     if let ExprKind::Name(word) = &expr.kind {
-        if !cx.resolves(word) {
+        if !cx.resolves(word, expr.span) {
             unknown_word(cx, word, expr.span, ty);
             return;
         }
@@ -1179,7 +1180,7 @@ fn dotted_word<'a, C: SettingsCx<'a>>(
 fn enum_word<'a, C: SettingsCx<'a>>(cx: &mut C, key: &str, expr: &'a Expr, words: &[String]) {
     match &expr.kind {
         ExprKind::Name(word) if words.contains(word) => {}
-        ExprKind::Name(word) if !cx.resolves(word) => {
+        ExprKind::Name(word) if !cx.resolves(word, expr.span) => {
             let takes = format!("{key} takes {}", or_list(words));
             cx.push(word_error(expr.span, key, word, words, takes));
         }
@@ -1738,7 +1739,7 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
         self.evaluate(expr)
     }
 
-    fn resolves(&self, _name: &str) -> bool {
+    fn resolves(&self, _name: &str, _span: Span) -> bool {
         false
     }
 

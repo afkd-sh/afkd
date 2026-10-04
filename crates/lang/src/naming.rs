@@ -4,10 +4,10 @@
 //! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct
 //!   or an enum here, and a plugin's handle type where the app reads its manifest.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`, a templated `PORTS[k]` too.
-//! - **Everything else declared is `lower_snake`:** procs, definitions (templated ones
-//!   too), parameters, locals, loop variables, struct fields, enum members and plugin
-//!   `as` names. A package's name is its directory's, which the loader checks with
-//!   [`is_package_name`].
+//! - **Everything else declared is `lower_snake`:** procs, definitions (templated and
+//!   local ones too), parameters, locals, loop variables, struct fields, enum members
+//!   and plugin `as` names. A package's name is its directory's, which the loader
+//!   checks with [`is_package_name`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
 //! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
@@ -17,7 +17,7 @@
 //! and reserved words are the resolver's to report, so they are skipped here.
 
 use crate::ast::{
-    Block, Body, DeclValue, Else, File, ForHead, ForStmt, Ident, IfStmt, ImportKind, Item,
+    Block, Body, Decl, DeclValue, Else, File, ForHead, ForStmt, Ident, IfStmt, ImportKind, Item,
     ParallelBody, SettingValue, StmtKind,
 };
 use crate::diag::Diagnostic;
@@ -130,46 +130,7 @@ pub fn check(file: &File) -> Vec<Diagnostic> {
 
 fn item_names(diags: &mut Vec<Diagnostic>, item: &Item) {
     match item {
-        Item::Decl(decl) => {
-            let ident = &decl.name.ident;
-            match &decl.value {
-                DeclValue::Const(_) => misnamed(diags, ident, "constant", Case::Upper),
-                DeclValue::Struct(decl) => {
-                    misnamed(diags, ident, "struct", Case::Ada);
-                    for field in &decl.fields {
-                        misnamed(diags, &field.name, "field", Case::Lower);
-                    }
-                }
-                DeclValue::Enum(decl) => {
-                    misnamed(diags, ident, "enum", Case::Ada);
-                    for (i, member) in decl.members.iter().enumerate() {
-                        // One differing only in case from an earlier one is the
-                        // resolver's, whose hint is to rename one, not to recase it.
-                        let name = &member.name.name;
-                        let earlier = &decl.members[..i];
-                        if !earlier
-                            .iter()
-                            .any(|m| m.name.name.eq_ignore_ascii_case(name))
-                        {
-                            misnamed(diags, &member.name, "enum member", Case::Lower);
-                        }
-                    }
-                }
-                DeclValue::Proc(proc) => {
-                    misnamed(diags, ident, "proc", Case::Lower);
-                    for param in &proc.params {
-                        misnamed(diags, &param.name, "parameter", Case::Lower);
-                    }
-                    block_names(diags, &proc.body);
-                }
-                DeclValue::Def(def) => {
-                    misnamed(diags, ident, def.kind.as_str(), Case::Lower);
-                    if let Some(body) = &def.body {
-                        body_names(diags, body);
-                    }
-                }
-            }
-        }
+        Item::Decl(decl) => decl_names(diags, decl),
         Item::For(tfor) => {
             binds(diags, &tfor.head);
             for item in &tfor.items {
@@ -177,6 +138,48 @@ fn item_names(diags: &mut Vec<Diagnostic>, item: &Item) {
             }
         }
         Item::Daemon(daemon) => body_names(diags, &daemon.body),
+    }
+}
+
+/// A declaration's names, top-level or local (§4.5).
+fn decl_names(diags: &mut Vec<Diagnostic>, decl: &Decl) {
+    let ident = &decl.name.ident;
+    match &decl.value {
+        DeclValue::Const(_) => misnamed(diags, ident, "constant", Case::Upper),
+        DeclValue::Struct(decl) => {
+            misnamed(diags, ident, "struct", Case::Ada);
+            for field in &decl.fields {
+                misnamed(diags, &field.name, "field", Case::Lower);
+            }
+        }
+        DeclValue::Enum(decl) => {
+            misnamed(diags, ident, "enum", Case::Ada);
+            for (i, member) in decl.members.iter().enumerate() {
+                // One differing only in case from an earlier one is the
+                // resolver's, whose hint is to rename one, not to recase it.
+                let name = &member.name.name;
+                let earlier = &decl.members[..i];
+                if !earlier
+                    .iter()
+                    .any(|m| m.name.name.eq_ignore_ascii_case(name))
+                {
+                    misnamed(diags, &member.name, "enum member", Case::Lower);
+                }
+            }
+        }
+        DeclValue::Proc(proc) => {
+            misnamed(diags, ident, "proc", Case::Lower);
+            for param in &proc.params {
+                misnamed(diags, &param.name, "parameter", Case::Lower);
+            }
+            block_names(diags, &proc.body);
+        }
+        DeclValue::Def(def) => {
+            misnamed(diags, ident, def.kind.as_str(), Case::Lower);
+            if let Some(body) = &def.body {
+                body_names(diags, body);
+            }
+        }
     }
 }
 
@@ -222,6 +225,7 @@ fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
             }
             | StmtKind::With { body: block, .. }
             | StmtKind::Block(block) => block_names(diags, block),
+            StmtKind::Decl(decl) => decl_names(diags, decl),
             StmtKind::Assign { .. }
             | StmtKind::AssignMany { .. }
             | StmtKind::Return(_)

@@ -2,9 +2,9 @@
 //! [`Span`] is zeroed and every [`Trivia`] emptied, by the tree's own `==`.
 
 use crate::ast::{
-    Block, Body, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt, Ident, IfStmt,
-    Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, Trivia, Type,
-    TypeKind,
+    Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt, Ident,
+    IfStmt, Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart,
+    Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 
@@ -54,67 +54,7 @@ fn file(file: &mut File) {
 
 fn item(it: &mut Item) {
     match it {
-        Item::Decl(decl) => {
-            clear(&mut decl.span);
-            decl.trivia = Trivia::NONE;
-            ident(&mut decl.name.ident);
-            clear(&mut decl.name.span);
-            if let Some(index) = &mut decl.name.index {
-                expr(index);
-            }
-            match &mut decl.value {
-                DeclValue::Const(value) => expr(value),
-                DeclValue::Def(def) => {
-                    clear(&mut def.kind_span);
-                    clear(&mut def.span);
-                    if let Some(arg) = &mut def.arg {
-                        qname(arg);
-                    }
-                    if let Some(b) = &mut def.body {
-                        body(b);
-                    }
-                }
-                DeclValue::Proc(proc) => {
-                    clear(&mut proc.span);
-                    for param in &mut proc.params {
-                        if let Some(tilde) = &mut param.named_only {
-                            clear(tilde);
-                        }
-                        ident(&mut param.name);
-                        clear(&mut param.span);
-                        param.trivia = Trivia::NONE;
-                        if let Some(t) = &mut param.ty {
-                            ty(t);
-                        }
-                        if let Some(default) = &mut param.default {
-                            expr(default);
-                        }
-                    }
-                    proc.rets.iter_mut().for_each(ty);
-                    block(&mut proc.body);
-                }
-                DeclValue::Struct(decl) => {
-                    clear(&mut decl.span);
-                    decl.end = Trivia::NONE;
-                    for field in &mut decl.fields {
-                        ident(&mut field.name);
-                        clear(&mut field.span);
-                        field.trivia = Trivia::NONE;
-                        if let Some(t) = &mut field.ty {
-                            ty(t);
-                        }
-                    }
-                }
-                DeclValue::Enum(decl) => {
-                    clear(&mut decl.span);
-                    decl.end = Trivia::NONE;
-                    for member in &mut decl.members {
-                        ident(&mut member.name);
-                        member.trivia = Trivia::NONE;
-                    }
-                }
-            }
-        }
+        Item::Decl(d) => decl(d),
         Item::For(tfor) => {
             head(&mut tfor.head);
             tfor.items.iter_mut().for_each(item);
@@ -126,6 +66,68 @@ fn item(it: &mut Item) {
             body(&mut daemon.body);
             clear(&mut daemon.span);
             daemon.trivia = Trivia::NONE;
+        }
+    }
+}
+
+fn decl(decl: &mut Decl) {
+    clear(&mut decl.span);
+    decl.trivia = Trivia::NONE;
+    ident(&mut decl.name.ident);
+    clear(&mut decl.name.span);
+    if let Some(index) = &mut decl.name.index {
+        expr(index);
+    }
+    match &mut decl.value {
+        DeclValue::Const(value) => expr(value),
+        DeclValue::Def(def) => {
+            clear(&mut def.kind_span);
+            clear(&mut def.span);
+            if let Some(arg) = &mut def.arg {
+                qname(arg);
+            }
+            if let Some(b) = &mut def.body {
+                body(b);
+            }
+        }
+        DeclValue::Proc(proc) => {
+            clear(&mut proc.span);
+            for param in &mut proc.params {
+                if let Some(tilde) = &mut param.named_only {
+                    clear(tilde);
+                }
+                ident(&mut param.name);
+                clear(&mut param.span);
+                param.trivia = Trivia::NONE;
+                if let Some(t) = &mut param.ty {
+                    ty(t);
+                }
+                if let Some(default) = &mut param.default {
+                    expr(default);
+                }
+            }
+            proc.rets.iter_mut().for_each(ty);
+            block(&mut proc.body);
+        }
+        DeclValue::Struct(decl) => {
+            clear(&mut decl.span);
+            decl.end = Trivia::NONE;
+            for field in &mut decl.fields {
+                ident(&mut field.name);
+                clear(&mut field.span);
+                field.trivia = Trivia::NONE;
+                if let Some(t) = &mut field.ty {
+                    ty(t);
+                }
+            }
+        }
+        DeclValue::Enum(decl) => {
+            clear(&mut decl.span);
+            decl.end = Trivia::NONE;
+            for member in &mut decl.members {
+                ident(&mut member.name);
+                member.trivia = Trivia::NONE;
+            }
         }
     }
 }
@@ -215,6 +217,7 @@ fn stmt(stmt: &mut Stmt) {
         StmtKind::Expr(value) => expr(value),
         StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => string(lit),
         StmtKind::Block(b) => block(b),
+        StmtKind::Decl(d) => decl(d),
         StmtKind::Break | StmtKind::Fail(None) => {}
     }
 }

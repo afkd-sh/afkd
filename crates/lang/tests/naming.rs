@@ -361,3 +361,79 @@ fn every_v2_file_in_the_repo_is_named_by_the_rules() {
     }
     assert!(report.is_empty(), "{report}");
 }
+
+#[test]
+fn local_declarations_are_named_as_top_level_ones() {
+    // Each kind a block may declare (§4.5), a local proc's parameters and its own local
+    // definitions included; correctly named ones report nothing.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "vendor:claude"
+
+review :: proc(diff: string) {
+  maxTries :: 3
+  repoInfo :: struct { Path: string }
+  Phase :: enum { Draft, live }
+  Critic :: agent(claude) { model "opus" }
+  JAIL :: sandbox { network none }
+  Helper :: proc(Text: string) {
+    innerLimit :: 2
+    $ echo #{Text}
+  }
+}
+
+fine :: proc(diff: string) {
+  MAX_TRIES :: 3
+  Repo_Info :: struct { path: string }
+  critic :: agent(claude) { model "opus — 日本" }
+  helper :: proc(text: string) {
+    $ echo #{text}
+  }
+  helper(diff)
+  critic <- "review #{diff}, at most #{MAX_TRIES} times"
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"daemon.afkd:4:3: error: constant "maxTries" is not UPPER_SNAKE
+  maxTries :: 3
+  ^^^^^^^^
+  hint: rename it to "MAX_TRIES"
+daemon.afkd:5:3: error: struct "repoInfo" is not Ada_Case
+  repoInfo :: struct { Path: string }
+  ^^^^^^^^
+  hint: rename it to "Repo_Info"
+daemon.afkd:5:24: error: field "Path" is not lower_snake
+  repoInfo :: struct { Path: string }
+                       ^^^^
+  hint: rename it to "path"
+daemon.afkd:6:19: error: enum member "Draft" is not lower_snake
+  Phase :: enum { Draft, live }
+                  ^^^^^
+  hint: rename it to "draft"
+daemon.afkd:7:3: error: agent "Critic" is not lower_snake
+  Critic :: agent(claude) { model "opus" }
+  ^^^^^^
+  hint: rename it to "critic"
+daemon.afkd:8:3: error: sandbox "JAIL" is not lower_snake
+  JAIL :: sandbox { network none }
+  ^^^^
+  hint: rename it to "jail"
+daemon.afkd:9:3: error: proc "Helper" is not lower_snake
+  Helper :: proc(Text: string) {
+  ^^^^^^
+  hint: rename it to "helper"
+daemon.afkd:9:18: error: parameter "Text" is not lower_snake
+  Helper :: proc(Text: string) {
+                 ^^^^
+  hint: rename it to "text"
+daemon.afkd:10:5: error: constant "innerLimit" is not UPPER_SNAKE
+    innerLimit :: 2
+    ^^^^^^^^^^
+  hint: rename it to "INNER_LIMIT"
+"##,
+    );
+}

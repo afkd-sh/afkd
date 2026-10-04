@@ -2877,6 +2877,54 @@ fn a_send_hands_the_agent_its_prompt_in_the_current_directory() {
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
 }
 
+const REVIEW: &str = r#"
+review :: proc(run: core.Run, diff: string) -> bool {
+  critic :: agent(claude) {
+    model  "opus"
+    effort high
+  }
+  MAX_TRIES :: 3
+
+  for _ in 0..<MAX_TRIES {
+    r := critic <- "is this diff safe to ship? #{diff}"
+    if r.ok && r.text == "yes" { return true }
+  }
+  return false
+}
+"#;
+
+/// A local agent and constant run inside their proc: the agent is hoisted under
+/// `review::critic` and asked under the running service, the loop bound by the local
+/// constant, until it says yes.
+#[test]
+fn a_local_agent_and_constant_run_inside_their_proc() {
+    let h = Harness::new(
+        "ok := review(run, \"rename ünï — 日本\")\n$ echo #{ok}",
+        REVIEW,
+    );
+    h.worker.push(finished(Some(1), None, "no", None));
+    h.worker.push(finished(Some(1), None, "yes", None));
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+    let tasks = h.worker.tasks();
+    let sent: Vec<_> = tasks
+        .iter()
+        .map(|task| {
+            (
+                task.agent_name.as_str(),
+                task.service_name.as_deref(),
+                task.prompt.as_str(),
+            )
+        })
+        .collect();
+    let ask = (
+        "review::critic",
+        Some("site"),
+        "is this diff safe to ship? rename ünï — 日本",
+    );
+    assert_eq!(sent, [ask, ask]);
+}
+
 /// A backtick block prompt reaches the agent dedented to its closing fence (lang-v2 §2.6):
 /// the opener's and closer's newlines dropped, the indentation they share stripped, deeper
 /// indentation and an interpolation kept, and a blank line surviving as an empty one. The

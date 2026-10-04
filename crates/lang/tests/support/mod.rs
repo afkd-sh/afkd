@@ -384,6 +384,7 @@ fn dump_stmt(stmt: &Stmt, depth: usize, out: &mut String) {
         }
         StmtKind::Expr(value) => line(out, depth, &expr(value)),
         StmtKind::Shell(command) => line(out, depth, &string(command)),
+        StmtKind::Decl(decl) => dump_decl(decl, depth, out),
     }
 }
 
@@ -747,38 +748,7 @@ fn hold_item<'a>(item: &'a Item, out: &mut Vec<Holder<'a>>) {
     match item {
         Item::Decl(decl) => {
             hold(out, decl.span, Held::Node, &decl.trivia);
-            if let Some(index) = &decl.name.index {
-                hold_expr(index, out);
-            }
-            match &decl.value {
-                DeclValue::Const(value) => hold_expr(value, out),
-                DeclValue::Def(def) => {
-                    if let Some(body) = &def.body {
-                        hold_body(body, out);
-                    }
-                }
-                DeclValue::Proc(proc) => {
-                    for param in &proc.params {
-                        hold(out, param.span, Held::Node, &param.trivia);
-                        if let Some(default) = &param.default {
-                            hold_expr(default, out);
-                        }
-                    }
-                    hold_block(&proc.body, out);
-                }
-                DeclValue::Struct(decl) => {
-                    for field in &decl.fields {
-                        hold(out, field.span, Held::Node, &field.trivia);
-                    }
-                    hold(out, decl.span, Held::End, &decl.end);
-                }
-                DeclValue::Enum(decl) => {
-                    for member in &decl.members {
-                        hold(out, member.name.span, Held::Node, &member.trivia);
-                    }
-                    hold(out, decl.span, Held::End, &decl.end);
-                }
-            }
+            hold_decl(decl, out);
         }
         Item::For(tfor) => {
             hold(out, tfor.span, Held::Node, &tfor.trivia);
@@ -791,6 +761,42 @@ fn hold_item<'a>(item: &'a Item, out: &mut Vec<Holder<'a>>) {
         Item::Daemon(daemon) => {
             hold(out, daemon.span, Held::Node, &daemon.trivia);
             hold_body(&daemon.body, out);
+        }
+    }
+}
+
+/// A declaration's parts; a local one's statement holds its trivia.
+fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
+    if let Some(index) = &decl.name.index {
+        hold_expr(index, out);
+    }
+    match &decl.value {
+        DeclValue::Const(value) => hold_expr(value, out),
+        DeclValue::Def(def) => {
+            if let Some(body) = &def.body {
+                hold_body(body, out);
+            }
+        }
+        DeclValue::Proc(proc) => {
+            for param in &proc.params {
+                hold(out, param.span, Held::Node, &param.trivia);
+                if let Some(default) = &param.default {
+                    hold_expr(default, out);
+                }
+            }
+            hold_block(&proc.body, out);
+        }
+        DeclValue::Struct(decl) => {
+            for field in &decl.fields {
+                hold(out, field.span, Held::Node, &field.trivia);
+            }
+            hold(out, decl.span, Held::End, &decl.end);
+        }
+        DeclValue::Enum(decl) => {
+            for member in &decl.members {
+                hold(out, member.name.span, Held::Node, &member.trivia);
+            }
+            hold(out, decl.span, Held::End, &decl.end);
         }
     }
 }
@@ -861,6 +867,7 @@ fn hold_stmt<'a>(stmt: &'a Stmt, out: &mut Vec<Holder<'a>>) {
             hold_block(body, out);
         }
         StmtKind::Block(block) => hold_block(block, out),
+        StmtKind::Decl(decl) => hold_decl(decl, out),
         StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
     }
 }

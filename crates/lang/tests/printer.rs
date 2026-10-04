@@ -474,6 +474,62 @@ for repo in REPOS {
 }
 
 #[test]
+fn local_definitions_print_as_top_level_ones() {
+    // Comments before, after and inside a local agent's body stay put; consecutive local
+    // constants align their `::`; a local proc's `sh(…)` is a `$` line and its block
+    // breaks; a block holding only a constant may stay on one line (§4.5).
+    let before = r##"import "vendor:claude"
+
+review :: proc(diff: string) -> bool {
+  // the critic, local to review
+  critic :: agent(claude) {
+    model  "opus" // the strongest
+    effort   high
+    // more settings to come
+  }
+  MAX_TRIES :: 3
+  BACKOFF_SECONDS     ::     30
+  helper :: proc(text: string) { sh("echo ünï — 日本") }
+  {
+    LIMIT :: 1
+  }
+  { DEPTH :: 2 }
+  for _ in 0..<MAX_TRIES {
+    r := critic <- "is this safe? #{diff}" // asked each time
+    if r.ok { return true }
+  }
+  return false
+}
+"##;
+    let after = r##"import "vendor:claude"
+
+review :: proc(diff: string) -> bool {
+  // the critic, local to review
+  critic :: agent(claude) {
+    model  "opus" // the strongest
+    effort high
+    // more settings to come
+  }
+  MAX_TRIES       :: 3
+  BACKOFF_SECONDS :: 30
+  helper :: proc(text: string) {
+    $ echo ünï — 日本
+  }
+  {
+    LIMIT :: 1
+  }
+  { DEPTH :: 2 }
+  for _ in 0..<MAX_TRIES {
+    r := critic <- "is this safe? #{diff}" // asked each time
+    if r.ok { return true }
+  }
+  return false
+}
+"##;
+    assert_format(before, after);
+}
+
+#[test]
 fn trailing_comments_align_in_a_run() {
     let before = r##"labels :: service(interval) {
   every 1h // hourly

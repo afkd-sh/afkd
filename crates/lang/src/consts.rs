@@ -31,6 +31,10 @@
 //! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
 //!   the string `staging`. Whether the member belongs to its enum is the checker's, so a
 //!   missing one has no value, silently.
+//! - **A local constant** (§4.5) is evaluated in its own block's scope, whichever
+//!   constant forces it, once per expansion of the declaration whose code holds it, with
+//!   that expansion's bindings; a top-level constant never sees a local definition. An
+//!   unknown name in one is the code walk's to report, which says what it cannot read.
 //! - **Expansion is bounded.** A top-level `for` iterates at most [`MAX_ITEMS`] items,
 //!   its nested `for`s' included, counted before a range is built; past that it is an
 //!   error and expands nothing.
@@ -254,6 +258,9 @@ enum Node<'p> {
     For(usize),
     /// A templated constant's value, by index into [`Memo::expansions`].
     Tpl(usize),
+    /// A local constant (§4.5), by index into [`Resolver::locals`], for the expansion
+    /// of its owner, an index into [`Memo::expansions`], when that is templated.
+    Local(usize, Option<usize>),
 }
 
 /// The evaluator's memo, and the stack cycles are found on.
@@ -274,6 +281,33 @@ impl<'p> Memo<'p> {
         self.values.get(&Node::Const(pkg, name)).cloned().flatten()
     }
 
+    /// The values local constant `id` evaluated to, by the identity of its owner's
+    /// expansion, `owner` for an owner that is not templated.
+    pub(crate) fn local_values(&self, id: usize, owner: &str) -> BTreeMap<String, Value> {
+        self.values
+            .iter()
+            .filter_map(|(node, value)| match *node {
+                Node::Local(local, expansion) if local == id => {
+                    let identity = match expansion {
+                        Some(index) => self.expansion_identity(index),
+                        None => owner.to_string(),
+                    };
+                    Some((identity, value.clone()?))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The qualified identity of expansion `index`: `hooks.blog`.
+    fn expansion_identity(&self, index: usize) -> String {
+        let expansion = &self.expansions[index];
+        identity(
+            expansion.pkg,
+            &format!("{}.{}", expansion.base, expansion.key),
+        )
+    }
+
     /// The expansions of templated name `base` of `pkg`, by key.
     pub(crate) fn expansions_of(
         &self,
@@ -289,7 +323,7 @@ impl<'p> Memo<'p> {
             .map(|(key, &index)| {
                 let expansion = &self.expansions[index];
                 let declared = Declared {
-                    identity: identity(pkg, &format!("{base}.{key}")),
+                    identity: self.expansion_identity(index),
                     file: expansion.file,
                     decl: expansion.decl,
                     bindings: expansion
@@ -336,13 +370,15 @@ enum Site<'b> {
     Key(&'b str),
 }
 
-/// Where an expression is evaluated: its file, the template bindings in scope, and
-/// what for.
+/// Where an expression is evaluated: its file, the template bindings in scope, what
+/// for, and whether it is a local constant's value.
 #[derive(Clone, Copy)]
 struct Cx<'b, 'p> {
     file: FileId,
     binds: &'b [Bind<'p>],
     site: Site<'b>,
+    /// For a local constant (§4.5), its owner's expansion, when that is templated.
+    local: Option<Option<usize>>,
 }
 
 const CONST_HINT: &str = "a constant holds literals, other constants, env.*, operators, \
@@ -419,8 +455,9 @@ impl<'p> Resolver<'p, '_> {
             file,
             binds: &[],
             site: Site::Const,
+            local: None,
         };
-        let value = self.eval(cx, expr);
+        let value = self.at_top(|this| this.eval(cx, expr));
         self.done(node, value)
     }
 
@@ -443,8 +480,74 @@ impl<'p> Resolver<'p, '_> {
             file,
             binds: &binds,
             site: Site::Const,
+            local: None,
         };
+        let value = self.at_top(|this| this.eval(cx, expr));
+        self.done(node, value)
+    }
+
+    /// Runs `f` outside every block, where no local definition is in scope: a top-level
+    /// constant or template, forced from a local constant, never sees one.
+    fn at_top<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let scope = self.scope.take();
+        let out = f(self);
+        self.scope = scope;
+        out
+    }
+
+    /// Evaluates local constant `id` (§4.5), once per expansion of its owner, or once
+    /// when that is not templated. A templated owner with no expansion evaluates it never.
+    pub(crate) fn evaluate_local(&mut self, id: usize) {
+        let site = &self.locals[id];
+        let (pkg, owner) = (site.pkg, site.owner);
+        let expansions: Vec<Option<usize>> = match owner.filter(|o| o.name.index.is_some()) {
+            None => vec![None],
+            Some(owner) => {
+                let base = owner.name.ident.name.as_str();
+                self.merge(pkg, base);
+                self.memo
+                    .groups
+                    .get(&(pkg, base))
+                    .into_iter()
+                    .flat_map(|group| group.keys.values())
+                    .copied()
+                    .filter(|&index| std::ptr::eq(self.memo.expansions[index].decl, owner))
+                    .map(Some)
+                    .collect()
+            }
+        };
+        for expansion in expansions {
+            self.force_local(id, expansion);
+        }
+    }
+
+    /// The value of local constant `id` for `expansion` of its owner, evaluated in its
+    /// own block's scope with that expansion's bindings.
+    fn force_local(&mut self, id: usize, expansion: Option<usize>) -> Option<Value> {
+        let node = Node::Local(id, expansion);
+        if let Some(value) = self.memo.values.get(&node) {
+            return value.clone();
+        }
+        if self.cycle(node) {
+            return None;
+        }
+        let site = &self.locals[id];
+        let DeclValue::Const(expr) = &site.decl.value else {
+            return None;
+        };
+        let (file, scope) = (site.file, site.scope);
+        let binds =
+            expansion.map_or_else(Vec::new, |index| self.memo.expansions[index].binds.clone());
+        self.memo.stack.push(node);
+        let cx = Cx {
+            file,
+            binds: &binds,
+            site: Site::Const,
+            local: Some(expansion),
+        };
+        let outer = self.scope.replace(scope);
         let value = self.eval(cx, expr);
+        self.scope = outer;
         self.done(node, value)
     }
 
@@ -487,11 +590,8 @@ impl<'p> Resolver<'p, '_> {
                 let binds: Vec<&str> = tfor.head.binds.iter().map(|b| b.name.as_str()).collect();
                 format!("for {} {}", binds.join(", "), self.at(file, tfor.head.span))
             }
-            Node::Tpl(index) => {
-                let expansion = &self.memo.expansions[index];
-                let name = format!("{}.{}", expansion.base, expansion.key);
-                identity(expansion.pkg, &name)
-            }
+            Node::Tpl(index) => self.memo.expansion_identity(index),
+            Node::Local(id, _) => self.locals[id].decl.name.ident.name.clone(),
         }
     }
 
@@ -506,6 +606,10 @@ impl<'p> Resolver<'p, '_> {
             Node::Tpl(index) => {
                 let expansion = &self.memo.expansions[index];
                 (expansion.file, expansion.decl.name.span)
+            }
+            Node::Local(id, _) => {
+                let site = &self.locals[id];
+                (site.file, site.decl.name.ident.span)
             }
         }
     }
@@ -525,7 +629,7 @@ impl<'p> Resolver<'p, '_> {
             failed: false,
             left: MAX_ITEMS,
         };
-        let bounded = self.expand(file, pkg, tfor, &[], &mut acc);
+        let bounded = self.at_top(|this| this.expand(file, pkg, tfor, &[], &mut acc));
         self.memo.stack.pop();
         // Past the bound, or on a cycle, the `for` expands nothing.
         if bounded.is_break() || self.memo.poisoned.contains(&node) {
@@ -573,6 +677,7 @@ impl<'p> Resolver<'p, '_> {
                             file,
                             binds: &binds,
                             site: Site::Key(base),
+                            local: None,
                         };
                         let key = match self.eval(cx, index) {
                             Some(Value::Str(key)) => key,
@@ -626,6 +731,7 @@ impl<'p> Resolver<'p, '_> {
             file,
             binds: outer,
             site: Site::Iter,
+            local: None,
         };
         let span = head.iter.span();
         let pairs: Vec<(Value, Value)> = match &head.iter {
@@ -1007,6 +1113,8 @@ impl<'p> Resolver<'p, '_> {
             return Some(bind.value.clone());
         }
         match self.lookup_at(cx.file, name, span) {
+            // The code walk reports it, saying what a local definition cannot read.
+            None if cx.local.is_some() => None,
             None if name == "run" => {
                 self.push(cx.file, unknown_run(span, false));
                 None
@@ -1039,8 +1147,16 @@ impl<'p> Resolver<'p, '_> {
         decl: &'p ast::Decl,
     ) -> Option<Value> {
         let written = self.text(cx.file, span);
+        let local = self
+            .local_ids
+            .get(&(cx.file, decl.name.ident.span.start))
+            .copied()
+            .filter(|&id| std::ptr::eq(self.locals[id].decl, decl));
         match &decl.value {
-            DeclValue::Const(_) => self.force_const(pkg, &decl.name.ident.name),
+            DeclValue::Const(_) => match local {
+                Some(id) => self.force_local(id, cx.local.flatten()),
+                None => self.force_const(pkg, &decl.name.ident.name),
+            },
             DeclValue::Def(def) => {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }

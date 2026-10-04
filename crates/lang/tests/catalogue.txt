@@ -261,6 +261,11 @@ daemon.afkd:2:3: error: a template `for` holds only declarations
   daemon {
   ^^^^^^
   hint: move the `daemon` block out of the `for`
+== parser/daemon_in_a_proc ==
+daemon.afkd:2:3: error: the daemon block is declared at the top level, not inside a proc or slot
+  daemon {
+  ^^^^^^
+  hint: move it to the top level of a file of package main: the daemon finds its block only there
 == parser/for_binds_three ==
 daemon.afkd:2:13: error: a `for` binds one or two names
   for a, b, c in [1] {
@@ -853,6 +858,44 @@ daemon.afkd:1:6: error: self is valid only in a service's own slots
 X :: self
      ^^^^
   hint: name the service instead
+== resolve/local_service ==
+daemon.afkd:4:3: error: a service is declared at the top level, not inside a proc or slot
+  nightly :: service(interval) {
+  ^^^^^^^
+  hint: move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there
+== resolve/local_queue ==
+daemon.afkd:2:3: error: a queue is declared at the top level, not inside a proc or slot
+  lane :: queue
+  ^^^^
+  hint: move "lane" to the top level of the file: the daemon finds services, queues and the daemon block only there
+== resolve/local_indexed_name ==
+daemon.afkd:3:5: error: an indexed name is declared only in a top-level template for
+    HOOKS[k] :: 1
+    ^^^^^^^^
+  hint: move the for and its declarations to the top level of the file
+== resolve/local_declared_twice_in_a_block ==
+daemon.afkd:3:3: error: "TRIES" is declared twice in this block
+  TRIES :: 4
+  ^^^^^
+  note: the first is here (daemon.afkd:2)
+  hint: rename one of them, or delete one
+== resolve/local_definition_shadows ==
+daemon.afkd:2:3: error: "path" is already declared
+  path :: proc() {
+  ^^^^
+  note: the parameter path is here (daemon.afkd:1)
+  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+== resolve/local_definition_reads_a_local ==
+daemon.afkd:2:25: error: parameter "name" cannot be read in a local definition
+  GREETING :: "hello, #{name}"
+                        ^^^^
+  note: "GREETING" is evaluated at load, before any run, as a top-level definition is
+  hint: use a literal, a constant or env.NAME
+== resolve/local_proc_captures ==
+daemon.afkd:3:14: error: local proc "helper" cannot capture parameter "diff"
+    $ echo #{diff}
+             ^^^^
+  hint: add a parameter to "helper" and pass diff in
 == resolve/case_only_top_level ==
 daemon.afkd:2:1: error: "Repo" and "REPO" differ only in case
 Repo :: struct { url: string }

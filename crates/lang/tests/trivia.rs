@@ -10,7 +10,7 @@ use std::fs;
 use std::path::Path;
 
 use afkd_lang::ast::{
-    Block, Body, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt, Item, ParallelBody,
+    Block, Body, Decl, DeclValue, Else, Expr, ExprKind, File, ForIter, ForStmt, Item, ParallelBody,
     SettingValue, StmtKind, StrKind, StrLit,
 };
 use afkd_lang::{lex, parse, parse_settings, Span};
@@ -574,6 +574,7 @@ fn lits_in_block(block: &Block, out: &mut Vec<StrLit>) {
                 lits_in_expr(scope, out);
                 lits_in_block(body, out);
             }
+            StmtKind::Decl(decl) => lits_in_decl(decl, out),
             StmtKind::Break | StmtKind::Fail(None) => {}
         }
     }
@@ -620,14 +621,17 @@ fn lits_in_expr(e: &Expr, out: &mut Vec<StrLit>) {
 }
 fn lits_in_item(item: &Item, out: &mut Vec<StrLit>) {
     match item {
-        Item::Decl(decl) => match &decl.value {
-            DeclValue::Const(value) => lits_in_expr(value, out),
-            DeclValue::Def(def) => def.body.iter().for_each(|b| lits_in_body(b, out)),
-            DeclValue::Proc(proc) => lits_in_block(&proc.body, out),
-            DeclValue::Struct(_) | DeclValue::Enum(_) => {}
-        },
+        Item::Decl(decl) => lits_in_decl(decl, out),
         Item::For(tfor) => tfor.items.iter().for_each(|i| lits_in_item(i, out)),
         Item::Daemon(daemon) => lits_in_body(&daemon.body, out),
+    }
+}
+fn lits_in_decl(decl: &Decl, out: &mut Vec<StrLit>) {
+    match &decl.value {
+        DeclValue::Const(value) => lits_in_expr(value, out),
+        DeclValue::Def(def) => def.body.iter().for_each(|b| lits_in_body(b, out)),
+        DeclValue::Proc(proc) => lits_in_block(&proc.body, out),
+        DeclValue::Struct(_) | DeclValue::Enum(_) => {}
     }
 }
 

@@ -1650,6 +1650,22 @@ impl<'s> Parser<'s> {
                 );
                 return Err(Bail);
             }
+            TokenKind::Ident(word) if word == "daemon" && self.nth(1) == &TokenKind::LBrace => {
+                let span = self.bump().span;
+                self.diags.push(
+                    Diagnostic::error(
+                        span,
+                        "the daemon block is declared at the top level, not inside a proc or slot",
+                    )
+                    .hint("move it to the top level of a file of package main: the daemon finds its block only there"),
+                );
+                self.body()?;
+                return Err(Bail);
+            }
+            TokenKind::Ident(_) if self.at_decl() => StmtKind::Decl(Box::new(self.decl()?)),
+            &TokenKind::Kw(kw) if self.nth(1) == &TokenKind::ColonColon => {
+                return Err(self.reserved("a declaration", kw));
+            }
             _ => self.expr_stmt()?,
         };
         Ok(Stmt::new(kind, self.since(start)))
