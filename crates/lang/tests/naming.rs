@@ -75,7 +75,7 @@ REPO       :: "/srv/afkd"
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 TRIES      :: 3
 SHA256SUM  :: "e3b0c44298fc1c149afbf4c8996fb924"
-sleep      :: 1
+len        :: 1
 "##,
     )]);
     assert_check(
@@ -98,9 +98,9 @@ daemon.afkd:8:3: error: constant "ports" is not UPPER_SNAKE
   ports[name] :: "#{dir}:8000"
   ^^^^^
   hint: rename it to "PORTS"
-daemon.afkd:15:1: error: "sleep" is a reserved word and cannot be a name
-sleep      :: 1
-^^^^^
+daemon.afkd:15:1: error: "len" is a reserved word and cannot be a name
+len        :: 1
+^^^
   hint: pick another name
 "##,
     );

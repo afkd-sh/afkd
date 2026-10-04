@@ -6,7 +6,7 @@
 
 mod support;
 
-use afkd_lang::ir::Kind;
+use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
 use afkd_lang::{check_top, needs_std_import, parse_settings, SettingsFile, SourceFile};
 use support::{assert_typecheck, build_ir, config_dir, env_of, provider, typecheck};
 
@@ -379,12 +379,12 @@ import "core:git" as StdGit
 import "core:gti"
        ^^^^^^^^^^
   hint: did you mean import "core:git"?
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:schedule, core:fswatch, core:webhook
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:schedule, core:fswatch, core:webhook
 daemon.afkd:2:8: error: unknown std package "core:filesystem"
 import "core:filesystem"
        ^^^^^^^^^^^^^^^^^
   hint: import one of the packages the note lists
-  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:schedule, core:fswatch, core:webhook
+  note: the core packages are core, core:fs, core:git, core:env, core:daemon, core:time, core:schedule, core:fswatch, core:webhook
 daemon.afkd:3:8: error: unknown vendor package "vendor:gemini"
 import "vendor:gemini"
        ^^^^^^^^^^^^^^^
@@ -556,7 +556,7 @@ nightly :: service(daily) {
 
   on_run(run: core.Run) {
     request := hook.Request
-    core.sleep(1)
+    core.wait(1)
     watcher := fswatch
     all := core
     secret := hook.secret_for("日本語の\nキー")
@@ -584,14 +584,233 @@ daemon.afkd:12:16: error: hook.Request is a type, not a value
     request := hook.Request
                ^^^^^^^^^^^^
   hint: write it where a type goes, as in p: hook.Request
-daemon.afkd:13:10: error: std package core has no value "sleep"
-    core.sleep(1)
-         ^^^^^
+daemon.afkd:13:10: error: std package core has no value "wait"
+    core.wait(1)
+         ^^^^
   hint: core declares only types, such as core.Run
 daemon.afkd:16:20: error: std package hook has no value "secret_for"
     secret := hook.secret_for("日本語の\nキー")
                    ^^^^^^^^^^
   hint: hook declares only service kind hook and type hook.Request
+"#,
+    );
+}
+
+/// A service that polls for a file in `core:time`'s rhythm, the file's std imports
+/// `imports` and its wait written `wait(…)`.
+fn poller(imports: &str, wait: &str) -> String {
+    format!(
+        r##"import "core"; import "core:schedule"{imports}
+
+poll :: service(manual) {{
+  on_run(run: core.Run) {{
+    {wait}(90s)
+    $ test -f "#{{run.scratch_dir}}/準備完了 — ready ✓"
+  }}
+}}
+"##
+    )
+}
+
+/// The std functions `poll`'s slot calls as statements, as the IR lowers them.
+fn std_calls(dir: &std::path::Path) -> Vec<(Option<&'static str>, &'static str)> {
+    let program = build_ir(dir, &[], &[]).unwrap_or_else(|errors| panic!("lowers:\n{errors}"));
+    let Some(SettingValue::Code(code)) = program.services[0].settings.get("on_run") else {
+        panic!("on_run is a code slot");
+    };
+    code.body
+        .stmts
+        .iter()
+        .filter_map(|stmt| match &stmt.kind {
+            StmtKind::Expr(Expr::Call {
+                callee: Callee::Std { ns, name },
+                ..
+            }) => Some((*ns, *name)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn time_sleep_is_core_time() {
+    // `time.sleep` is `core:time`'s one function (§14.8), read off the name the file
+    // binds; without the import it is staged like every `core:` namespace, and lowers.
+    let sleep = [(Some("time"), "sleep")];
+    let imported = config_dir(&[(
+        "daemon.afkd",
+        &poller("; import \"core:time\"", "time.sleep"),
+    )]);
+    assert_typecheck(imported.path(), &[], &[], "");
+    assert_eq!(std_calls(imported.path()), sleep);
+
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &poller("; import \"core:time\" as clock", "clock.sleep"),
+    )]);
+    assert_typecheck(aliased.path(), &[], &[], "");
+    assert_eq!(std_calls(aliased.path()), sleep);
+
+    let staged = config_dir(&[("daemon.afkd", &poller("", "time.sleep"))]);
+    assert_typecheck(
+        staged.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:5:5: warning: time is not imported in this file
+    time.sleep(90s)
+    ^^^^
+  hint: add import "core:time" at the top of the file
+  note: a name from a std collection needs its import in each file that uses it
+"#,
+    );
+    assert_eq!(std_calls(staged.path()), sleep);
+}
+
+#[test]
+fn bare_sleep_names_time_sleep() {
+    // `sleep` left the prelude (§14.1, §14.8): a bare one that names nothing is one error
+    // whose hint writes the call over, under the name the file reads `core:time` by and
+    // with the import it lacks. A read that is no call gets the call's shape.
+    let dir = config_dir(&[
+        ("daemon.afkd", "import \"apps\"\n"),
+        (
+            "apps/plain.afkd",
+            r##"import "core:fs"
+
+wait_for :: proc(path: string) {
+  for _ in 0..<10 {
+    if fs.exists(path) { return }
+    sleep(30s)
+  }
+}
+
+PAUSE :: sleep
+"##,
+        ),
+        (
+            "apps/aliased.afkd",
+            r##"import "core:time" as clock
+
+backoff :: proc(tries: int) {
+  for i in 0..<tries {
+    $ echo "再試行 #{i} — retry ✓"
+    sleep(1m)
+  }
+}
+"##,
+        ),
+        (
+            "apps/multi.afkd",
+            r##"import "core:time"
+
+settle :: proc(base: duration) {
+  sleep(
+    base + 5s,
+  )
+  pause := sleep
+}
+
+nap :: proc() {
+  sleep := 5s
+  time.sleep(sleep)
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"apps/aliased.afkd:6:5: error: sleep is time.sleep
+    sleep(1m)
+    ^^^^^
+  hint: write clock.sleep(1m)
+apps/multi.afkd:4:3: error: sleep is time.sleep
+  sleep(
+  ^^^^^
+  hint: write time.sleep(…)
+apps/multi.afkd:7:12: error: sleep is time.sleep
+  pause := sleep
+           ^^^^^
+  hint: write time.sleep(d)
+apps/plain.afkd:6:5: error: sleep is time.sleep
+    sleep(30s)
+    ^^^^^
+  hint: write time.sleep(30s), and add import "core:time" at the top of the file
+apps/plain.afkd:10:10: error: sleep is time.sleep
+PAUSE :: sleep
+         ^^^^^
+  hint: write time.sleep(d), and add import "core:time" at the top of the file
+"#,
+    );
+}
+
+#[test]
+fn a_proc_named_sleep_is_the_files_own() {
+    // `sleep` is no longer reserved: a proc a config names so is called like any other.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core"; import "core:schedule"
+
+sleep :: proc(d: duration) {
+  $ sleep #{d}
+}
+
+nightly :: service(manual) {
+  on_run(run: core.Run) {
+    sleep(5s)
+    $ echo "起きた — awake ✓"
+  }
+}
+"##,
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn time_beside_core_time_is_taken() {
+    // Where a file imports `core:time`, `time` is the std package's, as `fs` is beside
+    // `core:fs`: a local named so is the shadowing error and a top-level name the §3.5
+    // clash. Where it is not imported the name is free (`std_names_are_free_names`).
+    let dir = config_dir(&[
+        ("daemon.afkd", "import \"apps\"\n"),
+        (
+            "apps/apps.afkd",
+            r##"import "core:time"
+
+go :: proc(pause: duration) {
+  time := pause
+  $ echo "待機 #{time}"
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"apps/apps.afkd:4:3: error: "time" is already declared
+  time := pause
+  ^^^^
+  note: the imported std package time is here (apps/apps.afkd:1)
+  hint: a local cannot reuse a name from an enclosing block or the package; pick another name
+"#,
+    );
+    let clash = config_dir(&[
+        ("daemon.afkd", "import \"apps\"\n"),
+        (
+            "apps/apps.afkd",
+            "import \"core:time\"\n\ntime :: proc() { }\n",
+        ),
+    ]);
+    assert_typecheck(
+        clash.path(),
+        &[],
+        &[],
+        r#"apps/apps.afkd:1:8: error: "time" is both a top-level name of package apps and a name imported in this file
+import "core:time"
+       ^^^^^^^^^^^
+  note: the declaration is here (apps/apps.afkd:3)
+  hint: rename the declaration, or import the std package under another name: import "core:time" as std_time
 "#,
     );
 }

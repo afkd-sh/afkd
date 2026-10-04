@@ -36,7 +36,7 @@
 //! - **A service stop ends the code between statements** with the fault `stopped`, so a
 //!   loop of used `sh` results does not keep spawning after its service is stopped. A
 //!   daemon drain does not: it only winds the stop down, so the run runs to its end and
-//!   its interruptible waits (`sleep`, a `daemon.*` wait) return early.
+//!   its interruptible waits (`time.sleep`, a `daemon.*` wait) return early.
 //! - **The current directory is the context's working dir** (§19.3), which the
 //!   service runner sets to its `work_dir`; a per-call `cwd` resolves against it.
 //! - **A send is a v1 `run_agent`** of the agent with the prompt inline: the same

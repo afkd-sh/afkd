@@ -124,14 +124,15 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error`                |
 | `import "core:env"`      | `env.NAME`, `env[name]`, `env.vars`                                      |
 | `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_slots`, `daemon.reset_slots`, `daemon.Error` |
+| `import "core:time"`     | `time.sleep`                                                             |
 | `import "core:schedule"` | the service kinds `interval`, `daily`, `hourly`, `monthly`, `manual`     |
 | `import "core:fswatch"`  | the service kind `fswatch`                                               |
 | `import "core:webhook"`  | the service kind `webhook`, and `webhook.Request`                        |
 | `import "vendor:claude"` | the agent kind `claude`, `claude.Agent`, `claude.Reply`, `claude.Session` and `claude.session_open` |
 | `import "vendor:codex"`  | the agent kind `codex`, `codex.Agent`, `codex.Reply`, `codex.Session` and `codex.session_open` |
 
-- A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `fswatch`, `webhook`,
-  `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
+- A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `time`, `fswatch`,
+  `webhook`, `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
   name: its kinds are written bare, `service(daily)`.
 - `as` renames a std import: `import "core:fs" as std_fs` gives `std_fs.read` and
   `std_fs.Error`, and `import "core:webhook" as hook` gives `service(hook)`. A file that
@@ -140,7 +141,7 @@ file imports each std package it uses the way it imports a package or a plugin:
   `import "vendor:claude" as claude_agent`, whose agents are `agent(claude_agent)`.
 - None of these names is reserved: without its import, `fs` is a name like any other, free
   for a package, a constant or a local.
-- The prelude — `sh`, `sleep`, `len`, `delete_key`, `int`, `float` and `sandbox(…)` — needs
+- The prelude — `sh`, `len`, `delete_key`, `int`, `float` and `sandbox(…)` — needs
   no import. A value of a `core` type that arrives without the import (a slot's `run`, what
   `sh` returns) is usable; only naming the type needs `import "core"`.
 - An unknown package (`import "core:filesystem"`, `import "vendor:gemini"`) or collection
@@ -249,11 +250,11 @@ data and are not checked. `_` alone is the discard name, legal only as a `for` b
 |------------------|----------------------------------------------------------------------------------------------------|
 | keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct` `enum` `true` `false` `nil` `self` |
 | definition kinds | `agent` `sandbox` `queue` `service`                                                                |
-| prelude          | `sh` `sleep` `sandbox` `len` `delete_key` `int` `float`                                            |
+| prelude          | `sh` `sandbox` `len` `delete_key` `int` `float`                                                    |
 
 `sandbox` and `queue` deliberately serve several roles (a definition kind, a service
 setting, and for `sandbox` a prelude function). Nothing else is reserved: `core`, `fs`,
-`git`, `env`, `daemon` and the service kinds are names a std import binds in the file that
+`git`, `env`, `daemon`, `time` and the service kinds are names a std import binds in the file that
 writes it ([Std imports](#std-imports)), and free names anywhere else; `daemon { … }` is
 the settings block wherever it stands.
 
@@ -629,7 +630,7 @@ The `for` forms, every one of them bounded — there is no `while`:
 
 Maps iterate in byte-wise key order; the collection and the range are evaluated once,
 before the first iteration; loop variables are fresh per iteration and cannot be assigned.
-Poll with `for _ in 0..<n { … sleep(…) }`.
+Poll with `for _ in 0..<n { … time.sleep(…) }`.
 
 <!-- validate: steps -->
 ```conf
@@ -641,7 +642,7 @@ for _ in 0..<3 {
   } else if tries == 3 {
     fail "tests still red after #{tries} tries"
   }
-  sleep(30s)
+  time.sleep(30s)
 }
 ```
 
@@ -810,7 +811,7 @@ gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> V
 retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
-    sleep(pause)
+    time.sleep(pause)
   }
   return false
 }
@@ -1470,7 +1471,7 @@ vite :: service(interval) {
 
   on_start() {
     sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
-    sleep(2s)
+    time.sleep(2s)
   }
 
   on_run(run: core.Run) {
@@ -2089,7 +2090,7 @@ installed ([CLI](cli.md#afkd-plugins--what-is-installed)); writing one is
 ## Standard library
 
 The prelude is unqualified and needs no import; everything else lives in a std package —
-`fs`, `daemon`, `git` and `env` — that a file imports where it uses it, `import "core:fs"`
+`fs`, `daemon`, `git`, `env` and `time` — that a file imports where it uses it, `import "core:fs"`
 ([Std imports](#std-imports)). Paths are relative to the current
 directory: the service's `work_dir`, or the worktree inside `with git.worktree(…)`. In the
 signatures below, `~` marks a named-only parameter; a named-only std parameter shown without
@@ -2100,7 +2101,6 @@ a default is optional where its notes say so.
 | Signature | Notes |
 |-----------|-------|
 | `sh(cmd: string, ~timeout: duration, ~detached: bool = false, ~capture: bool = true, ~cwd: string = ".", ~env: map[string] = { }) -> core.Process_Result` | runs `cmd` with `/bin/sh -c` in its own process group. `#{}` in `cmd` is ordinary interpolation and is **not** quoted. `timeout` is optional — absent, there is no limit; on expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is `ok=false`, `code=-1`. `detached=true` returns once spawned, and with `timeout` is an error. `capture=false` streams output to the run log only and leaves `stdout`/`stderr` empty; otherwise all output is captured. `cwd` resolves against the current directory, and `env` overlays the variables in effect. |
-| `sleep(d: duration)` | waits; a statement only. Stopping the service or draining the daemon wakes it at once, and that is not a fault. |
 | `sandbox(s: core.Sandbox) -> core.Scope` | the withable that confines a block ([Sandboxes](#sandboxes)) |
 | `len(x) -> int` | the items in a list, entries in a map, or characters in a string |
 | `delete_key(m, key: string)` | removes a key from a local map; a missing key is a no-op. A statement only. |
@@ -2241,6 +2241,23 @@ if !git.is_merged("HEAD", into="origin/master") {
 `env` map or an `env.vars` overlay, which exist for child processes, which read them as
 `$NAME`. A `$VAR` in a string is never touched by afkd: `work_dir "$HOME/repo"` keeps the
 dollar sign, while `work_dir "#{env.HOME}/repo"` is the path you meant.
+
+### `time`
+
+| Signature | Notes |
+|-----------|-------|
+| `time.sleep(d: duration)` | waits; a statement only. Stopping the service or draining the daemon wakes it at once, and that is not a fault. |
+
+There is no prelude `sleep(…)`: a bare `sleep(30s)` is an error whose hint writes
+`time.sleep(30s)` and the `import "core:time"` the file lacks.
+
+<!-- validate: steps -->
+```conf
+for _ in 0..<10 {
+  if fs.is_file("#{run.scratch_dir}/準備完了 — ready") { break }
+  time.sleep(30s)
+}
+```
 
 ---
 

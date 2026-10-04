@@ -288,8 +288,8 @@ discard name, legal only as a `for` binding.
 **Reserved words** may not be declared as any name: the keywords `package` `import`
 `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct`
 `enum` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue`
-`service`; and the prelude `sh` `sleep` `sandbox` `len` `delete_key` `int` `float`.
-Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon` and the service kinds are
+`service`; and the prelude `sh` `sandbox` `len` `delete_key` `int` `float`.
+Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time` and the service kinds are
 bound by a std import in the file that writes one (§3), and are free names anywhere else.
 
 **Literals.**
@@ -385,6 +385,7 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | `"core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree` and `git.Error`        |
 | `"core:env"`      | `env.NAME`, `env[name]` and `env.vars`                              |
 | `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
+| `"core:time"`     | `time.sleep`                                                        |
 | `"core:schedule"` | the kinds `interval`, `daily`, `hourly`, `monthly` and `manual`     |
 | `"core:fswatch"`  | the kind `fswatch`                                                  |
 | `"core:webhook"`  | the kind `webhook` and `webhook.Request`                            |
@@ -693,7 +694,7 @@ a send: `len(xs)` alone is an error.
 `for k, v in map`, `for k, _ in map`, `for i in a..<b` (from `a` up to `b - 1`, both ints) and
 `for _ in 0..<3` (three times). `..<` is the only range. Maps iterate in byte-wise key
 order, the collection is evaluated once before the first iteration, and a loop variable
-cannot be assigned. There is no `while`: poll with `for _ in 0..<n { … sleep(…) }`.
+cannot be assigned. There is no `while`: poll with `for _ in 0..<n { … time.sleep(…) }`.
 
 **Failure.** A fallible call returns a result, an error or a reply: `sh`, the `fs`
 actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as a value.
@@ -754,6 +755,7 @@ agent sent to inside runs in them. A service whose every slot is wrapped whole i
 import "core"
 import "core:env"
 import "core:schedule"
+import "core:time"
 
 repo_only :: sandbox {
   network    loopback
@@ -790,7 +792,7 @@ release :: service(manual) {
       if sh("./scripts/smoke.sh", timeout=5m).ok {
         return
       }
-      sleep(30s)
+      time.sleep(30s)
     }
     fail "the smoke test never passed — 煙テスト"
   }
@@ -824,6 +826,7 @@ nothing and is called only as a statement.
 import "core"
 import "core:fs"
 import "core:schedule"
+import "core:time"
 import "vendor:claude"
 
 PROMPTS :: "docs/agents"
@@ -854,7 +857,7 @@ gate :: proc(run: core.Run, phase: string) -> Verdict {
 retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
-    sleep(pause)
+    time.sleep(pause)
   }
   return false
 }
@@ -1645,7 +1648,7 @@ develop :: service(trello) {
 ## 14. Standard library
 
 The prelude is unqualified and needs no import; the rest lives in the std packages `fs`,
-`daemon`, `git` and `env`, each imported where it is used — `import "core:fs"` (§3). Paths
+`daemon`, `git`, `env` and `time`, each imported where it is used — `import "core:fs"` (§3). Paths
 are relative to the current
 directory: the service's `work_dir`, or the worktree inside `with git.worktree(…)`. `~`
 marks a named-only parameter.
@@ -1653,7 +1656,6 @@ marks a named-only parameter.
 ```text
 sh(cmd: string, ~timeout: duration, ~detached: bool = false, ~capture: bool = true,
    ~cwd: string = ".", ~env: map[string] = { }) -> core.Process_Result
-sleep(d: duration)                                 a statement; a stop wakes it, not a fault
 sandbox(s: core.Sandbox) -> core.Scope             the withable that confines a block
 len(x) -> int                                      items of a list, entries of a map,
                                                    characters of a string
@@ -1689,6 +1691,8 @@ git.worktree(rev: string) -> core.Scope
 env.NAME                                           a string, read at load
 env[name]                                          a string?, read when evaluated (nil when unset)
 env.vars(vars: map[string]) -> core.Scope          overlay variables for a block
+
+time.sleep(d: duration)                            a statement; a stop wakes it, not a fault
 ```
 
 - **`sh`** runs `cmd` with `/bin/sh -c` in its own process group. Its `timeout` is
@@ -1727,6 +1731,8 @@ env.vars(vars: map[string]) -> core.Scope          overlay variables for a block
   Neither sees a service's `env` or an `env.vars` overlay, which are for child processes.
   A `$VAR` in a string is the shell's: `work_dir "$HOME/repo"` keeps the dollar sign,
   `work_dir "#{env.HOME}/repo"` is the path you meant.
+- **`time.sleep`** waits, from `import "core:time"`. There is no prelude `sleep(…)`: a
+  bare `sleep(30s)` is an error whose hint writes `time.sleep(30s)`.
 
 ---
 
@@ -2060,6 +2066,7 @@ backup :: service(daily) {
 import "core"
 import "core:fs"
 import "core:schedule"
+import "core:time"
 
 vite :: service(interval) {
   every 5m
@@ -2069,7 +2076,7 @@ vite :: service(interval) {
 
   on_start() {
     sh("echo $$ > .vite.pid; exec vite --port 5173", detached=true)
-    sleep(2s)
+    time.sleep(2s)
   }
 
   on_run(run: core.Run) {

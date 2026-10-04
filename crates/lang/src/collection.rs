@@ -49,13 +49,13 @@ pub struct StdPackage {
     pub agent: Option<&'static str>,
     /// The types it declares, written `<name>.<Type>`.
     pub types: &'static [&'static str],
-    /// Whether code reads functions or values off its name (§14): a namespace that was
-    /// ambient before the collection, and so has a staged fallback in code.
+    /// Whether code reads functions or values off its name (§14): a namespace, which has
+    /// a staged fallback in code.
     namespace: bool,
 }
 
 /// The std collections, `core` first, then `vendor`.
-pub const PACKAGES: [StdPackage; 10] = [
+pub const PACKAGES: [StdPackage; 11] = [
     StdPackage {
         path: "core",
         binds: Some("core"),
@@ -94,6 +94,14 @@ pub const PACKAGES: [StdPackage; 10] = [
         kinds: &[],
         agent: None,
         types: &["Error"],
+        namespace: true,
+    },
+    StdPackage {
+        path: "core:time",
+        binds: Some("time"),
+        kinds: &[],
+        agent: None,
+        types: &[],
         namespace: true,
     },
     StdPackage {
@@ -164,7 +172,7 @@ fn of_agent(kind: &str) -> Option<&'static StdPackage> {
 }
 
 /// The names the std imports bind by default, in the collections' order: `core`, `fs`,
-/// `git`, `env`, `daemon`, `fswatch`, `webhook`, `claude`, `codex`.
+/// `git`, `env`, `daemon`, `time`, `fswatch`, `webhook`, `claude`, `codex`.
 pub fn std_names() -> Vec<&'static str> {
     PACKAGES.iter().filter_map(|p| p.binds).collect()
 }
@@ -736,6 +744,7 @@ mod tests {
                 "core:git",
                 "core:env",
                 "core:daemon",
+                "core:time",
                 "core:schedule",
                 "core:fswatch",
                 "core:webhook",
@@ -745,7 +754,10 @@ mod tests {
         );
         assert_eq!(
             std_names(),
-            ["core", "fs", "git", "env", "daemon", "fswatch", "webhook", "claude", "codex"]
+            [
+                "core", "fs", "git", "env", "daemon", "time", "fswatch", "webhook", "claude",
+                "codex"
+            ]
         );
         let agents: Vec<&str> = PACKAGES.iter().filter_map(|p| p.agent).collect();
         assert_eq!(

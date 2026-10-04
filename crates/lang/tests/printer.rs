@@ -974,7 +974,7 @@ fn the_specs_retry_signature_writes_both_defaults_inferred() {
     let before = r##"retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
-    sleep(pause)
+    time.sleep(pause)
   }
   return false
 }
@@ -982,7 +982,7 @@ fn the_specs_retry_signature_writes_both_defaults_inferred() {
     let after = r##"retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
-    sleep(pause)
+    time.sleep(pause)
   }
   return false
 }
@@ -1077,6 +1077,7 @@ fn dropping_an_annotation_keeps_the_program_checking_clean() {
     let retry = r##"import "core"
 import "core:env"
 import "core:schedule"
+import "core:time"
 
 TRIES :: 3
 
@@ -1087,7 +1088,7 @@ Repo :: struct {
 retry :: proc(cmd: string, tries: int = TRIES, ~pause: duration = 5s, ~tags: list[string] = [ "ci", "夜間" ], ~repo: Repo = Repo{ path: "." }, ~labels: map[string] = { lang: "ja" }, ~verbose: bool = !false, ~ratio: float = 0.5, ~home: string = env.HOME ?? "/root") -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
-    sleep(pause)
+    time.sleep(pause)
   }
   return len(tags) > 0 && repo.path == "." && labels.lang == "ja" && verbose && ratio < 1.0 && home != ""
 }

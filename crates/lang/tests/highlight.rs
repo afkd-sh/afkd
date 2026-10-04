@@ -69,7 +69,7 @@ nightly :: service(kanban.board) {
     if !reply.ok { fail "build failed: #{reply.error}" }
     daemon.set_slots(heavy, 2)
     with sandbox(repo_only) { sh("ls") }
-    for i in 0..<len(hooks) { sleep(1s) }
+    for i in 0..<len(hooks) { time.sleep(1s) }
     x := self.name ?? "1.5"
     ratio := 0.92
     return true
@@ -140,7 +140,8 @@ fn every_construct_paints_in_the_grammar_s_role() {
         (" in ", 0, Structure),
         ("..<", 0, Plain),
         ("len", 0, Identity),
-        ("sleep", 0, Identity),
+        ("time", 0, Identity),
+        ("sleep", 0, Plain),
         ("1s", 0, Literal),
         ("self", 0, Structure),
         ("??", 1, Structure),
@@ -166,6 +167,19 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
     assert_eq!(role_of(src, "?", 0), Role::Structure);
     assert_eq!(role_of(src, "?", 1), Role::Structure);
     assert_eq!(role_of(src, "??", 0), Role::Structure);
+    assert_tiles(src);
+}
+
+#[test]
+fn time_is_a_namespace_only_before_a_dot() {
+    // `time` is a common field and local name, so like `daemon` it paints as the std
+    // package only when a `.` follows it.
+    let src = "wait :: proc(time: duration) {\n  time.sleep(time) // 日本\n  t := run.time\n}\n";
+    assert_eq!(role_of(src, "time", 0), Role::Plain);
+    assert_eq!(role_of(src, "time", 1), Role::Identity);
+    assert_eq!(role_of(src, "sleep", 0), Role::Plain);
+    assert_eq!(role_of(src, "time", 2), Role::Plain);
+    assert_eq!(role_of(src, "time", 3), Role::Plain);
     assert_tiles(src);
 }
 

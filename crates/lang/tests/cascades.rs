@@ -283,7 +283,7 @@ fn separate_mistakes_are_each_reported_in_file_order() {
         MAIN,
         (
             "apps/a.afkd",
-            r#"import "core:daemon"
+            r#"import "core:daemon"; import "core:time"
 LIMIT :: "3"
 
 greet :: proc(name: string) {
@@ -293,7 +293,7 @@ greet :: proc(name: string) {
 go :: proc() {
   greet(xyz="x")
   daemon.set_slots(heavy, LIMIT)
-  sleep(LIMIT)
+  time.sleep(LIMIT)
 }
 "#,
         ),
@@ -325,10 +325,10 @@ apps/a.afkd:10:27: error: expected int, found string
                           ^^^^^
   note: parameter slots of daemon.set_slots takes an int
   note: "LIMIT" is a string, declared here (apps/a.afkd:2)
-apps/a.afkd:11:9: error: expected duration, found string
-  sleep(LIMIT)
-        ^^^^^
-  note: parameter d of sleep takes a duration
+apps/a.afkd:11:14: error: expected duration, found string
+  time.sleep(LIMIT)
+             ^^^^^
+  note: parameter d of time.sleep takes a duration
   note: "LIMIT" is a string, declared here (apps/a.afkd:2)
 apps/b.afkd:6:10: error: cannot apply + to string and int
 STAMP :: LIMIT + 1

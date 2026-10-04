@@ -334,7 +334,7 @@ pub(crate) fn std_imports(src: &str) -> String {
             ty => format!("{kind}.{ty}"),
         })
     };
-    let packages: [(&str, Vec<String>); 10] = [
+    let packages: [(&str, Vec<String>); 11] = [
         ("core", vec!["core.".into()]),
         ("core:daemon", vec!["daemon.".into()]),
         ("core:env", vec!["env.".into(), "env[".into()]),
@@ -342,6 +342,7 @@ pub(crate) fn std_imports(src: &str) -> String {
         ("core:fswatch", vec!["service(fswatch)".into()]),
         ("core:git", vec!["git.".into()]),
         ("core:schedule", schedule.to_vec()),
+        ("core:time", vec!["time.".into()]),
         (
             "core:webhook",
             vec!["service(webhook)".into(), "webhook.Request".into()],

@@ -1,8 +1,8 @@
-// 15 — Background service: detached launch, sleep, and teardown
+// 15 — Background service: detached launch, time.sleep, and teardown
 //
 // The pattern for supervising a long-running child (a dev server, a watcher):
 //   on_start  launch it DETACHED (returns once spawned, does not wait), record its
-//             process group in a relative pidfile, then `sleep` to let it bind.
+//             process group in a relative pidfile, then `time.sleep` to let it bind.
 //   on_run    probe it each run, guarded by `fs.is_file` so a missing pidfile is
 //             skipped rather than failing.
 //   on_stop   reap the whole group with the negative-pid idiom, then drop the pidfile.
@@ -18,6 +18,7 @@
 import "core"
 import "core:fs"
 import "core:schedule"
+import "core:time"
 
 dev_server :: service(interval) {
   every 5m
@@ -33,7 +34,7 @@ dev_server :: service(interval) {
 
   on_start() {
     sh("echo $$ > .server.pid; exec ./scripts/serve.sh --port 8080", detached=true)
-    sleep(2s)
+    time.sleep(2s)
   }
 
   on_run(run: core.Run) {

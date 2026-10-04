@@ -151,20 +151,20 @@ worker :: service(interval) {
     );
 }
 
-/// T5 — `sleep` rides the run's stop token: a single interrupt while the service
+/// T5 — `time.sleep` rides the run's stop token: a single interrupt while the service
 /// is parked in a one-hour sleep drains *promptly* (well under the duration) with
 /// exit 0, rather than waiting out the full hour.
 #[test]
 fn sleep_wakes_promptly_on_graceful_interrupt() {
     let dir = dir_with_config(
-        r#"import "core"; import "core:schedule"
+        r#"import "core"; import "core:schedule"; import "core:time"
 
 worker :: service(interval) {
   every 100ms
 
   on_run(run: core.Run) {
     $ touch parked.marker
-    sleep(1h)
+    time.sleep(1h)
   }
 }
 "#,

@@ -137,14 +137,14 @@
       "comment": "Painted by the word and the next character only, so a struct field or a package proc that reuses one of these words is not told apart.",
       "patterns": [
         { "match": "\\b(core|fs|git|env)\\b", "name": "support.type.namespace.afkd" },
-        { "match": "\\b(daemon)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
+        { "match": "\\b(daemon|time)(?=\\s*\\.)", "name": "support.type.namespace.afkd" }
       ]
     },
 
     "prelude": {
       "comment": "Painted by the word and the next character only, so a dotted pkg.len call is painted as the prelude function.",
       "patterns": [
-        { "match": "\\b(sh|sleep|len|delete_key|int|float)\\b", "name": "support.function.afkd" },
+        { "match": "\\b(sh|len|delete_key|int|float)\\b", "name": "support.function.afkd" },
         { "match": "\\b(sandbox)(?=\\s*\\()", "name": "support.function.afkd" }
       ]
     },

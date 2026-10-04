@@ -44,6 +44,9 @@
 //!   or constant, which are read at load. The one exception is a sandbox's
 //!   `read_write` or `read_only` item that is exactly `run.scratch_dir`, which only
 //!   warns: every sandbox binds the scratch dir already (§10.1).
+//! - **`sleep` is `time.sleep`** (§14.8). A bare `sleep` that names nothing is one error
+//!   whose hint writes the call over, with the call's own arguments, under the name the
+//!   file reads `core:time` by, and with the import when the file lacks it.
 //! - **`self` is lexical** (§12.6): valid in a service's own slots, and an error in a
 //!   proc, a constant or a setting.
 //! - **Slot parameters** are declared like a proc's; `_` skips one. A slot written
@@ -77,23 +80,15 @@ use crate::package::{
 };
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::stdlib;
-use crate::suggest::{habit_hint, nearest, snippet};
+use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
 /// The prelude functions (§14.1).
-pub(crate) const PRELUDE: [&str; 7] = [
-    "sh",
-    "sleep",
-    "sandbox",
-    "len",
-    "delete_key",
-    "int",
-    "float",
-];
+pub(crate) const PRELUDE: [&str; 6] = ["sh", "sandbox", "len", "delete_key", "int", "float"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 29] = [
+const RESERVED: [&str; 28] = [
     "package",
     "import",
     "proc",
@@ -118,7 +113,6 @@ const RESERVED: [&str; 29] = [
     "queue",
     "service",
     "sh",
-    "sleep",
     "len",
     "delete_key",
     "int",
@@ -1104,7 +1098,8 @@ impl<'p> Resolver<'p, '_> {
     /// Reports `name`, read at `span` of `file`, as undefined, with the best hint:
     /// the plugin or package import it lacks, else the one std function named like
     /// `member`, the member read off it, else the v2 spelling of another language's
-    /// boolean or null, else the nearest visible name. `locals` are the
+    /// boolean or null, else the nearest visible name. A bare `sleep` is not unknown but
+    /// moved, and says so with its `time.sleep` spelling (§14.8). `locals` are the
     /// visible locals, innermost first, all in `file`.
     pub(crate) fn undefined(
         &mut self,
@@ -1114,9 +1109,13 @@ impl<'p> Resolver<'p, '_> {
         member: Option<&str>,
         locals: &[(&str, Span)],
     ) {
+        let names = &self.names[&file];
+        if name == "sleep" && member.is_none() {
+            let diag = sleep_moved(span, "(d)", &names.std);
+            return self.push(file, diag);
+        }
         let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
         let pkg = self.file_pkg[&file];
-        let names = &self.names[&file];
         let installed_imports: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
         let installs: Vec<&str> = self
             .opts
@@ -1821,14 +1820,24 @@ impl<'p> Resolver<'p, '_> {
             }
             ExprKind::Call { callee, args } => {
                 let enums = self.takes_enums(w, callee);
-                self.walk_expr(
-                    w,
-                    callee,
-                    Pos {
-                        callee: true,
-                        ..VALUE
-                    },
-                );
+                if self.calls_retired_sleep(w, callee) {
+                    let args = Span {
+                        start: callee.span.end,
+                        end: expr.span.end,
+                    };
+                    let args = self.text(w.file, args);
+                    let diag = sleep_moved(callee.span, args, &self.names[&w.file].std);
+                    self.push(w.file, diag);
+                } else {
+                    self.walk_expr(
+                        w,
+                        callee,
+                        Pos {
+                            callee: true,
+                            ..VALUE
+                        },
+                    );
+                }
                 for arg in args {
                     let pos = if enums { ENUM } else { VALUE };
                     self.walk_expr(w, &arg.value, pos);
@@ -1882,6 +1891,15 @@ impl<'p> Resolver<'p, '_> {
                 self.undefined(w.file, span, name, member, &locals);
             }
         }
+    }
+
+    /// Whether `callee` is a bare `sleep` that names nothing, which is reported with
+    /// the call rewritten to `time.sleep` (§14.8).
+    fn calls_retired_sleep(&self, w: &Walk<'p>, callee: &Expr) -> bool {
+        matches!(&callee.kind, ExprKind::Name(name) if name == "sleep")
+            && w.at != In::Bare
+            && w.local("sleep").is_none()
+            && self.lookup(w.file, "sleep").is_none()
     }
 
     /// Whether a call to `callee` takes bare enum words: a std or plugin member.
@@ -2480,6 +2498,23 @@ fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// `sleep is time.sleep` at `span`, a bare `sleep` that names nothing (§14.8), with the
+/// rewritten call as a file with std imports `std` writes it: `args` is the call's
+/// argument list as written, or `(d)` for a read that is no call.
+fn sleep_moved(span: Span, args: &str, std: &StdBindings) -> Diagnostic {
+    let args = match args.trim_start() {
+        args if args.contains('\n') => "(…)".to_string(),
+        args => shortened(args),
+    };
+    let call = format!("{}.sleep{args}", std.namespace_name("time"));
+    let hint = if std.imports("core:time") {
+        format!("write {call}")
+    } else {
+        format!("write {call}, and add import \"core:time\" at the top of the file")
+    };
+    Diagnostic::error(span, "sleep is time.sleep").hint(hint)
 }
 
 /// `self` at `span` outside a service's own slots (§12.6): in a proc, or in a constant

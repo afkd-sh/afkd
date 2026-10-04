@@ -813,10 +813,10 @@ fn templated_names_and_loops_are_typed() {
         MAIN,
         (
             "apps/templates.afkd",
-            r##"import "core"; import "core:daemon"; import "core:webhook"
+            r##"import "core"; import "core:daemon"; import "core:time"; import "core:webhook"
 
 for repo in [ "blog", "api" ] {
-  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run(run: core.Run, request: webhook.Request) { sleep(1s) } }
+  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run(run: core.Run, request: webhook.Request) { time.sleep(1s) } }
   ROOTS[repo] :: "/srv/#{repo}"
 }
 for i in 0..<"3" {

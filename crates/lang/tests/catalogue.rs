@@ -890,6 +890,11 @@ fn cases() -> Vec<Case> {
             "unknown name \"svc\"",
             "go :: proc() {\n  svc.stop()\n}\n",
         ),
+        main_case(
+            "resolve/sleep_is_time_sleep",
+            "sleep is time.sleep",
+            "go :: proc() {\n  sleep(30s)\n}\n",
+        ),
         case(
             "resolve/unknown_package_member",
             "has no name",
@@ -1127,7 +1132,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/mismatch_duration_unit",
             "expected duration, found int",
-            "go :: proc() {\n  sleep(30)\n}\n",
+            "import \"core:time\"\n\ngo :: proc() {\n  time.sleep(30)\n}\n",
         ),
         main_case(
             "check/mismatch_one_item_list",
@@ -2105,7 +2110,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 294;
+const SITES: usize = 295;
 
 #[test]
 fn the_catalogue_covers_every_site() {

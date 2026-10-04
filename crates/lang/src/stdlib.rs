@@ -194,7 +194,6 @@ static FUNCTIONS: &[StdFn] = &[
         ],
         Some(StdTy::ProcessResult),
     ),
-    fun(None, "sleep", &[pos("d", StdTy::Duration)], None),
     fun(
         None,
         "sandbox",
@@ -335,6 +334,8 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("vars", StdTy::Env)],
         Some(StdTy::Scope),
     ),
+    // §14.8
+    fun(Some("time"), "sleep", &[pos("d", StdTy::Duration)], None),
     // §9.5
     fun(
         Some("claude"),
@@ -416,6 +417,9 @@ mod tests {
             ]
         );
         assert_eq!(members("env"), ["vars"]);
+        assert_eq!(members("time"), ["sleep"]);
+        assert!(lookup(None, "sleep").is_none());
+        assert_eq!(namespaces_of("sleep"), ["time"]);
         assert!(members("svc").is_empty());
         assert!(members("queue").is_empty());
         assert!(members("afkd").is_empty());

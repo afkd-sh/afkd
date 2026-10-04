@@ -230,6 +230,7 @@ fn service(body: &str, rest: &str) -> String {
         ("core:git", &["git."]),
         ("core:env", &["env.", "env["]),
         ("core:daemon", &["daemon."]),
+        ("core:time", &["time."]),
         ("vendor:claude", &["claude."]),
         ("vendor:codex", &["codex."]),
     ] {
@@ -950,10 +951,10 @@ fn a_wound_down_run_runs_every_statement() {
 
 #[test]
 fn a_wind_down_mid_run_wakes_sleep_and_the_run_carries_on() {
-    // A drain landing mid-run wakes an interruptible `sleep` at once, as v1's did,
+    // A drain landing mid-run wakes an interruptible `time.sleep` at once, as v1's did,
     // and the statements after it still run.
     let h = Harness::new(
-        "$ echo a\nsleep(1h)\nnote := \"after the drain ✓\"\n$ echo #{note}\n$ echo end",
+        "$ echo a\ntime.sleep(1h)\nnote := \"after the drain ✓\"\n$ echo #{note}\n$ echo end",
         "",
     );
     let stop = StopToken::new();
@@ -4191,8 +4192,8 @@ if unset == nil {
 }
 
 #[test]
-fn sleep_waits_on_the_clock() {
-    let mut h = Harness::new("sleep(90s)\n$ echo woke", "");
+fn time_sleep_waits_on_the_clock() {
+    let mut h = Harness::new("time.sleep(90s)\n$ echo woke", "");
     h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.clock.inner.waits(), [Duration::from_secs(90)]);

@@ -252,7 +252,7 @@ fn an_expression_statement_is_a_call_or_a_send() {
         MAIN,
         (
             "apps/stmts.afkd",
-            r##"import "core:fs"; import "core:git"; import "vendor:claude"
+            r##"import "core:fs"; import "core:git"; import "core:time"; import "vendor:claude"
 import "@test/kanban"
 
 critic :: agent(claude) { model "opus" }
@@ -277,9 +277,9 @@ checks :: proc(xs: list[string], path: string, card: kanban.Card) {
     `
   notify("x")
   kanban.comment(card, "done")
-  (sleep(1s))
+  (time.sleep(1s))
   y := notify("x")
-  z := sleep(1s)
+  z := time.sleep(1s)
 }
 "##,
         ),
@@ -317,9 +317,9 @@ apps/stmts.afkd:27:8: error: notify returns nothing, so it is a statement only
   y := notify("x")
        ^^^^^^^^^^^
   hint: call it on a line of its own
-apps/stmts.afkd:28:8: error: sleep returns nothing, so it is a statement only
-  z := sleep(1s)
-       ^^^^^^^^^
+apps/stmts.afkd:28:8: error: time.sleep returns nothing, so it is a statement only
+  z := time.sleep(1s)
+       ^^^^^^^^^^^^^^
   hint: call it on a line of its own
 "#,
     );

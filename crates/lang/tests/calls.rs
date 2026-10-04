@@ -12,12 +12,12 @@ const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
 /// §8's `retry`, and a proc with two required parameters.
 const PROCS: (&str, &str) = (
     "apps/procs.afkd",
-    r##"
+    r##"import "core:time"
 
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s) -> bool {
   for _ in 0..<tries {
     if sh(cmd).ok { return true }
-    sleep(pause)
+    time.sleep(pause)
   }
   return false
 }

@@ -1,4 +1,4 @@
-//! The std namespaces (lang-v2 §14.2-§14.5) and `sleep`, `float` and `int` (§14.1): each
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8) and `float` and `int` (§14.1): each
 //! over the seam or the v1 step that already does the same, its outcome a value, `nil` or
 //! a package's error, or a `core.Process_Result`; and the vendor packages'
 //! `session_open` (§9.5), which only makes a value.
@@ -56,7 +56,7 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Val, Fault> {
         match (ns, name) {
-            (None, "sleep") => self.sleep(frame, args, ctx),
+            (Some("time"), "sleep") => self.sleep(frame, args, ctx),
             (None, "float") => match self.bind(frame, args, ["x"], ctx)? {
                 [Some(Val::Int(n))] => Ok(Val::Float(Float::from_int(n))),
                 [other] => Err(frame.fault(expected_opt("float's argument", "an int", other))),
@@ -216,16 +216,16 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// `sleep(d)` (§14.1): v1's `sleep` step, which a stop ends early.
+    /// `time.sleep(d)` (§14.8): v1's `sleep` step, which a stop ends early.
     fn sleep(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [dur] = self.bind(frame, args, ["d"], ctx)?;
         let dur = match dur {
             Some(Val::Duration(ms)) => Duration::from_millis(
                 u64::try_from(ms)
-                    .map_err(|_| frame.fault("sleep's duration cannot be negative"))?,
+                    .map_err(|_| frame.fault("time.sleep's duration cannot be negative"))?,
             ),
             other => {
-                return Err(frame.fault(expected_opt("sleep's duration", "a duration", other)))
+                return Err(frame.fault(expected_opt("time.sleep's duration", "a duration", other)))
             }
         };
         self.seams.interp.call(&Step::Sleep { dur }, ctx);
@@ -479,6 +479,7 @@ fn std_section(ns: &str, name: &str) -> &'static str {
         ("daemon", _) => "14.4",
         ("git", _) => "14.5",
         ("env", _) => "14.6",
+        ("time", _) => "14.8",
         _ => "14",
     }
 }
