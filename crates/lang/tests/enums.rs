@@ -31,7 +31,8 @@ roll :: proc(stage: Stage) -> bool {
 "#,
 );
 
-const CARD: &str = r##"import "shared"
+const CARD: &str = r##"import "core"
+import "shared"
 import "@test/kanban"
 
 // Where a build ships.
@@ -81,7 +82,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
 
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     ship(.staging)
     t := Target.production
     $ echo shipped to #{t}
@@ -107,7 +108,7 @@ develop :: service(kanban) {
     }
   }
 
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -191,7 +192,7 @@ fn misuses_are_errors_with_hints() {
         MAIN,
         (
             "apps/misuse.afkd",
-            r##"
+            r##"import "core"
 import "shared"
 import "@test/kanban"
 
@@ -229,7 +230,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
 
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     ship("staging")
     ship(.stagng)
     m := Http.get
@@ -252,7 +253,7 @@ develop :: service(kanban) {
     Target = t
   }
 
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }

@@ -13,6 +13,10 @@
 // `force=true` both `fs.remove_file` and `fs.remove_dir` succeed when the target is
 // absent, so `on_stop` is safe even if `on_start` never finished.
 
+import "core"
+import "core:fs"
+import "core:schedule"
+
 report_builder :: service(interval) {
   every 1h
 
@@ -25,7 +29,7 @@ report_builder :: service(interval) {
     }
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/build-report.sh cache
   }
 

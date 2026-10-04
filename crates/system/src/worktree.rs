@@ -750,13 +750,13 @@ mod tests {
         // hardcoded list, so the test tracks the naming rule instead of re-encoding it; only
         // the expected branch is spelled out, so the encoding cannot pass tautologically.
         let services = load_v2_names(
-            r#"
+            r#"import "core"; import "core:schedule"
 
 develop :: service(interval) {
   every     1h
   instances 3
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -765,7 +765,7 @@ bosse :: service(interval) {
   every     1h
   instances 10
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }

@@ -507,7 +507,7 @@ pub enum Expr {
         prompt: Box<Expr>,
     },
     /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
-    /// outcome a `Process_Result`.
+    /// outcome a `core.Process_Result`.
     Shell(Vec<Part>),
 }
 

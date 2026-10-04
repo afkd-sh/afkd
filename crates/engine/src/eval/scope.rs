@@ -57,7 +57,7 @@ impl Evaluator<'_, '_> {
         }
     }
 
-    /// The `afkd.Scope` the call `scope` names, its arguments evaluated.
+    /// The `core.Scope` the call `scope` names, its arguments evaluated.
     pub(super) fn withable(
         &self,
         frame: &mut Frame,
@@ -65,7 +65,7 @@ impl Evaluator<'_, '_> {
         ctx: &RunContext,
     ) -> Result<Withable, Fault> {
         let Expr::Call { callee, args } = scope else {
-            return Err(frame.fault("with takes an afkd.Scope"));
+            return Err(frame.fault("with takes a core.Scope"));
         };
         match callee {
             Callee::Std {
@@ -93,7 +93,7 @@ impl Evaluator<'_, '_> {
             Callee::Plugin { action, .. } => Err(frame.fault(format!(
                 "plugin withable `{action}` cannot run yet (lang-v2 §16.3)"
             ))),
-            _ => Err(frame.fault("with takes an afkd.Scope")),
+            _ => Err(frame.fault("with takes a core.Scope")),
         }
     }
 }

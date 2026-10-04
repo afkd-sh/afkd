@@ -27,12 +27,12 @@ use common::*;
 /// A minimal interval service whose first run touches the shared sentinel — the
 /// signal that the daemon is fully up (past `execve` + the pdeathsig arming), so the
 /// parent-death disposition is provably in force before we let the spawner exit.
-const CONFIG: &str = r#"
+const CONFIG: &str = r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }

@@ -43,6 +43,7 @@ use crate::ast::{
     self, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, ForHead, ForIter, Item, Member, QName,
     StrLit, StrPart, TemplateFor, UnaryOp,
 };
+use crate::collection;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::lexer::is_identifier;
@@ -1005,7 +1006,7 @@ impl<'p> Resolver<'p, '_> {
         if let Some(bind) = cx.binds.iter().rev().find(|b| b.name == name) {
             return Some(bind.value.clone());
         }
-        match self.lookup(cx.file, name) {
+        match self.lookup_at(cx.file, name, span) {
             None if name == "run" => {
                 self.push(cx.file, unknown_run(span, false));
                 None
@@ -1096,7 +1097,7 @@ impl<'p> Resolver<'p, '_> {
         let through = |m: &Member| Span::new(root.span.start, member_span(m).end);
         let (value, used) = match &root.kind {
             ExprKind::Name(name) if name != "_" && !cx.binds.iter().any(|b| b.name == name) => {
-                match self.lookup(cx.file, name) {
+                match self.lookup_at(cx.file, name, root.span) {
                     Some(Target::Package(pkg)) => {
                         let key = member_key(member);
                         let Some((&base, top)) = self.tables[pkg].get_key_value(key.as_str())
@@ -1143,7 +1144,15 @@ impl<'p> Resolver<'p, '_> {
                         }
                     }
                     Some(Target::Std(ns)) => {
-                        let what = format!("{ns}.{}", member_key(member));
+                        let key = member_key(member);
+                        let at = member_span(member);
+                        if let Some(diagnostic) =
+                            collection::no_value(through(member), at, ns, name, &key)
+                        {
+                            self.push(cx.file, diagnostic);
+                            return None;
+                        }
+                        let what = format!("{name}.{key}");
                         return self.not_load_time(cx, through(member), &what);
                     }
                     Some(Target::Plugin) => {
@@ -1211,7 +1220,12 @@ impl<'p> Resolver<'p, '_> {
     ) -> Option<Value> {
         if let ExprKind::Name(name) = &base.kind {
             let local = name == "_" || cx.binds.iter().any(|b| b.name == *name);
-            match self.lookup(cx.file, name).filter(|_| !local) {
+            let target = if local {
+                None
+            } else {
+                self.lookup_at(cx.file, name, base.span)
+            };
+            match target {
                 Some(Target::Std("env")) => {
                     // A computed name that is not a string is the checker's.
                     let Some(Value::Str(var)) = self.eval(cx, index) else {

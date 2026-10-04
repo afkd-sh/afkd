@@ -9,8 +9,8 @@
 //! - keywords, `self`, `::`, `:=`, `<-`, `??`, `?`, `->` and the definition kinds `agent`,
 //!   `sandbox`, `queue`, `service`, `daemon` are structure;
 //! - identity is a name being declared (`name ::` at the start of a line), the kind
-//!   argument of `service(…)`/`agent(…)`, the std namespaces `fs`, `git`, `env`, `afkd`
-//!   and `daemon.`, the prelude's `sh`, `sleep`, `len`, `delete_key`, `int`, `float` and
+//!   argument of `service(…)`/`agent(…)`, the std package names `core`, `fs`, `git`,
+//!   `env` and `daemon.`, the prelude's `sh`, `sleep`, `len`, `delete_key`, `int`, `float` and
 //!   `sandbox(`, a plugin import's path, and every `UPPER_SNAKE` and `Ada_Case` word;
 //! - everything else is plain: the theme's ink.
 //!
@@ -136,7 +136,7 @@ fn token_role(kind: &TokenKind) -> Option<Role> {
 /// whether `next` says a `.` or a `(` follows it on its line.
 fn word_role(name: &str, next: impl Fn(TokenKind) -> bool) -> Role {
     match name {
-        "fs" | "git" | "env" | "afkd" => Role::Identity,
+        "core" | "fs" | "git" | "env" => Role::Identity,
         "daemon" if next(TokenKind::Dot) => Role::Identity,
         "sh" | "sleep" | "len" | "delete_key" | "int" | "float" => Role::Identity,
         "sandbox" if next(TokenKind::LParen) => Role::Identity,

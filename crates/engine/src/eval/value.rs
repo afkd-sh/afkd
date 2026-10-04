@@ -21,7 +21,7 @@ pub(crate) enum Val {
     List(Vec<Val>),
     /// In byte-wise key order.
     Map(BTreeMap<String, Val>),
-    /// What `sh(...)`, a `$` command or `git.fetch` returned: a `Process_Result` (§5.4).
+    /// What `sh(...)`, a `$` command or `git.fetch` returned: a `core.Process_Result` (§5.4).
     Result(Box<CallResult>),
     /// A package's error (§5.4): what a fallible call other than a process returned
     /// when it failed; a call that worked gives `nil`.
@@ -41,7 +41,7 @@ pub(crate) enum Val {
     Values(Vec<Val>),
 }
 
-/// A `Process_Result` (§5.4), plus the message its failure fails the run with when
+/// A `core.Process_Result` (§5.4), plus the message its failure fails the run with when
 /// nothing uses it (§7.9).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallResult {

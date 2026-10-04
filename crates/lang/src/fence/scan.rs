@@ -1,9 +1,12 @@
 //! The fence scanner: the code of a doc block as tokens, read without the parser so a
-//! fragment that does not parse on its own is still read. Two readers sit on it: the
-//! [`frame_definitions`] a partial block's frame brings, and the [`define_before_use`]
-//! house-style scan the manuals test runs over `llms.txt` and `examples/`.
+//! fragment that does not parse on its own is still read. Three readers sit on it: the
+//! [`frame_imports`] and [`frame_definitions`] a partial block's frame brings, and the
+//! [`define_before_use`] house-style scan the manuals test runs over `llms.txt` and
+//! `examples/`.
 
 use std::collections::{BTreeMap, BTreeSet};
+
+use crate::collection::PACKAGES;
 
 /// One code token of a fence, as the two scanners below read it: an identifier or a
 /// punctuation mark, with its 1-based line within the body and its byte column.
@@ -275,7 +278,7 @@ fn is_use(tokens: &[Token<'_>], index: usize) -> bool {
     tokens[index].is_ident() && before != Some(".") && !matches!(after, Some(":" | "="))
 }
 
-/// The names `tokens` bind in code rather than declare: a parameter (`a: afkd.Agent`), a
+/// The names `tokens` bind in code rather than declare: a parameter (`a: core.Agent`), a
 /// local (`r := …`) and a loop variable (`for i, v in …`). A partial block that sends to a
 /// parameter has an agent already, and one the frame declared too would clash with it.
 fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
@@ -296,6 +299,52 @@ fn bound_names<'a>(tokens: &[Token<'a>]) -> BTreeSet<&'a str> {
         }
     }
     bound
+}
+
+/// The std imports a **partial** block's frame brings, one line each: every package of
+/// the core collection, but one the block imports itself, and one whose name the block
+/// declares, binds or imports something else as, which would clash with it. A partial
+/// block is a fragment of a file whose imports sit above it, so it does not write them;
+/// a complete block is a file, and writes its own.
+pub fn frame_imports(block: &str) -> String {
+    let tokens = code_tokens(block);
+    let declared = declarations(&tokens);
+    let bound = bound_names(&tokens);
+    let mut imported: BTreeSet<&str> = BTreeSet::new();
+    let mut aliases: BTreeSet<&str> = BTreeSet::new();
+    for line in block.lines() {
+        let Some(rest) = line.trim_start().strip_prefix("import ") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some(path) =
+            rest.strip_prefix('"')
+                .and_then(|r| r.split_once('"'))
+                .map(|(path, after)| {
+                    if let Some(alias) = after.trim().strip_prefix("as ") {
+                        aliases.insert(alias.trim());
+                    }
+                    path
+                })
+        else {
+            continue;
+        };
+        imported.insert(path.rsplit('/').next().unwrap_or(path));
+        imported.insert(path);
+    }
+    let mut out = String::new();
+    for package in &PACKAGES {
+        let clashes = package.binds.is_some_and(|name| {
+            declared.contains_key(name)
+                || bound.contains(name)
+                || aliases.contains(name)
+                || imported.contains(name)
+        });
+        if !imported.contains(package.path) && !clashes {
+            out.push_str(&format!("import \"{}\"\n", package.path));
+        }
+    }
+    out
 }
 
 /// The definitions a **partial** block's frame must bring: one minimal definition per name
@@ -355,7 +404,7 @@ pub fn frame_definitions(block: &str) -> String {
                     "start" | "stop" | "restart" | "run" if name != "self" => (
                         name,
                         format!(
-                            "{name} :: service(manual) {{\n  on_run(run: afkd.Run) {{ }}\n}}\n"
+                            "{name} :: service(manual) {{\n  on_run(run: core.Run) {{ }}\n}}\n"
                         ),
                     ),
                     _ => continue,

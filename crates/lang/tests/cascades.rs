@@ -17,7 +17,7 @@ fn a_constant_of_the_wrong_type_used_three_times_is_one_error() {
         MAIN,
         (
             "apps/lanes.afkd",
-            r#"
+            r#"import "core:daemon"
 LIMIT :: "3"
 
 heavy :: queue {
@@ -138,10 +138,10 @@ fn a_misspelt_setting_is_not_also_missing() {
         MAIN,
         (
             "apps/nightly.afkd",
-            r#"
+            r#"import "core"; import "core:schedule"
 nightly :: service(daily) {
   att [ "03:00" ]
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -283,7 +283,7 @@ fn separate_mistakes_are_each_reported_in_file_order() {
         MAIN,
         (
             "apps/a.afkd",
-            r#"
+            r#"import "core:daemon"
 LIMIT :: "3"
 
 greet :: proc(name: string) {

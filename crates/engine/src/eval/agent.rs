@@ -1,5 +1,5 @@
 //! Agent sends (lang-v2 §9.3): `agent <- prompt`, run as the interpreter's own
-//! `run_agent`, its outcome a reply (`afkd.Reply` or a kind's reply type).
+//! `run_agent`, its outcome a reply (`core.Reply` or a kind's reply type).
 
 use std::collections::BTreeMap;
 
@@ -29,7 +29,7 @@ impl Evaluator<'_, '_> {
                 kind: DefKind::Agent,
                 identity,
             }) => identity,
-            other => return Err(frame.fault(expected("a send's target", "an afkd.Agent", &other))),
+            other => return Err(frame.fault(expected("a send's target", "a core.Agent", &other))),
         };
         let prompt = self.text(frame, prompt, ctx)?;
         let sent = self.seams.interp.send(&identity, prompt, ctx);

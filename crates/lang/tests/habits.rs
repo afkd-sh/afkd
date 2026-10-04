@@ -125,7 +125,7 @@ func Cleanup() {
 #[test]
 fn null_words_say_there_is_no_null() {
     let out = report(
-        r##"
+        r##"import "core"; import "core:schedule"
 TOKEN :: null
 
 check :: proc(name: string) {
@@ -137,7 +137,7 @@ check :: proc(name: string) {
 
 site :: service(manual) {
   work_dir None
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -382,9 +382,9 @@ greet :: proc(first: string, last: string) {
 #[test]
 fn returning_a_value_from_a_slot_says_slots_return_nothing() {
     let out = report(
-        r##"
+        r##"import "core"; import "core:schedule"
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
     return "done ✓"
   }
@@ -404,7 +404,7 @@ site :: service(manual) {
 #[test]
 fn a_slot_without_parentheses_says_to_write_them() {
     let out = report(
-        r##"
+        r##"import "core:schedule"
 site :: service(manual) {
   on_run {
     $ make
@@ -417,7 +417,7 @@ site :: service(manual) {
         r##"apps/habits.afkd:3:3: error: slot "on_run" needs parentheses
   on_run {
   ^^^^^^
-  hint: write on_run(run: afkd.Run) { … }
+  hint: write on_run(run: core.Run) { … }
 "##,
     );
 }
@@ -443,12 +443,12 @@ fn a_habit_word_gets_one_hint_in_code_in_a_setting_and_as_a_bare_word() {
     };
     let setting = |key: &str, word: &str| {
         hint_of(&format!(
-            "site :: service(manual) {{\n  {key} {word}\n  on_run(run: afkd.Run) {{\n    $ make\n  }}\n}}\n"
+            "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {{\n  {key} {word}\n  on_run(run: core.Run) {{\n    $ make\n  }}\n}}\n"
         ))
     };
     let bare = |word: &str| {
         hint_of(&format!(
-            "go :: proc() {{\n  fs.make_dir(\"/srv/キャッシュ\", parents={word})\n}}\n"
+            "import \"core:fs\"\ngo :: proc() {{\n  fs.make_dir(\"/srv/キャッシュ\", parents={word})\n}}\n"
         ))
     };
     for word in ["yes", "no", "True", "False", "null", "None", "undefined"] {

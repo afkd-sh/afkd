@@ -176,12 +176,12 @@ const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify",
 /// and the outcome it is passed.
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
+        "  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
     } else {
         ""
     };
     format!(
-        r#"
+        r#"import "core"
 
 import "@acme/kanban"
 
@@ -190,17 +190,17 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  1
 
-{claim}  on_run(run: afkd.Run, card: kanban.Card) {{
+{claim}  on_run(run: core.Run, card: kanban.Card) {{
     $ echo ran $KANBAN_KEY #{{card.id}} >> '{ran}'
     $ test "$KANBAN_FATE" != fail
   }}
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
     kanban.comment(card, "landed ✓ — 着地 #{{card.key}} ok=#{{outcome.ok}}")
   }}
-  on_fail(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
+  on_fail(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{
     kanban.comment(card, "failed — 失敗 #{{card.key}} ok=#{{outcome.ok}}: #{{outcome.error}}")
   }}
-  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
+  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
     kanban.comment(card, "parked ✓ #{{card.key}} ok=#{{outcome.ok}} error=#{{outcome.error}}")
   }}
 }}
@@ -553,13 +553,13 @@ fn a_claimed_cards_fields_reach_every_slot_and_an_unsent_one_is_named() {
         let log = at(home, "fields.txt");
         let post = |slot: &str, word: &str| {
             format!(
-                "  {slot}(_: afkd.Run, card: kanban.Card, _: afkd.Outcome) {{\n    \
+                "  {slot}(_: core.Run, card: kanban.Card, _: core.Outcome) {{\n    \
                  $ echo {word} #{{card.key}} #{{card.title}} >> '{log}'\n    \
                  kanban.comment(card, \"{word} #{{card.title}}\")\n  }}\n"
             )
         };
         format!(
-            r#"
+            r#"import "core"
 
 import "@acme/kanban"
 
@@ -568,10 +568,10 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  1
 
-  on_claim(run: afkd.Run, card: kanban.Card) {{
+  on_claim(run: core.Run, card: kanban.Card) {{
     $ echo claim #{{card.key}} #{{card.title}} >> '{log}'
   }}
-  on_run(run: afkd.Run, card: kanban.Card) {{
+  on_run(run: core.Run, card: kanban.Card) {{
     $ echo run #{{card.key}} #{{card.title}} #{{card.url}} >> '{log}'
     $ test "$KANBAN_FATE" != fail
   }}
@@ -675,17 +675,17 @@ develop :: service(kanban) {{
 #[test]
 fn passing_a_handle_of_the_wrong_type_is_a_load_error() {
     let home = home_configured(&["kanban:1"], "kanban:1", |_| {
-        r#"
+        r#"import "core"
 
 import "@acme/kanban"
 
 reviews :: service(kanban.pr) {
   poll_interval 100ms
 
-  on_claim(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_claim(run: core.Run, pr: kanban.Pull_Request) {
     kanban.move_to(pr, "Review — 査読")
   }
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run(run: core.Run, pr: kanban.Pull_Request) {
     $ echo reviewing #{pr.key}
   }
 }
@@ -717,7 +717,7 @@ reviews :: service(kanban.pr) {
 fn a_hook_runs_under_the_services_env_and_sandbox_and_every_sandbox_binds_scratch() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         format!(
-            r##"
+            r##"import "core"; import "core:env"
 
 import "@acme/kanban"
 
@@ -739,13 +739,13 @@ develop :: service(kanban) {{
   env           {{ HOOK_TAG: "hook ✓ 日本 'q'" }}
   sandbox       jail
 
-  on_run(run: afkd.Run, card: kanban.Card) {{
+  on_run(run: core.Run, card: kanban.Card) {{
     $ printf '%s\n' "$HOOK_TAG" > #{{run.scratch_dir}}/run.txt
     with sandbox(quiet) {{
       $ printf '%s\n' "$HOOK_TAG" > "$AFKD_SCRATCH_DIR/with.txt"
     }}
   }}
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
     $ printf '%s\n' "$HOOK_TAG" > "$AFKD_SCRATCH_DIR/hook-env.txt"
     escape := sh("touch '{outside}/escaped'")
     kanban.comment(card, "#{{card.key}} escaped=#{{escape.ok}}")
@@ -820,9 +820,10 @@ fn blocked_until_go(home: &Path) -> String {
 }
 
 /// `develop`, a `service(kanban)` with `max_attempts`, its `on_run` blocked on `go` and
-/// then running `tail`, plus the post-run `hooks`; then `extra` services beside it.
+/// then running `tail`, plus the post-run `hooks`; then `extra` services beside it, with
+/// the std imports all of it uses.
 fn drain_config(home: &Path, max_attempts: u32, tail: &str, hooks: &str, extra: &str) -> String {
-    format!(
+    let config = format!(
         r#"
 
 import "@acme/kanban"
@@ -832,13 +833,14 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  {max_attempts}
 
-  on_run(run: afkd.Run, card: kanban.Card) {{
+  on_run(run: core.Run, card: kanban.Card) {{
     {block}
 {tail}  }}
 {hooks}}}
 {extra}"#,
         block = blocked_until_go(home),
-    )
+    );
+    format!("{}{config}", std_imports(&config))
 }
 
 /// The `on_run` tail of the two "run to its end" tests: three more statements after the
@@ -855,7 +857,7 @@ fn run_to_end_tail(home: &Path) -> String {
 /// `done.marker` in the plugin).
 fn on_done_hook(home: &Path) -> String {
     format!(
-        "  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
+        "  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n",
         on_done = at(home, "on_done.txt"),
     )
 }
@@ -867,7 +869,7 @@ fn on_done_hook(home: &Path) -> String {
 /// which can land between the plugin's reply and its touch.
 fn on_fail_hook(home: &Path) -> String {
     format!(
-        "  on_fail(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo #{{outcome.error}} > '{on_fail}'\n    kanban.move_to(card, \"Backlog\", at=.bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
+        "  on_fail(_: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo #{{outcome.error}} > '{on_fail}'\n    kanban.move_to(card, \"Backlog\", at=.bottom)\n    kanban.comment(card, \"failed — 失敗 #{{card.key}}\")\n    $ touch '{done}'\n  }}\n",
         on_fail = at(home, "on_fail.txt"),
         done = at(home, "on_fail.done"),
     )
@@ -973,11 +975,10 @@ fn a_graceful_quit_lets_the_run_in_flight_and_its_on_done_finish() {
 fn daemon_quit_from_another_service_lets_the_run_in_flight_finish() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let quitter = format!(
-            r#"
-quitter :: service(interval) {{
+            r#"quitter :: service(interval) {{
   every 100ms
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if fs.is_file("{started}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
       daemon.quit()
@@ -1122,11 +1123,10 @@ fn on_stop_hook(home: &Path) -> String {
 /// timeout is the barrier that the supervisor has dispatched the stop first.
 fn stopper(home: &Path, key: &str, release: &str) -> String {
     format!(
-        r#"
-stopper :: service(interval) {{
+        r#"stopper :: service(interval) {{
   every 100ms
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if fs.is_file("{key}") && !fs.is_file("{sent}") {{
       $ touch '{sent}'
       r := daemon.stop(develop, wait=true, timeout=1s)
@@ -1332,7 +1332,7 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim(run: afkd.Run, card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            "  on_claim(run: core.Run, card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
             on_done = at(home, "on_done.txt"),
             on_stop = on_stop_hook(home),
         );
@@ -1434,7 +1434,7 @@ fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
 fn a_force_quit_still_kills_a_running_hook() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         format!(
-            r#"
+            r#"import "core"
 
 import "@acme/kanban"
 
@@ -1443,10 +1443,10 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  1
 
-  on_run(run: afkd.Run, card: kanban.Card) {{
+  on_run(run: core.Run, card: kanban.Card) {{
     $ echo ran #{{card.key}} >> '{ran}'
   }}
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {{
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{
     $ touch '{hook_started}'; sleep 30
     $ touch '{hook_end}'
   }}

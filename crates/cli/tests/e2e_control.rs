@@ -36,10 +36,11 @@ const SVC: &str = "lunchbox.develop";
 
 /// The stock `lunchbox` package: `develop` on an hour-long interval, so it arms, settles idle
 /// and never runs inside a test.
-const DEVELOP: &str = r#"develop :: service(interval) {
+const DEVELOP: &str = r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -48,10 +49,11 @@ const DEVELOP: &str = r#"develop :: service(interval) {
 /// A `lunchbox` package whose first run wedges in a `sleep 30` after touching
 /// `started.marker`. The two share one `$` line: a stop lands at a statement boundary, so a
 /// stop sent on the marker's appearance must find the run already inside its sleep.
-const WEDGED: &str = r#"develop :: service(interval) {
+const WEDGED: &str = r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 30
     }
@@ -62,10 +64,11 @@ const WEDGED: &str = r#"develop :: service(interval) {
 /// [`WEDGED`] with a statement after the wedge: the wedge is an `sh()` call, so a killed
 /// step does not fault the run on its own, and only a cancelled token keeps the run from
 /// touching `after.marker` once the step returns.
-const WEDGED_THEN_MORE: &str = r#"develop :: service(interval) {
+const WEDGED_THEN_MORE: &str = r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       r := sh("touch started.marker; sleep 30")
       $ touch after.marker
@@ -274,7 +277,8 @@ fn control_stop_start_round_trips_against_a_live_daemon() {
 fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
     let (dir, daemon) = daemon_with(
         "",
-        r#"develop :: service(interval) {
+        r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every     1h
   autostart false
 
@@ -282,7 +286,7 @@ fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
     $ test -f ready
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -347,10 +351,11 @@ fn control_start_of_a_faulting_init_exits_one_with_the_fault_text() {
 fn control_run_at_a_stopped_service_declines_promptly() {
     let (dir, daemon) = daemon_with(
         "",
-        r#"develop :: service(manual) {
+        r#"import "core"; import "core:schedule"
+develop :: service(manual) {
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -397,7 +402,8 @@ fn control_run_at_a_stopped_service_declines_promptly() {
 #[test]
 fn control_start_of_a_slow_init_reports_in_flight_and_exits_zero() {
     let (dir, daemon) = wedged_daemon_with(
-        r#"develop :: service(interval) {
+        r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every     1h
   autostart false
 
@@ -405,7 +411,7 @@ fn control_start_of_a_slow_init_reports_in_flight_and_exits_zero() {
     $ sleep 45
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -461,14 +467,15 @@ fn control_restart_of_a_live_service_reports_in_flight_and_exits_zero() {
     // restart sent on the marker's appearance must find the run already inside its wait.
     let (dir, daemon) = daemon_with(
         "",
-        r#"develop :: service(interval) {
+        r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every 100ms
 
   on_start() {
     $ until [ -f GO_INIT ]; do sleep 0.05; done
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; until [ -f GO_RUN ]; do sleep 0.05; done
     }
@@ -778,11 +785,12 @@ fn controls_for(dir: &std::path::Path, command: &str) -> usize {
 fn control_of_a_base_reaches_every_copy_and_a_copy_name_reaches_one() {
     let (dir, daemon) = daemon_with(
         "",
-        r#"develop :: service(interval) {
+        r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every     1h
   instances 2
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -1133,11 +1141,12 @@ fn a_control_verbs_target_reads_the_same_either_side_of_the_verb() {
     let port = free_loopback_port();
     let (dir, daemon) = daemon_with(
         &gated_block(port),
-        r#"develop :: service(interval) {
+        r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every     1h
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -1333,7 +1342,7 @@ fn client_verbs_leave_the_local_configs_warnings_to_the_config_commands() {
             "lunchbox",
             &format!(
                 "{DEVELOP}\nreview :: service(interval) {{\n  every 1h\n\n  \
-                 on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+                 on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
             ),
         )],
     );
@@ -1425,7 +1434,7 @@ fn reload_of_a_broken_config_exits_one_with_the_fault() {
 
     std::fs::write(
         daemon_afkd(dir.path()),
-        "\n\nimport \"lunchbox\"\n\ndevelop :: service(interval) {\n  every 1h\n",
+        "import \"core:schedule\"\n\nimport \"lunchbox\"\n\ndevelop :: service(interval) {\n  every 1h\n",
     )
     .expect("rewrite the config to a malformed tree");
 
@@ -1483,10 +1492,11 @@ fn reload_refuses_a_surplus_positional() {
 #[test]
 fn reload_at_a_draining_daemon_exits_one_naming_the_shutdown() {
     let (dir, daemon) = wedged_daemon_with(
-        r#"develop :: service(interval) {
+        r#"import "core"; import "core:schedule"
+develop :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 45
   }
 }

@@ -5,6 +5,10 @@
 // share it. Here the same lint-and-test routine runs both on a schedule and on every
 // filesystem change, with no duplication.
 
+import "core"
+import "core:fswatch"
+import "core:schedule"
+
 lint_and_test :: proc() {
   $ cargo fmt --check
   $ cargo clippy -- -D warnings
@@ -17,7 +21,7 @@ nightly_check :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     lint_and_test()
   }
 }
@@ -30,7 +34,7 @@ check_on_change :: service(fswatch) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     lint_and_test()
   }
 }

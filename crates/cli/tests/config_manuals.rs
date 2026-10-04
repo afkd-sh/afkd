@@ -384,13 +384,8 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
     for (source, reserved) in [
         (
             "lang-v2 §2.5: definition kinds",
-            &["agent", "sandbox", "queue", "service", "daemon"][..],
+            &["agent", "sandbox", "queue", "service"][..],
         ),
-        (
-            "lang-v2 §2.5: std namespaces",
-            &["fs", "daemon", "git", "env"],
-        ),
-        ("lang-v2 §2.5: built-in types", &["afkd"]),
         (
             "lang-v2 §2.5: prelude",
             &[
@@ -413,6 +408,12 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
         rows.push((source.to_string(), words(reserved)));
     }
     rows.extend([
+        // lang-v2 §3.4: the names the std imports bind (`core`, `fs`, `daemon`, …), which are
+        // not reserved but are the language's own words.
+        (
+            "lang-v2 §3.4: std package names".to_string(),
+            words(&afkd_lang::std_names()),
+        ),
         // lang-v2 §5.1: the primitive type words, which a type position reads bare.
         (
             "lang-v2 §5.1: primitive types".to_string(),
@@ -588,9 +589,12 @@ const NON_KEY_TOKENS: &[&str] = &[
     "on_done",
     "on_park",
     // `main`, the entry file's package (lang-v2 §3.2), and `as`, the contextual word of a
-    // plugin import's rename (§16.2), which the lexer does not reserve.
+    // plugin or std import's rename (§3.4, §16.2), which the lexer does not reserve.
     "main",
     "as",
+    // The binary itself, `afkd`, which the prose names bare; it names nothing in the
+    // language since the runtime's types moved to `import "core"` (§3.4).
+    "afkd",
     // The ordinal half of a `monthly` day token and its class word (lang-v2 §13.4); the
     // composed tokens (`first_mon`, `last_weekday`) are schema words, and `first` and
     // `last` are keymap actions.
@@ -695,18 +699,18 @@ fn denial_unit(shape: Shape) -> Unit {
     };
     match shape {
         Shape::Complete => Unit::Fence(fence(
-            "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
+            "doc :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n",
             None,
         )),
         Shape::Decl => Unit::Fence(fence(
-            "doc :: service(manual) {\n  frobnicate true\n  on_run(run: afkd.Run) { }\n}\n",
+            "doc :: service(manual) {\n  frobnicate true\n  on_run(run: core.Run) { }\n}\n",
             None,
         )),
         Shape::Steps => Unit::Fence(fence("frobnicate()\n", None)),
         Shape::File => Unit::Tree(vec![
             fence("import \"tools\"\n", Some(ENTRY_FILE)),
             fence(
-                "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n",
+                "nightly :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n",
                 Some("tools/tools.afkd"),
             ),
         ]),
@@ -1675,9 +1679,10 @@ fn check_in_process(
     }
 }
 
-/// Checks one [`Unit`] of `page` in process, the way [`check_unit`] hands it to the binary:
-/// a tree as one check, an `each` fence one alternative at a time.
-fn check_unit_in_process(page: &str, unit: &Unit, plugins: &fence::Plugins) -> Result<(), String> {
+/// The in-process checks one [`Unit`] of `page` is, the way [`check_unit`] hands it to the
+/// binary: a tree as one check, an `each` fence one alternative at a time. Each comes with
+/// where it is, to name it.
+fn unit_inputs(page: &str, unit: &Unit) -> Result<Vec<(String, fence::Input)>, String> {
     let snippet = match unit {
         Unit::Tree(files) => {
             let tree = files
@@ -1690,7 +1695,7 @@ fn check_unit_in_process(page: &str, unit: &Unit, plugins: &fence::Plugins) -> R
                 })
                 .collect();
             let at = format!("{page}:{} (a package tree)", files[0].line);
-            return check_in_process(&at, &fence::Input::Tree(tree), plugins);
+            return Ok(vec![(at, fence::Input::Tree(tree))]);
         }
         Unit::Fence(snippet) => snippet,
     };
@@ -1699,14 +1704,26 @@ fn check_unit_in_process(page: &str, unit: &Unit, plugins: &fence::Plugins) -> R
         source: source.to_string(),
     };
     if !snippet.each {
-        let at = format!("{page}:{}", snippet.line);
-        return check_in_process(&at, &block(&snippet.body), plugins);
+        return Ok(vec![(
+            format!("{page}:{}", snippet.line),
+            block(&snippet.body),
+        )]);
     }
     let alternatives = each_alternatives(&snippet.body)
         .map_err(|err| format!("{page}:{}: {err}", snippet.line))?;
-    for (offset, alternative) in alternatives {
-        let at = format!("{page}:{}", snippet.line + offset + 1);
-        check_in_process(&at, &block(&alternative), plugins)?;
+    Ok(alternatives
+        .into_iter()
+        .map(|(offset, alternative)| {
+            let at = format!("{page}:{}", snippet.line + offset + 1);
+            (at, block(&alternative))
+        })
+        .collect())
+}
+
+/// Checks one [`Unit`] of `page` in process, as [`unit_inputs`] splits it.
+fn check_unit_in_process(page: &str, unit: &Unit, plugins: &fence::Plugins) -> Result<(), String> {
+    for (at, input) in unit_inputs(page, unit)? {
+        check_in_process(&at, &input, plugins)?;
     }
     Ok(())
 }
@@ -1779,6 +1796,97 @@ fn every_conf_snippet_and_lesson_checks_clean_in_process() {
         "{} unit(s) do not check clean in process:\n\n{}",
         failures.len(),
         failures.join("\n\n")
+    );
+}
+
+/// Every `.afkd` package file the repo ships or tests with: under `examples/`, each
+/// crate's `tests/fixtures/` and the app's `assets/`, sorted. A settings-only file, the
+/// client's `top.afkd` or anything under a `plugins/` directory, takes no imports and is
+/// left out.
+fn repo_package_files() -> Vec<PathBuf> {
+    fn walk(dir: &Path, into: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries {
+            let path = entry.expect("a readable dir entry").path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|name| name != "plugins") {
+                    walk(&path, into);
+                }
+            } else if path.extension().is_some_and(|ext| ext == "afkd")
+                && path.file_name().is_some_and(|name| name != "top.afkd")
+            {
+                into.push(path);
+            }
+        }
+    }
+    let root = PathBuf::from(REPO_ROOT);
+    let mut files = Vec::new();
+    walk(&root.join("examples"), &mut files);
+    walk(&root.join("crates/app/assets"), &mut files);
+    let crates = std::fs::read_dir(root.join("crates")).expect("read crates/");
+    for krate in crates {
+        walk(
+            &krate.expect("a crate dir").path().join("tests/fixtures"),
+            &mut files,
+        );
+    }
+    files.sort();
+    files
+}
+
+/// The staging warnings `input` loads with (lang-v2 §3.4): a std name used without its
+/// import, or a retired spelling of one, each rendered and named by `at`.
+fn staged_in_process(at: &str, input: &fence::Input, plugins: &fence::Plugins) -> Vec<String> {
+    fence::check(input, plugins)
+        .iter()
+        .filter(|found| afkd_lang::needs_std_import(&found.diagnostic))
+        .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
+        .collect()
+}
+
+#[test]
+fn no_repo_afkd_file_or_fence_needs_a_std_import() {
+    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
+    // and no package file it ships or tests with loads with a staging warning, so nothing a
+    // reader copies teaches the spelling the staging is retiring. A package file is checked
+    // alone, since its imports are its own; errors are other tests' business, as an invalid
+    // fixture fails on purpose.
+    let plugins = in_process_plugins();
+    let mut staged = Vec::new();
+    for (page, doc, _) in SNIPPET_PAGES {
+        let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
+        for unit in validation_units(page, snippets).unwrap_or_else(|err| panic!("{err}")) {
+            for (at, input) in unit_inputs(page, &unit).unwrap_or_else(|err| panic!("{err}")) {
+                staged.extend(staged_in_process(&at, &input, &plugins));
+            }
+        }
+    }
+    let files = repo_package_files();
+    assert!(
+        files.len() > 60,
+        "only {} package files were found: the walk is not reaching the tree",
+        files.len()
+    );
+    for path in &files {
+        let at = path
+            .strip_prefix(REPO_ROOT)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let source = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("read {at}: {e}"));
+        let input = fence::Input::Block {
+            shape: Shape::Complete,
+            source,
+        };
+        staged.extend(staged_in_process(&at, &input, &plugins));
+    }
+    assert!(
+        staged.is_empty(),
+        "{} staging warning(s): add the std import each names:\n\n{}",
+        staged.len(),
+        staged.join("\n")
     );
 }
 
@@ -2135,6 +2243,11 @@ fn every_shipped_example_defines_a_name_before_it_uses_it() {
 /// lang-v2 §2.4), and exactly one genuine violation.
 const DEFINE_BEFORE_USE_FIXTURE: &str = r##"// Adversarial fixture for the define-before-use scan. A comment that names
 // api_server and nightwatch, both declared below, is not a use of either.
+import "core"
+import "core:daemon"
+import "core:fs"
+import "core:schedule"
+
 REPO  :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
 SLOTS :: { heavy: 2 }                // a map key spelled like the lane below
 
@@ -2154,7 +2267,7 @@ repo_only :: sandbox {
 
 heavy :: queue { slots 2 }
 
-ship_task :: proc(run: afkd.Run) {
+ship_task :: proc(run: core.Run) {
   with sandbox(repo_only) {
     scribe <- `
       Prose, never config: do not send to nightwatch or enter
@@ -2172,7 +2285,7 @@ watchdog :: service(interval) {
   sandbox  repo_only
   queue    heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     ship_task(run)
     dest := Target{ heavy: "媒体", path: REPO }
     $ echo #{dest.path}
@@ -2186,7 +2299,7 @@ watchdog :: service(interval) {
 
 api_server :: service(interval) {
   every 30s
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ curl -fsS http://localhost:8080/health
   }
 }
@@ -2216,11 +2329,11 @@ fn the_define_before_use_scan_reports_the_one_violation_in_an_adversarial_fence(
 
     assert_eq!(
         found.violations,
-        [(45, "api_server".to_string(), 52)],
+        [(50, "api_server".to_string(), 57)],
         "exactly one violation, named with both line numbers: `daemon.restart(api_server)` \
-         at :45 against `api_server ::` at :52. Anything else means the comment on :1-2, the \
-         prompt on :25-27, the `$` line on :31, the map key on :4, the struct field on :7 or \
-         the named argument on :48 leaked into the scan."
+         at :50 against `api_server ::` at :57. Anything else means the comment on :1-2, the \
+         prompt on :30-32, the `$` line on :36, the map key on :9, the struct field on :12 or \
+         the named argument on :53 leaked into the scan."
     );
     // REPO ×3 (the sandbox list, the `$` line's `#{REPO}`, the struct literal), Target,
     // scribe, repo_only ×2, heavy, ship_task and api_server: ten uses, and none of the
@@ -2309,7 +2422,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
     );
     // A send to a parameter, a local or a loop variable frames nothing: the fence already
     // has that agent, and a second one of the same name would clash with it.
-    let bound = "ask :: proc(a: afkd.Agent, prompt: string) -> string {\n  r := a <- prompt\n  \
+    let bound = "ask :: proc(a: core.Agent, prompt: string) -> string {\n  r := a <- prompt\n  \
                  for b in [ a ] {\n    b <- r.text\n  }\n  return r.text\n}\n";
     assert_eq!(frame_definitions(bound), "");
 
@@ -2324,7 +2437,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
 
     // The same kind of reference inside a complete fence gets nothing — the fence stands
     // alone.
-    let complete = "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n    ghost <- \"p\"\n  \
+    let complete = "doc :: service(manual) {\n  on_run(run: core.Run) {\n    ghost <- \"p\"\n  \
                     }\n}\n";
     let text = wrapped(Shape::Complete, complete);
     assert_eq!(
@@ -2347,12 +2460,15 @@ Prose above the fence, mentioning `service` so a token scan has something to che
 
 ```conf
 // a complete file: unicode, a wide line, and a blank line in the middle
+import "core"
+import "core:schedule"
+
 GREETING :: "héllo — 世界 ✓"
 
 ingest_from_a_very_long_service_name_that_runs_well_past_eighty_columns :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo #{GREETING}
   }
 }
@@ -2366,8 +2482,8 @@ name :: service(<kind>) { <settings and slots> }
 
 <!-- validate: decl each -->
 ```conf
-nightly :: service(interval) { every 24h; catch_up true; on_run(run: afkd.Run) { } }
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: afkd.Run) { } }
+nightly :: service(interval) { every 24h; catch_up true; on_run(run: core.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: core.Run) { } }
 ```
 
 ```conf
@@ -2700,9 +2816,12 @@ The `tools` package is a directory of its own:
 <!-- validate: file tools/tools.afkd -->
 ```conf
 // ツール: a nightly job in its own package.
+import "core"
+import "core:schedule"
+
 nightly :: service(interval) {
   every 24h
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo tools ran
   }
 }
@@ -2735,7 +2854,7 @@ fn file_fences_form_one_tree_and_orphans_fail() {
         shape,
         [
             vec![(4, "daemon.afkd"), (15, "tools/tools.afkd")],
-            vec![(26, "daemon.afkd")],
+            vec![(29, "daemon.afkd")],
         ]
     );
     // The first tree is a real config: the entry file imports the package its sibling
@@ -2800,7 +2919,7 @@ fn an_each_fence_with_an_unbalanced_line_is_a_hard_failure() {
     // `each` splits on lines, which is sound only while every alternative is one
     // line — so a fence whose lines are halves of a multi-line alternative fails rather
     // than being split into fragments the binary would reject for the wrong reason.
-    let split = "nightly :: service(interval) {\n  every 1h; on_run(run: afkd.Run) { }\n}\n";
+    let split = "nightly :: service(interval) {\n  every 1h; on_run(run: core.Run) { }\n}\n";
     let Err(err) = each_alternatives(split) else {
         panic!("a multi-line alternative must be rejected, not split into fragments");
     };
@@ -2839,7 +2958,7 @@ const UNFORMATTED_PAGE: &str = r#"# Out of style
 nightly :: service(interval) {
   every 24h // once a day — 毎晩
   catch_up   true // a missed night is made up ✓
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo "résumé"
   }
 }
@@ -2849,7 +2968,7 @@ nightly :: service(interval) {
 ```conf
 TASK :: "Implement task.md — ünïcode and all"
 LIMIT ::   3
-sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: afkd.Run) { } }
+sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: core.Run) { } }
 ```
 
 ```conf
@@ -2865,7 +2984,7 @@ fn a_fence_out_of_fmt_style_names_its_page_and_first_line() {
         panic!("one drift for the one fence: {drifts:?}");
     };
     let formatted = "nightly :: service(interval) {\n  every    24h  // once a day — 毎晩\n  \
-                     catch_up true // a missed night is made up ✓\n\n  on_run(run: afkd.Run) {\n    \
+                     catch_up true // a missed night is made up ✓\n\n  on_run(run: core.Run) {\n    \
                      $ echo \"résumé\"\n  }\n}\n";
     let message = &drift.message;
     assert!(message.starts_with("unformatted.md:4: "), "{message}");
@@ -3007,7 +3126,7 @@ fn a_failing_snippet_names_its_page_line_and_the_wrapped_text() {
     // *what* the binary actually saw — and it appears only when something is already
     // failing, so it is built as a pure formatter and asserted here rather than hoped for.
     let block =
-        "nightly :: service(interval) { every 24h; catch_up yes; on_run(run: afkd.Run) { } }\n";
+        "nightly :: service(interval) { every 24h; catch_up yes; on_run(run: core.Run) { } }\n";
     let text = wrapped(Shape::Decl, block);
     let message = snippet_failure(
         "docs/configuration.md:649",
@@ -4332,8 +4451,9 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
 
     // 0 — a valid config validates, and says so on stdout.
     let good = dir_with_config(
-        "nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+        "import \"core\"\nimport \"core:schedule\"\n\n\
+         nightly :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
+         on_run(run: core.Run) {\n    $ true\n  }\n}\n",
     );
     let out = run_subcommand(good.path(), "validate");
     assert!(
@@ -4355,7 +4475,7 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 1 — a config that does not construct, and a daemon that is not there.
     let bad = dir_with_config(
         "broken :: service(interval) {\n  every     1h\n  autostart mabye\n\n  \
-         on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+         on_run(run: core.Run) {\n    $ true\n  }\n}\n",
     );
     record(
         run_subcommand(bad.path(), "validate").status.code(),
@@ -4383,9 +4503,10 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // 3 — the config is fine and the *host* is not: an empty `PATH` hides the worker CLI
     // the agent needs, so `doctor` reports the gap rather than a config fault.
     let needs_a_worker = dir_with_config(
-        "reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
+        "import \"core\"\nimport \"core:schedule\"\n\n\
+         reviewer :: agent(claude) {\n  model \"opus\"\n}\n\n\
          review :: service(interval) {\n  every    1h\n  work_dir \"/tmp\"\n\n  \
-         on_run(run: afkd.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
+         on_run(run: core.Run) {\n    reviewer <- \"review\"\n  }\n}\n",
     );
     let empty_path = tempfile::TempDir::new().expect("tempdir");
     let out = run_subcommand_with_env(
@@ -4406,10 +4527,13 @@ fn the_cli_page_tabulates_exactly_the_exit_codes_the_binary_returns() {
     // line: a stop lands at a statement boundary, so an interrupt sent on the marker must
     // find the run already inside its sleep.
     let wedged = dir_with_config(
-        r#"worker :: service(interval) {
+        r#"import "core"
+import "core:schedule"
+
+worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 30
     }

@@ -123,7 +123,7 @@ fn the_selfdev_fixture_loads_clean() {
     let program = load(&entry, &LoadOptions::default());
     assert_eq!(
         program.render_diagnostics(),
-        r#"selfdev/selfdev.afkd:6:8: error: plugin "@test/kanban" is not installed
+        r#"selfdev/selfdev.afkd:10:8: error: plugin "@test/kanban" is not installed
 import "@test/kanban"
        ^^^^^^^^^^^^^^
   hint: `afkd plugins` lists what is installed; `afkd install <source>` adds a plugin
@@ -136,7 +136,7 @@ fn a_tree_without_package_lines_loads() {
     let dir = tree(&[
         (
             "daemon.afkd",
-            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run(run: afkd.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
+            "#!/usr/bin/env afkd\n// the daemon: no package line anywhere\nimport \"shared\"; import \"core\"; import \"core:schedule\"\nimport \"clients/acme\"\n\nwelcome :: service(manual) {\n  on_run(run: core.Run) {\n    shared.greet(\"main\")\n  }\n}\n",
         ),
         ("extra.afkd", "REPO :: \"/srv/afkd\"\n"),
         (
@@ -147,7 +147,7 @@ fn a_tree_without_package_lines_loads() {
         ("shared/drafts/wip.afkd", BROKEN),
         (
             "clients/acme/請求.afkd",
-            "import \"shared\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run(run: afkd.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
+            "import \"shared\"; import \"core\"; import \"core:schedule\"\n\ny :: service(manual) {\n  description \"Acme — 請求書の送付\"\n  on_run(run: core.Run) {\n    shared.greet(\"acme\")\n  }\n}\n",
         ),
     ]);
     let program = load_tree(&dir, &[]);
@@ -427,11 +427,11 @@ fn a_directory_name_must_be_a_package_name() {
     let dir = tree(&[
         (
             "daemon.afkd",
-            "import \"clients/Acme-Corp\"\nimport \"05-jobs\"\nimport \"afkd\"\nimport \"queue\"\nimport \"媒体\"\nimport \"_private\"\n",
+            "import \"clients/Acme-Corp\"\nimport \"05-jobs\"\nimport \"sh\"\nimport \"queue\"\nimport \"媒体\"\nimport \"_private\"\n",
         ),
         ("clients/Acme-Corp/x.afkd", BROKEN),
         ("05-jobs/backup.afkd", BROKEN),
-        ("afkd/tools.afkd", BROKEN),
+        ("sh/tools.afkd", BROKEN),
         ("queue/q.afkd", BROKEN),
         ("媒体/x.afkd", BROKEN),
         ("_private/x.afkd", BROKEN),
@@ -447,10 +447,10 @@ daemon.afkd:2:8: error: directory "05-jobs/" cannot be a package: "05-jobs" is n
 import "05-jobs"
        ^^^^^^^^^
   hint: rename the directory to a lower_snake name
-daemon.afkd:3:8: error: directory "afkd/" cannot be a package: "afkd" is a reserved word
-import "afkd"
-       ^^^^^^
-  hint: afkd holds the built-in types, such as afkd.Run and afkd.Outcome; rename the directory
+daemon.afkd:3:8: error: directory "sh/" cannot be a package: "sh" is a reserved word
+import "sh"
+       ^^^^
+  hint: rename the directory
 daemon.afkd:4:8: error: directory "queue/" cannot be a package: "queue" is a reserved word
 import "queue"
        ^^^^^^^
@@ -476,7 +476,7 @@ fn two_packages_named_alike() {
         ("daemon.afkd", "import \"a/util\"\n"),
         (
             "extra.afkd",
-            "import \"b/util\"\n\nbeat :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo #{util.LIMIT}\n  }\n}\n",
+            "import \"core\"\nimport \"core:schedule\"\nimport \"b/util\"\n\nbeat :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo #{util.LIMIT}\n  }\n}\n",
         ),
         ("more.afkd", "import \"b/util\"\n"),
         ("a/util/x.afkd", "LIMIT :: 3\n"),
@@ -485,7 +485,7 @@ fn two_packages_named_alike() {
     let program = load_tree(&dir, &[]);
     assert_eq!(
         program.render_diagnostics(),
-        r#"extra.afkd:1:8: error: two packages named "util": a/util/ and b/util/
+        r#"extra.afkd:3:8: error: two packages named "util": a/util/ and b/util/
 import "b/util"
        ^^^^^^^^
   note: a/util/ is loaded first (daemon.afkd:1)

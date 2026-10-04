@@ -36,7 +36,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 fn the_complete_example_checks_clean_against_the_kanban_double() {
     // §24 as a tree, the tracker renamed `kanban`: every agent, sandbox, lane and
     // service setting, the plugin's main kind and hooks with their parameters, procs
-    // taking the run as `afkd.Run`, `session per_claim` on an agent only claiming
+    // taking the run as `core.Run`, `session per_claim` on an agent only claiming
     // services use, and the outcome in post-run hooks.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
@@ -57,7 +57,7 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r##"selfdev/selfdev.afkd:147:1: error: missing required setting "board" for service(kanban)
+        r##"selfdev/selfdev.afkd:151:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
@@ -71,7 +71,7 @@ fn settings_keys_are_checked() {
         MAIN,
         (
             "apps/settings.afkd",
-            r##"
+            r##"import "core"; import "core:fswatch"; import "core:schedule"
 
 REPO    :: "/srv/afkd"
 SCRATCH :: "/srv/afkd/cache"
@@ -96,14 +96,14 @@ nightly :: service(daily) {
   queue    lnae
   work_dir "."
   description "the nightly build ✓ 日本"
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
 
 hourly_job :: service(hourly) {
   between [ "08:00", "18:00" ]
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -112,7 +112,7 @@ watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
   debounce 1s to 2s
   events   [ create, modfy ]
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     $ make
   }
 }
@@ -121,7 +121,7 @@ ticker :: service(interval) {
   every     3m to 2m
   catch_up  yes
   autostart { }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -143,7 +143,7 @@ envs :: service(manual) {
     CACHE_DIR:  "/srv/afkd/cache",
     CARD:       "カード",
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -244,7 +244,7 @@ apps/settings.afkd:57:10: error: a jitter range needs two different durations
 apps/settings.afkd:58:10: error: on_run is a code slot
   on_run "make"
          ^^^^^^
-  hint: write on_run(run: afkd.Run) { statements }
+  hint: write on_run(run: core.Run) { statements }
 apps/settings.afkd:62:10: error: unknown name "opus"
   model  opus
          ^^^^
@@ -270,7 +270,7 @@ apps/settings.afkd:69:5: error: "GH-TOKEN" is not an environment variable name
 fn services_are_checked() {
     let long = "é".repeat(201);
     let services = format!(
-        r##"
+        r##"import "core"; import "core:schedule"
 
 import "@test/kanban"
 import "@test/plain"
@@ -283,21 +283,21 @@ queued :: service(manual) {{
 
 none :: service(manual) {{
   instances 0
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
 
 many :: service(manual) {{
   instances 11
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
 
 quoted :: service(manual) {{
   instances "auto"
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
@@ -305,7 +305,7 @@ quoted :: service(manual) {{
 empty :: service(manual) {{
   description ""
   icon        ""
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
@@ -313,7 +313,7 @@ empty :: service(manual) {{
 wordy :: service(manual) {{
   description "{long}"
   icon        "🔹🔹🔹🔹🔹"
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
@@ -321,7 +321,7 @@ wordy :: service(manual) {{
 tabbed :: service(manual) {{
   description "builds\tand ships"
   icon        "\t🚀"
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
@@ -329,38 +329,38 @@ tabbed :: service(manual) {{
 fine :: service(manual) {{
   description "ビルドして出荷する: builds and ships 🚀"
   icon        "🚀 ok"
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
 
 plain_main :: service(plain) {{
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
 
 qualified :: service(kanban.card) {{
-  on_run(run: afkd.Run, card: kanban.Card) {{
+  on_run(run: core.Run, card: kanban.Card) {{
     $ make
   }}
 }}
 
 worker :: service(kanban.fast) {{
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
 
 typo :: service(kanban.prr) {{
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ make
   }}
 }}
 
 prs :: service(kanban.pr) {{
   repo "afkd"
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) {{
+  on_run(run: core.Run, pr: kanban.Pull_Request) {{
     $ make
   }}
 }}
@@ -368,7 +368,7 @@ prs :: service(kanban.pr) {{
 for key in [ "x", "x.0" ] {{
   hooks[key] :: service(manual) {{
     instances 2
-    on_run(run: afkd.Run) {{
+    on_run(run: core.Run) {{
       $ make
     }}
   }}
@@ -380,11 +380,11 @@ for key in [ "x", "x.0" ] {{
         ("apps/services.afkd", &services),
         (
             "apps/other.afkd",
-            r##"
+            r##"import "core"
 
 // No plugin import in this file: its kinds are not visible here.
 elsewhere :: service(kanban) {
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -404,17 +404,17 @@ elsewhere :: service(kanban) {
                      ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban"
 apps/other.afkd:5:31: error: unknown type "kanban.Card"
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
                               ^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban"
 apps/services.afkd:6:1: error: missing required setting "on_run" for service(manual)
 bare :: service(manual)
 ^^^^
-  hint: add on_run(run: afkd.Run) { … }
+  hint: add on_run(run: core.Run) { … }
 apps/services.afkd:8:1: error: missing required setting "on_run" for service(manual)
 queued :: service(manual) {
 ^^^^^^
-  hint: add on_run(run: afkd.Run) { … }
+  hint: add on_run(run: core.Run) { … }
 apps/services.afkd:9:3: error: priority needs a queue
   priority high
   ^^^^^^^^
@@ -481,7 +481,7 @@ fn agents_are_checked() {
         MAIN,
         (
             "apps/agents.afkd",
-            r##"
+            r##"import "core"; import "core:schedule"
 
 import "@test/kanban"
 
@@ -512,12 +512,12 @@ main_worker :: agent(kanban) {
   timeout 10m
 }
 
-use_fast :: proc(a: afkd.Agent) -> string {
+use_fast :: proc(a: core.Agent) -> string {
   r := a <- "go"
   return r.text
 }
 
-use_slow :: proc(a: afkd.Agent) {
+use_slow :: proc(a: core.Agent) {
   a <- "go"
 }
 
@@ -525,17 +525,17 @@ ask :: proc() {
   sessioned <- "summarise the card"
 }
 
-note :: proc(run: afkd.Run) {
+note :: proc(run: core.Run) {
   $ echo "took #{run.id}"
 }
 
-report :: proc(outcome: afkd.Outcome) {
+report :: proc(outcome: core.Outcome) {
   $ echo "ok #{outcome.ok} after #{outcome.duration}: #{outcome.error}"
 }
 
 ticker :: service(interval) {
   every 1s
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     ask()
     $ echo #{run.id} #{CARD}
     $ echo #{run.scratch_dir}
@@ -547,14 +547,14 @@ cards :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     $ echo claimed #{run.id}
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     note(run)
     ask()
   }
-  on_done(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
     report(outcome)
     $ echo "done in #{outcome.duration}"
   }
@@ -737,7 +737,7 @@ volume 3
 fn warnings_are_reported() {
     let main = format!(
         "{}{TIDY}",
-        r##"
+        r##"import "core"; import "core:env"; import "core:schedule"; import "core:webhook"
 
 import "@test/kanban"
 
@@ -747,14 +747,14 @@ wide   :: queue { slots 3 }
 
 short_hook :: service(webhook) {
   secret "deploy-hook"
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+  on_run(run: core.Run, request: webhook.Request) {
     $ make
   }
 }
 
 long_hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+  on_run(run: core.Run, request: webhook.Request) {
     $ make
   }
 }
@@ -762,7 +762,7 @@ long_hook :: service(webhook) {
 pool :: service(interval) {
   every     5m
   instances auto
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -771,7 +771,7 @@ narrow :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     single
   instances auto
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -780,7 +780,7 @@ held :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     paused
   instances auto
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -789,7 +789,7 @@ roomy :: service(kanban) {
   board "b"; api_key "k"; token "t"; pick_from "Up for Grabs"
   queue     wide
   instances auto
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -797,7 +797,7 @@ roomy :: service(kanban) {
 month_end :: service(monthly) {
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ]
   at  [ "18:00" ]
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -814,7 +814,7 @@ cage :: sandbox {
 outside :: service(manual) {
   work_dir "/srv/elsewhere"
   sandbox  cage
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -822,7 +822,7 @@ outside :: service(manual) {
 inside :: service(manual) {
   work_dir "#{env.HOME}/src/app"
   sandbox  cage
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -912,7 +912,7 @@ daemon.afkd:108:12: warning: password none binds the TCP endpoint unauthenticate
 
 /// The tail of `warnings_are_reported`'s main file: `sh` commands a std function
 /// covers and ones it does not, and the `daemon` block.
-const TIDY: &str = r##"tidy :: proc(run: afkd.Run) {
+const TIDY: &str = r##"tidy :: proc(run: core.Run) {
   sh("git fetch origin master")
   sh("rm -rf #{run.scratch_dir}/cache")
   sh("mkdir -p build/日本")
@@ -1196,7 +1196,7 @@ fn an_empty_variable_in_a_setting_is_checked_as_the_empty_string() {
     // An empty variable is a value, not unset: the setting's own checks see "".
     let dir = config_dir(&[(
         "daemon.afkd",
-        "\nhook :: service(webhook) {\n  secret env.HOOK_SECRET\n  on_run(run: afkd.Run, request: afkd.Webhook_Request) {\n    $ make\n  }\n}\n",
+        "import \"core\"; import \"core:env\"; import \"core:webhook\"\nhook :: service(webhook) {\n  secret env.HOOK_SECRET\n  on_run(run: core.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
     )]);
     assert_typecheck(
         dir.path(),
@@ -1219,12 +1219,12 @@ fn a_provider_without_a_proto_2_manifest_is_an_error_at_each_import() {
         MAIN,
         (
             "apps/services.afkd",
-            r##"
+            r##"import "core"
 
 import "@test/legacy"
 
 inbox :: service(legacy) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }

@@ -2281,8 +2281,8 @@ source = "https://github.com/example/afkd-notes"
                  plugin by its leaf, so it cannot be one",
             ),
             (
-                "@acme/afkd",
-                "has the leaf `afkd`, which is a reserved word; a config names a proto 2 \
+                "@acme/sleep",
+                "has the leaf `sleep`, which is a reserved word; a config names a proto 2 \
                  plugin by its leaf, so it cannot be one",
             ),
         ] {

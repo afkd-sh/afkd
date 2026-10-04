@@ -35,7 +35,7 @@ fn callees_are_procs_and_functions() {
         PROCS,
         (
             "apps/callees.afkd",
-            r##"
+            r##"import "core:fs"; import "core:git"
 
 LIMIT :: 3
 critic :: agent(claude) { model "opus" }
@@ -96,7 +96,7 @@ fn arguments_bind_by_position_then_name() {
         PROCS,
         (
             "apps/args.afkd",
-            r##"
+            r##"import "core:fs"; import "core:git"
 
 calls :: proc() {
   ok := false
@@ -176,7 +176,7 @@ fn std_functions_add_their_own_rules() {
         MAIN,
         (
             "apps/std.afkd",
-            r##"
+            r##"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"
 import "@test/kanban"
 
 MAX  :: 40
@@ -185,13 +185,13 @@ NONE :: 0
 heavy :: queue { slots 1 }
 
 other :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo other
   }
 }
 
 develop :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     sh("./server --port 8788", detached=true, timeout=1m)
     daemon.start(self)
     daemon.stop(self, wait=true)
@@ -287,7 +287,7 @@ fn a_plugin_action_binds_against_its_manifest() {
     // action it does not declare is an error. `at` is an enum of its words, written `.top`.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r##"import "core"
 import "@test/kanban"
 
 develop :: service(kanban) {
@@ -295,7 +295,7 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
     kanban.move_to(card, "Doing", at="bottom")
     kanban.archive(card, "anything", at=whatever)
@@ -309,17 +309,17 @@ develop :: service(kanban) {
     r := kanban.comment(card, "landed ✓\nsecond line `$(id)`")
     $ echo #{r == nil} #{r.message}
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
+  on_merged(run: core.Run, pr: kanban.Pull_Request, outcome: core.Outcome) {
     kanban.move_to(pr, "Review — 査読")
   }
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run(run: core.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }
@@ -339,11 +339,11 @@ daemon.afkd:12:12: error: plugin kanban has no action "archive"
     kanban.archive(card, "anything", at=whatever)
            ^^^^^^^
   hint: its actions are add_label, add_member, comment or move_to
-daemon.afkd:13:20: error: expected kanban.Card, found afkd.Run
+daemon.afkd:13:20: error: expected kanban.Card, found core.Run
     kanban.move_to(run, "x")
                    ^^^
   note: parameter card of kanban.move_to takes a kanban.Card
-  note: "run" is an afkd.Run, declared here (daemon.afkd:9)
+  note: "run" is a core.Run, declared here (daemon.afkd:9)
 daemon.afkd:14:5: error: missing argument list of kanban.move_to
     kanban.move_to("Review — 査読")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

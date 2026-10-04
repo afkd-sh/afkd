@@ -54,7 +54,7 @@ fn the_selfdev_fixture_resolves_clean() {
         &root,
         &installed,
         &SELFDEV_ENV[..3],
-        r#"selfdev/selfdev.afkd:18:13: error: environment variable GH_TOKEN is not set
+        r#"selfdev/selfdev.afkd:22:13: error: environment variable GH_TOKEN is not set
 GH_TOKEN :: env.GH_TOKEN
             ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
@@ -285,7 +285,7 @@ fn unknown_members_of_packages_and_expansions() {
         ("shared/queues.afkd", "\ndevelop :: queue\n"),
         (
             "apps/hooks.afkd",
-            r#"
+            r#"import "core"; import "core:daemon"; import "core:schedule"; import "core:webhook"
 import "shared"
 
 REPOS :: { blog: 1, api: 2 }
@@ -298,7 +298,7 @@ for i in 0..<3 {
 
 develop :: service(manual) {
   queue shared.develp
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     daemon.run(hooks.blgo)
     daemon.run(hooks.shop)
     daemon.run(hooks[repo_name()])
@@ -418,23 +418,23 @@ fn a_plugin_or_package_not_imported_in_this_file() {
         ("shared/queues.afkd", "\ndevelop :: queue\n"),
         (
             "apps/a.afkd",
-            r#"
+            r#"import "core"
 import "shared"
 import "@test/kanban"
 
 develop :: service(kanban) {
   queue shared.develop
-  on_claim(run: afkd.Run, card: kanban.Card) { kanban.move_to("In Progress", at=.top) }
+  on_claim(run: core.Run, card: kanban.Card) { kanban.move_to("In Progress", at=.top) }
 }
 "#,
         ),
         (
             "apps/b.afkd",
-            r#"
+            r#"import "core"
 
 discuss :: service(kanban) {
   queue shared.develop
-  on_run(run: afkd.Run, card: kanban.Card) { kanban.comment("hi") }
+  on_run(run: core.Run, card: kanban.Card) { kanban.comment("hi") }
 }
 reviewer :: agent(kanban.fast) { }
 "#,
@@ -459,11 +459,11 @@ apps/b.afkd:4:9: error: unknown name "shared"
         ^^^^^^
   hint: package shared is not imported in this file: add import "shared"
 apps/b.afkd:5:31: error: unknown type "kanban.Card"
-  on_run(run: afkd.Run, card: kanban.Card) { kanban.comment("hi") }
+  on_run(run: core.Run, card: kanban.Card) { kanban.comment("hi") }
                               ^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
 apps/b.afkd:5:46: error: unknown name "kanban"
-  on_run(run: afkd.Run, card: kanban.Card) { kanban.comment("hi") }
+  on_run(run: core.Run, card: kanban.Card) { kanban.comment("hi") }
                                              ^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@test/kanban" or import "@acme/kanban"
 apps/b.afkd:7:19: error: unknown agent kind "kanban.fast"
@@ -568,17 +568,17 @@ fn reserved_words_are_not_names() {
         (
             "daemon.afkd",
             r#"
-import "fs"
+import "float"
 import "@test/kanban" as sh
 
 queue :: 3
 if :: 3
 _ :: 4
 for sandbox, _ in { a: 1 } {
-  env[sandbox] :: 1
+  delete_key[sandbox] :: 1
 }
 gate :: proc(len: int) {
-  git := 1
+  int := 1
   for run in [ 1 ] { }
   _ := 3
   x := _
@@ -586,16 +586,16 @@ gate :: proc(len: int) {
 }
 "#,
         ),
-        ("fs/files.afkd", "\n"),
+        ("float/files.afkd", "\n"),
     ]);
     let installed = [provider(dir.path(), "@test/kanban")];
     assert_check(
         dir.path(),
         &installed,
         &[],
-        r#"daemon.afkd:2:8: error: directory "fs/" cannot be a package: "fs" is a reserved word
-import "fs"
-       ^^^^
+        r#"daemon.afkd:2:8: error: directory "float/" cannot be a package: "float" is a reserved word
+import "float"
+       ^^^^^^^
   hint: rename the directory
 daemon.afkd:6:1: error: expected a declaration, found `if`
 if :: 3
@@ -621,16 +621,16 @@ daemon.afkd:8:5: error: "sandbox" is a reserved word and cannot be a name
 for sandbox, _ in { a: 1 } {
     ^^^^^^^
   hint: pick another name
-daemon.afkd:9:3: error: "env" is a reserved word and cannot be a name
-  env[sandbox] :: 1
-  ^^^
+daemon.afkd:9:3: error: "delete_key" is a reserved word and cannot be a name
+  delete_key[sandbox] :: 1
+  ^^^^^^^^^^
   hint: pick another name
 daemon.afkd:11:14: error: "len" is a reserved word and cannot be a name
 gate :: proc(len: int) {
              ^^^
   hint: pick another name
-daemon.afkd:12:3: error: "git" is a reserved word and cannot be a name
-  git := 1
+daemon.afkd:12:3: error: "int" is a reserved word and cannot be a name
+  int := 1
   ^^^
   hint: pick another name
 daemon.afkd:14:3: error: "_" discards a value and declares nothing
@@ -724,7 +724,7 @@ fn assignments_to_what_cannot_change() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"
+            r#"import "core:fs"
 import "shared"
 import "@test/kanban"
 
@@ -837,21 +837,21 @@ import "shared"
         ("shared/queues.afkd", "\n"),
         (
             "apps/clash.afkd",
-            r#"
+            r#"import "core"
 import "@test/kanban"
 import "@acme/kanban"
 
-develop :: service(kanban) { on_run(run: afkd.Run, card: kanban.Card) { kanban.move_to("Review", at=.top) } }
+develop :: service(kanban) { on_run(run: core.Run, card: kanban.Card) { kanban.move_to("Review", at=.top) } }
 "#,
         ),
         (
             "apps/renamed.afkd",
-            r#"
+            r#"import "core"
 import "@test/kanban"
 import "@acme/kanban" as acme_kanban
 
 review :: service(acme_kanban.pr) {
-  on_run(run: afkd.Run, pr: acme_kanban.Pull_Request) {
+  on_run(run: core.Run, pr: acme_kanban.Pull_Request) {
     acme_kanban.comment("hi")
     kanban.comment("hi")
   }
@@ -883,10 +883,6 @@ import "@test/shared"
        ^^^^^^^^^^^^^^
   note: the package import is here (daemon.afkd:3)
   hint: import it under another name: import "@test/shared" as test_shared
-daemon.afkd:6:8: error: plugin name "git" is a std namespace
-import "@test/git"
-       ^^^^^^^^^^^
-  hint: import it under another name: import "@test/git" as test_git
 daemon.afkd:7:8: error: "@test/kanban" is imported twice in this file
 import "@test/kanban"
        ^^^^^^^^^^^^^^
@@ -937,7 +933,7 @@ fn kinds_resolve_to_compiled_in_kinds_or_imported_plugins() {
         MAIN,
         (
             "apps/kinds.afkd",
-            r#"
+            r#"import "core"
 import "@test/kanban"
 
 a :: service(intervall) { }
@@ -945,7 +941,7 @@ b :: agent(clade) { }
 c :: service(interval.x) { }
 d :: service(kanban.pr) { }
 e :: agent(kanban) { }
-f :: proc(worker: afkd.Agent) { }
+f :: proc(worker: core.Agent) { }
 g :: service(zzzzzz) { }
 "#,
         ),
@@ -1025,7 +1021,7 @@ fn namespaces_are_not_values() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"
+            r#"import "core:fs"
 import "shared"
 import "@test/kanban"
 

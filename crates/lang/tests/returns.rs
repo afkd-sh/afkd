@@ -296,7 +296,7 @@ daemon.afkd:7:3: error: "_" discards a value and declares nothing
 #[test]
 fn a_result_type_may_be_among_the_return_types() {
     assert_main(
-        r#"
+        r#"import "core"; import "core:fs"
 fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
@@ -306,14 +306,14 @@ fetched :: proc() -> bool {
   return n > 0 && r == nil
 }
 
-scoped :: proc() -> (int, afkd.Scope) {
+scoped :: proc() -> (int, core.Scope) {
   fail "never"
 }
 "#,
-        r#"daemon.afkd:11:27: error: afkd.Scope cannot be a parameter or return type
-scoped :: proc() -> (int, afkd.Scope) {
+        r#"daemon.afkd:11:27: error: core.Scope cannot be a parameter or return type
+scoped :: proc() -> (int, core.Scope) {
                           ^^^^^^^^^^
-  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 "#,
     );
 }
@@ -346,7 +346,7 @@ go :: proc(x: string) {
 #[test]
 fn fs_read_gives_its_error_destructured() {
     assert_main(
-        r##"
+        r##"import "core:fs"
 NOTES :: "/srv/notes ünï"
 
 builder :: agent(claude)
@@ -380,7 +380,7 @@ go :: proc(p: string) {
 #[test]
 fn fs_read_errors_are_the_usual_ones() {
     assert_main(
-        r#"
+        r#"import "core:fs"
 both :: proc(p: string) -> (string, fs.Error?) {
   return fs.read(p)
 }

@@ -28,7 +28,7 @@ use common::*;
 #[test]
 fn on_start_seeds_then_on_run_consumes() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:fs"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
@@ -37,7 +37,7 @@ worker :: service(interval) {
     $ echo seeded > seed.txt
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       if !fs.is_file("seed.txt") {
         fail "on_start never seeded seed.txt"
@@ -79,12 +79,12 @@ worker :: service(interval) {
 #[test]
 fn second_interrupt_forces_shutdown_of_a_wedged_command() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker; sleep 30
       $ touch finished.marker
@@ -132,12 +132,12 @@ worker :: service(interval) {
 #[test]
 fn graceful_interrupt_while_idle_drains_to_zero() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch never.marker
   }
 }
@@ -179,12 +179,12 @@ worker :: service(interval) {
 #[test]
 fn one_interrupt_runs_every_services_on_stop_once() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 alpha :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f alpha.done").ok {
       $ touch alpha.done
     }
@@ -198,7 +198,7 @@ alpha :: service(interval) {
 beta :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f beta.done").ok {
       $ touch beta.done
     }
@@ -270,12 +270,12 @@ beta :: service(interval) {
 #[test]
 fn sh_timeout_faults_the_run_but_the_service_keeps_running() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f slept.marker").ok {
       $ touch slept.marker
       sh("sleep 30", timeout=300ms)
@@ -313,10 +313,10 @@ worker :: service(interval) {
 #[test]
 fn daemon_run_forces_a_run_of_a_manual_service() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:schedule"
 
 target :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo ran >> ran.log
   }
 }
@@ -324,7 +324,7 @@ target :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.run(target)
@@ -347,12 +347,12 @@ driver :: service(interval) {
 #[test]
 fn daemon_stop_self_parks_the_service() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:schedule"
 
 parker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo tick >> ticks.log
     daemon.stop(self)
   }
@@ -394,7 +394,7 @@ parker :: service(interval) {
 #[test]
 fn daemon_start_arms_a_service_parked_by_autostart_false() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:schedule"
 
 target :: service(manual) {
   autostart false
@@ -403,7 +403,7 @@ target :: service(manual) {
     $ touch armed.marker
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -411,7 +411,7 @@ target :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.start(target)
@@ -433,14 +433,14 @@ driver :: service(interval) {
 #[test]
 fn daemon_restart_stops_and_rearms_the_named_service() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:schedule"
 
 target :: service(manual) {
   on_start() {
     $ echo armed >> inits.log
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -448,7 +448,7 @@ target :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.restart(target)
@@ -500,10 +500,10 @@ driver :: service(interval) {
 #[test]
 fn a_waiting_stop_orders_the_targets_on_stop_before_the_next_step() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:schedule"
 
 db :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 
@@ -515,7 +515,7 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(db)
@@ -572,14 +572,14 @@ driver :: service(interval) {
 #[test]
 fn daemon_stop_of_a_base_parks_every_instance_copy() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:schedule"
 
 bosse :: service(interval) {
   every 100ms
 
   instances 4
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 
@@ -591,7 +591,7 @@ bosse :: service(interval) {
 deploy :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(bosse)
@@ -653,10 +653,10 @@ deploy :: service(interval) {
 #[test]
 fn a_wait_that_times_out_faults_the_statement_and_the_daemon_survives() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:schedule"
 
 db :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 
@@ -668,7 +668,7 @@ db :: service(manual) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f driven.marker").ok {
       $ touch driven.marker
       daemon.stop(db, wait=true, timeout=300ms)
@@ -715,10 +715,10 @@ driver :: service(interval) {
 #[test]
 fn an_armed_then_stopped_service_with_no_lifecycle_bodies_leaves_no_run_dir() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 quiet :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -730,7 +730,7 @@ keeper :: service(interval) {
     $ echo INITMARK >> boot.log
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -789,7 +789,7 @@ keeper :: service(interval) {
 #[test]
 fn a_faulting_on_start_skips_the_run_loop_and_still_leaves_its_run_dir() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 broken :: service(interval) {
   every 100ms
@@ -798,7 +798,7 @@ broken :: service(interval) {
     $ false
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch never.marker
   }
 }
@@ -806,7 +806,7 @@ broken :: service(interval) {
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -845,7 +845,7 @@ driver :: service(interval) {
 #[test]
 fn a_keep_runs_on_fail_bounce_leaves_no_run_tree_but_the_default_keeps_one() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 probe :: service(interval) {
   every 100ms
@@ -856,7 +856,7 @@ probe :: service(interval) {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo probed
       $ touch done.marker
@@ -873,7 +873,7 @@ keeper :: service(manual) {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 
@@ -921,14 +921,14 @@ keeper :: service(manual) {
 #[test]
 fn a_keep_runs_on_fail_service_runs_out_of_tmpdir_and_persists_only_its_fault() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 probe :: service(interval) {
   every 100ms
 
   keep_runs on_fail
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ printf '%s\n' "$AFKD_SCRATCH_DIR" >> scratch-paths.txt
     if sh("test ! -f ran.marker").ok {
       $ touch ran.marker
@@ -944,7 +944,7 @@ keeper :: service(manual) {
     $ echo armed >> $AFKD_SCRATCH_DIR/boot.log
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }

@@ -21,12 +21,15 @@ Everything else in the config hangs off a service, or is shared between several.
 A config with no service loads fine and supervises nothing.
 
 ```conf
+import "core"
+import "core:schedule"
+
 nightly_report :: service(daily) {
   at [ "02:00" ]
 
   work_dir "/srv/reports"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./build-report.sh
   }
 }
@@ -199,6 +202,10 @@ Here is all of that in one config: a **service**, the **trigger** that runs it, 
 **proc** its **run** calls, and the **agent** that proc sends to:
 
 ```conf
+import "core"
+import "core:git"
+import "core:schedule"
+
 upgrader :: agent(claude) {
   permission_mode auto
 }
@@ -224,7 +231,7 @@ weekly_bump :: service(daily) {
   at       [ "06:00" ]
   days     [ mon ]
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     git.fetch("origin", "main")
     bump()
   }

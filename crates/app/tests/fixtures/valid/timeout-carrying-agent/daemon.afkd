@@ -5,6 +5,9 @@
 //@ triggers: interval
 //@ agents: slow_worker
 
+import "core"
+import "core:schedule"
+
 slow_worker :: agent(claude) {
   timeout 45m
   model   "opus"
@@ -16,7 +19,7 @@ deadline_job :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     sh("./scripts/long-build.sh", timeout=20m)
     slow_worker <- "Analyze the build artifacts and write up anything unusual."
   }

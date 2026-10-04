@@ -6,13 +6,17 @@
 //@ triggers: interval
 //@ env: DEPLOY_ENV API_BASE
 
+import "core"
+import "core:env"
+import "core:schedule"
+
 deploy :: service(interval) {
   every 4h
 
   work_dir "/home/user/Projects/acme"
   env      { DEPLOY_ENV: "staging", API_BASE: "https://staging.example.com" }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/deploy.sh
     with env.vars({ DEPLOY_ENV: "prod", LOG_LEVEL: "warn" }) {
       $ ./scripts/smoke-test.sh

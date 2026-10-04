@@ -4,8 +4,8 @@
 //!
 //! [`resolve`] runs over a loaded [`Program`] in four steps:
 //! 1. **File scopes.** Each file's imports bind names in that file only: a package
-//!    under its name, its path's last segment, a plugin under its leaf or `as` name
-//!    (§3.4, §16.2).
+//!    under its name, its path's last segment, a plugin under its leaf or `as` name, a
+//!    std package under its default or `as` name (§3.4, §16.2).
 //! 2. **Top-level tables.** Every package's declarations across its files, a templated
 //!    name (`hooks[repo]`) as one group however many `for`s feed it (§4.4), and every
 //!    file's declared names in their case (§2.4, [`naming`](crate::naming)).
@@ -23,9 +23,14 @@
 //!   knows the parameter and reports it with its `.word` spelling
 //!   (`kanban.move_to(card, "Review", at=top)`). Anywhere else it is an error.
 //! - **Dotted first segment.** A top-level name of the current package is a first
-//!   segment too, ahead of imports, std namespaces and plugins, since `hooks.blog` and
+//!   segment too, ahead of imports, std packages and plugins, since `hooks.blog` and
 //!   `sites.blog` need it (§4.4, §6.5). A top-level name equal to a name imported in one
-//!   of the package's files is an error, so the order never decides anything.
+//!   of the package's files is an error, and so is one name bound by two imports of a
+//!   file, so the order never decides anything.
+//! - **Std names without their import** (§3.4) resolve last but for the prelude, as
+//!   they did when they were ambient, and warn once per file and missing import: the
+//!   lookups are [`collection`](crate::collection)'s, which the checker reads too. A
+//!   name the file declares, imports or binds as a local wins over one.
 //! - **Shadowing** (§7.2) covers template `for` bindings, parameters, locals and `for`
 //!   bindings alike: none may reuse a visible local, parameter or loop variable, a
 //!   top-level name of the package, or a name imported in the file.
@@ -44,10 +49,10 @@
 //! - **Slot parameters** are declared like a proc's; `_` skips one. A slot written
 //!   without parentheses is the checker's to report, with the kind's parameters, so an
 //!   unknown name inside it is not reported here: the parameters it lacks would be.
-//! - **Named types** (`afkd.Run`, `kanban.Card`, `Repo`, `shared.Repo`) name a built-in
-//!   type of `afkd`, a handle type of a plugin the file imports, or a struct (§5.8) or
-//!   enum (§5.2) of the file's package or of a package it imports; anything else is an
-//!   unknown type.
+//! - **Named types** (`core.Run`, `fs.Error`, `kanban.Card`, `Repo`, `shared.Repo`) name
+//!   a type of a std package, a handle type of a plugin the file imports, or a struct
+//!   (§5.8) or enum (§5.2) of the file's package or of a package it imports; anything
+//!   else is an unknown type.
 //! - **Structs and enums are declared at the top level**, not in a template `for`: each
 //!   is a type, and a type has one name. An enum's members are each declared once, and
 //!   no two differ only in case; a `.member` is the checker's, which knows its enum.
@@ -63,6 +68,7 @@ use crate::ast::{
     Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, TemplateFor,
     TypeKind,
 };
+use crate::collection::{self, Staged, StagedKey, StdBindings, StdType};
 use crate::consts::{Bind, Memo, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::naming;
@@ -72,10 +78,7 @@ use crate::package::{
 use crate::schema::{listed_scratch, AGENT_KINDS, TRIGGER_KINDS};
 use crate::stdlib;
 use crate::suggest::{habit_hint, nearest, snippet};
-use crate::types::{Type, AFKD_TYPES, PRELUDE_TYPES, STD_ERRORS};
-
-/// The std namespaces (§2.5, §14).
-pub(crate) const STD: [&str; 4] = ["fs", "daemon", "git", "env"];
+use crate::types::Type;
 
 /// The prelude functions (§14.1).
 pub(crate) const PRELUDE: [&str; 7] = [
@@ -88,10 +91,9 @@ pub(crate) const PRELUDE: [&str; 7] = [
     "float",
 ];
 
-/// §2.5's reserved words: the keywords, the definition kinds and `daemon`, which is also
-/// a std namespace, the std namespaces, `afkd`, which holds the built-in types, and the
-/// prelude.
-const RESERVED: [&str; 34] = [
+/// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
+/// package's name is not one: it is bound only where it is imported (§3.4).
+const RESERVED: [&str; 29] = [
     "package",
     "import",
     "proc",
@@ -115,11 +117,6 @@ const RESERVED: [&str; 34] = [
     "sandbox",
     "queue",
     "service",
-    "daemon",
-    "fs",
-    "git",
-    "env",
-    "afkd",
     "sh",
     "sleep",
     "len",
@@ -129,9 +126,6 @@ const RESERVED: [&str; 34] = [
 ];
 
 const MAIN: &str = "main";
-
-/// Why nothing may be named `afkd`.
-pub(crate) const AFKD_HINT: &str = "afkd holds the built-in types";
 
 /// The primitive types, which a bare word in a type position may also name (§5.1).
 const PRIMITIVES: [&str; 5] = ["int", "float", "bool", "string", "duration"];
@@ -240,6 +234,8 @@ pub struct FileScope {
     pub unloaded: BTreeSet<String>,
     /// The plugins, by the name the file uses: the leaf, or the `as` name.
     pub plugins: BTreeMap<String, ImportedPlugin>,
+    /// The std packages, each under the name the file uses.
+    pub std: StdBindings,
 }
 
 /// A plugin as one file imports it.
@@ -312,6 +308,8 @@ struct FileNames<'p> {
     unloaded: HashSet<&'p str>,
     /// Each plugin, by the name the file uses.
     plugins: HashMap<&'p str, PluginName<'p>>,
+    /// The std packages.
+    std: StdBindings,
 }
 
 /// What a name resolves to, beyond locals (§3.5).
@@ -325,7 +323,7 @@ pub(crate) enum Target<'p> {
     Package(&'p str),
     /// A provider plugin.
     Plugin,
-    /// A std namespace.
+    /// A std package, by its default name: `fs` for `std_fs`.
     Std(&'static str),
     /// A prelude function.
     Prelude(&'static str),
@@ -447,6 +445,9 @@ pub(crate) struct Resolver<'p, 'o> {
     /// The evaluator's memo.
     pub(crate) memo: Memo<'p>,
     diags: Vec<FileDiagnostic>,
+    /// Each std name a file uses without its import, by what one warning covers: where
+    /// it is first used, and how.
+    staged: BTreeMap<(FileId, StagedKey), (Span, Staged)>,
 }
 
 impl<'p, 'o> Resolver<'p, 'o> {
@@ -465,6 +466,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             fors: Vec::new(),
             memo: Memo::default(),
             diags: Vec::new(),
+            staged: BTreeMap::new(),
         }
     }
 
@@ -486,19 +488,26 @@ impl<'p, 'o> Resolver<'p, 'o> {
     }
 
     fn reserved(&mut self, file: FileId, span: Span, name: &str) {
-        let hint = if name == "afkd" {
-            format!("{AFKD_HINT}, such as afkd.Run and afkd.Outcome; pick another name")
-        } else {
-            "pick another name".to_string()
-        };
         self.push(
             file,
             Diagnostic::error(
                 span,
                 format!("\"{name}\" is a reserved word and cannot be a name"),
             )
-            .hint(hint),
+            .hint("pick another name"),
         );
+    }
+
+    /// Records `staged`, a std name used at `span` of `file` without its import, for
+    /// [`finish`](Self::finish) to warn about once: at its first use.
+    pub(crate) fn stage(&mut self, file: FileId, span: Span, staged: Staged) {
+        let at = self
+            .staged
+            .entry((file, staged.key()))
+            .or_insert((span, staged.clone()));
+        if span.start < at.0.start {
+            *at = (span, staged);
+        }
     }
 
     fn discard_declared(&mut self, file: FileId, span: Span, hint: &str) {
@@ -582,17 +591,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
             }
             seen.insert(install, import.path_span);
             let leaf = leaf(install);
-            if leaf == "afkd" {
-                self.push(
-                    id,
-                    Diagnostic::error(
-                        import.path_span,
-                        "no plugin may be named afkd: afkd is reserved",
-                    )
-                    .hint(AFKD_HINT),
-                );
-                continue;
-            }
             let (used, used_span) = match &import.alias {
                 Some(alias) => {
                     if leaves[leaf].len() < 2 {
@@ -614,20 +612,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     (alias.name.as_str(), alias.span)
                 }
                 None => {
-                    if STD.contains(&leaf) {
-                        self.push(
-                            id,
-                            Diagnostic::error(
-                                import.path_span,
-                                format!("plugin name \"{leaf}\" is a std namespace"),
-                            )
-                            .hint(format!(
-                                "import it under another name: import \"{install}\" as {}",
-                                alias_for(install)
-                            )),
-                        );
-                        continue;
-                    }
                     if is_reserved_word(leaf) {
                         self.reserved(id, import.path_span, leaf);
                         continue;
@@ -677,7 +661,83 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 },
             );
         }
+        self.bind_std(id, file, &mut names);
         self.names.insert(id, names);
+    }
+
+    /// Binds the std imports of `file` in `names`, after its packages and plugins: each
+    /// under its default or `as` name, which no other import of the file may bind.
+    fn bind_std(&mut self, id: FileId, file: &'p LoadedFile, names: &mut FileNames<'p>) {
+        let mut paths: HashMap<&str, Span> = HashMap::new();
+        for import in &file.imports.std {
+            // A path the collection lacks, which the loader reported.
+            let Some(package) = import.package else {
+                continue;
+            };
+            if let Some(&first) = paths.get(package.path) {
+                let note = format!("the first is here {}", self.at(id, first));
+                self.push(
+                    id,
+                    Diagnostic::error(
+                        import.path_span,
+                        format!("\"{}\" is imported twice in this file", package.path),
+                    )
+                    .note(note)
+                    .hint("delete this import"),
+                );
+                continue;
+            }
+            paths.insert(package.path, import.path_span);
+            names.std.import(package.path);
+            let (name, span) = match (package.binds, &import.alias) {
+                (None, Some(alias)) => {
+                    self.push(
+                        id,
+                        Diagnostic::error(
+                            alias.span,
+                            format!(
+                                "{} binds no name: its kinds are written bare, as in service(daily)",
+                                package.path
+                            ),
+                        )
+                        .hint(format!("drop `as {}`", alias.name)),
+                    );
+                    continue;
+                }
+                (None, None) => continue,
+                (Some(_), Some(alias)) => (alias.name.as_str(), alias.span),
+                (Some(name), None) => (name, import.path_span),
+            };
+            if is_reserved_word(name) {
+                self.reserved(id, span, name);
+                continue;
+            }
+            let other = if let Some(&at) = names.packages.get(name) {
+                Some(("package", at))
+            } else if let Some(plugin) = names.plugins.get(name) {
+                Some(("plugin", plugin.span))
+            } else {
+                names.std.span_of(name).map(|at| ("std package", at))
+            };
+            if let Some((what, at)) = other {
+                let note = format!("the {what} import is here {}", self.at(id, at));
+                let alias = collection::alias_for(package.binds.unwrap_or(name));
+                self.push(
+                    id,
+                    Diagnostic::error(
+                        span,
+                        format!("\"{name}\" is also a {what} imported in this file"),
+                    )
+                    .note(note)
+                    .hint(format!(
+                        "import it under another name: import \"{}\" as {alias}",
+                        package.path
+                    )),
+                );
+                continue;
+            }
+            names.std.bind(name, package.path, span);
+        }
     }
 
     // --- Step 2: top-level tables (§2.4, §2.5, §4, §4.4) ------------------------------
@@ -701,30 +761,38 @@ impl<'p, 'o> Resolver<'p, 'o> {
         for (pkg, package) in &program.packages {
             for file in &package.files {
                 let names = &self.names[&file.id];
-                // Each with its plugin's install name, or `None` for a package.
-                let mut clashes: Vec<(&str, Span, Option<&str>)> = names
+                // Each with the hint that renames one of the two.
+                let mut clashes: Vec<(String, Span, String)> = names
                     .packages
                     .iter()
-                    .map(|(name, span)| (*name, *span, None))
-                    .chain(
-                        names
-                            .plugins
-                            .iter()
-                            .map(|(name, p)| (*name, p.span, Some(p.install))),
-                    )
-                    .filter(|(name, ..)| self.tables[pkg.as_str()].contains_key(name))
+                    .map(|(name, span)| {
+                        let hint = "rename the declaration; a package import cannot be renamed";
+                        (name.to_string(), *span, hint.to_string())
+                    })
+                    .chain(names.plugins.iter().map(|(name, p)| {
+                        let hint = format!(
+                            "rename the declaration, or import the plugin under another name: import \"{}\" as {}",
+                            p.install,
+                            alias_for(p.install)
+                        );
+                        (name.to_string(), p.span, hint)
+                    }))
+                    .chain(names.std.names().filter_map(|name| {
+                        let package = names.std.bound(name)?;
+                        let span = names.std.span_of(name)?;
+                        let hint = format!(
+                            "rename the declaration, or import the std package under another name: import \"{}\" as {}",
+                            package.path,
+                            collection::alias_for(package.binds.unwrap_or(name))
+                        );
+                        Some((name.to_string(), span, hint))
+                    }))
+                    .filter(|(name, ..)| self.tables[pkg.as_str()].contains_key(name.as_str()))
                     .collect();
                 clashes.sort_by_key(|(_, span, _)| span.start);
-                for (name, span, install) in clashes {
-                    let top = &self.tables[pkg.as_str()][name];
+                for (name, span, hint) in clashes {
+                    let top = &self.tables[pkg.as_str()][name.as_str()];
                     let note = format!("the declaration is here {}", self.at(top.file, top.span));
-                    let hint = match install {
-                        None => "rename the declaration; a package import cannot be renamed".into(),
-                        Some(install) => format!(
-                            "rename the declaration, or import the plugin under another name: import \"{install}\" as {}",
-                            alias_for(install)
-                        ),
-                    };
                     self.push(
                         file.id,
                         Diagnostic::error(
@@ -871,7 +939,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
     // --- Lookup (§3.5) ----------------------------------------------------------------
 
     /// What `name` names in `file`, locals aside: the package's top level, then the
-    /// file's imported packages, the std namespaces, the file's plugins, the prelude.
+    /// file's imported packages, its plugins, its std packages, a std namespace it does
+    /// not import ([`Staged`]), the prelude.
     pub(crate) fn lookup(&self, file: FileId, name: &str) -> Option<Target<'p>> {
         let pkg = self.file_pkg[&file];
         if let Some((&base, top)) = self.tables[pkg].get_key_value(name) {
@@ -887,9 +956,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
                 _ => Target::Unknown,
             });
-        }
-        if let Some(std) = STD.iter().find(|s| **s == name) {
-            return Some(Target::Std(std));
         }
         if let Some(plugin) = names.plugins.get(name) {
             let install = plugin.install;
@@ -910,10 +976,25 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     .map_or(Target::Unknown, |(pkg, _)| Target::Package(pkg)),
             });
         }
+        if let Some((ns, _)) = names.std.value_target(name) {
+            return Some(Target::Std(ns));
+        }
         PRELUDE
             .iter()
             .find(|p| **p == name)
             .map(|p| Target::Prelude(p))
+    }
+
+    /// [`lookup`](Self::lookup) of `name` read at `span` of `file`, which records a
+    /// std namespace the file does not import as staged.
+    pub(crate) fn lookup_at(&mut self, file: FileId, name: &str, span: Span) -> Option<Target<'p>> {
+        let target = self.lookup(file, name);
+        if let Some(Target::Std(_)) = target {
+            if let Some((_, Some(staged))) = self.names[&file].std.value_target(name) {
+                self.stage(file, span, staged);
+            }
+        }
+        target
     }
 }
 
@@ -948,9 +1029,6 @@ impl Resolved<'_> {
                 _ => Target::Unknown,
             });
         }
-        if let Some(std) = STD.iter().find(|s| **s == name) {
-            return Some(Target::Std(std));
-        }
         if let Some(plugin) = scope.plugins.get(name) {
             return Some(match plugin.shape {
                 Some(PluginShape::Provider) => Target::Plugin,
@@ -963,6 +1041,9 @@ impl Resolved<'_> {
                     })
                     .map_or(Target::Unknown, |(pkg, _)| Target::Package(pkg)),
             });
+        }
+        if let Some((ns, _)) = scope.std.value_target(name) {
+            return Some(Target::Std(ns));
         }
         PRELUDE
             .iter()
@@ -1057,7 +1138,12 @@ impl<'p> Resolver<'p, '_> {
                 let path = package.path.as_deref().unwrap_or(name);
                 format!("package {name} is not imported in this file: add import \"{path}\"")
             });
-        } else if let Some(hint) = member.and_then(std_member_hint) {
+        } else if let Some((path, bound)) = names.std.imported_as(name) {
+            let read = member.map_or(bound.to_string(), |m| format!("{bound}.{m}"));
+            diag = diag.hint(format!(
+                "this file imports \"{path}\" as {bound}: write {read}"
+            ));
+        } else if let Some(hint) = member.and_then(|m| std_member_hint(m, &names.std)) {
             diag = diag.hint(hint);
         } else if let Some(hint) = habit_hint(name) {
             diag = diag.hint(hint);
@@ -1079,7 +1165,8 @@ impl<'p> Resolver<'p, '_> {
                 .collect();
             imported.sort_unstable();
             candidates.extend(imported.into_iter().map(|n| (n, Origin::Visible)));
-            candidates.extend(STD.iter().chain(&PRELUDE).map(|n| (*n, Origin::Visible)));
+            let std = names.std.value_names();
+            candidates.extend(std.into_iter().chain(PRELUDE).map(|n| (n, Origin::Visible)));
             for plugin in self.opts.installed {
                 let unimported = plugin.shape != PluginShape::Companion
                     && !installed_imports.contains(plugin.name.as_str());
@@ -1140,7 +1227,7 @@ impl<'p> Resolver<'p, '_> {
         let what = match target {
             Target::Package(pkg) => format!("package {pkg}"),
             Target::Plugin => format!("plugin {name}"),
-            Target::Std(ns) => format!("std namespace {ns}"),
+            Target::Std(ns) => return self.push(file, collection::not_a_value(span, ns, name)),
             _ => return,
         };
         self.push(
@@ -1385,12 +1472,13 @@ impl<'p> Resolver<'p, '_> {
             .collect()
     }
 
-    /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: `afkd.<Type>`,
-    /// refused as a signature or field type only when it is `afkd.Scope`; a std package's
-    /// `<ns>.Error`; the prelude's `Process_Result`; a handle type of a plugin the file
-    /// imports, whose names the plugin's manifest gives, or its `<leaf>.Error`; or a
-    /// struct or enum of the file's package or of a package it imports. The retired
-    /// `afkd.Result` and `afkd.Process_Result` name their replacements.
+    /// Checks a named type (§5.1, §5.2, §5.4, §5.8), written for `used`: a struct or enum
+    /// of the file's package or of a package it imports; a handle type of a plugin the
+    /// file imports, whose names the plugin's manifest gives, or its `<leaf>.Error`; or a
+    /// std package's type, `core.Run` or `fs.Error`, refused as a signature or field type
+    /// only when it is `core.Scope`. A std type the file does not import, and the old
+    /// spellings `afkd.Run` and `Process_Result`, are staged; the retired `afkd.Result`
+    /// names its replacement.
     pub(crate) fn check_type_name(&mut self, file: FileId, name: &QName, used: TypeUse) {
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
         if self.struct_named(file, name).is_some() || self.enum_named(file, name).is_some() {
@@ -1403,54 +1491,51 @@ impl<'p> Resolver<'p, '_> {
             },
             _ => None,
         };
-        let hint = match (segments.as_slice(), package) {
-            (["afkd", "Scope"], _) => {
+        let names = &self.names[&file];
+        let std = match segments.as_slice() {
+            [first, _]
+                if names.packages.contains_key(first) || names.plugins.contains_key(first) =>
+            {
+                StdType::NotStd
+            }
+            _ => names.std.std_type(&segments),
+        };
+        let hint = match (std, segments.as_slice(), package) {
+            (StdType::Found(ty, staged), ..) => {
+                // A missing import is the package's name; an old spelling is all of it.
+                match staged {
+                    Some(staged @ Staged::Import { .. }) => {
+                        self.stage(file, name.segments[0].span, staged);
+                    }
+                    Some(staged) => self.stage(file, name.span, staged),
+                    None => {}
+                }
+                if ty != Type::Scope {
+                    return;
+                }
+                let written = segments.join(".");
                 let message = match used {
-                    TypeUse::Signature => "afkd.Scope cannot be a parameter or return type",
-                    TypeUse::Field => "afkd.Scope cannot be a struct field's type",
+                    TypeUse::Signature => format!("{written} cannot be a parameter or return type"),
+                    TypeUse::Field => format!("{written} cannot be a struct field's type"),
                     // Building one is the checker's to report.
                     TypeUse::Literal => return,
                 };
                 self.push(
                     file,
                     Diagnostic::error(name.span, message).hint(
-                        "an afkd.Scope is valid only directly after with: call the withable \
+                        "a core.Scope is valid only directly after with: call the withable \
                          there, as in with git.worktree(rev) { … }",
                     ),
                 );
                 return;
             }
-            (["afkd", "Result"], _) => "a call that can fail returns its package's error, nil \
-                 when it worked: fs.Error, git.Error, daemon.Error, or <plugin>.Error for a \
-                 plugin's actions"
-                .to_string(),
-            (["afkd", "Process_Result"], _) => {
-                "sh's result lives beside sh in the prelude: write Process_Result".to_string()
-            }
-            (["afkd", ty], _) if Type::afkd(ty).is_some() => return,
-            ([ns, "Error"], _) if STD_ERRORS.contains(ns) => return,
-            ([ns, _], _) if STD_ERRORS.contains(ns) => format!("{ns}'s only type is {ns}.Error"),
-            ([word], _) if PRELUDE_TYPES.contains(word) => return,
-            (["afkd", rest @ ..], _) => {
-                let near = match rest {
-                    [ty] => nearest(ty, &AFKD_TYPES),
-                    _ => None,
-                };
-                match near {
-                    Some(near) => format!("did you mean \"afkd.{near}\"?"),
-                    None => {
-                        let all: Vec<String> =
-                            AFKD_TYPES.iter().map(|t| format!("afkd.{t}")).collect();
-                        format!("the afkd types are {}", all.join(", "))
-                    }
-                }
-            }
-            ([_, ty], Some(pkg)) => match nearest(ty, &self.type_names(pkg)) {
+            (StdType::Unknown(hint), ..) => hint,
+            (StdType::NotStd, [_, ty], Some(pkg)) => match nearest(ty, &self.type_names(pkg)) {
                 Some(near) => format!("did you mean \"{pkg}.{near}\"?"),
                 None => format!("package {pkg} declares no struct or enum named {ty}"),
             },
-            ([plugin, _], _) if self.names[&file].plugins.contains_key(plugin) => return,
-            ([word], _) if used == TypeUse::Literal && is_type_word(word) => {
+            (_, [plugin, _], _) if self.names[&file].plugins.contains_key(plugin) => return,
+            (_, [word], _) if used == TypeUse::Literal && is_type_word(word) => {
                 self.push(
                     file,
                     Diagnostic::error(name.span, format!("{word} is not a struct"))
@@ -1458,24 +1543,22 @@ impl<'p> Resolver<'p, '_> {
                 );
                 return;
             }
-            ([word], _) => {
+            (_, [word], _) => {
                 let pkg = self.file_pkg[&file];
                 let mut candidates: Vec<&str> = PRIMITIVES.to_vec();
-                candidates.extend(PRELUDE_TYPES);
                 candidates.extend(self.type_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
                     None => {
                         "the types are int, float, bool, string, duration, list[T], map[T], an \
-                             enum or struct of this package or an imported one, Process_Result, \
-                             and qualified types: afkd types such as afkd.Agent, a package's \
-                             error such as fs.Error, and a plugin's handle types such as \
-                             kanban.Card"
+                             enum or struct of this package or an imported one, and qualified \
+                             types: a std package's types such as core.Agent and fs.Error, and a \
+                             plugin's handle types such as kanban.Card"
                             .to_string()
                     }
                 }
             }
-            ([first, ..], _) => {
+            (_, [first, ..], _) => {
                 let names = &self.names[&file];
                 let imported: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
                 let installs: Vec<&str> = self
@@ -1486,12 +1569,12 @@ impl<'p> Resolver<'p, '_> {
                     .map(|p| p.name.as_str())
                     .collect();
                 if installs.is_empty() {
-                    "a qualified type is afkd.<Type>, a package's error such as fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_string()
+                    "a qualified type is a std package's type such as core.Run or fs.Error, a handle type of a plugin this file imports, such as kanban.Card, or a struct or enum of a package it imports, such as shared.Repo".to_string()
                 } else {
                     import_hint(first, &installs)
                 }
             }
-            ([], _) => return,
+            (_, [], _) => return,
         };
         let written = segments.join(".");
         self.push(
@@ -1771,7 +1854,7 @@ impl<'p> Resolver<'p, '_> {
         if w.local(name).is_some() {
             return None;
         }
-        match self.lookup(w.file, name) {
+        match self.lookup_at(w.file, name, span) {
             Some(target @ (Target::Package(_) | Target::Plugin | Target::Std(_))) => Some(target),
             Some(_) => None,
             None => {
@@ -1828,7 +1911,7 @@ impl<'p> Resolver<'p, '_> {
             return;
         }
         let (member, base) = members[0];
-        let Some(target) = self.lookup(w.file, name) else {
+        let Some(target) = self.lookup_at(w.file, name, root.span) else {
             let called = match member {
                 Member::Name(called) => Some(called.name.as_str()),
                 _ => None,
@@ -1976,7 +2059,10 @@ impl<'p> Resolver<'p, '_> {
                     local,
                 ),
                 Some(Target::Std(ns)) => (
-                    format!("cannot assign to a name of std namespace \"{ns}\""),
+                    format!(
+                        "cannot assign to a name of {} \"{name}\"",
+                        collection::noun(ns)
+                    ),
                     local,
                 ),
                 Some(Target::Prelude(p)) => {
@@ -2112,20 +2198,36 @@ impl<'p> Resolver<'p, '_> {
             let at = self.at(w.file, plugin.span);
             return Some(format!("the imported plugin {name} is here {at}"));
         }
+        if let Some(span) = names.std.span_of(name) {
+            let at = self.at(w.file, span);
+            return Some(format!("the imported std package {name} is here {at}"));
+        }
         None
     }
 
-    /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §16.3): a compiled-in
-    /// kind, or a provider plugin this file imports, whose kinds the checker looks up in
-    /// the plugin's schema.
+    /// Checks the kind of an `agent(K)` or `service(K)` (§4.2, §13, §16.3): a
+    /// compiled-in agent kind, a service kind of a std package (staged when the file does
+    /// not import it), or a provider plugin this file imports, whose kinds the checker
+    /// looks up in the plugin's schema.
     fn check_kind(&mut self, file: FileId, def: DefKind, kind: &QName) {
-        let compiled: &[&str] = match def {
-            DefKind::Agent => &AGENT_KINDS,
-            DefKind::Service => &TRIGGER_KINDS,
+        let first = kind.segments[0].name.as_str();
+        let names = &self.names[&file];
+        let (compiled, is_compiled): (&[&str], bool) = match def {
+            DefKind::Agent => (&AGENT_KINDS, AGENT_KINDS.contains(&first)),
+            DefKind::Service => {
+                let plugin = names.plugins.contains_key(first);
+                match names.std.service_kind(first, plugin) {
+                    Some((_, staged)) if kind.segments.len() == 1 => {
+                        if let Some(staged) = staged {
+                            self.stage(file, kind.span, staged);
+                        }
+                        return;
+                    }
+                    found => (&TRIGGER_KINDS, found.is_some()),
+                }
+            }
             DefKind::Queue | DefKind::Sandbox => return,
         };
-        let first = kind.segments[0].name.as_str();
-        let is_compiled = compiled.contains(&first);
         if is_compiled && kind.segments.len() == 1 {
             return;
         }
@@ -2168,6 +2270,10 @@ impl<'p> Resolver<'p, '_> {
         let candidates: Vec<&str> = compiled.iter().copied().chain(providers).collect();
         if !is_compiled && !installs.is_empty() {
             diag = diag.hint(import_hint(first, &installs));
+        } else if let Some((path, bound)) = names.std.renamed_kind(first) {
+            diag = diag.hint(format!(
+                "this file imports \"{path}\" as {bound}: write {what}({bound})"
+            ));
         } else if let Some(near) = nearest(first, &candidates).filter(|_| !is_compiled) {
             diag = diag.hint(format!("did you mean \"{near}\"?"));
         } else {
@@ -2182,6 +2288,9 @@ impl<'p> Resolver<'p, '_> {
     // --- The result -------------------------------------------------------------------
 
     fn finish(mut self) -> Resolved<'p> {
+        for ((file, _), (span, staged)) in std::mem::take(&mut self.staged) {
+            self.push(file, collection::staging_warning(span, &staged));
+        }
         let mut packages = BTreeMap::new();
         for (&pkg, table) in &self.tables {
             let mut names = BTreeMap::new();
@@ -2208,6 +2317,7 @@ impl<'p> Resolver<'p, '_> {
                 let scope = FileScope {
                     packages: names.packages.keys().map(|n| n.to_string()).collect(),
                     unloaded: names.unloaded.iter().map(|n| n.to_string()).collect(),
+                    std: names.std.clone(),
                     plugins: names
                         .plugins
                         .iter()
@@ -2342,18 +2452,22 @@ fn and_list(items: &[&str]) -> String {
 /// `unknown name "run"` at `span`, in code or in what is read at load (§14.7).
 pub(crate) fn unknown_run(span: Span, in_code: bool) -> Diagnostic {
     let hint = if in_code {
-        "there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run"
+        "there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run"
     } else {
         "settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR"
     };
     Diagnostic::error(span, "unknown name \"run\"").hint(hint)
 }
 
-/// A did-you-mean naming the one std function called `member`, for an unknown name read
-/// as `name.member`: `svc.stop()` is `daemon.stop()`.
-fn std_member_hint(member: &str) -> Option<String> {
+/// A did-you-mean naming the one std function called `member`, as a file with std
+/// imports `std` reads it, for an unknown name read as `name.member`: `svc.stop()` is
+/// `daemon.stop()`.
+fn std_member_hint(member: &str, std: &StdBindings) -> Option<String> {
     match stdlib::namespaces_of(member)[..] {
-        [ns] => Some(format!("did you mean \"{ns}.{member}()\"?")),
+        [ns] => {
+            let ns = std.namespace_name(ns);
+            Some(format!("did you mean \"{ns}.{member}()\"?"))
+        }
         _ => None,
     }
 }
@@ -2362,7 +2476,7 @@ fn std_member_hint(member: &str) -> Option<String> {
 /// or setting.
 pub(crate) fn self_outside(span: Span, in_proc: bool) -> Diagnostic {
     let hint = if in_proc {
-        "a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self"
+        "a proc takes the service as a parameter, such as s: core.Service, and the slot passes self"
     } else {
         "name the service instead"
     };

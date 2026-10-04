@@ -82,6 +82,10 @@ fn the_complete_example_parses_clean() {
     assert_eq!(
         imports,
         [
+            ("core", ImportKind::Std, false),
+            ("core:env", ImportKind::Std, false),
+            ("core:fs", ImportKind::Std, false),
+            ("core:git", ImportKind::Std, false),
             ("shared", ImportKind::Package, false),
             ("@test/kanban", ImportKind::Plugin, false),
         ]
@@ -197,7 +201,7 @@ fn the_complete_example_parses_clean() {
     let run: Vec<_> = run.segments.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(
         (proc.params[0].name.name.as_str(), run),
-        ("run", vec!["afkd", "Run"])
+        ("run", vec!["core", "Run"])
     );
     let [ret] = proc.rets.as_slice() else {
         panic!("gate returns one value")
@@ -231,7 +235,7 @@ fn the_complete_example_reads_as_written() {
     // paths, early returns and the enum return type.
     assert_eq!(
         excerpt(SELFDEV, "gate"),
-        r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string) -> Verdict
+        r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
     (builder <- fs.read("#{PROMPTS}/#{build}"))
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
@@ -266,21 +270,21 @@ fn the_complete_example_reads_as_written() {
         .collect();
     assert_eq!(
         hooks,
-        r##"  on_claim(run: afkd.Run, card: kanban.Card)
+        r##"  on_claim(run: core.Run, card: kanban.Card)
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=.top)
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome)
     kanban.move_to(card, "Review", at=.top)
     kanban.comment(card, "afkd landed this card in #{outcome.duration}.")
-  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome)
     kanban.comment(card, "parked after #{outcome.duration}: waiting for a reply.")
-  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome)
+  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome)
     kanban.move_to(card, "Backlog", at=.bottom)
     kanban.add_label(card, "Problem")
 "##
     );
     assert!(
-        develop.ends_with("  on_run(run: afkd.Run, card: kanban.Card)\n    task(run)\n"),
+        develop.ends_with("  on_run(run: core.Run, card: kanban.Card)\n    task(run)\n"),
         "{develop}"
     );
 }
@@ -337,7 +341,7 @@ fn the_before_and_after_example_parses_clean() {
     assert!(matches!(&on_run.value, SettingValue::Slot(slot) if slot.params.len() == 1));
     assert_eq!(
         excerpt(BEFORE_AFTER, "task"),
-        r##"task :: proc(run: afkd.Run)
+        r##"task :: proc(run: core.Run)
   for _ in 0..<3
     (builder <- "Implement the next item in TODO.md.")
     (critic <- "Review the tree. Write review.ok to $AFKD_SCRATCH_DIR if sound.")

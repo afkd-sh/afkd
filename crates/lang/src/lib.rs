@@ -12,6 +12,9 @@
 //!   the entry file's directory as `main`, every file's imports followed by their path
 //!   from the config root, one package per directory and per name, and the
 //!   settings-only `top.afkd` and plugin config files;
+//! - [`collection`] is the core collection, the std packages a file imports as
+//!   `import "core"` and `import "core:fs"` (lang-v2 §3.4, §14), and the lookups of
+//!   their names the resolver and the checker share;
 //! - [`naming`] checks that every declared name is written in its case (lang-v2 §2.4):
 //!   `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else;
 //! - [`resolve`](mod@resolve) resolves every name of the loaded packages (lang-v2 §3.5,
@@ -71,6 +74,7 @@
 
 pub mod ast;
 pub mod check;
+pub mod collection;
 pub mod consts;
 pub mod diag;
 pub mod fence;
@@ -95,6 +99,7 @@ pub use ast::{
     StmtKind, Trivia,
 };
 pub use check::{check, CheckOptions, Checked};
+pub use collection::{needs_std_import, std_names, StdBindings};
 pub use consts::Value;
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};
 pub use float::Float;
@@ -106,7 +111,7 @@ pub use naming::Case;
 pub use package::{
     load, load_from, load_settings, FileDiagnostic, FileId, FileImports, InstalledPlugin,
     LoadOptions, LoadedFile, LoadedPackage, PackageImport, PackageOrigin, PluginImport,
-    PluginShape, Program, SettingsFile, Tree,
+    PluginShape, Program, SettingsFile, StdImport, Tree,
 };
 pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
 pub use printer::{format, format_settings, FormatError};

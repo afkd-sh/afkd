@@ -20,7 +20,7 @@ heavy :: queue {
 
 web :: service(manual) {
   queue heavy
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo 起動
   }
 }
@@ -29,9 +29,9 @@ web :: service(manual) {
 #[test]
 fn every_daemon_call_checks_and_lowers() {
     let src = format!(
-        r##"{DECLS}
+        r##"import "core"; import "core:daemon"; import "core:schedule"{DECLS}
 upkeep :: service(manual) {{
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     r := daemon.start(web)
     daemon.stop(self)
     daemon.restart(web, wait=true, timeout=5m)
@@ -98,9 +98,9 @@ upkeep :: service(manual) {{
 fn old_spellings_are_unknown_and_name_daemon() {
     // `heavy` and `web`'s `queue heavy` load clean: `queue` is still a kind and a setting.
     let src = format!(
-        r##"{DECLS}
+        r##"import "core"; import "core:schedule"{DECLS}
 upkeep :: service(manual) {{
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     svc.start(web)
     svc.stop(web)
     svc.restart(web)
@@ -158,10 +158,10 @@ daemon.afkd:27:5: error: unknown name "afkd"
 fn svc_is_an_ordinary_name() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"
+        r#"import "core"; import "core:schedule"
 
 upkeep :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     svc := "web — ウェブ"
     $ echo #{svc}
   }

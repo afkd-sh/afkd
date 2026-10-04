@@ -64,7 +64,7 @@ Job :: struct { repo: shared.Repo, tags: map[string], stage: Stage }
         MAIN,
         (
             "apps/repos.afkd",
-            r##"
+            r##"import "core"; import "core:schedule"
 import "shared"
 
 MASTER :: "master"
@@ -116,7 +116,7 @@ remotes :: proc() -> list[shared.Remote] {
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     built := nightly(primary(PROD_FLEET), dry=true)
     $ echo "#{built.path} #{built.branch} #{len(remotes())}"
   }
@@ -220,7 +220,7 @@ p :: proc(ok: bool, repo: Repo, repos: list[Repo])
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"
+            r##"import "core"; import "core:schedule"
 import "shared"
 
 MASTER :: "master"
@@ -245,7 +245,7 @@ for r in REPOS {
 site :: service(daily) {
   at [ "09:00" ]
   work_dir AFKD_REPO.path
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     local := AFKD_REPO
     local.checks += [ "cargo doc" ]
     $ echo #{local.path} #{ORIGIN.url} #{PATHS.main}
@@ -277,7 +277,8 @@ site [site] = -
 
     // A field's value has the field's type, and a map is not a struct.
     assert_apps(
-        r#"MASTER :: "master"
+        r#"import "core"; import "core:schedule"
+MASTER :: "master"
 BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
 
 build :: proc(repo: Repo) {
@@ -286,31 +287,31 @@ build :: proc(repo: Repo) {
 
 site :: service(daily) {
   at [ "09:00" ]
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     build({ path: "/srv", branch: "main" })
     build({ })
   }
 }
 "#,
-        r##"apps/repos.afkd:5:20: error: expected string, found int
+        r##"apps/repos.afkd:6:20: error: expected string, found int
 BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
                    ^^
-  note: field path of Repo is declared here (apps/repos.afkd:20)
+  note: field path of Repo is declared here (apps/repos.afkd:21)
   hint: write "42"
-apps/repos.afkd:5:48: error: expected list[string], found string
+apps/repos.afkd:6:48: error: expected list[string], found string
 BAD :: Repo{ path: 42, branch: MASTER, checks: "cargo test" }
                                                ^^^^^^^^^^^^
-  note: field checks of Repo is declared here (apps/repos.afkd:22)
+  note: field checks of Repo is declared here (apps/repos.afkd:23)
   hint: write [ "cargo test" ]
-apps/repos.afkd:14:11: error: expected Repo, found map[string]
+apps/repos.afkd:15:11: error: expected Repo, found map[string]
     build({ path: "/srv", branch: "main" })
           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  note: parameter repo of build is declared here (apps/repos.afkd:7)
+  note: parameter repo of build is declared here (apps/repos.afkd:8)
   hint: build a Repo with Repo{ … }
-apps/repos.afkd:15:11: error: expected Repo, found map
+apps/repos.afkd:16:11: error: expected Repo, found map
     build({ })
           ^^^
-  note: parameter repo of build is declared here (apps/repos.afkd:7)
+  note: parameter repo of build is declared here (apps/repos.afkd:8)
   hint: build a Repo with Repo{ … }
 "##,
     );
@@ -418,7 +419,8 @@ same :: proc(a: Repo, b: Repo, repos: list[Repo], n: Nested, m: Nested, x: Node,
         "",
     );
     assert_apps(
-        r#"Job :: struct { name: string, run: afkd.Run }
+        r#"import "core"
+Job :: struct { name: string, run: core.Run }
 Other :: struct { path: string, branch: string, checks: list[string] }
 
 compare :: proc(a: Repo, o: Other, j: Job, k: Job) {
@@ -433,15 +435,15 @@ compare :: proc(a: Repo, o: Other, j: Job, k: Job) {
   }
 }
 "#,
-        r##"apps/repos.afkd:8:6: error: cannot compare Repo with string
+        r##"apps/repos.afkd:9:6: error: cannot compare Repo with string
   if a == "x" {
      ^^^^^^^^
   hint: compare values of one type
-apps/repos.afkd:11:6: error: cannot compare Repo with Other
+apps/repos.afkd:12:6: error: cannot compare Repo with Other
   if a == o {
      ^^^^^^
   hint: compare values of one type
-apps/repos.afkd:14:6: error: Job values cannot be compared
+apps/repos.afkd:15:6: error: Job values cannot be compared
   if j == k {
      ^^^^^^
   hint: compare their fields one by one
@@ -520,16 +522,16 @@ apps/repos.afkd:12:3: error: struct "Repo" is not callable
 
 #[test]
 fn a_type_name_is_a_struct_or_an_error() {
-    // Unknown bare and qualified type names, afkd.Scope as a field's type, and
+    // Unknown bare and qualified type names, core.Scope as a field's type, and
     // literals of what is not a struct.
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r#"
+            r#"import "core"; import "core:fs"; import "core:schedule"
 import "shared"
 
 Repo :: struct { path: string }
-Wrap :: struct { result: fs.Error?, scopes: map[afkd.Scope] }
+Wrap :: struct { result: fs.Error?, scopes: map[core.Scope] }
 
 a :: proc(x: decimal) { }
 b :: proc(x: strng) { }
@@ -539,7 +541,7 @@ e :: proc(x: list[repo]) { }
 
 F :: Rpo{ path: "/srv" }
 G :: int{ x: 1 }
-H :: afkd.Run{ id: "r-1" }
+H :: core.Run{ id: "r-1" }
 
 site :: service(daily) {
   at [ "09:00" ]
@@ -553,14 +555,14 @@ site :: service(daily) {
         dir.path(),
         &[],
         &[],
-        r##"daemon.afkd:5:49: error: afkd.Scope cannot be a struct field's type
-Wrap :: struct { result: fs.Error?, scopes: map[afkd.Scope] }
+        r##"daemon.afkd:5:49: error: core.Scope cannot be a struct field's type
+Wrap :: struct { result: fs.Error?, scopes: map[core.Scope] }
                                                 ^^^^^^^^^^
-  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 daemon.afkd:7:14: error: unknown type "decimal"
 a :: proc(x: decimal) { }
              ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, Process_Result, and qualified types: afkd types such as afkd.Agent, a package's error such as fs.Error, and a plugin's handle types such as kanban.Card
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as core.Agent and fs.Error, and a plugin's handle types such as kanban.Card
 daemon.afkd:8:14: error: unknown type "strng"
 b :: proc(x: strng) { }
              ^^^^^
@@ -588,9 +590,9 @@ G :: int{ x: 1 }
 daemon.afkd:19:15: error: unknown type "decimal"
   on_run(run: decimal) { }
               ^^^^^^^
-  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, Process_Result, and qualified types: afkd types such as afkd.Agent, a package's error such as fs.Error, and a plugin's handle types such as kanban.Card
-daemon.afkd:15:6: error: an afkd.Run cannot be built from a literal
-H :: afkd.Run{ id: "r-1" }
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as core.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+daemon.afkd:15:6: error: a core.Run cannot be built from a literal
+H :: core.Run{ id: "r-1" }
      ^^^^^^^^^^^^^^^^^^^^^
   hint: built-in values come from slot parameters, calls and sends
 "##,

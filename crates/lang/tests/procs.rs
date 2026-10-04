@@ -15,7 +15,7 @@ fn every_path_of_a_typed_proc_returns() {
         MAIN,
         (
             "apps/paths.afkd",
-            r##"
+            r##"import "core:fs"; import "core:git"
 
 pick :: proc(ok: bool) -> string {
   if ok { return "yes" }
@@ -76,7 +76,7 @@ fn return_values_follow_the_signature() {
         MAIN,
         (
             "apps/returns.afkd",
-            r##"
+            r##"import "core"; import "core:schedule"
 
 notify :: proc(msg: string) {
   $ echo #{msg}
@@ -92,7 +92,7 @@ label :: proc() -> string {
 }
 
 nightly :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     return 1
   }
 }
@@ -130,7 +130,7 @@ fn parameters_are_ordered_typed_and_load_time() {
         MAIN,
         (
             "apps/params.afkd",
-            r##"
+            r##"import "core"; import "core:fs"
 
 TRIES :: 3
 
@@ -138,7 +138,7 @@ retry :: proc(cmd: string, tries := TRIES, pause) { }
 ship :: proc(target: string, ~dry: bool = false, force: bool) { }
 poll :: proc(tries := 3, cmd: string) { }
 outcome :: proc(cmd: string) -> fs.Error? { }
-scoped :: proc(s: afkd.Scope) { }
+scoped :: proc(s: core.Scope) { }
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
 "##,
         ),
@@ -151,18 +151,18 @@ defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir
 retry :: proc(cmd: string, tries := TRIES, pause) { }
                                            ^^^^^
   hint: write `pause: T`, `pause := default` or `pause: T = default`
-apps/params.afkd:9:19: error: afkd.Scope cannot be a parameter or return type
-scoped :: proc(s: afkd.Scope) { }
+apps/params.afkd:9:19: error: core.Scope cannot be a parameter or return type
+scoped :: proc(s: core.Scope) { }
                   ^^^^^^^^^^
-  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 apps/params.afkd:10:71: error: self is valid only in a service's own slots
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                                                       ^^^^
-  hint: a proc takes the service as a parameter, such as s: afkd.Service, and the slot passes self
+  hint: a proc takes the service as a parameter, such as s: core.Service, and the slot passes self
 apps/params.afkd:10:85: error: unknown name "run"
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                                                                     ^^^
-  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: afkd.Run) { … }, and a proc takes it as run: afkd.Run
+  hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
 apps/params.afkd:6:50: error: positional parameter force follows a named-only one
 ship :: proc(target: string, ~dry: bool = false, force: bool) { }
                                                  ^^^^^
@@ -212,7 +212,7 @@ plan :: proc() {
         ),
         (
             "apps/b.afkd",
-            r##"
+            r##"import "core:fs"
 
 review :: proc() {
   if !fs.is_file("plan.ok") {
@@ -252,7 +252,7 @@ fn an_expression_statement_is_a_call_or_a_send() {
         MAIN,
         (
             "apps/stmts.afkd",
-            r##"
+            r##"import "core:fs"; import "core:git"
 import "@test/kanban"
 
 critic :: agent(claude) { model "opus" }

@@ -59,7 +59,7 @@ fn bot() -> Loopback {
 /// stands in for.
 fn pipeline_config(dir: &Path, body: &str) -> String {
     format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 poster :: agent(claude) {{
   timeout 5m
@@ -69,7 +69,7 @@ worker :: service(interval) {{
   every    100ms
   work_dir "{root}"
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
 {body}  }}
 }}
 "#,

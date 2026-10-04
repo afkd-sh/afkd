@@ -5,6 +5,10 @@
 //@ services: 1
 //@ triggers: interval
 
+import "core"
+import "core:fs"
+import "core:schedule"
+
 nightly_job :: service(interval) {
   every 12h
 
@@ -14,7 +18,7 @@ nightly_job :: service(interval) {
     fs.make_dir("cache", parents=true)
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/build-report.sh cache
     if sh("test -f cache/report.json").ok {
       $ ./scripts/publish.sh cache/report.json

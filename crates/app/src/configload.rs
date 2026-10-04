@@ -209,7 +209,7 @@ mod tests {
         move |name| vars.get(name).cloned()
     }
 
-    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\n\n\nhello :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    const V2_MAIN: &str = "#!/usr/bin/env afkd\n// the daemon\nimport \"core\"\nimport \"core:schedule\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
 
     #[test]
     fn the_switch_routes_by_the_entry_files_extension() {
@@ -257,7 +257,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"tools\"\n"),
             (
                 "tools/tools.afkd",
-                "\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: afkd.Run) {\n    sya()\n  }\n}\n",
+                "import \"core\"; import \"core:schedule\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: core.Run) {\n    sya()\n  }\n}\n",
             ),
         ]);
         let (outcome, _) = collecting(&broken, &providers);
@@ -487,7 +487,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"board\"\n"),
             (
                 "board/cards.afkd",
-                r##"
+                r##"import "core"
 
 import "@acme/kanban"
 
@@ -495,10 +495,10 @@ develop :: service(kanban) {
   review_lst   "Ready — 準備"
   discuss_with nobody
   settle       10s to 20s
-  on_claim(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_claim(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "claimed #{card.title}"
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
@@ -506,20 +506,20 @@ develop :: service(kanban) {
             ),
             (
                 "board/elsewhere.afkd",
-                r##"
+                r##"import "core"
 
 import "@acme/absent"
 import "@local/legacy"
 
 stray :: service(kanban.pr) {
   repo "acme/web"
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run(run: core.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }
 
 old :: service(legacy) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -549,10 +549,10 @@ board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s to 20s
                ^^^^^^^^^^
   hint: write one duration
-board/cards.afkd:9:46: error: too many parameters: on_claim under service(kanban) gives (run: afkd.Run, card: kanban.Card)
-  on_claim(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+board/cards.afkd:9:46: error: too many parameters: on_claim under service(kanban) gives (run: core.Run, card: kanban.Card)
+  on_claim(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
                                              ^^^^^^^^^^^^^^^^^^^^^
-  hint: write on_claim(run: afkd.Run, card: kanban.Card)
+  hint: write on_claim(run: core.Run, card: kanban.Card)
 board/elsewhere.afkd:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
        ^^^^^^^^^^^^^^
@@ -567,7 +567,7 @@ stray :: service(kanban.pr) {
                  ^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
 board/elsewhere.afkd:8:29: error: unknown type "kanban.Pull_Request"
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run(run: core.Run, pr: kanban.Pull_Request) {
                             ^^^^^^^^^^^^^^^^^^^
   hint: no plugin named kanban is imported in this file: add import "@acme/kanban"
 plugins/@examples/web_ui.afkd:1:6: error: expected int, found string
@@ -590,7 +590,7 @@ tokn "s3cret"
         let (_dir, entry, providers) = installed_tree(&[
             (
                 "daemon.afkd",
-                r##"
+                r##"import "core"
 
 import "@acme/kanban"
 
@@ -598,20 +598,20 @@ develop :: service(kanban) {
   board        "Sprint — 監視"
   discuss_with anyone
   min_age      1m to 3m
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     $ echo claimed
   }
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "done in #{outcome.duration}"
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run(run: core.Run, pr: kanban.Pull_Request) {
     $ make review
   }
 }
@@ -651,7 +651,7 @@ reviews :: service(kanban.pr) {
         let (_dir, entry, providers) = installed_tree(&[
             (
                 "daemon.afkd",
-                r##"
+                r##"import "core"
 
 import "@acme/kanban"
 
@@ -664,19 +664,19 @@ develop :: service(kanban) {
   board   "Sprint — 監視"
   env     { HOOK_TAG: "hook ✓ 日本" }
   sandbox jail
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     $ echo "claimed $HOOK_TAG"
   }
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "done $HOOK_TAG"
   }
-  on_park(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_park(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "parked $HOOK_TAG"
   }
-  on_fail(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_fail(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "failed $HOOK_TAG"
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }

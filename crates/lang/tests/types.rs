@@ -84,7 +84,7 @@ apps/exprs.afkd:13:8: error: cannot compare int with string
   k := n == name
        ^^^^^^^^^
   hint: compare values of one type
-apps/exprs.afkd:14:8: error: Process_Result values cannot be compared
+apps/exprs.afkd:14:8: error: core.Process_Result values cannot be compared
   l := sh("true") == sh("false")
        ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: compare their fields one by one
@@ -260,11 +260,11 @@ check :: proc(name: string, xs: list[string]) {
         dir.path(),
         &[],
         &[],
-        r#"apps/conds.afkd:6:6: error: a condition is a bool, found Process_Result
+        r#"apps/conds.afkd:6:6: error: a condition is a bool, found core.Process_Result
   if sh("cargo test") { return }
      ^^^^^^^^^^^^^^^^
   hint: test whether it succeeded: sh("cargo test").ok
-apps/conds.afkd:10:6: error: a condition is a bool, found afkd.Claude_Reply
+apps/conds.afkd:10:6: error: a condition is a bool, found core.Claude_Reply
   if reply { return }
      ^^^^^
   hint: test whether it succeeded: reply.ok
@@ -296,7 +296,7 @@ fn coalesce_takes_an_optional_or_an_unset_env_name() {
         MAIN,
         (
             "apps/coalesce.afkd",
-            r##"
+            r##"import "core:env"
 
 PORTS :: { blog: 8788, api: 8789 }
 API   :: env.HOOK_API ?? "dev-hook"
@@ -408,7 +408,7 @@ fn empty_literals_take_their_type_from_context() {
         MAIN,
         (
             "apps/empty.afkd",
-            r##"
+            r##"import "core:env"
 
 NONE :: { }
 
@@ -445,7 +445,7 @@ apps/empty.afkd:9:12: error: cannot infer the item type of an empty list
   n := len([ ])
            ^^^
   hint: write it where its type is known, such as an argument or an assignment to a typed local
-apps/empty.afkd:10:8: error: an afkd.Scope is valid only directly after with
+apps/empty.afkd:10:8: error: a core.Scope is valid only directly after with
   m := env.vars({ })
        ^^^^^^^^^^^^^
   hint: enter it: with env.vars({ }) { … }
@@ -499,7 +499,7 @@ apps/interp.afkd:10:12: error: cannot interpolate a list[string]
   $ echo #{repos}
            ^^^^^
   hint: #{…} takes a string, int, duration or bool
-apps/interp.afkd:12:27: error: cannot interpolate a Process_Result
+apps/interp.afkd:12:27: error: cannot interpolate a core.Process_Result
   builder <- "summarise #{r} and #{ports}"
                           ^
   hint: #{…} takes a string, int, duration or bool
@@ -525,7 +525,7 @@ fn a_plain_key_is_read_with_a_dot() {
         MAIN,
         (
             "apps/keys.afkd",
-            r##"
+            r##"import "core:env"
 
 roots :: proc(m: map[string], repo: string) {
   a := m["blog"]
@@ -569,13 +569,13 @@ fn fields_and_reply_kinds() {
         MAIN,
         (
             "apps/fields.afkd",
-            r##"
+            r##"import "core"; import "core:fs"; import "core:schedule"
 
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 develop :: service(manual) {
   instances 2
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ notify "#{self.name} as #{develop.1.name}"
     r := sh("cargo test")
     code := r.code + r.exit
@@ -589,7 +589,7 @@ develop :: service(manual) {
   }
 }
 
-ask :: proc(a: afkd.Agent, prompt: string, m: map[string]) -> string {
+ask :: proc(a: core.Agent, prompt: string, m: map[string]) -> string {
   r := a <- prompt
   s := r.session
   x := m.1
@@ -602,15 +602,15 @@ ask :: proc(a: afkd.Agent, prompt: string, m: map[string]) -> string {
         dir.path(),
         &[],
         &[],
-        r#"apps/fields.afkd:10:24: error: Process_Result has no field "exit"
+        r#"apps/fields.afkd:10:24: error: core.Process_Result has no field "exit"
     code := r.code + r.exit
                        ^^^^
   hint: its fields are ok, code, stdout, stderr, error and duration
-apps/fields.afkd:12:19: error: afkd.Codex_Reply has no field "cost"
+apps/fields.afkd:12:19: error: core.Codex_Reply has no field "cost"
     cost := reply.cost
                   ^^^^
-  note: cost is a field of afkd.Claude_Reply
-  hint: read it from an afkd.Claude_Reply
+  note: cost is a field of core.Claude_Reply
+  hint: read it from a core.Claude_Reply
 apps/fields.afkd:14:15: error: std namespace fs has no member "scrtch_dir"
     dir := fs.scrtch_dir
               ^^^^^^^^^^
@@ -619,15 +619,15 @@ apps/fields.afkd:15:13: error: fs.read is a function
     read := fs.read
             ^^^^^^^
   hint: call it: fs.read(…)
-apps/fields.afkd:17:19: error: afkd.Service has no field "names"
+apps/fields.afkd:17:19: error: core.Service has no field "names"
     other := self.names
                   ^^^^^
   hint: did you mean "name"?
-apps/fields.afkd:23:10: error: afkd.Reply has no field "session"
+apps/fields.afkd:23:10: error: core.Reply has no field "session"
   s := r.session
          ^^^^^^^
-  note: session is a field of afkd.Claude_Reply and afkd.Codex_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
+  note: session is a field of core.Claude_Reply and core.Codex_Reply
+  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
 apps/fields.afkd:24:10: error: .1 selects a service's instance copy
   x := m.1
          ^
@@ -644,13 +644,13 @@ fn resolver_and_consts_errors_are_reported_once() {
     let root = config_dir(&[
         (
             "daemon.afkd",
-            r##"
+            r##"import "core"; import "core:env"; import "core:fs"; import "core:schedule"
 import "shared"
 import "@test/kanban"
 
 retry :: proc(cmd: string, tries := 3) -> bool { return tries > 0 }
 some_proc :: proc() { }
-develop :: service(manual) { on_run(run: afkd.Run) { some_proc() } }
+develop :: service(manual) { on_run(run: core.Run) { some_proc() } }
 
 X :: retry(1, 2, 3, 4)
 Y :: [ develop ]
@@ -773,7 +773,7 @@ fn settings_values_are_typed() {
         MAIN,
         (
             "apps/settings.afkd",
-            r##"
+            r##"import "core"; import "core:schedule"
 
 REPOS :: [ "blog", "api" ]
 
@@ -788,7 +788,7 @@ nightly :: service(monthly) {
   day      [ 1, 15, last ]; at [ "02:30" ]
   work_dir "/srv/#{REPOS}"
   env { }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo nightly
   }
 }
@@ -813,10 +813,10 @@ fn templated_names_and_loops_are_typed() {
         MAIN,
         (
             "apps/templates.afkd",
-            r##"
+            r##"import "core"; import "core:daemon"; import "core:webhook"
 
 for repo in [ "blog", "api" ] {
-  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run(run: afkd.Run, request: afkd.Webhook_Request) { sleep(1s) } }
+  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run(run: core.Run, request: webhook.Request) { sleep(1s) } }
   ROOTS[repo] :: "/srv/#{repo}"
 }
 for i in 0..<"3" {
@@ -857,10 +857,10 @@ apps/templates.afkd:17:16: error: the index of ROOTS[…] must be a string, an i
   bad := ROOTS[[ 1 ]]
                ^^^^^
   hint: index it with a string, an int or an enum value
-apps/templates.afkd:18:15: error: expected afkd.Service, found string
+apps/templates.afkd:18:15: error: expected core.Service, found string
   daemon.stop(ROOTS.blog)
               ^^^^^^^^^^
-  note: parameter s of daemon.stop takes an afkd.Service
+  note: parameter s of daemon.stop takes a core.Service
 apps/templates.afkd:19:12: error: cannot iterate an int
   for x in n {
            ^

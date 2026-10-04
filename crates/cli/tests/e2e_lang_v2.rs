@@ -174,18 +174,18 @@ fn validate_prints_every_v2_error_in_the_18_1_shape() {
     assert_eq!(
         stderr,
         concat!(
-            "daemon.afkd:10:14: error: cannot apply + to int and string\n",
+            "daemon.afkd:12:14: error: cannot apply + to int and string\n",
             "    count := 1 + \"日本\"\n",
             "             ^^^^^^^^^^\n",
             "  hint: write \"1日本\"\n",
-            "daemon.afkd:16:3: error: listen needs a password\n",
+            "daemon.afkd:18:3: error: listen needs a password\n",
             "  listen \"127.0.0.1:0\"\n",
             "  ^^^^^^\n",
             "  hint: set password, or password none to bind unauthenticated\n",
-            "tools/tools.afkd:13:5: error: unknown name \"sya\"\n",
+            "tools/tools.afkd:17:5: error: unknown name \"sya\"\n",
             "    sya(\"héllo wörld ✓ 'q' 日本\")\n",
             "    ^^^\n",
-            "  hint: did you mean \"say\" (tools/tools.afkd:5)?\n",
+            "  hint: did you mean \"say\" (tools/tools.afkd:9)?\n",
         )
     );
     assert_eq!(
@@ -273,7 +273,7 @@ fn a_broken_reload_keeps_the_running_v2_config() {
     );
     let said = format!("{stdout}{stderr}");
     assert!(
-        said.contains("tools/tools.afkd:13:5: error: unknown name \"sya\"")
+        said.contains("tools/tools.afkd:17:5: error: unknown name \"sya\"")
             && said.contains("previous config still active"),
         "the reload names the §18.1 headline and keeps the old config:\n{said}"
     );
@@ -434,7 +434,7 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
         );
         format!(
             "{s}\ncards :: service(kanban) {{\n  board        \"Sprint — 監視\"\n  \
-             discuss_with anyon\n  on_run(run: afkd.Run, card: kanban.Card) {{\n    $ make\n  }}\n}}\n"
+             discuss_with anyon\n  on_run(run: core.Run, card: kanban.Card) {{\n    $ make\n  }}\n}}\n"
         )
     });
     let out = run_subcommand(home.path(), "validate");
@@ -443,7 +443,7 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
     assert_eq!(
         stderr,
         concat!(
-            "daemon.afkd:17:16: error: discuss_with has no value \"anyon\"\n",
+            "daemon.afkd:19:16: error: discuss_with has no value \"anyon\"\n",
             "  discuss_with anyon\n",
             "               ^^^^^\n",
             "  hint: did you mean \"anyone\"?\n",

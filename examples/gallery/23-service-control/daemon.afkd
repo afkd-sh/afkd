@@ -28,6 +28,10 @@
 // slots and then ends leaves them set (that is the point), and a run that fails
 // between the two leaves the narrow lane behind until the next reload.
 
+import "core"
+import "core:daemon"
+import "core:schedule"
+
 // The shared lane, declared before the services that join it: up to two runs from
 // this lane's members may go at once.
 build :: queue { slots 2 }
@@ -40,7 +44,7 @@ api_server :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ curl -fsS http://localhost:8080/health
   }
 }
@@ -51,7 +55,7 @@ background_worker :: service(interval) {
   work_dir "/path/to/repo"
   queue    build // a member of the lane the release narrows
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/drain-queue.sh
   }
 }
@@ -60,7 +64,7 @@ background_worker :: service(interval) {
 release :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     daemon.stop(background_worker, wait=true) // drain in-flight jobs first
     daemon.set_slots(build, 1)                // hold the shared lane down for the swap
     $ ./scripts/swap-release.sh

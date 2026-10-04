@@ -21,13 +21,13 @@ use common::*;
 #[test]
 fn service_level_env_baseline_reaches_a_command() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:env"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
   env   { GREETING: "hello" }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ printf '%s' "$GREETING" > env.txt
       $ touch done.marker
@@ -55,12 +55,12 @@ worker :: service(interval) {
 #[test]
 fn scratch_dir_exported_to_a_command_on_interval() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ printf '%s' "$AFKD_SCRATCH_DIR" > scratch.txt
       if sh("test -d \"$AFKD_SCRATCH_DIR\"").ok {
@@ -100,13 +100,13 @@ worker :: service(interval) {
 #[test]
 fn with_env_vars_overrides_service_env_baseline() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:env"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
   env   { GREETING: "service" }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       with env.vars({ GREETING: "step" }) {
         $ printf '%s' "$GREETING" > inside.txt

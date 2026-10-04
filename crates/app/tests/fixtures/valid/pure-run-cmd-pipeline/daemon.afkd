@@ -5,12 +5,15 @@
 //@ services: 1
 //@ triggers: interval
 
+import "core"
+import "core:schedule"
+
 nightly_pipeline :: service(interval) {
   every 1h
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/fetch.sh
     $ ./scripts/transform.sh
     $ ./scripts/load.sh

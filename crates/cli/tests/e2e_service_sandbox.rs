@@ -39,7 +39,7 @@ use common::*;
 #[test]
 fn service_sandbox_property_referencing_a_defined_sandbox_validates() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {
   network none
@@ -49,7 +49,7 @@ worker :: service(interval) {
   every   1s
   sandbox locked
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -72,7 +72,7 @@ worker :: service(interval) {
 #[test]
 fn service_sandbox_property_referencing_an_undefined_sandbox_is_rejected() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {
   network none
@@ -82,7 +82,7 @@ worker :: service(interval) {
   every   1s
   sandbox lockd
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -184,7 +184,7 @@ fn run_confined_lifecycle() -> (tempfile::TempDir, std::path::PathBuf, std::path
     // isolating the assertion to the on-disk effect). The `on_run` once-guard keeps the
     // marker set idempotent across however many times the 200ms interval runs.
     let config = format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 confined :: sandbox {{
   network    none
@@ -201,7 +201,7 @@ worker :: service(interval) {{
     $ touch on_start.ok; ( touch '{leak}/on_start.leak' ) 2>/dev/null || true
   }}
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f on_run.ok").ok {{
       $ touch on_run.ok; ( touch '{leak}/on_run.leak' ) 2>/dev/null || true
     }}
@@ -304,7 +304,7 @@ fn bwrap_on_path() -> bool {
 ///
 /// Three services, driven together so one daemon covers both halves: `boxed_none` never
 /// runs, so *any* dir under it is lifecycle litter; `boxed_empty` runs an empty
-/// `on_run(run: afkd.Run) { }` on a fast interval, so its dirs exist (a run is still a run) but must now
+/// `on_run(run: core.Run) { }` on a fast interval, so its dirs exist (a run is still a run) but must now
 /// be free of the sandbox narration; `driver` is the unsandboxed sentinel that proves
 /// the daemon actually booted and reached a run.
 // Proves, once the gap closes, that the v2 setting over empty slots mints and narrates nothing.
@@ -316,7 +316,7 @@ fn service_sandbox_empty_bodies_mint_no_run_dir_and_narrate_no_sbox_scope() {
     }
 
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {
   network none
@@ -328,7 +328,7 @@ boxed_none :: service(manual) {
   on_start() {
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 
@@ -340,14 +340,14 @@ boxed_empty :: service(interval) {
   every   100ms
   sandbox locked
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
   }
 }
 
 driver :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -375,7 +375,7 @@ driver :: service(interval) {
             .unwrap_or_default(),
     );
 
-    // The runs of an empty `on_run(run: afkd.Run) { }` still mint their dirs (`run_once` is untouched),
+    // The runs of an empty `on_run(run: core.Run) { }` still mint their dirs (`run_once` is untouched),
     // but the body is empty all the way down: no `[sbox]` pair narrated into the
     // `run.log`, and no node opened — so the lazily-created `trace.jsonl` never appears.
     let logs = run_logs(dir.path(), "boxed_empty");
@@ -387,7 +387,7 @@ driver :: service(interval) {
         let body = std::fs::read_to_string(log).expect("read a run's run.log");
         assert!(
             !body.contains("[sbox]"),
-            "an empty `on_run(run: afkd.Run) {{ }}` under the property narrates no sandbox scope; {log:?} holds:\n{body}",
+            "an empty `on_run(run: core.Run) {{ }}` under the property narrates no sandbox scope; {log:?} holds:\n{body}",
         );
     }
     assert!(

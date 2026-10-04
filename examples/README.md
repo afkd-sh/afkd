@@ -46,7 +46,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`02-interval-job`](gallery/02-interval-job/) | `service(interval)` + `every 1h` — run on a fixed interval; afkd as a plain scheduler. |
 | [`03-daily-schedule`](gallery/03-daily-schedule/) | `service(daily)` + `at` / `days` / `timezone` / `catch_up` — wall-clock times on chosen weekdays. |
 | [`04-hourly-window`](gallery/04-hourly-window/) | `service(hourly)` + `at [ ":MM" ]` / `between` — minutes past the hour, inside an active window. |
-| [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run(run: afkd.Run, changes: list[string])` — react to filesystem changes. |
+| [`05-watch-rebuild`](gallery/05-watch-rebuild/) | `service(fswatch)` + `paths` / `events` / `match` / `ignore` / `debounce`, and `on_run(run: core.Run, changes: list[string])` — react to filesystem changes. |
 | [`06-sandbox`](gallery/06-sandbox/) | A reusable `name :: sandbox { … }` policy applied two ways: a `with sandbox(name) { … }` region and the whole-service `sandbox name` setting. |
 | [`07-worktree`](gallery/07-worktree/) | `with git.worktree("<rev>") { for _ in 0..<3 { … if sh("cmd").ok { break } } }` — an isolated worktree with a retry loop. |
 | [`08-service-lifecycle`](gallery/08-service-lifecycle/) | `on_start` / `on_run` / `on_stop` — set up once, run each time, tear down defensively. |

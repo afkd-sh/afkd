@@ -6,6 +6,10 @@
 //@ triggers: interval fswatch daily
 //@ procs: lint_and_test
 
+import "core"
+import "core:fswatch"
+import "core:schedule"
+
 lint_and_test :: proc() {
   $ cargo fmt --check
   $ cargo clippy -- -D warnings
@@ -16,7 +20,7 @@ periodic_cleanup :: service(interval) {
   every    1h
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/cleanup.sh
   }
 }
@@ -27,7 +31,7 @@ check_on_change :: service(fswatch) {
   debounce 1s
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     lint_and_test()
   }
 }
@@ -36,7 +40,7 @@ nightly_full :: service(daily) {
   at       [ "02:00" ]
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     lint_and_test()
   }
 }

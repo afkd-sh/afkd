@@ -60,8 +60,8 @@ const CODEXER: &str = r#"codexer :: agent(codex) {
 /// — enough for `validate`/`doctor`, which never run. `agent` opens on line 3.
 fn config_with(agent: &str) -> String {
     format!(
-        "\n\n{agent}\ntick :: service(interval) {{\n  every 1h\n\n  \
-         on_run(run: afkd.Run) {{\n    codexer <- \"go\"\n  }}\n}}\n"
+        "import \"core\"; import \"core:schedule\"\n\n{agent}\ntick :: service(interval) {{\n  every 1h\n\n  \
+         on_run(run: core.Run) {{\n    codexer <- \"go\"\n  }}\n}}\n"
     )
 }
 
@@ -218,7 +218,7 @@ fn bot() -> Loopback {
 fn dir_for_pipeline() -> tempfile::TempDir {
     let dir = dir_with_config("");
     let config = format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 codexer :: agent(codex) {{
   timeout 5m
@@ -231,7 +231,7 @@ worker :: service(interval) {{
   every    100ms
   work_dir "{root}"
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       codexer <- "post the reply"
       $ touch done.marker

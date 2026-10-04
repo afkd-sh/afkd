@@ -8,6 +8,9 @@
 // here for clarity. `catch_up` is off by default: with it on, a 09:00 instant the
 // host slept through is made up **once** the next time afkd starts.
 
+import "core"
+import "core:schedule"
+
 // The agent the service below sends to. Minimal, so this file validates on its own.
 reviewer :: agent(claude) {
   model  "opus"
@@ -22,7 +25,7 @@ standup_digest :: service(daily) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     reviewer <- "Summarize what changed since yesterday and flag anything urgent."
   }
 }

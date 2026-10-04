@@ -39,7 +39,8 @@ const PASSWORD: &str = "s3cret";
 /// skill's own host tool. Realistic rather than minimal: three probes across two kinds means
 /// the compared bytes carry the renderer's aligned label/target/detail columns — rows of
 /// unequal label width, one with a `→` target and two without — rather than one trivial line.
-const LUNCHBOX: &str = r#"poster :: agent(claude) {
+const LUNCHBOX: &str = r#"import "core"; import "core:schedule"
+poster :: agent(claude) {
   model  "opus"
   skills [ "telegram" ]
 }
@@ -47,7 +48,7 @@ const LUNCHBOX: &str = r#"poster :: agent(claude) {
 develop :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     poster <- "post it"
   }
 }

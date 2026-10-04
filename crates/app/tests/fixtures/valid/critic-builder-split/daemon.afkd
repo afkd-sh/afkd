@@ -7,6 +7,9 @@
 //@ agents: builder critic
 //@ agent-tools: builder Read Edit Bash Grep Glob
 
+import "core"
+import "core:schedule"
+
 builder :: agent(claude) {
   timeout         30m
   model           "sonnet"
@@ -27,7 +30,7 @@ build_and_critique :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     builder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
     critic <- "Review the diff for correctness and clarity. Do not modify anything."
   }

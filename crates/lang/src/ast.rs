@@ -30,7 +30,7 @@ pub struct Ident {
     pub span: Span,
 }
 
-/// A dotted name in a kind or type position: `claude`, `kanban.pr`, `afkd.Run`,
+/// A dotted name in a kind or type position: `claude`, `kanban.pr`, `core.Run`,
 /// `shared.Repo`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QName {
@@ -53,14 +53,14 @@ pub struct File {
     pub end: Trivia,
 }
 
-/// `import "name"` or `import "@scope/name" [as alias]`.
+/// `import "name"`, `import "core:fs" [as alias]` or `import "@scope/name" [as alias]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Import {
     /// The path as written, without quotes.
     pub path: String,
     /// The path string's span, quotes included.
     pub path_span: Span,
-    /// A package or a plugin, by the path's leading `@`.
+    /// A package, a std package or a plugin, by the path.
     pub kind: ImportKind,
     /// The `as` name.
     pub alias: Option<Ident>,
@@ -77,6 +77,8 @@ pub enum ImportKind {
     Package,
     /// An installed plugin: `import "@scope/name"`.
     Plugin,
+    /// A std package of the core collection: `import "core"`, `import "core:fs"`.
+    Std,
 }
 
 /// One top-level item.
@@ -307,7 +309,7 @@ pub enum TypeKind {
     Map(Box<Type>),
     /// `T?`, a `T` or `nil` (lang-v2 §5.7).
     Optional(Box<Type>),
-    /// A named type: a built-in type such as `afkd.Run` or `afkd.Agent`, a plugin's
+    /// A named type: a built-in type such as `core.Run` or `core.Agent`, a plugin's
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
@@ -408,7 +410,7 @@ pub enum SettingValue {
     /// block too, so the checker takes an empty `Block` for an empty map or body where
     /// its schema wants one; a code slot written this way lacks its parentheses.
     Block(Block),
-    /// A code slot: `on_run(run: afkd.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
+    /// A code slot: `on_run(run: core.Run, card: kanban.Card) { … }` (lang-v2 §12.6).
     Slot(Slot),
     /// A nested settings body: `keys { global { quit [ "ctrl-q" ] } }`.
     Body(Body),
@@ -747,7 +749,7 @@ pub enum ExprKind {
         prompt: Box<Expr>,
     },
     /// A `$` command as a value (lang-v2 §7.11): the whole right side of a `:=`, `=`
-    /// or `return`; a `Process_Result`.
+    /// or `return`; a `core.Process_Result`.
     Shell(StrLit),
     /// Stands in for what could not be parsed; the error is already reported.
     Error,

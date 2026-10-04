@@ -68,7 +68,7 @@ fn assert_one_error(dir: &std::path::Path, headline: &str) -> String {
 #[test]
 fn with_sandbox_referencing_a_defined_sandbox_validates() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {
   network none
@@ -77,7 +77,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(locked) {
       $ true
@@ -95,12 +95,12 @@ worker :: service(interval) {
 #[test]
 fn with_sandbox_referencing_an_undefined_sandbox_is_rejected() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 1s
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(missing) {
       $ true
@@ -119,7 +119,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_with_read_write_read_only_and_network_none_validates() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {
   network    none
@@ -131,7 +131,7 @@ worker :: service(interval) {
   every    1s
   work_dir "/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(locked) {
       $ true
@@ -149,7 +149,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_all_network_modes_validate() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 off :: sandbox {
   network none
@@ -166,7 +166,7 @@ open :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(off) {
       $ true
@@ -191,7 +191,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_unknown_network_mode_is_rejected() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 bad :: sandbox {
   network bogus
@@ -200,7 +200,7 @@ bad :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(bad) {
       $ true
@@ -223,7 +223,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_unknown_key_is_rejected() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 bad :: sandbox {
   network     none
@@ -233,7 +233,7 @@ bad :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(bad) {
       $ true
@@ -255,7 +255,7 @@ worker :: service(interval) {
 #[test]
 fn nested_with_sandbox_scopes_validate() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 outer :: sandbox {
   network none
@@ -268,7 +268,7 @@ inner :: sandbox {
 worker :: service(interval) {
   every 1s
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(outer) {
       with sandbox(inner) {
@@ -289,7 +289,7 @@ worker :: service(interval) {
 #[test]
 fn sandbox_overlapping_read_write_then_read_only_validates() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 carve :: sandbox {
   read_write [ "/repo" ]
@@ -300,7 +300,7 @@ worker :: service(interval) {
   every    1s
   work_dir "/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
     with sandbox(carve) {
       $ true

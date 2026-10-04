@@ -5,6 +5,9 @@
 //@ triggers: daily
 //@ agents: scanner
 
+import "core"
+import "core:schedule"
+
 scanner :: agent(claude) {
   timeout 30m
   model   "sonnet"
@@ -17,7 +20,7 @@ scheduled_scan :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/refresh-rules.sh
     scanner <- "Run the scan, then review the findings and write up the high-severity ones."
   }

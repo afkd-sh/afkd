@@ -32,12 +32,12 @@ fn git_worktree_writes_do_not_leak_into_the_main_checkout() {
     }
 
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:git"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo outside > outside.txt
       with git.worktree("HEAD") {

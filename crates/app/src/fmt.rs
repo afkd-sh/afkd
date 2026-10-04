@@ -323,7 +323,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         // Canonical but for the call: `afkd fmt` writes it as the `$` line.
-        let src = "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    \
+        let src = "import \"core\"\nimport \"core:schedule\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    \
                    sh(\"cargo test -- 夜間 ✓\") // the suite\n  }\n}\n";
         write(root, "nightly.afkd", src);
         let args = [root.display().to_string()];
@@ -337,7 +337,7 @@ mod tests {
         assert!(format_paths(&args, false).changed());
         assert_eq!(
             read(),
-            "nightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    // the suite\n    \
+            "import \"core\"\nimport \"core:schedule\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    // the suite\n    \
              $ cargo test -- 夜間 ✓\n  }\n}\n"
         );
         assert!(!format_paths(&args, true).changed());

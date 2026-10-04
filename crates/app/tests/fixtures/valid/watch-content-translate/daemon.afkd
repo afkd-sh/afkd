@@ -5,6 +5,9 @@
 //@ triggers: fswatch
 //@ agents: translator
 
+import "core"
+import "core:fswatch"
+
 translator :: agent(claude) {
   timeout 20m
   model   "sonnet"
@@ -19,7 +22,7 @@ translate_content :: service(fswatch) {
 
   work_dir "/home/user/Projects/site"
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     translator <- "Translate the newly added article into the configured locales."
   }
 }

@@ -4,14 +4,18 @@
 // host exports.
 //@ expect: err
 //@ message: environment variable AFKD_FIXTURE_UNSET_TOKEN is not set
-//@ span: 10:10-10:38
+//@ span: 14:10-14:38
+
+import "core"
+import "core:env"
+import "core:webhook"
 
 acme :: service(webhook) {
   secret env.AFKD_FIXTURE_UNSET_TOKEN
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+  on_run(run: core.Run, request: webhook.Request) {
     $ echo hi
   }
 }

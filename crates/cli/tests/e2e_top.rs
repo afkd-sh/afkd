@@ -109,7 +109,7 @@ fn rewrite_tree(dir: &std::path::Path, main: &str, packages: &[(&str, &str)]) {
 /// An idle hourly interval service `name` running `$ true` — it arms, settles `Idle` and never
 /// runs inside a test. The fixture most tests here share.
 fn hourly(name: &str) -> String {
-    format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n")
+    format!("{name} :: service(interval) {{\n  every 1h\n\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n")
 }
 
 /// Poll the daemon's **own** transcript (ADR-0065, `<state dir>/daemon.log`) until `needle`
@@ -248,7 +248,7 @@ fn footer_key_is_live(tui: &CapturedTui, needle: &str) -> Option<bool> {
 fn top_attaches_in_all_three_layout_shapes() {
     // One file per shape, so the service sits in package main: the shapes differ in where the
     // entry lives, not in the tree beside it.
-    let config = format!("\n\n{}", hourly("svc"));
+    let config = package_file(&hourly("svc"));
 
     // Each shape: the extra env the daemon AND the client both run under, and the socket
     // path that shape predicts. The XDG leg points the two vars at two distinct dirs and
@@ -490,7 +490,8 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 1h
 
   autostart false
@@ -498,7 +499,7 @@ fn top_s_recovers_a_service_that_crashed_on_init() {
   on_start() {
     $ test -f ready
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
   on_stop() {
@@ -580,7 +581,8 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 1h
 
   autostart false
@@ -588,7 +590,7 @@ fn top_reverts_a_stranded_starting_badge_on_a_no_op() {
   on_start() {
     $ test -f ready
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
   on_stop() {
@@ -806,7 +808,7 @@ fn top_footer_and_help_show_the_rebound_key() {
 /// ack the verdict overwrites within milliseconds.
 #[test]
 fn top_a_flash_shows_in_the_run_and_info_views() {
-    let deploy = "deploy :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    let deploy = "import \"core\"; import \"core:schedule\"\ndeploy :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
     let dir = dir_with_tree("", &[("lunchbox", deploy)]);
     let daemon = spawn_headless(dir.path(), &[]);
     assert!(
@@ -894,7 +896,7 @@ fn top_operator_keys_ack_or_refuse_in_the_footer() {
         "",
         &[(
             "lunchbox",
-            "deploy :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\ndeploy :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1030,7 +1032,7 @@ fn top_renders_a_next_countdown_that_re_arms_live_after_a_run() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 5s\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 5s\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1101,7 +1103,7 @@ fn top_renders_the_next_countdown_in_the_two_unit_form() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 2m\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 2m\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1181,7 +1183,7 @@ fn top_trigger_key_re_bases_an_interval_services_next_countdown() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 5m\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 5m\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )],
     );
 
@@ -1255,10 +1257,11 @@ fn top_o_opens_one_full_screen_pane_and_tab_swaps_it() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo SIB''LINGOUT
     $ echo FAI''LOUT; false
   }
@@ -1356,10 +1359,11 @@ fn top_scope_follows_the_tree_cursor_across_nodes() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo A''OUT
     $ echo B''OUT; until [ -f RELEASE ]; do sleep 0.05; done
   }
@@ -1476,7 +1480,7 @@ fn top_run_tree_shows_a_scrollbar_when_it_overflows() {
         run.push_str(&format!("    $ echo step{i:02}\n"));
     }
     let svc = format!(
-        "svc :: service(interval) {{\n  every 300ms\n\n  on_run(run: afkd.Run) {{\n{run}  }}\n}}\n"
+        "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {{\n  every 300ms\n\n  on_run(run: core.Run) {{\n{run}  }}\n}}\n"
     );
 
     let dir = dir_with_tree("", &[("grp", &svc)]);
@@ -1547,7 +1551,7 @@ fn top_default_icon_flips_to_warning_on_a_failed_run() {
         "",
         &[(
             "grp",
-            "svc :: service(interval) {\n  every 200ms\n\n  on_run(run: afkd.Run) {\n    $ false\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nsvc :: service(interval) {\n  every 200ms\n\n  on_run(run: core.Run) {\n    $ false\n  }\n}\n",
         )],
     );
 
@@ -1739,7 +1743,7 @@ fn top_paints_busy_in_the_brand_blue_under_truecolor() {
         "",
         &[(
             "grp",
-            "svc :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolor\n");
@@ -1875,7 +1879,7 @@ fn top_paints_the_pre_run_tier_a_darker_step_of_the_accent_under_truecolor() {
     const ACCENT_DIM: vt100::Color = vt100::Color::Rgb(0x29, 0x8a, 0xb9);
 
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 heavy :: queue
 
@@ -1884,7 +1888,7 @@ holder :: service(interval) {
 
   queue heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 6
   }
 }
@@ -1894,7 +1898,7 @@ waiter :: service(interval) {
 
   queue heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 4
   }
 }
@@ -2034,7 +2038,7 @@ fn top_reports_a_bad_color_value_and_runs_on_in_ansi() {
         "",
         &[(
             "grp",
-            "svc :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ sleep 4\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4\n  }\n}\n",
         )],
     );
     write_sibling(dir.path(), "top.afkd", "color truecolour\n");
@@ -2132,7 +2136,7 @@ fn top_default_icon_grows_the_diamond_while_a_run_executes() {
         "",
         &[(
             "grp",
-            "svc :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ sleep 4; false\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nsvc :: service(manual) {\n  on_run(run: core.Run) {\n    $ sleep 4; false\n  }\n}\n",
         )],
     );
 
@@ -2333,7 +2337,7 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 #[test]
 fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 heavy :: queue { slots 2 }
 bulk :: queue { slots 32 }
@@ -2343,7 +2347,7 @@ render :: service(interval) {
 
   queue heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -2354,7 +2358,7 @@ encode :: service(interval) {
   queue     heavy
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -2364,7 +2368,7 @@ archive :: service(interval) {
 
   queue bulk
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -2711,7 +2715,7 @@ archive :: service(interval) {
 #[test]
 fn top_shows_a_queue_blocked_run_as_queued_then_re_anchors_busy_on_acquire() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 heavy :: queue
 
@@ -2720,7 +2724,7 @@ holder :: service(interval) {
 
   queue heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 6
   }
 }
@@ -2730,7 +2734,7 @@ waiter :: service(interval) {
 
   queue heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 4
   }
 }
@@ -2935,7 +2939,7 @@ fn top_shows_a_poller_beats_lane_wait_as_queued_then_checking_then_a_live_countd
     std::fs::write(
         daemon_afkd(dir.path()),
         format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
 import "@local/inbox"
 
@@ -2946,7 +2950,7 @@ holder :: service(interval) {{
 
   queue heavy
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ sleep 10
   }}
 }}
@@ -2958,7 +2962,7 @@ waiter :: service(inbox) {{
   work_dir "{root}"
   queue    heavy
 
-  on_run(run: afkd.Run, item: inbox.Item) {{
+  on_run(run: core.Run, item: inbox.Item) {{
     $ true
   }}
 }}
@@ -3179,7 +3183,7 @@ fn top_shows_an_unqueued_pollers_check_before_the_run_it_starts() {
         &[(
             "board",
             &format!(
-                r#"import "@local/inbox"
+                r#"import "@local/inbox"; import "core"
 
 triage :: service(inbox) {{
   dir           "{inbox}"
@@ -3187,7 +3191,7 @@ triage :: service(inbox) {{
 
   work_dir "{root}"
 
-  on_run(run: afkd.Run, item: inbox.Item) {{
+  on_run(run: core.Run, item: inbox.Item) {{
     $ sleep 4
   }}
 }}
@@ -3314,8 +3318,9 @@ fn top_activity_shows_a_live_age_that_ticks_and_refreshes() {
         "",
         &[(
             "grp",
-            r#"svc :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+svc :: service(manual) {
+  on_run(run: core.Run) {
     $ echo ALIVE''MARK
   }
 }
@@ -3441,8 +3446,9 @@ fn top_last_activity_survives_a_daemon_restart() {
         "",
         &[(
             "grp",
-            r#"svc :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+svc :: service(manual) {
+  on_run(run: core.Run) {
     $ echo ALIVE''MARK
   }
 }
@@ -3550,8 +3556,9 @@ fn top_cold_reopen_seeds_the_latest_run_from_disk() {
         "",
         &[(
             "grp",
-            r#"svc :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+svc :: service(manual) {
+  on_run(run: core.Run) {
     $ echo COLD''OUT; false
   }
 }
@@ -3667,13 +3674,14 @@ fn top_cold_reopen_unions_init_and_run_run_dirs() {
         "",
         &[(
             "grp",
-            r#"svc :: service(manual) {
+            r#"import "core"; import "core:schedule"
+svc :: service(manual) {
   on_start() {
     if !sh("test -d .config").ok {
       $ echo NEVER
     }
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo RUNLEAF''MARK; false
   }
 }
@@ -3796,7 +3804,7 @@ fn wedged_busy_daemon_with(
         &[(
             "grp",
             &format!(
-                "{grp_extra}\nbusy :: service(manual) {{\n  on_run(run: afkd.Run) {{\n{run_body}  }}\n}}\n"
+                "import \"core\"; import \"core:schedule\"\n{grp_extra}\nbusy :: service(manual) {{\n  on_run(run: core.Run) {{\n{run_body}  }}\n}}\n"
             ),
         )],
     );
@@ -4304,10 +4312,11 @@ fn top_o_opens_the_run_view_tab_swaps_the_pane_and_esc_backs_out() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo FAI''LOUT; false
   }
 }
@@ -4942,13 +4951,14 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "",
         &[(
             "grp",
-            r#"a :: service(interval) {
+            r#"import "core"; import "core:schedule"
+a :: service(interval) {
   every 1h
 
   on_start() {
     $ touch a.marker
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -4977,13 +4987,14 @@ fn top_ctrl_r_reloads_the_daemon_config() {
         "",
         &[(
             "grp",
-            r#"a :: service(interval) {
+            r#"import "core"; import "core:schedule"
+a :: service(interval) {
   every 1h
 
   on_start() {
     $ touch a.marker
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -4994,7 +5005,7 @@ b :: service(interval) {
   on_start() {
     $ touch b.marker
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -5312,10 +5323,11 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
         "",
         &[(
             "grp",
-            r#"victim :: service(interval) {
+            r#"import "core"; import "core:schedule"
+victim :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo adopted
   }
 }
@@ -5323,7 +5335,7 @@ fn top_ctrl_r_marks_a_changed_running_service_stale() {
 keep :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -5412,10 +5424,11 @@ fn top_late_attach_snapshots_a_stale_service() {
         "",
         &[(
             "grp",
-            r#"victim :: service(interval) {
+            r#"import "core"; import "core:schedule"
+victim :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo adopted
   }
 }
@@ -5423,7 +5436,7 @@ fn top_late_attach_snapshots_a_stale_service() {
 keep :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -5474,10 +5487,11 @@ fn top_ctrl_r_drops_a_removed_stopped_service() {
         "",
         &[(
             "grp",
-            r#"keep :: service(interval) {
+            r#"import "core"; import "core:schedule"
+keep :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -5487,7 +5501,7 @@ ghost :: service(interval) {
 
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -5917,7 +5931,7 @@ fn top_ctrl_r_flashes_a_malformed_config_fault() {
     write_sibling(
         dir.path(),
         "grp/grp.afkd",
-        "\n\na :: service(interval) { this is not valid",
+        "import \"core:schedule\"\n\na :: service(interval) { this is not valid",
     );
 
     tui.send(b"\x12");
@@ -6026,12 +6040,13 @@ fn top_survives_a_daemon_restart_and_resumes() {
 #[test]
 fn top_keeps_the_selection_bar_across_a_daemon_restart() {
     let dir = dir_with_tree(
-        r#"deploy_svc :: service(interval) {
+        r#"import "core"; import "core:schedule"
+deploy_svc :: service(interval) {
   every 1h
 
   icon "🈶"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -6041,7 +6056,7 @@ cafe_nee_sync :: service(interval) {
 
   icon "☕"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -6049,7 +6064,7 @@ cafe_nee_sync :: service(interval) {
 a_very_long_service_name_that_fills_the_row :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -6154,12 +6169,13 @@ a_very_long_service_name_that_fills_the_row :: service(interval) {
 #[test]
 fn top_keeps_the_selection_bar_on_a_connected_drain() {
     let dir = dir_with_tree(
-        r#"deploy_svc :: service(interval) {
+        r#"import "core"; import "core:schedule"
+deploy_svc :: service(interval) {
   every 100ms
 
   icon "🈶"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -6169,7 +6185,7 @@ cafe_nee_sync_service :: service(interval) {
 
   icon "☕"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -6400,8 +6416,9 @@ fn top_trigger_key_runs_a_none_service_once() {
         "",
         &[(
             "grp",
-            r#"svc :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+svc :: service(manual) {
+  on_run(run: core.Run) {
     $ echo ran >> runs.log
   }
 }
@@ -6475,14 +6492,15 @@ fn top_group_t_confirms_then_runs_every_member() {
         "",
         &[(
             "grp",
-            r#"svc_one :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+svc_one :: service(manual) {
+  on_run(run: core.Run) {
     $ echo ran >> svc_one.log
   }
 }
 
 svc_two :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo ran >> svc_two.log
   }
 }
@@ -6575,8 +6593,9 @@ fn top_force_stops_a_wedged_service_and_reclaims_it_on_the_join() {
         "",
         &[(
             "grp",
-            r#"wedged :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+wedged :: service(manual) {
+  on_run(run: core.Run) {
     $ cat wedge.fifo
   }
 }
@@ -6753,13 +6772,14 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
     // A wide CJK icon on the base, so "the copy carries its base's metadata" is proved
     // against a glyph the default 🔹 could never be mistaken for.
     let dir = dir_with_tree(
-        r#"bosse :: service(interval) {
+        r#"import "core"; import "core:schedule"
+bosse :: service(interval) {
   every 200ms
 
   instances auto
   icon      "🈶"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 3
   }
 }
@@ -6767,7 +6787,7 @@ fn top_gains_and_loses_a_pool_copys_card_live() {
 zulu :: service(interval) {
   every 9m
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -7340,14 +7360,15 @@ fn top_open_peek_renders_a_ran_nodes_activity_in_band() {
         "",
         &[(
             "grp",
-            r#"pulse :: proc() {
+            r#"import "core"; import "core:schedule"
+pulse :: proc() {
   $ echo peek-node-abc
 }
 
 svc :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     pulse()
   }
 }
@@ -7399,7 +7420,8 @@ fn top_open_peek_descends_into_a_finished_containers_leaves() {
         "",
         &[(
             "grp",
-            r#"inner :: proc() {
+            r#"import "core"; import "core:schedule"
+inner :: proc() {
   $ echo tool-alpha
   $ echo tool-bravo
   $ echo tool-charlie
@@ -7415,7 +7437,7 @@ outer :: proc() {
 svc :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     outer()
   }
 }
@@ -7475,7 +7497,8 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
         "",
         &[(
             "grp",
-            r#"deep :: proc() {
+            r#"import "core"; import "core:schedule"
+deep :: proc() {
   $ echo tool-alpha
   $ echo tool-bravo
   $ echo tool-charlie
@@ -7485,7 +7508,7 @@ fn top_open_peek_holds_the_last_content_run_across_childless_ones() {
 svc :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f ran.marker").ok {
       deep()
     }
@@ -7567,14 +7590,15 @@ fn top_tree_view_opens_and_renders_the_run_tree() {
         "",
         &[(
             "grp",
-            r#"greet :: proc() {
+            r#"import "core"; import "core:schedule"
+greet :: proc() {
   $ false
 }
 
 svc :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     greet()
   }
 }
@@ -7635,14 +7659,15 @@ fn top_tree_view_renders_a_silent_command_as_zero_lines() {
         "",
         &[(
             "grp",
-            r#"silent :: proc() {
+            r#"import "core"; import "core:schedule"
+silent :: proc() {
   $ true
 }
 
 svc :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     silent()
   }
 }
@@ -7690,10 +7715,11 @@ fn top_reattach_mid_drain_still_reads_quitting() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -7763,12 +7789,13 @@ fn top_reattach_mid_drain_still_reads_quitting() {
 #[test]
 fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
     let dir = dir_with_tree(
-        r#"staubchen_north :: service(interval) {
+        r#"import "core"; import "core:schedule"
+staubchen_north :: service(interval) {
   // In package main ⇒ top-level, so the drained service is on the grid the
   // moment either client attaches.
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -7877,12 +7904,13 @@ fn top_drain_header_counts_the_drain_not_the_daemon_uptime() {
 #[test]
 fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
     let dir = dir_with_tree(
-        r#"staubchen_north :: service(interval) {
+        r#"import "core"; import "core:schedule"
+staubchen_north :: service(interval) {
   // In package main ⇒ top-level (no group header to collapse over it), so the
   // drained service's badge row is on the grid the moment the client attaches.
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -8000,12 +8028,13 @@ fn top_drain_header_paints_the_whole_segment_in_the_stopping_hue() {
 #[test]
 fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     let dir = dir_with_tree(
-        r#"staubchen_north :: service(interval) {
+        r#"import "core"; import "core:schedule"
+staubchen_north :: service(interval) {
   // In package main ⇒ top-level, so the cursor lands on the service row (not a
   // collapsed group header) and the footer under test is the service-row one.
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch drain.sentinel; sleep 300
   }
 }
@@ -8172,10 +8201,11 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
         "",
         &[(
             "grp",
-            r#"worker :: service(interval) {
+            r#"import "core"; import "core:daemon"; import "core:schedule"
+worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f worker.running").ok {
       $ touch worker.running
       $ until [ -f RELEASE ]; do sleep 0.05; done
@@ -8186,7 +8216,7 @@ fn top_stop_from_another_services_dsl_waits_for_the_run() {
 stopper :: service(interval) {
   every 150ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f stopper.started").ok {
       $ touch stopper.started
       $ until [ -f worker.running ]; do sleep 0.05; done
@@ -8277,10 +8307,11 @@ fn top_operator_x_stop_shows_stopping_then_settles_stopped() {
         "",
         &[(
             "grp",
-            r#"worker :: service(interval) {
+            r#"import "core"; import "core:schedule"
+worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f worker.running").ok {
       $ touch worker.running
       $ until [ -f RELEASE ]; do sleep 0.05; done
@@ -8344,13 +8375,14 @@ fn top_operator_r_restart_reads_stopping_then_starting_across_a_reattach() {
         "",
         &[(
             "grp",
-            r#"worker :: service(interval) {
+            r#"import "core"; import "core:schedule"
+worker :: service(interval) {
   every 100ms
 
   on_start() {
     $ while [ -f HOLD_INIT ]; do sleep 0.05; done
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f worker.running").ok {
       $ touch worker.running
       $ until [ -f RELEASE ]; do sleep 0.05; done
@@ -8460,8 +8492,9 @@ fn top_a_reattached_client_force_stops_a_restart_it_did_not_start() {
         "",
         &[(
             "grp",
-            r#"wedged :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+wedged :: service(manual) {
+  on_run(run: core.Run) {
     $ cat wedge.fifo
   }
 }
@@ -8576,7 +8609,8 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 1h
 
   autostart false
@@ -8585,7 +8619,7 @@ fn top_operator_s_start_holds_starting_through_init_across_a_reattach() {
     $ until [ -f RELEASE ]; do sleep 0.05; done
     $ test ! -f FAIL
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -8735,8 +8769,9 @@ fn top_reads_the_daemons_run_history_after_a_restart() {
         "",
         &[(
             "grp",
-            r#"svc :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+svc :: service(manual) {
+  on_run(run: core.Run) {
     $ sleep 1; test ! -f FAIL
   }
 }
@@ -8925,13 +8960,14 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
         "",
         &[(
             "grp",
-            r#"watcher :: service(fswatch) {
+            r#"import "core"; import "core:fswatch"
+watcher :: service(fswatch) {
   paths    [ "watched" ]
   events   [ modify ]
   match    [ "**/*.md" ]
   debounce 50ms
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     $ true
   }
 }
@@ -8978,13 +9014,14 @@ fn top_info_view_lays_out_the_structured_trigger_block() {
 
 /// The shared-lane fixture of the two `ops.heavy` tests below, package main's half: `b` joins
 /// the lane qualified as `queue ops.heavy` at `priority high`, and `loner` joins no lane.
-const QUEUE_MAIN: &str = r#"b :: service(interval) {
+const QUEUE_MAIN: &str = r#"import "core"; import "core:schedule"
+b :: service(interval) {
   every 1h
 
   queue    ops.heavy
   priority high
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -8992,7 +9029,7 @@ const QUEUE_MAIN: &str = r#"b :: service(interval) {
 loner :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -9000,14 +9037,15 @@ loner :: service(interval) {
 
 /// …and package `ops`'s half: the `heavy` lane, joined by `a` with the bare in-package
 /// spelling `queue heavy` at the default level.
-const QUEUE_OPS: &str = r#"heavy :: queue
+const QUEUE_OPS: &str = r#"import "core"; import "core:schedule"
+heavy :: queue
 
 a :: service(interval) {
   every 1h
 
   queue heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -9108,8 +9146,9 @@ fn top_info_view_shows_the_in_flight_run_not_none() {
         "",
         &[(
             "grp",
-            r#"svc :: service(manual) {
-  on_run(run: afkd.Run) {
+            r#"import "core"; import "core:schedule"
+svc :: service(manual) {
+  on_run(run: core.Run) {
     $ sleep 2
   }
 }
@@ -9187,12 +9226,13 @@ fn top_late_attach_shows_the_true_state_dwell() {
         "",
         &[(
             "grp",
-            r#"svc :: service(interval) {
+            r#"import "core"; import "core:schedule"
+svc :: service(interval) {
   every 1h
 
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -9281,7 +9321,8 @@ fn top_folds_a_run_tree_from_the_wire() {
         "",
         &[(
             "grp",
-            r#"wf :: proc() {
+            r#"import "core"; import "core:schedule"
+wf :: proc() {
   $ true
   $ true
 }
@@ -9289,7 +9330,7 @@ fn top_folds_a_run_tree_from_the_wire() {
 svc :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     wf()
   }
 }
@@ -9408,10 +9449,11 @@ fn top_snapshot_carries_a_next_run_for_an_armed_interval_but_not_a_parked_one() 
         "",
         &[(
             "grp",
-            r#"armed :: service(interval) {
+            r#"import "core"; import "core:schedule"
+armed :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -9421,7 +9463,7 @@ parked :: service(interval) {
 
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -9547,7 +9589,8 @@ fn top_tree_view_renders_the_metadata_rail_with_a_cost() {
         "",
         &[(
             "grp",
-            r#"poster :: agent(claude) { }
+            r#"import "core"; import "core:schedule"
+poster :: agent(claude) { }
 
 wf :: proc() {
   poster <- "go"
@@ -9556,7 +9599,7 @@ wf :: proc() {
 svc :: service(interval) {
   every 300ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     wf()
   }
 }
@@ -9630,7 +9673,8 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
         "",
         &[(
             "grp",
-            r#"pulse :: proc() {
+            r#"import "core"; import "core:schedule"
+pulse :: proc() {
   $ c=$(cat tick.count 2>/dev/null || echo 0); echo $((c+1)) > tick.count
   $ echo tick-one
   if sh("test $(( $(cat tick.count) % 2 )) -eq 0").ok {
@@ -9641,7 +9685,7 @@ fn top_a_growing_peek_never_moves_the_cursor_off_its_service() {
 alpha :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     pulse()
   }
 }
@@ -9649,7 +9693,7 @@ alpha :: service(interval) {
 beta :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -9743,10 +9787,11 @@ beta :: service(interval) {
 #[test]
 fn top_b_lenses_the_board_to_the_busy_services() {
     let dir = dir_with_tree(
-        r#"slow :: service(interval) {
+        r#"import "core"; import "core:schedule"
+slow :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 6
   }
 }
@@ -9754,7 +9799,7 @@ fn top_b_lenses_the_board_to_the_busy_services() {
 quiet :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -9871,7 +9916,7 @@ fn top_b_lenses_away_a_queued_and_a_checking_poller() {
     std::fs::write(
         daemon_afkd(dir.path()),
         format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
 import "@local/inbox"
 
@@ -9882,7 +9927,7 @@ holder :: service(interval) {{
 
   queue heavy
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ sleep 8
   }}
 }}
@@ -9894,7 +9939,7 @@ waiter :: service(inbox) {{
   work_dir "{root}"
   queue    heavy
 
-  on_run(run: afkd.Run, item: inbox.Item) {{
+  on_run(run: core.Run, item: inbox.Item) {{
     $ true
   }}
 }}
@@ -9905,7 +9950,7 @@ alarm :: service(interval) {{
   on_start() {{
     $ test -f never-written
   }}
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ true
   }}
 }}

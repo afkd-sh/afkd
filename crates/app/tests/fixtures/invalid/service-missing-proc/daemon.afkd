@@ -2,7 +2,10 @@
 // (`nightly_deploy`), so the fault carries a did-you-mean candidate.
 //@ expect: err
 //@ message: unknown name "nightly_depoly"
-//@ span: 17:5-17:19
+//@ span: 20:5-20:19
+
+import "core"
+import "core:schedule"
 
 nightly_deploy :: proc() {
   $ ./deploy.sh --nightly
@@ -13,7 +16,7 @@ acme :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     nightly_depoly()
   }
 }

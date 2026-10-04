@@ -10,6 +10,9 @@
 // `t` is not limited to `manual` services (it runs any idle service now), but a
 // `manual` service is the only one for which running it by hand is the ONLY way.
 
+import "core"
+import "core:schedule"
+
 // The agent the service below sends to. Minimal, so this file validates on its own.
 maintainer :: agent(claude) {
   model "sonnet"
@@ -18,7 +21,7 @@ maintainer :: agent(claude) {
 reindex_search :: service(manual) {
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     maintainer <- "Rebuild the search index from scratch and report the new document count."
   }
 }

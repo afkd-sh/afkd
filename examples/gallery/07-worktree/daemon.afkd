@@ -9,6 +9,10 @@
 // `sh("<cmd>")` runs the shell command, and reading its `.ok` takes the branch on
 // exit 0 without failing the run when the command fails.
 
+import "core"
+import "core:git"
+import "core:schedule"
+
 // The agent the service below sends to. Minimal, so this file validates on its own.
 fixer :: agent(claude) {
   timeout         30m
@@ -21,7 +25,7 @@ fix_flaky :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     with git.worktree("origin/main") {
       for _ in 0..<3 {
         fixer <- "Make `cargo test` pass. Keep changes minimal."

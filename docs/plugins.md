@@ -426,7 +426,8 @@ A `type` is one of:
 
 A value's, a reply field's and a handle field's `type` takes the same grammar without
 `enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome` or a handle
-type's name. A `default` must be a value of its type, and a key with one is never
+type's name: the manifest's own spelling of what a config writes `core.Run` and
+`core.Outcome`. A `default` must be a value of its type, and a key with one is never
 `required`.
 
 **Parameters** follow a proc's (lang-v2 §8.1). `named_only = true` is the declaration's
@@ -749,6 +750,8 @@ executable, and the operator's config is an ordinary service that imports it:
 
 <!-- example: trigger-config -->
 ```conf
+import "core"
+import "core:env"
 import "@local/inbox"
 
 intake :: service(inbox) {
@@ -756,11 +759,11 @@ intake :: service(inbox) {
   dir           "#{env.HOME}/inbox/queue"
   poll_interval 5s
 
-  on_run(run: afkd.Run, item: inbox.Item) {
+  on_run(run: core.Run, item: inbox.Item) {
     $ cp $AFKD_SCRATCH_DIR/task.md ./handled-$INBOX_ITEM
   }
 
-  on_done(run: afkd.Run, item: inbox.Item, outcome: afkd.Outcome) {
+  on_done(run: core.Run, item: inbox.Item, outcome: core.Outcome) {
     inbox.archive(item)
     inbox.note("#{item.id} handled in #{run.id}: #{item.title}", labels=[ "triaged" ])
   }
@@ -926,6 +929,9 @@ its `text` and the `words` your manifest declares:
 
 <!-- example: worker-config -->
 ```conf
+import "core"
+import "core:env"
+import "core:schedule"
 import "@local/echoer"
 
 reviewer :: agent(echoer) {
@@ -936,7 +942,7 @@ nightly :: service(interval) {
   work_dir "#{env.HOME}/repo"
   every    1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     review := reviewer <- "review the デプロイ notes"
     if !review.ok {
       fail "the review did not finish: #{review.error}"
@@ -1060,13 +1066,16 @@ its slots, `on_run` included — here a nightly digest with no item to act on:
 
 <!-- example: command-config -->
 ```conf
+import "core"
+import "core:env"
+import "core:schedule"
 import "@local/inbox"
 
 digest :: service(interval) {
   work_dir "#{env.HOME}/inbox/queue"
   every    1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     inbox.note("digest ran in #{run.id}", labels=[ "digest" ])
   }
 }

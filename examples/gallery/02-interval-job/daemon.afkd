@@ -8,12 +8,15 @@
 // `every` takes a duration (`30s`, `15m`, `1h`, ...), and the first run starts one
 // period after the service starts.
 
+import "core"
+import "core:schedule"
+
 periodic_cleanup :: service(interval) {
   every 1h
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/cleanup.sh
   }
 }

@@ -16,7 +16,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **trigger** | What causes runs: an interval, a wall-clock schedule, a file watch, a `webhook`, `manual`, or a tracker plugin's poll. Its kind is the argument of `service(...)`, and a service has exactly one. | "trigger" as a verb |
 | **run** (noun) | One execution of a service's `on_run`, with its own scratch dir, `run.log` and run tree. | "fire" as a noun |
 | **run** (verb) | What a trigger does to a service; also `daemon.run(...)` in code, `afkd run` on the command line and the dashboard's "run now". | "fire", "force-fire" |
-| **run id** | A run's identifier: its directory name under `runs/<service>/`, the `id` of the `afkd.Run` a run slot receives, and the `RUN` column of `afkd runs`. | "stamp", "run name" |
+| **run id** | A run's identifier: its directory name under `runs/<service>/`, the `id` of the `core.Run` a run slot receives, and the `RUN` column of `afkd runs`. | "stamp", "run name" |
 | **start**, **stop** | A service being armed or parked: `s` / `x` in `afkd top`, `afkd start` / `afkd stop`, `daemon.start(...)` / `daemon.stop(...)`. | "arm" in user-facing text |
 | **`on_start`**, **`on_run`**, **`on_stop`** | A service's lifecycle slots: code run once when it starts, once per run, and once when it stops. | `init`, `cleanup`, the v1 `run` body |
 | **hook** | A trigger kind's own `on_*` slot, such as a tracker's `on_claim` or `on_done`. | — |
@@ -32,7 +32,7 @@ names the words a term replaced: they do not appear in new text or new code.
 | **send** | Running an agent once with a prompt: `builder <- "…"`. | `run_agent` |
 | **name** | A definition's identity. **Case-sensitive**: a reference matches the declared spelling exactly, and two names in one scope that differ only in case are an error. Every declared name is written in its case — `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else. Its identity is `pkg.name`, or plain `name` in `package main`, and that one spelling is also its run directory and worktree branch segment. | `ns::name` |
 | **seam** | An internal architectural boundary the core defines and vendors or front-ends plug into: the `Worker` trait, `Reporter`, `ServiceControl`, `LogSink`, `WallClock`/`FsWatch`. | — |
-| **daemon** | The headless supervisor process (`afkd [PATH]`) — a server, or a systemd unit. Also the std namespace code acts on it through: `daemon.reload()`. | — |
+| **daemon** | The headless supervisor process (`afkd [PATH]`) — a server, or a systemd unit. Also the std package code acts on it through, `import "core:daemon"`: `daemon.reload()`. | — |
 | **client** | A process that attaches to a daemon (`afkd top`). | — |
 | **attach** | Connecting a client to a daemon, over the local socket or a configured TCP endpoint. | — |
 

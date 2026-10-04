@@ -1,7 +1,7 @@
 //! The signatures of lang-v2 §14: the prelude and the std namespaces' functions, as the
 //! checker binds calls against them.
 //!
-//! A std function is *fallible* (§7.9) when it returns a `Process_Result` or a package's
+//! A std function is *fallible* (§7.9) when it returns a `core.Process_Result` or a package's
 //! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
 //! type rather than kept here. One function, `fs.read`, hands its failure back as a second
 //! value instead (`error_value`); where one value is expected it gives its first, and a

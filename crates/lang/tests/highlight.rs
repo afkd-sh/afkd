@@ -60,7 +60,7 @@ builder :: agent(claude) {
 nightly :: service(kanban.board) {
   every 30m to 45m
   queue heavy
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     reply := builder <- `
       Build #{run.id} — 日本語 ✓ and say "#{fs.read("notes.md") ?? "none"}"
       `
@@ -111,7 +111,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("to", 1, Structure),
         ("queue", 0, Structure),
         ("on_run", 0, Plain),
-        ("afkd", 1, Identity),
+        ("core", 0, Identity),
         ("Run", 0, Identity),
         (":=", 0, Structure),
         ("<-", 0, Structure),
@@ -173,7 +173,7 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 fn a_dollar_value_paints_as_a_dollar_line() {
     // After `:=`, `=` and `return` the `$` is structure and the rest of the line the
     // shell's, a `//`, `}` and continuation included; the interpolation is deferred.
-    let src = "f :: proc() -> Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
+    let src = "f :: proc() -> core.Process_Result {\n  status := $ git status // 日本 }\n  _ = $ docker stop #{name}\n  return $ cargo test \\\n    --workspace\n}\n";
     for (needle, nth, role) in [
         ("$", 0, Role::Structure),
         (" git status // 日本 }", 0, Role::Deferred),

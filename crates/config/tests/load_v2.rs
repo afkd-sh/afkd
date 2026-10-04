@@ -41,9 +41,9 @@ fn load(files: &[(&str, &str)]) -> (tempfile::TempDir, LoadOutcome) {
 }
 
 const MAIN: &str =
-    "\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo 日本\n  }\n}\n";
+    "import \"core\"; import \"core:schedule\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 日本\n  }\n}\n";
 const TOOLS: &str =
-    "\n\nbeat :: service(interval) {\n  every 1h\n  on_run(run: afkd.Run) {\n    $ echo beat\n  }\n}\n";
+    "import \"core\"; import \"core:schedule\"\n\nbeat :: service(interval) {\n  every 1h\n  on_run(run: core.Run) {\n    $ echo beat\n  }\n}\n";
 
 #[test]
 fn a_clean_tree_lowers_and_lists_main_first() {
@@ -83,15 +83,15 @@ fn a_nested_package_lowers_under_its_last_segment() {
     let (dir, outcome) = load(&[
         (
             "daemon.afkd",
-            "import \"shared\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo 監視\n  }\n}\n",
+            "import \"shared\"; import \"core\"; import \"core:schedule\"\nimport \"clients/acme\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo 監視\n  }\n}\n",
         ),
         (
             "shared/queues.afkd",
-            "x :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ echo shared\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nx :: service(manual) {\n  on_run(run: core.Run) {\n    $ echo shared\n  }\n}\n",
         ),
         (
             "clients/acme/請求.afkd",
-            "y :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run(run: afkd.Run) {\n    $ echo acme\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\ny :: service(interval) {\n  every 1h\n  description \"Acme — 請求書の送付\"\n  on_run(run: core.Run) {\n    $ echo acme\n  }\n}\n",
         ),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
@@ -155,11 +155,11 @@ fn every_error_comes_back_in_file_order() {
     let (dir, outcome) = load(&[
         (
             "daemon.afkd",
-            "\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run(run: afkd.Run) {\n    n := 1 + \"x\"\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\nimport \"tools\"\n\nhello :: service(manual) {\n  on_run(run: core.Run) {\n    n := 1 + \"x\"\n  }\n}\n",
         ),
         (
             "tools/tools.afkd",
-            "\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: afkd.Run) {\n    $ echo beat\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\nbeat :: service(interval) {\n  evrey 1h\n  on_run(run: core.Run) {\n    $ echo beat\n  }\n}\n",
         ),
     ]);
     assert!(outcome.config.is_none());
@@ -198,7 +198,7 @@ fn a_lowering_error_renders_in_the_18_1_shape() {
     // it still comes back with its file's source line and carets.
     let (dir, outcome) = load(&[(
         "daemon.afkd",
-        "\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+        "import \"core\"; import \"core:schedule\"\n\nhello :: service(manual) {\n  description \"keep @{run:name} ✓ literal\"\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
     )]);
     assert!(outcome.config.is_none());
     let [finding] = outcome.errors.as_slice() else {

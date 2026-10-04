@@ -5,6 +5,10 @@
 //@ services: 1
 //@ triggers: daily
 
+import "core"
+import "core:fs"
+import "core:schedule"
+
 changelog_tag :: service(daily) {
   at       [ "18:00" ]
   days     [ mon, tue, wed, thu, fri ]
@@ -12,7 +16,7 @@ changelog_tag :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/regen-changelog.sh
     if fs.is_file("CHANGELOG.unreleased") {
       $ ./scripts/tag-release.sh

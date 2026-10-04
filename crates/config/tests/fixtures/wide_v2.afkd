@@ -1,6 +1,11 @@
 // The declarative surface lang-v2 §20.2 maps, beside its v1 spelling in wide_v1.conf:
 // `tests/lower_v2.rs` lowers this and loads that, and holds the two to one model.
 
+import "core"
+import "core:fswatch"
+import "core:schedule"
+import "core:webhook"
+
 NIGHTLY_LABEL :: "nightly · 夜"
 
 heavy :: queue { slots 2 }
@@ -65,7 +70,7 @@ nightly :: service(monthly) {
   description  "Nightly rebuild · 夜間ビルド — ünïcödé"
   env          { OUT: "/srv/runs/nightly/出力", STAMP: "run-#{NIGHTLY_LABEL}", LANG: "ja_JP.UTF-8" }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make all
   }
 }
@@ -80,7 +85,7 @@ watch :: service(fswatch) {
   queue     light
   instances 3
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     $ cargo check
   }
 }
@@ -91,7 +96,7 @@ hook :: service(webhook) {
 
   instances auto
 
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+  on_run(run: core.Run, request: webhook.Request) {
     $ ./deploy.sh
   }
 }
@@ -100,13 +105,13 @@ poll :: service(interval) {
   every    2m to 3m
   catch_up true
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./poll.sh
   }
 }
 
 by_hand :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./release.sh
   }
 }

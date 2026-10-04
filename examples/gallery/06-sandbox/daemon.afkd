@@ -16,6 +16,9 @@
 // probe from (it must find a confinement backend). The probe is DERIVED from this
 // usage; there is no `needs`/`requires` keyword to declare it.
 
+import "core"
+import "core:schedule"
+
 repo_only :: sandbox {
   network    none                   // no network: maximum defense-in-depth
   read_write [ "/path/to/repo" ]    // the working tree is writable
@@ -28,7 +31,7 @@ build_release :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     with sandbox(repo_only) {
       $ cargo build --release
     }
@@ -48,7 +51,7 @@ audit_deps :: service(interval) {
     $ cargo fetch
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ cargo audit
   }
 }

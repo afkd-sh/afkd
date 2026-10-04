@@ -1,6 +1,6 @@
 //! `$` commands (lang-v2 §7.11): the raw rest of the line, `\` continuations, and
 //! interpolation, lexed without any of the language's own comment, separator or brace
-//! rules, as a statement or as the `Process_Result` value of a `:=`, `=` or
+//! rules, as a statement or as the `core.Process_Result` value of a `:=`, `=` or
 //! `return`.
 
 mod support;
@@ -185,18 +185,19 @@ fn a_dollar_value_lexes_as_the_statement_form_does() {
 fn the_cards_example_checks_clean() {
     let dir = support::config_dir(&[(
         "daemon.afkd",
-        r#"ship :: proc(name: string) -> Process_Result {
+        r#"import "core"; import "core:schedule"
+ship :: proc(name: string) -> core.Process_Result {
   status := $ git status --porcelain
   if status.stdout != "" { fail "dirty tree:\n#{status.stdout}" }
 
   branch := $ git rev-parse --verify HEAD
   branch = $ git rev-parse --abbrev-ref HEAD
   _ = $ docker stop #{name}           // run it, ignore a failure
-  return $ cargo test --workspace     // in a proc returning Process_Result
+  return $ cargo test --workspace     // in a proc returning core.Process_Result
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     r := ship("web 日本")
     $ echo #{r.code} #{r.stdout}
   }
@@ -210,14 +211,15 @@ site :: service(manual) {
 fn a_dollar_value_is_a_process_result() {
     let dir = support::config_dir(&[(
         "daemon.afkd",
-        r#"Repo :: struct { path: string }
+        r#"import "core"; import "core:schedule"
+Repo :: struct { path: string }
 
 names :: proc() -> string {
   return $ ls
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     s := "日本"
     s = $ ls
     a, b := $ ls
@@ -227,7 +229,7 @@ site :: service(manual) {
 }
 
 lint :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     return $ make lint
   }
 }
@@ -237,23 +239,23 @@ lint :: service(manual) {
         dir.path(),
         &[],
         &[],
-        r#"daemon.afkd:4:10: error: expected string, found Process_Result
+        r#"daemon.afkd:5:10: error: expected string, found core.Process_Result
   return $ ls
          ^^^^
-  note: names returns string (daemon.afkd:3)
-daemon.afkd:10:9: error: expected string, found Process_Result
+  note: names returns string (daemon.afkd:4)
+daemon.afkd:11:9: error: expected string, found core.Process_Result
     s = $ ls
         ^^^^
-  note: s is declared here (daemon.afkd:9)
-daemon.afkd:11:13: error: 2 names, but $ ls gives 1 value
+  note: s is declared here (daemon.afkd:10)
+daemon.afkd:12:13: error: 2 names, but $ ls gives 1 value
     a, b := $ ls
             ^^^^
   hint: give one name per value; _ drops one
-daemon.afkd:13:17: error: cannot interpolate a Repo
+daemon.afkd:14:17: error: cannot interpolate a Repo
     r := $ ls #{repo}
                 ^^^^
   hint: interpolate one of its fields: #{repo.<field>}
-daemon.afkd:19:12: error: a slot returns no value
+daemon.afkd:20:12: error: a slot returns no value
     return $ make lint
            ^^^^^^^^^^^
   hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`

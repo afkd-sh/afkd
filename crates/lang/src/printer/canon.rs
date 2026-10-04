@@ -30,11 +30,16 @@ use crate::ast::{
 use crate::diag::Span;
 use crate::lexer::{is_identifier, Keyword};
 
-/// Sorts the imports and settles every spelling in a package file.
+/// Sorts the imports, std packages first, then packages and plugins, each by path, and
+/// settles every spelling in a package file.
 pub(super) fn apply(file: &mut File) {
-    file.imports.sort_by(|a, b| {
-        (a.kind == ImportKind::Plugin, &a.path).cmp(&(b.kind == ImportKind::Plugin, &b.path))
-    });
+    let rank = |kind: ImportKind| match kind {
+        ImportKind::Std => 0,
+        ImportKind::Package => 1,
+        ImportKind::Plugin => 2,
+    };
+    file.imports
+        .sort_by(|a, b| (rank(a.kind), &a.path).cmp(&(rank(b.kind), &b.path)));
     let consts: HashMap<String, Expr> = file
         .items
         .iter()

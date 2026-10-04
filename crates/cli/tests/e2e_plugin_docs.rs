@@ -916,13 +916,19 @@ fn one_run_worker_config() -> String {
     let config = example("worker-config")
         .replace("every    1h", "every    200ms")
         .replace(
+            "import \"core:env\"\n",
+            "import \"core:env\"\nimport \"core:fs\"\n",
+        )
+        .replace(
             "    review := reviewer <- \"review the デプロイ notes\"",
             "    if fs.is_file(\"ran.marker\") { return }\n    \
              $ touch ran.marker\n    \
              review := reviewer <- \"review the デプロイ notes\"",
         );
     assert!(
-        config.contains("every    200ms") && config.contains("ran.marker"),
+        config.contains("every    200ms")
+            && config.contains("ran.marker")
+            && config.contains("import \"core:fs\""),
         "the worker config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config
@@ -938,13 +944,19 @@ fn one_run_digest_config() -> String {
     let config = example("command-config")
         .replace("every    1h", "every    200ms")
         .replace(
-            "  on_run(run: afkd.Run) {\n",
-            "  on_run(run: afkd.Run) {\n    \
+            "import \"core:env\"\n",
+            "import \"core:env\"\nimport \"core:fs\"\n",
+        )
+        .replace(
+            "  on_run(run: core.Run) {\n",
+            "  on_run(run: core.Run) {\n    \
              if fs.is_file(\"#{env.HOME}/ran.marker\") { return }\n    \
              $ touch \"$HOME/ran.marker\"\n",
         );
     assert!(
-        config.contains("every    200ms") && config.contains("ran.marker"),
+        config.contains("every    200ms")
+            && config.contains("ran.marker")
+            && config.contains("import \"core:fs\""),
         "the any-slot config's shape moved and this rewrite no longer applies:\n{config}"
     );
     config

@@ -168,16 +168,16 @@ fn at(haystack: &str, needle: &str) -> usize {
 /// spelled once.
 fn service(name: &str, kind: &str, settings: &str, body: &str) -> String {
     let on_run = match kind {
-        "fswatch" => "on_run(run: afkd.Run, changes: list[string])",
-        "linear" => "on_run(run: afkd.Run, issue: linear.Issue)",
-        _ => "on_run(run: afkd.Run)",
+        "fswatch" => "on_run(run: core.Run, changes: list[string])",
+        "linear" => "on_run(run: core.Run, issue: linear.Issue)",
+        _ => "on_run(run: core.Run)",
     };
     format!("{name} :: service({kind}) {{\n{settings}\n  {on_run} {{\n{body}  }}\n}}\n")
 }
 
-/// A `daemon.afkd` holding `rest`.
+/// A `daemon.afkd` holding `rest`, with the std imports `rest` uses on its first line.
 fn main(rest: &str) -> String {
-    format!("\n\n{rest}")
+    format!("{}\n\n{rest}", std_imports(rest))
 }
 
 #[test]
@@ -185,8 +185,8 @@ fn a_package_line_fails_validate() {
     // A file's directory names its package, so a `package` line is a load error, matching
     // its directory or not: a self-update to this build refuses a config that kept one.
     let dir = dir_with_config(
-        "#!/usr/bin/env afkd\n// 監視: the entry\nimport \"shared\"\n\n\
-         welcome :: service(manual) {\n  on_run(run: afkd.Run) {\n    shared.greet()\n  }\n}\n",
+        "#!/usr/bin/env afkd\n// 監視: the entry\nimport \"shared\"; import \"core\"; import \"core:schedule\"\n\n\
+         welcome :: service(manual) {\n  on_run(run: core.Run) {\n    shared.greet()\n  }\n}\n",
     );
     write_sibling(
         dir.path(),
@@ -225,7 +225,7 @@ fn a_slot_short_of_its_signature_fails_validate() {
     // A slot writes its kind's whole signature, typed: an untyped parameter and a missing
     // one are each a load error whose hint is the signature to copy, and a self-update to
     // this build refuses a config that kept the short form.
-    let short = "\n\nwatch :: service(fswatch) {\n  paths [ \"docs/設計 ノート\" ]\n  \
+    let short = "import \"core\"; import \"core:fswatch\"; import \"core:schedule\"\n\nwatch :: service(fswatch) {\n  paths [ \"docs/設計 ノート\" ]\n  \
                  on_run(run) {\n    $ echo rebuilt in #{run.id} → 本番 ✓\n    $ make docs\n  }\n}\n\n\
                  tick :: service(interval) {\n  every 1h\n  on_run() {\n    $ echo tick\n  }\n}\n";
     let dir = dir_with_config(short);
@@ -239,14 +239,14 @@ fn a_slot_short_of_its_signature_fails_validate() {
         stderr.contains(
             "daemon.afkd:5:10: error: parameter \"run\" of on_run under service(fswatch) has \
              no type\n  on_run(run) {\n         ^^^\n  \
-             hint: write on_run(run: afkd.Run, changes: list[string])\n"
+             hint: write on_run(run: core.Run, changes: list[string])\n"
         ),
         "{stderr}"
     );
     assert!(
         stderr.contains(
             "daemon.afkd:13:9: error: on_run under service(interval) is missing parameter \
-             \"run\"\n  on_run() {\n        ^^\n  hint: write on_run(run: afkd.Run)\n"
+             \"run\"\n  on_run() {\n        ^^\n  hint: write on_run(run: core.Run)\n"
         ),
         "{stderr}"
     );
@@ -256,9 +256,9 @@ fn a_slot_short_of_its_signature_fails_validate() {
     let full = short
         .replace(
             "on_run(run) {",
-            "on_run(run: afkd.Run, changes: list[string]) {",
+            "on_run(run: core.Run, changes: list[string]) {",
         )
-        .replace("on_run() {", "on_run(run: afkd.Run) {");
+        .replace("on_run() {", "on_run(run: core.Run) {");
     write_sibling(dir.path(), "daemon.afkd", &full);
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
@@ -861,17 +861,9 @@ fn a_package_tree_names_every_file_it_checked() {
         "import \"extra\"\nimport \"services/nested\"\n\n{}",
         noop("w")
     )));
-    write_sibling(
-        dir.path(),
-        "services/nested/nested.afkd",
-        &format!("\n\n{}", noop("y")),
-    );
-    write_sibling(
-        dir.path(),
-        "extra/extra.afkd",
-        &format!("\n\n{}", noop("x")),
-    );
-    write_sibling(dir.path(), ".draft.afkd", &format!("\n\n{}", noop("d")));
+    write_sibling(dir.path(), "services/nested/nested.afkd", &main(&noop("y")));
+    write_sibling(dir.path(), "extra/extra.afkd", &main(&noop("x")));
+    write_sibling(dir.path(), ".draft.afkd", &main(&noop("d")));
     write_sibling(dir.path(), "notes.md", "not a config at all\n");
 
     let (stdout, stderr, code) = validate(dir.path());
@@ -927,7 +919,7 @@ fn a_package_imported_from_two_packages_loads_once() {
     write_sibling(
         dir.path(),
         "shared/shared.afkd",
-        r#"
+        r#"import "core"; import "core:schedule"
 
 HELPER :: "/opt/helper"
 
@@ -938,7 +930,7 @@ run_helper :: proc() {
 shared_svc :: service(interval) {
   every 1h
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     run_helper()
   }
 }
@@ -968,11 +960,7 @@ fn an_unknown_import_is_never_listed_as_checked() {
         "import \"extra\"\nimport \"gone\"\n\n{}",
         noop("w")
     )));
-    write_sibling(
-        dir.path(),
-        "extra/extra.afkd",
-        &format!("\n\n{}", noop("x")),
-    );
+    write_sibling(dir.path(), "extra/extra.afkd", &main(&noop("x")));
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1), "an unknown import is an error");
     assert!(
@@ -1131,7 +1119,7 @@ fn an_empty_environment_variable_validates() {
     // Only an unset variable is absent: `NAME=""` is the value "", so `env.NAME` without
     // `??` loads.
     let dir = dir_with_config(&main(&format!(
-        "LABEL :: env.AFKD_E2E_EMPTY_LABEL\n\n{}",
+        "import \"core:env\"\nLABEL :: env.AFKD_E2E_EMPTY_LABEL\n\n{}",
         service("greet", "manual", "", "    $ echo \"[#{LABEL}] 挨拶 ✓\"\n"),
     )));
     let empty = [("AFKD_E2E_EMPTY_LABEL", "")];
@@ -1161,8 +1149,8 @@ fn an_empty_environment_variable_validates() {
             "    $ make\n",
         )
         .replace(
-            "on_run(run: afkd.Run)",
-            "on_run(run: afkd.Run, request: afkd.Webhook_Request)",
+            "on_run(run: core.Run)",
+            "on_run(run: core.Run, request: webhook.Request)",
         ),
     ));
     let out = run_subcommand_with_env(hook.path(), "validate", &empty);
@@ -1179,4 +1167,70 @@ fn an_empty_environment_variable_validates() {
         stderr.contains("warning: webhook secret is shorter than 32 characters"),
         "{stderr}"
     );
+}
+
+/// The std imports card's example (lang-v2 §3.4), as a reader would save it.
+const STD_IMPORTS_EXAMPLE: &str = r##"import "core"
+import "core:fs"
+import "core:schedule"
+
+nightly :: service(daily) {
+  at [ "02:00" ]
+
+  on_run(run: core.Run) {
+    notes := fs.read("#{run.scratch_dir}/notes.md")
+    $ echo #{notes}
+  }
+}
+"##;
+
+#[test]
+fn the_std_imports_example_validates_and_warns_once_per_missing_import() {
+    // With its imports: valid, and silent.
+    let dir = dir_with_config(STD_IMPORTS_EXAMPLE);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(!stderr.contains("warning:"), "{stderr}");
+
+    // Without them: still valid, with one warning per import it lacks, each naming it.
+    let bare: String = STD_IMPORTS_EXAMPLE
+        .lines()
+        .skip(4)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let dir = dir_with_config(&bare);
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert_eq!(stderr.matches(": warning: ").count(), 3, "{stderr}");
+    for import in ["core", "core:fs", "core:schedule"] {
+        assert!(
+            stderr.contains(&format!("add import \"{import}\" at the top of the file")),
+            "{import}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn a_package_named_fs_beside_core_fs_as_std_fs_validates() {
+    // Nothing reserves `fs`: a package of your own takes it, and the std package comes in
+    // under another name.
+    let dir = dir_with_config(
+        "import \"core\"\nimport \"core:fs\" as std_fs\nimport \"core:schedule\"\nimport \"fs\"\n\n\
+         tidy :: service(daily) {\n  at [ \"03:00\" ]\n\n  on_run(run: core.Run) {\n    \
+         fs.archive(\"#{run.scratch_dir}/ログ\")\n    \
+         text, err := std_fs.read(\"#{run.scratch_dir}/notes.md\")\n    \
+         if err != nil {\n      fail \"unreadable: #{err.message}\"\n    }\n    \
+         $ echo #{text}\n  }\n}\n",
+    );
+    write_sibling(
+        dir.path(),
+        "fs/fs.afkd",
+        "archive :: proc(path: string) {\n  $ tar czf #{path}.tgz #{path}\n}\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert!(!stderr.contains("warning:"), "{stderr}");
 }

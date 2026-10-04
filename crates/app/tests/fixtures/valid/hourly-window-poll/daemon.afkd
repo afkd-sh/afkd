@@ -4,6 +4,9 @@
 //@ services: 1
 //@ triggers: hourly
 
+import "core"
+import "core:schedule"
+
 window_poll :: service(hourly) {
   at       [ ":15", ":45" ]
   between  [ "08:00", "20:00" ]
@@ -12,7 +15,7 @@ window_poll :: service(hourly) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/check-inbox.sh
   }
 }

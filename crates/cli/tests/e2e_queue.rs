@@ -39,8 +39,8 @@ fn ops(slots: u32) -> String {
 /// boundary as the operator writes it.
 fn holder(body: &str) -> String {
     format!(
-        "import \"ops\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
-         on_run(run: afkd.Run) {{\n{body}  }}\n}}\n"
+        "import \"ops\"; import \"core\"; import \"core:schedule\"\n\nholder :: service(manual) {{\n  queue ops.heavy\n\n  \
+         on_run(run: core.Run) {{\n{body}  }}\n}}\n"
     )
 }
 
@@ -150,10 +150,11 @@ fn free_loopback_port() -> u16 {
 #[test]
 fn queue_widen_admits_the_waiting_run_and_records_the_change() {
     let (dir, daemon) = daemon_with(
-        r#"waiter :: service(manual) {
+        r#"import "core"; import "core:schedule"
+waiter :: service(manual) {
   queue ops.heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch admitted.marker
   }
 }
@@ -233,14 +234,14 @@ fn queue_widen_admits_the_waiting_run_and_records_the_change() {
 fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
     let holding = |name: &str| {
         format!(
-            "{name} :: service(manual) {{\n  queue ops.heavy\n\n  on_run(run: afkd.Run) {{\n    \
+            "{name} :: service(manual) {{\n  queue ops.heavy\n\n  on_run(run: core.Run) {{\n    \
              $ touch {name}.start\n    $ sleep 3\n    $ touch {name}.end\n  }}\n}}\n"
         )
     };
     let (dir, daemon) = daemon_with(
         &format!(
-            "{}\n{}\n{}\ndelta :: service(manual) {{\n  queue ops.heavy\n\n  \
-             on_run(run: afkd.Run) {{\n    $ touch delta.start\n  }}\n}}\n",
+            "import \"core\"; import \"core:schedule\"\n{}\n{}\n{}\ndelta :: service(manual) {{\n  queue ops.heavy\n\n  \
+             on_run(run: core.Run) {{\n    $ touch delta.start\n  }}\n}}\n",
             holding("alpha"),
             holding("beta"),
             holding("gamma"),
@@ -409,13 +410,14 @@ fn queue_reads_and_sets_across_the_operands_case() {
 #[test]
 fn queue_lists_every_lane_once_sorted_with_its_width() {
     let (dir, daemon) = daemon_with(
-        r#"build :: queue {
+        r#"import "core"; import "core:schedule"
+build :: queue {
 }
 
 waiter :: service(manual) {
   queue ops.heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -423,7 +425,7 @@ waiter :: service(manual) {
 packer :: service(manual) {
   queue build
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -458,7 +460,7 @@ fn queue_on_a_daemon_with_no_lanes_exits_one_with_a_reason() {
         "",
         &[(
             "lunchbox",
-            "develop :: service(interval) {\n  every 1h\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n"
+            "import \"core\"; import \"core:schedule\"\ndevelop :: service(interval) {\n  every 1h\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n"
                 .to_string(),
         )],
     );
@@ -969,14 +971,14 @@ fn a_daemon_booted_on_a_paused_lane_never_grants_the_first_run() {
         &[
             (
                 "lun",
-                r#"import "ops"
+                r#"import "ops"; import "core"; import "core:schedule"
 
 media_ingest :: service(interval) {
   every       1s
   queue       ops.heavy
   description "媒体 — ingest"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch ran.marker
   }
 }
@@ -1046,13 +1048,13 @@ fn a_paused_lane_drains_on_quit_and_logs_no_run_for_the_wait() {
         &[
             (
                 "lun",
-                r#"import "ops"
+                r#"import "ops"; import "core"; import "core:schedule"
 
 media_ingest :: service(manual) {
   queue       ops.heavy
   description "媒体 — ingest"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch ingest.marker
   }
 }
@@ -1060,7 +1062,7 @@ media_ingest :: service(manual) {
 sidecar :: service(manual) {
   queue ops.heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch sidecar.marker
   }
 }

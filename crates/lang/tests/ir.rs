@@ -85,7 +85,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         panic!("one proc: {:?}", program.procs);
     };
     assert_eq!(task.origin.identity, "task");
-    assert_eq!(task.origin.line, 22);
+    assert_eq!(task.origin.line, 26);
     assert_eq!(
         task.code.params,
         [Param {
@@ -153,7 +153,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         stmts[2].kind,
         StmtKind::Shell(vec![Part::Text("git commit -am 'automated change'".into())])
     );
-    assert_eq!(stmts[2].line, 31);
+    assert_eq!(stmts[2].line, 35);
 
     // The service's slot passes its run to the proc, called by identity; its settings
     // are as written.
@@ -199,7 +199,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
 #[test]
 fn a_templated_service_expands_in_key_order_with_its_binding_folded() {
     let program = ir_of(
-        r#"
+        r#"import "core"; import "core:webhook"
 
 REPOS :: { blog: "/srv/blog", api: "/srv/api" }
 
@@ -208,7 +208,7 @@ for repo, dir in REPOS {
     secret "hook-#{repo}-secret-long-enough-to-pass-the-length-check"
     listen "127.0.0.1:9000"
     work_dir dir
-    on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+    on_run(run: core.Run, request: webhook.Request) {
       $ deploy #{repo} → 本番
     }
   }
@@ -278,12 +278,12 @@ b :: agent(claude) {
     );
 
     let program = ir_of(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 m :: service(monthly) {
   day [ 1, first_mon, last ]
   at  [ "09:00" ]
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -304,7 +304,7 @@ m :: service(monthly) {
 fn only_a_bare_none_is_the_password_sentinel() {
     let daemon = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
-            "\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+            "import \"core:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         ir_of(&src, vars).daemon.expect("a daemon block").settings
     };
@@ -332,13 +332,13 @@ fn code_resolves_words_absence_and_instance_copies() {
     let installed = [provider(&root, "@test/kanban")];
     let dir = config_dir(&[(
         "daemon.afkd",
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:env"; import "core:schedule"
 
 import "@test/kanban"
 
 develop :: service(manual) {
   instances 2
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -349,11 +349,11 @@ groom :: service(kanban) {
   token     "t"
   pick_from "Discussion"
 
-  on_claim(_: afkd.Run, card: kanban.Card) {
+  on_claim(_: core.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
     kanban.move_to(card, "In Progress", at=.bottom)
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     label := env.AFKD_LABEL ?? "ラベル"
     other := env.AFKD_OTHER ?? "d"
     empty := env.AFKD_EMPTY ?? "d"
@@ -631,7 +631,7 @@ fn an_empty_variable_in_a_settings_file_is_a_value() {
 #[test]
 fn slot_parameters_are_locals_and_a_listed_scratch_dir_is_dropped() {
     let program = ir_of(
-        r##"
+        r##"import "core"; import "core:fswatch"
 
 BASE :: "/srv/ünïcödé"
 
@@ -644,7 +644,7 @@ w :: service(fswatch) {
   paths    [ "src" ]
   work_dir "#{BASE}/日本"
   sandbox  jail
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     for c in changes {
       $ echo #{run.id} #{c} → 本番
     }
@@ -742,7 +742,7 @@ b :: agent(claude) {
 #[test]
 fn a_struct_is_a_value_at_load_and_a_map_in_code() {
     let program = ir_of(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 Repo :: struct { path: string, branch: string }
 
@@ -750,7 +750,7 @@ AFKD_REPO :: Repo{ path: "/srv/日本/afkd", branch: "main" }
 
 site :: service(manual) {
   work_dir AFKD_REPO.path
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     r := Repo{ path: AFKD_REPO.path, branch: "next" }
     $ echo #{r.branch}
   }
@@ -779,14 +779,14 @@ site :: service(manual) {
 #[test]
 fn a_destructuring_and_a_discard_lower_with_none_for_each_underscore() {
     let program = ir_of(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 split :: proc(s: string) -> (string, string) {
   return s, "日本 x"
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     head, _ := split("a b")
     m := { k: "" }
     _, m.k = split(head)
@@ -876,12 +876,12 @@ fn constant_reads_fold_and_optional_reads_do_not() {
     // literal key path off a constant is its value, and every read the checker types
     // `V?` stays a read for the run, `nil` when missing.
     let program = ir_of(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     name := "shop"
     a := SITES.blog.dir
     b := SITES["web-ui"].dir
@@ -920,15 +920,15 @@ site :: service(manual) {
 #[test]
 fn a_dollar_value_lowers_to_a_shell_expression() {
     let program = ir_of(
-        r#"
+        r#"import "core"; import "core:schedule"
 
-tests :: proc() -> Process_Result {
+tests :: proc() -> core.Process_Result {
   return $ cargo test \
     --workspace
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     x := "日本 a;b"
     r := $ echo #{x} → 本番 // the shell's
     _ = $ false

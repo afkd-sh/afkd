@@ -3,12 +3,15 @@
 // Adding a service to the config is adding a file here: nothing in the lesson's
 // `daemon.afkd` names this file, and nothing has to.
 
+import "core"
+import "core:schedule"
+
 hourly_report :: service(interval) {
   every 1h
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/report.sh
   }
 }

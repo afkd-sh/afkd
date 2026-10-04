@@ -349,7 +349,7 @@ pub struct PluginSchema {
     pub actions: BTreeMap<String, CallSchema>,
     /// Its values, by name.
     pub values: BTreeMap<String, ValueType>,
-    /// What it offers to `with`, by name: each returns an `afkd.Scope` (§15.2).
+    /// What it offers to `with`, by name: each returns a `core.Scope` (§15.2).
     pub withables: BTreeMap<String, CallSchema>,
     /// Its handle types, by name (§5.9).
     pub handles: BTreeMap<String, HandleSchema>,
@@ -1870,12 +1870,12 @@ mod tests {
             }
         };
         for kind in ["interval", "daily", "hourly", "monthly", "manual"] {
-            assert_eq!(on_run(kind), "(run: afkd.Run)", "{kind}");
+            assert_eq!(on_run(kind), "(run: core.Run)", "{kind}");
         }
-        assert_eq!(on_run("fswatch"), "(run: afkd.Run, changes: list[string])");
+        assert_eq!(on_run("fswatch"), "(run: core.Run, changes: list[string])");
         assert_eq!(
             on_run("webhook"),
-            "(run: afkd.Run, request: afkd.Webhook_Request)"
+            "(run: core.Run, request: webhook.Request)"
         );
         let start = service(&trigger("daily").unwrap());
         let ValueType::Slot(sig) = &start.key("on_start").unwrap().ty else {
@@ -1895,10 +1895,10 @@ mod tests {
         };
         let pre = SlotSig::new(Timing::PreRun, hook_params(Timing::PreRun, card()));
         let post = SlotSig::new(Timing::PostRun, hook_params(Timing::PostRun, card()));
-        assert_eq!(pre.shown(), "(run: afkd.Run, item: kanban.Card)");
+        assert_eq!(pre.shown(), "(run: core.Run, item: kanban.Card)");
         assert_eq!(
             post.head("on_done"),
-            "on_done(run: afkd.Run, item: kanban.Card, outcome: afkd.Outcome)"
+            "on_done(run: core.Run, item: kanban.Card, outcome: core.Outcome)"
         );
         assert_eq!(run_params(None), [SlotParam::new("run", Type::Run)]);
     }

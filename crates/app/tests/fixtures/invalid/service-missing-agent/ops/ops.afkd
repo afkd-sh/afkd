@@ -1,3 +1,6 @@
+import "core"
+import "core:schedule"
+
 reviewer :: agent(claude) {
   model "sonnet"
 }
@@ -7,7 +10,7 @@ acme :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     coder <- "Review the diff on this branch and fix what you find."
   }
 }

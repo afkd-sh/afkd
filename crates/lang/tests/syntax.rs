@@ -59,14 +59,14 @@ jail   :: sandbox {
 open   :: sandbox
 coder  :: agent(claude) { model "opus"; effort high }
 board  :: service(kanban.pr) {
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) { task(run, pr) }
+  on_run(run: core.Run, pr: kanban.Pull_Request) { task(run, pr) }
 }
 ship   :: sandbox(jail)
 retry  :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool {
   return true
 }
 names  :: proc() -> list[string] { return [ ] }
-pick   :: proc(a: afkd.Agent, b: afkd.Agent, m: map[list[int]]) -> afkd.Agent { return b }
+pick   :: proc(a: core.Agent, b: core.Agent, m: map[list[int]]) -> core.Agent { return b }
 Target :: enum { staging, production }
 Verdict :: enum {
   ok,   // shipped
@@ -74,7 +74,7 @@ Verdict :: enum {
   no,
 }
 gate   :: proc(target: Target) -> Verdict { return .ok }
-task   :: proc(run: afkd.Run, pr: kanban.Pull_Request) { }
+task   :: proc(run: core.Run, pr: kanban.Pull_Request) { }
 for repo, hook in repos {
   hooks[repo] :: service(webhook) {
     secret hook
@@ -103,20 +103,20 @@ coder :: agent(claude)
   model "opus"
   effort high
 board :: service(kanban.pr)
-  on_run(run: afkd.Run, pr: kanban.Pull_Request)
+  on_run(run: core.Run, pr: kanban.Pull_Request)
     task(run, pr)
 ship :: sandbox(jail)
 retry :: proc(cmd: string, tries := 3, ~pause: duration = 5s, ~into: string) -> bool
   return true
 names :: proc() -> list[string]
   return []
-pick :: proc(a: afkd.Agent, b: afkd.Agent, m: map[list[int]]) -> afkd.Agent
+pick :: proc(a: core.Agent, b: core.Agent, m: map[list[int]]) -> core.Agent
   return b
 Target :: enum { staging, production }
 Verdict :: enum { ok, no }
 gate :: proc(target: Target) -> Verdict
   return .ok
-task :: proc(run: afkd.Run, pr: kanban.Pull_Request)
+task :: proc(run: core.Run, pr: kanban.Pull_Request)
 for repo, hook in repos
   hooks[repo] :: service(webhook)
     secret hook
@@ -154,7 +154,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   }
   extra { paths [ "/x" ] + TRUST }
   unset { }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
@@ -180,7 +180,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   extra {body}
     paths (["/x"] + TRUST)
   unset {code}
-  on_run(run: afkd.Run)
+  on_run(run: core.Run)
     $ make
 "##,
     );
@@ -196,10 +196,10 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
   on_claim(run, card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=.top)
   }
-  on_done(_, card, outcome: afkd.Outcome) { kanban.comment(card, "#{outcome.duration}") }
+  on_done(_, card, outcome: core.Outcome) { kanban.comment(card, "#{outcome.duration}") }
   on_run() { }
   on_fail(
-    run: afkd.Run,
+    run: core.Run,
     card,
     outcome,
   ) {
@@ -208,21 +208,21 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
   timeout (1m)
   env ({ A: "b" })
 }
-t :: proc(run: afkd.Run, request: afkd.Webhook_Request) -> list[kanban.Card] { fail }
+t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card] { fail }
 "##;
     assert_tree(
         src,
         r##"s :: service(kanban)
   on_claim(run, card: kanban.Card)
     kanban.move_to(card, "進行中 🚧", at=.top)
-  on_done(_, card, outcome: afkd.Outcome)
+  on_done(_, card, outcome: core.Outcome)
     kanban.comment(card, "#{outcome.duration}")
   on_run()
-  on_fail(run: afkd.Run, card, outcome)
+  on_fail(run: core.Run, card, outcome)
     $ echo #{run.id}
   timeout (1m)
   env ({A: "b"})
-t :: proc(run: afkd.Run, request: afkd.Webhook_Request) -> list[kanban.Card]
+t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card]
   fail
 "##,
     );

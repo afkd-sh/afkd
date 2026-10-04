@@ -180,7 +180,7 @@ impl PluginCalls for NoPluginCalls {
 }
 
 /// What a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8),
-/// an `afkd.Outcome`'s facts: the hook's verdict, and the attempt that decided it, as
+/// a `core.Outcome`'s facts: the hook's verdict, and the attempt that decided it, as
 /// [`RunFacts::post_run`](crate::step::RunFacts::post_run) takes them. Cost and turns are
 /// not among them: they live on the replies of the sends that spent them.
 #[derive(Debug, Clone, PartialEq, Eq)]

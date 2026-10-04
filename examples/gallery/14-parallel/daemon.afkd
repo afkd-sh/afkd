@@ -8,12 +8,15 @@
 // Each branch is an `sh("...", timeout=...)` so one hung check cannot stall the join:
 // `timeout` bounds the command and fails it if it overruns.
 
+import "core"
+import "core:schedule"
+
 pre_merge_checks :: service(interval) {
   every 15m
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     parallel {
       sh("cargo test", timeout=10m)
       sh("cargo clippy", timeout=5m)

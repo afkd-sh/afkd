@@ -16,14 +16,14 @@ use std::time::Duration;
 use common::*;
 
 /// `body` as a whole entry file of `package main`, importing each of `imports` first — the shape
-/// every entry file below takes.
+/// every entry file below takes — and the std packages `body` uses, on its first line.
 fn main_package(imports: &[&str], body: &str) -> String {
     let imports: String = imports
         .iter()
         .map(|import| format!("import \"{import}\"\n"))
         .collect();
     let gap = if imports.is_empty() { "" } else { "\n" };
-    format!("\n\n{imports}{gap}{body}")
+    format!("{}\n\n{imports}{gap}{body}", std_imports(body))
 }
 
 /// A guarded interval service named `name` that touches `<name>.marker` exactly once.
@@ -32,7 +32,7 @@ fn guarded_service(name: &str) -> String {
         r#"{name} :: service(interval) {{
   every 100ms
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f {name}.marker").ok {{
       $ touch {name}.marker
     }}
@@ -52,7 +52,7 @@ fn counting_service(name: &str, file: &str) -> String {
         r#"{name} :: service(interval) {{
   every 100ms
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ echo ran >> {file}
   }}
 }}
@@ -175,7 +175,8 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
     // one-second tick reliably finds the pool full.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"bosse :: service(interval) {
+        r#"import "core"; import "core:schedule"
+bosse :: service(interval) {
   instances auto
   every 100ms
 
@@ -183,7 +184,7 @@ fn an_instances_auto_pool_grows_a_real_copy_and_stops_at_the_ceiling() {
     $ touch init-$AFKD_INSTANCE.marker
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ sleep 3
   }
 }
@@ -279,13 +280,14 @@ fn an_auto_pool_of_pollers_ramps_at_init_speed_not_at_the_poll_interval() {
         &main_package(
             &["@local/inbox"],
             &format!(
-                r#"bosse :: service(inbox) {{
+                r#"import "core"
+bosse :: service(inbox) {{
   instances     auto
   work_dir      "{root}"
   dir           "{inbox}"
   poll_interval 5m
 
-  on_run(run: afkd.Run, item: inbox.Item) {{
+  on_run(run: core.Run, item: inbox.Item) {{
     $ sleep 8
   }}
 }}
@@ -459,7 +461,7 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     write_sibling(
         dir.path(),
         "lun/lun.afkd",
-        &format!("\n\n{}", counting_service("refine", "refine.count")),
+        &package_file(&counting_service("refine", "refine.count")),
     );
     let child = spawn_headless(dir.path(), &[]);
 
@@ -478,7 +480,7 @@ fn sighup_rename_leaves_exactly_one_live_instance() {
     write_sibling(
         dir.path(),
         "lun/lun.afkd",
-        &format!("\n\n{}", counting_service("discuss", "discuss.count")),
+        &package_file(&counting_service("discuss", "discuss.count")),
     );
     signal_child(&child, libc::SIGHUP);
     let added = wait_for_parked_add(dir.path(), "lun.discuss");
@@ -529,10 +531,11 @@ fn a_daemon_reload_call_reloads_the_config_on_the_next_run() {
     // `a`'s guarded body: touch its marker, swap in the two-service config, then reload —
     // once. Identical across both configs, so the reload adopts `a` unchanged and only
     // adds `b` (and `a`'s guard keeps it from re-editing after the swap).
-    let editing_a = r#"a :: service(interval) {
+    let editing_a = r#"import "core"; import "core:daemon"; import "core:schedule"
+a :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f a.marker").ok {
       $ touch a.marker
       $ cp next.afkd .config/afkd/daemon.afkd
@@ -717,7 +720,7 @@ fn a_reload_applies_to_a_stopped_and_a_crashed_service() {
   every     100ms
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f b.v1").ok {
       $ touch b.v1
     }
@@ -733,7 +736,7 @@ c :: service(interval) {
     $ false
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f c.v1").ok {
       $ touch c.v1
     }
@@ -753,7 +756,7 @@ c :: service(interval) {
   every     100ms
   autostart false
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f b.v2").ok {
       $ touch b.v2
     }
@@ -768,7 +771,7 @@ c :: service(interval) {
     $ touch c.init2
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f c.v2").ok {
       $ touch c.v2
     }
@@ -931,7 +934,7 @@ fn a_cosmetic_reload_recolours_the_card_without_restarting_the_service() {
   {icon_line}
   every {every}
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ echo ran >> {runs}
   }}
 }}
@@ -1117,10 +1120,10 @@ fn a_run_on_a_staged_running_service_runs_its_live_recipe() {
     let runs = "discuss.runs";
     let ops = |generation: &str| {
         format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
 discuss :: service(manual) {{
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ echo {generation} >> {runs}
   }}
 }}
@@ -1314,7 +1317,8 @@ fn runs_dir_fixture(base: &std::path::Path) -> String {
     main_package(
         &[],
         &format!(
-            r#"daemon {{
+            r#"import "core"; import "core:schedule"
+daemon {{
   runs_dir "{}"
 }}
 
@@ -1323,7 +1327,7 @@ b :: service(interval) {{
   every     100ms
   autostart false
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ echo ran >> b.runs
   }}
 }}
@@ -1519,12 +1523,13 @@ fn a_run_agent_streams_its_output_to_run_log_not_the_daemon_console() {
     // lands complete in `run.log` and never reaches the piped (daemon) console.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"fixer :: agent(claude) {}
+        r#"import "core"; import "core:schedule"
+fixer :: agent(claude) {}
 
 demo :: service(interval) {
   every 150ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     fixer <- "fix the bug"
     $ touch ran.marker
   }
@@ -1663,11 +1668,12 @@ fn afkd_status_reports_liveness_and_per_service_state() {
 fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     let config = main_package(
         &["ops"],
-        r#"waiter :: service(interval) {
+        r#"import "core"; import "core:schedule"
+waiter :: service(interval) {
   every 100ms
   queue ops.heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch waiter.ran; if [ -f holder.begin ] && [ ! -f holder.end ]; then echo overlap >> overlap.log; fi
   }
 }
@@ -1677,7 +1683,7 @@ fn two_services_on_one_queue_take_turns_and_the_waiter_reads_queued() {
     write_sibling(
         dir.path(),
         "ops/ops.afkd",
-        r#"
+        r#"import "core"; import "core:schedule"
 
 heavy :: queue
 
@@ -1685,7 +1691,7 @@ holder :: service(interval) {
   every 100ms
   queue heavy
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch holder.begin; sleep 1; touch holder.end
   }
 }
@@ -1777,7 +1783,7 @@ fn parked_service(name: &str) -> String {
   every     100ms
   autostart false
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f {name}.marker").ok {{
       $ touch {name}.marker
     }}
@@ -1892,10 +1898,11 @@ fn log_format_json_emits_one_json_object_per_line() {
     // stdout with ts/service/stream/message fields.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"demo :: service(interval) {
+        r#"import "core"; import "core:schedule"
+demo :: service(interval) {
   every 150ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo hello
     $ touch ran.marker
   }
@@ -1990,12 +1997,12 @@ fn a_daemon_writes_its_state_and_runs_into_the_xdg_dirs() {
     write_sibling(
         dir.path(),
         "forvaltning/forvaltning.afkd",
-        r#"
+        r#"import "core"; import "core:schedule"
 
 stada_cafe :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo 'bänke — 全角' ; touch done.marker
     }
@@ -2322,10 +2329,11 @@ fn a_headless_daemon_fans_narration_and_tagged_child_output_to_afkd_top() {
 
     let dir = dir_with_config(&main_package(
         &[],
-        r#"a :: service(interval) {
+        r#"import "core"; import "core:schedule"
+a :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo LOG-ON-THE-WIRE
   }
 }
@@ -2596,10 +2604,11 @@ fn a_daemon_quit_call_drains_and_exits_zero() {
     // run.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"r :: service(interval) {
+        r#"import "core"; import "core:daemon"; import "core:schedule"
+r :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f ran.marker").ok {
       $ touch ran.marker
       daemon.quit()
@@ -2668,10 +2677,11 @@ fn dropping_the_guard_takes_the_daemons_children_with_it() {
     // guard (no manual signals) and assert the grandchild is gone.
     let dir = dir_with_config(&main_package(
         &[],
-        r#"worker :: service(interval) {
+        r#"import "core"; import "core:schedule"
+worker :: service(interval) {
   every 200ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f started.marker").ok {
       $ touch started.marker
       $ echo $$ > child.pid; exec sleep 300

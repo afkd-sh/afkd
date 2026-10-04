@@ -19,10 +19,17 @@ check :: proc(path: string) -> (int, Problem?) {
 "#;
 
 /// Asserts that the entry file, `src` with [`CHECK`] appended, type-checks to exactly
-/// `expected`, with `HOME` set and nothing else.
+/// `expected`, with `HOME` set and nothing else. `CHECK`'s `import "core:fs"` joins
+/// `src`'s first line, its import line or a blank one, so `src` keeps its line numbers.
 #[track_caller]
 fn assert_main(src: &str, expected: &str) {
-    let src = format!("{src}{CHECK}");
+    let (first, rest) = src.split_once('\n').unwrap_or((src, ""));
+    let first = match first {
+        "" => "import \"core:fs\"".to_string(),
+        imports if imports.contains("\"core:fs\"") => imports.to_string(),
+        imports => format!("{imports}; import \"core:fs\""),
+    };
+    let src = format!("{first}\n{rest}{CHECK}");
     let dir = config_dir(&[("daemon.afkd", &src)]);
     assert_typecheck(dir.path(), &[], &[("HOME", "/home/ünï")], expected);
 }
@@ -30,7 +37,7 @@ fn assert_main(src: &str, expected: &str) {
 #[test]
 fn the_cards_example_checks_clean() {
     assert_main(
-        r##"
+        r##"import "core:env"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 
 named :: proc(name: string?, ~fallback: string? = nil) -> string {
@@ -331,7 +338,7 @@ daemon.afkd:5:18: error: nil compared with nil
 #[test]
 fn coalesce_takes_an_optional_or_an_unset_env_name() {
     assert_main(
-        r##"
+        r##"import "core:env"
 takes :: proc(s: string) {
   $ echo #{s}
 }
@@ -523,15 +530,15 @@ daemon.afkd:18:8: error: the left side of ?? is never nil
 #[test]
 fn optional_types_are_refused_where_their_type_is() {
     assert_main(
-        r##"
-bad :: proc(r: fs.Error?) -> afkd.Scope? {
+        r##"import "core"; import "core:fs"
+bad :: proc(r: fs.Error?) -> core.Scope? {
   return nil
 }
 "##,
-        r##"daemon.afkd:2:30: error: afkd.Scope cannot be a parameter or return type
-bad :: proc(r: fs.Error?) -> afkd.Scope? {
+        r##"daemon.afkd:2:30: error: core.Scope cannot be a parameter or return type
+bad :: proc(r: fs.Error?) -> core.Scope? {
                              ^^^^^^^^^^
-  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 "##,
     );
 }

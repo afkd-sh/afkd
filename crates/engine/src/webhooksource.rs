@@ -35,7 +35,7 @@ use std::collections::BTreeMap;
 
 use crate::sync::StopToken;
 
-/// The request that rang a webhook's doorbell: a v2 `on_run`'s `afkd.Webhook_Request`
+/// The request that rang a webhook's doorbell: a v2 `on_run`'s `webhook.Request`
 /// (lang-v2 §13.6). [`Default`] is the empty request an operator forced run is passed.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WebhookRequest {

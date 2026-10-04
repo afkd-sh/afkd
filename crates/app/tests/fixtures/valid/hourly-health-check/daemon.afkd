@@ -4,13 +4,16 @@
 //@ services: 1
 //@ triggers: hourly
 
+import "core"
+import "core:schedule"
+
 health_check :: service(hourly) {
   at       [ ":00" ]
   timezone "UTC"
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("./scripts/health.sh").ok {
       $ ./scripts/record-ok.sh
     }

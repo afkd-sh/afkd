@@ -56,9 +56,9 @@ fn install_skill(home: &Path, plugin: &str, skill: &str) {
 /// line 6, so a test can state the line a fault is stamped with.
 fn trigger_config(body: &str) -> String {
     format!(
-        "\n\nimport \"@local/linear\"\n\n\
+        "import \"core\"\n\nimport \"@local/linear\"\n\n\
          cards :: service(linear) {{\n{body}\n\n  \
-         on_run(run: afkd.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
+         on_run(run: core.Run, issue: linear.Issue) {{\n    $ echo #{{issue.key}}\n  }}\n}}\n"
     )
 }
 
@@ -171,8 +171,8 @@ fn a_companion_files_unknown_key_reads_exactly_like_a_services() {
     );
     let service = |settings: &str| {
         format!(
-            "\n\nimport \"@local/twin\"\n\n\
-             cards :: service(twin) {{\n{settings}\n\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+            "import \"core\"\n\nimport \"@local/twin\"\n\n\
+             cards :: service(twin) {{\n{settings}\n\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         )
     };
 
@@ -404,11 +404,11 @@ fn a_manifest_directly_inside_a_scope_is_a_named_fault_at_the_surface() {
 /// action-call cases place one call into. `hook` is the hook's whole body.
 fn hook_config(hook: &str) -> String {
     format!(
-        "\n\nimport \"@local/linear\"\n\n\
+        "import \"core\"\n\nimport \"@local/linear\"\n\n\
          coder :: agent(claude) {{}}\n\n\
          cards :: service(linear) {{\n  api_key \"lin_api_abc123\"\n  team    \"media\"\n\n  \
-         on_run(run: afkd.Run, issue: linear.Issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
-         on_done(run: afkd.Run, issue: linear.Issue, outcome: afkd.Outcome) {{\n    {hook}\n  }}\n}}\n"
+         on_run(run: core.Run, issue: linear.Issue) {{\n    coder <- \"triage #{{issue.key}}\"\n  }}\n\n  \
+         on_done(run: core.Run, issue: linear.Issue, outcome: core.Outcome) {{\n    {hook}\n  }}\n}}\n"
     )
 }
 
@@ -869,7 +869,7 @@ fn agent_config(home: &Path, imports: &[&str], agent: &str) -> String {
         .map(|import| format!("import \"{import}\"\n\n"))
         .collect();
     format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 {imports}{agent}
 
@@ -877,7 +877,7 @@ cards :: service(interval) {{
   work_dir "{root}"
   every    200ms
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f ran.marker").ok {{
       $ touch ran.marker
       bot <- ``
@@ -1135,7 +1135,7 @@ fn a_v2_plugin_worker_kinds_reply_reads_its_text_and_declared_fields() {
     let agent = "reviewer :: agent(echoer) {\n  timeout   5m\n  model     \"fast\"\n  \
                  max_words 40\n  strict    true\n}";
     let config = format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 import "@test/echoer"
 
@@ -1145,7 +1145,7 @@ cards :: service(interval) {{
   work_dir "{root}"
   every    200ms
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f ran.marker").ok {{
       $ touch ran.marker
       r := reviewer <- ``
@@ -1422,13 +1422,13 @@ fn a_config_dir_skill_shadows_the_plugins_copy() {
 /// run happened.
 fn plugin_trigger_config(home: &Path) -> String {
     format!(
-        "\n\nimport \"@local/linear\"\n\n\
+        "import \"core\"\n\nimport \"@local/linear\"\n\n\
          cards :: service(linear) {{\n\
          \x20 work_dir      \"{root}\"\n\
          \x20 api_key       \"lin_api_abc123\"\n\
          \x20 team          \"media\"\n\
          \x20 poll_interval 100ms\n\n\
-         \x20 on_run(run: afkd.Run, issue: linear.Issue) {{\n\
+         \x20 on_run(run: core.Run, issue: linear.Issue) {{\n\
          \x20   $ echo unit=$LINEAR_ISSUE id=#{{issue.id}} > unit.txt\n\
          \x20 }}\n\
          }}\n",

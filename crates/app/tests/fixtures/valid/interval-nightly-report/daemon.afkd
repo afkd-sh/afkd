@@ -5,6 +5,9 @@
 //@ triggers: interval
 //@ agents: reporter
 
+import "core"
+import "core:schedule"
+
 reporter :: agent(claude) {
   timeout 20m
   model   "sonnet"
@@ -16,7 +19,7 @@ nightly_report :: service(interval) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     reporter <- "Summarize what changed since the last run and write a status report."
   }
 }

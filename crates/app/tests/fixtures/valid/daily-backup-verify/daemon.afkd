@@ -4,6 +4,9 @@
 //@ services: 1
 //@ triggers: daily
 
+import "core"
+import "core:schedule"
+
 backup_verify :: service(daily) {
   at       [ "06:30" ]
   days     [ mon, tue, wed, thu, fri ]
@@ -11,7 +14,7 @@ backup_verify :: service(daily) {
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/verify-backup.sh
   }
 }

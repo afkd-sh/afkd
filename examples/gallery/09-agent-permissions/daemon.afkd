@@ -12,6 +12,10 @@
 // timeout) for one job is a second agent with those settings, so each agent's
 // permissions read in one place.
 
+import "core"
+import "core:fs"
+import "core:schedule"
+
 coder :: agent(claude) {
   timeout         30m
   model           "sonnet"
@@ -35,7 +39,7 @@ implement_and_review :: service(interval) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
     reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
 

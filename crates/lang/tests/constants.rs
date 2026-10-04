@@ -27,7 +27,7 @@ fn constants_evaluate() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"
+            r##"import "core:env"
 import "shared"
 import "@test/notes"
 
@@ -195,7 +195,7 @@ CLAIM   :: run.claim ?? "none"
 fn env_unset_without_a_default() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r##"import "core:env"
 
 TOKEN  :: env.GH_TOKEN
 EMPTY  :: env.EMPTY_VAR
@@ -296,7 +296,7 @@ A :: shared.B
 fn non_load_time_expressions() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r##"import "core:fs"
 import "@test/kanban"
 
 builder :: agent(claude) { }
@@ -438,7 +438,7 @@ fn env_empty_is_the_empty_string() {
     // Only an unset variable is absent: an empty one is a value, so `??` keeps it.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"
+        r##"import "core:env"
 
 EMPTY   :: env.EMPTY_VAR
 FALLS   :: env.EMPTY_VAR ?? "x"

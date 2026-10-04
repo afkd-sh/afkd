@@ -237,7 +237,7 @@ mod tests {
     #[test]
     fn no_sandbox_anywhere_selects_unconfined() {
         let cfg = load_src(
-            "\n\ns :: service(interval) {\n  every 1h\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\ns :: service(interval) {\n  every 1h\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         assert!(matches!(
             select_confiner(&cfg),
@@ -249,7 +249,7 @@ mod tests {
     fn sandboxed_service_selects_a_backend_or_fails_closed() {
         // Gated on the probe so the test is correct on a host without bwrap too.
         let cfg = load_src(
-            r#"
+            r#"import "core"; import "core:schedule"
 
 repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -257,7 +257,7 @@ s :: service(interval) {
   every 1h
   work_dir "/repo"
   sandbox  repo_only
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }

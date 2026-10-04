@@ -142,7 +142,7 @@ fn every_v2_file_in_the_repo_is_formatted() {
 fn indent_is_two_spaces() {
     let before = "builder :: agent(claude) {\n\tmodel \"opus\"\n\tskills [ \"review\" ]\n}
 
-sync :: proc(run: afkd.Run) {
+sync :: proc(run: core.Run) {
     if run.ok {
         git.fetch(\"origin\", \"master\")
     }
@@ -156,7 +156,7 @@ sync :: proc(run: afkd.Run) {
   skills [ "review" ]
 }
 
-sync :: proc(run: afkd.Run) {
+sync :: proc(run: core.Run) {
   if run.ok {
     git.fetch("origin", "master")
   }
@@ -228,25 +228,25 @@ nightly :: service(daily) {
   work_dir REPO
   description "夜間ビルド 🌙"
   on_start() { fs.make_dir("cache", parents=true) }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     ship(run)
   }
   on_stop() { fs.remove_dir("cache", recursive=true, force=true) }
 }
 
 develop :: service(kanban) {
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
   // back for review: 再確認 ✅
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration} 🚀")
   }
   pick_from "Up for Grabs"
   min_age 1m
 
   max_attempts 2
-  on_run(run: afkd.Run, card: kanban.Card) { ship(run) }
+  on_run(run: core.Run, card: kanban.Card) { ship(run) }
 }
 "##;
     let spread_out = r##"REPO :: "/srv/リポジトリ"
@@ -262,7 +262,7 @@ nightly :: service(daily) {
 
 
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     ship(run)
   }
 
@@ -272,14 +272,14 @@ nightly :: service(daily) {
 }
 
 develop :: service(kanban) {
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
 
 
 
   // back for review: 再確認 ✅
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration} 🚀")
   }
 
@@ -294,7 +294,7 @@ develop :: service(kanban) {
 
 
 
-  on_run(run: afkd.Run, card: kanban.Card) { ship(run) }
+  on_run(run: core.Run, card: kanban.Card) { ship(run) }
 }
 "##;
     let after = r##"REPO :: "/srv/リポジトリ"
@@ -306,7 +306,7 @@ nightly :: service(daily) {
 
   on_start() { fs.make_dir("cache", parents=true) }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     ship(run)
   }
 
@@ -314,12 +314,12 @@ nightly :: service(daily) {
 }
 
 develop :: service(kanban) {
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
 
   // back for review: 再確認 ✅
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed in #{outcome.duration} 🚀")
   }
 
@@ -328,7 +328,7 @@ develop :: service(kanban) {
 
   max_attempts 2
 
-  on_run(run: afkd.Run, card: kanban.Card) { ship(run) }
+  on_run(run: core.Run, card: kanban.Card) { ship(run) }
 }
 "##;
     assert_format_keeps_values(back_to_back, after);
@@ -408,6 +408,29 @@ RELEASE :: "v1.2.0"
     assert_format(before, after);
 }
 
+#[test]
+fn std_imports_sort_first_then_packages_then_plugins() {
+    // A std import keeps its `as`; `core` sorts before `core:fs`, as its path does, and
+    // two imports on one line split onto their own.
+    let before = r##"import "@acme/kanban"; import "shared"
+import "core:webhook" as hook
+import "lib/日本" // vendored
+import "core:fs" as std_fs
+import "core"
+RELEASE :: "v1.2.0"
+"##;
+    let after = r##"import "core"
+import "core:fs" as std_fs
+import "core:webhook" as hook
+import "lib/日本" // vendored
+import "shared"
+import "@acme/kanban"
+
+RELEASE :: "v1.2.0"
+"##;
+    assert_format(before, after);
+}
+
 // --- Alignment -----------------------------------------------------------------------
 
 #[test]
@@ -479,7 +502,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   // on its own line
   timeout 30m // d
   tags [ "nightly" ] // e
-  on_run(run: afkd.Run) { task(run) } // f
+  on_run(run: core.Run) { task(run) } // f
   keep_runs on_fail // g
   description "the nightly build" // h
   env {
@@ -497,7 +520,7 @@ fn a_blank_line_comment_or_multiline_item_ends_a_run() {
   timeout 30m           // d
   tags    [ "nightly" ] // e
 
-  on_run(run: afkd.Run) { task(run) } // f
+  on_run(run: core.Run) { task(run) } // f
 
   keep_runs   on_fail             // g
   description "the nightly build" // h
@@ -736,7 +759,7 @@ SAFE :: [
 
 #[test]
 fn arguments_maps_struct_literals_and_params_wrap() {
-    let before = r##"gate :: proc(run: afkd.Run, phase: string, build: string, critique: string, verdict: Verdict) -> Verdict {
+    let before = r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string, verdict: Verdict) -> Verdict {
   notify(run, "the nightly release is blocked on review by #{REVIEWER}", channel="#releases", mention=true)
   return .approved
 }
@@ -745,7 +768,7 @@ ENV :: { HOME: "/home/user", PATH: "/usr/local/bin:/usr/bin", LANG: "ja_JP.UTF-8
 MAIN :: Repo{ path: "/home/user/Projects/webshop", branch: "master", remote: "git@github.com:afkd-sh/afkd" }
 "##;
     let after = r##"gate :: proc(
-  run: afkd.Run,
+  run: core.Run,
   phase: string,
   build: string,
   critique: string,
@@ -793,7 +816,7 @@ fn nested_lists_wrap_outer_first() {
 #[test]
 fn a_one_line_block_stays_on_one_line() {
     let before = r##"watch :: service(webhook) {
-  on_run(run: afkd.Run) {   task(run)   }
+  on_run(run: core.Run) {   task(run)   }
 }
 
 retry :: proc(ok: bool) {
@@ -805,7 +828,7 @@ retry :: proc(ok: bool) {
 heavy :: queue {slots 2}
 "##;
     let after = r##"watch :: service(webhook) {
-  on_run(run: afkd.Run) { task(run) }
+  on_run(run: core.Run) { task(run) }
 }
 
 retry :: proc(ok: bool) {
@@ -1051,7 +1074,10 @@ fn a_comment_beside_a_dropped_annotation_survives() {
 
 #[test]
 fn dropping_an_annotation_keeps_the_program_checking_clean() {
-    let retry = r##"
+    let retry = r##"import "core"
+import "core:env"
+import "core:schedule"
+
 TRIES :: 3
 
 Repo :: struct {
@@ -1067,7 +1093,7 @@ retry :: proc(cmd: string, tries: int = TRIES, ~pause: duration = 5s, ~tags: lis
 }
 
 nightly :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if retry("cargo test", 5, pause=1s) { return }
     ok := retry("cargo build")
     if !ok { fail "cargo build failed" }
@@ -1132,7 +1158,9 @@ fn sh_statements_become_dollar_lines() {
 
 #[test]
 fn sh_values_become_dollar_values() {
-    let before = r##"ship :: proc() -> Process_Result {
+    let before = r##"import "core"
+
+ship :: proc() -> core.Process_Result {
   r := sh("cargo test --workspace")
   r = sh("cargo test --doc -- 名前")
   _ = sh("make lint")
@@ -1145,7 +1173,9 @@ fn sh_values_become_dollar_values() {
   return sh("cargo build --release")
 }
 "##;
-    let after = r##"ship :: proc() -> Process_Result {
+    let after = r##"import "core"
+
+ship :: proc() -> core.Process_Result {
   r := $ cargo test --workspace
   r = $ cargo test --doc -- 名前
   _ = $ make lint
@@ -1311,12 +1341,12 @@ fn a_comment_inside_the_call_keeps_the_call() {
 fn a_one_line_block_holding_the_call_expands() {
     let before = r##"nightly :: service(daily) {
   at [ "02:30" ]
-  on_run(run: afkd.Run) { sh("make") }
+  on_run(run: core.Run) { sh("make") }
 }
 
-watch :: service(manual) { on_run(run: afkd.Run) { sh("make watch") } }
+watch :: service(manual) { on_run(run: core.Run) { sh("make watch") } }
 
-ship :: proc(ok: bool) -> Process_Result? {
+ship :: proc(ok: bool) -> core.Process_Result? {
   if ok { return sh("make") }
   for _ in 0..<2 { _ = sh("cargo test -- --nocapture 名前") }
   with git.worktree("origin/main") { parallel { sh("make a") } }
@@ -1326,18 +1356,18 @@ ship :: proc(ok: bool) -> Process_Result? {
     let after = r##"nightly :: service(daily) {
   at [ "02:30" ]
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make
   }
 }
 
 watch :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make watch
   }
 }
 
-ship :: proc(ok: bool) -> Process_Result? {
+ship :: proc(ok: bool) -> core.Process_Result? {
   if ok {
     return $ make
   }
@@ -1407,7 +1437,7 @@ fn shell_values_are_untouched_after_their_operator() {
     // past the width limit and a continuation's own indentation included.
     let long = "x".repeat(110);
     let before = format!(
-        "prep :: proc(name: string) -> Process_Result {{
+        "prep :: proc(name: string) -> core.Process_Result {{
   status :=$   git status   --porcelain   // the shell's
      _ =   $ docker stop #{{name}}
   m := {{ k: status }}
@@ -1419,7 +1449,7 @@ fn shell_values_are_untouched_after_their_operator() {
 "
     );
     let after = format!(
-        "prep :: proc(name: string) -> Process_Result {{
+        "prep :: proc(name: string) -> core.Process_Result {{
   status := $   git status   --porcelain   // the shell's
   _ = $ docker stop #{{name}}
   m := {{ k: status }}

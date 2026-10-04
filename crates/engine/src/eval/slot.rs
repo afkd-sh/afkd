@@ -25,7 +25,7 @@ pub(super) fn slot_args(ctx: &RunContext) -> Vec<Val> {
     args
 }
 
-/// An `afkd.Run`: its scratch dir, and its id, the dir's name — the same leaf
+/// A `core.Run`: its scratch dir, and its id, the dir's name — the same leaf
 /// `@{run:name}` renders and `afkd runs` lists.
 fn run(scratch_dir: &Path) -> Val {
     let id = run_ref::render_context("name", scratch_dir).unwrap_or_else(|| {
@@ -44,7 +44,7 @@ fn run(scratch_dir: &Path) -> Val {
 }
 
 /// The value a payload reads as: `changes` a list of paths, `request` an
-/// `afkd.Webhook_Request`, `item` the claimed unit's handle with the fields its plugin
+/// `webhook.Request`, `item` the claimed unit's handle with the fields its plugin
 /// sent.
 fn payload(payload: &Payload) -> Val {
     match payload {
@@ -93,7 +93,7 @@ fn noun(name: &str) -> String {
     name.to_lowercase().replace('_', " ")
 }
 
-/// An `afkd.Outcome`.
+/// A `core.Outcome`.
 fn outcome(post_run: &PostRun) -> Val {
     let duration = i64::try_from(post_run.duration.as_millis()).unwrap_or(i64::MAX);
     record([

@@ -40,7 +40,7 @@ build :: service(interval) {
     LABEL:      "媒体 ✓ ingest",
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/build.sh #{BRANCH}
     nightly <- `
       Fix the build on #{BRANCH} 🚀.

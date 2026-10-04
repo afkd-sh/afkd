@@ -1,14 +1,17 @@
 // A slot calls a function the language does not define.
 //@ expect: err
 //@ message: unknown name "frobnicate"
-//@ span: 12:5-12:15
+//@ span: 15:5-15:15
+
+import "core"
+import "core:schedule"
 
 acme :: service(interval) {
   every 1h
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     frobnicate("the widget")
   }
 }

@@ -1960,8 +1960,8 @@ mod tests {
         // sink here — the hermetic build-and-drop shape). Headless is `build_first`'s
         // sole caller after ADR-0060 [D3].
         let config = load_src(
-            "\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\ns :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
+             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         match crate::build_first(
             &ProviderRegistry::builtin(),
@@ -2194,9 +2194,10 @@ mod tests {
 
     /// A one-service config, `s :: service(<kind>)` with `settings`.
     fn trigger_src(kind: &str, settings: &str) -> String {
+        let imports = crate::testconfig::kind_imports(kind);
         let on_run = on_run_head(kind);
         format!(
-            "\n\ns :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
+            "{imports}\n\ns :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
              {on_run} {{\n    $ true\n  }}\n}}\n"
         )
     }
@@ -2204,9 +2205,9 @@ mod tests {
     /// The whole `on_run` signature a `service(<kind>)` writes (lang-v2 §12.6).
     fn on_run_head(kind: &str) -> &'static str {
         match kind {
-            "fswatch" => "on_run(run: afkd.Run, changes: list[string])",
-            "webhook" => "on_run(run: afkd.Run, request: afkd.Webhook_Request)",
-            _ => "on_run(run: afkd.Run)",
+            "fswatch" => "on_run(run: core.Run, changes: list[string])",
+            "webhook" => "on_run(run: core.Run, request: webhook.Request)",
+            _ => "on_run(run: core.Run)",
         }
     }
 
@@ -2772,14 +2773,14 @@ mod tests {
         vec![
             (
                 "daemon.afkd",
-                r#"
+                r#"import "core"; import "core:schedule"
 
                 import "lun"
 
                 keeper :: service(interval) {
                   every    1m to 3m
                   work_dir "/repo"
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -2790,7 +2791,7 @@ mod tests {
             (
                 "lun/lun.afkd",
                 format!(
-                    r#"
+                    r#"import "core"; import "core:schedule"
 
                     import "ops"
 
@@ -2799,7 +2800,7 @@ mod tests {
                       work_dir "/repo"
                       {icon_line}
                       {description_line}
-                      on_run(run: afkd.Run) {{
+                      on_run(run: core.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -2809,7 +2810,7 @@ mod tests {
                       work_dir "/repo"
                       icon     "🧹"
                       queue    ops.heavy
-                      on_run(run: afkd.Run) {{
+                      on_run(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -2859,12 +2860,12 @@ mod tests {
     /// fixture rather than two hand-written ones.
     fn lane_src(declaration: &str) -> String {
         format!(
-            "\n\n{declaration}\n\n\
+            "import \"core\"; import \"core:schedule\"\n\n{declaration}\n\n\
              builder :: service(interval) {{\n\
              \x20 every    1m\n\
              \x20 queue    heavy\n\
              \x20 priority high\n\
-             \x20 on_run(run: afkd.Run) {{\n\
+             \x20 on_run(run: core.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -2998,7 +2999,7 @@ mod tests {
         // `added_service_states` instead, and `wire_drift`'s `find` yields nothing for a
         // name the old config never had.
         let grown = load_tree(&edit_main(&src, |main| {
-            format!("{main}\nfresh :: service(interval) {{\n  every 5m\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n")
+            format!("{main}\nfresh :: service(interval) {{\n  every 5m\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n")
         }));
         assert!(
             wire_drift(&cfg, &grown, &[], &ProviderRegistry::builtin()).is_empty(),
@@ -3029,7 +3030,7 @@ mod tests {
         let config = load_tree(&[
             (
                 "daemon.afkd",
-                r#"
+                r#"import "core"; import "core:schedule"
 
                 import "ops"
 
@@ -3037,7 +3038,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    ops.heavy
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -3045,7 +3046,7 @@ mod tests {
                 unqueued :: service(interval) {
                   every    1s
                   work_dir "/repo"
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -3053,7 +3054,7 @@ mod tests {
             ),
             (
                 "ops/ops.afkd",
-                r#"
+                r#"import "core"; import "core:schedule"
 
                 heavy :: queue
 
@@ -3061,7 +3062,7 @@ mod tests {
                   every    1s
                   work_dir "/repo"
                   queue    heavy
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -3071,7 +3072,7 @@ mod tests {
                   work_dir "/repo"
                   queue    heavy
                   priority high
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -3132,7 +3133,7 @@ mod tests {
                 (
                     "ops/ops.afkd",
                     format!(
-                        r#"
+                        r#"import "core"; import "core:schedule"
 
                         heavy :: queue
 
@@ -3141,7 +3142,7 @@ mod tests {
                           work_dir "/repo"
                           queue    heavy
                           {level}
-                          on_run(run: afkd.Run) {{
+                          on_run(run: core.Run) {{
                             $ true
                           }}
                         }}
@@ -3150,7 +3151,7 @@ mod tests {
                           every    1h
                           work_dir "/repo"
                           queue    heavy
-                          on_run(run: afkd.Run) {{
+                          on_run(run: core.Run) {{
                             $ true
                           }}
                         }}
@@ -3597,7 +3598,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&wedge);
         let sup = spawn_supervisor(&format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
                 daemon {{
                   runs_dir "{work}/runs"
@@ -3606,7 +3607,7 @@ mod tests {
                 worker :: service(interval) {{
                   every    50ms
                   work_dir "{work}"
-                  on_run(run: afkd.Run) {{
+                  on_run(run: core.Run) {{
                     if sh("test ! -f started.marker").ok {{
                       $ touch started.marker && exec 3>{ready} && read _ < {wedge} && touch finished.marker
                     }}
@@ -3683,7 +3684,7 @@ mod tests {
         mkfifo(&ready);
         mkfifo(&release);
         let sup = spawn_supervisor(&format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
                 daemon {{
                   runs_dir "{work}/runs"
@@ -3692,7 +3693,7 @@ mod tests {
                 worker :: service(interval) {{
                   every    50ms
                   work_dir "{work}"
-                  on_run(run: afkd.Run) {{
+                  on_run(run: core.Run) {{
                     if sh("test ! -f ran.marker").ok {{
                       $ touch ran.marker && exec 3>{ready} && read _ < {release}
                     }}
@@ -3758,12 +3759,12 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
             (
                 "lun/lun.afkd",
-                r#"
+                r#"import "core"; import "core:schedule"
 
                 refine :: service(interval) {
                   every    1m to 3m
                   work_dir "/repo"
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -3771,7 +3772,7 @@ mod tests {
                 sweep :: service(interval) {
                   every    45s
                   work_dir "/repo"
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -3930,12 +3931,12 @@ mod tests {
             (
                 "infra/infra.afkd",
                 format!(
-                    r#"
+                    r#"import "core"; import "core:schedule"
 
                     keeper :: service(interval) {{
                       every    1m to 3m
                       work_dir "/repo"
-                      on_run(run: afkd.Run) {{
+                      on_run(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -3947,7 +3948,7 @@ mod tests {
                       on_start() {{
                         $ {init}
                       }}
-                      on_run(run: afkd.Run) {{
+                      on_run(run: core.Run) {{
                         $ mongosh --quiet --eval 'db.serverStatus().uptime'
                       }}
                     }}
@@ -4074,7 +4075,7 @@ mod tests {
     /// **refuses**, keeping last-good.
     fn confined_lane_src(declaration: &str) -> String {
         format!(
-            "\n\n\
+            "import \"core\"; import \"core:schedule\"\n\n\
              jail :: sandbox {{ network none; read_write [ \"/repo\" ] }}\n\n\
              {declaration}\n\n\
              builder :: service(interval) {{\n\
@@ -4082,7 +4083,7 @@ mod tests {
              \x20 queue    heavy\n\
              \x20 priority high\n\
              \x20 sandbox  jail\n\
-             \x20 on_run(run: afkd.Run) {{\n\
+             \x20 on_run(run: core.Run) {{\n\
              \x20   $ ./build.sh\n\
              \x20 }}\n\
              }}\n"
@@ -4112,7 +4113,7 @@ mod tests {
             &queues,
             &mut cor,
             &format!(
-                "{}\nbroken :: service(interval) {{",
+                "import \"core:schedule\"\n{}\nbroken :: service(interval) {{",
                 lane_src("heavy :: queue { slots 5 }")
             ),
         );
@@ -4632,19 +4633,19 @@ mod tests {
     /// are different answers.
     fn pooled_pair(every: &str) -> String {
         format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             bosse :: service(interval) {{
               every     {every}
               instances auto
-              on_run(run: afkd.Run) {{
+              on_run(run: core.Run) {{
                 $ true
               }}
             }}
 
             zulu :: service(interval) {{
               every 9m
-              on_run(run: afkd.Run) {{
+              on_run(run: core.Run) {{
                 $ true
               }}
             }}
@@ -5139,7 +5140,7 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"lun\"\n".to_string()),
             (
                 "lun/lun.afkd",
-                r#"
+                r#"import "core"; import "core:schedule"
 
                 refine :: service(interval) {
                   every    1m to 3m
@@ -5148,7 +5149,7 @@ mod tests {
                   on_start() {
                     $ docker start lunchbox-mongodb 2>/dev/null || docker run --name lunchbox-mongodb -p 27017:27017 -d mongo:7 --replSet rs0
                   }
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ mongosh --quiet --eval 'db.serverStatus().uptime'
                   }
                 }

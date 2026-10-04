@@ -6,7 +6,8 @@ syntax and case only: a grammar cannot know whether `foo.bar` is a package proc 
 local's field.
 
 It paints `//` and nesting `/* */` comments, the §2.5 reserved words (keywords, definition
-kinds, std namespaces, `afkd`, the prelude), the kind in `service(kind)` / `agent(kind)`
+kinds, the prelude), the std package names (`core`, `fs`, `git`, `env`, `daemon.`), the
+kind in `service(kind)` / `agent(kind)`
 (a plugin's dotted kind included), names by their case (`Ada_Case` types,
 `UPPER_SNAKE` constants, the name before `::`), integers, durations, `true`/`false`,
 `"..."` strings and N-backtick multi-line strings with `#{...}` interpolation (`##{` stays
@@ -57,7 +58,7 @@ After editing the grammar, force a rebuild:
 ## Extending the grammar
 
 The vocabulary mirrors the language's own tables: §2.5's reserved words
-(`afkd_lang::reserved_words()`) and the compiled-in kinds (`afkd_lang::schema::AGENT_KINDS`,
-`TRIGGER_KINDS`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` diffs them
+(`afkd_lang::reserved_words()`), the compiled-in kinds (`afkd_lang::schema::AGENT_KINDS`,
+`TRIGGER_KINDS`) and the names the std imports bind (`afkd_lang::std_names()`). `grammar_covers_the_full_dsl_vocabulary` in `crates/app` diffs them
 against the grammar's literal words both ways, so a reserved word or kind added to the
 language goes red until a rule in `afkd.tmLanguage.json` paints it.

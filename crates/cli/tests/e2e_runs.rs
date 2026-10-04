@@ -112,10 +112,11 @@ fn one_run_daemon(port: u16) -> (tempfile::TempDir, Daemon) {
         &[(
             "lunchbox",
             &format!(
-                r#"develop :: service(interval) {{
+                r#"import "core"; import "core:schedule"
+develop :: service(interval) {{
   every 1h
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     $ {RUN_CMD}
   }}
 }}

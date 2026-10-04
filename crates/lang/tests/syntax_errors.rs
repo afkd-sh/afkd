@@ -43,9 +43,9 @@ b :: agent(claude) { model "opus" effort high }
 #[test]
 fn a_missing_semicolon_between_two_statements_and_two_declarations() {
     assert_diagnostics(
-        "x :: service(manual) {\n  on_run(run: afkd.Run) { a() b() }\n}\n",
+        "x :: service(manual) {\n  on_run(run: core.Run) { a() b() }\n}\n",
         r##"kanban/kanban.afkd:2:31: error: missing `;` between two statements on one line
-  on_run(run: afkd.Run) { a() b() }
+  on_run(run: core.Run) { a() b() }
                               ^
   hint: separate them with `;`, or put each on its own line
 "##,
@@ -460,7 +460,7 @@ package main; x :: 1
         r##"kanban/kanban.afkd:1:17: error: a package import cannot be renamed
 import "shared" as s
                 ^^^^
-  hint: a package's name is its directory's; `as` renames a plugin import, `import "@scope/name" as x`
+  hint: a package's name is its directory's; `as` renames a plugin or std import, `import "core:fs" as std_fs`
 "##,
     );
     assert_diagnostics(
@@ -523,7 +523,7 @@ fn a_package_line_in_any_line_position() {
     assert_eq!(support::tree(src), "p :: proc()\n  x := 1\n");
 
     // A definition body's setting line.
-    let src = "s :: service(manual) {\n  package main\n  on_run(run: afkd.Run) { }\n}\n";
+    let src = "s :: service(manual) {\n  package main\n  on_run(run: core.Run) { }\n}\n";
     assert_package_line(src, "2:3");
     let Item::Decl(decl) = &parse(src).file.items[0] else {
         panic!("a declaration");
@@ -567,7 +567,7 @@ fn a_package_line_in_any_line_position() {
     assert_eq!(fs.settings[0].key.name, "read");
     // …and of a nested code block, `;`-joined lines and all.
     assert_package_line(
-        "s :: service(manual) {\n  on_run(run: afkd.Run) {\n    package main; x := 1\n    y := x\n  }\n}\n",
+        "s :: service(manual) {\n  on_run(run: core.Run) {\n    package main; x := 1\n    y := x\n  }\n}\n",
         "3:5",
     );
     // Only the line goes: the next declaration parses.

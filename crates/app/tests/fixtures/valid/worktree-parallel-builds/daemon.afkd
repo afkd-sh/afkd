@@ -5,12 +5,16 @@
 //@ services: 1
 //@ triggers: interval
 
+import "core"
+import "core:git"
+import "core:schedule"
+
 parallel_builds :: service(interval) {
   every 3h
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     with git.worktree("origin/main") {
       parallel {
         $ cargo build --release --target x86_64-unknown-linux-gnu

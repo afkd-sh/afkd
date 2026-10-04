@@ -5,7 +5,9 @@
 //! `.afkd` files directly in it (§3.1). [`load`] reads the entry file's directory as
 //! package `main` (§3.2), then follows every file's imports (§3.4): tree packages by
 //! their path from the config root, installed plugins by `@scope/name`, and conf packs,
-//! whose files are read from their install directory (§16.6). Nothing else is read
+//! whose files are read from their install directory (§16.6). A std import, `core` or
+//! `core:fs`, reads nothing: the loader only checks that the collection has the
+//! package ([`collection`](crate::collection)). Nothing else is read
 //! (§3.3). The result is a [`Program`]: the syntax trees of the packages it reached,
 //! keyed by package, each installed companion's config file (§16.4), and every
 //! diagnostic, the parser's for the loaded files included, and a warning for each other
@@ -38,11 +40,12 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use crate::ast::{self, ImportKind, Item};
+use crate::collection::{self, StdPackage};
 use crate::diag::{Diagnostic, Severity, SourceFile, Span};
 use crate::lexer::is_identifier;
 use crate::naming::{is_package_name, Case};
 use crate::parser::{parse, parse_settings, Parsed};
-use crate::resolve::{is_reserved_word, AFKD_HINT};
+use crate::resolve::is_reserved_word;
 use crate::suggest::nearest;
 
 /// What an installed plugin is, by its manifest's `shape` (§16).
@@ -200,18 +203,20 @@ pub struct LoadedFile {
     pub imports: FileImports,
 }
 
-/// One file's imports (§3.4): each import makes a package or plugin visible in that
-/// file only.
+/// One file's imports (§3.4): each import makes a package, std package or plugin
+/// visible in that file only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileImports {
     /// `import "path"`, in source order.
     pub packages: Vec<PackageImport>,
     /// `import "@scope/name" [as alias]`, in source order.
     pub plugins: Vec<PluginImport>,
+    /// `import "core:fs" [as alias]`, in source order.
+    pub std: Vec<StdImport>,
 }
 
 impl FileImports {
-    /// Splits the imports of file `id` into packages and plugins; `refused` holds the
+    /// Splits the imports of file `id` by kind; `refused` holds the
     /// imports the loader reported an error at, by file and `import` line.
     fn of(id: FileId, file: &ast::File, refused: &HashSet<(FileId, Span)>) -> Self {
         let mut imports = Self::default();
@@ -229,6 +234,14 @@ impl FileImports {
                     alias: import.alias.clone(),
                     path_span: import.path_span,
                     span: import.span,
+                }),
+                ImportKind::Std => imports.std.push(StdImport {
+                    path: import.path.clone(),
+                    alias: import.alias.clone(),
+                    path_span: import.path_span,
+                    span: import.span,
+                    package: collection::package(&import.path)
+                        .filter(|_| !refused.contains(&(id, import.span))),
                 }),
             }
         }
@@ -264,6 +277,21 @@ pub struct PluginImport {
     pub path_span: Span,
     /// The `import` line.
     pub span: Span,
+}
+
+/// `import "core"` or `import "core:<name>" [as alias]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdImport {
+    /// The path as written: `core`, `core:fs`.
+    pub path: String,
+    /// The `as` name.
+    pub alias: Option<ast::Ident>,
+    /// The path string's span, quotes included.
+    pub path_span: Span,
+    /// The `import` line.
+    pub span: Span,
+    /// The package it names, or `None` when it names none, which the loader reported.
+    pub package: Option<&'static StdPackage>,
 }
 
 /// A settings-only file (§16.4, §17.2), read and parsed.
@@ -637,6 +665,7 @@ impl<'a> Loader<'a> {
                 match import.kind {
                     ImportKind::Package => self.import_package(id, import),
                     ImportKind::Plugin => self.import_plugin(id, import),
+                    ImportKind::Std => self.import_std(id, import),
                 }
             }
         }
@@ -797,6 +826,14 @@ impl<'a> Loader<'a> {
                 "identities are package.name, so no two loaded packages may share a name: rename the directory"
             }
         }))
+    }
+
+    /// Checks that a std import names a package of the collection (§3.4); it reads
+    /// nothing.
+    fn import_std(&mut self, id: FileId, import: &ast::Import) {
+        if let Err(diagnostic) = collection::find(&import.path, import.path_span) {
+            self.refuse(id, import, diagnostic);
+        }
     }
 
     fn import_plugin(&mut self, id: FileId, import: &ast::Import) {
@@ -1138,12 +1175,7 @@ fn check_path(path: &str, span: Span) -> Option<Diagnostic> {
 /// (§3.1), at `span`.
 fn directory_name_error(path: &str, name: &str, span: Span) -> Diagnostic {
     let (why, hint) = if is_reserved_word(name) {
-        let hint = if name == "afkd" {
-            format!("{AFKD_HINT}, such as afkd.Run and afkd.Outcome; rename the directory")
-        } else {
-            "rename the directory".into()
-        };
-        ("is a reserved word", hint)
+        ("is a reserved word", "rename the directory".to_string())
     } else {
         let words: String = name
             .chars()

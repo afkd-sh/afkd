@@ -22,6 +22,9 @@
 // Here three copies each poll a different shard of a work queue, selected by their
 // instance number, on the same interval: three services from one block.
 
+import "core"
+import "core:schedule"
+
 shard_worker :: service(interval) {
   every 1m
 
@@ -30,7 +33,7 @@ shard_worker :: service(interval) {
 
   // Each copy processes only its own shard, chosen by AFKD_INSTANCE out of
   // AFKD_INSTANCE_COUNT, so the three run concurrently over disjoint work.
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ ./scripts/process-shard.sh --shard $AFKD_INSTANCE --of $AFKD_INSTANCE_COUNT
   }
 }
@@ -56,7 +59,7 @@ shard_worker :: service(interval) {
 //     work_dir  "/path/to/repo"
 //     instances auto                    // -> card_worker.0, then .1, .2, … on demand
 //
-//     on_run(run: afkd.Run, item: <the plugin's handle type>) {
+//     on_run(run: core.Run, item: <the plugin's handle type>) {
 //       $ ./scripts/handle-item.sh --worker $AFKD_INSTANCE
 //     }
 //   }

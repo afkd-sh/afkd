@@ -2842,10 +2842,25 @@ mod tests {
         )
     }
 
-    /// `daemon.afkd` whose service `site` runs `body` on each run.
+    /// `daemon.afkd` whose service `site` runs `body` on each run, with the std imports
+    /// `body` uses on its first line.
     fn v2_site(body: &str) -> String {
+        let mut imports = vec!["core", "core:schedule"];
+        for (path, uses) in [
+            ("core:env", ["env.", "env["].as_slice()),
+            ("core:fs", &["fs."]),
+            ("core:git", &["git."]),
+        ] {
+            if uses.iter().any(|u| body.contains(u)) {
+                imports.push(path);
+            }
+        }
+        let imports: Vec<String> = imports.iter().map(|p| format!("import \"{p}\"")).collect();
+        let imports = imports.join("; ");
         let body: String = body.lines().map(|l| format!("    {l}\n")).collect();
-        format!("\n\nsite :: service(manual) {{\n  on_run(run: afkd.Run) {{\n{body}  }}\n}}\n")
+        format!(
+            "{imports}\n\nsite :: service(manual) {{\n  on_run(run: core.Run) {{\n{body}  }}\n}}\n"
+        )
     }
 
     /// The names in `dir`, sorted, the run's scratch dir aside.
@@ -2975,7 +2990,8 @@ r := last()
 $ printf '%s|%s|%s' #{r.ok} #{r.code} #{r.stdout} > ret
 $ false
 $ touch never"#;
-        let last = "\nlast :: proc() -> Process_Result {\n  return $ printf 'ünï 日本\\nzwei'\n}\n";
+        let last =
+            "last :: proc() -> core.Process_Result {\n  return $ printf 'ünï 日本\\nzwei'\n}\n";
         let runner = v2_runner(&work, &(v2_site(body) + last));
         let signal = runner.run_once(&base_in(&work));
         let read = |name: &str| std::fs::read_to_string(work.path().join(name)).unwrap();

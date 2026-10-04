@@ -31,12 +31,12 @@ use common::*;
 #[test]
 fn interval_service_performs_observable_work() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -56,12 +56,12 @@ worker :: service(interval) {
 #[test]
 fn for_runs_its_body_exactly_n_times() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<3 {
         $ echo x >> count.txt
@@ -85,12 +85,12 @@ worker :: service(interval) {
 #[test]
 fn parallel_runs_all_branches_then_joins() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       parallel {
         $ echo a > a.txt
@@ -121,12 +121,12 @@ worker :: service(interval) {
 #[test]
 fn a_failing_command_stops_the_sequence_but_not_the_daemon() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f before.txt").ok {
       $ echo before > before.txt
       $ false
@@ -157,12 +157,12 @@ worker :: service(interval) {
 #[test]
 fn sleep_wakes_promptly_on_graceful_interrupt() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ touch parked.marker
     sleep(1h)
   }
@@ -224,13 +224,13 @@ worker :: service(interval) {
 #[test]
 fn daily_trigger_runs_on_the_scheduled_day_boundary() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(daily) {
   at       [ "13:00" ]
   timezone "UTC"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -261,13 +261,13 @@ worker :: service(daily) {
 #[test]
 fn hourly_trigger_runs_on_each_hour_boundary() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(hourly) {
   at       [ ":00" ]
   timezone "UTC"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -305,14 +305,14 @@ fn monthly_weekday_class_runs_on_the_months_business_days() {
         ("last_weekday", "2026-05-29T08:59:59Z"),
     ] {
         let dir = dir_with_config(&format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
 worker :: service(monthly) {{
   day      [ {token} ]
   at       [ "09:00" ]
   timezone "UTC"
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ echo ran > result.txt
       $ touch done.marker
@@ -345,12 +345,12 @@ worker :: service(monthly) {{
 #[test]
 fn break_leaves_a_for_mid_iteration() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<5 {
         $ echo pre >> pre.txt
@@ -426,7 +426,7 @@ fn env_worktree_sandbox_and_parallel_nest_four_levels_deep() {
     }
 
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:env"; import "core:git"; import "core:schedule"
 
 locked :: sandbox {
   network   none
@@ -436,7 +436,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo outside > outside.txt
       with env.vars({ K: "v" }) {
@@ -537,7 +537,7 @@ fn with_sandbox_confines_commands_two_proc_levels_deep() {
     // The `on_run` once-guard keeps the marker set idempotent across however many
     // times the 200ms interval runs: only the first run enters the sandbox nest.
     let config = format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {{
   network   none
@@ -562,7 +562,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       with sandbox(locked) {{
         orchestrator()
@@ -623,12 +623,12 @@ worker :: service(interval) {{
 #[test]
 fn for_wraps_parallel_each_iteration() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<2 {
         parallel {
@@ -676,12 +676,12 @@ fn for_wraps_worktree_each_iteration() {
     }
 
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:git"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<2 {
         $ echo x >> count.txt
@@ -727,12 +727,12 @@ worker :: service(interval) {
 #[test]
 fn for_wraps_env_vars_each_iteration() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:env"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       for _ in 0..<2 {
         with env.vars({ K: "v" }) {
@@ -806,7 +806,7 @@ fn for_wraps_sandbox_each_iteration() {
     // The `on_run` once-guard keeps the count stable across however many times the
     // 200ms interval runs: only the first run enters the `for`-wrapped sandbox nest.
     let config = format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {{
   network   none
@@ -818,7 +818,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       for _ in 0..<2 {{
         with sandbox(locked) {{
@@ -875,12 +875,12 @@ worker :: service(interval) {{
 #[test]
 fn parallel_branches_are_for_loops() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       parallel {
         for _ in 0..<3 {
@@ -969,7 +969,7 @@ fn parallel_branches_are_sandboxes_two_distinct_policies() {
     // The `on_run` once-guard keeps the marker set idempotent across however many
     // times the 200ms interval runs: only the first run enters the parallel sandbox nest.
     let config = format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 pol_a :: sandbox {{
   network    none
@@ -988,7 +988,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       parallel {{
         with sandbox(pol_a) {{
@@ -1057,12 +1057,12 @@ worker :: service(interval) {{
 #[test]
 fn parallel_branches_are_env_scopes() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:env"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       parallel {
         with env.vars({ K: "v" }) {
@@ -1122,12 +1122,12 @@ fn starts_with_civil_stamp(line: &str) -> bool {
 #[test]
 fn a_real_run_writes_a_stamped_per_run_file_log() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo hello-from-the-run
       $ touch done.marker
@@ -1192,12 +1192,12 @@ worker :: service(interval) {
 #[test]
 fn a_real_run_writes_a_parsed_trace_jsonl_beside_the_run_log() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo hello-from-the-run
       parallel {
@@ -1309,7 +1309,7 @@ fn runs_dir_relocates_the_whole_run_tree_out_of_work_dir() {
     // can read where scratch resolved) and drops a trace file into that scratch dir
     // (proving the run can write its own dir under the relocated root).
     let config = format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 daemon {{
   runs_dir "{runs}"
@@ -1320,7 +1320,7 @@ worker :: service(interval) {{
 
   work_dir "{work}"
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ echo $AFKD_SCRATCH_DIR > {work}/scratch_path.txt
       $ echo trace > $AFKD_SCRATCH_DIR/trace.txt
@@ -1391,12 +1391,12 @@ worker :: service(interval) {{
 #[test]
 fn run_spares_a_user_file_in_a_hand_made_skills_tier() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -1445,7 +1445,7 @@ worker :: service(interval) {
 #[test]
 fn run_does_not_create_the_skills_tier() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 a :: agent(claude) {
   skills [ "telegram" ]
@@ -1454,7 +1454,7 @@ a :: agent(claude) {
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -1493,14 +1493,14 @@ const CATCH_UP_NOW: &str = "2026-06-24T12:00:00Z";
 /// A one-service `daily` config with `catch_up` set to `setting`.
 fn catch_up_config(setting: &str) -> String {
     format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 {CATCH_UP_SERVICE} :: service(daily) {{
   at       [ "13:00" ]
   timezone "UTC"
   catch_up {setting}
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ echo ran > result.txt
       $ touch done.marker

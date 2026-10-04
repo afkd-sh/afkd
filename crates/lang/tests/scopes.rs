@@ -14,7 +14,7 @@ fn with_takes_a_scope_and_only_with_does() {
         MAIN,
         (
             "apps/with.afkd",
-            r##"
+            r##"import "core:env"; import "core:git"
 
 jail :: sandbox { network none }
 
@@ -40,19 +40,19 @@ scoped :: proc() {
         dir.path(),
         &[],
         &[],
-        r#"apps/with.afkd:6:8: error: with takes an afkd.Scope, found int
+        r#"apps/with.afkd:6:8: error: with takes a core.Scope, found int
   with 3 {
        ^
   hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
-apps/with.afkd:9:8: error: with takes an afkd.Scope, found Process_Result
+apps/with.afkd:9:8: error: with takes a core.Scope, found core.Process_Result
   with sh("make") {
        ^^^^^^^^^^
   hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
-apps/with.afkd:12:3: error: an afkd.Scope is valid only directly after with
+apps/with.afkd:12:3: error: a core.Scope is valid only directly after with
   git.worktree("origin/master")
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("origin/master") { … }
-apps/with.afkd:13:9: error: an afkd.Scope is valid only directly after with
+apps/with.afkd:13:9: error: a core.Scope is valid only directly after with
   wt := git.worktree("origin/master")
         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("origin/master") { … }
@@ -174,7 +174,7 @@ fn every_slot_wrapped_in_one_scope_belongs_in_the_service() {
         MAIN,
         (
             "apps/slots.afkd",
-            r##"
+            r##"import "core"; import "core:env"; import "core:schedule"
 import "@test/kanban"
 
 jail  :: sandbox { network none }
@@ -186,7 +186,7 @@ wrapped :: service(manual) {
       $ make setup
     }
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     with sandbox(jail) {
       $ make
     }
@@ -200,12 +200,12 @@ overlaid :: service(kanban) {
       $ make setup
     }
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make
     }
   }
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     with env.vars({ LOG: "debug", MODE: "日本" }) {
       $ make report
     }
@@ -216,7 +216,7 @@ partial :: service(manual) {
   on_start() {
     $ make setup
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     with sandbox(jail) {
       $ make
     }
@@ -229,7 +229,7 @@ different :: service(manual) {
       $ make setup
     }
   }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     with sandbox(cage) {
       $ make
     }

@@ -652,8 +652,8 @@ name = "lock"
                  plugin by its leaf, so it cannot be one",
             ),
             (
-                "@acme/afkd",
-                "has the leaf `afkd`, which is a reserved word; a config names a proto 2 \
+                "@acme/sleep",
+                "has the leaf `sleep`, which is a reserved word; a config names a proto 2 \
                  plugin by its leaf, so it cannot be one",
             ),
             (
@@ -744,7 +744,7 @@ name = "lock"
 
     #[test]
     fn a_parameter_cannot_use_any_reserved_word() {
-        for word in ["env", "sandbox"] {
+        for word in ["len", "sandbox"] {
             assert_eq!(
                 problem(&action(
                     "move_to",
@@ -1206,31 +1206,31 @@ name = "lock"
             (
                 claiming(&slot("on_claim", "pre", &[card])),
                 "declares slot `on_claim` on kind `card` taking (card: kanban.Card); afkd \
-                 passes a slot run before the run of a claiming kind (afkd.Run, its item's \
+                 passes a slot run before the run of a claiming kind (core.Run, its item's \
                  handle)",
             ),
             (
                 claiming(&slot("on_claim", "pre", &[card, run])),
                 "declares slot `on_claim` on kind `card` taking (card: kanban.Card, run: \
-                 afkd.Run); afkd passes a slot run before the run of a claiming kind \
-                 (afkd.Run, its item's handle)",
+                 core.Run); afkd passes a slot run before the run of a claiming kind \
+                 (core.Run, its item's handle)",
             ),
             (
                 claiming(&slot("on_claim", "pre", &[run, card, outcome])),
-                "declares slot `on_claim` on kind `card` taking (run: afkd.Run, card: \
-                 kanban.Card, outcome: afkd.Outcome); afkd passes a slot run before the run of \
-                 a claiming kind (afkd.Run, its item's handle)",
+                "declares slot `on_claim` on kind `card` taking (run: core.Run, card: \
+                 kanban.Card, outcome: core.Outcome); afkd passes a slot run before the run of \
+                 a claiming kind (core.Run, its item's handle)",
             ),
             (
                 claiming(&slot("on_done", "post", &[run, card])),
-                "declares slot `on_done` on kind `card` taking (run: afkd.Run, card: \
+                "declares slot `on_done` on kind `card` taking (run: core.Run, card: \
                  kanban.Card); afkd passes a slot run after the run of a claiming kind \
-                 (afkd.Run, its item's handle, afkd.Outcome)",
+                 (core.Run, its item's handle, core.Outcome)",
             ),
             (
                 kind("check", "trigger", &slot("on_run", "", &[run, card])),
-                "declares slot `on_run` on kind `check` taking (run: afkd.Run, card: \
-                 kanban.Card); afkd passes `on_run` of a kind that claims nothing (afkd.Run)",
+                "declares slot `on_run` on kind `check` taking (run: core.Run, card: \
+                 kanban.Card); afkd passes `on_run` of a kind that claims nothing (core.Run)",
             ),
             (
                 kind(
@@ -1238,8 +1238,8 @@ name = "lock"
                     "trigger",
                     &format!("claims = true\n{}", slot("on_run", "", &[run])),
                 ),
-                "declares slot `on_run` on kind `card` taking (run: afkd.Run); afkd passes \
-                 `on_run` of a claiming kind (afkd.Run, its item's handle)",
+                "declares slot `on_run` on kind `card` taking (run: core.Run); afkd passes \
+                 `on_run` of a claiming kind (core.Run, its item's handle)",
             ),
             (
                 kind(
@@ -1248,7 +1248,7 @@ name = "lock"
                     &format!("claims = true\n{}", slot("on_run", "", &[])),
                 ),
                 "declares slot `on_run` on kind `card` taking no parameters; afkd passes \
-                 `on_run` of a claiming kind (afkd.Run, its item's handle)",
+                 `on_run` of a claiming kind (core.Run, its item's handle)",
             ),
             (
                 claiming(&slot(
@@ -1269,8 +1269,8 @@ name = "lock"
                 "declares parameter `run` on slot `on_claim` on kind `card` twice",
             ),
             (
-                claiming(&slot("on_claim", "pre", &[("env", "afkd.Run"), card])),
-                "declares parameter `env` on slot `on_claim` on kind `card`, which is a \
+                claiming(&slot("on_claim", "pre", &[("len", "afkd.Run"), card])),
+                "declares parameter `len` on slot `on_claim` on kind `card`, which is a \
                  reserved word; a parameter cannot use one",
             ),
         ];

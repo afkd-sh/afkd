@@ -11,12 +11,16 @@
 //
 // Here: refuse to proceed on a dirty tree, then run the suite and branch on it.
 
+import "core"
+import "core:fs"
+import "core:schedule"
+
 gated_release :: service(interval) {
   every 1h
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     // A dirty tree means uncommitted work: refuse rather than release it.
     if !sh("git diff --quiet").ok {
       fail "working tree is dirty; commit or stash before releasing"

@@ -1,9 +1,9 @@
 //!
 //! A doc fence declares its [`Shape`] in-band, by a `<!-- validate: … -->` line above it
 //! (the manuals test reads the directives; `docs/configuration.md` documents them). A
-//! complete block is a whole `daemon.afkd`; a `decl` block is top-level declarations and a
-//! `steps` block the statements of one slot, each checked inside a [`Frame`] that brings
-//! the definitions it refers to; `file PATH` blocks form one package tree; a `companion`
+//! complete block is a whole `daemon.afkd`, its std imports included; a `decl` block is
+//! top-level declarations and a `steps` block the statements of one slot, each checked
+//! inside a [`Frame`] that brings the std imports and the definitions it refers to; `file PATH` blocks form one package tree; a `companion`
 //! block is the [`COMPANION`]'s config file; a `top` block is the client's `top.afkd`.
 //!
 //! [`check`] runs the language's own pipeline over a block (load, resolve, check, and
@@ -31,7 +31,7 @@ use crate::printer::{self, FormatError};
 use crate::resolve::{resolve, ResolveOptions};
 use crate::schema::{check_top, top_settings};
 
-pub use scan::{define_before_use, frame_definitions, DefineBeforeUse};
+pub use scan::{define_before_use, frame_definitions, frame_imports, DefineBeforeUse};
 pub use stand_in::{doc_example, stand_ins, Plugins, StandIn};
 
 /// The entry file of a config tree (lang-v2 §3.2): where a complete, `decl` or `steps`
@@ -52,7 +52,7 @@ pub const DOC_HOME: &str = "/home/you";
 
 /// The text before a `steps` block in its frame: a service whose `on_run(run)` slot the
 /// block's statements are.
-const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run(run: afkd.Run) {\n";
+const STEPS_OPEN: &str = "doc :: service(manual) {\n  on_run(run: core.Run) {\n";
 
 /// The text after a `steps` block in its frame.
 const STEPS_CLOSE: &str = "\n  }\n}\n";
@@ -144,9 +144,9 @@ pub fn tree_path_fault(path: &str) -> Option<&'static str> {
 
 /// The exact text a block of one shape is checked as, and where the block sits in it.
 ///
-/// A complete block is its own text; a `decl` block follows the [`frame_definitions`] it
-/// references, and a `steps` block sits in the `on_run(run)` slot of a service after
-/// them. Every frame line sits on its own line, so a one-line block never ends up sharing
+/// A complete block is its own text; a `decl` block follows the [`frame_imports`] and the
+/// [`frame_definitions`] it references, and a `steps` block sits in the `on_run(run)` slot
+/// of a service after them. Every frame line sits on its own line, so a one-line block never ends up sharing
 /// a line with one — which the parser would reject for a missing `;`, a failure about the
 /// frame rather than about the block. A `file`, `companion` or `top` block is a whole
 /// file, so it is its own text too.
@@ -164,9 +164,9 @@ impl Frame {
     /// The frame for `block` of `shape`.
     pub fn new(shape: Shape, block: &str) -> Self {
         let body = block.trim_end_matches('\n');
-        let defs = || match frame_definitions(block) {
-            defs if defs.is_empty() => defs,
-            defs => format!("{defs}\n"),
+        let defs = || match (frame_imports(block), frame_definitions(block)) {
+            (imports, defs) if defs.is_empty() => format!("{imports}\n"),
+            (imports, defs) => format!("{imports}\n{defs}\n"),
         };
         let (before, after) = match shape {
             Shape::Complete | Shape::File | Shape::Companion | Shape::Top => {

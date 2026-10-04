@@ -47,20 +47,21 @@
 //!   slots theirs. A slot writes every parameter the kind passes, in order, each with the
 //!   kind's type. A slot written without parentheses declares none of them, and its
 //!   unknown names are `Unknown`, since the resolver leaves them to the parentheses error.
-//! - **A proc taking an `afkd.Run`** cannot be called in `on_start` or `on_stop`, which
+//! - **A proc taking a `core.Run`** cannot be called in `on_start` or `on_stop`, which
 //!   are part of no run. That is judged where the call is written: a proc can hold a run
 //!   only when it was given one.
-//! - **Qualified types** are `afkd.Run`, `afkd.Outcome` and `afkd.Webhook_Request`, a
-//!   package's error type (`fs.Error`, `git.Error`, `daemon.Error`, and `<leaf>.Error`
-//!   for every imported provider plugin), and a provider plugin's handle types,
-//!   `kanban.Card`, whose fields are `id` and `key`, strings, and the ones its manifest
-//!   declares. A handle type the manifest does not declare is reported, and open.
-//!   `Process_Result` is the prelude's, named bare after the package's own types.
+//! - **Qualified types** are a std package's types, `core.Run`, `core.Outcome`,
+//!   `core.Process_Result` and `webhook.Request`, under the name the file imports the
+//!   package as ([`collection`](crate::collection)); a package's error type (`fs.Error`,
+//!   `git.Error`, `daemon.Error`, and `<leaf>.Error` for every imported provider plugin);
+//!   and a provider plugin's handle types, `kanban.Card`, whose fields are `id` and
+//!   `key`, strings, and the ones its manifest declares. A handle type the manifest does
+//!   not declare is reported, and open.
 //! - **Structs (§5.8)** are nominal: a literal sets every field of its type once, each to
 //!   a value of the field's type, and a missing field has no default. A struct compares
 //!   with `==` when every field type does, recursively. Its fields are assignable where a
 //!   map's keys are, on a local or parameter; a constant's are the resolver's to refuse.
-//!   Only a struct is built from a literal: a handle or an `afkd` value is not.
+//!   Only a struct is built from a literal: a handle or a `core` value is not.
 //! - **Load-time ints** (`daemon.set_slots`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
 //! - **Optionals (§5.7).** `nil` takes its type from what is expected, never from the
@@ -90,13 +91,14 @@ use crate::ast::{
     FieldInit, ForHead, ForIter, ForStmt, Ident, IfStmt, Item, MapEntry, Member, ParallelBody,
     Proc, QName, SettingValue, Stmt, StmtKind, StrLit, StrPart, UnaryOp,
 };
+use crate::collection::{self, StdType};
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::resolve::{
     flatten, identity, member_key, member_span, type_not_value, Origin, Resolved, Target, TopName,
-    PRELUDE, STD,
+    PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, HANDLE_CORE,
@@ -105,7 +107,7 @@ use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
     builtin_field, kind_text, reply_field, show_types, with_article as a, EnumType, ErrorOf,
-    ParamTy, Presence, ReplyField, SigParam, Signature, Type, PRELUDE_TYPES, REPLY_FIELDS,
+    ParamTy, Presence, ReplyField, SigParam, Signature, Type, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -724,8 +726,15 @@ impl<'a> Checker<'a> {
         if let Some(scope) = resolved.files.get(&sc.file) {
             let imported = scope.packages.iter().chain(scope.plugins.keys());
             candidates.extend(imported.map(|n| (n.as_str(), Origin::Visible)));
+            candidates.extend(
+                scope
+                    .std
+                    .value_names()
+                    .into_iter()
+                    .map(|n| (n, Origin::Visible)),
+            );
         }
-        candidates.extend(STD.iter().chain(&PRELUDE).map(|n| (*n, Origin::Visible)));
+        candidates.extend(PRELUDE.iter().map(|n| (*n, Origin::Visible)));
         let spellings: Vec<&str> = candidates.iter().map(|(n, _)| *n).collect();
         let near = nearest(name, &spellings)?;
         let (_, origin) = candidates.iter().find(|(n, _)| *n == near)?;
@@ -1273,9 +1282,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The type `name` names in `file`: a struct or enum of the file's package or of a
-    /// package it imports, the prelude's `Process_Result`, a type of `afkd`, a package's
-    /// error type, or a handle type of a provider plugin the file imports; anything else
-    /// is the resolver's, and `Unknown` here.
+    /// package it imports, a handle or error type of a provider plugin the file imports,
+    /// or a std package's type, as [`StdBindings::std_type`] reads it, staged spellings
+    /// included; anything else is the resolver's, and `Unknown` here.
+    ///
+    /// [`StdBindings::std_type`]: crate::collection::StdBindings::std_type
     fn named_type(&self, file: FileId, name: &QName) -> Type {
         if let Some((pkg, decl)) = self.resolved.struct_named(self.program, file, name) {
             return Type::Struct {
@@ -1286,34 +1297,32 @@ impl<'a> Checker<'a> {
         if let Some((pkg, decl)) = self.resolved.enum_named(self.program, file, name) {
             return enum_type(pkg, decl);
         }
-        if let [ns, ty] = name.segments.as_slice() {
-            if let (Some(of), "Error") = (ErrorOf::std(&ns.name), ty.name.as_str()) {
-                return Type::Error(of);
+        let Some(scope) = self.resolved.files.get(&file) else {
+            return Type::Unknown;
+        };
+        if let [first, ty] = name.segments.as_slice() {
+            if scope.packages.contains(&first.name) {
+                return Type::Unknown;
             }
-        }
-        match name.segments.as_slice() {
-            [ty] if PRELUDE_TYPES.contains(&ty.name.as_str()) => Type::ProcessResult,
-            [ns, ty] if ns.name == "afkd" => Type::afkd(&ty.name).unwrap_or(Type::Unknown),
-            [plugin, ty] => {
-                let imported = self
-                    .resolved
-                    .files
-                    .get(&file)
-                    .and_then(|scope| scope.plugins.get(&plugin.name));
-                match imported {
-                    Some(p) if p.shape == Some(PluginShape::Provider) && ty.name == "Error" => {
+            if let Some(p) = scope.plugins.get(&first.name) {
+                return match p.shape {
+                    Some(PluginShape::Provider) if ty.name == "Error" => {
                         Type::Error(ErrorOf::Plugin {
                             install: p.install.clone(),
                         })
                     }
-                    Some(p) if p.shape == Some(PluginShape::Provider) => Type::Handle {
+                    Some(PluginShape::Provider) => Type::Handle {
                         install: p.install.clone(),
                         name: ty.name.clone(),
                     },
                     _ => Type::Unknown,
-                }
+                };
             }
-            _ => Type::Unknown,
+        }
+        let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
+        match scope.std.std_type(&segments) {
+            StdType::Found(ty, _) => ty,
+            StdType::Unknown(_) | StdType::NotStd => Type::Unknown,
         }
     }
 
@@ -1505,7 +1514,7 @@ impl<'a> Checker<'a> {
                         sc.file,
                         Diagnostic::error(
                             scope.span,
-                            format!("with takes an afkd.Scope, found {ty}"),
+                            format!("with takes a core.Scope, found {ty}"),
                         )
                         .hint(format!("with enters a scope, such as {}", scopes())),
                     );
@@ -3237,7 +3246,7 @@ impl<'a> Checker<'a> {
                 },
                 Member::Copy { span, .. } => {
                     let key = member_key(member);
-                    self.no_member(sc, *span, "env", &key);
+                    self.no_member(sc, through(member), *span, "env", name, &key);
                     Head::done(all)
                 }
             },
@@ -3250,11 +3259,11 @@ impl<'a> Checker<'a> {
                 if stdlib::lookup(Some(ns), &key).is_some() {
                     self.push(
                         sc.file,
-                        Diagnostic::error(through(member), format!("{ns}.{key} is a function"))
-                            .hint(format!("call it: {ns}.{key}(…)")),
+                        Diagnostic::error(through(member), format!("{name}.{key} is a function"))
+                            .hint(format!("call it: {name}.{key}(…)")),
                     );
                 } else {
-                    self.no_member(sc, member_span(member), ns, &key);
+                    self.no_member(sc, through(member), member_span(member), ns, name, &key);
                 }
                 Head::done(all)
             }
@@ -3275,7 +3284,20 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn no_member(&mut self, sc: &Scope<'a>, span: Span, ns: &str, member: &str) {
+    /// Reports `member`, read at `span` (the whole read at `whole`), as no member of
+    /// the std package `ns`, which the file binds as `name`.
+    fn no_member(
+        &mut self,
+        sc: &Scope<'a>,
+        whole: Span,
+        span: Span,
+        ns: &str,
+        name: &str,
+        member: &str,
+    ) {
+        if let Some(diagnostic) = collection::no_value(whole, span, ns, name, member) {
+            return self.push(sc.file, diagnostic);
+        }
         let members = stdlib::members(ns);
         let hint = match nearest(member, &members) {
             Some(near) => format!("did you mean \"{near}\"?"),
@@ -3286,7 +3308,7 @@ impl<'a> Checker<'a> {
             sc.file,
             Diagnostic::error(
                 span,
-                format!("std namespace {ns} has no member \"{member}\""),
+                format!("std namespace {name} has no member \"{member}\""),
             )
             .hint(hint),
         );
@@ -3364,10 +3386,10 @@ impl<'a> Checker<'a> {
                     diag = match kind {
                         None => diag.hint(
                             "only a send straight to a declared agent returns its kind's reply; \
-                             a send through a parameter or local returns afkd.Reply, which has \
+                             a send through a parameter or local returns core.Reply, which has \
                              only ok, text, duration and error (no subtyping)",
                         ),
-                        Some(_) => diag.hint(format!("read it from an {owners}")),
+                        Some(_) => diag.hint(format!("read it from a {owners}")),
                     };
                     self.push(sc.file, diag);
                     return (Type::Unknown, false);
@@ -3414,11 +3436,7 @@ impl<'a> Checker<'a> {
                     return Type::optional(Type::String);
                 }
                 Some(Target::Std(ns)) => {
-                    self.push(
-                        sc.file,
-                        Diagnostic::error(base.span, format!("std namespace {ns} is not a value"))
-                            .hint(format!("name one of its members, as in {ns}.<name>")),
-                    );
+                    self.push(sc.file, collection::not_a_value(base.span, ns, name));
                     self.expr(sc, index, None, VALUE);
                     return Type::Unknown;
                 }
@@ -3603,7 +3621,7 @@ impl<'a> Checker<'a> {
         if sig.rets == [Type::Scope] && !pos.with_operand {
             self.push(
                 sc.file,
-                Diagnostic::error(expr.span, "an afkd.Scope is valid only directly after with")
+                Diagnostic::error(expr.span, "a core.Scope is valid only directly after with")
                     .hint(format!(
                         "enter it: with {} {{ … }}",
                         self.text(sc.file, expr.span)
@@ -3688,7 +3706,8 @@ impl<'a> Checker<'a> {
                     return match stdlib::lookup(Some(ns), &member.name) {
                         Some(f) => Callee::Std(f),
                         None => {
-                            self.no_member(sc, member.span, ns, &member.name);
+                            let name = self.text(sc.file, root.span);
+                            self.no_member(sc, callee.span, member.span, ns, name, &member.name);
                             Callee::Open
                         }
                     };
@@ -3879,13 +3898,13 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §12.6: a proc taking an `afkd.Run`, called at `callee` in base slot `slot`.
+    /// §12.6: a proc taking a `core.Run`, called at `callee` in base slot `slot`.
     fn run_outside_a_run(&mut self, sc: &Scope<'a>, callee: &'a Expr, slot: usize) {
         let shown = self.text(sc.file, callee.span);
         let key = &self.slots[slot].key;
         let diag = Diagnostic::error(
             callee.span,
-            format!("proc \"{shown}\" takes an afkd.Run, and {key} has no run"),
+            format!("proc \"{shown}\" takes a core.Run, and {key} has no run"),
         )
         .note("on_start and on_stop are not part of any run (lang-v2 §12.6)")
         .hint("call it from a run slot, such as on_run");
@@ -4397,7 +4416,7 @@ impl<'a> Checker<'a> {
                     sc.file,
                     Diagnostic::error(
                         agent.span,
-                        format!("only an afkd.Agent can be sent to, found {other}"),
+                        format!("only a core.Agent can be sent to, found {other}"),
                     )
                     .hint(hint),
                 );

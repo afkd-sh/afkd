@@ -221,10 +221,24 @@ fn lowered(dir: &Path, files: &[(&str, &str)]) -> Result<Config, String> {
     afkd_config::lower(&ir).map_err(|errors| errors.iter().map(|e| format!("{e}\n")).collect())
 }
 
-/// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`.
+/// `daemon.afkd` holding service `site`, whose `on_run` is `body`, then `rest`, with
+/// the std imports they use on its first line.
 fn service(body: &str, rest: &str) -> String {
+    let mut imports = vec!["core", "core:schedule"];
+    for (path, uses) in [
+        ("core:fs", ["fs."].as_slice()),
+        ("core:git", &["git."]),
+        ("core:env", &["env.", "env["]),
+        ("core:daemon", &["daemon."]),
+    ] {
+        if uses.iter().any(|u| body.contains(u) || rest.contains(u)) {
+            imports.push(path);
+        }
+    }
+    let imports: Vec<String> = imports.iter().map(|p| format!("import \"{p}\"")).collect();
+    let imports = imports.join("; ");
     let body: String = body.lines().map(|line| format!("    {line}\n")).collect();
-    format!("\n\nsite :: service(manual) {{\n  on_run(run: afkd.Run) {{\n{body}  }}\n}}\n{rest}")
+    format!("{imports}\n\nsite :: service(manual) {{\n  on_run(run: core.Run) {{\n{body}  }}\n}}\n{rest}")
 }
 
 /// A recording [`TraceSink`].
@@ -1298,7 +1312,7 @@ fn the_withable_hooks_fault_where_the_checker_cannot_reach() {
     assert_eq!(
         evaluator.eval(&mut frame, &worktree, &h.ctx()),
         Err(Fault(
-            "daemon.afkd:3: an afkd.Scope is only valid directly after with (lang-v2 §15.1)".into()
+            "daemon.afkd:3: a core.Scope is only valid directly after with (lang-v2 §15.1)".into()
         ))
     );
 }
@@ -1761,7 +1775,7 @@ fn a_dollar_value_runs_as_sh_with_its_defaults() {
     // discarded or returned, its failure is used rather than failing the run (§7.9).
     let h = Harness::new(
         "p := \"a b;c\"\nr := $ make lint #{p} // the shell's\n_ = $ false\nt := tests()\n$ echo #{r.code} #{r.error} #{r.stdout} #{t.ok}",
-        "tests :: proc() -> Process_Result {\n  return $ cargo test \\\n    --workspace\n}\n",
+        "tests :: proc() -> core.Process_Result {\n  return $ cargo test \\\n    --workspace\n}\n",
     );
     h.commands.push_shell(ShellOutcome {
         end: ShellEnd::Exited(2),
@@ -1872,7 +1886,7 @@ fn an_sh_call_runs_as_the_dollar_line_afkd_fmt_writes_for_it() {
 fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
     // Passing a result on, returning it or storing it is a use (§7.9): the receiver
     // decides what its failure means.
-    let procs = "report :: proc(r: Process_Result) {\n  $ echo report: #{r.code} #{r.error}\n}\n\ncheck :: proc(r: Process_Result) -> bool {\n  if !r.ok {\n    $ notify \"tests failed: #{r.error}\"\n  }\n  return r.ok\n}\n\nlint :: proc() -> (int, Process_Result) {\n  return 1, sh(\"cargo clippy -- -D warnings\")\n}\n";
+    let procs = "report :: proc(r: core.Process_Result) {\n  $ echo report: #{r.code} #{r.error}\n}\n\ncheck :: proc(r: core.Process_Result) -> bool {\n  if !r.ok {\n    $ notify \"tests failed: #{r.error}\"\n  }\n  return r.ok\n}\n\nlint :: proc() -> (int, core.Process_Result) {\n  return 1, sh(\"cargo clippy -- -D warnings\")\n}\n";
     let h = Harness::new(
         "report(sh(\"false\"))\npassed := check(sh(\"cargo test\", timeout=30m))\nn, r := lint()\n$ echo #{passed} #{n} #{r.code}",
         procs,
@@ -1892,7 +1906,7 @@ fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
 
     let stored = Harness::new(
         "rs := [ sh(\"false\") ]\nran := Ran{ result: sh(\"make lint\") }\nby := { lint: sh(\"make lint\") }\nl := by.lint\nif l != nil {\n  $ echo #{rs[0].code} #{ran.result.error} #{l.ok}\n}",
-        "Ran :: struct { result: Process_Result }\n",
+        "Ran :: struct { result: core.Process_Result }\n",
     );
     for code in [1, 2, 2] {
         stored.commands.push_shell(exited(code));
@@ -1902,7 +1916,7 @@ fn a_passed_returned_or_stored_failure_does_not_fail_the_run() {
 
     // A proc that returns a result is a fallible call: on its own line its returned
     // failure fails the run, as `sh` does; dropped with `_ =`, it does not.
-    let keep = "keep :: proc(r: Process_Result) -> Process_Result {\n  return r\n}\n";
+    let keep = "keep :: proc(r: core.Process_Result) -> core.Process_Result {\n  return r\n}\n";
     let bare = Harness::new("keep(sh(\"make lint\"))\n$ echo next", keep);
     bare.commands.push_shell(exited(1));
     assert_eq!(
@@ -2437,7 +2451,7 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
     // lang-v2 §12.6: every run passes its slot `run`, an ordinary value a proc takes.
     let src = service(
         "$ echo #{run.id} #{run.scratch_dir}\nnote(run)",
-        "note :: proc(r: afkd.Run) {\n  $ note #{r.id} in #{r.scratch_dir}\n}\n",
+        "note :: proc(r: core.Run) {\n  $ note #{r.id} in #{r.scratch_dir}\n}\n",
     );
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let dirs = [
@@ -2469,11 +2483,11 @@ fn run_id_and_scratch_dir_reach_a_slot_and_a_proc_passed_run() {
 fn changes_reach_an_fswatch_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"
+        r#"import "core"; import "core:fswatch"
 
 watch :: service(fswatch) {
   paths [ "src", "docs/日本" ]
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     for c in changes {
       $ echo changed #{c}
     }
@@ -2507,11 +2521,11 @@ watch :: service(fswatch) {
 fn the_request_reaches_a_webhook_slot() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"
+        r#"import "core"; import "core:webhook"
 
 hook :: service(webhook) {
   secret "0123456789abcdef0123456789abcdef"
-  on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+  on_run(run: core.Run, request: webhook.Request) {
     event := request.headers["x-forge-event"] ?? "none"
     $ echo #{request.method} #{request.path} #{event} #{len(request.headers)}
     $ echo #{request.body}
@@ -2552,13 +2566,13 @@ hook :: service(webhook) {
 fn outcome_and_item_reach_the_hooks() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        r#"  on_claim(run: afkd.Run, card: kanban.Card) {
+        r#"  on_claim(run: core.Run, card: kanban.Card) {
     $ echo claimed #{card.id} #{card.key} in #{run.id}
   }
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo done #{card.key} #{outcome.ok} #{outcome.duration} #{outcome.error}
   }
-  on_fail(_: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_fail(_: core.Run, card: kanban.Card, outcome: core.Outcome) {
     if !outcome.ok {
       $ echo failed #{card.key} after #{outcome.duration}: #{outcome.error}
     }
@@ -2605,13 +2619,13 @@ fn outcome_and_item_reach_the_hooks() {
 fn card_slots(line: &str) -> String {
     let slot = |head: &str, name: &str| format!("  {head} {{\n    $ echo {name} {line}\n  }}\n");
     [
-        "\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_string(),
-        slot("on_claim(run: afkd.Run, card: kanban.Card)", "claim"),
-        "  on_run(run: afkd.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_string(),
+        "import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_string(),
+        slot("on_claim(run: core.Run, card: kanban.Card)", "claim"),
+        "  on_run(run: core.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_string(),
         format!("    $ echo run {line}\n    $ echo ran\n  }}\n"),
-        slot("on_done(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "done"),
-        slot("on_fail(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "fail"),
-        slot("on_park(_: afkd.Run, card: kanban.Card, _: afkd.Outcome)", "park"),
+        slot("on_done(_: core.Run, card: kanban.Card, _: core.Outcome)", "done"),
+        slot("on_fail(_: core.Run, card: kanban.Card, _: core.Outcome)", "fail"),
+        slot("on_park(_: core.Run, card: kanban.Card, _: core.Outcome)", "park"),
         "}\n".to_string(),
     ]
     .concat()
@@ -2706,8 +2720,8 @@ fn a_field_its_plugin_did_not_send_fails_the_run_naming_it() {
 fn a_base_slot_binds_nothing() {
     // `on_start()` takes no run: a context carrying a payload passes it nothing.
     let src = service("$ true", "").replacen(
-        "  on_run(run: afkd.Run) {",
-        "  on_start() {\n    $ echo up ✓\n  }\n  on_run(run: afkd.Run) {",
+        "  on_run(run: core.Run) {",
+        "  on_start() {\n    $ echo up ✓\n  }\n  on_run(run: core.Run) {",
         1,
     );
     let h = Harness::files(&[("daemon.afkd", &src)]);
@@ -2727,7 +2741,7 @@ fn a_named_parameter_the_run_did_not_pass_fails_when_read() {
     // only names the parameter runs; reading it fails the run at that statement.
     let hooks = kanban(
         "import \"@test/kanban\"",
-        "  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.ok}\n  }",
+        "  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo first #{run.id}\n    $ echo #{outcome.ok}\n  }",
     );
     let h = Harness::files(&[("daemon.afkd", &hooks)]);
     let post_run = PostRun {
@@ -3065,7 +3079,7 @@ fn session_none_per_claim_and_shared_key_by_service_and_agent() {
         1,
     )
     .replacen("service(manual)", "service(kanban)", 1)
-    .replacen("on_run(run: afkd.Run)", "on_run(run: afkd.Run, card: kanban.Card)", 1)
+    .replacen("on_run(run: core.Run)", "on_run(run: core.Run, card: kanban.Card)", 1)
         + "\ncold :: agent(claude) {\n  session none\n}\n\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nkeeper :: agent(codex) {\n  session shared\n}\n";
     let h = Harness::files(&[("daemon.afkd", &src)]);
     let session = |name: &str| {
@@ -3171,7 +3185,7 @@ fn a_send_is_an_agent_node_whose_usage_folds_into_the_run() {
     assert_eq!(usage("reviewer"), (None, Some(1), Some(24_885)));
 }
 
-/// Parity: an `afkd.Claude_Reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
+/// Parity: a `core.Claude_Reply`'s `cost` and `turns` read exactly as v1's `@{run:cost}` and
 /// `@{run:turns}` render the same run's facts, over one fixture of adversarial
 /// envelopes: rounding edges, absent fields, a huge count.
 #[test]
@@ -3304,6 +3318,46 @@ fn a_plugin_reply_has_no_undeclared_field() {
 }
 
 // --- §14 std functions -----------------------------------------------------------------
+
+/// The std imports card's example (lang-v2 §3.4), its service named `site` as the harness
+/// runs it.
+const STD_IMPORTS_EXAMPLE: &str = r##"import "core"
+import "core:fs"
+import "core:schedule"
+
+site :: service(daily) {
+  at [ "02:00" ]
+
+  on_run(run: core.Run) {
+    notes := fs.read("#{run.scratch_dir}/notes.md")
+    $ echo #{notes}
+  }
+}
+"##;
+
+#[test]
+fn the_std_imports_example_runs() {
+    // With its imports, without them (a staged config, which warns at load), and through
+    // an `as` name: one file read, one command, whichever way `fs` is reached.
+    let without: String = STD_IMPORTS_EXAMPLE
+        .lines()
+        .skip(4)
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let aliased = STD_IMPORTS_EXAMPLE
+        .replace("import \"core:fs\"", "import \"core:fs\" as std_fs")
+        .replace("fs.read(", "std_fs.read(");
+    for src in [STD_IMPORTS_EXAMPLE.to_string(), without, aliased] {
+        let h = Harness::files(&[("daemon.afkd", &src)]);
+        h.fs.put("/scratch/run1/notes.md", "夜間 — ünï's notes\nline two");
+        assert_eq!(h.run(), Signal::Proceed, "{src}");
+        assert_eq!(
+            h.commands.seen(),
+            ["echo '夜間 — ünï'\\''s notes\nline two'"],
+            "{src}"
+        );
+    }
+}
 
 #[test]
 fn fs_read_reads_a_file_against_the_current_directory() {
@@ -3564,7 +3618,7 @@ fn git_is_merged_asks_merge_base() {
 }
 
 /// `web`, another manual service beside `site`.
-const WEB: &str = "\nweb :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
+const WEB: &str = "web :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
 
 /// Runs `h`'s `site` with a control handle, answering the one request it sends with
 /// `outcome` as the supervisor would: the run's signal, and the request's command
@@ -3702,7 +3756,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
     // Waiting on it, through a parameter the checker cannot see through, fails.
     let h = Harness::new(
         "bounce(self)",
-        "bounce :: proc(s: afkd.Service) {\n  daemon.restart(s, wait=true)\n}\n",
+        "bounce :: proc(s: core.Service) {\n  daemon.restart(s, wait=true)\n}\n",
     );
     let (ctx, rx) = h.controlled();
     assert_eq!(
@@ -3851,7 +3905,7 @@ fn self_passed_to_a_proc_is_the_running_service() {
     // `self` is lexical (§12.6): a proc takes the service as a parameter.
     let h = Harness::new(
         "notify_done(self)",
-        "notify_done :: proc(s: afkd.Service) {\n  $ notify #{s.name}\n}\n",
+        "notify_done :: proc(s: core.Service) {\n  $ notify #{s.name}\n}\n",
     );
     assert_eq!(h.run(), Signal::Proceed);
     // The slot running for another service passes that one.
@@ -3939,7 +3993,7 @@ impl PluginActions for RecordingActions {
 /// `daemon.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
 /// its `card` kind holding `hooks` and a trivial `on_run`.
 fn kanban(import: &str, hooks: &str) -> String {
-    format!("\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run(run: afkd.Run, card: kanban.Card) {{\n    $ true\n  }}\n}}\n")
+    format!("import \"core\"\n\n{import}\n\nsite :: service(kanban) {{\n{hooks}\n  on_run(run: core.Run, card: kanban.Card) {{\n    $ true\n  }}\n}}\n")
 }
 
 impl Harness {
@@ -3962,7 +4016,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            r#"  on_claim(run: afkd.Run, card: kanban.Card) {
+            r#"  on_claim(run: core.Run, card: kanban.Card) {
     kanban.move_to("In Progress — 進行中 ✓", at=.top)
     kanban.add_member(kanban.me)
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
@@ -4036,7 +4090,7 @@ pick :: proc(urgent: bool) -> Target {
         "daemon.afkd",
         &kanban(
             decls,
-            r#"  on_claim(run: afkd.Run, card: kanban.Card) {
+            r#"  on_claim(run: core.Run, card: kanban.Card) {
     ship(.staging)
     t := pick(true)
     ship(t)
@@ -4087,7 +4141,7 @@ fn an_unused_failed_action_fails_the_hook_naming_it() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    kanban.comment(\"landed ✓\")\n    $ echo after\n  }",
+            "  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    kanban.comment(\"landed ✓\")\n    $ echo after\n  }",
         ),
     )]);
     let plugin = RecordingActions::refusing("comment", "no such card");
@@ -4108,7 +4162,7 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    r := kanban.lock()\n    kanban.comment(r)\n  }",
+            "  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    r := kanban.lock()\n    kanban.comment(r)\n  }",
         ),
     )]);
     let plugin = RecordingActions::refusing("lock", "the board is held — 保持中");
@@ -4136,7 +4190,7 @@ fn values_outside_a_triggers_service_fail_naming_the_rule() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {\n    $ echo #{kanban.me}\n  }",
+            "  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo #{kanban.me}\n  }",
         ),
     )]);
     let rule = "a plugin's values are read only in a service its trigger kind runs, from its child's hello (lang-v2 §16.3)";
@@ -4208,7 +4262,7 @@ impl Harness {
 
 /// `daemon.afkd` importing `@test/kanban`, with proc `ping` calling `kanban.note` and
 /// service `digest`, of no plugin's kind, calling it from `on_run` and then `ping()`.
-const DIGEST: &str = r#"
+const DIGEST: &str = r#"import "core"; import "core:schedule"
 
 import "@test/kanban"
 
@@ -4217,7 +4271,7 @@ ping :: proc() {
 }
 
 digest :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     kanban.note("from on_run — 実行 ✓", labels=["on_run"])
     ping()
   }
@@ -4267,7 +4321,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim(run: afkd.Run, card: kanban.Card) {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
+            "  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
         ),
     )])
     .with_plugin_calls(RecordingCalls::default());
@@ -4296,12 +4350,12 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
 fn a_failed_per_call_action_is_an_error_and_unused_fails_the_run() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"
+        r#"import "core"; import "core:schedule"
 
 import "@test/kanban"
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     r := kanban.note("read ✓")
     if r != nil {
       $ echo #{r.message}
@@ -4334,7 +4388,7 @@ site :: service(manual) {
 fn package_errors_run_as_the_card_writes_them() {
     let h = Harness::files(&[(
         "daemon.afkd",
-        r#"
+        r#"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"
 
 import "@test/kanban"
 
@@ -4354,7 +4408,7 @@ make :: proc(p: string) -> fs.Error? {
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     err := fs.make_dir("cache ünï", parents=true)
     if err != nil {
       fail "cannot make cache: #{err.message} at #{err.path}"

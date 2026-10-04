@@ -40,7 +40,7 @@
 //! - **Type names.** A bare word in a type position other than a primitive, `list` and
 //!   `map` is a named type (a struct or an enum) for the resolver to judge; only the
 //!   lowercase spellings of built-in types (`agent`, `result`, …) are reported here,
-//!   with their `afkd.` spelling. A set of strings, `"a" | "b"`, is read and reported
+//!   with their `core.` spelling. A set of strings, `"a" | "b"`, is read and reported
 //!   with the enum to declare in its place. A `?` after a type makes it optional (`T?`);
 //!   a second one, or `??` right after a type, is one error and the type still reads as
 //!   `T?`. A `?` anywhere else is reported with the `??` and `T?` it may have meant.
@@ -77,6 +77,7 @@ use crate::ast::{
     Param, Proc, QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit,
     StrPart, StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
 };
+use crate::collection;
 use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
@@ -765,7 +766,8 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `import "name"` or `import "@scope/name" [as alias]` (§3.4).
+    /// `import "name"`, `import "core:fs" [as alias]` or `import "@scope/name" [as alias]`
+    /// (§3.4).
     fn import(&mut self) -> PResult<Import> {
         let start = self.bump().span.start;
         if !matches!(self.peek_kind(), TokenKind::Str(_)) {
@@ -791,6 +793,8 @@ impl<'s> Parser<'s> {
         };
         let kind = if path.starts_with('@') {
             ImportKind::Plugin
+        } else if collection::is_std_path(&path) {
+            ImportKind::Std
         } else {
             ImportKind::Package
         };
@@ -800,7 +804,7 @@ impl<'s> Parser<'s> {
             if kind == ImportKind::Package {
                 self.diags.push(
                     Diagnostic::error(Span::new(as_span.start, alias.span.end), "a package import cannot be renamed")
-                        .hint("a package's name is its directory's; `as` renames a plugin import, `import \"@scope/name\" as x`"),
+                        .hint("a package's name is its directory's; `as` renames a plugin or std import, `import \"core:fs\" as std_fs`"),
                 );
             }
             Some(alias)
@@ -1166,7 +1170,7 @@ impl<'s> Parser<'s> {
                     _ => match lowercase_builtin(&word) {
                         Some(builtin) => {
                             let mut hint =
-                                format!("built-in types live in afkd: write `{builtin}`");
+                                format!("built-in types live in core: write `{builtin}`");
                             if word == "agent" {
                                 hint.push_str("; an agent's kind is not part of its type");
                             }
@@ -2677,16 +2681,16 @@ fn is_place(expr: &Expr) -> bool {
     }
 }
 
-/// The `afkd.` spelling of a lowercase word that names a built-in type, for the error
+/// The `core.` spelling of a lowercase word that names a built-in type, for the error
 /// that reports it (§5.1).
 fn lowercase_builtin(word: &str) -> Option<&'static str> {
     Some(match word {
-        "agent" => "afkd.Agent",
-        "sandbox" => "afkd.Sandbox",
-        "queue" => "afkd.Queue",
-        "service" => "afkd.Service",
-        "reply" => "afkd.Reply",
-        "scope" => "afkd.Scope",
+        "agent" => "core.Agent",
+        "sandbox" => "core.Sandbox",
+        "queue" => "core.Queue",
+        "service" => "core.Service",
+        "reply" => "core.Reply",
+        "scope" => "core.Scope",
         _ => return None,
     })
 }

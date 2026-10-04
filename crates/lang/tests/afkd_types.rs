@@ -1,10 +1,10 @@
-//! Built-in types (lang-v2 §5, amendment §5 and §11): the runtime's own live in `afkd`,
-//! `sh`'s `Process_Result` in the prelude, and each package that can fail owns its error
-//! type (`fs.Error`, `daemon.Error`, a plugin's `<leaf>.Error`), which a call returns as
-//! an optional that is `nil` when it worked. A send's reply is its agent kind's with no
-//! subtyping, the result, error and reply types go anywhere a type goes but `afkd.Scope`
-//! only after `with`, a plugin's handle types are opaque, and `afkd` names nothing a
-//! config declares. Each load error is a golden of the full §18.1 text a user reads.
+//! Built-in types (lang-v2 §5, amendment §5 and §11): the runtime's own live in
+//! `import "core"`, `sh`'s `core.Process_Result` among them, and each package that can fail
+//! owns its error type (`fs.Error`, `daemon.Error`, a plugin's `<leaf>.Error`), which a call
+//! returns as an optional that is `nil` when it worked. A send's reply is its agent kind's
+//! with no subtyping, the result, error and reply types go anywhere a type goes but
+//! `core.Scope` only after `with`, and a plugin's handle types are opaque. Each load error
+//! is a golden of the full §18.1 text a user reads.
 //!
 //! A handle "built from a literal" is any literal where a handle is expected, a struct
 //! literal naming the handle type (`kanban.Card{…}`) included.
@@ -32,56 +32,9 @@ fn assert_types(src: &str, expected: &str) {
 }
 
 #[test]
-fn a_package_named_afkd_is_an_error() {
-    let dir = config_dir(&[
-        ("daemon.afkd", "import \"afkd\"\n"),
-        (
-            "afkd/tools.afkd",
-            "notes :: proc(text: string) {\n  $ echo #{text}\n}\n",
-        ),
-    ]);
-    assert_typecheck(
-        dir.path(),
-        &[],
-        &[],
-        r##"daemon.afkd:1:8: error: directory "afkd/" cannot be a package: "afkd" is a reserved word
-import "afkd"
-       ^^^^^^
-  hint: afkd holds the built-in types, such as afkd.Run and afkd.Outcome; rename the directory
-"##,
-    );
-}
-
-#[test]
-fn a_plugin_named_afkd_is_an_error_even_renamed() {
-    let dir = config_dir(&[
-        (
-            "daemon.afkd",
-            "\n\nimport \"tools\"\nimport \"@acme/afkd\"\n",
-        ),
-        ("tools/tools.afkd", "\n\nimport \"@acme/afkd\" as helpers\n"),
-    ]);
-    let installed = [provider(dir.path(), "@acme/afkd")];
-    assert_typecheck(
-        dir.path(),
-        &installed,
-        &[],
-        r##"daemon.afkd:4:8: error: no plugin may be named afkd: afkd is reserved
-import "@acme/afkd"
-       ^^^^^^^^^^^^
-  hint: afkd holds the built-in types
-tools/tools.afkd:3:8: error: no plugin may be named afkd: afkd is reserved
-import "@acme/afkd" as helpers
-       ^^^^^^^^^^^^
-  hint: afkd holds the built-in types
-"##,
-    );
-}
-
-#[test]
 fn a_handle_of_the_wrong_type_is_an_error() {
     assert_types(
-        r##"
+        r##"import "core"
 import "@test/kanban"
 
 merge :: proc(pr: kanban.Pull_Request) {
@@ -90,7 +43,7 @@ merge :: proc(pr: kanban.Pull_Request) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     merge(card)
     $ echo "#{run.id}"
   }
@@ -108,7 +61,7 @@ cards :: service(kanban) {
 #[test]
 fn a_handle_cannot_be_built_from_a_literal() {
     assert_types(
-        r##"
+        r##"import "core"
 import "@test/kanban"
 
 label :: proc(card: kanban.Card, text: string) {
@@ -126,7 +79,7 @@ relabel :: proc(c: kanban.Card) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     label({ id: "1" }, "from a map")
     label(("c-2"), "from a string")
     label([card], "from a list")
@@ -166,12 +119,12 @@ daemon.afkd:23:11: error: a kanban.Card cannot be built from a literal
 #[test]
 fn interpolating_a_handle_is_an_error_but_a_field_is_not() {
     assert_types(
-        r##"
+        r##"import "core"
 import "@test/kanban"
 
 cards :: service(kanban) {
   BOARD
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ echo "カード #{card}"
     $ echo "カード #{card.title} (#{card.id})"
   }
@@ -188,7 +141,7 @@ cards :: service(kanban) {
 #[test]
 fn handles_pass_compare_and_read_but_fields_are_read_only() {
     assert_types(
-        r##"
+        r##"import "core"
 import "@test/kanban"
 
 same :: proc(a: kanban.Card, b: kanban.Card) -> bool {
@@ -201,7 +154,7 @@ touch :: proc(card: kanban.Card) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     if same(card, card) {
       touch(card)
     }
@@ -218,11 +171,11 @@ cards :: service(kanban) {
     card.id = "x"
     ^^^^^^^
   hint: copy it into a local with :=
-daemon.afkd:20:5: error: fields of Process_Result are read-only
+daemon.afkd:20:5: error: fields of core.Process_Result are read-only
     r.ok = false
     ^^^^
   hint: copy it into a local with :=
-daemon.afkd:21:5: error: fields of afkd.Run are read-only
+daemon.afkd:21:5: error: fields of core.Run are read-only
     run.id = "r-2"
     ^^^^^^
   hint: copy it into a local with :=
@@ -233,18 +186,18 @@ daemon.afkd:21:5: error: fields of afkd.Run are read-only
 #[test]
 fn a_proc_taking_afkd_agent_cannot_read_cost() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:schedule"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
-ask :: proc(a: afkd.Agent) -> string {
+ask :: proc(a: core.Agent) -> string {
   r := a <- "go"
   return r.cost
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     b := builder <- "build it"
     $ echo "#{b.cost} #{b.turns} #{b.session} #{ask(builder)}"
     c := reviewer <- "review it"
@@ -252,16 +205,16 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"daemon.afkd:8:12: error: afkd.Reply has no field "cost"
+        r##"daemon.afkd:8:12: error: core.Reply has no field "cost"
   return r.cost
            ^^^^
-  note: cost is a field of afkd.Claude_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
-daemon.afkd:16:28: error: afkd.Codex_Reply has no field "cost"
+  note: cost is a field of core.Claude_Reply
+  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
+daemon.afkd:16:28: error: core.Codex_Reply has no field "cost"
     $ echo "#{c.turns} #{c.cost}"
                            ^^^^
-  note: cost is a field of afkd.Claude_Reply
-  hint: read it from an afkd.Claude_Reply
+  note: cost is a field of core.Claude_Reply
+  hint: read it from a core.Claude_Reply
 "##,
     );
 }
@@ -269,13 +222,13 @@ daemon.afkd:16:28: error: afkd.Codex_Reply has no field "cost"
 #[test]
 fn an_agent_stored_in_a_local_loses_its_kind() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:schedule"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     a := builder
     r := a <- "go"
     $ echo #{r.cost}
@@ -293,16 +246,16 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"daemon.afkd:10:16: error: afkd.Reply has no field "cost"
+        r##"daemon.afkd:10:16: error: core.Reply has no field "cost"
     $ echo #{r.cost}
                ^^^^
-  note: cost is a field of afkd.Claude_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
-daemon.afkd:13:18: error: afkd.Reply has no field "turns"
+  note: cost is a field of core.Claude_Reply
+  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
+daemon.afkd:13:18: error: core.Reply has no field "turns"
       $ echo #{s.turns}
                  ^^^^^
-  note: turns is a field of afkd.Claude_Reply and afkd.Codex_Reply
-  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns afkd.Reply, which has only ok, text, duration and error (no subtyping)
+  note: turns is a field of core.Claude_Reply and core.Codex_Reply
+  hint: only a send straight to a declared agent returns its kind's reply; a send through a parameter or local returns core.Reply, which has only ok, text, duration and error (no subtyping)
 "##,
     );
 }
@@ -310,10 +263,10 @@ daemon.afkd:13:18: error: afkd.Reply has no field "turns"
 #[test]
 fn process_result_and_errors_have_their_own_fields() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     r := sh("cargo test")
     $ echo "#{r.ok} #{r.code} #{r.stdout} #{r.stderr} #{r.error} #{r.duration}"
     d := fs.make_dir("out/ünï 日本")
@@ -354,18 +307,18 @@ daemon.afkd:21:18: error: fs.Error has no field "stdout"
 #[test]
 fn result_and_reply_types_are_ordinary_types() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:fs"; import "core:schedule"
 
 builder :: agent(claude) { model "opus" }
 reviewer :: agent(codex) { model "gpt-5.1-codex" }
 
 Ran :: struct {
-  result: Process_Result,
-  replies: list[afkd.Claude_Reply],
-  last: afkd.Codex_Reply?,
+  result: core.Process_Result,
+  replies: list[core.Claude_Reply],
+  last: core.Codex_Reply?,
 }
 
-check :: proc(r: Process_Result) -> bool {
+check :: proc(r: core.Process_Result) -> bool {
   if !r.ok {
     $ notify "tests failed: #{r.error}"
   }
@@ -376,11 +329,11 @@ fetch :: proc() -> (int, fs.Error?) {
   return 1, fs.make_dir("/srv/キャッシュ")
 }
 
-ask :: proc(who: afkd.Agent, q: string) -> afkd.Reply {
+ask :: proc(who: core.Agent, q: string) -> core.Reply {
   return who <- q
 }
 
-draft :: proc(task: string) -> afkd.Claude_Reply {
+draft :: proc(task: string) -> core.Claude_Reply {
   return builder <- task
 }
 
@@ -406,7 +359,7 @@ tally :: proc(runs: list[Ran], made: map[fs.Error?]) -> int {
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     passed := check(sh("cargo test", timeout=30m))
     n, r := fetch()
     made := { cache: r }
@@ -424,17 +377,17 @@ site :: service(manual) {
 #[test]
 fn result_and_reply_types_do_not_fit_each_other() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:schedule"
 
 builder :: agent(claude) { model "opus" }
 
-Ran :: struct { result: Process_Result }
+Ran :: struct { result: core.Process_Result }
 
-said :: proc(r: afkd.Reply) -> string {
+said :: proc(r: core.Reply) -> string {
   return r.text
 }
 
-exited :: proc(r: Process_Result) -> int {
+exited :: proc(r: core.Process_Result) -> int {
   return r.code
 }
 
@@ -447,7 +400,7 @@ stopped :: proc() -> daemon.Error? {
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo #{said(builder <- "plan the release")}
     $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
     a := Ran{ result: sh("make") }
@@ -459,7 +412,7 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"daemon.afkd:16:10: error: expected fs.Error?, found Process_Result
+        r##"daemon.afkd:16:10: error: expected fs.Error?, found core.Process_Result
   return sh("cargo build --release")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: made returns fs.Error? (daemon.afkd:15)
@@ -467,11 +420,11 @@ daemon.afkd:20:10: error: expected daemon.Error?, found fs.Error?
   return fs.remove_dir("/srv/キャッシュ", recursive=true)
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: stopped returns daemon.Error? (daemon.afkd:19)
-daemon.afkd:25:19: error: expected afkd.Reply, found afkd.Claude_Reply
+daemon.afkd:25:19: error: expected core.Reply, found core.Claude_Reply
     $ echo #{said(builder <- "plan the release")}
                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: parameter r of said is declared here (daemon.afkd:7)
-daemon.afkd:26:21: error: expected Process_Result, found fs.Error?
+daemon.afkd:26:21: error: expected core.Process_Result, found fs.Error?
     $ echo #{exited(fs.make_dir("/srv/キャッシュ"))}
                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: parameter r of exited is declared here (daemon.afkd:11)
@@ -486,43 +439,43 @@ daemon.afkd:29:8: error: Ran values cannot be compared
 #[test]
 fn scope_is_never_a_parameter_return_or_field() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:fs"
 
 keep :: proc(r: fs.Error?) { }
-proc_out :: proc(p: Process_Result) { }
-reply_out :: proc() -> afkd.Claude_Reply {
+proc_out :: proc(p: core.Process_Result) { }
+reply_out :: proc() -> core.Claude_Reply {
   fail "never"
 }
-scoped :: proc(s: afkd.Scope) { }
-replies :: proc(l: list[afkd.Reply]) { }
-fine :: proc(s: afkd.Service, q: afkd.Queue, x: afkd.Sandbox, a: afkd.Agent, run: afkd.Run) { }
+scoped :: proc(s: core.Scope) { }
+replies :: proc(l: list[core.Reply]) { }
+fine :: proc(s: core.Service, q: core.Queue, x: core.Sandbox, a: core.Agent, run: core.Run) { }
 typo :: proc(s: afkd.Servce) { }
 widget :: proc(w: afkd.Widget) { }
-scopes :: proc() -> list[afkd.Scope]? {
+scopes :: proc() -> list[core.Scope]? {
   return nil
 }
-Held :: struct { scope: afkd.Scope? }
+Held :: struct { scope: core.Scope? }
 "##,
-        r##"daemon.afkd:8:19: error: afkd.Scope cannot be a parameter or return type
-scoped :: proc(s: afkd.Scope) { }
+        r##"daemon.afkd:8:19: error: core.Scope cannot be a parameter or return type
+scoped :: proc(s: core.Scope) { }
                   ^^^^^^^^^^
-  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 daemon.afkd:11:17: error: unknown type "afkd.Servce"
 typo :: proc(s: afkd.Servce) { }
                 ^^^^^^^^^^^
-  hint: did you mean "afkd.Service"?
+  hint: did you mean "core.Service"?
 daemon.afkd:12:19: error: unknown type "afkd.Widget"
 widget :: proc(w: afkd.Widget) { }
                   ^^^^^^^^^^^
-  hint: the afkd types are afkd.Run, afkd.Outcome, afkd.Reply, afkd.Claude_Reply, afkd.Codex_Reply, afkd.Scope, afkd.Webhook_Request, afkd.Service, afkd.Agent, afkd.Sandbox, afkd.Queue
-daemon.afkd:13:26: error: afkd.Scope cannot be a parameter or return type
-scopes :: proc() -> list[afkd.Scope]? {
+  hint: the core types are core.Run, core.Outcome, core.Scope, core.Service, core.Sandbox, core.Queue, core.Process_Result, core.Agent, core.Reply, core.Claude_Reply, core.Codex_Reply
+daemon.afkd:13:26: error: core.Scope cannot be a parameter or return type
+scopes :: proc() -> list[core.Scope]? {
                          ^^^^^^^^^^
-  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
-daemon.afkd:16:25: error: afkd.Scope cannot be a struct field's type
-Held :: struct { scope: afkd.Scope? }
+  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+daemon.afkd:16:25: error: core.Scope cannot be a struct field's type
+Held :: struct { scope: core.Scope? }
                         ^^^^^^^^^^
-  hint: an afkd.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
+  hint: a core.Scope is valid only directly after with: call the withable there, as in with git.worktree(rev) { … }
 "##,
     );
 }
@@ -531,15 +484,15 @@ Held :: struct { scope: afkd.Scope? }
 fn lowercase_builtin_type_words_name_their_afkd_spelling() {
     // The parser stops a file at its first bad type, so each word gets a tree.
     for (word, write) in [
-        ("service", "write `afkd.Service`"),
+        ("service", "write `core.Service`"),
         (
             "agent",
-            "write `afkd.Agent`; an agent's kind is not part of its type",
+            "write `core.Agent`; an agent's kind is not part of its type",
         ),
-        ("sandbox", "write `afkd.Sandbox`"),
-        ("queue", "write `afkd.Queue`"),
-        ("reply", "write `afkd.Reply`"),
-        ("scope", "write `afkd.Scope`"),
+        ("sandbox", "write `core.Sandbox`"),
+        ("queue", "write `core.Queue`"),
+        ("reply", "write `core.Reply`"),
+        ("scope", "write `core.Scope`"),
     ] {
         let src = format!("\n\nuse :: proc(x: {word}) {{ }}\n");
         let (dir, installed) = tree(&src);
@@ -548,7 +501,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
             "daemon.afkd:3:16: error: unknown type `{word}`\n\
              use :: proc(x: {word}) {{ }}\n\
              {:15}{carets}\n  \
-             hint: built-in types live in afkd: {write}\n",
+             hint: built-in types live in core: {write}\n",
             "",
         );
         assert_eq!(typecheck(dir.path(), &installed, &[]), expected, "{word}");
@@ -558,7 +511,7 @@ fn lowercase_builtin_type_words_name_their_afkd_spelling() {
 #[test]
 fn std_signatures_print_afkd_types() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"
 
 builder :: agent(claude) { model "opus" }
 
@@ -571,7 +524,7 @@ made :: proc() -> bool {
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     daemon.stop(builder)
     x := git.worktree("main")
     with 3 {
@@ -580,7 +533,7 @@ site :: service(manual) {
   }
 }
 "##,
-        r##"daemon.afkd:6:10: error: expected int, found Process_Result
+        r##"daemon.afkd:6:10: error: expected int, found core.Process_Result
   return sh("make")
          ^^^^^^^^^^
   note: code returns int (daemon.afkd:5)
@@ -588,15 +541,15 @@ daemon.afkd:10:10: error: expected bool, found fs.Error?
   return fs.make_dir("d")
          ^^^^^^^^^^^^^^^^
   note: made returns bool (daemon.afkd:9)
-daemon.afkd:15:17: error: expected afkd.Service, found afkd.Agent
+daemon.afkd:15:17: error: expected core.Service, found core.Agent
     daemon.stop(builder)
                 ^^^^^^^
-  note: parameter s of daemon.stop takes an afkd.Service
-daemon.afkd:16:10: error: an afkd.Scope is valid only directly after with
+  note: parameter s of daemon.stop takes a core.Service
+daemon.afkd:16:10: error: a core.Scope is valid only directly after with
     x := git.worktree("main")
          ^^^^^^^^^^^^^^^^^^^^
   hint: enter it: with git.worktree("main") { … }
-daemon.afkd:17:10: error: with takes an afkd.Scope, found int
+daemon.afkd:17:10: error: with takes a core.Scope, found int
     with 3 {
          ^
   hint: with enters a scope, such as sandbox(…), git.worktree(…) or env.vars(…)
@@ -610,7 +563,7 @@ fn handle_fields_are_the_manifests_and_id_and_key() {
     // beyond the `id` and `key` every handle has: each reads as its declared type, and any
     // other field is an error with the nearest.
     assert_types(
-        r##"
+        r##"import "core"
 import "@test/kanban"
 
 limit :: proc(text: string) -> int {
@@ -619,24 +572,24 @@ limit :: proc(text: string) -> int {
 
 develop :: service(kanban) {
   BOARD
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     $ echo "#{card.title} — 看板 ✓ #{card.url} #{card.id} #{card.key}"
     $ echo #{card.titel}
     $ echo #{card.number}
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ make
   }
 }
 
 reviews :: service(kanban.pr) {
   repo "acme/web"
-  on_merged(run: afkd.Run, pr: kanban.Pull_Request, outcome: afkd.Outcome) {
+  on_merged(run: core.Run, pr: kanban.Pull_Request, outcome: core.Outcome) {
     next := pr.number + 1
     $ echo #{next} #{pr.key}
     n := limit(pr.number)
   }
-  on_run(run: afkd.Run, pr: kanban.Pull_Request) {
+  on_run(run: core.Run, pr: kanban.Pull_Request) {
     $ make
   }
 }
@@ -662,7 +615,7 @@ daemon.afkd:25:16: error: expected string, found int
 fn package_errors_are_optional_returns() {
     // A proc returning one stands alone on its line as the call it wraps does.
     assert_types(
-        r##"
+        r##"import "core"; import "core:daemon"; import "core:fs"; import "core:git"; import "core:schedule"
 import "@test/kanban"
 
 NOTES :: "notes/今日 — draft.md"
@@ -677,13 +630,13 @@ make :: proc(p: string) -> fs.Error? {
   return fs.make_dir(p, parents=true)
 }
 
-exited :: proc(r: Process_Result) -> int {
+exited :: proc(r: core.Process_Result) -> int {
   return r.code
 }
 
 develop :: service(kanban) {
   BOARD
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     err := fs.make_dir("cache ünï", parents=true)
     if err != nil {
       fail "cannot make cache: #{err.message} at #{err.path}"
@@ -704,7 +657,7 @@ develop :: service(kanban) {
 }
 
 site :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     stop_err := daemon.stop(develop)
     if stop_err != nil {
       $ echo "#{stop_err.service}: #{stop_err.message}"
@@ -719,17 +672,17 @@ site :: service(manual) {
 #[test]
 fn retired_result_types_name_their_replacement() {
     assert_types(
-        r##"
+        r##"import "core"; import "core:fs"
 import "@test/kanban"
 
 keep :: proc(r: afkd.Result) { }
-ran :: proc(p: afkd.Process_Result) { }
+ran :: proc(p: core.Process_Result) { }
 typo :: proc(e: fs.Eror) { }
 odd :: proc(w: kanban.Widget, e: kanban.Error?) { }
 
 develop :: service(kanban) {
   BOARD
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     if fs.make_dir("cache ünï").ok {
       $ echo made
     }
@@ -753,10 +706,6 @@ develop :: service(kanban) {
 keep :: proc(r: afkd.Result) { }
                 ^^^^^^^^^^^
   hint: a call that can fail returns its package's error, nil when it worked: fs.Error, git.Error, daemon.Error, or <plugin>.Error for a plugin's actions
-daemon.afkd:5:16: error: unknown type "afkd.Process_Result"
-ran :: proc(p: afkd.Process_Result) { }
-               ^^^^^^^^^^^^^^^^^^^
-  hint: sh's result lives beside sh in the prelude: write Process_Result
 daemon.afkd:6:17: error: unknown type "fs.Eror"
 typo :: proc(e: fs.Eror) { }
                 ^^^^^^^

@@ -50,7 +50,7 @@ fn run_with_env(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> (String, Str
 /// A config that imports no plugin — the neutral background most of these tests want,
 /// since the in-use refusal is a separate leg with its own config.
 const NEUTRAL_CONFIG: &str =
-    "\n\nnoop :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    "import \"core\"; import \"core:schedule\"\n\nnoop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
 
 /// The shared `linear` manifest, re-badged for a second or third plugin.
 ///
@@ -66,7 +66,7 @@ fn plugin_manifest(name: &str, version: &str) -> String {
 /// A `daemon.afkd` that imports `@local/linear` and runs `cards` on its main trigger kind,
 /// sending each issue to a `claude` agent — a config that genuinely uses the plugin, not
 /// one that merely names it.
-const CONFIG_USING_LINEAR: &str = r#"
+const CONFIG_USING_LINEAR: &str = r#"import "core"
 
 import "@local/linear"
 
@@ -80,7 +80,7 @@ cards :: service(linear) {
   poll_interval 2m
   label         [ "bug" ]
 
-  on_run(run: afkd.Run, issue: linear.Issue) {
+  on_run(run: core.Run, issue: linear.Issue) {
     coder <- "triage #{issue.key}"
   }
 }
@@ -583,7 +583,7 @@ fn update_of_a_name_that_is_not_installed_is_a_named_failure() {
 /// A config that holds `@local/linear`: `cards` runs on its trigger kind, inside a sandbox,
 /// through a proc — a realistic whole rather than a bare `service(linear)` line.
 fn holding_config() -> String {
-    r#"
+    r#"import "core"
 
 import "@local/linear"
 
@@ -591,7 +591,7 @@ locked :: sandbox {
   network none
 }
 
-deep :: proc(run: afkd.Run) {
+deep :: proc(run: core.Run) {
   $ echo deep
 }
 
@@ -600,7 +600,7 @@ cards :: service(linear) {
   team    "media"
   sandbox locked
 
-  on_run(run: afkd.Run, issue: linear.Issue) {
+  on_run(run: core.Run, issue: linear.Issue) {
     deep(run)
   }
 }
@@ -1266,8 +1266,8 @@ fn uninstall_refuses_while_a_file_imports_the_pack() {
             "a package one level down",
             NEUTRAL_CONFIG.replacen("\n\n", "\n\nimport \"ops\"\n\n", 1),
             Some(
-                "\n\nimport \"@local/notes\"\n\n\
-                 standup :: service(manual) {\n  on_run(run: afkd.Run) {\n    \
+                "import \"core\"; import \"core:schedule\"\n\nimport \"@local/notes\"\n\n\
+                 standup :: service(manual) {\n  on_run(run: core.Run) {\n    \
                  notes.scribe <- \"write up the standup\"\n  }\n}\n",
             ),
             package.as_path(),

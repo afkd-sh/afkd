@@ -75,7 +75,7 @@ REPO       :: "/srv/afkd"
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 TRIES      :: 3
 SHA256SUM  :: "e3b0c44298fc1c149afbf4c8996fb924"
-env        :: 1
+sleep      :: 1
 "##,
     )]);
     assert_check(
@@ -98,9 +98,9 @@ daemon.afkd:8:3: error: constant "ports" is not UPPER_SNAKE
   ports[name] :: "#{dir}:8000"
   ^^^^^
   hint: rename it to "PORTS"
-daemon.afkd:15:1: error: "env" is a reserved word and cannot be a name
-env        :: 1
-^^^
+daemon.afkd:15:1: error: "sleep" is a reserved word and cannot be a name
+sleep      :: 1
+^^^^^
   hint: pick another name
 "##,
     );
@@ -111,7 +111,7 @@ fn everything_else_is_lower_snake() {
     let dir = config_dir(&[
         (
             "daemon.afkd",
-            r##"
+            r##"import "core"; import "core:schedule"
 import "Tools"
 import "@test/kanban"
 import "@acme/kanban" as acmeKanban
@@ -133,12 +133,12 @@ Builder     :: agent(claude) { }
 repoJail    :: sandbox { }
 HEAVY       :: queue
 nightlyDocs :: service(manual) {
-  on_run(Run: afkd.Run) {
+  on_run(Run: core.Run) {
     DoThing("nightly")
   }
 }
 review :: service(acmeKanban.card) {
-  on_run(_: afkd.Run, card: acmeKanban.Card) { }
+  on_run(_: core.Run, card: acmeKanban.Card) { }
 }
 
 SITES :: { blog: 1 }
@@ -204,7 +204,7 @@ nightlyDocs :: service(manual) {
 ^^^^^^^^^^^
   hint: rename it to "nightly_docs"
 daemon.afkd:23:10: error: parameter "Run" is not lower_snake
-  on_run(Run: afkd.Run) {
+  on_run(Run: core.Run) {
          ^^^
   hint: rename it to "run"
 daemon.afkd:32:5: error: loop variable "siteName" is not lower_snake
@@ -230,14 +230,14 @@ fn data_and_vocabulary_are_not_checked() {
     // vocabulary.
     let dir = config_dir(&[(
         "daemon.afkd",
-        &r##"
+        &r##"import "core"; import "core:daemon"; import "core:schedule"
 import "@test/kanban"
 
 KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }
 for key, dir in KEYS {
   hooks[key] :: service(manual) {
     work_dir dir
-    on_run(run: afkd.Run) {
+    on_run(run: core.Run) {
       $ make deploy
     }
   }
@@ -252,7 +252,7 @@ b :: agent(claude) {
 
 cards :: service(kanban) {
   BOARD
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     kanban.move_to(card, "Review", at=.top)
     daemon.run(hooks.Blog)
     daemon.run(hooks["Web-UI"])

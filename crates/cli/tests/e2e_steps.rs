@@ -54,7 +54,7 @@ import "foo"
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"
+        r#"import "core"; import "core:schedule"
 
 editor :: agent(claude) {
   timeout 1m
@@ -63,7 +63,7 @@ editor :: agent(claude) {
 bosse :: service(interval) {
   every 150ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       editor <- "レビューして — 日本"
       $ echo AGENT-RAN > out.txt
@@ -123,14 +123,14 @@ fn a_package_local_sandbox_resolves_to_its_packages_sandbox() {
     }
 
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 import "foo"
 
 ticker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }
@@ -141,7 +141,7 @@ ticker :: service(interval) {
     write_sibling(
         dir.path(),
         "foo/foo.afkd",
-        r#"
+        r#"import "core"; import "core:schedule"
 
 jail :: sandbox {
   network    none
@@ -152,7 +152,7 @@ jail :: sandbox {
 bosse :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo before
     with sandbox(jail) {
       $ echo OK > ok.txt
@@ -221,12 +221,12 @@ fn stub_claude_dir(root: &Path) -> std::path::PathBuf {
 #[test]
 fn env_vars_overlay_reaches_every_parallel_branch() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:env"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       with env.vars({ K: "v" }) {
         parallel {
@@ -277,7 +277,7 @@ fn env_vars_overlay_crosses_the_sandbox_push() {
     }
 
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:env"; import "core:schedule"
 
 locked :: sandbox {
   network   none
@@ -287,7 +287,7 @@ locked :: sandbox {
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       with env.vars({ K: "v" }) {
         with sandbox(locked) {
@@ -322,7 +322,7 @@ worker :: service(interval) {
 #[test]
 fn fs_predicates_split_existence_from_type() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:fs"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
@@ -331,7 +331,7 @@ worker :: service(interval) {
     $ mkdir -p adir && echo seed > afile
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       if fs.exists("afile") && fs.exists("adir") {
         $ echo both > both.txt
@@ -394,7 +394,7 @@ worker :: service(interval) {
 #[test]
 fn fs_make_dir_remove_dir_and_remove_file_act_on_the_disk() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:fs"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
@@ -404,7 +404,7 @@ worker :: service(interval) {
     $ touch tree/sub/leaf
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       fs.make_dir("made/deep", parents=true)
       fs.remove_dir("tree", recursive=true)
@@ -436,7 +436,7 @@ worker :: service(interval) {
 #[test]
 fn undefined_agent_and_proc_names_are_rejected_at_load() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 ghostwriter :: agent(claude) {
   model "sonnet"
@@ -449,7 +449,7 @@ nightly_deploy :: proc() {
 worker :: service(interval) {
   every 1s
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     ghostwritter <- "draft the notes"
     nightly_deply()
   }
@@ -494,7 +494,7 @@ worker :: service(interval) {
 #[test]
 fn if_else_negation_and_boolean_guards_compose_and_short_circuit() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:fs"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
@@ -503,7 +503,7 @@ worker :: service(interval) {
     $ echo seed > seed.txt
   }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       if fs.is_file("seed.txt") && !fs.is_file("absent.txt") {
         $ echo and > and.txt
@@ -568,12 +568,12 @@ worker :: service(interval) {
 #[test]
 fn fail_step_aborts_the_run_with_its_reason() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f before.marker").ok {
       $ touch before.marker
       fail "boom"
@@ -614,7 +614,7 @@ worker :: service(interval) {
 #[test]
 fn fail_in_a_phase_propagates_across_two_proc_levels() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 phase_a :: proc() {
   $ touch phase_a_before.marker
@@ -634,7 +634,7 @@ orchestrator :: proc() {
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f phase_a_before.marker").ok {
       orchestrator()
       $ touch after_orch.marker
@@ -677,12 +677,12 @@ worker :: service(interval) {
 #[test]
 fn sh_detached_does_not_block_the_sequence() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 worker :: service(interval) {
   every 100ms
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       sh("until test -f release.marker; do :; done; touch child.marker", detached=true)
       $ touch after.marker

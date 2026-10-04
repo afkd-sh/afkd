@@ -51,20 +51,20 @@ const CLEAN_ROOT: &str = r#"idle :: queue {
 }
 
 noop :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
 "#;
 
 /// The fragment, clean: one service the daemon can actually arm.
-const CLEAN_FRAGMENT: &str = r#"
+const CLEAN_FRAGMENT: &str = r#"import "core"; import "core:schedule"
 
 deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -73,13 +73,13 @@ deploy :: service(interval) {
 /// The same fragment, **broken**: a send to an agent nothing declares, in a file that is not
 /// the entry — which is what puts the fragment's own path on the error and the verdict, beside
 /// the entry's own warning.
-const BROKEN_FRAGMENT: &str = r#"
+const BROKEN_FRAGMENT: &str = r#"import "core"; import "core:schedule"
 
 deploy :: service(interval) {
   every       1h
   description "München — 部署"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     nonexistent_agent_name <- "x"
   }
 }
@@ -96,7 +96,7 @@ fn free_loopback_port() -> u16 {
 /// [`CLEAN_ROOT`] behind a password-gated TCP `listen` on `port` — the daemon side's entry.
 fn daemon_config(port: u16) -> String {
     format!(
-        "\n\nimport \"lunchbox\"\n\n\
+        "import \"core\"; import \"core:schedule\"\n\nimport \"lunchbox\"\n\n\
          daemon {{\n  listen   \"127.0.0.1:{port}\"\n  password \"{PASSWORD}\"\n}}\n\n\
          {CLEAN_ROOT}"
     )
@@ -284,9 +284,9 @@ fn a_remote_validate_carries_the_daemons_own_plugin_manifest_fault() {
     write_sibling(
         dir.path(),
         FRAGMENT,
-        "\n\nimport \"@local/zed\"\n\n\
+        "import \"core\"\n\nimport \"@local/zed\"\n\n\
          deploy :: service(zed) {\n  repo        \"acme/widgets\"\n  \
-         description \"München — 部署\"\n\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+         description \"München — 部署\"\n\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
     );
 
     let (local_code, local_out, local_err) = afkd(dir.path(), &["validate"]);

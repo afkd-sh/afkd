@@ -5,12 +5,15 @@
 //@ services: 1
 //@ triggers: interval
 
+import "core"
+import "core:schedule"
+
 publish_or_fail :: service(interval) {
   every 3h
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if sh("test -f build/report.json").ok {
       $ ./scripts/publish.sh build/report.json
     } else {

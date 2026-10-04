@@ -30,6 +30,19 @@ pub(crate) fn write_tree<S: AsRef<str>>(files: &[(&str, S)]) -> (tempfile::TempD
     (dir, entry)
 }
 
+/// The std imports a one-service fixture of `service(<kind>)` writes on its first line:
+/// `core`, for its slot's `core.Run`, and the package the kind comes from (lang-v2 §3.4).
+/// A plugin's kind needs its plugin's import, which the fixture writes itself.
+pub(crate) fn kind_imports(kind: &str) -> String {
+    match kind {
+        "interval" | "daily" | "hourly" | "monthly" | "manual" => {
+            "import \"core\"; import \"core:schedule\"".to_string()
+        }
+        "fswatch" | "webhook" => format!("import \"core\"; import \"core:{kind}\""),
+        _ => "import \"core\"".to_string(),
+    }
+}
+
 /// The config of the one-file program `src`, written as `daemon.afkd`.
 pub(crate) fn load_src(src: &str) -> Config {
     load_tree(&[("daemon.afkd", src)])

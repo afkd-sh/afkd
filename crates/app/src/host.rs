@@ -7409,7 +7409,7 @@ mod tests {
     fn probeless_config() -> (tempfile::TempDir, PathBuf) {
         crate::testconfig::write_tree(&[(
             "daemon.afkd",
-            "\n\nnoop :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\nnoop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         )])
     }
 
@@ -7716,15 +7716,15 @@ mod tests {
         crate::testconfig::write_tree(&[
             (
                 "daemon.afkd",
-                "\n\nimport \"inner\"\n\n\
+                "import \"core\"; import \"core:schedule\"\n\nimport \"inner\"\n\n\
                  daemon {\n  listen   \"127.0.0.1:8799\"\n  password none\n}\n\n\
-                 noop :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+                 noop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n",
             ),
             (
                 "inner/inner.afkd",
-                "\n\n\
+                "import \"core\"; import \"core:schedule\"\n\n\
                  deploy :: service(interval) {\n  every 1h\n  description \"München 部署\"\n  \
-                 on_run(run: afkd.Run) {\n    nonexistent_agent_name <- \"東京 デプロイ\"\n  }\n}\n",
+                 on_run(run: core.Run) {\n    nonexistent_agent_name <- \"東京 デプロイ\"\n  }\n}\n",
             ),
         ])
     }

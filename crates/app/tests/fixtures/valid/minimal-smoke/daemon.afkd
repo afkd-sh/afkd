@@ -4,12 +4,15 @@
 //@ services: 1
 //@ triggers: interval
 
+import "core"
+import "core:schedule"
+
 smoke :: service(interval) {
   every 15m
 
   work_dir "/home/user/Projects/acme"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo ok
   }
 }

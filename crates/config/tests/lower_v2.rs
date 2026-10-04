@@ -344,7 +344,7 @@ fn a_quoted_none_password_lowers_to_the_v1_literal() {
 fn password_is_open_only_for_the_bare_word() {
     let bind = |password: &str, vars: &[(&str, &str)]| {
         let src = format!(
-            "\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
+            "import \"core:env\"\n\nPW :: \"none\"\n\ndaemon {{\n  listen   \"127.0.0.1:8787\"\n  password {password}\n}}\n"
         );
         v2(&src, vars).bind.expect("a bind")
     };
@@ -379,7 +379,7 @@ fn package_identities_name_the_model() {
     write("shared/queues.afkd", "\n\ndevelop :: queue { slots 3 }\n");
     write(
         "apps/develop.afkd",
-        "\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run(run: afkd.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
+        "import \"core\"; import \"core:schedule\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",
     );
     let config =
         lower_dir(dir.path(), &[]).unwrap_or_else(|errors| panic!("v2 did not lower:\n{errors}"));
@@ -400,7 +400,7 @@ fn package_identities_name_the_model() {
 #[test]
 fn a_plugin_kind_lowers_to_its_install_and_manifest_name() {
     let config = v2(
-        r#"
+        r#"import "core"
 
 import "@test/kanban"
 
@@ -414,7 +414,7 @@ groom :: service(kanban) {
   pick_from     "Discussion"
   poll_interval 1m to 3m
 
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -442,21 +442,21 @@ groom :: service(kanban) {
 #[test]
 fn trigger_hook_slots_lower_to_the_services_hooks() {
     let config = v2(
-        r#"
+        r#"import "core"
 
 import "@test/kanban"
 
 groom :: service(kanban) {
-  on_done(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
   }
   board     "https://kanban.example/b/42/看板"
-  on_claim(run: afkd.Run, card: kanban.Card) {
+  on_claim(run: core.Run, card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中", at=.top)
     $ echo "claimed #{run.id}"
   }
   pick_from "Discussion"
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -506,17 +506,17 @@ groom :: service(kanban) {
 #[test]
 fn a_hook_slot_afkd_runs_at_no_moment_is_an_error() {
     let errors = try_v2(
-        r#"
+        r#"import "core"
 
 import "@test/kanban"
 
 groom :: service(kanban) {
   board     "b"
   pick_from "Discussion"
-  on_merged(run: afkd.Run, card: kanban.Card, outcome: afkd.Outcome) {
+  on_merged(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ true
   }
-  on_run(run: afkd.Run, card: kanban.Card) {
+  on_run(run: core.Run, card: kanban.Card) {
     $ true
   }
 }
@@ -535,11 +535,11 @@ fn text_the_late_binder_would_misread_is_an_error() {
     // An operator over `run.*` would be one too, but the checker admits none in a
     // setting: `lower.rs`'s unit tests hold that half over hand-built IR.
     let errors = try_v2(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 odd :: service(manual) {
   env { NOTE: "keep @{run:name} literal" }
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ true
   }
 }
@@ -555,7 +555,7 @@ odd :: service(manual) {
 
 #[test]
 fn a_comment_or_reflow_in_v2_code_does_not_restart_a_service() {
-    let body = "\n\ns :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
+    let body = "import \"core\"; import \"core:fs\"; import \"core:schedule\"\n\ns :: service(manual) {\n  on_run(run: core.Run) {\n    $ make all\n    fs.remove_file(\"out.log\", force=true)\n  }\n}\n";
     let base = v2(body, &[]);
     let commented = v2(&body.replace("\n", "\n// a comment\n\n"), &[]);
     assert_ne!(base, commented, "the lines moved");

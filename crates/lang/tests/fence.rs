@@ -4,9 +4,9 @@
 
 use afkd_lang::fence::{
     self, answer_check, answer_tokenize, check, doc_example, format_block, frame_definitions,
-    stand_ins, Found, Frame, Input, Plugins, Shape, StandIn, COMPANION,
+    frame_imports, stand_ins, Found, Frame, Input, Plugins, Shape, StandIn, COMPANION,
 };
-use afkd_lang::{Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
+use afkd_lang::{needs_std_import, Diagnostic, FormatError, PluginShape, Schemas, Severity, Span};
 use serde_json::Value;
 
 const PLUGINS_MD: &str = include_str!("../../../docs/plugins.md");
@@ -42,6 +42,12 @@ fn errors_of(found: &[Found]) -> Vec<&Found> {
 fn rendered(found: &[Found]) -> String {
     found.iter().map(|f| f.diagnostic.render(&f.file)).collect()
 }
+
+/// The std imports a partial block's frame opens with when the block clashes with none.
+const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:git\"\n\
+                             import \"core:env\"\nimport \"core:daemon\"\n\
+                             import \"core:schedule\"\nimport \"core:fswatch\"\n\
+                             import \"core:webhook\"\n";
 
 /// A `steps` block a reader would write: a backtick prompt with wide glyphs, a `$` line, a
 /// comment, and the use of a name the frame brings.
@@ -144,8 +150,48 @@ fn a_complete_or_whole_file_block_is_its_own_frame() {
     );
     assert_eq!(
         decl.text,
-        "heavy :: queue\n\nnightly :: service(manual) {\n  queue heavy\n}\n"
+        format!(
+            "{FRAME_IMPORTS}\nheavy :: queue\n\nnightly :: service(manual) {{\n  queue heavy\n}}\n"
+        )
     );
+}
+
+#[test]
+fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
+    // A fragment reads std names as the file around it would, without a warning, and a
+    // name it declares, binds or imports keeps its own meaning.
+    let steps = "notes := fs.read(\"#{run.scratch_dir}/メモ — notes.md\")\n\
+                 if !fs.exists(\"/srv/日本\") {\n  $ echo #{notes} #{env.HOME ?? \"~\"}\n}\n";
+    let found = block(Shape::Steps, steps);
+    assert!(found.is_empty(), "{}", rendered(&found));
+
+    let decl = "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n\n\
+                env := 1\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n";
+    let imports = frame_imports(decl);
+    for kept in ["\"core\"", "\"core:daemon\"", "\"core:schedule\""] {
+        assert!(imports.contains(kept), "{kept} in {imports}");
+    }
+    for dropped in ["core:git", "core:env", "core:fs\"", "core:webhook"] {
+        assert!(!imports.contains(dropped), "{dropped} in {imports}");
+    }
+    let found = block(
+        Shape::Decl,
+        "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n",
+    );
+    assert!(found.is_empty(), "{}", rendered(&found));
+
+    // A complete block is a file a reader copies: it brings its own imports, and one
+    // that lacks them warns.
+    let complete = "nightly :: service(daily) {\n  at [ \"02:00\" ]\n\n  on_run(run: core.Run) {\n    $ echo 夜\n  }\n}\n";
+    let found = block(Shape::Complete, complete);
+    let staged: Vec<&Found> = found
+        .iter()
+        .filter(|f| needs_std_import(&f.diagnostic))
+        .collect();
+    assert_eq!(staged.len(), 2, "{}", rendered(&found));
+    let imported = format!("import \"core\"\nimport \"core:schedule\"\n\n{complete}");
+    let found = block(Shape::Complete, &imported);
+    assert!(found.is_empty(), "{}", rendered(&found));
 }
 
 #[test]
@@ -154,7 +200,7 @@ fn a_tree_diagnostic_keeps_its_own_file() {
         ("daemon.afkd".into(), "import \"tools\"\n".into()),
         (
             "tools/tools.afkd".into(),
-            "// ツール\nnightly :: service(manual) {\n  on_run(run: afkd.Run) {\n    frobnicate()\n  }\n}\n"
+            "// ツール\nimport \"core\"\nimport \"core:schedule\"\n\nnightly :: service(manual) {\n  on_run(run: core.Run) {\n    frobnicate()\n  }\n}\n"
                 .into(),
         ),
     ]);
@@ -167,7 +213,7 @@ fn a_tree_diagnostic_keeps_its_own_file() {
             .file
             .position(errors[0].diagnostic.span.start)
             .line,
-        4
+        7
     );
 }
 
@@ -206,7 +252,8 @@ fn a_top_block_reads_as_top_afkd() {
 
 #[test]
 fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
-    let home = "work :: service(manual) {\n  work_dir \"#{env.HOME}/src\"\n  on_run(run: afkd.Run) { }\n}\n";
+    let home = "import \"core\"\nimport \"core:env\"\nimport \"core:schedule\"\n\n\
+                work :: service(manual) {\n  work_dir \"#{env.HOME}/src\"\n  on_run(run: core.Run) { }\n}\n";
     let found = block(Shape::Complete, home);
     assert!(errors_of(&found).is_empty(), "{}", rendered(&found));
     let other = home.replace("env.HOME", "env.AFKD_DOC_UNSET");
@@ -453,13 +500,13 @@ fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
 fn a_decl_block_formats_alone_without_the_frame_s_definitions() {
     // `coder` is a name the check's frame brings; the formatted block holds none of it,
     // and its imports are sorted above its own service only.
-    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run(run: afkd.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n";
+    let block = "import \"tools\"\nimport \"lib\"\nnightly :: service(interval) {\n  every   1h\n  on_run(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n";
     assert!(Frame::new(Shape::Decl, block)
         .text
         .contains("coder :: agent"));
     assert_eq!(
         format_block(Shape::Decl, block).unwrap(),
-        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run(run: afkd.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n"
+        "import \"lib\"\nimport \"tools\"\n\nnightly :: service(interval) {\n  every 1h\n\n  on_run(run: core.Run) {\n    coder <- \"Tidy the inbox — ünïcode and all\"\n  }\n}\n"
     );
 }
 
@@ -503,7 +550,9 @@ fn a_steps_frame_is_the_service_slot_the_formatter_cuts_out() {
     // bring sits right inside the `on_run(run)` slot.
     assert_eq!(
         Frame::new(Shape::Steps, "x := 1\n").text,
-        "doc :: service(manual) {\n  on_run(run: afkd.Run) {\nx := 1\n  }\n}\n"
+        format!(
+            "{FRAME_IMPORTS}\ndoc :: service(manual) {{\n  on_run(run: core.Run) {{\nx := 1\n  }}\n}}\n"
+        )
     );
 }
 

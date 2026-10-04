@@ -26,14 +26,14 @@ use common::*;
 #[test]
 fn watch_trigger_runs_when_a_watched_path_changes() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:fswatch"
 
 worker :: service(fswatch) {
   paths    [ "watched" ]
   events   [ create, modify ]
   debounce 50ms
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     if sh("test ! -f done.marker").ok {
       $ echo ran > result.txt
       $ touch done.marker
@@ -85,14 +85,14 @@ worker :: service(fswatch) {
 #[test]
 fn watch_trigger_runs_on_modify_of_an_existing_file() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:fswatch"
 
 worker :: service(fswatch) {
   paths    [ "watched" ]
   events   [ modify ]
   debounce 50ms
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     if sh("test ! -f done.marker").ok {
       $ echo modified > result.txt
       $ touch done.marker
@@ -141,14 +141,14 @@ worker :: service(fswatch) {
 #[test]
 fn watch_trigger_ignores_changes_outside_the_watched_paths() {
     let dir = dir_with_config(
-        r#"
+        r#"import "core"; import "core:fswatch"
 
 worker :: service(fswatch) {
   paths    [ "watched" ]
   events   [ create, modify ]
   debounce 50ms
 
-  on_run(run: afkd.Run, changes: list[string]) {
+  on_run(run: core.Run, changes: list[string]) {
     if sh("test ! -f done.marker").ok {
       $ touch done.marker
     }

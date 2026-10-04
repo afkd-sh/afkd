@@ -12,6 +12,10 @@
 // unless its inputs are in place (a directory of inputs AND a config file) rather
 // than failing deep inside the ingest.
 
+import "core"
+import "core:fs"
+import "core:schedule"
+
 ingest :: service(interval) {
   every 15m
 
@@ -25,7 +29,7 @@ ingest :: service(interval) {
 
   // Gate the run on its preconditions: the inputs dir must exist AND be a directory,
   // and the config file must be present, before the ingest runs.
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     if fs.is_dir("inputs") && fs.exists("config/ingest.toml") {
       $ ./scripts/ingest.sh inputs var/cache
     } else {

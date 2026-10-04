@@ -8,7 +8,8 @@ use afkd_lang::{resolve, DeclValue, TopName};
 use support::{assert_check, assert_text, config_dir, env_of, load_dir, values, with_env};
 
 /// §4.4's example verbatim, plus the `develop` service it runs.
-const SPEC_EXAMPLE: &str = r#"REPOS :: {
+const SPEC_EXAMPLE: &str = r#"import "core"; import "core:daemon"; import "core:env"; import "core:schedule"; import "core:webhook"
+REPOS :: {
   blog: env.HOOK_BLOG,
   api:  env.HOOK_API,
 }
@@ -16,12 +17,12 @@ const SPEC_EXAMPLE: &str = r#"REPOS :: {
 for repo, hook in REPOS {
   hooks[repo] :: service(webhook) {
     secret hook
-    on_run(run: afkd.Run, request: afkd.Webhook_Request) { daemon.run(develop) }
+    on_run(run: core.Run, request: webhook.Request) { daemon.run(develop) }
   }
 }
 
 develop :: service(manual) {
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ make deploy
   }
 }
@@ -74,7 +75,7 @@ hooks[blog] [web.hooks.blog] (repo = "blog", hook = "blog-secret") = -
         dir.path(),
         &[],
         &HOOKS[..1],
-        r#"web/hooks.afkd:3:9: error: environment variable HOOK_API is not set
+        r#"web/hooks.afkd:4:9: error: environment variable HOOK_API is not set
   api:  env.HOOK_API,
         ^^^^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.HOOK_API ?? "…"

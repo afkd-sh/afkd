@@ -112,8 +112,14 @@ pub(crate) fn is_package_name(name: &str) -> bool {
 pub fn check(file: &File) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for import in &file.imports {
-        if let (ImportKind::Plugin, Some(alias)) = (import.kind, &import.alias) {
-            misnamed(&mut diags, alias, "plugin name", Case::Lower);
+        match (import.kind, &import.alias) {
+            (ImportKind::Plugin, Some(alias)) => {
+                misnamed(&mut diags, alias, "plugin name", Case::Lower);
+            }
+            (ImportKind::Std, Some(alias)) => {
+                misnamed(&mut diags, alias, "std package name", Case::Lower);
+            }
+            _ => {}
         }
     }
     for item in &file.items {

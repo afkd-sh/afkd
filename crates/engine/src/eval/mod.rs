@@ -19,7 +19,7 @@
 //!   signal`: the command seam's status carries no signal number, where `sh`'s result
 //!   names it (`killed by SIGTERM`).
 //! - **A `$` command used as a value runs as `sh` with its defaults** (§7.11):
-//!   captured, in the current directory, no timeout, so its `Process_Result`,
+//!   captured, in the current directory, no timeout, so its `core.Process_Result`,
 //!   trace node and unused-failure text are `sh`'s. Only the statement form goes
 //!   through the plain command seam.
 //! - **`result.error`** is empty when ok, else `exit status N`, `killed by SIGTERM`,
@@ -43,7 +43,7 @@
 //!   `Agent` trace node, narration, deadline, skills and task facts, so `session
 //!   per_claim` keys a conversation by claim, service and agent as `@{run:thread}` does
 //!   (§9.4). Its usage folds into the slot's, as a `run_agent`'s folds into its run.
-//! - **A reply's fields** (`afkd.Reply`, `afkd.Claude_Reply`, `afkd.Codex_Reply`):
+//! - **A reply's fields** (`core.Reply`, `core.Claude_Reply`, `core.Codex_Reply`):
 //!   `session` is the conversation id the provider resumed or created, `""` on a cold
 //!   start; `cost` is `$0.42`, v1's `@{run:cost}`, `$0.00` when unreported; `turns` is 0
 //!   when unreported. A failed send has empty `text` and `session`, and an `error` in
@@ -107,7 +107,7 @@
 //!   payload its trigger stamped, then the outcome after the run, bound to the names the
 //!   slot's head gives them. A base `on_start()`/`on_stop()` names none, so it
 //!   binds nothing whatever the context carries.
-//! - **`run`** is an `afkd.Run` built from the slot's context: `scratch_dir` its scratch
+//! - **`run`** is a `core.Run` built from the slot's context: `scratch_dir` its scratch
 //!   dir, and `id` that dir's name, the leaf `@{run:name}` renders and `afkd runs` lists.
 //!   A post-run hook runs in the deciding attempt's dir, so its `run` is that attempt's.
 //!   `on_claim` runs before the first attempt's dir exists, so its `run` is the service's
@@ -115,13 +115,13 @@
 //!   apart there.
 //! - **`changes`** is the list of paths that passed the `fswatch` filter in the window that
 //!   fired the run, relative to the service's work dir when under it, sorted and
-//!   de-duplicated; a forced run's is empty. **`request`** is the `afkd.Webhook_Request`
+//!   de-duplicated; a forced run's is empty. **`request`** is the `webhook.Request`
 //!   that rang the doorbell, the latest of a burst, its path's secret redacted to
 //!   `/hook/***`; a forced run's is empty. **`item`** is the claimed unit's handle, its
 //!   `id`, its `key` and the fields its manifest declares, as the plugin handed them over
 //!   with the claim and fixed for every slot the unit reaches. A declared field the plugin
 //!   did not send fails the run when read, `<plugin> sent no <field> for this <noun>`.
-//! - **`outcome`** is an `afkd.Outcome`: `ok` the hook's verdict (true for `on_done` and
+//! - **`outcome`** is a `core.Outcome`: `ok` the hook's verdict (true for `on_done` and
 //!   `on_park`), `duration` the deciding attempt's, and `error` its fault, `failed` when
 //!   it failed with none, `""` when ok.
 //! - **Built-in values are maps at run time**, as structs are, and a handle is a value of
@@ -547,7 +547,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// A `$` command as a value (§7.11): its [command line](Self::command_line) run as
-    /// `sh` runs one with its defaults, its outcome a `Process_Result` that the
+    /// `sh` runs one with its defaults, its outcome a `core.Process_Result` that the
     /// statement holding it uses (§7.9).
     fn dollar_value(
         &self,
@@ -654,7 +654,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// `sh(cmd, ~timeout, ~detached, ~capture, ~cwd, ~env)` (§14.1): a `Cmd` node
-    /// whose outcome is a `Process_Result` (§5.4), never a fault of its own.
+    /// whose outcome is a `core.Process_Result` (§5.4), never a fault of its own.
     fn sh(&self, frame: &mut Frame, args: &[Arg], ctx: &RunContext) -> Result<Val, Fault> {
         let [cmd, timeout, detached, capture, cwd, env] = self.bind(
             frame,
@@ -699,7 +699,7 @@ impl Evaluator<'_, '_> {
     }
 
     /// Runs `req` with `vars` overlaid as a `Cmd` node labelled with its command, and
-    /// its outcome as a `Process_Result` whose unused failure names the command.
+    /// its outcome as a `core.Process_Result` whose unused failure names the command.
     fn shell(
         &self,
         req: ShellRequest,

@@ -3358,17 +3358,18 @@ mod tests {
 
     /// [`service_src`], the service named `name`.
     fn named_service_src(name: &str, kind: &str, settings: &str) -> String {
+        let imports = crate::testconfig::kind_imports(kind);
         format!(
-            "\n\n{name} :: service({kind}) {{\n  {settings}\n  work_dir \"/repo\"\n  \
-             on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+            "{imports}\n\n{name} :: service({kind}) {{\n  {settings}\n  \
+             work_dir \"/repo\"\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         )
     }
 
     /// The config of one `s :: service(interval)` whose `work_dir` is `work_dir`.
     fn interval_at(work_dir: &str) -> Config {
         load_src(&format!(
-            "\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
-             on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+            "import \"core\"; import \"core:schedule\"\n\ns :: service(interval) {{\n  every    1s\n  work_dir \"{work_dir}\"\n  \
+             on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
         ))
     }
 
@@ -3415,14 +3416,14 @@ mod tests {
         // config path (the vendor crate left it empty) so it renders a usable location.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"
+            r#"import "core"; import "core:schedule"
 
             bot :: agent(claude) { model "opus-4-8" }
 
             s :: service(interval) {
               every    1s
               work_dir "/repo"
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 bot <- "x"
               }
             }
@@ -3546,7 +3547,7 @@ mod tests {
         // key) fails at load, with no spawn.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"
+            r#"import "core"; import "core:schedule"
 
             bad :: sandbox { network none; enforcement required }
 
@@ -3554,7 +3555,7 @@ mod tests {
               every    1s
               work_dir "/repo"
               sandbox  bad
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -3576,8 +3577,8 @@ mod tests {
     #[test]
     fn runs_base_defaults_to_the_state_dir_runs() {
         let config = load_src(
-            "\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
-             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let state = std::path::Path::new("/home/u/.local/state/afkd");
         let base = runs_base(&config, Some(state), &config.services[0].root);
@@ -3596,8 +3597,8 @@ mod tests {
     #[test]
     fn runs_base_falls_back_to_the_project_namespace_without_an_anchor() {
         let config = load_src(
-            "\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
-             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\nalpha :: service(manual) {\n  work_dir \"/srv/shared\"\n  \
+             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         let base = runs_base(&config, None, &config.services[0].root);
         assert_eq!(base, std::path::Path::new("/srv/shared/.afkd/runs"));
@@ -3612,7 +3613,7 @@ mod tests {
     #[test]
     fn runs_dir_relocates_every_service_and_stays_per_service() {
         let config = load_src(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             daemon {
               runs_dir "/central"
@@ -3621,7 +3622,7 @@ mod tests {
             alpha :: service(interval) {
               every    1s
               work_dir "/srv/shared"
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -3629,7 +3630,7 @@ mod tests {
             beta :: service(interval) {
               every    1s
               work_dir "/srv/shared"
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -3665,18 +3666,18 @@ mod tests {
             ("daemon.afkd", "\n\nimport \"selfdev\"\n"),
             (
                 "selfdev/selfdev.afkd",
-                r#"
+                r#"import "core"; import "core:schedule"
 
                 develop :: service(manual) {
                   instances 3
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
 
                 discuss :: service(interval) {
                   every 1s
-                  on_run(run: afkd.Run) {
+                  on_run(run: core.Run) {
                     $ true
                   }
                 }
@@ -3709,8 +3710,8 @@ mod tests {
             (
                 "deploy/deploy.afkd",
                 format!(
-                    "\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
-                     on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+                    "import \"core\"; import \"core:schedule\"\n\nnightly :: service(interval) {{\n  every 1s\n  {settings}\n  \
+                     on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
                 ),
             ),
         ])
@@ -3767,8 +3768,8 @@ mod tests {
                 ("daemon.afkd", format!("\n\nimport \"selfdev\"\n{daemon}")),
                 (
                     "selfdev/selfdev.afkd",
-                    "\n\ndevelop :: service(manual) {\n  instances 3\n  \
-                     on_run(run: afkd.Run) {\n    $ true\n  }\n}\n"
+                    "import \"core\"; import \"core:schedule\"\n\ndevelop :: service(manual) {\n  instances 3\n  \
+                     on_run(run: core.Run) {\n    $ true\n  }\n}\n"
                         .to_string(),
                 ),
             ])
@@ -3814,11 +3815,11 @@ mod tests {
     #[test]
     fn service_plan_describes_each_service() {
         let cfg = load_src(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             work :: service(manual) {
               work_dir "/repo"
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ a
                 $ b
               }
@@ -3826,7 +3827,7 @@ mod tests {
 
             tick :: service(interval) {
               every 5s
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -4160,8 +4161,8 @@ mod tests {
         // authored block header — `Service` carries no `instances` line, and the header is
         // what they edit. Stamped with the root config path like every other wiring warning.
         let warnings = pool_warnings(
-            "\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
-             on_run(run: afkd.Run) {\n    $ true\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\n\nbosse :: service(interval) {\n  every 1m\n  instances auto\n  \
+             on_run(run: core.Run) {\n    $ true\n  }\n}\n",
         );
         assert_eq!(warnings.len(), 1, "{warnings:?}");
         match &warnings[0] {
@@ -4222,8 +4223,8 @@ mod tests {
             ("lane :: queue", "instances 3; queue lane"),
         ] {
             let src = format!(
-                "\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
-                 {settings}\n  on_run(run: afkd.Run) {{\n    $ true\n  }}\n}}\n"
+                "import \"core\"; import \"core:schedule\"\n\n{decl}\n\nbosse :: service(interval) {{\n  every 1m\n  \
+                 {settings}\n  on_run(run: core.Run) {{\n    $ true\n  }}\n}}\n"
             );
             assert!(pool_warnings(&src).is_empty(), "for {src:?}");
         }
@@ -4410,8 +4411,9 @@ mod tests {
 
         // The authoritative vocabulary, derived from the language's own tables: every
         // reserved word, each of which the checker's own predicate must agree is one
-        // (so the list cannot drift from what `is_reserved_word` refuses), and the
-        // compiled-in kinds a `service(kind)` / `agent(kind)` names.
+        // (so the list cannot drift from what `is_reserved_word` refuses), the
+        // compiled-in kinds a `service(kind)` / `agent(kind)` names, and the names the
+        // std imports bind (`core`, `fs`, `daemon`, …), which are not reserved.
         let reserved = afkd_lang::reserved_words();
         assert!(!reserved.is_empty(), "the language reserves no words");
         let mut authoritative: std::collections::BTreeSet<String> =
@@ -4428,6 +4430,9 @@ mod tests {
             .chain(&afkd_lang::schema::TRIGGER_KINDS)
         {
             authoritative.insert(kind.to_string());
+        }
+        for name in afkd_lang::std_names() {
+            authoritative.insert(name.to_string());
         }
 
         // The Proof direction: a reserved word or kind the grammar does not highlight.
@@ -4675,14 +4680,14 @@ mod tests {
         // The two new core wall-clock kinds resolve through the registry next to
         // interval — a service on each builds with no vendor and no spawn (ADR-0016).
         let cfg = load_src(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             report :: service(daily) {
               at       [ "09:00", "17:00" ]
               days     [ mon, tue, wed, thu, fri ]
               timezone "America/Chicago"
               work_dir "/repo"
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -4691,7 +4696,7 @@ mod tests {
               at       [ ":15", ":45" ]
               between  [ "08:00", "20:00" ]
               work_dir "/repo"
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -4774,12 +4779,12 @@ mod tests {
         // (FS-free: the lazy source defers the OS watch to arm time, so this builds
         // even though the watched root may be absent on the building host).
         let cfg = load_src(
-            r#"
+            r#"import "core"; import "core:fswatch"
 
             docs :: service(fswatch) {
               paths    [ "content" ]; events [ modify ]; debounce 200ms
               work_dir "/tmp/afkd-watch-example"
-              on_run(run: afkd.Run, changes: list[string]) {
+              on_run(run: core.Run, changes: list[string]) {
                 $ true
               }
             }
@@ -5221,13 +5226,13 @@ mod tests {
         // `claude` — captured at the construct boundary as node data and read back
         // by the graph-walk, with no construct named here (ADR-0014 §7).
         let reqs = gather_for(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             coder :: agent(claude) { }
 
             tick :: service(interval) {
               every 1s
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 coder <- "hi"
               }
             }
@@ -5254,13 +5259,13 @@ mod tests {
         // Captured at the construct boundary as node data, with no construct named here
         // (ADR-0014 §7).
         let reqs = gather_for(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             codexer :: agent(codex) { model "gpt-5.1-codex"; effort high }
 
             tick :: service(interval) {
               every 1s
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 codexer <- "hi"
               }
             }
@@ -5290,7 +5295,7 @@ mod tests {
         // Confinable requirement (the applied policy's stack), expressed against the
         // existing carriage (ADR-0015 §2).
         let reqs = gather_for(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5298,7 +5303,7 @@ mod tests {
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -5325,7 +5330,7 @@ mod tests {
         // `service.sandbox` in from the CONFIG, not from the built body, so the
         // requirement survives — and it is that requirement `doctor` walks.
         let reqs = gather_for(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             locked :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5333,7 +5338,7 @@ mod tests {
               every    1s
               work_dir "/repo"
               sandbox  locked
-              on_run(run: afkd.Run) { }
+              on_run(run: core.Run) { }
             }
             "#,
         );
@@ -5358,13 +5363,13 @@ mod tests {
         // `in_sandbox` scope applies one. A config that defines a policy but never
         // wraps with it declares NO Confinable probe.
         let reqs = gather_for(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             repo_only :: sandbox { network none }
 
             s :: service(interval) {
               every 1s
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -5395,7 +5400,7 @@ mod tests {
         // Two services applying the same named sandbox ⇒ one Confinable probe (the
         // graph-walk de-duplicates identical requirement data across nodes).
         let reqs = gather_for(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -5403,7 +5408,7 @@ mod tests {
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -5412,7 +5417,7 @@ mod tests {
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -5445,14 +5450,14 @@ mod tests {
             .expect("write SKILL.md");
         }
         let src = format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             a :: agent(claude) {{ skills [ "forge", "other" ] }}
 
             s :: service(interval) {{
               every    1s
               work_dir "{}"
-              on_run(run: afkd.Run) {{
+              on_run(run: core.Run) {{
                 a <- "x"
               }}
             }}
@@ -5480,12 +5485,12 @@ mod tests {
     /// `telegram/commenting` of the bundled `telegram`, with the given `work_dir`.
     fn unbundled_skill_src(work_dir: &std::path::Path) -> String {
         format!(
-            "\n\n\
+            "import \"core\"; import \"core:schedule\"\n\n\
              bot :: agent(claude) {{ skills [ \"telegram/commenting\" ] }}\n\n\
              discuss :: service(interval) {{\n\
              \x20 every    1s\n\
              \x20 work_dir \"{}\"\n\
-             \x20 on_run(run: afkd.Run) {{\n\
+             \x20 on_run(run: core.Run) {{\n\
              \x20   bot <- \"x\"\n\
              \x20 }}\n\
              }}\n",
@@ -6076,14 +6081,14 @@ mod tests {
         )
         .expect("write SKILL.md");
         let src = format!(
-            r#"
+            r#"import "core"; import "core:schedule"
 
             a :: agent(claude) {{ skills [ "broken" ] }}
 
             s :: service(interval) {{
               every    1s
               work_dir "{}"
-              on_run(run: afkd.Run) {{
+              on_run(run: core.Run) {{
                 a <- "x"
               }}
             }}
@@ -6280,13 +6285,13 @@ from . import helper
         // exactly one claude finding is produced (the probe ran).
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"
+            r#"import "core"; import "core:schedule"
 
             coder :: agent(claude) { }
 
             s :: service(interval) {
               every 1s
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 coder <- "hi"
               }
             }
@@ -7234,8 +7239,8 @@ from . import helper
     fn shared_lane_config(declaration: &str, unqueued: bool) -> [(&'static str, String); 2] {
         let unqueued = match unqueued {
             true => {
-                "\nunqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
-                     on_run(run: afkd.Run) {\n    $ true\n  }\n}\n"
+                "unqueued :: service(interval) {\n  every 1s\n  work_dir \"/repo\"\n  \
+                     on_run(run: core.Run) {\n    $ true\n  }\n}\n"
             }
             false => "",
         };
@@ -7243,7 +7248,7 @@ from . import helper
             (
                 "daemon.afkd",
                 format!(
-                    r#"
+                    r#"import "core"; import "core:schedule"
 
                     import "ops"
 
@@ -7252,7 +7257,7 @@ from . import helper
                       work_dir "/repo"
                       queue    ops.heavy
                       priority low
-                      on_run(run: afkd.Run) {{
+                      on_run(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -7261,7 +7266,7 @@ from . import helper
                       every    1s
                       work_dir "/repo"
                       queue    ops.heavy
-                      on_run(run: afkd.Run) {{
+                      on_run(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -7271,7 +7276,7 @@ from . import helper
             (
                 "ops/ops.afkd",
                 format!(
-                    r#"
+                    r#"import "core"; import "core:schedule"
 
                     {declaration}
 
@@ -7280,7 +7285,7 @@ from . import helper
                       work_dir "/repo"
                       queue    heavy
                       priority high
-                      on_run(run: afkd.Run) {{
+                      on_run(run: core.Run) {{
                         $ true
                       }}
                     }}
@@ -7567,7 +7572,7 @@ from . import helper
         // chokepoint has none). Either way the last-good is untouched (no Ready).
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"
+            r#"import "core"; import "core:schedule"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -7575,7 +7580,7 @@ from . import helper
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -7629,7 +7634,7 @@ from . import helper
         // the live probe so the test is correct on a host without bwrap too.
         let (_dir, path) = write_tree(&[(
             "daemon.afkd",
-            r#"
+            r#"import "core"; import "core:schedule"
 
             repo_only :: sandbox { network none; read_write [ "/repo" ] }
 
@@ -7637,7 +7642,7 @@ from . import helper
               every    1s
               work_dir "/repo"
               sandbox  repo_only
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 $ true
               }
             }
@@ -8255,7 +8260,7 @@ probe_args = ["--version"]
         // The refactor is behaviour-preserving: `gather_for`'s fourteen existing callers are
         // not silently re-scoped by the new parameter. One realistic fixture — a claude
         // agent with a skill, under a sandbox — judged by both helpers.
-        let src = r#"
+        let src = r#"import "core"; import "core:schedule"
 
             tight :: sandbox { network none }
 
@@ -8264,7 +8269,7 @@ probe_args = ["--version"]
             cards :: service(interval) {
               every   1s
               sandbox tight
-              on_run(run: afkd.Run) {
+              on_run(run: core.Run) {
                 coder <- "hi"
               }
             }

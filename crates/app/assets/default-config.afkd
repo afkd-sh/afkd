@@ -24,6 +24,9 @@
 // a package of its own, named after it, which a file loads by its path from this
 // directory: `import "shared"`, `import "clients/acme"`.
 
+import "core"
+import "core:schedule"
+
 // ===========================================================================
 // WELCOME - the one active service. Harmless, file-free, runs with zero edits.
 // ===========================================================================
@@ -52,7 +55,7 @@ welcome :: service(interval) {
   }
 
   // `on_run` runs once per run: here, the hourly heartbeat.
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo 'afkd heartbeat: still running (default welcome service).'
   }
 }
@@ -129,7 +132,7 @@ welcome :: service(interval) {
 //     with git.worktree("origin/main") {
 //       for _ in 0..<3 {
 //         coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
-//         // `sh` returns a `Process_Result`; reading `.ok` never fails the run.
+//         // `sh` returns a `core.Process_Result`; reading `.ok` never fails the run.
 //         if sh("cargo test").ok {
 //           break
 //         }
@@ -144,7 +147,7 @@ welcome :: service(interval) {
 // SERVICES - a service binds a trigger + up to three code slots: `on_start` (once
 // at start), `on_run` (each run) and `on_stop` (once at stop). Every slot is written
 // with parentheses and writes its whole signature: every parameter its trigger kind
-// passes, typed, such as `on_run(run: afkd.Run)` for the run itself. The trigger kind is named in the header and its
+// passes, typed, such as `on_run(run: core.Run)` for the run itself. The trigger kind is named in the header and its
 // settings sit flat in the block. One service per trigger kind follows, as a complete
 // reference.
 // ===========================================================================
@@ -164,7 +167,7 @@ welcome :: service(interval) {
 //     }
 //   }
 //
-//   on_run(run: afkd.Run) {
+//   on_run(run: core.Run) {
 //     ship_task("docs/TODO.md")
 //   }
 //
@@ -183,7 +186,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: afkd.Run) {
+//   on_run(run: core.Run) {
 //     reviewer <- "Summarize what changed since the last run and flag anything urgent."
 //   }
 // }
@@ -196,7 +199,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: afkd.Run) {
+//   on_run(run: core.Run) {
 //     $ ./scripts/check-inbox.sh
 //   }
 // }
@@ -209,7 +212,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: afkd.Run) {
+//   on_run(run: core.Run) {
 //     $ ./scripts/reconcile.sh
 //   }
 // }
@@ -227,7 +230,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: afkd.Run, changes: list[string]) {
+//   on_run(run: core.Run, changes: list[string]) {
 //     $ make docs
 //   }
 // }
@@ -240,7 +243,7 @@ welcome :: service(interval) {
 //
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: afkd.Run, request: afkd.Webhook_Request) {
+//   on_run(run: core.Run, request: webhook.Request) {
 //     $ ./scripts/deploy.sh
 //   }
 // }
@@ -251,7 +254,7 @@ welcome :: service(interval) {
 // deploy :: service(manual) {
 //   work_dir "/REPLACE_ME/project"
 //
-//   on_run(run: afkd.Run) {
+//   on_run(run: core.Run) {
 //     $ ./scripts/deploy.sh
 //   }
 // }

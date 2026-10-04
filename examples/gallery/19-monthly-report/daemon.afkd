@@ -11,6 +11,9 @@
 // the month's first business day). `at` mirrors `daily`; `timezone` defaults to the
 // system zone.
 
+import "core"
+import "core:schedule"
+
 // The agent the services below send to. Minimal, so this file validates on its own.
 reporter :: agent(claude) {
   model  "opus"
@@ -25,7 +28,7 @@ monthly_report :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     reporter <- "Summarize last month's activity into a report."
   }
 }
@@ -38,7 +41,7 @@ month_end_reconcile :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     reporter <- "Reconcile the month's ledger and flag anything unbalanced."
   }
 }
@@ -53,7 +56,7 @@ business_day_kickoff :: service(monthly) {
 
   work_dir "/path/to/repo"
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     reporter <- "Draft the month's plan from last month's open items."
   }
 }

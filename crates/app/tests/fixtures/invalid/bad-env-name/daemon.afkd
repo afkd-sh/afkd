@@ -1,7 +1,10 @@
 // An `env` binding with a malformed variable name (must match [A-Za-z_][A-Za-z0-9_]*).
 //@ expect: err
 //@ message: "1bad" is not an environment variable name
-//@ span: 10:14-10:20
+//@ span: 13:14-13:20
+
+import "core"
+import "core:schedule"
 
 acme :: service(interval) {
   every 1h
@@ -9,7 +12,7 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
   env      { "1bad": "value" }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ echo hi
   }
 }

@@ -1,6 +1,6 @@
 //! The std namespaces (lang-v2 §14.2-§14.5) and `sleep`, `float` and `int` (§14.1): each
 //! over the seam or the v1 step that already does the same, its outcome a value, `nil` or
-//! a package's error, or a `Process_Result`.
+//! a package's error, or a `core.Process_Result`.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -190,7 +190,7 @@ impl Evaluator<'_, '_> {
             }
             // The withables are values only `with` takes, which reads them itself.
             (None, "sandbox") | (Some("git"), "worktree") | (Some("env"), "vars") => {
-                Err(frame.fault("an afkd.Scope is only valid directly after with (lang-v2 §15.1)"))
+                Err(frame.fault("a core.Scope is only valid directly after with (lang-v2 §15.1)"))
             }
             (ns, name) => {
                 let (qualified, section) = match ns {

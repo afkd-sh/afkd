@@ -10,6 +10,11 @@
 //@ sandbox-rw: build_box /home/user/Projects/acme
 //@ env: CARGO_TERM_COLOR RUSTFLAGS
 
+import "core"
+import "core:env"
+import "core:git"
+import "core:schedule"
+
 build_box :: sandbox {
   network    none
   read_write [ "/home/user/Projects/acme" ]
@@ -21,7 +26,7 @@ matrix_build :: service(interval) {
   work_dir "/home/user/Projects/acme"
   env      { CARGO_TERM_COLOR: "always", RUSTFLAGS: "-D warnings" }
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     with env.vars({ PROFILE: "release" }) {
       with git.worktree("origin/main") {
         with sandbox(build_box) {

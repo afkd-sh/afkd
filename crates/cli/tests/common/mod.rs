@@ -29,7 +29,7 @@
 //! guard** —
 //!
 //! ```text
-//! on_run(run: afkd.Run) {
+//! on_run(run: core.Run) {
 //!   if sh("test ! -f done.marker").ok {
 //!     …work…
 //!     $ touch done.marker
@@ -321,6 +321,42 @@ pub(crate) fn dir_with_tree(main: &str, packages: &[(&str, &str)]) -> TempDir {
     dir
 }
 
+/// The std imports `src` uses and does not write itself, on one line, `;`-separated: each
+/// package of the core collection whose names it spells. A fixture writer puts them on the
+/// file's first line, which every fixture leaves blank, so line numbers stay put.
+pub(crate) fn std_imports(src: &str) -> String {
+    let schedule =
+        ["interval", "daily", "hourly", "monthly", "manual"].map(|k| format!("service({k})"));
+    let packages: [(&str, Vec<String>); 8] = [
+        ("core", vec!["core.".into()]),
+        ("core:daemon", vec!["daemon.".into()]),
+        ("core:env", vec!["env.".into(), "env[".into()]),
+        ("core:fs", vec!["fs.".into()]),
+        ("core:fswatch", vec!["service(fswatch)".into()]),
+        ("core:git", vec!["git.".into()]),
+        ("core:schedule", schedule.to_vec()),
+        (
+            "core:webhook",
+            vec!["service(webhook)".into(), "webhook.Request".into()],
+        ),
+    ];
+    let imports: Vec<String> = packages
+        .iter()
+        .filter(|(path, uses)| {
+            !src.contains(&format!("import \"{path}\""))
+                && uses.iter().any(|u| src.contains(u.as_str()))
+        })
+        .map(|(path, _)| format!("import \"{path}\""))
+        .collect();
+    imports.join("; ")
+}
+
+/// `body` as a package file: the std imports it uses on its first line, a blank line,
+/// then `body`.
+pub(crate) fn package_file(body: &str) -> String {
+    format!("{}\n\n{body}", std_imports(body))
+}
+
 /// The one body behind [`dir_with_tree`], and the edit a reload test makes to the tree it
 /// seeded. A package dropped from `packages` stays on disk but is no longer imported, so it
 /// no longer loads (lang-v2 §3.4).
@@ -330,10 +366,11 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
         .map(|(pkg, _)| format!("import \"{pkg}\"\n"))
         .collect();
     let gap = if imports.is_empty() { "" } else { "\n" };
-    std::fs::write(daemon_afkd(dir), format!("\n\n{imports}{gap}{main}"))
+    let std = std_imports(main);
+    std::fs::write(daemon_afkd(dir), format!("{std}\n\n{imports}{gap}{main}"))
         .expect("write daemon.afkd");
     for (pkg, body) in packages {
-        write_sibling(dir, &format!("{pkg}/{pkg}.afkd"), &format!("\n\n{body}"));
+        write_sibling(dir, &format!("{pkg}/{pkg}.afkd"), &package_file(body));
     }
 }
 
@@ -341,7 +378,7 @@ pub(crate) fn write_tree(dir: &Path, main: &str, packages: &[(&str, &str)]) {
 /// for the tests whose subject is the plugins tree rather than a config's use of it, and the
 /// placeholder entry a client or probe home needs only so it loads.
 pub(crate) const NEUTRAL: &str =
-    "\n\nnoop :: service(manual) {\n  on_run(run: afkd.Run) {\n    $ true\n  }\n}\n";
+    "import \"core\"; import \"core:schedule\"\n\nnoop :: service(manual) {\n  on_run(run: core.Run) {\n    $ true\n  }\n}\n";
 
 /// A **client** home: [`NEUTRAL`] as its `daemon.afkd`, plus a `top.afkd` holding
 /// `password "<pw>"` when one is given — the secret `afkd top`/`status`/`doctor` present to a
@@ -1350,8 +1387,8 @@ pub(crate) const CONF_PACK_FILES: [(&str, &str); 2] = [
     ),
     (
         "services.afkd",
-        "\n\nmeeting_notes :: service(manual) {\n  \
-         description \"会議ノート — minutes\"\n\n  on_run(run: afkd.Run) {\n    scribe <- \"記録: note it\"\n  }\n}\n",
+        "import \"core\"; import \"core:schedule\"\n\nmeeting_notes :: service(manual) {\n  \
+         description \"会議ノート — minutes\"\n\n  on_run(run: core.Run) {\n    scribe <- \"記録: note it\"\n  }\n}\n",
     ),
 ];
 
@@ -1596,7 +1633,7 @@ pub(crate) fn sandbox_confinement_usable() -> bool {
 pub(crate) fn confinement_probe_config(home: &Path) -> String {
     let home = home.display();
     format!(
-        r#"
+        r#"import "core"; import "core:schedule"
 
 locked :: sandbox {{
   network    none
@@ -1609,7 +1646,7 @@ worker :: service(interval) {{
   work_dir "{home}"
   sandbox  locked
 
-  on_run(run: afkd.Run) {{
+  on_run(run: core.Run) {{
     if sh("test ! -f done.marker").ok {{
       $ touch done.marker
     }}

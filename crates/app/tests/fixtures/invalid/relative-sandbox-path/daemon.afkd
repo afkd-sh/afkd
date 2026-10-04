@@ -1,7 +1,10 @@
 // A sandbox `read_write` path is relative; sandbox paths must be absolute.
 //@ expect: err
 //@ message: read_write takes an absolute path, not "./workspace"
-//@ span: 8:16-8:29
+//@ span: 11:16-11:29
+
+import "core"
+import "core:schedule"
 
 repo_only :: sandbox {
   network    none
@@ -15,7 +18,7 @@ acme :: service(interval) {
   work_dir "/home/user/Projects/acme"
   sandbox  repo_only
 
-  on_run(run: afkd.Run) {
+  on_run(run: core.Run) {
     $ cargo build
   }
 }
