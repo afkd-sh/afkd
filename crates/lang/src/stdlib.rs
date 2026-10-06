@@ -370,18 +370,21 @@ static FUNCTIONS: &[StdFn] = &[
     ),
 ];
 
-/// Old spellings that still load, with a warning, as the function they were renamed to:
-/// `(namespace, old name, new name)`. Gone once `fs.read` is an error.
-const STAGED: &[(&str, &str, &str)] = &[("fs", "read", "read_file")];
+/// Old spellings that are errors naming the function they were renamed to:
+/// `(namespace, old name, new name)`.
+const RENAMED: &[(&str, &str, &str)] = &[("fs", "read", "read_file")];
 
-/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`; a staged
-/// old name finds the function it was renamed to.
+/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`.
 pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
-    let name = STAGED
-        .iter()
-        .find(|&&(staged_ns, old, _)| ns == Some(staged_ns) && name == old)
-        .map_or(name, |&(_, _, new)| new);
     FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
+}
+
+/// The name member `name` of std namespace `ns` was renamed to, when it is an old spelling.
+pub(crate) fn renamed(ns: &str, name: &str) -> Option<&'static str> {
+    RENAMED
+        .iter()
+        .find(|&&(renamed_ns, old, _)| renamed_ns == ns && old == name)
+        .map(|&(_, _, new)| new)
 }
 
 /// The members of std namespace `ns`, for a did-you-mean.
@@ -480,7 +483,9 @@ mod tests {
             .map(|f| (f.ns, f.name))
             .collect();
         assert_eq!(erring, [(Some("fs"), "read_file")]);
-        assert_eq!(lookup(Some("fs"), "read").unwrap().name, "read_file");
+        assert!(lookup(Some("fs"), "read").is_none());
+        assert_eq!(renamed("fs", "read"), Some("read_file"));
+        assert_eq!(renamed("fs", "read_file"), None);
         assert!(lookup(None, "read").is_none());
         assert!(!members("fs").contains(&"read"));
     }

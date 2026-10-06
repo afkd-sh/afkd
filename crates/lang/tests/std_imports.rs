@@ -7,9 +7,7 @@
 mod support;
 
 use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
-use afkd_lang::{
-    calls_fs_read, check_top, needs_std_import, parse_settings, SettingsFile, SourceFile,
-};
+use afkd_lang::{check_top, needs_std_import, parse_settings, SettingsFile, Severity, SourceFile};
 use support::{
     assert_typecheck, build_ir, check_diagnostics, config_dir, env_of, provider, typecheck,
 };
@@ -1000,8 +998,9 @@ fn a_staging_warning_is_what_the_repo_gate_reads() {
     assert!(!rendered.contains(": error: "), "{rendered}");
 }
 
-/// A nightly service that reads its notes with the old spelling `fs.read`, both where one
-/// value is expected and destructured, through the namespace `ns` that `imports` binds.
+/// A nightly service that reads its notes with the old spelling `fs.read`, where one
+/// value is expected, destructured and sent, through the namespace `ns` that `imports`
+/// binds.
 fn reads_notes(imports: &str, ns: &str) -> String {
     format!(
         r##"import "core"; import "core:schedule"; import "vendor:claude"{imports}
@@ -1023,25 +1022,24 @@ nightly :: service(daily) {{
 }
 
 #[test]
-fn fs_read_still_loads_as_fs_read_file() {
-    // `fs.read` was renamed `fs.read_file`: until the next change makes it an error, each call
-    // loads with a warning whose hint writes the new name under the file's own binding,
-    // `afkd fmt` leaves it as written, and it lowers to `fs.read_file` itself, so it runs
-    // exactly as the new spelling does.
+fn fs_read_is_an_error_whose_hint_writes_fs_read_file() {
+    // `fs.read` was renamed `fs.read_file`: each call is an error whose hint writes the new
+    // name under the file's own binding, rather than a "has no member" did-you-mean, and the
+    // program does not lower.
     let imported = config_dir(&[("daemon.afkd", &reads_notes("; import \"core:fs\"", "fs"))]);
     assert_typecheck(
         imported.path(),
         &[],
         &[],
-        r##"daemon.afkd:9:14: warning: fs.read is now fs.read_file
+        r##"daemon.afkd:9:14: error: fs.read is now fs.read_file
     notes := fs.read("#{run.scratch_dir}/メモ — notes ✓.md")
              ^^^^^^^
   hint: write fs.read_file
-daemon.afkd:10:18: warning: fs.read is now fs.read_file
+daemon.afkd:10:18: error: fs.read is now fs.read_file
     text, err := fs.read("/srv/ノート/40 commit ✓.md")
                  ^^^^^^^
   hint: write fs.read_file
-daemon.afkd:11:16: warning: fs.read is now fs.read_file
+daemon.afkd:11:16: error: fs.read is now fs.read_file
     builder <- fs.read("#{run.scratch_dir}/prompt.md")
                ^^^^^^^
   hint: write fs.read_file
@@ -1054,7 +1052,7 @@ daemon.afkd:11:16: warning: fs.read is now fs.read_file
     let rendered = typecheck(aliased.path(), &[], &[]);
     assert_eq!(
         rendered
-            .matches(": warning: fs.read is now fs.read_file\n")
+            .matches(": error: fs.read is now fs.read_file\n")
             .count(),
         3,
         "{rendered}"
@@ -1064,39 +1062,33 @@ daemon.afkd:11:16: warning: fs.read is now fs.read_file
         3,
         "{rendered}"
     );
-    assert!(!rendered.contains(": error: "), "{rendered}");
+    assert!(!rendered.contains(": warning: "), "{rendered}");
 
     for dir in [&imported, &aliased] {
         let found = check_diagnostics(dir.path());
         assert_eq!(found.len(), 3, "{found:?}");
-        assert!(found.iter().all(calls_fs_read), "{found:?}");
-        assert!(!found.iter().any(needs_std_import), "{found:?}");
-
-        let src = std::fs::read_to_string(dir.path().join("daemon.afkd")).unwrap();
-        let formatted = afkd_lang::format(&src).expect("a staged spelling formats");
-        assert_eq!(formatted.matches(".read(").count(), 3, "{formatted}");
-        assert!(!formatted.contains("read_file"), "{formatted}");
-
-        let program = build_ir(dir.path(), &[], &[]).unwrap_or_else(|e| panic!("lowers:\n{e}"));
-        let Some(SettingValue::Code(code)) = program.services[0].settings.get("on_run") else {
-            panic!("on_run is a code slot");
-        };
-        let reads: Vec<_> = code
-            .body
-            .stmts
-            .iter()
-            .filter_map(|stmt| match &stmt.kind {
-                StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } => Some(value),
-                _ => None,
-            })
-            .map(|value| match value {
-                Expr::Call {
-                    callee: Callee::Std { ns, name },
-                    ..
-                } => (*ns, *name),
-                other => panic!("a std call: {other:?}"),
-            })
-            .collect();
-        assert_eq!(reads, [(Some("fs"), "read_file"); 2]);
+        assert!(
+            found.iter().all(
+                |d| d.severity == Severity::Error && d.message == "fs.read is now fs.read_file"
+            ),
+            "{found:?}"
+        );
+        assert!(build_ir(dir.path(), &[], &[]).is_err());
     }
+
+    // Read as a value, it is the same error, not "is a function" or "has no member".
+    let read_as_value = config_dir(&[(
+        "daemon.afkd",
+        "import \"core:fs\"\n\ngo :: proc() {\n  reader := fs.read\n}\n",
+    )]);
+    assert_typecheck(
+        read_as_value.path(),
+        &[],
+        &[],
+        "daemon.afkd:4:13: error: fs.read is now fs.read_file
+  reader := fs.read
+            ^^^^^^^
+  hint: write fs.read_file
+",
+    );
 }

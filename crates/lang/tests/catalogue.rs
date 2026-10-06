@@ -1539,6 +1539,11 @@ fn cases() -> Vec<Case> {
             "import \"core:fs\"\ngo :: proc() {\n  dir := fs.scrtch_dir\n}\n",
         ),
         main_case(
+            "check/fs_read_is_renamed",
+            "fs.read is now fs.read_file",
+            "import \"core:fs\"\ngo :: proc() {\n  notes, err := fs.read(\"/srv/メモ — notes ✓.md\")\n}\n",
+        ),
+        main_case(
             "check/std_function_not_a_value",
             "fs.read_file is a function",
             "import \"core:fs\"\ngo :: proc() {\n  read := fs.read_file\n}\n",
@@ -2049,11 +2054,6 @@ fn cases() -> Vec<Case> {
             "warn/password_none",
             "password none binds the TCP endpoint unauthenticated",
             "daemon {\n  listen   \"0.0.0.0:8788\"\n  password none\n}\n",
-        ),
-        main_case(
-            "warn/fs_read_is_renamed",
-            "fs.read is now fs.read_file",
-            "import \"core:fs\"\ngo :: proc() {\n  notes, err := fs.read(\"/srv/メモ — notes ✓.md\")\n}\n",
         ),
         main_case(
             "warn/sh_duplicates_std",

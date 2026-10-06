@@ -1397,6 +1397,11 @@ daemon.afkd:3:13: error: std namespace fs has no member "scrtch_dir"
   dir := fs.scrtch_dir
             ^^^^^^^^^^
   hint: its members are read_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+== check/fs_read_is_renamed ==
+daemon.afkd:3:17: error: fs.read is now fs.read_file
+  notes, err := fs.read("/srv/メモ — notes ✓.md")
+                ^^^^^^^
+  hint: write fs.read_file
 == check/std_function_not_a_value ==
 daemon.afkd:3:11: error: fs.read_file is a function
   read := fs.read_file
@@ -1887,11 +1892,6 @@ daemon.afkd:3:12: warning: password none binds the TCP endpoint unauthenticated
            ^^^^
   note: anyone who reaches the listen address controls afkd
   hint: a literal password "none" is quoted
-== warn/fs_read_is_renamed ==
-daemon.afkd:3:17: warning: fs.read is now fs.read_file
-  notes, err := fs.read("/srv/メモ — notes ✓.md")
-                ^^^^^^^
-  hint: write fs.read_file
 == warn/sh_duplicates_std ==
 daemon.afkd:2:6: warning: this sh command duplicates fs.make_dir
   sh("mkdir -p /srv/キャッシュ")
