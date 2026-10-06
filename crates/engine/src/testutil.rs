@@ -291,6 +291,24 @@ impl FileSystem for MockFs {
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such file"))
     }
 
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        // A directory is not replaced, and a parent that is not a known directory is
+        // missing (as in `create_dir`), else the file holds `text`.
+        if lock(&self.dirs).contains(path) {
+            return Err(io::Error::new(
+                io::ErrorKind::IsADirectory,
+                "is a directory",
+            ));
+        }
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() && !lock(&self.dirs).contains(parent) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"));
+            }
+        }
+        self.put(path, text);
+        Ok(())
+    }
+
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         // Strict `mkdir`: an existing path ⇒ AlreadyExists, a parent that is not a
         // known directory ⇒ NotFound, else create.

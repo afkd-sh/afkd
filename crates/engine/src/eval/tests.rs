@@ -3954,6 +3954,89 @@ fn fs_remove_dir_removes_a_directory() {
     );
 }
 
+/// What `fs.write_file` writes and reads back: multi-line, wide, quoted, with a `$`, a
+/// backtick and a backslash for the shell to keep.
+const NOTES_TEXT: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n";
+
+#[test]
+fn fs_write_file_writes_text_fs_read_file_reads_back() {
+    let h = Harness::new(
+        r##"text := "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n"
+err := fs.write_file("notes ünï/plan ✓.md", text)
+back := fs.read_file("notes ünï/plan ✓.md")
+$ printf %s #{err == nil} #{back == text} #{back}
+fs.write_file("notes ünï/plan ✓.md", "second")
+$ printf %s #{fs.read_file("notes ünï/plan ✓.md")}"##,
+        "",
+    );
+    h.fs.mkdir("/work");
+    h.fs.mkdir("/work/notes ünï");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "printf %s 'true' 'true' '# 計画 — \"plan\" ✓\nit'\\''s $HOME and `ls` \\ tail\n'",
+            "printf %s 'second'",
+        ]
+    );
+    // The text read back is the text written, byte for byte, and the second write
+    // replaced the whole of the first.
+    assert!(h.commands.seen()[0].ends_with(&shell_quote(NOTES_TEXT)));
+    assert_eq!(
+        h.fs.read(Path::new("/work/notes ünï/plan ✓.md")).unwrap(),
+        "second"
+    );
+    // A write is a node of its own, named by the path as given.
+    let label = "write_file notes ünï/plan ✓.md";
+    assert_eq!(h.node(label).2, NodeKind::Fs);
+    assert_eq!(h.closed(label).0, NodeStatus::Ok);
+}
+
+#[test]
+fn fs_write_file_into_a_missing_directory_is_an_error_and_alone_fails_the_run() {
+    let h = Harness::new(
+        r#"err := fs.write_file("gone ünï/plan ✓.md", "x")
+if err != nil {
+    $ printf %s #{err.path} #{err.message}
+}
+d := fs.write_file("web", "x")
+if d != nil {
+    $ printf %s #{d.message}
+}
+_ = fs.write_file("gone ünï/plan ✓.md", "x")
+fs.write_file("gone ünï/bare ✓.md", "x")
+$ echo never"#,
+        "",
+    );
+    tree(&h);
+    h.fs.mkdir("/work");
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "bare ✓",
+            "fs.write_file: cannot write /work/gone ünï/bare ✓.md: no such directory"
+        )
+    );
+    // Assigned, the error names the path as given and the bare reason; `_ =` drops it;
+    // alone, it fails the run.
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "printf %s 'gone ünï/plan ✓.md' 'no such directory'",
+            "printf %s 'is a directory'",
+        ]
+    );
+    assert_eq!(
+        h.closed("write_file gone ünï/plan ✓.md").0,
+        NodeStatus::Failed
+    );
+    assert!(h.fs.is_dir(Path::new("/work/web")), "the directory is kept");
+    assert!(
+        !h.fs.exists(Path::new("/work/gone ünï")),
+        "a missing parent is never made"
+    );
+}
+
 #[test]
 fn git_fetch_runs_git_fetch() {
     let h = Harness::new(

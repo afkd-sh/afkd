@@ -429,6 +429,67 @@ worker :: service(interval) {
     );
 }
 
+/// `fs.write_file` (lang-v2 §14.2) writes through the real filesystem seam and
+/// `fs.read_file` reads back the very text: multi-line, wide, with quotes, a `$`, a
+/// backtick and a backslash that no shell got to touch. The write replaces a longer file
+/// `on_start` seeded whole, leaves no temp file beside it, and into a missing directory
+/// hands back `no such directory` without making the directory.
+#[test]
+fn fs_write_file_round_trips_through_fs_read_file_on_the_disk() {
+    let dir = dir_with_config(
+        r##"import "core"; import "core:fs"; import "core:schedule"
+
+NOTES :: "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n\nlast line, 日本語\n"
+
+worker :: service(interval) {
+  every 100ms
+
+  on_start() {
+    $ mkdir -p out
+    $ printf '%0300d\n' 0 > out/notes.md
+  }
+
+  on_run(run: core.Run) {
+    if sh("test ! -f done.marker").ok {
+      fs.write_file("out/notes.md", NOTES)
+      if fs.read_file("out/notes.md") == NOTES {
+        $ touch same.marker
+      }
+      err := fs.write_file("missing/notes.md", "x")
+      if err != nil {
+        $ printf %s #{err.message} > reason.txt
+      }
+      $ touch done.marker
+    }
+  }
+}
+"##,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert!(
+        dir.path().join("same.marker").exists(),
+        "fs.read_file read back what fs.write_file wrote"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("out/notes.md")).unwrap(),
+        "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n\nlast line, 日本語\n",
+        "the disk holds the text byte for byte, none of the longer old file left"
+    );
+    assert_eq!(read_trimmed(dir.path(), "reason.txt"), "no such directory");
+    assert!(
+        !dir.path().join("missing").exists(),
+        "a missing parent is never made"
+    );
+    let names: Vec<_> = std::fs::read_dir(dir.path().join("out"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["notes.md"], "no temp file is left beside it");
+}
+
 /// A send to, and a call of, a name that nothing defines are both rejected at load:
 /// `validate` exits 1 with one §18.1 error per reference, each naming it as written and
 /// hinting at the defined name it typos. The evaluator never meets either, so a service

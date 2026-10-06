@@ -1396,7 +1396,7 @@ daemon.afkd:3:8: error: std namespace fs is not a value
 daemon.afkd:3:13: error: std namespace fs has no member "scrtch_dir"
   dir := fs.scrtch_dir
             ^^^^^^^^^^
-  hint: its members are read_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+  hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
 == check/fs_read_is_renamed ==
 daemon.afkd:3:17: error: fs.read is now fs.read_file
   notes, err := fs.read("/srv/メモ — notes ✓.md")

@@ -45,6 +45,46 @@ impl Evaluator<'_, '_> {
         }))
     }
 
+    /// `fs.write_file(path, text)` (§14.2) as its own node: `nil`, or the `fs.Error` of why
+    /// `text` could not be written, which fails the run when unused.
+    fn fs_write_file(
+        &self,
+        frame: &mut Frame,
+        args: &[Arg],
+        ctx: &RunContext,
+    ) -> Result<Val, Fault> {
+        let [path, text] = self.bind(frame, args, ["path", "text"], ctx)?;
+        let given = string(frame, path, "fs.write_file's path")?;
+        let text = string(frame, text, "fs.write_file's text")?;
+        let path = ctx.resolve_path(&given);
+        let id = ctx.trace.opened(
+            ctx.trace_node,
+            NodeKind::Fs,
+            format!("write_file {given}"),
+            String::new(),
+        );
+        let started = self.seams.clock.now();
+        let written = self.seams.fs.write(&path, &text);
+        let elapsed = self.seams.clock.now().saturating_duration_since(started);
+        let status = if written.is_ok() {
+            NodeStatus::Ok
+        } else {
+            NodeStatus::Failed
+        };
+        ctx.trace
+            .closed(id, status, super::millis(elapsed), None, None, None, None);
+        Ok(match written {
+            Ok(()) => Val::Nil,
+            Err(err) => {
+                let reason = write_reason(&err);
+                let failure = format!("fs.write_file: cannot write {}: {reason}", path.display());
+                Val::Error(Box::new(
+                    CallError::new(failure, reason).with("path", given),
+                ))
+            }
+        })
+    }
+
     /// Calls the std function `name` of namespace `ns`, or of the prelude when `ns` is
     /// `None`, that `sh`, `len` and `delete_key` aside.
     pub(super) fn std(
@@ -81,6 +121,7 @@ impl Evaluator<'_, '_> {
                 .fs_read_file(frame, args, ctx)?
                 .map(Val::Str)
                 .map_err(|unread| frame.fault(unread.failure())),
+            (Some("fs"), "write_file") => self.fs_write_file(frame, args, ctx),
             (Some("fs"), "is_file" | "is_dir" | "exists") => {
                 let [path] = self.bind(frame, args, ["path"], ctx)?;
                 let path = ctx.resolve_path(&string(frame, path, "the path")?);
@@ -442,6 +483,18 @@ fn read_reason(err: &io::Error) -> String {
     }
 }
 
+/// Why a file could not be written, in the language's words: `no such directory` (the
+/// file itself need not exist, so only its parent can be missing), `permission denied`,
+/// `is a directory`, else the host's own text.
+fn write_reason(err: &io::Error) -> String {
+    match err.kind() {
+        io::ErrorKind::NotFound => "no such directory".to_string(),
+        io::ErrorKind::PermissionDenied => "permission denied".to_string(),
+        io::ErrorKind::IsADirectory => "is a directory".to_string(),
+        _ => err.to_string(),
+    }
+}
+
 /// `strconv.parse_int(s)` (§14.9): `s`, whitespace trimmed, as one decimal int with an
 /// optional sign and `_` between digits, or `None` when it is anything else or is outside
 /// the 64-bit range.
@@ -572,6 +625,18 @@ mod tests {
         assert_eq!(reason(io::ErrorKind::InvalidData), "not UTF-8 text");
         assert_eq!(
             read_reason(&io::Error::other("disk on fire")),
+            "disk on fire"
+        );
+    }
+
+    #[test]
+    fn write_reason_names_each_failure() {
+        let reason = |kind| write_reason(&io::Error::from(kind));
+        assert_eq!(reason(io::ErrorKind::NotFound), "no such directory");
+        assert_eq!(reason(io::ErrorKind::PermissionDenied), "permission denied");
+        assert_eq!(reason(io::ErrorKind::IsADirectory), "is a directory");
+        assert_eq!(
+            write_reason(&io::Error::other("disk on fire")),
             "disk on fire"
         );
     }

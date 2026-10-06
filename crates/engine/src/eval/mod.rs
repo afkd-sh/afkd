@@ -147,8 +147,9 @@
 //!   run.
 //! - **A package's error** (§5.4) is a `Val::Error`, and `nil` when the call worked. Its
 //!   `path` is the path as the call was given it, not as the work dir resolves it, and its
-//!   `message` is what the run fails with when it is unused, but for `fs.read_file`, whose
-//!   message is the bare reason (`no such file`).
+//!   `message` is what the run fails with when it is unused, but for `fs.read_file` and
+//!   `fs.write_file`, whose message is the bare reason (`no such file`, `no such
+//!   directory`).
 //! - **`fs.read_file` gives its error only where it is destructured or under `_ =`** (§14.2):
 //!   there it is a `Val::Values` of the text, `""` on failure, and `nil` or its `fs.Error`;
 //!   anywhere else it is the text, and a failure fails the run.

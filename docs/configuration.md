@@ -120,7 +120,7 @@ file imports each std package it uses the way it imports a package or a plugin:
 | Import                   | Gives                                                                    |
 |--------------------------|--------------------------------------------------------------------------|
 | `import "core"`          | the runtime's types: `core.Run`, `core.Outcome`, `core.Process_Result`, … |
-| `import "core:fs"`       | `fs.read_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` |
+| `import "core:fs"`       | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` |
 | `import "core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error`                |
 | `import "core:env"`      | `env.NAME`, `env[name]`, `env.vars`                                      |
 | `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_slots`, `daemon.reset_slots`, `daemon.Error` |
@@ -460,12 +460,12 @@ enum is expected.
 A call that runs a program returns a `core.Process_Result`; any other call that can fail
 returns only its package's error, `nil` when it worked:
 
-| Type                  | Fields                                                | Returned by                                                                     |
-|-----------------------|-------------------------------------------------------|---------------------------------------------------------------------------------|
-| `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh(…)`, `git.fetch(…)`, a `$` value                                            |
-| `fs.Error?`           | `message`, `path`                                     | `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.read_file`'s second value |
-| `daemon.Error?`       | `message`, `service`                                  | every `daemon.*` call                                                           |
-| `trello.Error?`       | `message`                                             | a plugin's actions, `trello.move_to` here                                       |
+| Type                  | Fields                                                | Returned by                                                                                      |
+|-----------------------|-------------------------------------------------------|--------------------------------------------------------------------------------------------------|
+| `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh(…)`, `git.fetch(…)`, a `$` value                                                             |
+| `fs.Error?`           | `message`, `path`                                     | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.read_file`'s second value |
+| `daemon.Error?`       | `message`, `service`                                  | every `daemon.*` call                                                                            |
+| `trello.Error?`       | `message`                                             | a plugin's actions, `trello.move_to` here                                                        |
 
 `ok` says whether the program succeeded; `code` is the exit status (`-1` when there is
 none, as after a timeout); `stdout` and `stderr` are the process's own output; `error` says
@@ -2122,6 +2122,7 @@ command `git.fetch`, `git.is_merged` or an `fs` action covers —
 | Signature | Notes |
 |-----------|-------|
 | `fs.read_file(path: string) -> (string, fs.Error?)` | reads a text file at run time; the second value is `nil`, or an `fs.Error` whose `message` is why it could not be read (`no such file`, `permission denied`, …) with the text `""`. Where one value is expected it gives the text, and a failure fails the run |
+| `fs.write_file(path: string, text: string) -> fs.Error?` | writes `text` to `path`, creating the file or replacing its whole content through a temporary file renamed over it, so a reader never sees half a file and a failed write keeps the old content. A missing parent is never created: the error's `message` is `no such directory` |
 | `fs.is_file(path: string) -> bool` | a regular file exists |
 | `fs.is_dir(path: string) -> bool` | a directory exists |
 | `fs.exists(path: string) -> bool` | anything exists at the path |
@@ -2130,8 +2131,8 @@ command `git.fetch`, `git.is_merged` or an `fs` action covers —
 | `fs.remove_dir(path: string, ~recursive: bool = false, ~force: bool = false) -> fs.Error?` | plain `rmdir` by default; `recursive=true` removes a tree |
 
 The three predicates return `bool`, not an error: they cannot fail, only answer, so using
-one as a statement is an error. `fs.make_dir`, `fs.remove_file` and `fs.remove_dir` return
-`nil` when they worked, else an `fs.Error`.
+one as a statement is an error. `fs.write_file`, `fs.make_dir`, `fs.remove_file` and
+`fs.remove_dir` return `nil` when they worked, else an `fs.Error`.
 
 ### `daemon`
 

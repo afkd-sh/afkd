@@ -614,7 +614,7 @@ apps/fields.afkd:12:19: error: codex.Reply has no field "cost"
 apps/fields.afkd:14:15: error: std namespace fs has no member "scrtch_dir"
     dir := fs.scrtch_dir
               ^^^^^^^^^^
-  hint: its members are read_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+  hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
 apps/fields.afkd:15:13: error: fs.read_file is a function
     read := fs.read_file
             ^^^^^^^^^^^^
@@ -754,7 +754,7 @@ daemon.afkd:25:8: error: prelude function "sh" is not a value
 daemon.afkd:26:11: error: std namespace fs has no member "nope"
   t := fs.nope
           ^^^^
-  hint: its members are read_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+  hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
 daemon.afkd:27:8: error: fs.read_file is a function
   r := fs.read_file
        ^^^^^^^^^^^^

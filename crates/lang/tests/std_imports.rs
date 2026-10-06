@@ -839,6 +839,69 @@ fn strconv_example_type_checks() {
     assert_typecheck(dir.path(), &[], &[], "");
 }
 
+/// The §14.2 `fs.write_file` example: a write whose error is handled, and one on its own
+/// line whose failure fails the run.
+const WRITE_FILE_EXAMPLE: &str = r##"import "core:fs"
+
+save :: proc(dir: string, notes: string) {
+  err := fs.write_file("#{dir}/notes.md", notes)
+  if err != nil { fail "could not save notes: #{err.message}" }
+
+  fs.write_file("#{dir}/plan.md", notes)   // on its own line: a failure fails the run
+}
+"##;
+
+#[test]
+fn fs_write_file_example_type_checks() {
+    let spec = include_str!("../../../docs/lang-v2.md");
+    assert!(spec.contains(&format!("```\n{WRITE_FILE_EXAMPLE}```\n")));
+    let dir = config_dir(&[("daemon.afkd", WRITE_FILE_EXAMPLE)]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn fs_write_file_takes_a_path_and_a_text() {
+    // Two strings in, an `fs.Error?` out, and a run-time call: no constant holds one.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core:fs"
+
+W :: fs.write_file("ノート/計画 ✓.md", "日本\n")
+
+save :: proc(p: string) {
+  fs.write_file(p, 3)
+  fs.write_file(p)
+}
+
+count :: proc(p: string) -> int {
+  return fs.write_file(p, "x")
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:3:6: error: a constant must be known at load: a call is not
+W :: fs.write_file("ノート/計画 ✓.md", "日本\n")
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+daemon.afkd:6:20: error: expected string, found int
+  fs.write_file(p, 3)
+                   ^
+  note: parameter text of fs.write_file takes a string
+  hint: write "3"
+daemon.afkd:7:3: error: missing argument text of fs.write_file
+  fs.write_file(p)
+  ^^^^^^^^^^^^^^^^
+daemon.afkd:11:10: error: expected int, found fs.Error?
+  return fs.write_file(p, "x")
+         ^^^^^^^^^^^^^^^^^^^^^
+  note: count returns int (daemon.afkd:10)
+"#,
+    );
+}
+
 /// A service that reads numbers out of text with `core:strconv`, the file's std imports
 /// `imports` and the package read off `ns`.
 fn tally(imports: &str, ns: &str) -> String {

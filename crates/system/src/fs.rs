@@ -1,8 +1,12 @@
 //! The real [`FileSystem`] adapter over `std::fs`.
 
-use std::fs;
-use std::io;
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
+use std::process;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use afkd_engine::filesystem::FileSystem;
 
@@ -46,6 +50,10 @@ impl FileSystem for RealFileSystem {
         fs::read_to_string(path)
     }
 
+    fn write(&self, path: &Path, text: &str) -> io::Result<()> {
+        write_atomic(path, text.as_bytes())
+    }
+
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         fs::create_dir(path)
     }
@@ -65,6 +73,67 @@ impl FileSystem for RealFileSystem {
         }
         copy_dir_all(src, dst)
     }
+}
+
+/// The next [`write_atomic`] temp name's number, so two writes in this process never
+/// share one.
+static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+
+/// Replace `path`'s whole content with `bytes`, the write behind
+/// [`FileSystem::write`]: into a fresh `.{name}.afkd-{pid}-{n}.tmp` beside it, synced, then
+/// renamed over it, so a reader sees the old content or the new and never half of either.
+/// Any failure removes the temp file and leaves `path` as it was.
+///
+/// A symlink that resolves is written through, so it stays a link to the new content; a
+/// dangling one is replaced like any path. An existing file keeps its permission bits, and
+/// a new one gets `0o666` under the umask, as [`fs::write`] would give it. A missing
+/// parent is `NotFound` and is never created; a directory is `IsADirectory`, checked
+/// before any temp file is made.
+fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = match path.symlink_metadata() {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    };
+    if target.is_dir() {
+        return Err(io::Error::from(io::ErrorKind::IsADirectory));
+    }
+    let Some(name) = target.file_name() else {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    };
+    let parent = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut temp_name = OsString::from(".");
+    temp_name.push(name);
+    temp_name.push(format!(
+        ".afkd-{}-{}.tmp",
+        process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    ));
+    let temp = parent.join(temp_name);
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o666)
+        .open(&temp)?;
+    let mut fill = || {
+        if let Ok(meta) = fs::metadata(&target) {
+            if meta.is_file() {
+                file.set_permissions(meta.permissions())?;
+            }
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        fs::rename(&temp, &target)
+    };
+    let written = fill();
+    if written.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    written
 }
 
 /// Recursively copy the directory tree `src` into `dst`, creating `dst` and its
@@ -253,6 +322,106 @@ mod tests {
         fs.create_dir(&empty).unwrap();
         fs.remove_dir(&empty).unwrap();
         assert!(!fs.exists(&empty));
+    }
+
+    /// What a write leaves: multi-line, wide, quoted, with a `$` and a backtick.
+    const NOTES: &str = "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n";
+
+    /// The names in `dir`, sorted.
+    fn listing(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn write_replaces_a_whole_file_and_never_makes_a_parent() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let fs = RealFileSystem::new();
+        let notes = dir.path().join("notes ünï.md");
+
+        fs.write(&notes, NOTES).unwrap();
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), NOTES);
+        fs.write(&notes, "short").unwrap();
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), "short");
+        assert_eq!(
+            listing(dir.path()),
+            ["notes ünï.md"],
+            "no temp file is left"
+        );
+
+        // An existing file keeps its mode; a new one gets the mode `fs::write` gives.
+        std::fs::set_permissions(&notes, std::fs::Permissions::from_mode(0o640)).unwrap();
+        fs.write(&notes, NOTES).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode(&notes), 0o640);
+        let sibling = dir.path().join("sibling");
+        std::fs::write(&sibling, "x").unwrap();
+        let fresh = dir.path().join("fresh");
+        fs.write(&fresh, "x").unwrap();
+        assert_eq!(mode(&fresh), mode(&sibling));
+
+        let orphan = dir.path().join("gone ünï/plan ✓.md");
+        let err = fs.write(&orphan, NOTES).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(
+            !dir.path().join("gone ünï").exists(),
+            "the parent is never made"
+        );
+
+        let sub = dir.path().join("sub");
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(sub.join("kept"), "x").unwrap();
+        let err = fs.write(&sub, NOTES).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
+        assert_eq!(listing(&sub), ["kept"], "the directory is untouched");
+
+        // Through a link, the file it points at gets the text and the link stays one.
+        let link = dir.path().join("link.md");
+        std::os::unix::fs::symlink("notes ünï.md", &link).unwrap();
+        fs.write(&link, "through the link\n").unwrap();
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(&notes).unwrap(),
+            "through the link\n"
+        );
+        assert_eq!(
+            listing(dir.path()),
+            ["fresh", "link.md", "notes ünï.md", "sibling", "sub"]
+        );
+    }
+
+    #[test]
+    fn a_failed_write_leaves_the_old_content_and_no_temp_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new().unwrap();
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let notes = locked.join("notes.md");
+        std::fs::write(&notes, NOTES).unwrap();
+        let set_mode = |mode| {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap()
+        };
+        set_mode(0o555);
+        // Root writes into a read-only directory anyway, so there is no failure to see.
+        let probe = locked.join("probe");
+        if std::fs::write(&probe, "").is_ok() {
+            std::fs::remove_file(&probe).unwrap();
+            set_mode(0o755);
+            return;
+        }
+
+        let written = RealFileSystem::new().write(&notes, "new\n");
+        set_mode(0o755);
+        assert_eq!(written.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(std::fs::read_to_string(&notes).unwrap(), NOTES);
+        assert_eq!(listing(&locked), ["notes.md"]);
     }
 
     #[test]

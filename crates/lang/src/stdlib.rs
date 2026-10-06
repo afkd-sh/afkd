@@ -227,6 +227,12 @@ static FUNCTIONS: &[StdFn] = &[
     },
     fun(
         Some("fs"),
+        "write_file",
+        &[pos("path", StdTy::Str), pos("text", StdTy::Str)],
+        Some(StdTy::FsError),
+    ),
+    fun(
+        Some("fs"),
         "is_file",
         &[pos("path", StdTy::Str)],
         Some(StdTy::Bool),
@@ -473,6 +479,15 @@ mod tests {
         let read = lookup(Some("fs"), "read_file").unwrap().signature();
         let fs_error = Type::optional(Type::Error(ErrorOf::Fs));
         assert_eq!(read.rets, [Type::String, fs_error.clone()]);
+        let write = lookup(Some("fs"), "write_file").unwrap().signature();
+        assert_eq!(write.rets, std::slice::from_ref(&fs_error));
+        for (param, name) in write.params.iter().zip(["path", "text"]) {
+            assert_eq!(param.name, name);
+            assert!(matches!(param.ty, ParamTy::Is(Type::String)), "{param:?}");
+            assert_eq!(param.presence, Presence::Required);
+            assert!(!param.named_only);
+        }
+        assert_eq!(write.params.len(), 2);
         let remove_dir = lookup(Some("fs"), "remove_dir").unwrap().signature();
         assert_eq!(remove_dir.rets, [fs_error]);
         let reload = lookup(Some("daemon"), "reload").unwrap().signature();

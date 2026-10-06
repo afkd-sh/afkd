@@ -381,7 +381,7 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | Import            | Gives                                                               |
 |-------------------|---------------------------------------------------------------------|
 | `"core"`          | `core.Run`, `core.Outcome`, `core.Process_Result` and the rest (§5) |
-| `"core:fs"`       | `fs.read_file`, `fs.exists`, `fs.make_dir`, … and `fs.Error` (§14)  |
+| `"core:fs"`       | `fs.read_file`, `fs.write_file`, … and `fs.Error` (§14)             |
 | `"core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree` and `git.Error`        |
 | `"core:env"`      | `env.NAME`, `env[name]` and `env.vars`                              |
 | `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
@@ -540,10 +540,10 @@ words in a setting: `effort high`, `network none`.
 a type of `import "core"`. `code` is `-1` when there is no exit status, as
 after a timeout; `error` says why the call failed and is empty when it did not. Any other
 call that can fail returns only its package's error, `nil` when it worked: `fs.Error?`
-(`message`, `path`) from `fs.make_dir`, `fs.remove_file`, `fs.remove_dir` and as
-`fs.read_file`'s second value; `daemon.Error?` (`message`, `service`) from every `daemon.*`
-call; `<leaf>.Error?` (`message`) from a plugin's actions, which afkd provides for every
-provider. `path` is the path as the call was given it; `service` the service the call
+(`message`, `path`) from `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`
+and as `fs.read_file`'s second value; `daemon.Error?` (`message`, `service`) from every
+`daemon.*` call; `<leaf>.Error?` (`message`) from a plugin's actions, which afkd provides
+for every provider. `path` is the path as the call was given it; `service` the service the call
 named, empty for `reload`, `quit` and the slot calls. An error has no `ok`: test it with
 `err != nil`, and read `err.message` there.
 
@@ -1670,6 +1670,10 @@ fs.read_file(path: string) -> (string, fs.Error?)  read a text file at run time;
                                                    value is nil, or an fs.Error saying why it
                                                    could not be read, with the text ""; as one
                                                    value, a failure fails the run
+fs.write_file(path: string, text: string) -> fs.Error?
+                                                   write a text file whole, through a temp
+                                                   file renamed over it; never makes a
+                                                   missing parent
 fs.is_file(path: string) -> bool
 fs.is_dir(path: string) -> bool
 fs.exists(path: string) -> bool
@@ -1710,6 +1714,8 @@ strconv.parse_float(s: string) -> float?           s as a float, or nil when it 
 - **`fs`** predicates return `bool` and cannot fail, so one as a statement is an error.
   `fs.make_dir` with `parents=true` is `mkdir -p`; `fs.remove_file` of a missing file
   fails unless `force=true`; `fs.remove_dir` is `rmdir` unless `recursive=true`.
+  `fs.write_file` creates or replaces a whole file, so a reader never sees half of it and
+  a failed write keeps the old content; a missing parent is `no such directory`.
 - **`daemon.start/stop/restart/run`** take a service's name, `self` or a templated
   expansion; a name addresses the service and every live copy, `self` never fans out.
   `wait` defaults to `true` for another service and `false` for `self`, the running

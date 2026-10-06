@@ -27,6 +27,10 @@ pub trait FileSystem {
     fn remove_dir_all(&self, path: &Path) -> io::Result<()>;
     /// Read `path` to a `String`.
     fn read(&self, path: &Path) -> io::Result<String>;
+    /// Replace `path`'s whole content with `text`, creating the file if need be: through a
+    /// temporary file beside it renamed over it, so a reader never sees half of it and a
+    /// failed write leaves the old content. A missing parent is an error, never created.
+    fn write(&self, path: &Path, text: &str) -> io::Result<()>;
     /// Create the directory at `path` (strict `mkdir`): a missing parent or an
     /// already-existing `path` surfaces as an error (ADR-0033 §6).
     fn create_dir(&self, path: &Path) -> io::Result<()>;
