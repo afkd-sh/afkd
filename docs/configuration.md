@@ -209,8 +209,8 @@ Every definition has a qualified identity: `package.name`, or plain `name` in
 | the run directory and the worktree branch | `package.name`, verbatim | `runs/reports.nightly/`, `afkd/run/reports.nightly/<token>` |
 
 Names are case-sensitive and a name differing from another only in case is an error, so
-identities stay distinct on a case-insensitive filesystem too. A templated definition
-`hooks[blog]` has the identity `hooks.blog`, and an `instances` copy `develop.0`.
+identities stay distinct on a case-insensitive filesystem too. An `instances` copy has the
+identity `develop.0`.
 
 ---
 
@@ -235,7 +235,7 @@ case, and a name that is not is an error whose hint spells it right:
 - **types are `Ada_Case`**: structs, enums, and the handle types plugins declare (`Repo`,
   `Http_Request`);
 - **constants are `UPPER_SNAKE`**: every top-level `name :: value` that is not a
-  definition, a proc, a struct or an enum (`REPO`, `GIT_WRITES`), templated ones included;
+  definition, a proc, a struct or an enum (`REPO`, `GIT_WRITES`);
 - **everything else is `lower_snake`**: procs, definitions, parameters, locals, loop
   variables, struct fields, enum members and package names.
 
@@ -378,30 +378,6 @@ builder :: agent(claude) {
   model   "opus"
   effort  high
   tools   "Bash", "Edit", "Read"
-}
-```
-
-### Templated definitions
-
-A top-level `for` over a constant declares definitions once per item. The iterated value
-must be a constant, so the expansion happens at load; the body holds only declarations,
-each indexed by a string or an int; expanded names must be unique. A reference reads the
-index as a field (`hooks.blog`) or, computed, in brackets (`hooks[name]`), and iterating
-the template's name in code yields the definitions it made. Loop variables are constants inside the
-body, and templates nest.
-
-<!-- validate: decl -->
-```conf
-REPOS :: { blog: env.HOOK_BLOG ?? "REPLACE_ME_BLOG", api: env.HOOK_API ?? "REPLACE_ME_API" }
-
-for repo, hook in REPOS {
-  hooks[repo] :: service(webhook) {
-    secret hook
-
-    on_run(run: core.Run, request: webhook.Request) {
-      daemon.run(rebuild)
-    }
-  }
 }
 ```
 
@@ -2150,7 +2126,7 @@ lanes.
 | `daemon.set_slots(q: core.Queue, slots: int) -> daemon.Error?` | the lane admits `slots` (0 to 32) at once, in memory only |
 | `daemon.reset_slots(q: core.Queue) -> daemon.Error?` | the lane is back at its declared number |
 
-- `s` is a service's name, `self`, or a templated expansion. A name addresses the service
+- `s` is a service's name or `self`. A name addresses the service
   **and every live copy of it**; `self` never fans out.
 - `wait` is optional. Omitted, it is `true` for another service and `false` for `self`, for
   the running service named explicitly, and for the base of the family the running copy

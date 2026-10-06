@@ -1,5 +1,5 @@
 //! The tree to text: each node as a [`Doc`], and the block printer that lays out the
-//! line-level items of a file, a template `for`, a settings body, a code block, a
+//! line-level items of a file, a settings body, a code block, a
 //! struct's fields or an enum's members.
 //!
 //! The block printer owns what sits between the line-level items: blank lines, at most
@@ -28,10 +28,10 @@ use unicode_width::UnicodeWidthStr;
 
 use super::doc::{render, Doc, Fence, Shift, INDENT};
 use crate::ast::{
-    Arg, Block, Body, Comment, Decl, DeclName, DeclValue, DefKind, Else, EnumDecl, Expr, ExprKind,
-    FieldDecl, File, ForHead, ForIter, ForStmt, IfStmt, Import, Item, MapEntry, Member,
-    ParallelBody, Param, QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit,
-    StructDecl, TemplateFor, Trivia, Type, TypeKind,
+    Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumDecl, Expr, ExprKind, FieldDecl,
+    File, ForHead, ForIter, ForStmt, IfStmt, Import, Item, MapEntry, Member, ParallelBody, Param,
+    QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StructDecl, Trivia,
+    Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::lex;
@@ -80,7 +80,6 @@ enum ItemKind {
     Enum,
     Proc,
     Def(DefKind),
-    For,
     Daemon,
 }
 
@@ -93,7 +92,6 @@ fn item_kind(item: &Item) -> ItemKind {
             DeclValue::Proc(_) => ItemKind::Proc,
             DeclValue::Def(def) => ItemKind::Def(def.kind),
         },
-        Item::For(_) => ItemKind::For,
         Item::Daemon(_) => ItemKind::Daemon,
     }
 }
@@ -229,7 +227,7 @@ impl<'s> Printer<'s> {
         lines.join("\n")
     }
 
-    /// Entries for the items of a file or a template `for` at `indent`.
+    /// Entries for the items of a file at `indent`.
     fn items<'t>(&mut self, items: &'t [Item], indent: usize) -> Vec<Entry<'t>> {
         let mut entries = Vec::with_capacity(items.len());
         let mut prev = None;
@@ -364,9 +362,6 @@ impl<'s> Printer<'s> {
             Item::Decl(decl) => {
                 self.entry(indent, decl.span, &decl.trivia, blank, |p| p.decl(decl))
             }
-            Item::For(tfor) => self.entry(indent, tfor.span, &tfor.trivia, blank, |p| {
-                Code::new(p.template_for(tfor))
-            }),
             Item::Daemon(daemon) => self.entry(indent, daemon.span, &daemon.trivia, blank, |p| {
                 Code::new(Doc::Concat(vec![
                     Doc::text("daemon "),
@@ -377,7 +372,7 @@ impl<'s> Printer<'s> {
     }
 
     fn decl(&mut self, decl: &Decl) -> Code {
-        let name = self.decl_name(&decl.name);
+        let name = Doc::text(&decl.name.name);
         match &decl.value {
             DeclValue::Const(value) => {
                 let key = render(&name, self.indent);
@@ -427,16 +422,6 @@ impl<'s> Printer<'s> {
                 Doc::text(" :: enum "),
                 self.enum_decl(decl),
             ])),
-        }
-    }
-
-    fn decl_name(&mut self, name: &DeclName) -> Doc {
-        match &name.index {
-            Some(index) => Doc::Concat(vec![
-                Doc::text(&name.ident.name),
-                tight("[", self.expr(index), "]"),
-            ]),
-            None => Doc::text(&name.ident.name),
         }
     }
 
@@ -501,14 +486,6 @@ impl<'s> Printer<'s> {
             Some(ty) => format!("{}: {}", field.name.name, self.ty(ty)),
             None => field.name.name.clone(),
         }
-    }
-
-    fn template_for(&mut self, tfor: &TemplateFor) -> Doc {
-        let head = self.for_head(&tfor.head);
-        let indent = self.indent + INDENT;
-        let entries = self.items(&tfor.items, indent);
-        let body = self.braces(self.lines(entries, &tfor.end, indent));
-        Doc::Concat(vec![head, Doc::text(" "), body])
     }
 
     // --- Settings ----------------------------------------------------------------
@@ -1219,7 +1196,6 @@ fn is_slot(setting: &Setting) -> bool {
 fn item_trivia(item: &Item) -> &Trivia {
     match item {
         Item::Decl(decl) => &decl.trivia,
-        Item::For(tfor) => &tfor.trivia,
         Item::Daemon(daemon) => &daemon.trivia,
     }
 }

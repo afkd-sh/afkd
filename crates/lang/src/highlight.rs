@@ -260,9 +260,8 @@ impl<'a> Painter<'a> {
         }
     }
 
-    /// The grammar's `declaration`: a word first on its line, an optional `[…]` and then
-    /// `::` paints the word as a name, and the brackets, which the pattern takes whole and
-    /// scopes as nothing, plain.
+    /// The grammar's `declaration`: a word first on its line and then `::` paints the word
+    /// as a name.
     fn declaration(&mut self, tokens: &[Token], index: usize) {
         let name = &tokens[index];
         if !matches!(name.kind, TokenKind::Ident(_) | TokenKind::Kw(_)) {
@@ -274,33 +273,8 @@ impl<'a> Painter<'a> {
         if !self.blank(line_start, name.span.start) {
             return;
         }
-        let mut next = index + 1;
-        let mut brackets = None;
-        if self.next_on_line(tokens, index, &TokenKind::LBracket) {
-            let open = tokens[next].span.start;
-            let Some(close) = self.src[open..].find(']').map(|at| open + at) else {
-                return;
-            };
-            if self.src[open..close].contains('\n') {
-                return;
-            }
-            let Some(after) = tokens.iter().position(|t| t.span.start > close) else {
-                return;
-            };
-            if !self.blank(close + 1, tokens[after].span.start) {
-                return;
-            }
-            brackets = Some(Span::new(open, close + 1));
-            next = after;
-        } else if !self.blank(name.span.end, tokens.get(next).map_or(0, |t| t.span.start)) {
-            return;
-        }
-        if tokens.get(next).map(|t| &t.kind) != Some(&TokenKind::ColonColon) {
-            return;
-        }
-        self.span(name.span, Role::Identity);
-        if let Some(brackets) = brackets {
-            self.span(brackets, Role::Plain);
+        if self.next_on_line(tokens, index, &TokenKind::ColonColon) {
+            self.span(name.span, Role::Identity);
         }
     }
 

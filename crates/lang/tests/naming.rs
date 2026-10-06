@@ -57,8 +57,8 @@ HTTPRequest :: struct { url: string }
 
 #[test]
 fn constants_are_upper_snake() {
-    // A struct-literal constant and a templated one are constants too. A reserved word
-    // is the resolver's error alone.
+    // A struct-literal constant and one read off another are constants too. A reserved
+    // word is the resolver's error alone.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
@@ -67,9 +67,7 @@ sites     :: { blog: "/srv/blog", "web-ui": "/srv/ui" }
 gitWrites :: [ "Bash(git push *)" ]
 Site      :: struct { dir: string }
 afkd_repo :: Site{ dir: "/srv/日本/afkd" }
-for name, dir in sites {
-  ports[name] :: "#{dir}:8000"
-}
+ports     :: "#{sites.blog}:8000"
 
 REPO       :: "/srv/afkd"
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
@@ -94,11 +92,11 @@ daemon.afkd:6:1: error: constant "afkd_repo" is not UPPER_SNAKE
 afkd_repo :: Site{ dir: "/srv/日本/afkd" }
 ^^^^^^^^^
   hint: rename it to "AFKD_REPO"
-daemon.afkd:8:3: error: constant "ports" is not UPPER_SNAKE
-  ports[name] :: "#{dir}:8000"
-  ^^^^^
+daemon.afkd:7:1: error: constant "ports" is not UPPER_SNAKE
+ports     :: "#{sites.blog}:8000"
+^^^^^
   hint: rename it to "PORTS"
-daemon.afkd:15:1: error: "len" is a reserved word and cannot be a name
+daemon.afkd:13:1: error: "len" is a reserved word and cannot be a name
 len        :: 1
 ^^^
   hint: pick another name
@@ -139,11 +137,6 @@ nightlyDocs :: service(manual) {
 }
 review :: service(acmeKanban.card) {
   on_run(_: core.Run, card: acmeKanban.Card) { }
-}
-
-SITES :: { blog: 1 }
-for siteName, _ in SITES {
-  Hooks[siteName] :: queue
 }
 
 Branch :: struct { branchName: string }
@@ -207,15 +200,7 @@ daemon.afkd:23:10: error: parameter "Run" is not lower_snake
   on_run(Run: core.Run) {
          ^^^
   hint: rename it to "run"
-daemon.afkd:32:5: error: loop variable "siteName" is not lower_snake
-for siteName, _ in SITES {
-    ^^^^^^^^
-  hint: rename it to "site_name"
-daemon.afkd:33:3: error: queue "Hooks" is not lower_snake
-  Hooks[siteName] :: queue
-  ^^^^^
-  hint: rename it to "hooks"
-daemon.afkd:36:20: error: field "branchName" is not lower_snake
+daemon.afkd:31:20: error: field "branchName" is not lower_snake
 Branch :: struct { branchName: string }
                    ^^^^^^^^^^
   hint: rename it to "branch_name"
@@ -225,21 +210,18 @@ Branch :: struct { branchName: string }
 
 #[test]
 fn data_and_vocabulary_are_not_checked() {
-    // Map keys and the index values they become, enum words, kinds, a plugin's handle
-    // types, named arguments and struct literal fields are data or someone else's
-    // vocabulary.
+    // Map keys, enum words, kinds, a plugin's handle types, named arguments and struct
+    // literal fields are data or someone else's vocabulary.
     let dir = config_dir(&[(
         "daemon.afkd",
         &r##"import "core"; import "core:daemon"; import "core:schedule"; import "vendor:claude"
 import "@test/kanban"
 
 KEYS :: { myKey: "/srv/a", "Web-UI": "/srv/ui", Blog: "/srv/blog" }
-for key, dir in KEYS {
-  hooks[key] :: service(manual) {
-    work_dir dir
-    on_run(run: core.Run) {
-      $ make deploy
-    }
+hooks :: service(manual) {
+  work_dir KEYS["Web-UI"]
+  on_run(run: core.Run) {
+    $ make deploy #{KEYS.Blog}
   }
 }
 Repo :: struct { path: string }
@@ -254,8 +236,7 @@ cards :: service(kanban) {
   BOARD
   on_run(run: core.Run, card: kanban.Card) {
     kanban.move_to(card, "Review", at=.top)
-    daemon.run(hooks.Blog)
-    daemon.run(hooks["Web-UI"])
+    daemon.run(hooks)
   }
 }
 "##
@@ -364,7 +345,7 @@ fn every_v2_file_in_the_repo_is_named_by_the_rules() {
 
 #[test]
 fn local_declarations_are_named_as_top_level_ones() {
-    // Each kind a block may declare (§4.5), a local proc's parameters and its own local
+    // Each kind a block may declare (§4.4), a local proc's parameters and its own local
     // definitions included; correctly named ones report nothing.
     let dir = config_dir(&[(
         "daemon.afkd",

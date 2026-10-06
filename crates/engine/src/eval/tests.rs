@@ -2341,36 +2341,6 @@ if one == two && one != three && one.right == nil {
 }
 
 #[test]
-fn a_templated_name_picked_at_run_time_is_never_nil() {
-    // `ROOT[name]` is the plain item, unlike a map's key: a name no expansion has fails
-    // the run rather than handing `nil` to a `string` parameter.
-    let rest = r#"HOOKS :: { blog: "/srv/blog 日本", "web-ui": "/srv/ウェブ ui" }
-for key, dir in HOOKS {
-  ROOT[key] :: dir
-}
-need :: proc(s: string) {
-  $ echo #{s}
-}
-go :: proc(name: string) {
-  need(ROOT[name])
-}
-"#;
-    let h = Harness::new("go(\"web-ui\")\ngo(\"blog\")", rest);
-    assert_eq!(h.run(), Signal::Proceed);
-    assert_eq!(
-        h.commands.seen(),
-        ["echo '/srv/ウェブ ui'", "echo '/srv/blog 日本'"]
-    );
-
-    let h = Harness::new("go(\"web-ui\")\ngo(\"日本 ✓\")\n$ echo after", rest);
-    assert_eq!(
-        h.run(),
-        h.fault("need(ROOT[name])", "ROOT has no expansion \"日本 ✓\"")
-    );
-    assert_eq!(h.commands.seen(), ["echo '/srv/ウェブ ui'"]);
-}
-
-#[test]
 fn coalesce_supplies_a_missing_key() {
     let h = Harness::new(
         "m := { a: 1 }\nname := \"b\"\n$ echo #{m.k ?? 3} #{m[name] ?? 4} #{m.a ?? 9}\nr := m.a ?? sh(\"never\").code\n$ echo #{r}",

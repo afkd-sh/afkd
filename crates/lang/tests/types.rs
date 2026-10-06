@@ -664,7 +664,6 @@ values :: proc() {
   z := shared[1]
   w := kanban["a"]
   b := shared.nope
-  c := shared.HOOKS.nope
   a := env.UNSET
   n := len(shared)
   p := some_proc
@@ -681,9 +680,6 @@ values :: proc() {
 
 LIMIT :: 3
 helper :: proc() { }
-for repo in [ "blog", "api" ] {
-  HOOKS[repo] :: "/srv/#{repo}"
-}
 "##,
         ),
     ]);
@@ -731,35 +727,31 @@ daemon.afkd:19:8: error: plugin kanban is not a value
 daemon.afkd:20:15: error: package shared has no name "nope"
   b := shared.nope
               ^^^^
-daemon.afkd:21:21: error: shared.HOOKS has no expansion "nope"
-  c := shared.HOOKS.nope
-                    ^^^^
-  note: its expansions are api, blog
-daemon.afkd:22:8: error: environment variable UNSET is not set
+daemon.afkd:21:8: error: environment variable UNSET is not set
   a := env.UNSET
        ^^^^^^^^^
   hint: set it in the daemon's environment, or give a default: env.UNSET ?? "…"
-daemon.afkd:23:12: error: package shared is not a value
+daemon.afkd:22:12: error: package shared is not a value
   n := len(shared)
            ^^^^^^
   hint: name one of its members, as in shared.<name>
-daemon.afkd:24:8: error: proc "some_proc" is not a value
+daemon.afkd:23:8: error: proc "some_proc" is not a value
   p := some_proc
        ^^^^^^^^^
   hint: call it: some_proc(…)
-daemon.afkd:25:8: error: prelude function "sh" is not a value
+daemon.afkd:24:8: error: prelude function "sh" is not a value
   q := sh
        ^^
   hint: call it: sh(…)
-daemon.afkd:26:11: error: std namespace fs has no member "nope"
+daemon.afkd:25:11: error: std namespace fs has no member "nope"
   t := fs.nope
           ^^^^
   hint: its members are read_file, write_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
-daemon.afkd:27:8: error: fs.read_file is a function
+daemon.afkd:26:8: error: fs.read_file is a function
   r := fs.read_file
        ^^^^^^^^^^^^
   hint: call it: fs.read_file(…)
-daemon.afkd:28:8: error: std namespace fs is not a value
+daemon.afkd:27:8: error: std namespace fs is not a value
   s := fs["x"]
        ^^
   hint: name one of its members, as in fs.<name>
@@ -808,29 +800,23 @@ nightly :: service(monthly) {
 }
 
 #[test]
-fn templated_names_and_loops_are_typed() {
+fn loops_are_typed() {
     let dir = config_dir(&[
         MAIN,
         (
-            "apps/templates.afkd",
-            r##"import "core"; import "core:daemon"; import "core:time"; import "core:webhook"
+            "apps/loops.afkd",
+            r##"import "core"; import "core:daemon"
 
-for repo in [ "blog", "api" ] {
-  hooks[repo] :: service(webhook) { secret "hook-#{repo}"; on_run(run: core.Run, request: webhook.Request) { time.sleep(1s) } }
-  ROOTS[repo] :: "/srv/#{repo}"
-}
-for i in 0..<"3" {
-  lanes[i] :: queue
-}
+ROOTS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
 
-deploy :: proc(n: int) {
-  for name, hook in hooks {
-    daemon.stop(hook, timeout=1m)
+deploy :: proc(n: int, site: core.Service) {
+  for i in 0..<"3" {
+    $ echo #{i}
   }
-  daemon.stop(hooks.blog)
-  root := ROOTS["api"] + ROOTS[n]
-  bad := ROOTS[[ 1 ]]
-  daemon.stop(ROOTS.blog)
+  for name, root in ROOTS {
+    $ echo #{name} #{root}
+    daemon.stop(root)
+  }
   for x in n {
     $ echo #{x}
   }
@@ -845,30 +831,23 @@ deploy :: proc(n: int) {
         dir.path(),
         &[],
         &[],
-        r##"apps/templates.afkd:7:14: error: expected int, found string
-for i in 0..<"3" {
-             ^^^
+        r#"apps/loops.afkd:6:16: error: expected int, found string
+  for i in 0..<"3" {
+               ^^^
   hint: write 3 without quotes
-apps/templates.afkd:16:11: error: cannot apply + to string and string
-  root := ROOTS["api"] + ROOTS[n]
-          ^^^^^^^^^^^^^^^^^^^^^^^
-  hint: write "#{ROOTS["api"]}#{ROOTS[n]}"
-apps/templates.afkd:17:16: error: the index of ROOTS[…] must be a string, an int or an enum value, found list[int]
-  bad := ROOTS[[ 1 ]]
-               ^^^^^
-  hint: index it with a string, an int or an enum value
-apps/templates.afkd:18:15: error: expected core.Service, found string
-  daemon.stop(ROOTS.blog)
-              ^^^^^^^^^^
+apps/loops.afkd:11:17: error: expected core.Service, found string
+    daemon.stop(root)
+                ^^^^
   note: parameter s of daemon.stop takes a core.Service
-apps/templates.afkd:19:12: error: cannot iterate an int
+  note: "root" is a string, declared here (apps/loops.afkd:9)
+apps/loops.afkd:13:12: error: cannot iterate an int
   for x in n {
            ^
   hint: a for iterates a list, a map or a range such as 0..<n
-apps/templates.afkd:22:10: error: a range binds one name
+apps/loops.afkd:16:10: error: a range binds one name
   for i, j in 0..<n {
          ^
   hint: bind one name: for i in …
-"##,
+"#,
     );
 }

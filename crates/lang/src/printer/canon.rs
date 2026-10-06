@@ -49,8 +49,8 @@ pub(super) fn apply(file: &mut File) {
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Decl(decl) if decl.name.index.is_none() => match &decl.value {
-                DeclValue::Const(value) => Some((decl.name.ident.name.clone(), value.clone())),
+            Item::Decl(decl) => match &decl.value {
+                DeclValue::Const(value) => Some((decl.name.name.clone(), value.clone())),
                 _ => None,
             },
             _ => None,
@@ -79,22 +79,13 @@ impl Canon {
     fn item(&self, item: &mut Item) {
         match item {
             Item::Decl(decl) => self.decl(decl),
-            Item::For(tfor) => {
-                self.for_iter(&mut tfor.head.iter);
-                for item in &mut tfor.items {
-                    self.item(item);
-                }
-            }
             Item::Daemon(daemon) => self.body(&mut daemon.body),
         }
     }
 
-    /// A declaration, top-level or local (§4.5). A local constant is not in
+    /// A declaration, top-level or local (§4.4). A local constant is not in
     /// [`Self::consts`], so a default naming one keeps its annotation.
     fn decl(&self, decl: &mut Decl) {
-        if let Some(index) = &mut decl.name.index {
-            self.expr(index);
-        }
         match &mut decl.value {
             DeclValue::Const(value) => self.expr(value),
             DeclValue::Def(def) => {

@@ -38,7 +38,7 @@ fn assert_tiles(src: &str) {
 }
 
 /// A realistic source with every construct the grammar paints, and the ones it trips on:
-/// a shebang, a nested block comment over lines, a plugin import, a templated declaration,
+/// a shebang, a nested block comment over lines, a plugin import, a declaration of a list,
 /// kinds, numbers and durations, a backtick prompt with wide glyphs and an interpolation holding a
 /// string, a `$` line with an interpolation, an escape and a continuation, and keywords used
 /// as words.
@@ -50,7 +50,7 @@ import "shared/agents"
 
 RETRIES :: 3
 Build_Report :: struct { ok: bool, took: int }
-hooks["pre"] :: "lint"
+hooks :: [ "lint" ]
 
 builder :: agent(claude) {
   model "opus"
@@ -97,7 +97,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("struct", 0, Structure),
         ("bool", 0, Plain),
         ("hooks", 0, Identity),
-        ("\"pre\"", 0, Plain),
+        ("\"lint\"", 0, String),
         ("builder", 0, Identity),
         ("agent", 1, Structure),
         ("claude", 0, Identity),

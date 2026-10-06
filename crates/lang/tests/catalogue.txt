@@ -261,11 +261,11 @@ daemon.afkd:1:15: error: unknown type `agent`
 go :: proc(a: agent) {
               ^^^^^
   hint: an agent's type names its kind: write `claude.Agent`, `codex.Agent` or a plugin's `<leaf>.Agent`
-== parser/daemon_in_template_for ==
-daemon.afkd:2:3: error: a template `for` holds only declarations
-  daemon {
-  ^^^^^^
-  hint: move the `daemon` block out of the `for`
+== parser/top_level_for ==
+daemon.afkd:3:1: error: a `for` runs only inside a proc or a slot
+for repo, dir in REPOS {
+^^^
+  hint: write each definition out, and put the part they repeat in a proc they call
 == parser/daemon_in_a_proc ==
 daemon.afkd:2:3: error: the daemon block is declared at the top level, not inside a proc or slot
   daemon {
@@ -677,27 +677,12 @@ import "@test/kanban" as board
                          ^^^^^
   note: the declaration is here (daemon.afkd:4)
   hint: rename the declaration, or import the plugin under another name: import "@test/kanban" as test_kanban
-== resolve/struct_in_template_for ==
-daemon.afkd:2:3: error: a struct is declared at the top level, not in a template for
-  Repo :: struct { url: string }
-  ^^^^
-  hint: move it out of the for: a struct is a type, and has one name
 == resolve/enum_member_twice ==
 daemon.afkd:4:3: error: member "staging" is declared twice
   staging,
   ^^^^^^^
   note: the first is here (daemon.afkd:2)
   hint: delete one
-== resolve/indexed_outside_for ==
-daemon.afkd:1:1: error: an indexed name is declared only inside a template for
-PORTS["api"] :: 8080
-^^^^^^^^^^^^
-  hint: drop the [index], or declare it inside a `for key in …`
-== resolve/unindexed_in_template_for ==
-daemon.afkd:2:3: error: a template for declares only indexed names
-  site :: queue
-  ^^^^
-  hint: write site[k] :: …
 == resolve/declared_twice ==
 apps/b.afkd:2:1: error: "REPO" is declared twice in package apps
 REPO :: "/srv/b"
@@ -763,11 +748,6 @@ daemon.afkd:3:13: error: package shared has no name "REPOO"
 X :: shared.REPOO
             ^^^^^
   hint: did you mean "REPO" (shared/q.afkd:1)?
-== resolve/unknown_expansion ==
-daemon.afkd:4:12: error: sites has no expansion "blgo"
-X :: sites.blgo
-           ^^^^
-  hint: did you mean "blog"?
 == resolve/package_as_a_value ==
 daemon.afkd:3:6: error: package shared is not a value
 X :: shared
@@ -873,11 +853,6 @@ daemon.afkd:2:3: error: a queue is declared at the top level, not inside a proc 
   lane :: queue
   ^^^^
   hint: move "lane" to the top level of the file: the daemon finds services, queues and the daemon block only there
-== resolve/local_indexed_name ==
-daemon.afkd:3:5: error: an indexed name is declared only in a top-level template for
-    HOOKS[k] :: 1
-    ^^^^^^^^
-  hint: move the for and its declarations to the top level of the file
 == resolve/local_declared_twice_in_a_block ==
 daemon.afkd:3:3: error: "TRIES" is declared twice in this block
   TRIES :: 4
@@ -927,54 +902,11 @@ daemon.afkd:1:1: error: constant cycle: ROOT -> HOME -> ROOT
 ROOT :: "#{HOME}/リポ"
 ^^^^
   hint: a constant cannot depend on itself
-== consts/template_index_not_a_string_or_int ==
-daemon.afkd:1:33: error: the index of lanes[…] must be a string or an int
-for r in [ [ "blog" ] ] { lanes[r] :: queue }
-                                ^
-  note: it is [ "blog" ]
-  hint: index it with a string or an int, such as the for's variable
-== consts/range_binds_one_name ==
-daemon.afkd:1:8: error: a range binds one name
-for i, j in 0..<3 { lanes[i] :: queue }
-       ^
-  hint: bind one name: for i in …
-== consts/template_iterates_too_many ==
-daemon.afkd:1:10: error: a template for iterates at most 10000 items
-for i in 0..<20000 { lanes[i] :: queue }
-         ^^^^^^^^^
-  note: this range has 20000 items
-  hint: split it into several fors, or iterate fewer items
-== consts/template_iterates_a_non_constant ==
-daemon.afkd:1:10: error: a template for iterates a value known at load
-for x in 3 { lanes[x] :: queue }
-         ^
-  note: this is an int
-  hint: iterate a constant list, map or range
-== consts/expansion_declared_twice ==
-daemon.afkd:1:27: error: lanes.日本 is declared twice
-for r in [ "日本", "日本" ] { lanes[r] :: queue }
-                              ^^^^^^^^
-  note: first when r = "日本" (daemon.afkd:1)
-  note: again when r = "日本"
-  hint: make each expansion's index distinct
-== consts/expansions_differ_only_in_case ==
-daemon.afkd:1:31: error: lanes.blog and lanes.Blog differ only in case
-for r in [ "Blog", "blog" ] { lanes[r] :: queue }
-                              ^^^^^^^^
-  note: first when r = "Blog" (daemon.afkd:1)
-  note: again when r = "blog"
-  hint: make the indexes differ by more than case
 == consts/not_known_at_load ==
 daemon.afkd:1:10: error: a constant must be known at load: a call is not
 STAMP :: sh("date")
          ^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-== consts/template_index_not_known_at_load ==
-daemon.afkd:1:29: error: the index of lanes[…] must be known at load
-for r in [ "blog" ] { lanes[len(r)] :: queue }
-                            ^^^^^^
-  note: this is a call
-  hint: index it with a constant or the for's variable
 == consts/index_out_of_range ==
 daemon.afkd:2:7: error: index 5 is out of range for a list of 3 items
 AT :: PORTS[5]
@@ -1422,11 +1354,6 @@ daemon.afkd:3:21: error: std package webhook has no value "secret"
   secret := webhook.secret
                     ^^^^^^
   hint: webhook declares only service kind webhook and type webhook.Request
-== check/template_index_type ==
-daemon.afkd:4:17: error: the index of ROOTS[…] must be a string, an int or an enum value, found list[int]
-  root := ROOTS[[ 1 ]]
-                ^^^^^
-  hint: index it with a string, an int or an enum value
 == check/cannot_index ==
 daemon.afkd:2:8: error: cannot index an int
   x := n[0]
@@ -1794,12 +1721,6 @@ daemon.afkd:3:11: error: session per_claim needs a trigger that claims work
           ^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (daemon.afkd:6), and service(daily) claims nothing
   hint: drop session per_claim, or use the agent only under a claiming trigger
-== settings/name_of_a_copy ==
-daemon.afkd:3:3: error: service "hooks.x.0" takes a name reserved for a copy of "hooks.x"
-  hooks[key] :: service(manual) {
-  ^^^^^
-  note: "hooks.x" (daemon.afkd:3) runs several instances, named hooks.x.0 to hooks.x.9
-  hint: rename one of the two services
 == settings/plugin_without_a_manifest ==
 daemon.afkd:1:1: error: plugin "@acme/legacy" has no proto 2 manifest
 import "@acme/legacy"

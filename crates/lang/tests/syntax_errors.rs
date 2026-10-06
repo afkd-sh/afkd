@@ -20,7 +20,7 @@ fn decl_names(src: &str) -> Vec<String> {
         .items
         .iter()
         .filter_map(|item| match item {
-            Item::Decl(decl) => Some(decl.name.ident.name.clone()),
+            Item::Decl(decl) => Some(decl.name.name.clone()),
             _ => None,
         })
         .collect()
@@ -535,14 +535,6 @@ fn a_package_line_in_any_line_position() {
     assert_eq!(settings.len(), 1);
     assert_eq!(settings[0].key.name, "on_run");
 
-    // A template `for` body's line; its declaration is still the `for`'s.
-    let src = "for x in [1] {\n  package main\n  a[x] :: 1\n}\n";
-    assert_package_line(src, "2:3");
-    let Item::For(tfor) = &parse(src).file.items[0] else {
-        panic!("a template for");
-    };
-    assert_eq!(tfor.items.len(), 1);
-
     // The first line of a nested body: the entry after it makes the braces a body, not a
     // block whose settings would each be a broken statement.
     let src = "x :: sandbox {\n  fs {\n    package main\n    read [ \"/x\" ]\n  }\n}\n";
@@ -698,13 +690,61 @@ x :: sandbox { network }
 "##,
     );
     assert_diagnostics(
-        "for a, b, c in xs { }\n",
-        r##"kanban/kanban.afkd:1:11: error: a `for` binds one or two names
-for a, b, c in xs { }
-          ^
+        "p :: proc() {\n  for a, b, c in xs { }\n}\n",
+        r#"kanban/kanban.afkd:2:13: error: a `for` binds one or two names
+  for a, b, c in xs { }
+            ^
   hint: `for v in xs` binds each item; `for i, v in xs` puts the index or key first
-"##,
+"#,
     );
+}
+
+#[test]
+fn a_top_level_for_is_one_error_and_the_file_goes_on() {
+    // The whole `for`, its multi-line body included, is skipped: nothing in it is
+    // declared or reported again, and what follows it parses.
+    let src = r##"REPOS :: { blog: "/srv/blog", "日本": "/srv/日本 ✓" }
+
+for repo, dir in REPOS {
+  hooks[repo] :: service(webhook) {
+    secret "s"
+    on_run(run: core.Run) {
+      $ echo #{dir}
+    }
+  }
+}
+
+ok :: 1
+"##;
+    assert_diagnostics(
+        src,
+        r#"kanban/kanban.afkd:3:1: error: a `for` runs only inside a proc or a slot
+for repo, dir in REPOS {
+^^^
+  hint: write each definition out, and put the part they repeat in a proc they call
+"#,
+    );
+    assert_eq!(decl_names(src), ["REPOS", "ok"]);
+
+    // One error per `for`, a nested one and a range included, and a `daemon` block after
+    // them still parses.
+    let src = "for _ in 0..<3 { for k in KEYS { x[k] :: 1 } }\nfor name in [ \"日本 ✓\" ] { }\ndaemon { }\n";
+    assert_diagnostics(
+        src,
+        r#"kanban/kanban.afkd:1:1: error: a `for` runs only inside a proc or a slot
+for _ in 0..<3 { for k in KEYS { x[k] :: 1 } }
+^^^
+  hint: write each definition out, and put the part they repeat in a proc they call
+kanban/kanban.afkd:2:1: error: a `for` runs only inside a proc or a slot
+for name in [ "日本 ✓" ] { }
+^^^
+  hint: write each definition out, and put the part they repeat in a proc they call
+"#,
+    );
+    assert!(matches!(
+        parse(src).file.items.as_slice(),
+        [Item::Daemon(_)]
+    ));
 }
 
 #[test]
@@ -777,8 +817,8 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
             "a { ".repeat(n) + &"}".repeat(n)
         ),
         format!(
-            "{}\n",
-            "for a in b { ".repeat(n) + "x[a] :: 1" + &" }".repeat(n)
+            "p :: proc() {{\n  {}\n}}\n",
+            "for a in b { ".repeat(n) + &"}".repeat(n)
         ),
         format!(
             "p :: proc() {{\n  if a {{ }}{}\n}}\n",

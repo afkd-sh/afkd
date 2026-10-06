@@ -50,9 +50,7 @@ Release :: struct { target: Target, locale: Locale }
 FIRST :: Release{ target: .staging, locale: Locale.ja_jp }
 PROD  :: Target.production
 
-for name, port in { staging: 8080, production: 443 } {
-  PORTS[name] :: port
-}
+PORTS :: { staging: 8080, production: 443 }
 
 ship :: proc(target: Target) {
   if target == .production {
@@ -97,7 +95,7 @@ develop :: service(kanban) {
     }
     counts := { staging: 1, production: 2 }
     if t in counts {
-      $ echo #{counts[t] ?? 0} on #{PORTS[t]}
+      $ echo #{counts[t] ?? 0} on #{PORTS[t] ?? 0}
     }
     counts[t] = 3
     delete_key(counts, t)
@@ -138,8 +136,7 @@ fn the_cards_example_checks_clean_and_formats_as_written() {
         consts,
         [
             r#"FIRST [apps.FIRST] = apps.Release{ locale: "ja_jp", target: "staging" }"#,
-            r#"PORTS[production] [apps.PORTS.production] (name = "production", port = 443) = 443"#,
-            r#"PORTS[staging] [apps.PORTS.staging] (name = "staging", port = 8080) = 8080"#,
+            r#"PORTS [apps.PORTS] = { production: 443, staging: 8080 }"#,
             r#"PROD [apps.PROD] = "production""#,
         ]
     );
@@ -202,10 +199,6 @@ Http :: enum { get, post }
 Empty :: enum { }
 Twice :: enum { a, b, a }
 Cased :: enum { draft, Draft }
-
-for k in [ "x" ] {
-  Inner :: enum { one }
-}
 
 ship :: proc(target: Target) {
   $ ./deploy #{target}
@@ -270,11 +263,11 @@ develop :: service(kanban) {
 Empty :: enum { }
          ^^^^^^^^
   hint: write its members: `Name :: enum { a, b }`
-apps/misuse.afkd:29:24: error: a type is not a set of strings
+apps/misuse.afkd:25:24: error: a type is not a set of strings
 legacy :: proc(target: "staging" | "production") -> "ok" | "no — いいえ" {
                        ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: declare an enum and name it here: `Target :: enum { staging, production }`
-apps/misuse.afkd:29:53: error: a type is not a set of strings
+apps/misuse.afkd:25:53: error: a type is not a set of strings
 legacy :: proc(target: "staging" | "production") -> "ok" | "no — いいえ" {
                                                     ^^^^^^^^^^^^^^^^^^^^
   hint: declare an enum and name it here: `Legacy :: enum { ok, no }`
@@ -292,79 +285,75 @@ Cased :: enum { draft, Draft }
                        ^^^^^
   note: "draft" is declared here (apps/misuse.afkd:10)
   hint: names are case-sensitive but must not differ only in case; rename one
-apps/misuse.afkd:13:3: error: an enum is declared at the top level, not in a template for
-  Inner :: enum { one }
-  ^^^^^
-  hint: move it out of the for: an enum is a type, and has one name
-apps/misuse.afkd:59:5: error: cannot assign to enum "Target"
+apps/misuse.afkd:55:5: error: cannot assign to enum "Target"
     Target = t
     ^^^^^^
   hint: an enum is a type
-apps/misuse.afkd:25:10: error: .high is written bare in a setting
+apps/misuse.afkd:21:10: error: .high is written bare in a setting
   effort .high
          ^^^^^
   hint: write effort high
-apps/misuse.afkd:40:10: error: expected Target, found string
+apps/misuse.afkd:36:10: error: expected Target, found string
     ship("staging")
          ^^^^^^^^^
-  note: parameter target of ship is declared here (apps/misuse.afkd:16)
+  note: parameter target of ship is declared here (apps/misuse.afkd:12)
   hint: write .staging
-apps/misuse.afkd:41:11: error: Target has no member "stagng"
+apps/misuse.afkd:37:11: error: Target has no member "stagng"
     ship(.stagng)
           ^^^^^^
   hint: did you mean .staging?
-apps/misuse.afkd:43:10: error: Http has no member "POST"
+apps/misuse.afkd:39:10: error: Http has no member "POST"
     m = .POST
          ^^^^
   hint: did you mean .post?
-apps/misuse.afkd:44:10: error: cannot tell which enum .staging belongs to
+apps/misuse.afkd:40:10: error: cannot tell which enum .staging belongs to
     x := .staging
          ^^^^^^^^
   hint: write it in full: Target.staging
-apps/misuse.afkd:45:10: error: cannot tell which enum .get belongs to
+apps/misuse.afkd:41:10: error: cannot tell which enum .get belongs to
     y := .get
          ^^^^
   hint: write it in full, as in Http.get or Method.get
-apps/misuse.afkd:47:8: error: cannot compare Target with string
+apps/misuse.afkd:43:8: error: cannot compare Target with string
     if t == "production" {
        ^^^^^^^^^^^^^^^^^
   hint: write .production
-apps/misuse.afkd:50:13: error: cannot order Target
+apps/misuse.afkd:46:13: error: cannot order Target
     late := t < .staging
             ^^^^^^^^^^^^
   hint: enum values are not ordered: compare them with == or !=
-apps/misuse.afkd:51:14: error: cannot compare Target with Http
+apps/misuse.afkd:47:14: error: cannot compare Target with Http
     mixed := t == Http.post
              ^^^^^^^^^^^^^^
   hint: compare values of one type
-apps/misuse.afkd:52:11: error: expected string, found Target
+apps/misuse.afkd:48:11: error: expected string, found Target
     label(t)
           ^
-  note: parameter text of label is declared here (apps/misuse.afkd:20)
-  note: "t" is a Target, declared here (apps/misuse.afkd:46)
+  note: parameter text of label is declared here (apps/misuse.afkd:16)
+  note: "t" is a Target, declared here (apps/misuse.afkd:42)
   hint: interpolate it: "#{t}"
-apps/misuse.afkd:53:10: error: enum "Target" is a type, not a value
+apps/misuse.afkd:49:10: error: enum "Target" is a type, not a value
     v := Target
          ^^^^^^
   hint: write one of its members: Target.staging
-apps/misuse.afkd:54:14: error: a Target cannot be built from a literal
+apps/misuse.afkd:50:14: error: a Target cannot be built from a literal
     built := Target{}
              ^^^^^^^^
   hint: an enum value is Name.member, or .member where its type is known
-apps/misuse.afkd:55:20: error: Target has no member "canary"
+apps/misuse.afkd:51:20: error: Target has no member "canary"
     gone := Target.canary
                    ^^^^^^
   hint: its members are Target.staging and Target.production
-apps/misuse.afkd:56:25: error: Stage has no member "canry"
+apps/misuse.afkd:52:25: error: Stage has no member "canry"
     far := shared.Stage.canry
                         ^^^^^
   hint: did you mean shared.Stage.canary?
-apps/misuse.afkd:57:44: error: unknown name "top"
+apps/misuse.afkd:53:44: error: unknown name "top"
     kanban.move_to(card, "Review — 査読", at=top)
                                              ^^^
   note: an enum value is written with a leading dot
   hint: write .top
-apps/misuse.afkd:58:45: error: enum { top, bottom } has no member "middle"
+apps/misuse.afkd:54:45: error: enum { top, bottom } has no member "middle"
     kanban.move_to(card, "Review — 査読", at=.middle)
                                               ^^^^^^
   hint: its members are .top and .bottom

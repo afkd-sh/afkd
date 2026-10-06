@@ -6,7 +6,7 @@ mod support;
 
 use std::path::Path;
 
-use afkd_lang::{resolve, ImportedPlugin, PluginShape, TopName};
+use afkd_lang::{resolve, ImportedPlugin, PluginShape};
 use support::{assert_check, config_dir, env_of, load_dir, provider, with_env};
 
 /// The main file of a tree whose package `apps` holds the files under test.
@@ -32,10 +32,7 @@ fn the_selfdev_fixture_resolves_clean() {
     let program = load_dir(&root, &installed);
     let env = env_of(&SELFDEV_ENV);
     let resolved = resolve(&program, &with_env(&installed, &env));
-    let identity = |pkg: &str, name: &str| match &resolved.packages[pkg].names[name] {
-        TopName::Decl(decl) => decl.identity.clone(),
-        TopName::Group(_) => panic!("{name} is templated"),
-    };
+    let identity = |pkg: &str, name: &str| resolved.packages[pkg].names[name].identity.clone();
     assert_eq!(identity("selfdev", "builder"), "selfdev.builder");
     assert_eq!(identity("shared", "develop"), "shared.develop");
     let selfdev = program.packages["selfdev"].files[0].id;
@@ -279,30 +276,22 @@ apps/package.afkd:8:12: error: "key" is already declared
 }
 
 #[test]
-fn unknown_members_of_packages_and_expansions() {
+fn unknown_members_of_packages() {
     let dir = config_dir(&[
         MAIN,
-        ("shared/queues.afkd", "\ndevelop :: queue\n"),
+        (
+            "shared/queues.afkd",
+            "\ndevelop :: queue\nREPOS :: { blog: \"/srv/日本 blog\" }\n",
+        ),
         (
             "apps/hooks.afkd",
-            r#"import "core"; import "core:daemon"; import "core:schedule"; import "core:webhook"
+            r#"import "core"; import "core:schedule"
 import "shared"
-
-REPOS :: { blog: 1, api: 2 }
-for repo, _ in REPOS {
-  hooks[repo] :: service(webhook) { secret "s" }
-}
-for i in 0..<3 {
-  copies[i] :: queue
-}
 
 develop :: service(manual) {
   queue shared.develp
   on_run(run: core.Run) {
-    daemon.run(hooks.blgo)
-    daemon.run(hooks.shop)
-    daemon.run(hooks[repo_name()])
-    x := copies.3
+    $ echo #{shared.REPOS.blog} #{shared.REPO}
   }
 }
 "#,
@@ -312,25 +301,14 @@ develop :: service(manual) {
         dir.path(),
         &[],
         &[],
-        r#"apps/hooks.afkd:13:16: error: package shared has no name "develp"
+        r#"apps/hooks.afkd:5:16: error: package shared has no name "develp"
   queue shared.develp
                ^^^^^^
   hint: did you mean "develop" (shared/queues.afkd:2)?
-apps/hooks.afkd:15:22: error: hooks has no expansion "blgo"
-    daemon.run(hooks.blgo)
-                     ^^^^
-  hint: did you mean "blog"?
-apps/hooks.afkd:16:22: error: hooks has no expansion "shop"
-    daemon.run(hooks.shop)
-                     ^^^^
-  note: its expansions are api, blog
-apps/hooks.afkd:17:22: error: unknown name "repo_name"
-    daemon.run(hooks[repo_name()])
-                     ^^^^^^^^^
-apps/hooks.afkd:18:17: error: copies has no expansion "3"
-    x := copies.3
-                ^
-  note: its expansions are 0, 1, 2
+apps/hooks.afkd:7:42: error: package shared has no name "REPO"
+    $ echo #{shared.REPOS.blog} #{shared.REPO}
+                                         ^^^^
+  hint: did you mean "REPOS" (shared/queues.afkd:3)?
 "#,
     );
 }
@@ -401,9 +379,7 @@ QUOTA_TOO :: acme.QUOTA
     let program = load_dir(dir.path(), &[]);
     let env = env_of(&[]);
     let resolved = resolve(&program, &with_env(&[], &env));
-    let TopName::Decl(limit) = &resolved.packages["main"].names["LIMIT"] else {
-        panic!("LIMIT is not templated");
-    };
+    let limit = &resolved.packages["main"].names["LIMIT"];
     assert_eq!(
         limit.value.as_ref().map(ToString::to_string),
         Some("5".into())
@@ -484,7 +460,7 @@ fn duplicates_across_files_and_case_only_duplicates() {
         MAIN,
         (
             "apps/a.afkd",
-            "\nREPO :: \"/a\"\ndevelop :: queue\nfor r in [ \"x\" ] {\n  hooks[r] :: queue\n}\n",
+            "\nREPO :: \"/a\"\ndevelop :: queue\nhooks :: queue\n",
         ),
         (
             "apps/b.afkd",
@@ -493,9 +469,6 @@ develop :: queue { slots 2 }
 repo    :: queue
 hooks   :: queue
 Hooks   :: struct { n: int }
-for r in [ "y" ] {
-  hooks[r] :: queue
-}
 gate :: proc(phase: string, phase: string, Phase: string) {
   x := 1
   x := 2
@@ -523,40 +496,40 @@ repo    :: queue
 apps/b.afkd:4:1: error: "hooks" is declared twice in package apps
 hooks   :: queue
 ^^^^^
-  note: first declared here (apps/a.afkd:5)
+  note: first declared here (apps/a.afkd:4)
   hint: rename one of them, or delete one
 apps/b.afkd:5:1: error: "Hooks" and "hooks" differ only in case
 Hooks   :: struct { n: int }
 ^^^^^
-  note: "hooks" is declared here (apps/a.afkd:5)
+  note: "hooks" is declared here (apps/a.afkd:4)
   hint: names are case-sensitive but must not differ only in case; rename one
-apps/b.afkd:9:29: error: parameter "phase" is declared twice
+apps/b.afkd:6:29: error: parameter "phase" is declared twice
 gate :: proc(phase: string, phase: string, Phase: string) {
                             ^^^^^
-  note: the first is here (apps/b.afkd:9)
+  note: the first is here (apps/b.afkd:6)
   hint: rename one
-apps/b.afkd:9:44: error: parameter "Phase" is not lower_snake
+apps/b.afkd:6:44: error: parameter "Phase" is not lower_snake
 gate :: proc(phase: string, phase: string, Phase: string) {
                                            ^^^^^
   hint: rename it to "phase"
-apps/b.afkd:9:44: error: "Phase" and "phase" differ only in case
+apps/b.afkd:6:44: error: "Phase" and "phase" differ only in case
 gate :: proc(phase: string, phase: string, Phase: string) {
                                            ^^^^^
-  note: "phase" is declared here (apps/b.afkd:9)
+  note: "phase" is declared here (apps/b.afkd:6)
   hint: names are case-sensitive but must not differ only in case; rename one
-apps/b.afkd:11:3: error: "x" is already declared in this block
+apps/b.afkd:8:3: error: "x" is already declared in this block
   x := 2
   ^
-  note: the first is here (apps/b.afkd:10)
+  note: the first is here (apps/b.afkd:7)
   hint: use `=` to reassign
-apps/b.afkd:12:3: error: local "X" is not lower_snake
+apps/b.afkd:9:3: error: local "X" is not lower_snake
   X := 3
   ^
   hint: rename it to "x"
-apps/b.afkd:12:3: error: "X" and "x" differ only in case
+apps/b.afkd:9:3: error: "X" and "x" differ only in case
   X := 3
   ^
-  note: "x" is declared here (apps/b.afkd:10)
+  note: "x" is declared here (apps/b.afkd:7)
   hint: names are case-sensitive but must not differ only in case; rename one
 "#,
     );
@@ -574,11 +547,10 @@ import "@test/kanban" as sh
 queue :: 3
 if :: 3
 _ :: 4
-for sandbox, _ in { a: 1 } {
-  delete_key[sandbox] :: 1
-}
+delete_key :: 1
 gate :: proc(len: int) {
   int := 1
+  for sandbox, _ in { a: 1 } { }
   for run in [ 1 ] { }
   _ := 3
   x := _
@@ -617,27 +589,27 @@ daemon.afkd:7:1: error: "_" discards a value and declares nothing
 _ :: 4
 ^
   hint: give it a name
-daemon.afkd:8:5: error: "sandbox" is a reserved word and cannot be a name
-for sandbox, _ in { a: 1 } {
-    ^^^^^^^
+daemon.afkd:8:1: error: "delete_key" is a reserved word and cannot be a name
+delete_key :: 1
+^^^^^^^^^^
   hint: pick another name
-daemon.afkd:9:3: error: "delete_key" is a reserved word and cannot be a name
-  delete_key[sandbox] :: 1
-  ^^^^^^^^^^
-  hint: pick another name
-daemon.afkd:11:14: error: "len" is a reserved word and cannot be a name
+daemon.afkd:9:14: error: "len" is a reserved word and cannot be a name
 gate :: proc(len: int) {
              ^^^
   hint: pick another name
-daemon.afkd:12:3: error: "int" is a reserved word and cannot be a name
+daemon.afkd:10:3: error: "int" is a reserved word and cannot be a name
   int := 1
   ^^^
   hint: pick another name
-daemon.afkd:14:3: error: "_" discards a value and declares nothing
+daemon.afkd:11:7: error: "sandbox" is a reserved word and cannot be a name
+  for sandbox, _ in { a: 1 } { }
+      ^^^^^^^
+  hint: pick another name
+daemon.afkd:13:3: error: "_" discards a value and declares nothing
   _ := 3
   ^
   hint: drop the value with `_ = …`, or give it a name
-daemon.afkd:15:8: error: "_" cannot be read
+daemon.afkd:14:8: error: "_" cannot be read
   x := _
        ^
   hint: give the value a name to read it
@@ -655,8 +627,8 @@ import "shared"
 import "@test/kanban"
 
 REPO :: "/srv"
-for repo in [ "blog" ] {
-  deploy[repo] :: proc(target: string) {
+deploy :: proc(target: string) {
+  for repo in [ "blog" ] {
     target := "x"
     step := 1
     {
@@ -681,7 +653,7 @@ for repo in [ "blog" ] {
         r#"daemon.afkd:8:5: error: "target" is already declared
     target := "x"
     ^^^^^^
-  note: the parameter target is here (daemon.afkd:7)
+  note: the parameter target is here (daemon.afkd:6)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
 daemon.afkd:11:7: error: "step" is already declared
       step := 2
@@ -700,7 +672,7 @@ daemon.afkd:13:5: error: "REPO" is already declared
 daemon.afkd:14:5: error: "repo" is already declared
     repo := 3
     ^^^^
-  note: the loop variable repo is here (daemon.afkd:6)
+  note: the loop variable repo is here (daemon.afkd:7)
   hint: a local cannot reuse a name from an enclosing block or the package; pick another name
 daemon.afkd:15:5: error: "shared" is already declared
     shared := 4
@@ -733,8 +705,8 @@ SITES :: { blog: "/srv/blog" }
 GIT_WRITES :: [ "Bash(git push *)" ]
 builder :: agent(claude) { }
 gate :: proc() { }
-for repo in [ "blog" ] {
-  deploy[repo] :: proc(target: string) {
+deploy :: proc(target: string) {
+  for repo in [ "blog" ] {
     REPO = "/x"
     SITES.blog = "/x"
     GIT_WRITES += [ "Bash(git reset *)" ]
@@ -792,7 +764,7 @@ daemon.afkd:18:22: error: cannot assign to loop variable "i"
     for i in [ 1 ] { i += 1 }
                      ^
   hint: copy it into a local with :=
-daemon.afkd:19:5: error: cannot assign to template "deploy"
+daemon.afkd:19:5: error: cannot assign to proc "deploy"
     deploy = 1
     ^^^^^^
   hint: definitions are fixed at load

@@ -55,13 +55,6 @@ fn file(file: &mut File) {
 fn item(it: &mut Item) {
     match it {
         Item::Decl(d) => decl(d),
-        Item::For(tfor) => {
-            head(&mut tfor.head);
-            tfor.items.iter_mut().for_each(item);
-            clear(&mut tfor.span);
-            tfor.trivia = Trivia::NONE;
-            tfor.end = Trivia::NONE;
-        }
         Item::Daemon(daemon) => {
             body(&mut daemon.body);
             clear(&mut daemon.span);
@@ -73,11 +66,7 @@ fn item(it: &mut Item) {
 fn decl(decl: &mut Decl) {
     clear(&mut decl.span);
     decl.trivia = Trivia::NONE;
-    ident(&mut decl.name.ident);
-    clear(&mut decl.name.span);
-    if let Some(index) = &mut decl.name.index {
-        expr(index);
-    }
+    ident(&mut decl.name);
     match &mut decl.value {
         DeclValue::Const(value) => expr(value),
         DeclValue::Def(def) => {

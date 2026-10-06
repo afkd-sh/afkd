@@ -45,7 +45,7 @@ pub struct QName {
 pub struct File {
     /// The `import` lines, in source order, a misplaced late one included.
     pub imports: Vec<Import>,
-    /// Declarations, template `for`s and `daemon` blocks, in source order.
+    /// Declarations and `daemon` blocks, in source order.
     pub items: Vec<Item>,
     /// The whole file.
     pub span: Span,
@@ -86,8 +86,6 @@ pub enum ImportKind {
 pub enum Item {
     /// `name :: value`.
     Decl(Decl),
-    /// A top-level `for` that stamps out declarations (lang-v2 §4.4).
-    For(TemplateFor),
     /// The `daemon { … }` block (lang-v2 §17.1).
     Daemon(Daemon),
 }
@@ -97,7 +95,6 @@ impl Item {
     pub fn span(&self) -> Span {
         match self {
             Item::Decl(decl) => decl.span,
-            Item::For(tfor) => tfor.span,
             Item::Daemon(daemon) => daemon.span,
         }
     }
@@ -114,28 +111,17 @@ pub struct Daemon {
     pub trivia: Trivia,
 }
 
-/// `name :: value` or `name[index] :: value`.
+/// `name :: value`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decl {
     /// The declared name.
-    pub name: DeclName,
+    pub name: Ident,
     /// The right side.
     pub value: DeclValue,
     /// From the name to the end of the value.
     pub span: Span,
     /// Its comments and the blank lines before it.
     pub trivia: Trivia,
-}
-
-/// A declaration's name, indexed inside a template `for`: `hooks[repo]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeclName {
-    /// The name.
-    pub ident: Ident,
-    /// The `[expr]` after it.
-    pub index: Option<Expr>,
-    /// From the name to the `]`, if any.
-    pub span: Span,
 }
 
 /// What a declaration declares.
@@ -317,22 +303,7 @@ pub enum TypeKind {
     Error,
 }
 
-/// A top-level `for` whose body holds only declarations (lang-v2 §4.4).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TemplateFor {
-    /// `for k, v in xs`.
-    pub head: ForHead,
-    /// The declarations and nested template `for`s.
-    pub items: Vec<Item>,
-    /// From `for` to the closing `}`.
-    pub span: Span,
-    /// Its comments and the blank lines before it.
-    pub trivia: Trivia,
-    /// The comments and blank lines before its closing `}`.
-    pub end: Trivia,
-}
-
-/// `for binds in iter`: the head a template `for` and a `for` statement share.
+/// `for binds in iter`: the head of a `for` statement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForHead {
     /// One or two names; `_` included as written.
@@ -556,7 +527,7 @@ pub enum StmtKind {
     Expr(Expr),
     /// A `$` line run as a statement (lang-v2 §7.11).
     Shell(StrLit),
-    /// A local `name :: value` (lang-v2 §4.5). Boxed, so no statement grows; its
+    /// A local `name :: value` (lang-v2 §4.4). Boxed, so no statement grows; its
     /// trivia is the statement's, and the inner [`Decl::trivia`] stays empty.
     Decl(Box<Decl>),
 }
@@ -978,8 +949,8 @@ pub struct Comment {
 ///   trails the statement, `} // why` the `if` whose block it closes;
 /// - one on a line of its own **leads** the outermost node starting at the next token,
 ///   so one right after an opener, `if x { // why`, leads the first statement;
-/// - one before a closing `}` of a [`Body`], [`Block`], [`StructDecl`],
-///   [`EnumDecl`] or [`TemplateFor`], or before the end of the file, leads that `end`;
+/// - one before a closing `}` of a [`Body`], [`Block`], [`StructDecl`] or
+///   [`EnumDecl`], or before the end of the file, leads that `end`;
 /// - one before any other closer, a `]`, a `)` or a map or struct literal's `}`,
 ///   trails the last item;
 /// - anything else, such as a comment before an operator, trails the innermost node

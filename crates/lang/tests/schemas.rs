@@ -356,15 +356,6 @@ prs :: service(kanban.pr) {{
     $ make
   }}
 }}
-
-for key in [ "x", "x.0" ] {{
-  hooks[key] :: service(manual) {{
-    instances 2
-    on_run(run: core.Run) {{
-      $ make
-    }}
-  }}
-}}
 "##
     );
     let dir = config_dir(&[
@@ -458,11 +449,6 @@ apps/services.afkd:83:17: error: unknown service kind "kanban.prr"
 typo :: service(kanban.prr) {
                 ^^^^^^^^^^
   hint: did you mean "kanban.pr"?
-apps/services.afkd:97:3: error: service "apps.hooks.x.0" takes a name reserved for a copy of "apps.hooks.x"
-  hooks[key] :: service(manual) {
-  ^^^^^
-  note: "apps.hooks.x" (apps/services.afkd:97) runs several instances, named apps.hooks.x.0 to apps.hooks.x.9
-  hint: rename one of the two services
 "#,
     );
 }

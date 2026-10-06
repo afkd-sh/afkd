@@ -19,7 +19,7 @@
 //!   `Ada_Case` types, `UPPER_SNAKE` constants, `lower_snake` everything else;
 //! - [`resolve`](mod@resolve) resolves every name of the loaded packages (lang-v2 §3.5,
 //!   §7.2, §7.3, §16.1, §16.2), and drives [`consts`], which evaluates the constants
-//!   and expands the top-level template `for`s at load (lang-v2 §4.1, §4.4, §19.2);
+//!   at load (lang-v2 §4.1, §19.2);
 //! - [`check`](mod@check) type-checks every expression, call and statement against
 //!   the [`types`] of lang-v2 §5 and the std signatures of §14 (the §18.2 "Types",
 //!   "Procs", "Calls" and "Scopes" checks), and every settings body, the `daemon`
@@ -61,7 +61,7 @@
 //!
 //! let parsed = parse("heavy :: queue { slots 2 }\n");
 //! assert!(parsed.diagnostics.is_empty());
-//! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.ident.name == "heavy"));
+//! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.name == "heavy"));
 //!
 //! let src = "b :: agent(claude) { model \"opus\" effort high }\n";
 //! let file = SourceFile::new("kanban/kanban.afkd", src);
@@ -117,7 +117,7 @@ pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
 pub use printer::{format, format_settings, FormatError};
 pub use resolve::{
     is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,
-    ResolveOptions, Resolved, TopName,
+    ResolveOptions, Resolved,
 };
 pub use schema::{
     check_top, top_settings, CallSchema, HandleSchema, Key, KindSchema, ParamSchema, ParamType,

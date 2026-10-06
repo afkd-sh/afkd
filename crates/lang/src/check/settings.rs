@@ -7,16 +7,15 @@
 //! slots as code, with the parameters their signatures give (§12.6). What is left here
 //! needs more than one body: a plugin's kinds, looked up through the file's imports
 //! (§16.3); a service's lane and sandbox; which service reaches which proc and agent, for
-//! `session per_claim` (§9.4); the names instance copies reserve (§12.5); and the
-//! companions' config files (§16.4).
+//! `session per_claim` (§9.4); and the companions' config files (§16.4).
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Load-time values** for value checks are literals, negated literals, interpolated
 //!   strings, constants, `pkg.NAME` and `env.NAME`. Anything else is unknown, and its
 //!   value checks are skipped.
 //! - **An agent used by a service** is one named anywhere in code the service's slots
-//!   reach; a templated agent group counts every expansion. `session per_claim` on it
-//!   under a service whose trigger claims nothing is an error at the word, once.
+//!   reach. `session per_claim` on it under a service whose trigger claims nothing is an
+//!   error at the word, once.
 //! - **Plugin kinds** (§16.3): `K(leaf)` is the plugin's main kind of the role, and
 //!   `K(leaf.kind)` any other. A provider whose manifest has no schema (a proto 1 one)
 //!   is an error at each import of it, and has no kinds.
@@ -47,7 +46,7 @@ use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
 use crate::ir;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
-use crate::resolve::{flatten, member_key, Resolved, Target, TopName};
+use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
     self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, Schema, Schemas,
     SettingsCx, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH, MIN_SECRET_LEN,
@@ -65,9 +64,8 @@ static EMPTY: Body = Body {
 /// The service a body belongs to, for its code slots.
 #[derive(Clone, Copy)]
 struct Service<'a> {
+    /// The service, which is also the running one (§14.3).
     decl: &'a ast::Decl,
-    /// The running service (§14.3): the service itself, unless it is templated.
-    running: Option<&'a ast::Decl>,
     /// Its trigger kind as written.
     kind: &'a QName,
     claims: bool,
@@ -116,14 +114,11 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         let defs: Vec<(&str, FileId, Span)> = checker.resolved.packages[pkg]
             .names
             .iter()
-            .filter_map(|(n, top)| match top {
-                TopName::Decl(d) => match &d.decl.value {
-                    ast::DeclValue::Def(def) if def.kind == kind => {
-                        Some((n.as_str(), d.file, d.decl.name.ident.span))
-                    }
-                    _ => None,
-                },
-                TopName::Group(_) => None,
+            .filter_map(|(n, d)| match &d.decl.value {
+                ast::DeclValue::Def(def) if def.kind == kind => {
+                    Some((n.as_str(), d.file, d.decl.name.span))
+                }
+                _ => None,
             })
             .collect();
         let spellings: Vec<&str> = defs.iter().map(|(n, ..)| *n).collect();
@@ -155,9 +150,8 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
             // Reported as a slot missing its parentheses; its unknown names are Unknown.
             None => Vec::new(),
         };
-        let running = self.service.and_then(|s| s.running);
         let code = Code::Slot {
-            service: running,
+            service: self.service.map(|s| s.decl),
             slot,
             base: sig.timing == Timing::Base,
             no_parens: written.is_none(),
@@ -170,7 +164,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
     }
 
     fn untyped(&mut self, value: &'a SettingValue) {
-        let running = self.service.and_then(|s| s.running);
+        let running = self.service.map(|s| s.decl);
         self.checker.untyped(self.sc, value, running);
     }
 
@@ -247,7 +241,7 @@ impl<'a> Checker<'a> {
     fn queue(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
         let site = BodySite {
             what: "queue".into(),
-            span: decl.name.ident.span,
+            span: decl.name.span,
             other: None,
         };
         let set = self.body(sc, body, &schema::queue(), &site, None);
@@ -255,7 +249,7 @@ impl<'a> Checker<'a> {
             return;
         };
         if self.load_value(sc, slots) == Some(Value::Int(0)) {
-            let name = &decl.name.ident.name;
+            let name = &decl.name.name;
             self.push(
                 sc.file,
                 Diagnostic::warning(slots.span, format!("queue \"{name}\" is paused at slots 0"))
@@ -266,7 +260,7 @@ impl<'a> Checker<'a> {
     }
 
     fn sandbox(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl, body: &'a Body) {
-        let name = &decl.name.ident;
+        let name = &decl.name;
         let site = BodySite {
             what: "sandbox".into(),
             span: name.span,
@@ -317,7 +311,7 @@ impl<'a> Checker<'a> {
         .and_then(|k| Some((k, schema::agent(k)?)));
         let site = BodySite {
             what: format!("agent({written})"),
-            span: decl.name.ident.span,
+            span: decl.name.span,
             other: other.as_ref().map(|(k, s)| (*k, s)),
         };
         let set = self.body(sc, body, &found.settings, &site, None);
@@ -381,16 +375,15 @@ impl<'a> Checker<'a> {
         def: &'a Definition,
         body: &'a Body,
     ) {
-        let running = decl.name.index.is_none().then_some(decl);
         let Some(kind) = &def.arg else {
-            return self.untyped_body(sc, body, running);
+            return self.untyped_body(sc, body, Some(decl));
         };
         let Some(FoundKind {
             kind: found_kind,
             schema: found,
         }) = self.kind_schema(sc.file, DefKind::Service, kind)
         else {
-            return self.untyped_body(sc, body, running);
+            return self.untyped_body(sc, body, Some(decl));
         };
         let written = kind_text(kind);
         // What the kind is, whatever the file imports its package as.
@@ -401,12 +394,11 @@ impl<'a> Checker<'a> {
         let schema = schema::service(&found);
         let site = BodySite {
             what: format!("service({written})"),
-            span: decl.name.ident.span,
+            span: decl.name.span,
             other: None,
         };
         let service = Service {
             decl,
-            running,
             kind,
             claims: found.claims,
         };
@@ -561,8 +553,8 @@ impl<'a> Checker<'a> {
         if lane_slots == Some(1) {
             let note = format!(
                 "queue \"{}\" {} admits one run at a time",
-                lane.name.ident.name,
-                self.at(lane_file, lane.name.ident.span)
+                lane.name.name,
+                self.at(lane_file, lane.name.span)
             );
             self.push(
                 sc.file,
@@ -689,8 +681,8 @@ impl<'a> Checker<'a> {
         }
         let note = format!(
             "sandbox \"{}\" is declared here {}",
-            jail.name.ident.name,
-            self.at(jail_file, jail.name.ident.span)
+            jail.name.name,
+            self.at(jail_file, jail.name.span)
         );
         self.push(
             sc.file,
@@ -720,10 +712,8 @@ impl<'a> Checker<'a> {
                     let Target::Package(pkg) = self.lookup(sc.file, name, base.span)? else {
                         return None;
                     };
-                    match self.resolved.packages.get(pkg)?.names.get(&member.name)? {
-                        TopName::Decl(declared) => Some(declared.decl),
-                        TopName::Group(_) => None,
-                    }
+                    let declared = self.resolved.packages.get(pkg)?.names.get(&member.name)?;
+                    Some(declared.decl)
                 }
                 _ => None,
             },
@@ -980,16 +970,8 @@ impl<'a> Checker<'a> {
                 match self.lookup(sc.file, name, root.span)? {
                     Target::Std("env") => Value::Str((self.opts.env)(&member_key(member))?),
                     Target::Package(pkg) => {
-                        match self
-                            .resolved
-                            .packages
-                            .get(pkg)?
-                            .names
-                            .get(&member_key(member))?
-                        {
-                            TopName::Decl(declared) => declared.value.clone()?,
-                            TopName::Group(_) => return None,
-                        }
+                        let names = &self.resolved.packages.get(pkg)?.names;
+                        names.get(&member_key(member))?.value.clone()?
                     }
                     _ => return None,
                 }
@@ -1002,23 +984,18 @@ impl<'a> Checker<'a> {
     pub(super) fn const_value(&self, decl: &ast::Decl) -> Option<&'a Value> {
         let site = self.sites.get(&key(decl))?;
         let resolved: &'a crate::resolve::Resolved<'a> = self.resolved;
-        // A local one's (§4.5), when its owner is not templated.
+        // A local one's (§4.4).
         if let Some(local) = resolved.local(site.file, decl) {
-            let mut values = local.values.values();
-            return match (values.next(), values.next()) {
-                (Some(value), None) => Some(value),
-                _ => None,
-            };
+            return local.value.as_ref();
         }
-        match resolved
+        resolved
             .packages
             .get(site.pkg)?
             .names
-            .get(&decl.name.ident.name)?
-        {
-            TopName::Decl(declared) if std::ptr::eq(declared.decl, decl) => declared.value.as_ref(),
-            _ => None,
-        }
+            .get(&decl.name.name)
+            .filter(|declared| std::ptr::eq(declared.decl, decl))?
+            .value
+            .as_ref()
     }
 
     /// The package `file` belongs to.
@@ -1055,7 +1032,7 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            let service = &slot.service.name.ident;
+            let service = &slot.service.name;
             for (owner, agent) in &self.agent_refs {
                 if !owners.contains(owner) {
                     continue;
@@ -1066,7 +1043,7 @@ impl<'a> Checker<'a> {
                 if !reported.insert((file, span.start)) {
                     continue;
                 }
-                let agent_name = &self.sites[agent].decl.name.ident.name;
+                let agent_name = &self.sites[agent].decl.name.name;
                 let diag = Diagnostic::error(span, "session per_claim needs a trigger that claims work")
                     .note(format!(
                         "agent \"{agent_name}\" is used by service \"{}\" {}, and service({}) claims nothing",
@@ -1081,82 +1058,6 @@ impl<'a> Checker<'a> {
         for (file, diag) in diags {
             self.push(file, diag);
         }
-    }
-
-    /// §12.5: a service running more than one instance reserves `<identity>.0` to
-    /// `<identity>.9`, which no other service may be.
-    pub(super) fn copies(&mut self) {
-        let resolved = self.resolved;
-        let mut services: Vec<(&'a str, FileId, &'a ast::Decl)> = Vec::new();
-        for names in resolved.packages.values() {
-            for top in names.names.values() {
-                let declared: Vec<&crate::resolve::Declared<'a>> = match top {
-                    TopName::Decl(declared) => vec![declared],
-                    TopName::Group(expansions) => expansions.values().collect(),
-                };
-                for d in declared {
-                    if matches!(&d.decl.value, ast::DeclValue::Def(def) if def.kind == DefKind::Service)
-                    {
-                        services.push((d.identity.as_str(), d.file, d.decl));
-                    }
-                }
-            }
-        }
-        let mut reserved: HashMap<String, (&'a str, FileId, &'a ast::Decl)> = HashMap::new();
-        for &(identity, file, decl) in &services {
-            if !self.copies_of(file, decl) {
-                continue;
-            }
-            for i in 0..schema::MAX_INSTANCES {
-                reserved.insert(format!("{identity}.{i}"), (identity, file, decl));
-            }
-        }
-        for &(identity, file, decl) in &services {
-            let Some(&(base, base_file, base_decl)) = reserved.get(identity) else {
-                continue;
-            };
-            let note = format!(
-                "\"{base}\" {} runs several instances, named {base}.0 to {base}.9",
-                self.at(base_file, base_decl.name.ident.span)
-            );
-            self.push(
-                file,
-                Diagnostic::error(
-                    decl.name.ident.span,
-                    format!(
-                        "service \"{identity}\" takes a name reserved for a copy of \"{base}\""
-                    ),
-                )
-                .note(note)
-                .hint("rename one of the two services"),
-            );
-        }
-    }
-
-    /// Whether service `decl` runs more than one instance: `instances auto`, or 2 to 10.
-    fn copies_of(&self, file: FileId, decl: &'a ast::Decl) -> bool {
-        let ast::DeclValue::Def(def) = &decl.value else {
-            return false;
-        };
-        let Some(instances) = def
-            .body
-            .iter()
-            .flat_map(|b| &b.settings)
-            .find(|s| s.key.name == "instances")
-        else {
-            return false;
-        };
-        let SettingValue::Expr(value) = &instances.value else {
-            return false;
-        };
-        if is_word(value, "auto") {
-            return true;
-        }
-        let sc = Scope::new(file, Site::Setting);
-        matches!(
-            self.load_value(&sc, value),
-            Some(Value::Int(2..=schema::MAX_INSTANCES))
-        )
     }
 
     /// §16.1, §16.3: each import of a provider plugin whose manifest has no schema, a

@@ -3,18 +3,18 @@
 //!
 //! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct
 //!   or an enum here, and a plugin's handle type where the app reads its manifest.
-//! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`, a templated `PORTS[k]` too.
-//! - **Everything else declared is `lower_snake`:** procs, definitions (templated and
-//!   local ones too), parameters, locals, loop variables, struct fields, enum members
-//!   and plugin `as` names. A package's name is its directory's, which the loader
-//!   checks with [`is_package_name`].
+//! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
+//! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
+//!   too), parameters, locals, loop variables, struct fields, enum members and plugin
+//!   `as` names. A package's name is its directory's, which the loader checks with
+//!   [`is_package_name`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
 //! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
-//! Map keys, template index values, afkd's and plugins' enum words, kinds, named
-//! arguments and struct literal fields are data or someone else's vocabulary, and are
-//! never looked at: [`check`] walks declarations and statements, never expressions. `_`
-//! and reserved words are the resolver's to report, so they are skipped here.
+//! Map keys, afkd's and plugins' enum words, kinds, named arguments and struct literal
+//! fields are data or someone else's vocabulary, and are never looked at: [`check`]
+//! walks declarations and statements, never expressions. `_` and reserved words are the
+//! resolver's to report, so they are skipped here.
 
 use crate::ast::{
     Block, Body, Decl, DeclValue, Else, File, ForHead, ForStmt, Ident, IfStmt, ImportKind, Item,
@@ -131,19 +131,13 @@ pub fn check(file: &File) -> Vec<Diagnostic> {
 fn item_names(diags: &mut Vec<Diagnostic>, item: &Item) {
     match item {
         Item::Decl(decl) => decl_names(diags, decl),
-        Item::For(tfor) => {
-            binds(diags, &tfor.head);
-            for item in &tfor.items {
-                item_names(diags, item);
-            }
-        }
         Item::Daemon(daemon) => body_names(diags, &daemon.body),
     }
 }
 
-/// A declaration's names, top-level or local (§4.5).
+/// A declaration's names, top-level or local (§4.4).
 fn decl_names(diags: &mut Vec<Diagnostic>, decl: &Decl) {
-    let ident = &decl.name.ident;
+    let ident = &decl.name;
     match &decl.value {
         DeclValue::Const(_) => misnamed(diags, ident, "constant", Case::Upper),
         DeclValue::Struct(decl) => {

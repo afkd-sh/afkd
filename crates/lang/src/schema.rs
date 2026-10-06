@@ -34,7 +34,7 @@
 //!   which take nothing; the trigger kind owns its run slots and their parameters, a
 //!   compiled-in kind's `on_run` from [`trigger`] and a plugin's from its manifest.
 //!   [`service`] puts the two together.
-//! - **Values not known at load** (a template binding, `??` over a constant) skip every
+//! - **Values not known at load** (`??` over a constant) skip every
 //!   value check rather than guess.
 //! - **An enum default** is held as a [`Value::Str`] of its word.
 

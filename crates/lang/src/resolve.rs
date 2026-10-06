@@ -6,11 +6,10 @@
 //! 1. **File scopes.** Each file's imports bind names in that file only: a package
 //!    under its name, its path's last segment, a plugin under its leaf or `as` name, a
 //!    std package under its default or `as` name (§3.4, §16.2).
-//! 2. **Top-level tables.** Every package's declarations across its files, a templated
-//!    name (`hooks[repo]`) as one group however many `for`s feed it (§4.4), and every
+//! 2. **Top-level tables.** Every package's declarations across its files, and every
 //!    file's declared names in their case (§2.4, [`naming`](crate::naming)).
-//! 3. **Evaluation.** Every constant and every template `for`, lazily and memoized, so
-//!    a template may iterate a constant that reads another template's expansion.
+//! 3. **Evaluation.** Every constant, lazily and memoized, so a constant may read
+//!    another declared after it.
 //! 4. **The code walk.** Every definition, proc and `daemon` block, with a scope stack
 //!    for parameters, locals and loop variables (§3.5, §7.2, §7.3).
 //!
@@ -23,17 +22,17 @@
 //!   knows the parameter and reports it with its `.word` spelling
 //!   (`kanban.move_to(card, "Review", at=top)`). Anywhere else it is an error.
 //! - **Dotted first segment.** A top-level name of the current package is a first
-//!   segment too, ahead of imports, std packages and plugins, since `hooks.blog` and
-//!   `sites.blog` need it (§4.4, §6.5). A top-level name equal to a name imported in one
+//!   segment too, ahead of imports, std packages and plugins, since `sites.blog` and
+//!   `shared.develop` need it (§6.5). A top-level name equal to a name imported in one
 //!   of the package's files is an error, and so is one name bound by two imports of a
 //!   file, so the order never decides anything.
 //! - **Std names without their import** (§3.4) resolve last but for the prelude, as
 //!   they did when they were ambient, and warn once per file and missing import: the
 //!   lookups are [`collection`](crate::collection)'s, which the checker reads too. A
 //!   name the file declares, imports or binds as a local wins over one.
-//! - **Shadowing** (§7.2) covers template `for` bindings, parameters, locals and `for`
-//!   bindings alike: none may reuse a visible local, parameter or loop variable, a
-//!   top-level name of the package, or a name imported in the file.
+//! - **Shadowing** (§7.2) covers parameters, locals and `for` bindings alike: none may
+//!   reuse a visible local, parameter or loop variable, a top-level name of the package,
+//!   or a name imported in the file.
 //! - **`env.NAME` is read wherever it is written** (§14.6), code included, so an unset
 //!   one is an error there too unless it is the direct left side of `??`, which then
 //!   gives its fallback. `env[name]` is read when evaluated, and is `nil` when unset.
@@ -56,20 +55,18 @@
 //!   a type of a std package, a handle type of a plugin the file imports, or a struct
 //!   (§5.8) or enum (§5.2) of the file's package or of a package it imports; anything
 //!   else is an unknown type.
-//! - **Structs and enums are not declared in a template `for`**: each is a type, and a
-//!   type has one name. An enum's members are each declared once, and
-//!   no two differ only in case; a `.member` is the checker's, which knows its enum.
-//! - **Local definitions** (§4.5) are scoped here alone. A block that declares any
+//! - **Enum members** are each declared once, and no two differ only in case; a
+//!   `.member` is the checker's, which knows its enum.
+//! - **Local definitions** (§4.4) are scoped here alone. A block that declares any
 //!   opens a scope, which every name of the block sees from its start, nested blocks
 //!   included; each use that binds to one is recorded by where it is written, and the
 //!   checker and the IR builder read that map, so no later phase scopes anything. A
-//!   local definition is walked with only the template bindings around its code
-//!   visible, as a top-level one is: a local, parameter or loop variable it reads is an
-//!   error naming why. Its constants are evaluated at their statement, once per
-//!   expansion of the declaration around them.
+//!   local definition is walked as a top-level one is, with none of its code's names
+//!   visible: a local, parameter or loop variable it reads is an error naming why. Its
+//!   constants are evaluated at their statement.
 //! - **No cascades.** A failed import still binds its name, to nothing, and a failed
 //!   constant has no value, so neither reports again where it is used. Diagnostics are
-//!   deduplicated, since a template body's constants are evaluated once per expansion.
+//!   deduplicated.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -77,10 +74,10 @@ use std::fmt;
 use crate::ast::{
     self, AssignOp, Block, Body, DeclValue, DefKind, Definition, Else, Expr, ExprKind, ForIter,
     ForStmt, Ident, Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit,
-    StrPart, TemplateFor, TypeKind,
+    StrPart, TypeKind,
 };
 use crate::collection::{self, Staged, StagedKey, StdBindings, StdType};
-use crate::consts::{Bind, Memo, Value};
+use crate::consts::{Memo, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::naming;
 use crate::package::{
@@ -175,11 +172,11 @@ pub struct Resolved<'p> {
     pub files: BTreeMap<FileId, FileScope>,
     /// Every error, ordered by file, then by where it starts.
     pub diagnostics: Vec<FileDiagnostic>,
-    /// The local definitions (§4.5), and the uses that bind to them.
+    /// The local definitions (§4.4), and the uses that bind to them.
     pub(crate) locals: LocalDefs<'p>,
 }
 
-/// Every local definition (§4.5), and where each is used: what the checker and the IR
+/// Every local definition (§4.4), and where each is used: what the checker and the IR
 /// builder read in place of block scopes of their own.
 #[derive(Debug, Default)]
 pub(crate) struct LocalDefs<'p> {
@@ -199,12 +196,8 @@ pub(crate) struct LocalDef<'p> {
     pub(crate) decl: &'p ast::Decl,
     pub(crate) file: FileId,
     pub(crate) pkg: &'p str,
-    /// The top-level declaration whose code holds it; `None` in the `daemon` block.
-    pub(crate) owner: Option<&'p ast::Decl>,
-    /// A constant's values, by the identity of the declaration whose code holds it: one,
-    /// or one per expansion of a templated one (§4.4). Empty for anything else, and for
-    /// a constant that failed.
-    pub(crate) values: BTreeMap<String, Value>,
+    /// A constant's value, when it evaluated.
+    pub(crate) value: Option<Value>,
 }
 
 impl Resolved<'_> {
@@ -227,30 +220,19 @@ impl Resolved<'_> {
 /// One package's top-level names.
 #[derive(Debug, Default)]
 pub struct PackageNames<'p> {
-    /// By name; a templated name holds its expansions.
-    pub names: BTreeMap<String, TopName<'p>>,
+    /// By name.
+    pub names: BTreeMap<String, Declared<'p>>,
 }
 
-/// What a top-level name declares.
-#[derive(Debug)]
-pub enum TopName<'p> {
-    /// A constant, definition or proc.
-    Decl(Declared<'p>),
-    /// A templated name (§4.4): its expansions by key.
-    Group(BTreeMap<String, Declared<'p>>),
-}
-
-/// One declaration, or one expansion of a templated one.
+/// One top-level declaration: a constant, definition or proc.
 #[derive(Debug, Clone)]
 pub struct Declared<'p> {
-    /// The qualified identity (§3.6): `REPO`, `afkd.builder`, `hooks.blog`.
+    /// The qualified identity (§3.6): `REPO`, `afkd.builder`, `shared.develop`.
     pub identity: String,
     /// The file it is declared in.
     pub file: FileId,
     /// Its declaration.
     pub decl: &'p ast::Decl,
-    /// The enclosing template `for`s' bindings, outermost first; `_` is not bound.
-    pub bindings: Vec<(String, Value)>,
     /// A constant's value, when it evaluated.
     pub value: Option<Value>,
 }
@@ -278,7 +260,7 @@ pub struct ImportedPlugin {
     pub shape: Option<PluginShape>,
 }
 
-/// Resolves every name of `program`, and evaluates its constants and templates.
+/// Resolves every name of `program`, and evaluates its constants.
 pub fn resolve<'p>(program: &'p Program, opts: &ResolveOptions) -> Resolved<'p> {
     let mut resolver = Resolver::new(program, opts);
     for package in program.packages.values() {
@@ -300,23 +282,8 @@ pub(crate) struct Top<'p> {
     pub(crate) file: FileId,
     /// That declaration's name.
     pub(crate) span: Span,
-    pub(crate) kind: TopKind<'p>,
-}
-
-pub(crate) enum TopKind<'p> {
-    /// A constant, definition or proc.
-    Decl(&'p ast::Decl),
-    /// A templated name, fed by these top-level `for`s, indexes into
-    /// [`Resolver::fors`], in file then source order.
-    Group(Vec<usize>),
-}
-
-/// A top-level template `for`.
-#[derive(Clone, Copy)]
-pub(crate) struct TopFor<'p> {
-    pub(crate) file: FileId,
-    pub(crate) pkg: &'p str,
-    pub(crate) tfor: &'p TemplateFor,
+    /// The constant, definition or proc.
+    pub(crate) decl: &'p ast::Decl,
 }
 
 /// A plugin as a file imports it.
@@ -348,8 +315,6 @@ struct FileNames<'p> {
 pub(crate) enum Target<'p> {
     /// A constant, definition or proc of package `pkg`.
     Decl { pkg: &'p str, decl: &'p ast::Decl },
-    /// A templated name of package `pkg`.
-    Group { pkg: &'p str, base: &'p str },
     /// A loaded package, a conf pack's included.
     Package(&'p str),
     /// A provider plugin.
@@ -398,13 +363,11 @@ impl Role {
     }
 }
 
-/// A local definition (§4.5), as the code walk registered it.
+/// A local definition (§4.4), as the code walk registered it.
 pub(crate) struct LocalSite<'p> {
     pub(crate) decl: &'p ast::Decl,
     pub(crate) file: FileId,
     pub(crate) pkg: &'p str,
-    /// The top-level declaration whose code holds it; `None` in the `daemon` block.
-    pub(crate) owner: Option<&'p ast::Decl>,
     /// Its block's scope, an index into [`Resolver::scopes`].
     pub(crate) scope: usize,
 }
@@ -418,7 +381,7 @@ struct LocalScope {
 }
 
 /// The code's locals, parameters and loop variables set aside while local definition
-/// `def` is walked: it cannot read them (§4.5, §8).
+/// `def` is walked: it cannot read them (§4.4, §8).
 struct Hidden<'p> {
     def: &'p str,
     proc: bool,
@@ -428,7 +391,7 @@ struct Hidden<'p> {
 /// What the code walk is in, for `self` and an unbound `run`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum In {
-    /// A setting's value, a constant or a template head: read at load.
+    /// A setting's value or a constant: read at load.
     Load,
     /// A proc's body or a parameter's default.
     Proc,
@@ -438,17 +401,12 @@ enum In {
     Bare,
 }
 
-/// Where the code walk is: the file, its package, the scope stack, template `for`
-/// bindings outermost, what it is in, and the top-level declaration it is in.
+/// Where the code walk is: the file, its package, the scope stack and what it is in.
 struct Walk<'p> {
     file: FileId,
     pkg: &'p str,
     frames: Vec<Vec<Local<'p>>>,
     at: In,
-    /// Where the frames of the proc or slot being walked start: those below are
-    /// template `for` bindings, which a local definition still sees.
-    code: usize,
-    owner: Option<&'p ast::Decl>,
 }
 
 impl<'p> Walk<'p> {
@@ -502,8 +460,6 @@ pub(crate) struct Resolver<'p, 'o> {
     names: HashMap<FileId, FileNames<'p>>,
     /// Each package's top-level names.
     pub(crate) tables: HashMap<&'p str, BTreeMap<&'p str, Top<'p>>>,
-    /// Every top-level template `for`.
-    pub(crate) fors: Vec<TopFor<'p>>,
     /// The evaluator's memo.
     pub(crate) memo: Memo<'p>,
     diags: Vec<FileDiagnostic>,
@@ -538,7 +494,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
             file_pkg,
             names: HashMap::new(),
             tables: HashMap::new(),
-            fors: Vec::new(),
             memo: Memo::default(),
             diags: Vec::new(),
             staged: BTreeMap::new(),
@@ -822,7 +777,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         }
     }
 
-    // --- Step 2: top-level tables (§2.4, §2.5, §4, §4.4) ------------------------------
+    // --- Step 2: top-level tables (§2.4, §2.5, §4) -------------------------------------
 
     fn build_tables(&mut self) {
         let program = self.program;
@@ -834,7 +789,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     self.push(file.id, diagnostic);
                 }
                 for item in &file.ast.items {
-                    self.table_item(pkg, file.id, item, None);
+                    if let Item::Decl(decl) = item {
+                        self.declare_top(pkg, file.id, decl);
+                    }
                 }
             }
         }
@@ -889,86 +846,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
         }
     }
 
-    /// Adds `item`'s names to `pkg`'s table. `in_for` is the top-level template `for`
-    /// the item is in, and the innermost binding other than `_`, for the hint.
-    fn table_item(
-        &mut self,
-        pkg: &'p str,
-        file: FileId,
-        item: &'p Item,
-        in_for: Option<(usize, Option<&'p str>)>,
-    ) {
-        match item {
-            Item::Decl(decl) => {
-                let ident = &decl.name.ident;
-                let ty = match &decl.value {
-                    DeclValue::Struct(_) => Some("a struct"),
-                    DeclValue::Enum(_) => Some("an enum"),
-                    _ => None,
-                };
-                if let (Some(_), Some(ty)) = (in_for, ty) {
-                    self.push(
-                        file,
-                        Diagnostic::error(
-                            decl.name.span,
-                            format!("{ty} is declared at the top level, not in a template for"),
-                        )
-                        .hint(format!(
-                            "move it out of the for: {ty} is a type, and has one name"
-                        )),
-                    );
-                    return;
-                }
-                match (in_for, &decl.name.index) {
-                    (None, None) => self.declare_top(pkg, file, ident, TopKind::Decl(decl)),
-                    (None, Some(_)) => self.push(
-                        file,
-                        Diagnostic::error(
-                            decl.name.span,
-                            "an indexed name is declared only inside a template for",
-                        )
-                        .hint("drop the [index], or declare it inside a `for key in …`"),
-                    ),
-                    (Some((id, _)), Some(_)) => {
-                        self.declare_top(pkg, file, ident, TopKind::Group(vec![id]));
-                    }
-                    (Some((_, bind)), None) => {
-                        let bind = bind.unwrap_or("key");
-                        self.push(
-                            file,
-                            Diagnostic::error(
-                                ident.span,
-                                "a template for declares only indexed names",
-                            )
-                            .hint(format!("write {}[{bind}] :: …", ident.name)),
-                        );
-                    }
-                }
-            }
-            Item::For(tfor) => {
-                let id = match in_for {
-                    Some((id, _)) => id,
-                    None => {
-                        self.fors.push(TopFor { file, pkg, tfor });
-                        self.fors.len() - 1
-                    }
-                };
-                let bind = tfor
-                    .head
-                    .binds
-                    .iter()
-                    .map(|b| b.name.as_str())
-                    .find(|b| *b != "_")
-                    .or(in_for.and_then(|(_, outer)| outer));
-                for item in &tfor.items {
-                    self.table_item(pkg, file, item, Some((id, bind)));
-                }
-            }
-            Item::Daemon(_) => {}
-        }
-    }
-
-    fn declare_top(&mut self, pkg: &'p str, file: FileId, ident: &'p Ident, kind: TopKind<'p>) {
+    /// Adds `decl`'s name to `pkg`'s table.
+    fn declare_top(&mut self, pkg: &'p str, file: FileId, decl: &'p ast::Decl) {
+        let ident = &decl.name;
         let name = ident.name.as_str();
         if name == "_" {
             self.discard_declared(file, ident.span, "give it a name");
@@ -979,16 +859,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             return;
         }
         let table = self.tables.get_mut(pkg).expect("every package has a table");
-        if let Some(top) = table.get_mut(name) {
-            // Any number of `for`s may feed one templated name.
-            if let (TopKind::Group(fors), TopKind::Group(new)) = (&mut top.kind, &kind) {
-                fors.extend(
-                    new.iter()
-                        .filter(|id| !fors.contains(id))
-                        .collect::<Vec<_>>(),
-                );
-                return;
-            }
+        if let Some(top) = table.get(name) {
             let (first_file, first_span) = (top.file, top.span);
             let note = format!("first declared here {}", self.at(first_file, first_span));
             self.push(
@@ -1005,7 +876,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
         let top = Top {
             file,
             span: ident.span,
-            kind,
+            decl,
         };
         let other = table
             .iter()
@@ -1032,10 +903,10 @@ impl<'p, 'o> Resolver<'p, 'o> {
             });
         }
         let pkg = self.file_pkg[&file];
-        if let Some((&base, top)) = self.tables[pkg].get_key_value(name) {
-            return Some(match top.kind {
-                TopKind::Decl(decl) => Target::Decl { pkg, decl },
-                TopKind::Group(_) => Target::Group { pkg, base },
+        if let Some(top) = self.tables[pkg].get(name) {
+            return Some(Target::Decl {
+                pkg,
+                decl: top.decl,
             });
         }
         let names = &self.names[&file];
@@ -1082,7 +953,7 @@ impl<'p, 'o> Resolver<'p, 'o> {
             let found = scope
                 .defs
                 .iter()
-                .find(|&&id| self.locals[id].decl.name.ident.name == name);
+                .find(|&&id| self.locals[id].decl.name.name == name);
             if let Some(&id) = found {
                 return Some(id);
             }
@@ -1139,13 +1010,10 @@ impl<'p> Resolved<'p> {
             .packages
             .iter()
             .find(|(_, p)| p.files.iter().any(|f| f.id == file))?;
-        if let Some((base, top)) = self.packages.get(pkg)?.names.get_key_value(name) {
-            return Some(match top {
-                TopName::Decl(declared) => Target::Decl {
-                    pkg,
-                    decl: declared.decl,
-                },
-                TopName::Group(_) => Target::Group { pkg, base },
+        if let Some(declared) = self.packages.get(pkg)?.names.get(name) {
+            return Some(Target::Decl {
+                pkg,
+                decl: declared.decl,
             });
         }
         let scope = self.files.get(&file)?;
@@ -1203,11 +1071,11 @@ impl<'p> Resolved<'p> {
             .filter(|(_, decl)| matches!(decl.value, DeclValue::Enum(_)))
     }
 
-    /// The local definition `decl`, of `file`, when it is one (§4.5).
+    /// The local definition `decl`, of `file`, when it is one (§4.4).
     pub(crate) fn local(&self, file: FileId, decl: &ast::Decl) -> Option<&LocalDef<'p>> {
         self.locals
             .defs
-            .get(&(file, decl.name.ident.span.start))
+            .get(&(file, decl.name.span.start))
             .filter(|def| std::ptr::eq(def.decl, decl))
     }
 
@@ -1224,10 +1092,10 @@ impl<'p> Resolved<'p> {
                 _ => None,
             },
             [pkg, ty] => match self.lookup(program, file, &pkg.name, pkg.span)? {
-                Target::Package(pkg) => match self.packages.get(pkg)?.names.get(&ty.name)? {
-                    TopName::Decl(declared) => Some((pkg, declared.decl)),
-                    TopName::Group(_) => None,
-                },
+                Target::Package(pkg) => {
+                    let declared = self.packages.get(pkg)?.names.get(&ty.name)?;
+                    Some((pkg, declared.decl))
+                }
                 _ => None,
             },
             _ => None,
@@ -1341,26 +1209,6 @@ impl<'p> Resolver<'p, '_> {
         self.push(file, diag);
     }
 
-    /// Reports `key` as no expansion of the templated name `shown`, whose keys are
-    /// `keys`.
-    pub(crate) fn unknown_expansion(
-        &mut self,
-        file: FileId,
-        span: Span,
-        shown: &str,
-        key: &str,
-        keys: &[String],
-    ) {
-        let spellings: Vec<&str> = keys.iter().map(String::as_str).collect();
-        let diag = Diagnostic::error(span, crate::ir::no_expansion(shown, key));
-        let diag = match nearest(key, &spellings) {
-            Some(near) => diag.hint(format!("did you mean \"{near}\"?")),
-            None if keys.is_empty() => diag.note("it has no expansions"),
-            None => diag.note(format!("its expansions are {}", keys.join(", "))),
-        };
-        self.push(file, diag);
-    }
-
     /// Reports a package, plugin or std namespace, named `name` at `span`, used as a
     /// value.
     pub(crate) fn not_a_value(&mut self, file: FileId, span: Span, target: Target<'p>, name: &str) {
@@ -1414,8 +1262,6 @@ impl<'p> Resolver<'p, '_> {
                     pkg,
                     frames: Vec::new(),
                     at: In::Load,
-                    code: 0,
-                    owner: None,
                 };
                 for item in &file.ast.items {
                     self.walk_item(&mut walk, item);
@@ -1426,49 +1272,17 @@ impl<'p> Resolver<'p, '_> {
 
     fn walk_item(&mut self, w: &mut Walk<'p>, item: &'p Item) {
         match item {
-            Item::Decl(decl) => {
-                w.owner = Some(decl);
-                // A struct or enum in a template `for` is reported, and not declared.
-                let declared = w.frames.is_empty();
-                self.walk_decl(w, decl, declared);
-            }
-            Item::For(tfor) => {
-                // A nested `for`'s value is evaluated once per row of the one around
-                // it, which may have none, so it is resolved here too.
-                self.walk_iter(w, &tfor.head.iter);
-                w.frames.push(Vec::new());
-                for bind in &tfor.head.binds {
-                    self.declare(w, bind, Role::Loop);
-                }
-                for item in &tfor.items {
-                    self.walk_item(w, item);
-                }
-                w.frames.pop();
-            }
-            Item::Daemon(daemon) => {
-                w.owner = None;
-                self.walk_body(w, &daemon.body, None);
-            }
+            Item::Decl(decl) => self.walk_decl(w, decl),
+            Item::Daemon(daemon) => self.walk_body(w, &daemon.body, None),
         }
     }
 
-    /// A declaration, top-level or local (§4.5). `types` is whether a struct or enum is
-    /// declared, so its fields and members are checked.
-    fn walk_decl(&mut self, w: &mut Walk<'p>, decl: &'p ast::Decl, types: bool) {
+    /// A declaration, top-level or local (§4.4).
+    fn walk_decl(&mut self, w: &mut Walk<'p>, decl: &'p ast::Decl) {
         match &decl.value {
-            // A plain constant is resolved as it is evaluated. A templated one, and an
-            // index, are evaluated once per expansion, which may be none, so they are
-            // resolved here too; what both report is deduplicated.
-            DeclValue::Const(value) => {
-                if let Some(index) = &decl.name.index {
-                    self.walk_expr(w, index, VALUE);
-                    self.walk_expr(w, value, VALUE);
-                }
-            }
+            // A constant is resolved as it is evaluated.
+            DeclValue::Const(_) => {}
             DeclValue::Def(def) => {
-                if let Some(index) = &decl.name.index {
-                    self.walk_expr(w, index, VALUE);
-                }
                 if let Some(kind) = &def.arg {
                     self.check_kind(w.file, def.kind, kind);
                 }
@@ -1477,9 +1291,6 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             DeclValue::Proc(proc) => {
-                if let Some(index) = &decl.name.index {
-                    self.walk_expr(w, index, VALUE);
-                }
                 let at = std::mem::replace(&mut w.at, In::Proc);
                 for param in &proc.params {
                     if let Some(ty) = &param.ty {
@@ -1492,19 +1303,16 @@ impl<'p> Resolver<'p, '_> {
                 for ty in &proc.rets {
                     self.walk_type(w.file, ty, TypeUse::Signature);
                 }
-                let code = std::mem::replace(&mut w.code, w.frames.len());
                 w.frames.push(Vec::new());
                 for param in &proc.params {
                     self.declare(w, &param.name, Role::Param);
                 }
                 self.walk_block(w, &proc.body);
                 w.frames.pop();
-                w.code = code;
                 w.at = at;
             }
-            DeclValue::Struct(fields) if types => self.walk_struct(w.file, fields),
-            DeclValue::Enum(decl) if types => self.walk_enum(w.file, decl),
-            DeclValue::Struct(_) | DeclValue::Enum(_) => {}
+            DeclValue::Struct(fields) => self.walk_struct(w.file, fields),
+            DeclValue::Enum(decl) => self.walk_enum(w.file, decl),
         }
     }
 
@@ -1602,10 +1410,7 @@ impl<'p> Resolver<'p, '_> {
                 _ => None,
             },
             [pkg, ty] => match self.lookup(file, &pkg.name)? {
-                Target::Package(pkg) => match self.tables[pkg].get(ty.name.as_str())?.kind {
-                    TopKind::Decl(decl) => Some((pkg, decl)),
-                    TopKind::Group(_) => None,
-                },
+                Target::Package(pkg) => Some((pkg, self.tables[pkg].get(ty.name.as_str())?.decl)),
                 _ => None,
             },
             _ => None,
@@ -1616,12 +1421,7 @@ impl<'p> Resolver<'p, '_> {
     fn type_names(&self, pkg: &str) -> Vec<&'p str> {
         self.tables[pkg]
             .iter()
-            .filter(|(_, top)| {
-                matches!(
-                    top.kind,
-                    TopKind::Decl(decl) if matches!(decl.value, DeclValue::Struct(_) | DeclValue::Enum(_))
-                )
-            })
+            .filter(|(_, top)| matches!(top.decl.value, DeclValue::Struct(_) | DeclValue::Enum(_)))
             .map(|(name, _)| *name)
             .collect()
     }
@@ -1785,9 +1585,7 @@ impl<'p> Resolver<'p, '_> {
                 }
                 SettingValue::Block(block) => {
                     w.at = In::Bare;
-                    let code = std::mem::replace(&mut w.code, w.frames.len());
                     self.walk_block(w, block);
-                    w.code = code;
                     w.at = In::Load;
                 }
                 SettingValue::Slot(slot) => {
@@ -1795,14 +1593,12 @@ impl<'p> Resolver<'p, '_> {
                         self.walk_type(w.file, ty, TypeUse::Signature);
                     }
                     w.at = In::Slot;
-                    let code = std::mem::replace(&mut w.code, w.frames.len());
                     w.frames.push(Vec::new());
                     for param in slot.params.iter().filter(|p| p.name.name != "_") {
                         self.declare(w, &param.name, Role::Param);
                     }
                     self.walk_block(w, &slot.body);
                     w.frames.pop();
-                    w.code = code;
                     w.at = In::Load;
                 }
                 SettingValue::Body(body) => self.walk_body(w, body, None),
@@ -1810,7 +1606,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// A block's statements, in a scope of its own. Its local definitions (§4.5) are
+    /// A block's statements, in a scope of its own. Its local definitions (§4.4) are
     /// registered first, so every statement of the block sees them.
     fn walk_block(&mut self, w: &mut Walk<'p>, block: &'p Block) {
         let outer = self.scope;
@@ -1841,23 +1637,12 @@ impl<'p> Resolver<'p, '_> {
         self.scope = outer;
     }
 
-    /// Registers local definition `decl` in `scope`, after the §2.4, §2.5, §4.5 and §7.2
-    /// checks. What stays top level, an indexed name, a `_` or a reserved word, and a
-    /// second one of a name in the block are reported and not registered.
+    /// Registers local definition `decl` in `scope`, after the §2.4, §2.5, §4.4 and §7.2
+    /// checks. What stays top level, a `_` or a reserved word, and a second one of a
+    /// name in the block are reported and not registered.
     fn register_local(&mut self, w: &Walk<'p>, scope: usize, decl: &'p ast::Decl) {
-        let (file, ident) = (w.file, &decl.name.ident);
+        let (file, ident) = (w.file, &decl.name);
         let name = ident.name.as_str();
-        if decl.name.index.is_some() {
-            self.push(
-                file,
-                Diagnostic::error(
-                    decl.name.span,
-                    "an indexed name is declared only in a top-level template for",
-                )
-                .hint("move the for and its declarations to the top level of the file"),
-            );
-            return;
-        }
         if let DeclValue::Def(Definition {
             kind: kind @ (DefKind::Service | DefKind::Queue),
             ..
@@ -1889,7 +1674,7 @@ impl<'p> Resolver<'p, '_> {
         let defs = &self.scopes[scope].defs;
         let first = defs
             .iter()
-            .map(|&id| &self.locals[id].decl.name.ident)
+            .map(|&id| &self.locals[id].decl.name)
             .find(|first| first.name == name);
         if let Some(first) = first {
             let note = format!("the first is here {}", self.at(file, first.span));
@@ -1906,7 +1691,7 @@ impl<'p> Resolver<'p, '_> {
         }
         let other = defs
             .iter()
-            .map(|&id| &self.locals[id].decl.name.ident)
+            .map(|&id| &self.locals[id].decl.name)
             .find(|other| other.name.eq_ignore_ascii_case(name));
         if let Some(note) = self.shadowed(w, name) {
             self.push(
@@ -1927,7 +1712,6 @@ impl<'p> Resolver<'p, '_> {
             decl,
             file,
             pkg: w.pkg,
-            owner: w.owner,
             scope,
         });
         let id = self.locals.len() - 1;
@@ -1935,18 +1719,17 @@ impl<'p> Resolver<'p, '_> {
         self.local_ids.insert((file, ident.span.start), id);
     }
 
-    /// Local definition `decl` (§4.5), walked as a top-level one is: the code's locals,
-    /// parameters and loop variables set aside, the template bindings around the code and
-    /// the definitions in scope still visible. A constant is evaluated here, once per
-    /// expansion of the declaration around it.
+    /// Local definition `decl` (§4.4), walked as a top-level one is: the code's locals,
+    /// parameters and loop variables set aside, the definitions in scope still visible.
+    /// A constant is evaluated here.
     fn walk_local(&mut self, w: &mut Walk<'p>, decl: &'p ast::Decl) {
-        let Some(&id) = self.local_ids.get(&(w.file, decl.name.ident.span.start)) else {
+        let Some(&id) = self.local_ids.get(&(w.file, decl.name.span.start)) else {
             // Not registered, which is reported.
             return;
         };
-        let frames = w.frames.split_off(w.code);
+        let frames = std::mem::take(&mut w.frames);
         self.hidden.push(Hidden {
-            def: &decl.name.ident.name,
+            def: &decl.name.name,
             proc: matches!(decl.value, DeclValue::Proc(_)),
             frames,
         });
@@ -1954,9 +1737,9 @@ impl<'p> Resolver<'p, '_> {
         match &decl.value {
             DeclValue::Const(value) => {
                 self.walk_expr(w, value, VALUE);
-                self.evaluate_local(id);
+                self.force_local(id);
             }
-            _ => self.walk_decl(w, decl, true),
+            _ => self.walk_decl(w, decl),
         }
         w.at = at;
         let hidden = self.hidden.pop().expect("pushed above");
@@ -2215,7 +1998,7 @@ impl<'p> Resolver<'p, '_> {
     }
 
     /// `name`, read at `span`, when it is a local, parameter or loop variable that the
-    /// local definition being walked cannot read (§4.5, §8): it is evaluated at load, or
+    /// local definition being walked cannot read (§4.4, §8): it is evaluated at load, or
     /// is a proc that captures nothing.
     fn captured(&self, span: Span, name: &str) -> Option<Diagnostic> {
         let def = self.hidden.last()?;
@@ -2280,9 +2063,9 @@ impl<'p> Resolver<'p, '_> {
             )
     }
 
-    /// A field chain, `a.b.c`: its root is resolved, and the members a package or a
-    /// templated name must have are checked. A std namespace's, a plugin's and a value's
-    /// members are the type checker's.
+    /// A field chain, `a.b.c`: its root is resolved, and the member a package must have
+    /// is checked. A std namespace's, a plugin's and a value's members are the type
+    /// checker's.
     fn walk_chain(&mut self, w: &mut Walk<'p>, expr: &'p Expr, pos: Pos) {
         let (root, members) = flatten(expr);
         let ExprKind::Name(name) = &root.kind else {
@@ -2296,7 +2079,7 @@ impl<'p> Resolver<'p, '_> {
         if w.local(name).is_some() {
             return;
         }
-        let (member, base) = members[0];
+        let (member, _) = members[0];
         let Some(target) = self.lookup_at(w.file, name, root.span) else {
             let called = match member {
                 Member::Name(called) => Some(called.name.as_str()),
@@ -2308,24 +2091,9 @@ impl<'p> Resolver<'p, '_> {
         match target {
             Target::Package(pkg) => {
                 let key = member_key(member);
-                let top = self.tables[pkg]
-                    .get_key_value(key.as_str())
-                    .map(|(n, t)| (*n, matches!(t.kind, TopKind::Group(_))));
-                match top {
-                    None => self.unknown_member(w.file, member_span(member), pkg, &key),
-                    Some((base_name, true)) => {
-                        if let Some(&(next, next_base)) = members.get(1) {
-                            self.check_expansion(w.file, pkg, base_name, next, next_base);
-                        }
-                    }
-                    Some(_) => {}
+                if !self.tables[pkg].contains_key(key.as_str()) {
+                    self.unknown_member(w.file, member_span(member), pkg, &key);
                 }
-            }
-            Target::Group {
-                pkg,
-                base: base_name,
-            } => {
-                self.check_expansion(w.file, pkg, base_name, member, base);
             }
             Target::Std("env") => {
                 let Member::Name(var) = member else { return };
@@ -2337,23 +2105,6 @@ impl<'p> Resolver<'p, '_> {
                 }
             }
             _ => {}
-        }
-    }
-
-    /// Checks that `member`, read off templated name `base` of `pkg` at `base_span`,
-    /// is one of its expansions.
-    fn check_expansion(
-        &mut self,
-        file: FileId,
-        pkg: &'p str,
-        base: &'p str,
-        member: &'p Member,
-        base_span: Span,
-    ) {
-        let key = member_key(member);
-        if let Some(keys) = self.missing_expansion(pkg, base, &key) {
-            let shown = self.text(file, base_span);
-            self.unknown_expansion(file, member_span(member), shown, &key, &keys);
         }
     }
 
@@ -2433,9 +2184,6 @@ impl<'p> Resolver<'p, '_> {
                         "an enum is a type",
                     ),
                 },
-                Some(Target::Group { .. }) => {
-                    (format!("cannot assign to template \"{name}\""), fixed)
-                }
                 Some(Target::Package(pkg)) => (
                     format!("cannot assign to a name of package \"{pkg}\""),
                     local,
@@ -2563,7 +2311,7 @@ impl<'p> Resolver<'p, '_> {
             .push(local);
     }
 
-    /// The note naming what `name` would shadow (§7.2, §4.5), if anything: a visible
+    /// The note naming what `name` would shadow (§7.2, §4.4), if anything: a visible
     /// local, parameter or loop variable, a local definition in scope, a top-level name
     /// of the package, or a name imported in the file.
     fn shadowed(&self, w: &Walk<'p>, name: &str) -> Option<String> {
@@ -2573,7 +2321,7 @@ impl<'p> Resolver<'p, '_> {
         }
         if let Some(id) = self.local_def(name) {
             let site = &self.locals[id];
-            let at = self.at(site.file, site.decl.name.ident.span);
+            let at = self.at(site.file, site.decl.name.span);
             return Some(format!("the local definition {name} is here {at}"));
         }
         if let Some(top) = self.tables[w.pkg].get(name) {
@@ -2692,17 +2440,13 @@ impl<'p> Resolver<'p, '_> {
         for (&pkg, table) in &self.tables {
             let mut names = BTreeMap::new();
             for (&name, top) in table {
-                let entry = match &top.kind {
-                    TopKind::Decl(decl) => TopName::Decl(Declared {
-                        identity: identity(pkg, name),
-                        file: top.file,
-                        decl,
-                        bindings: Vec::new(),
-                        value: self.memo.const_value(pkg, name),
-                    }),
-                    TopKind::Group(_) => TopName::Group(self.memo.expansions_of(pkg, name)),
+                let declared = Declared {
+                    identity: identity(pkg, name),
+                    file: top.file,
+                    decl: top.decl,
+                    value: self.memo.const_value(pkg, name),
                 };
-                names.insert(name.to_string(), entry);
+                names.insert(name.to_string(), declared);
             }
             packages.insert(pkg.to_string(), PackageNames { names });
         }
@@ -2730,21 +2474,17 @@ impl<'p> Resolver<'p, '_> {
                 (id, scope)
             })
             .collect();
-        let key = |site: &LocalSite<'p>| (site.file, site.decl.name.ident.span.start);
+        let key = |site: &LocalSite<'p>| (site.file, site.decl.name.span.start);
         let defs = self
             .locals
             .iter()
             .enumerate()
             .map(|(id, site)| {
-                let owner = site.owner.map_or_else(String::new, |owner| {
-                    identity(site.pkg, &owner.name.ident.name)
-                });
                 let def = LocalDef {
                     decl: site.decl,
                     file: site.file,
                     pkg: site.pkg,
-                    owner: site.owner,
-                    values: self.memo.local_values(id, &owner),
+                    value: self.memo.local_value(id),
                 };
                 (key(site), def)
             })
@@ -2949,7 +2689,7 @@ pub(crate) fn flatten(expr: &Expr) -> (&Expr, Vec<(&Member, Span)>) {
     (root, members)
 }
 
-/// A member as a key: its name, or a copy index in decimal (§4.4, §12.5).
+/// A member as a key: its name, or a copy index in decimal (§12.5).
 pub(crate) fn member_key(member: &Member) -> String {
     match member {
         Member::Name(name) => name.name.clone(),
@@ -2962,10 +2702,4 @@ pub(crate) fn member_span(member: &Member) -> Span {
         Member::Name(name) => name.span,
         Member::Copy { span, .. } => *span,
     }
-}
-
-/// The names and spans of template bindings, innermost first, as the undefined-name
-/// hint takes visible locals.
-pub(crate) fn bind_spans<'b>(binds: &'b [Bind<'_>]) -> Vec<(&'b str, Span)> {
-    binds.iter().rev().map(|b| (b.name, b.span)).collect()
 }

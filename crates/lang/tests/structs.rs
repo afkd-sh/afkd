@@ -127,8 +127,7 @@ site :: service(daily) {
     ]);
     assert_typecheck(dir.path(), &[], &[], "");
 
-    // No fields, a field declared twice, the §2.6 comma rules, and a struct stamped
-    // out by a template `for`.
+    // No fields, a field declared twice, and the §2.6 comma rules.
     assert_apps(
         r#"Empty :: struct { }
 
@@ -142,10 +141,6 @@ One :: struct { x: int, }
 Two :: struct {
   x: int,
   y: int
-}
-
-for name in [ "a", "b" ] {
-  Tpl[name] :: struct { x: int }
 }
 "#,
         r##"apps/repos.afkd:4:10: error: a struct declares at least one field
@@ -165,10 +160,6 @@ apps/repos.afkd:9:3: error: field "path" is declared twice
   ^^^^
   note: the first is here (apps/repos.afkd:7)
   hint: delete one
-apps/repos.afkd:19:3: error: a struct is declared at the top level, not in a template for
-  Tpl[name] :: struct { x: int }
-  ^^^^^^^^^
-  hint: move it out of the for: a struct is a type, and has one name
 "##,
     );
 }
@@ -238,9 +229,7 @@ ORIGIN    :: shared.Remote{ name: "origin", url: "https://git.example/#{AFKD_REP
 SAME      :: AFKD_REPO == Repo{ path: PATH, branch: "master", checks: [ CHECK ] }
 REPOS     :: [ AFKD_REPO, Repo{ path: "/srv/mirror \"β\"", branch: "main", checks: [ ] } ]
 
-for r in REPOS {
-  PATHS[r.branch] :: r.path
-}
+MIRROR    :: REPOS[1].path
 
 site :: service(daily) {
   at [ "09:00" ]
@@ -248,7 +237,7 @@ site :: service(daily) {
   on_run(run: core.Run) {
     local := AFKD_REPO
     local.checks += [ "cargo doc" ]
-    $ echo #{local.path} #{ORIGIN.url} #{PATHS.main}
+    $ echo #{local.path} #{ORIGIN.url} #{MIRROR}
   }
 }
 "##,
@@ -264,10 +253,9 @@ site :: service(daily) {
         r##"AFKD_REPO [AFKD_REPO] = Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }
 CHECK [CHECK] = "cargo test"
 MASTER [MASTER] = "master"
+MIRROR [MIRROR] = "/srv/mirror \"β\""
 ORIGIN [ORIGIN] = shared.Remote{ name: "origin", url: "https://git.example/master" }
 PATH [PATH] = "/srv/日本/afkd"
-PATHS[main] [PATHS.main] (r = Repo{ branch: "main", checks: [ ], path: "/srv/mirror \"β\"" }) = "/srv/mirror \"β\""
-PATHS[master] [PATHS.master] (r = Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }) = "/srv/日本/afkd"
 REPOS [REPOS] = [ Repo{ branch: "master", checks: [ "cargo test" ], path: "/srv/日本/afkd" }, Repo{ branch: "main", checks: [ ], path: "/srv/mirror \"β\"" } ]
 Repo [Repo] = -
 SAME [SAME] = true

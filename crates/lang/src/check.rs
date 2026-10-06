@@ -11,9 +11,9 @@
 //!
 //! Decisions the spec leaves to the checker:
 //! - **No cascades.** Wherever the resolver or the constant evaluator reports (an
-//!   undefined name, a package or plugin used as a value, a missing member or
-//!   expansion, what a constant cannot hold at load), the checker gives
-//!   [`Type::Unknown`] and adds nothing, and `Unknown` fits everything.
+//!   undefined name, a package or plugin used as a value, a missing member, what a
+//!   constant cannot hold at load), the checker gives [`Type::Unknown`] and adds
+//!   nothing, and `Unknown` fits everything.
 //! - **One mistake, one error.** A constant, local or parameter whose value has the
 //!   wrong type is reported at its first use only, per expected type, with a note at its
 //!   declaration. A misspelt field, setting or named argument does not also report the
@@ -41,12 +41,12 @@
 //!   parameter, a return, the local or field assigned, the other side of a comparison or
 //!   `in`, the item type of a list. With no enum expected it is an error naming the
 //!   enums that have the member. `Name.member` is typed anywhere. An enum value is a map
-//!   key and a template group's index, as a string is; it is never a string.
+//!   key, as a string is; it is never a string.
 //! - **Parentheses are transparent** to the expression-statement rule, the left side of
 //!   `??` and the operand of `with`.
-//! - **The running service** (§14.3) is `self`, and in a slot of a service that is not
-//!   templated, that service's own name. `self` is lexical (§12.6): anywhere but a
-//!   service's own slots the resolver reports it, and it is `Unknown` here.
+//! - **The running service** (§14.3) is `self`, and in a slot of a service, that
+//!   service's own name. `self` is lexical (§12.6): anywhere but a service's own slots
+//!   the resolver reports it, and it is `Unknown` here.
 //! - **Slot parameters (§12.6)** are the slot's whole signature: the base service's
 //!   `on_start()` and `on_stop()` are passed nothing, and the trigger kind gives its run
 //!   slots theirs. A slot writes every parameter the kind passes, in order, each with the
@@ -81,9 +81,9 @@
 //!   anywhere ends it before the loop, since a loop is the only way back; `+=` keeps it.
 //!   A narrowing lasts to the end of the block it was made in. A field path never
 //!   narrows.
-//! - **A map key read is a `V?`**, except along a literal key path off a constant or a
-//!   template binding ([`Expr::literal_path_root`]), whose keys the IR builder reads at
-//!   load. `env[name]` is a `string?`; `env.NAME` stays a `string`, and `??` takes it on
+//! - **A map key read is a `V?`**, except along a literal key path off a constant
+//!   ([`Expr::literal_path_root`]), whose keys the IR builder reads at load.
+//!   `env[name]` is a `string?`; `env.NAME` stays a `string`, and `??` takes it on
 //!   its left, since an unset one is not an error there.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
 //!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
@@ -106,8 +106,7 @@ use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::resolve::{
-    flatten, identity, member_key, member_span, type_not_value, Origin, Resolved, Target, TopName,
-    PRELUDE,
+    flatten, identity, member_key, member_span, type_not_value, Origin, Resolved, Target, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
@@ -181,7 +180,6 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
     checker.walk_all();
     checker.recursion();
     checker.reach();
-    checker.copies();
     checker.plugin_imports();
     checker.plugin_configs();
     checker.finish()
@@ -200,13 +198,11 @@ fn key(decl: &ast::Decl) -> DeclKey {
     decl
 }
 
-/// Where a declaration is: its file, its package, and the template `for` heads around
-/// it, outermost first.
+/// Where a declaration is: its file and its package.
 struct DeclSite<'a> {
     decl: &'a ast::Decl,
     file: FileId,
     pkg: &'a str,
-    fors: Vec<&'a ForHead>,
 }
 
 /// Code that runs: a service's code slot, by index into [`Checker::slots`], or a proc.
@@ -249,8 +245,6 @@ struct Checker<'a> {
     typing: HashSet<DeclKey>,
     /// Each proc's signature, once built.
     sigs: HashMap<DeclKey, Rc<Signature>>,
-    /// Each template `for` head's binding types, by file and head start.
-    heads: HashMap<(FileId, usize), Vec<Type>>,
     /// `env.NAME` reads, and `??`s whose right side is one, that may be unset at load,
     /// so `??` takes them on its left though they are a plain `string` (§5.7, §14.6).
     unset_ok: HashSet<(FileId, usize, usize)>,
@@ -276,8 +270,8 @@ enum Site {
     Code,
     /// A setting's value, typed without its schema.
     Setting,
-    /// A constant's value, a template `for`'s head or a templated name's index: what
-    /// the constant evaluator reports there is not reported again.
+    /// A constant's value: what the constant evaluator reports there is not reported
+    /// again.
     LoadTime,
     /// A parameter's default, which only literals and constants may make (§8.1).
     Default,
@@ -288,7 +282,7 @@ enum Site {
 enum Code<'a> {
     /// Not in code.
     None,
-    /// A code slot: of this service when it is one and not templated, its index into
+    /// A code slot: of this service when it is one, its index into
     /// [`Checker::slots`] when it is a service's, whether it is the base service's
     /// `on_start` or `on_stop`, which no run is part of, and whether it was written
     /// without its parentheses, whose unknown names the resolver leaves to that error.
@@ -314,8 +308,6 @@ struct Local<'a> {
     span: Span,
     /// A loop variable, whose assignment the resolver reports.
     loop_var: bool,
-    /// A template `for`'s binding, whose value is known at load (§4.4).
-    load_time: bool,
 }
 
 /// A `T?` local known not to be `nil` (§5.7), by a condition the walk is under or an
@@ -539,7 +531,6 @@ impl<'a> Checker<'a> {
             consts: HashMap::new(),
             typing: HashSet::new(),
             sigs: HashMap::new(),
-            heads: HashMap::new(),
             unset_ok: HashSet::new(),
             edges: Vec::new(),
             slots: Vec::new(),
@@ -551,56 +542,27 @@ impl<'a> Checker<'a> {
         };
         for (pkg, package) in &program.packages {
             for file in &package.files {
-                let mut fors = Vec::new();
                 for item in &file.ast.items {
-                    checker.index_item(file.id, pkg.as_str(), item, &mut fors);
+                    if let Item::Decl(decl) = item {
+                        let site = DeclSite {
+                            decl,
+                            file: file.id,
+                            pkg: pkg.as_str(),
+                        };
+                        checker.sites.insert(key(decl), site);
+                    }
                 }
             }
         }
-        // A local definition (§4.5) is at its owner's site: within its template `for`s.
         for local in resolved.locals.defs.values() {
-            let fors = local
-                .owner
-                .and_then(|owner| checker.sites.get(&key(owner)))
-                .map(|site| site.fors.clone())
-                .unwrap_or_default();
             let site = DeclSite {
                 decl: local.decl,
                 file: local.file,
                 pkg: local.pkg,
-                fors,
             };
             checker.sites.insert(key(local.decl), site);
         }
         checker
-    }
-
-    fn index_item(
-        &mut self,
-        file: FileId,
-        pkg: &'a str,
-        item: &'a Item,
-        fors: &mut Vec<&'a ForHead>,
-    ) {
-        match item {
-            Item::Decl(decl) => {
-                let site = DeclSite {
-                    decl,
-                    file,
-                    pkg,
-                    fors: fors.clone(),
-                };
-                self.sites.insert(key(decl), site);
-            }
-            Item::For(tfor) => {
-                fors.push(&tfor.head);
-                for item in &tfor.items {
-                    self.index_item(file, pkg, item, fors);
-                }
-                fors.pop();
-            }
-            Item::Daemon(_) => {}
-        }
     }
 
     // --- Diagnostics ------------------------------------------------------------------
@@ -680,7 +642,7 @@ impl<'a> Checker<'a> {
         let expr = strip_parens(expr);
         let constant = |declared: &crate::resolve::Declared<'a>, name: String| {
             matches!(declared.decl.value, DeclValue::Const(_))
-                .then(|| (declared.file, declared.decl.name.ident.span, name))
+                .then(|| (declared.file, declared.decl.name.span, name))
         };
         match &expr.kind {
             ExprKind::Name(name) => {
@@ -692,14 +654,13 @@ impl<'a> Checker<'a> {
                 };
                 if let Some(local) = self.resolved.local(sc.file, decl) {
                     return matches!(decl.value, DeclValue::Const(_))
-                        .then(|| (local.file, decl.name.ident.span, name.clone()));
+                        .then(|| (local.file, decl.name.span, name.clone()));
                 }
-                match self.resolved.packages.get(pkg)?.names.get(name)? {
-                    TopName::Decl(declared) if std::ptr::eq(declared.decl, decl) => {
-                        constant(declared, name.clone())
-                    }
-                    _ => None,
+                let declared = self.resolved.packages.get(pkg)?.names.get(name)?;
+                if !std::ptr::eq(declared.decl, decl) {
+                    return None;
                 }
+                constant(declared, name.clone())
             }
             ExprKind::Field {
                 base,
@@ -714,12 +675,8 @@ impl<'a> Checker<'a> {
                 let Target::Package(pkg) = self.lookup(sc.file, root, base.span)? else {
                     return None;
                 };
-                match self.resolved.packages.get(pkg)?.names.get(&member.name)? {
-                    TopName::Decl(declared) => {
-                        constant(declared, self.text(sc.file, expr.span).to_string())
-                    }
-                    TopName::Group(_) => None,
-                }
+                let declared = self.resolved.packages.get(pkg)?.names.get(&member.name)?;
+                constant(declared, self.text(sc.file, expr.span).to_string())
             }
             _ => None,
         }
@@ -741,15 +698,9 @@ impl<'a> Checker<'a> {
             .file_pkg(sc.file)
             .and_then(|p| resolved.packages.get(p))
         {
-            for (top, names) in &package.names {
-                let first = match names {
-                    TopName::Decl(declared) => Some(declared),
-                    TopName::Group(expansions) => expansions.values().next(),
-                };
-                if let Some(declared) = first {
-                    let at = self.at(declared.file, declared.decl.name.ident.span);
-                    candidates.push((top.as_str(), Origin::At(at)));
-                }
+            for (top, declared) in &package.names {
+                let at = self.at(declared.file, declared.decl.name.span);
+                candidates.push((top.as_str(), Origin::At(at)));
             }
         }
         if let Some(scope) = resolved.files.get(&sc.file) {
@@ -803,26 +754,12 @@ impl<'a> Checker<'a> {
 
     fn walk_item(&mut self, sc: &mut Scope<'a>, item: &'a Item) {
         match item {
-            Item::Decl(decl) => {
-                // The evaluator reports an index that is not a string or an int.
-                if let Some(index) = &decl.name.index {
-                    self.expr(sc, index, None, VALUE);
-                }
-                self.decl(sc, decl);
-            }
-            Item::For(tfor) => {
-                let types = self.for_types(sc, &tfor.head, true);
-                sc.frames.push(bind_locals(&tfor.head, types, 0, true));
-                for item in &tfor.items {
-                    self.walk_item(sc, item);
-                }
-                sc.frames.pop();
-            }
+            Item::Decl(decl) => self.decl(sc, decl),
             Item::Daemon(daemon) => self.daemon_settings(sc, daemon),
         }
     }
 
-    /// Declaration `decl`, top-level or local (§4.5), in `sc` at its site.
+    /// Declaration `decl`, top-level or local (§4.4), in `sc` at its site.
     fn decl(&mut self, sc: &mut Scope<'a>, decl: &'a ast::Decl) {
         match &decl.value {
             DeclValue::Const(_) => {
@@ -847,7 +784,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Local definition `decl` (§4.5), checked as a top-level one is: at its site, in a
+    /// Local definition `decl` (§4.4), checked as a top-level one is: at its site, in a
     /// scope of its own that holds none of the code's locals. One the resolver did not
     /// register, having reported it, is skipped.
     fn local_decl(&mut self, decl: &'a ast::Decl) {
@@ -974,7 +911,7 @@ impl<'a> Checker<'a> {
         } else {
             ("env overlay", "env")
         };
-        let name = &decl.name.ident;
+        let name = &decl.name;
         let shown = self.text(sc.file, first_call.span);
         self.push(
             sc.file,
@@ -1010,20 +947,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    // --- Constants, definitions and template heads ------------------------------------
+    // --- Constants and definitions ----------------------------------------------------
 
-    /// A scope at `decl`'s site: its file and the bindings of the template `for`s
-    /// around it.
-    fn site_scope(&mut self, decl: &'a ast::Decl, site: Site) -> Scope<'a> {
-        let at = &self.sites[&key(decl)];
-        let (file, fors) = (at.file, at.fors.clone());
-        let mut sc = Scope::new(file, Site::LoadTime);
-        for head in fors {
-            let types = self.for_types(&mut sc, head, true);
-            sc.frames.push(bind_locals(head, types, 0, true));
-        }
-        sc.site = site;
-        sc
+    /// A scope at `decl`'s site: its file.
+    fn site_scope(&self, decl: &'a ast::Decl, site: Site) -> Scope<'a> {
+        Scope::new(self.sites[&key(decl)].file, site)
     }
 
     /// Constant `decl`'s type, from its value, typed once.
@@ -1086,43 +1014,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The type of one expansion of templated name `base` of `pkg`: the expansions'
-    /// common type, `Unknown` when they have none.
-    fn group_item(&mut self, sc: &Scope<'a>, pkg: &str, base: &str) -> Type {
-        let resolved = self.resolved;
-        let Some(TopName::Group(expansions)) =
-            resolved.packages.get(pkg).and_then(|p| p.names.get(base))
-        else {
-            return Type::Unknown;
-        };
-        let mut seen = HashSet::new();
-        let mut common: Option<Type> = None;
-        for declared in expansions.values() {
-            let decl = declared.decl;
-            if !seen.insert(key(decl)) {
-                continue;
-            }
-            if let (Some(owner), DeclValue::Def(def)) = (Self::owner(sc), &decl.value) {
-                if def.kind == DefKind::Agent {
-                    self.agent_refs.push((owner, key(decl)));
-                }
-            }
-            let ty = match &decl.value {
-                DeclValue::Const(_) => self.const_type(decl),
-                DeclValue::Def(def) if sc.site != Site::LoadTime => self.def_type(decl, def),
-                _ => return Type::Unknown,
-            };
-            common = match common {
-                None => Some(ty),
-                Some(common) => match common.join(&ty) {
-                    Some(joined) => Some(joined),
-                    None => return Type::Unknown,
-                },
-            };
-        }
-        common.unwrap_or(Type::Unknown)
-    }
-
     /// The type of definition `def` of `decl` (§5.1). An agent's names its kind, read in
     /// the file that declares it; one whose kind is not known, which is reported, is
     /// `Unknown`.
@@ -1168,21 +1059,14 @@ impl<'a> Checker<'a> {
         })
     }
 
-    /// The types a `for` with `head` binds, in `head.binds` order. A template head's
-    /// are typed once, and what the evaluator reports on it is not reported again.
-    fn for_types(&mut self, sc: &mut Scope<'a>, head: &'a ForHead, template: bool) -> Vec<Type> {
-        let memo = (sc.file, head.span.start);
-        if template {
-            if let Some(types) = self.heads.get(&memo) {
-                return types.clone();
-            }
-        }
+    /// The types a `for` with `head` binds, in `head.binds` order.
+    fn for_types(&mut self, sc: &mut Scope<'a>, head: &'a ForHead) -> Vec<Type> {
         let n = head.binds.len();
         let types = match &head.iter {
             ForIter::Range { lo, hi } => {
                 self.expect(sc, lo, &Type::Int, VALUE, Why::Plain);
                 self.expect(sc, hi, &Type::Int, VALUE, Why::Plain);
-                if let (Some(second), false) = (head.binds.get(1), template) {
+                if let Some(second) = head.binds.get(1) {
                     let first = &head.binds[0].name;
                     self.push(
                         sc.file,
@@ -1196,28 +1080,21 @@ impl<'a> Checker<'a> {
             }
             ForIter::Expr(iter) => {
                 let ty = self.expr(sc, iter, None, VALUE);
-                match (bind_types(&ty, n), template) {
-                    (Some(types), _) => types,
-                    (None, true) => vec![Type::Unknown; n],
-                    (None, false) => {
-                        let diag = match ty {
-                            Type::Optional(_) => Diagnostic::error(
-                                iter.span,
-                                format!("cannot iterate {}, which may be nil", a(&ty)),
-                            )
-                            .hint(nil_hint(self.text(sc.file, iter.span))),
-                            _ => Diagnostic::error(iter.span, format!("cannot iterate {}", a(&ty)))
-                                .hint("a for iterates a list, a map or a range such as 0..<n"),
-                        };
-                        self.push(sc.file, diag);
-                        vec![Type::Unknown; n]
-                    }
-                }
+                bind_types(&ty, n).unwrap_or_else(|| {
+                    let diag = match ty {
+                        Type::Optional(_) => Diagnostic::error(
+                            iter.span,
+                            format!("cannot iterate {}, which may be nil", a(&ty)),
+                        )
+                        .hint(nil_hint(self.text(sc.file, iter.span))),
+                        _ => Diagnostic::error(iter.span, format!("cannot iterate {}", a(&ty)))
+                            .hint("a for iterates a list, a map or a range such as 0..<n"),
+                    };
+                    self.push(sc.file, diag);
+                    vec![Type::Unknown; n]
+                })
             }
         };
-        if template {
-            self.heads.insert(memo, types.clone());
-        }
         types
     }
 
@@ -1286,7 +1163,6 @@ impl<'a> Checker<'a> {
                     branch: 0,
                     span: param.name.span,
                     loop_var: false,
-                    load_time: false,
                 })
                 .collect();
             sc.frames.push(params);
@@ -1303,7 +1179,7 @@ impl<'a> Checker<'a> {
                     Span::new(end.saturating_sub(1), end),
                     format!(
                         "proc \"{}\" can reach its end without returning {}",
-                        decl.name.ident.name,
+                        decl.name.name,
                         show_types(rets)
                     ),
                 )
@@ -1361,7 +1237,7 @@ impl<'a> Checker<'a> {
                 .iter()
                 .map(|ty| self.written_type(sc.file, ty))
                 .collect(),
-            at: Some((sc.file, decl.name.ident.span)),
+            at: Some((sc.file, decl.name.span)),
         });
         self.sigs.insert(key(decl), Rc::clone(&sig));
         sig
@@ -1382,7 +1258,7 @@ impl<'a> Checker<'a> {
         if let Some((pkg, decl)) = self.resolved.struct_named(self.program, file, name) {
             return Type::Struct {
                 pkg: pkg.to_string(),
-                name: decl.name.ident.name.clone(),
+                name: decl.name.name.clone(),
                 local: self.local_key(file, decl),
             };
         }
@@ -1425,11 +1301,11 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Where `decl`, named in `file`, is declared when it is a local definition (§4.5):
+    /// Where `decl`, named in `file`, is declared when it is a local definition (§4.4):
     /// what tells a local struct or enum from another of its name.
     fn local_key(&self, file: FileId, decl: &ast::Decl) -> Option<(FileId, usize)> {
         let local = self.resolved.local(file, decl)?;
-        Some((local.file, decl.name.ident.span.start))
+        Some((local.file, decl.name.span.start))
     }
 
     /// The fields of struct type `ty`, in declaration order, each typed in the
@@ -1444,10 +1320,10 @@ impl<'a> Checker<'a> {
                 let local = resolved.locals.defs.get(at)?;
                 (local.decl, local.file)
             }
-            None => match resolved.packages.get(pkg)?.names.get(name)? {
-                TopName::Decl(declared) => (declared.decl, declared.file),
-                TopName::Group(_) => return None,
-            },
+            None => {
+                let declared = resolved.packages.get(pkg)?.names.get(name)?;
+                (declared.decl, declared.file)
+            }
         };
         let DeclValue::Struct(decl) = &decl.value else {
             return None;
@@ -1533,10 +1409,10 @@ impl<'a> Checker<'a> {
     }
 
     /// A proc's qualified identity (§3.6), for a cycle's chain; a local one's name as
-    /// written (§4.5).
+    /// written (§4.4).
     fn proc_name(&self, decl: DeclKey) -> String {
         let site = &self.sites[&decl];
-        let name = &site.decl.name.ident.name;
+        let name = &site.decl.name.name;
         match self.resolved.local(site.file, site.decl) {
             Some(_) => name.clone(),
             None => identity(site.pkg, name),
@@ -1693,7 +1569,6 @@ impl<'a> Checker<'a> {
             branch: sc.branch,
             span: name.span,
             loop_var: false,
-            load_time: false,
         };
         sc.frames
             .last_mut()
@@ -1996,9 +1871,8 @@ impl<'a> Checker<'a> {
 
     fn for_stmt(&mut self, sc: &mut Scope<'a>, stmt: &'a ForStmt) {
         Self::loop_kills(sc, &stmt.body);
-        let types = self.for_types(sc, &stmt.head, false);
-        sc.frames
-            .push(bind_locals(&stmt.head, types, sc.branch, false));
+        let types = self.for_types(sc, &stmt.head);
+        sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
         *sc.loops.last_mut().expect("a loop count per branch") += 1;
         self.block(sc, &stmt.body);
         *sc.loops.last_mut().expect("a loop count per branch") -= 1;
@@ -2027,10 +1901,9 @@ impl<'a> Checker<'a> {
             ParallelBody::For(stmt) => {
                 // The `for` is the branch: its body cannot break it.
                 Self::loop_kills(sc, &stmt.body);
-                let types = self.for_types(sc, &stmt.head, false);
+                let types = self.for_types(sc, &stmt.head);
                 self.branch(sc, |this, sc| {
-                    sc.frames
-                        .push(bind_locals(&stmt.head, types, sc.branch, false));
+                    sc.frames.push(bind_locals(&stmt.head, types, sc.branch));
                     this.block(sc, &stmt.body);
                     sc.frames.pop();
                 });
@@ -2067,13 +1940,13 @@ impl<'a> Checker<'a> {
         }
         match sc.code.clone() {
             Code::Proc { decl, rets } if values.len() == rets.len() && !rets.is_empty() => {
-                let proc = decl.name.ident.name.as_str();
+                let proc = decl.name.name.as_str();
                 let written = match &decl.value {
                     DeclValue::Proc(proc) => proc.rets.as_slice(),
                     _ => &[],
                 };
                 for (i, (value, ty)) in values.iter().zip(&rets).enumerate() {
-                    let at = written.get(i).map_or(decl.name.ident.span, |ret| ret.span);
+                    let at = written.get(i).map_or(decl.name.span, |ret| ret.span);
                     self.expect(sc, value, ty, VALUE, Why::Return { proc, ty, at });
                 }
             }
@@ -2104,7 +1977,7 @@ impl<'a> Checker<'a> {
                         spanned(),
                         format!(
                             "proc \"{}\" declares no return type, so return takes no value",
-                            decl.name.ident.name
+                            decl.name.name
                         ),
                     )
                     .hint(hint),
@@ -2121,7 +1994,7 @@ impl<'a> Checker<'a> {
                         format!(
                             "return gives {k} value{}, but proc \"{}\" returns {}",
                             if k == 1 { "" } else { "s" },
-                            decl.name.ident.name,
+                            decl.name.name,
                             rets.len()
                         ),
                     )
@@ -2463,12 +2336,6 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
             Some(Target::Decl { decl, .. }) => self.decl_value(sc, decl, span),
-            Some(Target::Group { pkg, base }) => {
-                if sc.site == Site::LoadTime {
-                    return Type::Unknown;
-                }
-                Type::Map(Box::new(self.group_item(sc, pkg, base)))
-            }
             Some(Target::Prelude(p)) => {
                 if sc.site != Site::LoadTime {
                     self.push(
@@ -2575,12 +2442,10 @@ impl<'a> Checker<'a> {
             let Some(names) = resolved.packages.get(pkg) else {
                 continue;
             };
-            for (name, top) in &names.names {
-                if let TopName::Decl(declared) = top {
-                    if let DeclValue::Enum(decl) = &declared.decl.value {
-                        if decl.members.iter().any(|m| m.name.name == member) {
-                            found.push(format!("{prefix}{name}.{member}"));
-                        }
+            for (name, declared) in &names.names {
+                if let DeclValue::Enum(decl) = &declared.decl.value {
+                    if decl.members.iter().any(|m| m.name.name == member) {
+                        found.push(format!("{prefix}{name}.{member}"));
                     }
                 }
             }
@@ -3242,21 +3107,17 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Whether `expr` is a literal key path off a constant or a template binding (§5.7):
-    /// the IR builder reads its keys at load and reports a missing one, so its map reads
-    /// are never nil.
+    /// Whether `expr` is a literal key path off a constant (§5.7): the IR builder reads
+    /// its keys at load and reports a missing one, so its map reads are never nil.
     fn constant_path(sc: &Scope<'a>, expr: &Expr) -> bool {
         expr.literal_path_root()
-            .is_some_and(|(_, name)| match sc.local(name) {
-                Some(local) => local.load_time,
-                None => name != "_",
-            })
+            .is_some_and(|(_, name)| sc.local(name).is_none() && name != "_")
     }
 
     // --- Fields and indexing (§6.5) ---------------------------------------------------
 
-    /// A field chain, `a.b.c`: its static part, a package's or template's member or a
-    /// std namespace's, then each field of the value.
+    /// A field chain, `a.b.c`: its static part, a package's member or a std
+    /// namespace's, then each field of the value.
     /// A map key read along it is a `V?`, unless the chain is a literal key path off a
     /// constant (§5.7).
     fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
@@ -3324,9 +3185,7 @@ impl<'a> Checker<'a> {
                 // A missing member is the resolver's.
                 match resolved.packages[pkg].names.get(&member_key(member)) {
                     None => Head::done(all),
-                    Some(TopName::Decl(declared))
-                        if matches!(declared.decl.value, DeclValue::Enum(_)) =>
-                    {
+                    Some(declared) if matches!(declared.decl.value, DeclValue::Enum(_)) => {
                         match members.get(1) {
                             None => {
                                 Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
@@ -3340,31 +3199,6 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    Some(TopName::Decl(declared)) => {
-                        Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
-                    }
-                    Some(TopName::Group(expansions)) => match members.get(1) {
-                        None if sc.site == Site::LoadTime => Head::done(all),
-                        None => {
-                            let base = member_key(member);
-                            Head::value(Type::Map(Box::new(self.group_item(sc, pkg, &base))), 1)
-                        }
-                        Some(&(next, _)) => match expansions.get(&member_key(next)) {
-                            None => Head::done(all),
-                            Some(declared) => {
-                                Head::value(self.decl_value(sc, declared.decl, through(next)), 2)
-                            }
-                        },
-                    },
-                }
-            }
-            Target::Group { pkg, base } => {
-                let Some(TopName::Group(expansions)) = resolved.packages[pkg].names.get(base)
-                else {
-                    return Head::done(all);
-                };
-                match expansions.get(&member_key(member)) {
-                    None => Head::done(all),
                     Some(declared) => {
                         Head::value(self.decl_value(sc, declared.decl, through(member)), 1)
                     }
@@ -3572,22 +3406,6 @@ impl<'a> Checker<'a> {
                     self.expr(sc, index, None, VALUE);
                     return Type::Unknown;
                 }
-                Some(Target::Group { pkg, base: group }) => {
-                    let ty = self.expr(sc, index, None, VALUE);
-                    if !matches!(ty, Type::Int | Type::String | Type::Enum(_) | Type::Unknown) {
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(
-                                index.span,
-                                format!(
-                                    "the index of {group}[…] must be a string, an int or an enum value, found {ty}"
-                                ),
-                            )
-                            .hint("index it with a string, an int or an enum value"),
-                        );
-                    }
-                    return self.group_item(sc, pkg, group);
-                }
                 Some(Target::Decl { .. } | Target::Prelude(_)) => {}
             }
         }
@@ -3791,42 +3609,10 @@ impl<'a> Checker<'a> {
                     return Callee::Std(f);
                 }
                 (Some(Target::Decl { decl, .. }), []) => return self.decl_callee(sc, decl, callee),
-                (Some(Target::Group { base, .. }), []) => {
-                    let hint = format!("pick one: {base}[key](…)");
-                    return self.not_callable(
-                        sc,
-                        callee.span,
-                        format!("template \"{base}\""),
-                        hint,
-                    );
-                }
-                (Some(Target::Group { pkg, base }), [(member, _)]) => {
-                    let Some(TopName::Group(expansions)) = resolved.packages[pkg].names.get(base)
-                    else {
-                        return Callee::Open;
-                    };
-                    // A missing expansion is the resolver's.
-                    return match expansions.get(&member_key(member)) {
-                        Some(declared) => self.decl_callee(sc, declared.decl, callee),
-                        None => Callee::Open,
-                    };
-                }
                 (Some(Target::Package(pkg)), [(member, _), rest @ ..]) if rest.len() <= 1 => {
                     let names = &resolved.packages[pkg].names;
                     let declared = match (names.get(&member_key(member)), rest) {
-                        (Some(TopName::Decl(declared)), []) => declared,
-                        (Some(TopName::Group(expansions)), [(next, _)]) => {
-                            match expansions.get(&member_key(next)) {
-                                Some(declared) => declared,
-                                None => return Callee::Open,
-                            }
-                        }
-                        (Some(TopName::Group(_)), []) => {
-                            let shown = self.text(sc.file, callee.span);
-                            let what = format!("template \"{shown}\"");
-                            let hint = format!("pick one: {shown}[key](…)");
-                            return self.not_callable(sc, callee.span, what, hint);
-                        }
+                        (Some(declared), []) => declared,
                         // Missing, which the resolver reports.
                         _ => return Callee::Open,
                     };
@@ -4525,17 +4311,14 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// `expr` as an int known at load: a literal, a negated one, or an int constant. A
-    /// local constant (§4.5) is judged when it has one value, its owner not templated.
+    /// `expr` as an int known at load: a literal, a negated one, or an int constant,
+    /// local (§4.4) or top-level.
     fn load_int(&self, sc: &Scope<'a>, expr: &Expr) -> Option<i64> {
         let expr = strip_parens(expr);
         let constant =
-            |pkg: &str, name: &str| match self.resolved.packages.get(pkg)?.names.get(name)? {
-                TopName::Decl(declared) => match declared.value {
-                    Some(Value::Int(n)) => Some(n),
-                    _ => None,
-                },
-                TopName::Group(_) => None,
+            |pkg: &str, name: &str| match self.resolved.packages.get(pkg)?.names.get(name)?.value {
+                Some(Value::Int(n)) => Some(n),
+                _ => None,
             };
         match &expr.kind {
             ExprKind::Int(n) => Some(*n),
@@ -4770,18 +4553,11 @@ fn param_local(name: &Ident, ty: Type) -> Local<'_> {
         branch: 0,
         span: name.span,
         loop_var: false,
-        load_time: false,
     }
 }
 
 /// A `for` head's names as loop variables of `types`, at `branch`; `_` binds nothing.
-/// A template `for`'s are known at load.
-fn bind_locals<'a>(
-    head: &'a ForHead,
-    types: Vec<Type>,
-    branch: usize,
-    load_time: bool,
-) -> Vec<Local<'a>> {
+fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Local<'a>> {
     head.binds
         .iter()
         .zip(types)
@@ -4792,7 +4568,6 @@ fn bind_locals<'a>(
             branch,
             span: bind.span,
             loop_var: true,
-            load_time,
         })
         .collect()
 }
@@ -4920,13 +4695,13 @@ fn contextual(expr: &Expr) -> bool {
         || matches!(&strip_parens(expr).kind, ExprKind::Str(lit) if lit.plain().is_some())
 }
 
-/// The type of enum `decl` of package `pkg`, at `local` when it is a local one (§4.5).
+/// The type of enum `decl` of package `pkg`, at `local` when it is a local one (§4.4).
 fn enum_type(pkg: &str, decl: &ast::Decl, local: Option<(FileId, usize)>) -> Type {
     let DeclValue::Enum(e) = &decl.value else {
         unreachable!("only an enum declaration has an enum type");
     };
     Type::Enum(Arc::new(EnumType {
-        name: Some((pkg.to_string(), decl.name.ident.name.clone())),
+        name: Some((pkg.to_string(), decl.name.name.clone())),
         local,
         members: e.members.iter().map(|m| m.name.name.clone()).collect(),
     }))

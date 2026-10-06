@@ -97,7 +97,7 @@ pub enum Type {
         pkg: String,
         /// The struct's name: `Repo`.
         name: String,
-        /// For a local one (§4.5), its file and the start of its name, so two of one
+        /// For a local one (§4.4), its file and the start of its name, so two of one
         /// name are two types.
         local: Option<(FileId, usize)>,
     },
@@ -343,7 +343,7 @@ impl fmt::Display for ErrorOf {
 pub struct EnumType {
     /// A user enum's package and name; `None` for afkd's or a plugin's set of words.
     pub name: Option<(String, String)>,
-    /// For a local one (§4.5), its file and the start of its name, so two of one name
+    /// For a local one (§4.4), its file and the start of its name, so two of one name
     /// are two types.
     pub local: Option<(FileId, usize)>,
     /// The members, in declaration order.

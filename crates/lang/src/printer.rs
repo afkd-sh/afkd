@@ -6,8 +6,8 @@
 //! over the document IR of `doc`), and checks the result before handing it back:
 //! - **Layout.** Two-space indent; at most one blank line in a row, none at the start
 //!   or end of a block; one blank line between top-level declarations of different
-//!   kinds (a constant, a struct, a proc, each definition kind, a template `for`, the
-//!   `daemon` block), the author's otherwise. One blank line around each code slot in a
+//!   kinds (a constant, a struct, a proc, each definition kind, the `daemon` block),
+//!   the author's otherwise. One blank line around each code slot in a
 //!   settings body, between two slots and between a slot and a setting; the author's,
 //!   capped at one, between settings. The imports come first, packages then plugins,
 //!   each sorted, then one blank line; a comment before an import travels with it, but

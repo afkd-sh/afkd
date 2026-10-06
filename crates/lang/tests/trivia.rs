@@ -238,13 +238,6 @@ p :: proc() {
 q :: proc() {
   // nothing yet
 }
-for r in [\"a\"] {
-  hooks[r] :: 1
-  // more per repo
-}
-for r in [\"a\"] {
-  // nothing per repo
-}
 // the end of the file
 // é🦀
 ";
@@ -255,8 +248,6 @@ end {"open :: sandbox {"} <- "// none yet" blank=0
 end {"Repo :: struct {"} <- "// more fields to come" blank=0
 end {"p :: proc() {"} <- "// done" blank=0
 end {"q :: proc() {"} <- "// nothing yet" blank=0
-end {"for r in [\"a\"] {"} <- "// more per repo" blank=0
-end {"for r in [\"a\"] {"} <- "// nothing per repo" blank=0
 end <file> <- "// the end of the file" blank=0
 end <file> <- "// é🦀" blank=0
 "#,
@@ -622,7 +613,6 @@ fn lits_in_expr(e: &Expr, out: &mut Vec<StrLit>) {
 fn lits_in_item(item: &Item, out: &mut Vec<StrLit>) {
     match item {
         Item::Decl(decl) => lits_in_decl(decl, out),
-        Item::For(tfor) => tfor.items.iter().for_each(|i| lits_in_item(i, out)),
         Item::Daemon(daemon) => lits_in_body(&daemon.body, out),
     }
 }

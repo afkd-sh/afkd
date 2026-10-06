@@ -8,8 +8,8 @@
 //! the file's own if nothing else fits, so a broken file loses none either.
 
 use crate::ast::{
-    Block, Body, Comment, Decl, DeclName, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter,
-    ForStmt, IfStmt, Item, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
+    Block, Body, Comment, Decl, DeclValue, Else, Expr, ExprKind, File, ForHead, ForIter, ForStmt,
+    IfStmt, Item, ParallelBody, Setting, SettingValue, Stmt, StmtKind, Trivia,
 };
 use crate::diag::Span;
 use crate::lexer::{Token, TokenKind};
@@ -73,14 +73,6 @@ impl<'t> Tree<'t> {
     fn item(&mut self, item: &'t mut Item) {
         match item {
             Item::Decl(decl) => self.decl(decl),
-            Item::For(tfor) => {
-                self.node(tfor.span, &mut tfor.trivia);
-                self.head(&mut tfor.head);
-                for item in &mut tfor.items {
-                    self.item(item);
-                }
-                self.end(tfor.span, &mut tfor.end);
-            }
             Item::Daemon(daemon) => {
                 self.node(daemon.span, &mut daemon.trivia);
                 self.body(&mut daemon.body);
@@ -90,15 +82,12 @@ impl<'t> Tree<'t> {
 
     fn decl(&mut self, decl: &'t mut Decl) {
         self.node(decl.span, &mut decl.trivia);
-        self.decl_parts(&mut decl.name, &mut decl.value);
+        self.decl_parts(&mut decl.value);
     }
 
     /// A declaration's parts, without the declaration itself: a local one's statement
-    /// is the node, at the same span (lang-v2 §4.5).
-    fn decl_parts(&mut self, name: &'t mut DeclName, value: &'t mut DeclValue) {
-        if let Some(index) = &mut name.index {
-            self.expr(index);
-        }
+    /// is the node, at the same span (lang-v2 §4.4).
+    fn decl_parts(&mut self, value: &'t mut DeclValue) {
         match value {
             DeclValue::Const(value) => self.expr(value),
             DeclValue::Def(def) => {
@@ -199,7 +188,7 @@ impl<'t> Tree<'t> {
             }
             StmtKind::Block(block) => self.block(block),
             StmtKind::Expr(value) => self.expr(value),
-            StmtKind::Decl(decl) => self.decl_parts(&mut decl.name, &mut decl.value),
+            StmtKind::Decl(decl) => self.decl_parts(&mut decl.value),
             // A string's `#{…}`s hold no recorded comment.
             StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
         }

@@ -401,9 +401,9 @@ fn cases() -> Vec<Case> {
             "go :: proc(a: agent) {\n}\n",
         ),
         main_case(
-            "parser/daemon_in_template_for",
-            "holds only declarations",
-            "for k in [\"a\"] {\n  daemon {\n  }\n}\n",
+            "parser/top_level_for",
+            "runs only inside a proc or a slot",
+            "REPOS :: { blog: \"/srv/blog\", \"日本\": \"/srv/日本\" }\n\nfor repo, dir in REPOS {\n  hooks[repo] :: queue\n}\n",
         ),
         main_case(
             "parser/daemon_in_a_proc",
@@ -817,24 +817,9 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/kanban", Provider), ("@acme/kanban", Provider)]),
         main_case(
-            "resolve/struct_in_template_for",
-            "a struct is declared at the top level",
-            "for k in [\"a\"] {\n  Repo :: struct { url: string }\n}\n",
-        ),
-        main_case(
             "resolve/enum_member_twice",
             "member \"staging\" is declared twice",
             "Target :: enum {\n  staging,\n  production,\n  staging,\n}\n",
-        ),
-        main_case(
-            "resolve/indexed_outside_for",
-            "an indexed name is declared only inside",
-            "PORTS[\"api\"] :: 8080\n",
-        ),
-        main_case(
-            "resolve/unindexed_in_template_for",
-            "declares only indexed names",
-            "for k in [\"a\"] {\n  site :: queue\n}\n",
         ),
         case(
             "resolve/declared_twice",
@@ -917,11 +902,6 @@ fn cases() -> Vec<Case> {
                 (D, "import \"shared\"\n\nX :: shared.REPOO\n"),
                 ("shared/q.afkd", "REPO :: 1\n"),
             ],
-        ),
-        main_case(
-            "resolve/unknown_expansion",
-            "has no expansion",
-            "for k in [\"blog\", \"api\"] {\n  sites[k] :: queue\n}\nX :: sites.blgo\n",
         ),
         case(
             "resolve/package_as_a_value",
@@ -1027,11 +1007,6 @@ fn cases() -> Vec<Case> {
             "go :: proc() {\n  lane :: queue\n}\n",
         ),
         main_case(
-            "resolve/local_indexed_name",
-            "an indexed name is declared only in a top-level template for",
-            "go :: proc() {\n  for k in [\"a\"] {\n    HOOKS[k] :: 1\n  }\n}\n",
-        ),
-        main_case(
             "resolve/local_declared_twice_in_a_block",
             "is declared twice in this block",
             "go :: proc() {\n  TRIES :: 3\n  TRIES :: 4\n}\n",
@@ -1072,51 +1047,16 @@ fn cases() -> Vec<Case> {
             "is not lower_snake",
             "Go :: proc() {\n}\n",
         ),
-        // --- Constants and templates --------------------------------------------------
+        // --- Constants ---------------------------------------------------------------
         main_case(
             "consts/cycle",
             "constant cycle",
             "ROOT :: \"#{HOME}/リポ\"\nHOME :: ROOT\n",
         ),
         main_case(
-            "consts/template_index_not_a_string_or_int",
-            "must be a string or an int",
-            "for r in [ [ \"blog\" ] ] { lanes[r] :: queue }\n",
-        ),
-        main_case(
-            "consts/range_binds_one_name",
-            "a range binds one name",
-            "for i, j in 0..<3 { lanes[i] :: queue }\n",
-        ),
-        main_case(
-            "consts/template_iterates_too_many",
-            "iterates at most 10000 items",
-            "for i in 0..<20000 { lanes[i] :: queue }\n",
-        ),
-        main_case(
-            "consts/template_iterates_a_non_constant",
-            "iterates a value known at load",
-            "for x in 3 { lanes[x] :: queue }\n",
-        ),
-        main_case(
-            "consts/expansion_declared_twice",
-            "is declared twice",
-            "for r in [ \"日本\", \"日本\" ] { lanes[r] :: queue }\n",
-        ),
-        main_case(
-            "consts/expansions_differ_only_in_case",
-            "differ only in case",
-            "for r in [ \"Blog\", \"blog\" ] { lanes[r] :: queue }\n",
-        ),
-        main_case(
             "consts/not_known_at_load",
             "a constant must be known at load",
             "STAMP :: sh(\"date\")\n",
-        ),
-        main_case(
-            "consts/template_index_not_known_at_load",
-            "must be known at load",
-            "for r in [ \"blog\" ] { lanes[len(r)] :: queue }\n",
         ),
         main_case(
             "consts/index_out_of_range",
@@ -1564,11 +1504,6 @@ fn cases() -> Vec<Case> {
             "import \"core:webhook\"\ngo :: proc() {\n  secret := webhook.secret\n}\n",
         ),
         main_case(
-            "check/template_index_type",
-            "the index of ROOTS[…] must be a string, an int or an enum value",
-            "for r in [ \"blog\" ] { ROOTS[r] :: \"/srv/#{r}\" }\n\ngo :: proc() {\n  root := ROOTS[[ 1 ]]\n}\n",
-        ),
-        main_case(
             "check/cannot_index",
             "cannot index an int",
             "go :: proc(n: int) {\n  x := n[0]\n}\n",
@@ -1954,11 +1889,6 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
         ),
         main_case(
-            "settings/name_of_a_copy",
-            "takes a name reserved for a copy",
-            "import \"core\"; import \"core:schedule\"\nfor key in [ \"x\", \"x.0\" ] {\n  hooks[key] :: service(manual) {\n    instances 2\n    on_run(run: core.Run) {\n      $ make\n    }\n  }\n}\n",
-        ),
-        main_case(
             "settings/plugin_without_a_manifest",
             "has no proto 2 manifest",
             "import \"@acme/legacy\"\n",
@@ -2155,7 +2085,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 303;
+const SITES: usize = 290;
 
 #[test]
 fn the_catalogue_covers_every_site() {

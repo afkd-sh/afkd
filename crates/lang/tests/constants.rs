@@ -249,12 +249,6 @@ SELF  :: SELF
 A     :: B + 1
 B     :: A + 1
 LATER :: A
-for r in [ URLS.a ] {
-  URLS[r] :: "https://#{r}"
-}
-for r in [ "a" ] {
-  LOOP[r] :: LOOP.a
-}
 "##,
         ),
         ("apps/a.afkd", "\nimport \"shared\"\nA :: shared.B\n"),
@@ -276,14 +270,6 @@ daemon.afkd:5:1: error: constant cycle: A -> B -> A
 A     :: B + 1
 ^
   hint: a constant cannot depend on itself
-daemon.afkd:8:1: error: constant cycle: for r (daemon.afkd:8) -> for r (daemon.afkd:8)
-for r in [ URLS.a ] {
-^^^^^^^^^^^^^^^^^^^
-  hint: a constant cannot depend on itself
-daemon.afkd:12:3: error: constant cycle: LOOP.a -> LOOP.a
-  LOOP[r] :: LOOP.a
-  ^^^^^^^
-  hint: a constant cannot depend on itself
 apps/a.afkd:3:1: error: constant cycle: apps.A -> shared.B -> apps.A
 A :: shared.B
 ^
@@ -301,9 +287,6 @@ import "@test/kanban"
 
 builder :: agent(claude) { }
 gate :: proc() { }
-for r in [ "blog" ] {
-  hooks[r] :: queue
-}
 CALL  :: len([ 1 ])
 SEND  :: builder <- "x"
 SELF  :: self
@@ -312,8 +295,6 @@ PROC  :: gate
 FN    :: sh
 FS    :: fs.read_file
 VALUE :: kanban.me
-GROUP :: hooks
-HOOK  :: hooks.blog
 LIST  :: [ "a", builder ]
 "##,
     )]);
@@ -322,47 +303,39 @@ LIST  :: [ "a", builder ]
         dir.path(),
         &installed,
         &[],
-        r#"daemon.afkd:9:10: error: a constant must be known at load: a call is not
+        r#"daemon.afkd:6:10: error: a constant must be known at load: a call is not
 CALL  :: len([ 1 ])
          ^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:10:10: error: a constant must be known at load: an agent send is not
+daemon.afkd:7:10: error: a constant must be known at load: an agent send is not
 SEND  :: builder <- "x"
          ^^^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:11:10: error: self is valid only in a service's own slots
+daemon.afkd:8:10: error: self is valid only in a service's own slots
 SELF  :: self
          ^^^^
   hint: name the service instead
-daemon.afkd:12:10: error: a constant must be known at load: agent "builder" is not
+daemon.afkd:9:10: error: a constant must be known at load: agent "builder" is not
 DEF   :: builder
          ^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:13:10: error: a constant must be known at load: proc "gate" is not
+daemon.afkd:10:10: error: a constant must be known at load: proc "gate" is not
 PROC  :: gate
          ^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:14:10: error: a constant must be known at load: prelude function "sh" is not
+daemon.afkd:11:10: error: a constant must be known at load: prelude function "sh" is not
 FN    :: sh
          ^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:15:10: error: a constant must be known at load: fs.read_file is not
+daemon.afkd:12:10: error: a constant must be known at load: fs.read_file is not
 FS    :: fs.read_file
          ^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:16:10: error: a constant must be known at load: plugin value kanban.me is not
+daemon.afkd:13:10: error: a constant must be known at load: plugin value kanban.me is not
 VALUE :: kanban.me
          ^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:17:10: error: a constant must be known at load: template hooks is not
-GROUP :: hooks
-         ^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:18:10: error: a constant must be known at load: queue "hooks.blog" is not
-HOOK  :: hooks.blog
-         ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:19:17: error: a constant must be known at load: agent "builder" is not
+daemon.afkd:14:17: error: a constant must be known at load: agent "builder" is not
 LIST  :: [ "a", builder ]
                 ^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
@@ -484,23 +457,25 @@ KEY   :: SITES.shop ?? "x"
 "#,
     );
 
-    // A computed key reads `nil` when it is missing, in a template's body too.
+    // A computed key reads `nil` when it is missing.
     let dir = config_dir(&[(
         "daemon.afkd",
         r##"
 
 SITES :: { blog: "/srv/日本 blog" }
-
-for name in [ "blog", "shop" ] {
-  DIRS[name] :: SITES[name] ?? "/srv/none"
-}
+BLOG  :: "blog"
+SHOP  :: "shop"
+HERE  :: SITES[BLOG] ?? "/srv/none"
+NONE  :: SITES[SHOP] ?? "/srv/none"
 "##,
     )]);
     assert_check(dir.path(), &[], &[], "");
     assert_text(
         &evaluated(dir.path(), &[], &[], "main"),
-        r#"DIRS[blog] [DIRS.blog] (name = "blog") = "/srv/日本 blog"
-DIRS[shop] [DIRS.shop] (name = "shop") = "/srv/none"
+        r#"BLOG [BLOG] = "blog"
+HERE [HERE] = "/srv/日本 blog"
+NONE [NONE] = "/srv/none"
+SHOP [SHOP] = "shop"
 SITES [SITES] = { blog: "/srv/日本 blog" }
 "#,
     );

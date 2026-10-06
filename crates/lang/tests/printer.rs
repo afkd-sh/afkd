@@ -361,11 +361,9 @@ builder :: agent(claude) { model MODEL }
 critic :: agent(claude) { model MODEL }
 
 fixer :: agent(codex) { model MODEL }
-for repo in REPOS {
-  hooks[repo] :: "#{repo}/hooks"
-  // one build per repo
-  build[repo] :: service(interval) { every 1h }
-}
+HOOKS :: "/srv/日本/hooks"
+// one build an hour
+build :: service(interval) { every 1h }
 "##;
     let after = r##"MODEL :: "opus"
 
@@ -374,12 +372,10 @@ critic :: agent(claude) { model MODEL }
 
 fixer :: agent(codex) { model MODEL }
 
-for repo in REPOS {
-  hooks[repo] :: "#{repo}/hooks"
+HOOKS :: "/srv/日本/hooks"
 
-  // one build per repo
-  build[repo] :: service(interval) { every 1h }
-}
+// one build an hour
+build :: service(interval) { every 1h }
 "##;
     assert_format_keeps_values(before, after);
 }
@@ -506,19 +502,15 @@ fn constants_align_their_double_colon() {
 REPO :: "/home/user/Projects/webshop"
 PNPM_STORE      ::      "/home/user/.pnpm-store"
 
-for repo in REPOS {
-  hooks[repo] :: "#{repo}/hooks"
-  LIMIT :: 3
-}
+HOOKS_DIR :: "#{REPO}/hooks"
+LIMIT :: 3
 "##;
     let after = r##"PROMPTS    :: "docs/agents"
 REPO       :: "/home/user/Projects/webshop"
 PNPM_STORE :: "/home/user/.pnpm-store"
 
-for repo in REPOS {
-  hooks[repo] :: "#{repo}/hooks"
-  LIMIT       :: 3
-}
+HOOKS_DIR :: "#{REPO}/hooks"
+LIMIT     :: 3
 "##;
     assert_format_keeps_values(before, after);
 }
@@ -527,7 +519,7 @@ for repo in REPOS {
 fn local_definitions_print_as_top_level_ones() {
     // Comments before, after and inside a local agent's body stay put; consecutive local
     // constants align their `::`; a local proc's `sh(…)` is a `$` line and its block
-    // breaks; a block holding only a constant may stay on one line (§4.5).
+    // breaks; a block holding only a constant may stay on one line (§4.4).
     let before = r##"import "vendor:claude"
 
 review :: proc(diff: string) -> bool {

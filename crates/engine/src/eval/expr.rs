@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::env::VarError;
 
 use afkd_lang::ast::BinaryOp;
-use afkd_lang::ir::{no_expansion, Arg, Callee, Expr, Part};
+use afkd_lang::ir::{Arg, Callee, Expr, Part};
 use afkd_lang::Value;
 
 use super::frame::{missing_key, not_passed, out_of_range, Frame};
@@ -35,37 +35,6 @@ impl Evaluator<'_, '_> {
             Expr::SelfRef => self_ref(ctx)
                 .ok_or_else(|| frame.fault("self is not available outside a service run"))?,
             Expr::Def(def) => Val::Def(def.clone()),
-            Expr::Group(items) => {
-                let mut entries = BTreeMap::new();
-                for (key, item) in items {
-                    let value = self.eval(frame, item, ctx)?;
-                    entries.insert(key.clone(), value);
-                }
-                Val::Map(entries)
-            }
-            // §4.4: an expansion is never `nil`, unlike a map's key.
-            Expr::Expansion { name, group, index } => {
-                let group = self.eval(frame, group, ctx)?;
-                let key = match self.eval(frame, index, ctx)? {
-                    Val::Str(key) => key,
-                    Val::Int(key) => key.to_string(),
-                    other => {
-                        return Err(frame
-                            .fault(format!("{name} cannot be indexed by {}", other.describe())))
-                    }
-                };
-                match group {
-                    Val::Map(mut entries) => match entries.remove(&key) {
-                        Some(value) => value,
-                        None => return Err(frame.fault(no_expansion(name, &key))),
-                    },
-                    other => {
-                        return Err(
-                            frame.fault(format!("{} is not a templated name", other.describe()))
-                        )
-                    }
-                }
-            }
             Expr::List(items) => {
                 let mut values = Vec::with_capacity(items.len());
                 for item in items {

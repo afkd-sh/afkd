@@ -22,7 +22,6 @@ use afkd_lang::types;
 use afkd_lang::{
     lex, load, parse, parse_settings, resolve, CheckOptions, InstalledPlugin, LoadOptions,
     PluginShape, Program, ResolveOptions, Resolved, Segment, SourceFile, Span, Token, TokenKind,
-    TopName,
 };
 use tempfile::TempDir;
 
@@ -206,12 +205,6 @@ fn dump_file(file: &File, out: &mut String) {
 fn dump_item(item: &Item, depth: usize, out: &mut String) {
     match item {
         Item::Decl(decl) => dump_decl(decl, depth, out),
-        Item::For(tfor) => {
-            line(out, depth, &head(&tfor.head));
-            for item in &tfor.items {
-                dump_item(item, depth + 1, out);
-            }
-        }
         Item::Daemon(daemon) => {
             line(out, depth, "daemon");
             dump_settings(&daemon.body, depth + 1, out);
@@ -220,10 +213,7 @@ fn dump_item(item: &Item, depth: usize, out: &mut String) {
 }
 
 fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
-    let name = match &decl.name.index {
-        Some(index) => format!("{}[{}]", decl.name.ident.name, expr(index)),
-        None => decl.name.ident.name.clone(),
-    };
+    let name = &decl.name.name;
     match &decl.value {
         DeclValue::Const(value) => line(out, depth, &format!("{name} :: {}", expr(value))),
         DeclValue::Def(def) => {
@@ -593,7 +583,7 @@ pub(crate) fn v2_files(dir: &Path, out: &mut Vec<PathBuf>) {
 pub(crate) enum Held {
     /// A node's own.
     Node,
-    /// The `end` of a file, body, block, struct or template `for`: its closing `}`.
+    /// The `end` of a file, body, block or struct: its closing `}`.
     End,
 }
 
@@ -750,14 +740,6 @@ fn hold_item<'a>(item: &'a Item, out: &mut Vec<Holder<'a>>) {
             hold(out, decl.span, Held::Node, &decl.trivia);
             hold_decl(decl, out);
         }
-        Item::For(tfor) => {
-            hold(out, tfor.span, Held::Node, &tfor.trivia);
-            hold_head(&tfor.head, out);
-            for item in &tfor.items {
-                hold_item(item, out);
-            }
-            hold(out, tfor.span, Held::End, &tfor.end);
-        }
         Item::Daemon(daemon) => {
             hold(out, daemon.span, Held::Node, &daemon.trivia);
             hold_body(&daemon.body, out);
@@ -767,9 +749,6 @@ fn hold_item<'a>(item: &'a Item, out: &mut Vec<Holder<'a>>) {
 
 /// A declaration's parts; a local one's statement holds its trivia.
 fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
-    if let Some(index) = &decl.name.index {
-        hold_expr(index, out);
-    }
     match &decl.value {
         DeclValue::Const(value) => hold_expr(value, out),
         DeclValue::Def(def) => {
@@ -1318,8 +1297,7 @@ pub(crate) fn assert_text(actual: &str, expected: &str) {
 }
 
 /// Each top-level name of package `pkg` with its identity and value, one per line:
-/// `NAME [identity] = value`, an expansion as `name[key] [identity] = value` with its
-/// bindings, and `-` for no value.
+/// `NAME [identity] = value`, and `-` for no value.
 pub(crate) fn values(resolved: &Resolved, pkg: &str) -> String {
     let show = |value: &Option<afkd_lang::Value>| {
         value
@@ -1327,27 +1305,13 @@ pub(crate) fn values(resolved: &Resolved, pkg: &str) -> String {
             .map_or_else(|| "-".to_string(), ToString::to_string)
     };
     let mut out = String::new();
-    for (name, top) in &resolved.packages[pkg].names {
-        match top {
-            TopName::Decl(decl) => {
-                out += &format!("{name} [{}] = {}\n", decl.identity, show(&decl.value));
-            }
-            TopName::Group(expansions) => {
-                for (key, decl) in expansions {
-                    let binds: Vec<String> = decl
-                        .bindings
-                        .iter()
-                        .map(|(bind, value)| format!("{bind} = {value}"))
-                        .collect();
-                    out += &format!(
-                        "{name}[{key}] [{}] ({}) = {}\n",
-                        decl.identity,
-                        binds.join(", "),
-                        show(&decl.value)
-                    );
-                }
-            }
-        }
+    for (name, decl) in &resolved.packages[pkg].names {
+        out += &format!(
+            "{name} [{}] = {}
+",
+            decl.identity,
+            show(&decl.value)
+        );
     }
     out
 }

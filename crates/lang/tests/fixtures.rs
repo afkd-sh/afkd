@@ -46,7 +46,7 @@ fn outline(parsed: &Parsed) -> Vec<String> {
                     None => def.kind.as_str().to_string(),
                 },
             };
-            format!("{} {kind}", decl.name.ident.name)
+            format!("{} {kind}", decl.name.name)
         })
         .collect()
 }
@@ -126,7 +126,7 @@ fn the_complete_example_parses_clean() {
         .items
         .iter()
         .find_map(|item| match item {
-            Item::Decl(decl) if decl.name.ident.name == "develop" => Some(decl),
+            Item::Decl(decl) if decl.name.name == "develop" => Some(decl),
             _ => None,
         })
         .unwrap();
@@ -188,7 +188,7 @@ fn the_complete_example_parses_clean() {
         .items
         .iter()
         .find_map(|item| match item {
-            Item::Decl(decl) if decl.name.ident.name == "gate" => Some(decl),
+            Item::Decl(decl) if decl.name.name == "gate" => Some(decl),
             _ => None,
         })
         .unwrap();
@@ -215,7 +215,7 @@ fn the_complete_example_parses_clean() {
         .items
         .iter()
         .find_map(|item| match item {
-            Item::Decl(decl) if decl.name.ident.name == "Verdict" => Some(&decl.value),
+            Item::Decl(decl) if decl.name.name == "Verdict" => Some(&decl.value),
             _ => None,
         })
         .unwrap();
@@ -310,7 +310,7 @@ fn the_before_and_after_example_parses_clean() {
             .items
             .iter()
             .find_map(|item| match item {
-                Item::Decl(decl) if decl.name.ident.name == name => Some(&decl.value),
+                Item::Decl(decl) if decl.name.name == name => Some(&decl.value),
                 _ => None,
             })
             .unwrap()

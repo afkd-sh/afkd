@@ -75,14 +75,6 @@ Verdict :: enum {
 }
 gate   :: proc(target: Target) -> Verdict { return .ok }
 task   :: proc(run: core.Run, pr: kanban.Pull_Request) { }
-for repo, hook in repos {
-  hooks[repo] :: service(webhook) {
-    secret hook
-  }
-  for i in 0..<2 {
-    copy[i] :: queue
-  }
-}
 daemon {
   runs_dir "/srv/afkd/runs"
   password none
@@ -117,11 +109,6 @@ Verdict :: enum { ok, no }
 gate :: proc(target: Target) -> Verdict
   return .ok
 task :: proc(run: core.Run, pr: kanban.Pull_Request)
-for repo, hook in repos
-  hooks[repo] :: service(webhook)
-    secret hook
-  for i in 0..<2
-    copy[i] :: queue
 daemon
   runs_dir "/srv/afkd/runs"
   password none
@@ -305,40 +292,28 @@ t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card]
 #[test]
 fn code_slot_or_body_after_an_index() {
     // `key { IDENT [ … ] … }` looks past the `]`: a call, send, field or assignment
-    // through the index is a code block, as in the slots of a service stamped out by a
-    // template `for` (§4.4) written without their parentheses, which the checker
-    // reports ...
-    let src = r##"for repo, dir in repos {
-  build[repo] :: proc() {
-    $ make
-  }
-  reviewer[repo] :: agent(claude) { model "opus" }
-  ci[repo] :: service(interval) {
-    every 1h
-    on_run { build[repo]() }
-    on_done { reviewer[repo] <- "review #{dir}" }
-    on_start { hooks[repo].run() }
-    on_stop { counts[repo] += 1 }
-  }
+    // through the index is a code block, as in slots written without their
+    // parentheses, which the checker reports ...
+    let src = r##"ci :: service(interval) {
+  every 1h
+  on_run { builds[REPO]() }
+  on_done { reviewers[REPO] <- "review #{DIRS["日本"]}" }
+  on_start { hooks[REPO].run() }
+  on_stop { counts[REPO] += 1 }
 }
 "##;
     assert_tree(
         src,
-        r##"for repo, dir in repos
-  build[repo] :: proc()
-    $ make
-  reviewer[repo] :: agent(claude)
-    model "opus"
-  ci[repo] :: service(interval)
-    every 1h
-    on_run {code}
-      build[repo]()
-    on_done {code}
-      (reviewer[repo] <- "review #{dir}")
-    on_start {code}
-      hooks[repo].run()
-    on_stop {code}
-      counts[repo] += 1
+        r##"ci :: service(interval)
+  every 1h
+  on_run {code}
+    builds[REPO]()
+  on_done {code}
+    (reviewers[REPO] <- "review #{DIRS["日本"]}")
+  on_start {code}
+    hooks[REPO].run()
+  on_stop {code}
+    counts[REPO] += 1
 "##,
     );
     // ... while a list followed by the end of the setting, a new line or a binary

@@ -4715,15 +4715,14 @@ fn no_v2_file_is_spelled_conf() {
     assert!(!is_package_line("# package main is a comment"));
     assert!(!is_package_line("packages 3"));
     assert!(is_v2_decl_line("REPO :: 1"));
-    assert!(is_v2_decl_line("  dev[n] :: x"));
     assert!(!is_v2_decl_line("listen [::]:80;"));
     assert!(!is_v2_decl_line("service a {"));
     assert!(!is_v2_decl_line("service A::B {"));
     assert!(!is_v2_decl_line("# x :: y"));
 }
 
-/// Whether `line` opens a v2 declaration, `name ::` or `name[…] ::`, which v1 never
-/// writes: its `A::B` names sit inside `service A::B {`.
+/// Whether `line` opens a v2 declaration, `name ::`, which v1 never writes: its `A::B`
+/// names sit inside `service A::B {`.
 fn is_v2_decl_line(line: &str) -> bool {
     let line = line.trim_start();
     if !line.starts_with(|c: char| c.is_alphabetic() || c == '_') {
@@ -4732,14 +4731,7 @@ fn is_v2_decl_line(line: &str) -> bool {
     let name_end = line
         .find(|c: char| !(c.is_alphanumeric() || c == '_'))
         .unwrap_or(line.len());
-    let mut rest = &line[name_end..];
-    if let Some(index) = rest.strip_prefix('[') {
-        let Some(close) = index.find(']') else {
-            return false;
-        };
-        rest = &index[close + 1..];
-    }
-    rest.trim_start().starts_with("::")
+    line[name_end..].trim_start().starts_with("::")
 }
 
 /// Whether `line` is a v2 `package` declaration: the word `package`, then a name.

@@ -108,14 +108,6 @@ PORT :: 8080
   hint: write `key value`
 "#,
     );
-    assert_diagnostics(
-        "hooks[repo] :: 1\n",
-        r#"top.afkd:1:1: error: a settings file declares nothing
-hooks[repo] :: 1
-^^^^^
-  hint: write `key value`
-"#,
-    );
 }
 
 #[test]

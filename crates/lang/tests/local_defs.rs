@@ -1,11 +1,11 @@
-//! Local `::` definitions (lang-v2 §4.5): constants, structs, enums, agents, sandboxes
+//! Local `::` definitions (lang-v2 §4.4): constants, structs, enums, agents, sandboxes
 //! and procs declared inside a proc's or slot's block, scoped to it, checked at load as
 //! a top-level one is, and hoisted by the IR builder under `<owner>::<name>`.
 
 mod support;
 
 use afkd_lang::ast::DefKind;
-use afkd_lang::ir::{Callee, DefRef, Expr, Iter, Program, SettingValue, Settings, StmtKind};
+use afkd_lang::ir::{Callee, DefRef, Expr, Iter, Program, SettingValue, StmtKind};
 use afkd_lang::Value;
 use support::{assert_typecheck, build_ir, config_dir, provider};
 
@@ -82,15 +82,6 @@ fn sends(stmts: &[afkd_lang::ir::Stmt]) -> Vec<String> {
         }
     }
     out
-}
-
-/// The statements of code slot `key` of `settings`.
-#[track_caller]
-fn slot<'s>(settings: &'s Settings, key: &str) -> &'s [afkd_lang::ir::Stmt] {
-    match settings.get(key) {
-        Some(SettingValue::Code(code)) => &code.body.stmts,
-        other => panic!("{key} is not a code slot: {other:?}"),
-    }
 }
 
 #[test]
@@ -306,9 +297,6 @@ deploy :: proc() {
   lane :: queue
   nightly :: service(interval) { every 1h }
   daemon { listen "127.0.0.1:7070" }
-  for k in [ "blog", "日本" ] {
-    HOOKS[k] :: 1
-  }
   $ echo after
 }
 
@@ -336,7 +324,7 @@ site :: service(interval) {
   daemon { listen "127.0.0.1:7070" }
   ^^^^^^
   hint: move it to the top level of a file of package main: the daemon finds its block only there
-apps/kinds.afkd:20:5: error: the daemon block is declared at the top level, not inside a proc or slot
+apps/kinds.afkd:17:5: error: the daemon block is declared at the top level, not inside a proc or slot
     daemon {
     ^^^^^^
   hint: move it to the top level of a file of package main: the daemon finds its block only there
@@ -348,15 +336,11 @@ apps/kinds.afkd:5:3: error: a service is declared at the top level, not inside a
   nightly :: service(interval) { every 1h }
   ^^^^^^^
   hint: move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there
-apps/kinds.afkd:8:5: error: an indexed name is declared only in a top-level template for
-    HOOKS[k] :: 1
-    ^^^^^^^^
-  hint: move the for and its declarations to the top level of the file
-apps/kinds.afkd:16:5: error: a queue is declared at the top level, not inside a proc or slot
+apps/kinds.afkd:13:5: error: a queue is declared at the top level, not inside a proc or slot
     jobs :: queue { slots 2 }
     ^^^^
   hint: move "jobs" to the top level of the file: the daemon finds services, queues and the daemon block only there
-apps/kinds.afkd:17:5: error: a service is declared at the top level, not inside a proc or slot
+apps/kinds.afkd:14:5: error: a service is declared at the top level, not inside a proc or slot
     watcher :: service(interval) {
     ^^^^^^^
   hint: move "watcher" to the top level of the file: the daemon finds services, queues and the daemon block only there
@@ -625,74 +609,6 @@ apps/types.afkd:10:19: error: Pair has no field "a"
   hint: its fields are b
 "##,
     );
-}
-
-#[test]
-fn templated_owners_expand_their_local_definitions() {
-    let program = ir_of(
-        r##"import "core"; import "core:schedule"; import "vendor:claude"
-
-SITES :: { blog: "Blog — 日本", shop: "Shop" }
-
-for name, title in SITES {
-  hooks[name] :: service(interval) {
-    every 1h
-    on_run(run: core.Run) {
-      URL :: "https://#{name}.example"
-      scout :: agent(claude) {
-        model "sonnet"
-        allow "WebFetch(domain:#{name}.example)"
-      }
-      scout <- "check #{URL} for #{title}"
-    }
-  }
-}
-"##,
-    );
-    let agents: Vec<(&str, &SettingValue)> = program
-        .agents
-        .iter()
-        .map(|a| (a.origin.identity.as_str(), a.settings.get("allow").unwrap()))
-        .collect();
-    let allow = |site: &str| {
-        SettingValue::Value(Value::List(vec![Value::Str(format!(
-            "WebFetch(domain:{site}.example)"
-        ))]))
-    };
-    assert_eq!(
-        agents,
-        [
-            ("hooks.blog::scout", &allow("blog")),
-            ("hooks.shop::scout", &allow("shop")),
-        ]
-    );
-    for (service, site, title) in [
-        (&program.services[0], "blog", "Blog — 日本"),
-        (&program.services[1], "shop", "Shop"),
-    ] {
-        let [send] = slot(&service.settings, "on_run") else {
-            panic!("one statement");
-        };
-        let StmtKind::Expr(Expr::Send { agent: to, prompt }) = &send.kind else {
-            panic!("a send: {send:?}");
-        };
-        assert_eq!(**to, agent(&format!("hooks.{site}::scout")));
-        let Expr::Str(parts) = &**prompt else {
-            panic!("an interpolated prompt: {prompt:?}");
-        };
-        let folded: Vec<String> = parts
-            .iter()
-            .map(|part| match part {
-                afkd_lang::ir::Part::Text(text) => text.clone(),
-                afkd_lang::ir::Part::Interp(Expr::Value(Value::Str(text))) => text.clone(),
-                other => panic!("folded at load: {other:?}"),
-            })
-            .collect();
-        assert_eq!(
-            folded.concat(),
-            format!("check https://{site}.example for {title}")
-        );
-    }
 }
 
 #[test]

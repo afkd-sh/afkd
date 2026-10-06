@@ -226,42 +226,13 @@ fn interpolations<'a>(text: &'a str, line: usize, offset: usize, tokens: &mut Ve
     }
 }
 
-/// The index of the token that closes the bracket opened at `open`, if any.
-fn closing_bracket(tokens: &[Token<'_>], open: usize) -> Option<usize> {
-    let mut depth = 0;
-    for (index, token) in tokens.iter().enumerate().skip(open) {
-        match token.text {
-            "[" => depth += 1,
-            "]" => {
-                depth -= 1;
-                if depth == 0 {
-                    return Some(index);
-                }
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
 /// Every top-level name `tokens` declare, with the line it is first declared on: a
-/// flush-left `name ::`, or a templated `name[…] ::` at any indent, since a template's
-/// declarations sit inside its `for` (lang-v2 §4, §4.4).
+/// flush-left `name ::` (lang-v2 §4).
 fn declarations<'a>(tokens: &[Token<'a>]) -> BTreeMap<&'a str, usize> {
     let mut declared = BTreeMap::new();
     for (index, token) in tokens.iter().enumerate() {
-        if !token.is_ident() {
-            continue;
-        }
         let next = tokens.get(index + 1).map(|t| t.text);
-        let declares = match next {
-            Some("::") => token.column == 0,
-            Some("[") => closing_bracket(tokens, index + 1)
-                .and_then(|close| tokens.get(close + 1))
-                .is_some_and(|after| after.text == "::"),
-            _ => false,
-        };
-        if declares {
+        if token.is_ident() && token.column == 0 && next == Some("::") {
             declared.entry(token.text).or_insert(token.line);
         }
     }
@@ -366,8 +337,8 @@ pub fn frame_definitions(block: &str) -> String {
     let declared = declarations(&tokens);
     let bound = bound_names(&tokens);
     let text = |index: usize| tokens.get(index).map_or("", |t| t.text);
-    // A plain name: a qualified or indexed one (`shared.develop`, `hooks[name]`) is
-    // defined where its package or template is.
+    // A plain name: a qualified one (`shared.develop`) is defined where its package is,
+    // and an indexed one (`SITES[name]`) reads a map.
     let plain = |index: usize| {
         tokens.get(index).is_some_and(Token::is_ident) && !matches!(text(index + 1), "." | "[")
     };

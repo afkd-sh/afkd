@@ -1,6 +1,6 @@
 //! The IR of a checked program (lang-v2 §4-§17, §19.1): settings shaped by their schema
-//! and evaluated at load, code with every name resolved, templates expanded, and a
-//! program with any error giving its errors instead.
+//! and evaluated at load, code with every name resolved, and a program with any error
+//! giving its errors instead.
 
 mod support;
 
@@ -194,55 +194,6 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
         jail.get("network"),
         Some(&SettingValue::Word("loopback".into()))
     );
-}
-
-#[test]
-fn a_templated_service_expands_in_key_order_with_its_binding_folded() {
-    let program = ir_of(
-        r#"import "core"; import "core:webhook"
-
-REPOS :: { blog: "/srv/blog", api: "/srv/api" }
-
-for repo, dir in REPOS {
-  hooks[repo] :: service(webhook) {
-    secret "hook-#{repo}-secret-long-enough-to-pass-the-length-check"
-    listen "127.0.0.1:9000"
-    work_dir dir
-    on_run(run: core.Run, request: webhook.Request) {
-      $ deploy #{repo} → 本番
-    }
-  }
-}
-"#,
-        &[],
-    );
-    let identities: Vec<&str> = program
-        .services
-        .iter()
-        .map(|s| s.origin.identity.as_str())
-        .collect();
-    assert_eq!(identities, ["hooks.api", "hooks.blog"]);
-    let api = service(&program, "hooks.api");
-    assert_eq!(
-        api.get("secret"),
-        Some(&SettingValue::Value(text(
-            "hook-api-secret-long-enough-to-pass-the-length-check"
-        )))
-    );
-    assert_eq!(
-        api.get("work_dir"),
-        Some(&SettingValue::Value(text("/srv/api")))
-    );
-    // The binding is a value in code too, the `$` line's text kept as written.
-    assert_eq!(
-        slot(api, "on_run")[0].kind,
-        StmtKind::Shell(vec![
-            Part::Text("deploy ".into()),
-            Part::Interp(Expr::Value(text("api"))),
-            Part::Text(" → 本番".into()),
-        ])
-    );
-    assert_eq!(program.services[0].kind, Kind::Builtin("webhook".into()));
 }
 
 #[test]

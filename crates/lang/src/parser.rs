@@ -63,7 +63,7 @@
 //!   needs a shape no v2 code has, a word right before a name or value, so a local
 //!   named `while` keeps working.
 //! - **Nesting** deeper than [`MAX_DEPTH`] levels of brackets, blocks, bodies,
-//!   template `for`s, `else if`s and operator chains is one error, so neither the
+//!   `else if`s and operator chains is one error, so neither the
 //!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
 //! - **Settings files** (`top.afkd`, `plugins/@scope/name.afkd`; §16.4, §17.2) go
 //!   through [`parse_settings`], which reads top-level `key value` lines as a body
@@ -77,11 +77,11 @@
 //!   inside of an unterminated `#{`.
 
 use crate::ast::{
-    Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclName, DeclValue, DefKind, Definition,
-    Else, EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter,
-    ForStmt, Ident, IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, ParallelBody,
-    Param, Proc, QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit,
-    StrPart, StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
+    Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind, Definition, Else,
+    EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter, ForStmt,
+    Ident, IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, ParallelBody, Param, Proc,
+    QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
+    StructDecl, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Span};
@@ -730,15 +730,9 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// Whether the identifier here starts a declaration: `name ::` or `name[…] ::`.
+    /// Whether the identifier here starts a declaration: `name ::`.
     fn at_decl(&self) -> bool {
-        match self.nth(1) {
-            TokenKind::ColonColon => true,
-            TokenKind::LBracket => {
-                self.after_brackets(self.index(1)) == Some(&TokenKind::ColonColon)
-            }
-            _ => false,
-        }
+        self.nth(1) == &TokenKind::ColonColon
     }
 
     /// A `package` line, which no file has: its directory names its package (§2.1).
@@ -828,10 +822,10 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// A declaration, template `for` or `daemon` block.
+    /// A declaration or `daemon` block.
     fn item(&mut self) -> PResult<Item> {
         match self.peek_kind() {
-            TokenKind::Kw(Keyword::For) => self.template_for().map(Item::For),
+            TokenKind::Kw(Keyword::For) => Err(self.top_level_for()),
             TokenKind::Ident(word) if word == "daemon" && self.nth(1) == &TokenKind::LBrace => {
                 let start = self.bump().span.start;
                 let body = self.body()?;
@@ -862,19 +856,11 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `name :: value` or `name[index] :: value`.
+    /// `name :: value`.
     fn decl(&mut self) -> PResult<Decl> {
-        let ident = self.ident("a declaration")?;
-        let index = self
-            .eat(&TokenKind::LBracket)
-            .map(|open| self.bracketed(open, &TokenKind::RBracket, "[", "]"));
-        let name = DeclName {
-            span: self.since(ident.span.start),
-            ident,
-            index,
-        };
+        let name = self.ident("a declaration")?;
         if self.eat(&TokenKind::ColonColon).is_none() {
-            let written = &self.src[name.span.start..name.span.end];
+            let written = &name.name;
             let what = format!("`::` after `{written}`");
             if matches!(self.peek_kind(), TokenKind::Eq | TokenKind::ColonEq) {
                 let hint = format!("a top-level name is declared with `::`: {written} :: …");
@@ -883,7 +869,7 @@ impl<'s> Parser<'s> {
             return Err(self.expected(&what));
         }
         let value = match self.peek_kind() {
-            TokenKind::Kw(Keyword::Proc) => DeclValue::Proc(self.proc(&name.ident.name)?),
+            TokenKind::Kw(Keyword::Proc) => DeclValue::Proc(self.proc(&name.name)?),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
             TokenKind::Ident(word) => match self.def_kind(word) {
@@ -1229,38 +1215,6 @@ impl<'s> Parser<'s> {
             };
         }
         Ok(ty)
-    }
-
-    /// A top-level `for` whose body holds only declarations (§4.4).
-    fn template_for(&mut self) -> PResult<TemplateFor> {
-        self.enter()?;
-        let tfor = self.template_for_inner();
-        self.leave();
-        tfor
-    }
-
-    fn template_for_inner(&mut self) -> PResult<TemplateFor> {
-        let start = self.peek().span.start;
-        let head = self.for_head()?;
-        let open = self.expect(&TokenKind::LBrace, "`{`")?;
-        let items = self.braced(open, "declarations", |p| match p.peek_kind() {
-            TokenKind::Ident(word) if word == "daemon" && p.nth(1) == &TokenKind::LBrace => {
-                let span = p.peek().span;
-                p.diags.push(
-                    Diagnostic::error(span, "a template `for` holds only declarations")
-                        .hint("move the `daemon` block out of the `for`"),
-                );
-                Err(Bail)
-            }
-            _ => p.item(),
-        });
-        Ok(TemplateFor {
-            head,
-            items,
-            span: self.since(start),
-            trivia: Trivia::NONE,
-            end: Trivia::NONE,
-        })
     }
 
     /// `for binds in expr` or `for binds in lo..<hi`.
@@ -2070,6 +2024,18 @@ impl<'s> Parser<'s> {
         self.foreign_keyword(
             keyword,
             format!("a constant is declared with `::`: write `{constant} :: {value}`"),
+        );
+        Bail
+    }
+
+    /// A `for` at the top level, at the keyword: a `for` loops only in a proc's or a
+    /// slot's block (§4). The caller's resync drops it with its braced body.
+    fn top_level_for(&mut self) -> Bail {
+        let span = self.peek().span;
+        self.diags.push(
+            Diagnostic::error(span, "a `for` runs only inside a proc or a slot").hint(
+                "write each definition out, and put the part they repeat in a proc they call",
+            ),
         );
         Bail
     }

@@ -17,8 +17,6 @@
 //!   [`SettingValue::Word`], never a string, so `password none` and `password "none"`
 //!   stay apart as §17.1 needs. In code an enum value, `.top` or `Target.staging`, is its
 //!   member's name as a string (§5.2): the checker keeps enums and strings apart.
-//! - **Templates are expanded.** Each expansion of a templated definition or proc is one
-//!   item, its bindings folded into its values, in key order, named by its identity.
 //! - **Parentheses are gone**, and lines are 1-based, from the start of what they mark.
 //! - **`_ = v` is [`StmtKind::Discard`]**, and a destructuring's `_` is `None`: `_` is
 //!   never a local.
@@ -79,7 +77,7 @@ pub struct Daemon {
 /// Where a definition or proc was declared, and what it is called.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Origin {
-    /// Its qualified identity (§3.6): `roadmap`, `afkd.develop`, `hooks.blog`.
+    /// Its qualified identity (§3.6): `roadmap`, `afkd.develop`.
     pub identity: String,
     /// Its package.
     pub package: String,
@@ -424,7 +422,7 @@ pub enum ParallelBody {
 /// An expression, every name in it resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
-    /// A value known at load: a literal, a constant, a template binding, `env.NAME`.
+    /// A value known at load: a literal, a constant, `env.NAME`.
     /// [`Value::Nil`] is `nil`, written or an `env.NAME` that is not set on the left of
     /// `??` (§5.7).
     Value(Value),
@@ -432,21 +430,8 @@ pub enum Expr {
     Local(String),
     /// `self`, the running service (§8.4).
     SelfRef,
-    /// A definition, by identity: an expansion of a templated one, and a service's
-    /// instance copy `develop.1`, included.
+    /// A definition, by identity: a service's instance copy `develop.1` included.
     Def(DefRef),
-    /// A templated name read whole, each expansion by key (§4.4).
-    Group(Vec<(String, Expr)>),
-    /// `name[index]`, a templated name's expansion picked when evaluated (§4.4): unlike
-    /// a map read it is never `nil`, and a key no expansion has fails the run.
-    Expansion {
-        /// The templated name, as written.
-        name: String,
-        /// Its expansions, read whole.
-        group: Box<Expr>,
-        /// The key: a string, an int or an enum value.
-        index: Box<Expr>,
-    },
     /// A plugin's member read as a value: `kanban.me`.
     PluginValue {
         /// The plugin's install name.
@@ -559,10 +544,4 @@ pub struct DefRef {
     pub kind: DefKind,
     /// Its qualified identity.
     pub identity: String,
-}
-
-/// Templated name `name` read with `key`, a key none of its expansions has (§4.4): in
-/// the resolver's words, for the builder and the evaluator alike.
-pub fn no_expansion(name: &str, key: &str) -> String {
-    format!("{name} has no expansion \"{key}\"")
 }

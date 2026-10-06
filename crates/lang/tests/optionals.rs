@@ -441,17 +441,14 @@ daemon.afkd:19:8: error: cannot apply - to int?
 
 #[test]
 fn constant_reads_stay_plain() {
-    // A literal key path off a constant or a template binding is a plain `V`, its keys
+    // A literal key path off a constant is a plain `V`, its keys
     // checked at load by the IR builder (`ir.rs`); a computed key, a parenthesized root
     // and a map literal are read at run time, so they are `V?`.
     assert_main(
         r##"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
 KEY :: "blog"
-
-for site, cfg in SITES {
-  DIRS[site] :: cfg.dir
-}
+DIR :: SITES.blog.dir
 
 need :: proc(s: string) {
   $ echo #{s}
@@ -460,70 +457,31 @@ need :: proc(s: string) {
 reads :: proc(name: string) {
   need(SITES.blog.dir)
   need(SITES["web-ui"].dir)
-  need(DIRS.blog)
+  need(DIR)
   need(SITES[name].dir)
   need(SITES[KEY].dir)
   need((SITES).blog.dir)
   need({ a: "1" }.a)
 }
 "##,
-        r##"daemon.afkd:17:8: error: cannot read .dir of a map[string]?, which may be nil
+        r#"daemon.afkd:14:8: error: cannot read .dir of a map[string]?, which may be nil
   need(SITES[name].dir)
        ^^^^^^^^^^^^^^^
   hint: copy it into a local and check that: x := SITES[name], then if x != nil { … }
-daemon.afkd:18:8: error: cannot read .dir of a map[string]?, which may be nil
+daemon.afkd:15:8: error: cannot read .dir of a map[string]?, which may be nil
   need(SITES[KEY].dir)
        ^^^^^^^^^^^^^^
   hint: copy it into a local and check that: x := SITES[KEY], then if x != nil { … }
-daemon.afkd:19:8: error: cannot read .dir of a map[string]?, which may be nil
+daemon.afkd:16:8: error: cannot read .dir of a map[string]?, which may be nil
   need((SITES).blog.dir)
        ^^^^^^^^^^^^^^^^
   hint: copy it into a local and check that: x := (SITES).blog, then if x != nil { … }
-daemon.afkd:20:8: error: expected string, found string?
+daemon.afkd:17:8: error: expected string, found string?
   need({ a: "1" }.a)
        ^^^^^^^^^^^^
-  note: parameter s of need is declared here (daemon.afkd:9)
+  note: parameter s of need is declared here (daemon.afkd:6)
   hint: { a: "1" }.a may be nil: give a fallback with { a: "1" }.a ?? …, or copy it into a local and check that: x := { a: "1" }.a, then if x != nil { … }
-"##,
-    );
-}
-
-#[test]
-fn a_templated_name_read_is_never_nil() {
-    // `DIRS[name]` picks an expansion at run time and fails the run when none has the
-    // key (the engine's `a_templated_name_picked_at_run_time_is_never_nil`), so it is the
-    // plain item, never a `V?`: it fits a `string`, and a nil check or `??` on it is
-    // refused.
-    assert_main(
-        r##"
-SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
-
-for site, cfg in SITES {
-  DIRS[site] :: cfg.dir
-}
-
-need :: proc(s: string) {
-  $ echo #{s}
-}
-
-reads :: proc(name: string) {
-  need(DIRS[name])
-  dir := DIRS[name]
-  if dir == nil {
-    return
-  }
-  need(DIRS[name] ?? "/srv/ウェブ")
-}
-"##,
-        r##"daemon.afkd:15:6: error: dir is a string, which is never nil
-  if dir == nil {
-     ^^^^^^^^^^
-  hint: only a T? may be nil, and a string always holds a value: drop the comparison
-daemon.afkd:18:8: error: the left side of ?? is never nil
-  need(DIRS[name] ?? "/srv/ウェブ")
-       ^^^^^^^^^^
-  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
-"##,
+"#,
     );
 }
 

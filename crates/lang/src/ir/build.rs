@@ -2,15 +2,14 @@
 //! error in, and gives it back as an owned [`ir::Program`](super::Program).
 //!
 //! The walk follows the checker's order: packages by name, each package's files in load
-//! order, items in source order, and a template `for`'s declarations once per expansion
-//! in key order. Each setting is shaped by its key's schema, the schema the checker
-//! checked it against; code is built with the same name resolution as the checker's
-//! (§3.5), read off the resolver's finished tables.
+//! order, items in source order. Each setting is shaped by its key's schema, the schema
+//! the checker checked it against; code is built with the same name resolution as the
+//! checker's (§3.5), read off the resolver's finished tables.
 //!
 //! Decisions the spec leaves to the builder:
-//! - **A setting is evaluated at load**, as §19.1 has it: literals, constants, template
-//!   bindings, `env.*`, operators, interpolation, lists, maps, and a constant map's
-//!   fields and a list's items. What cannot be (an overflow, a division by zero, an
+//! - **A setting is evaluated at load**, as §19.1 has it: literals, constants, `env.*`,
+//!   operators, interpolation, lists, maps, and a constant map's fields and a list's
+//!   items. What cannot be (an overflow, a division by zero, an
 //!   index out of range) is an error here, in the constant evaluator's words: the
 //!   checker skips a value it cannot know, and the evaluator only judges constants. A
 //!   missing key the checker typed `V?`, and an unset `env[name]`, are `nil` (§5.7).
@@ -30,19 +29,16 @@
 //! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
 //!   the string `staging`, in code and in a setting alike, as the constant evaluator has
 //!   them.
-//! - **A templated name** read in code is its expansion when the index is known at load,
-//!   and an [`Expr::Expansion`] picked at run time otherwise, so a key no expansion has
-//!   fails the run, not the load (the checker does not judge it there either), and the
-//!   read is the plain item the checker typed, never `nil`.
 //! - **Every installed companion is an item** (§16.1), whether or not a file configures
 //!   it: installing one is what runs it, so one with no file is there with no settings.
-//! - **Local definitions are hoisted** (§4.5): a local agent, sandbox or proc is an
+//! - **Local definitions are hoisted** (§4.4): a local agent, sandbox or proc is an
 //!   item like a top-level one, under the hidden identity `<owner>::<name>`, the owner
 //!   being the top-level declaration whose code holds it (`review::critic`,
-//!   `hooks.blog::scout`) or, inside a local proc, that proc (`review::helper::critic`).
+//!   `shared.develop::scout`) or, inside a local proc, that proc
+//!   (`review::helper::critic`).
 //!   An identity already taken, by a same-named local of a sibling block or another
-//!   slot, gets `#2`, `#3`, … in build order. A local constant is its value for the
-//!   owner's expansion, and a declaration statement builds no statement.
+//!   slot, gets `#2`, `#3`, … in build order. A local constant is its value, and a
+//!   declaration statement builds no statement.
 //! - **A fault the checker should have caught** is an error too, never a panic: the
 //!   builder then returns every error it met, and no program.
 
@@ -51,9 +47,9 @@ use std::path::Path;
 use std::ptr;
 
 use super::{
-    no_expansion, Agent, Arg, Block, Callee, Code, Companion, Daemon, DefRef, Else, Expr, For, If,
-    Iter, Origin, ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting,
-    SettingValue, Settings, Stmt, StmtKind,
+    Agent, Arg, Block, Callee, Code, Companion, Daemon, DefRef, Else, Expr, For, If, Iter, Origin,
+    ParallelBody, Param, Part, Proc, Program, Queue, Sandbox, Service, Setting, SettingValue,
+    Settings, Stmt, StmtKind,
 };
 use crate::ast::{
     self, AssignOp, BinaryOp, DeclValue, DefKind, ExprKind, FieldInit, Item, Member, QName, StrLit,
@@ -64,9 +60,7 @@ use crate::consts::{self, apply_binary, apply_unary, OpFault, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
-use crate::resolve::{
-    flatten, identity, member_key, Declared, LocalDef, Resolved, Target, TopName,
-};
+use crate::resolve::{flatten, identity, member_key, Declared, LocalDef, Resolved, Target};
 use crate::schema::{self, listed_scratch, Schema, ValueType};
 use crate::stdlib;
 
@@ -94,10 +88,7 @@ pub fn build<'p>(
         .packages
         .values()
         .flat_map(|package| package.names.values())
-        .flat_map(|name| match name {
-            TopName::Decl(declared) => vec![declared.identity.clone()],
-            TopName::Group(expansions) => expansions.values().map(|d| d.identity.clone()).collect(),
-        })
+        .map(|declared| declared.identity.clone())
         .collect();
     let mut builder = Builder {
         program,
@@ -131,29 +122,24 @@ struct Builder<'a> {
     opts: &'a CheckOptions<'a>,
     diags: Vec<FileDiagnostic>,
     out: Program,
-    /// Every identity given out: the top level's, and each hoisted one's (§4.5).
+    /// Every identity given out: the top level's, and each hoisted one's (§4.4).
     taken: HashSet<String>,
 }
 
-/// Where the builder is: the file and its package, the enclosing template `for`s'
-/// bindings, the locals, parameters and loop variables in scope, and the local
-/// definitions hoisted so far. §7.2 forbids shadowing, so a name is a local or not
-/// wherever it is looked up.
+/// Where the builder is: the file and its package, the locals, parameters and loop
+/// variables in scope, and the local definitions hoisted so far. §7.2 forbids shadowing,
+/// so a name is a local or not wherever it is looked up.
 struct Cx<'b> {
     file: FileId,
     /// The file's path, as the loader read it.
     path: &'b Path,
     pkg: &'b str,
-    binds: &'b [(String, Value)],
     locals: Vec<String>,
-    /// The identity of the top-level declaration being built, whose expansion a local
-    /// constant's value is read for; empty in the `daemon` block.
-    owner: &'b str,
     /// What a local definition's hidden identity starts with: the owner's, or a hoisted
     /// local proc's.
     parent: String,
     /// The hidden identity of each local agent, sandbox and proc in scope, by where its
-    /// name starts (§4.5).
+    /// name starts (§4.4).
     hoisted: Vec<(usize, String)>,
 }
 
@@ -163,18 +149,10 @@ impl Cx<'_> {
         self.locals.iter().any(|local| local == name)
     }
 
-    /// Template binding `name`'s value.
-    fn bind(&self, name: &str) -> Option<&Value> {
-        self.binds
-            .iter()
-            .find(|(bind, _)| bind == name)
-            .map(|(_, value)| value)
-    }
-
-    /// Whether `name` is looked up in the package, its imports and std: not `_`, a local
-    /// or a binding.
+    /// Whether `name` is looked up in the package, its imports and std: not `_` or a
+    /// local.
     fn is_top(&self, name: &str) -> bool {
-        name != "_" && !self.is_local(name) && self.bind(name).is_none()
+        name != "_" && !self.is_local(name)
     }
 
     /// Ends the scope that began when `mark` locals were in scope.
@@ -184,7 +162,7 @@ impl Cx<'_> {
 
     /// The hidden identity of local definition `decl`, when it is hoisted.
     fn hoisted(&self, decl: &ast::Decl) -> Option<&str> {
-        let at = decl.name.ident.span.start;
+        let at = decl.name.span.start;
         self.hoisted
             .iter()
             .rev()
@@ -193,15 +171,13 @@ impl Cx<'_> {
     }
 
     /// A context for a local definition hoisted out of this one's code: no locals, the
-    /// same bindings, owner and hoisted definitions, and `parent` for its own.
+    /// same hoisted definitions, and `parent` for its own.
     fn hoist(&self, parent: String) -> Cx<'_> {
         Cx {
             file: self.file,
             path: self.path,
             pkg: self.pkg,
-            binds: self.binds,
             locals: Vec::new(),
-            owner: self.owner,
             parent,
             hoisted: self.hoisted.clone(),
         }
@@ -269,13 +245,12 @@ impl<'a> Builder<'a> {
     fn item(&mut self, pkg: &str, file: &LoadedFile, item: &ast::Item) {
         match item {
             Item::Decl(decl) => {
-                for declared in self.expansions(pkg, decl) {
-                    self.decl(pkg, file, decl, declared);
-                }
-            }
-            Item::For(tfor) => {
-                for item in &tfor.items {
-                    self.item(pkg, file, item);
+                let resolved = self.resolved;
+                match resolved.packages[pkg].names.get(&decl.name.name) {
+                    Some(declared) if ptr::eq(declared.decl, decl) => {
+                        self.decl(pkg, file, decl, declared);
+                    }
+                    _ => {}
                 }
             }
             Item::Daemon(daemon) => {
@@ -283,9 +258,7 @@ impl<'a> Builder<'a> {
                     file: file.id,
                     path: &file.path,
                     pkg,
-                    binds: &[],
                     locals: Vec::new(),
-                    owner: "",
                     parent: String::new(),
                     hoisted: Vec::new(),
                 };
@@ -339,27 +312,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// `decl` as the resolver declared it: once, or once per expansion in key order.
-    fn expansions(&self, pkg: &str, decl: &ast::Decl) -> Vec<&'a Declared<'a>> {
-        let resolved = self.resolved;
-        match resolved.packages[pkg].names.get(&decl.name.ident.name) {
-            Some(TopName::Decl(declared)) if ptr::eq(declared.decl, decl) => vec![declared],
-            Some(TopName::Group(expansions)) => expansions
-                .values()
-                .filter(|declared| ptr::eq(declared.decl, decl))
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
     fn decl(&mut self, pkg: &str, file: &LoadedFile, decl: &ast::Decl, declared: &Declared) {
         let mut cx = Cx {
             file: file.id,
             path: &file.path,
             pkg,
-            binds: &declared.bindings,
             locals: Vec::new(),
-            owner: &declared.identity,
             parent: declared.identity.clone(),
             hoisted: Vec::new(),
         };
@@ -367,7 +325,7 @@ impl<'a> Builder<'a> {
             identity: declared.identity.clone(),
             package: pkg.to_string(),
             file: file.path.clone(),
-            line: self.line(file.id, decl.name.ident.span),
+            line: self.line(file.id, decl.name.span),
         };
         match &decl.value {
             DeclValue::Const(_) | DeclValue::Struct(_) | DeclValue::Enum(_) => {}
@@ -753,7 +711,7 @@ impl<'a> Builder<'a> {
             }
         }
         ok.then(|| Value::Struct {
-            name: identity(pkg, &decl.name.ident.name),
+            name: identity(pkg, &decl.name.name),
             fields: values,
         })
     }
@@ -865,31 +823,6 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            // A templated name's expansion is never `nil`: a missing one is an error.
-            Expr::Expansion { name, group, index } => {
-                let group = self.settle(file, span, *group)?;
-                let key = match self.settle(file, span, *index)? {
-                    Value::Str(key) => key,
-                    Value::Int(key) => key.to_string(),
-                    _ => {
-                        self.not_known(file, span);
-                        return None;
-                    }
-                };
-                match group {
-                    Value::Map(mut entries) => match entries.remove(&key) {
-                        Some(value) => value,
-                        None => {
-                            self.fault(file, span, no_expansion(&name, &key));
-                            return None;
-                        }
-                    },
-                    _ => {
-                        self.not_known(file, span);
-                        return None;
-                    }
-                }
-            }
             // `env[name]` is a `string?`: unset is `nil`.
             Expr::EnvIndex(name) => match self.settle(file, span, *name)? {
                 Value::Str(name) => self.env(&name).map_or(Value::Nil, Value::Str),
@@ -944,7 +877,7 @@ impl<'a> Builder<'a> {
         Block { stmts }
     }
 
-    /// Hoists `block`'s local agents, sandboxes and procs (§4.5): each is named first,
+    /// Hoists `block`'s local agents, sandboxes and procs (§4.4): each is named first,
     /// so any of them may name another, then built as a top-level one is.
     fn hoist(&mut self, cx: &mut Cx<'_>, block: &ast::Block) {
         let resolved = self.resolved;
@@ -959,7 +892,7 @@ impl<'a> Builder<'a> {
             .filter(|decl| matches!(decl.value, DeclValue::Def(_) | DeclValue::Proc(_)))
             .collect();
         for decl in &decls {
-            let base = format!("{}::{}", cx.parent, decl.name.ident.name);
+            let base = format!("{}::{}", cx.parent, decl.name.name);
             let mut identity = base.clone();
             let mut n = 1;
             while self.taken.contains(&identity) {
@@ -967,7 +900,7 @@ impl<'a> Builder<'a> {
                 identity = format!("{base}#{n}");
             }
             self.taken.insert(identity.clone());
-            cx.hoisted.push((decl.name.ident.span.start, identity));
+            cx.hoisted.push((decl.name.span.start, identity));
         }
         for decl in decls {
             let identity = cx.hoisted(decl).unwrap_or_default().to_string();
@@ -975,7 +908,7 @@ impl<'a> Builder<'a> {
                 identity: identity.clone(),
                 package: cx.pkg.to_string(),
                 file: cx.path.to_path_buf(),
-                line: self.line(cx.file, decl.name.ident.span),
+                line: self.line(cx.file, decl.name.span),
             };
             let mut inner = cx.hoist(identity);
             match &decl.value {
@@ -1183,9 +1116,6 @@ impl<'a> Builder<'a> {
         if cx.is_local(name) {
             return Expr::Local(name.to_string());
         }
-        if let Some(value) = cx.bind(name) {
-            return Expr::Value(value.clone());
-        }
         let resolved = self.resolved;
         match self.lookup(cx.file, name, span) {
             Some(Target::Decl { decl, .. }) if resolved.local(cx.file, decl).is_some() => {
@@ -1193,10 +1123,9 @@ impl<'a> Builder<'a> {
                 self.local(cx, span, local)
             }
             Some(Target::Decl { pkg, .. }) => match resolved.packages[pkg].names.get(name) {
-                Some(TopName::Decl(declared)) => self.declared(cx.file, span, declared),
-                _ => self.not_a_value(cx.file, span),
+                Some(declared) => self.declared(cx.file, span, declared),
+                None => self.not_a_value(cx.file, span),
             },
-            Some(Target::Group { pkg, base }) => self.group(cx.file, span, pkg, base),
             _ => self.not_a_value(cx.file, span),
         }
     }
@@ -1235,12 +1164,12 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// What local definition `local` (§4.5), read as the text at `span`, is as a value:
-    /// a constant's value for the owner's expansion, or a hoisted definition.
+    /// What local definition `local` (§4.4), read as the text at `span`, is as a value:
+    /// a constant's value, or a hoisted definition.
     fn local(&mut self, cx: &Cx<'_>, span: Span, local: &LocalDef) -> Expr {
         let decl = local.decl;
         match &decl.value {
-            DeclValue::Const(_) => match local.values.get(cx.owner) {
+            DeclValue::Const(_) => match &local.value {
                 Some(value) => Expr::Value(value.clone()),
                 None => {
                     self.not_known(cx.file, span);
@@ -1267,46 +1196,14 @@ impl<'a> Builder<'a> {
         }
     }
 
-    /// Templated name `base` of `pkg`, read whole at `span`: a map of its constants'
-    /// values, or its expansions by key.
-    fn group(&mut self, file: FileId, span: Span, pkg: &str, base: &str) -> Expr {
-        let resolved = self.resolved;
-        let Some(TopName::Group(expansions)) = resolved.packages[pkg].names.get(base) else {
-            return self.not_a_value(file, span);
-        };
-        let items: Vec<(String, Expr)> = expansions
-            .iter()
-            .map(|(key, declared)| (key.clone(), self.declared(file, span, declared)))
-            .collect();
-        let values: Option<BTreeMap<String, Value>> = items
-            .iter()
-            .map(|(key, item)| match item {
-                Expr::Value(value) => Some((key.clone(), value.clone())),
-                _ => None,
-            })
-            .collect();
-        match values {
-            Some(values) => Expr::Value(Value::Map(values)),
-            None => Expr::Group(items),
-        }
-    }
-
-    /// Expansion `key` of templated name `base` of `pkg`.
-    fn expansion(&self, pkg: &str, base: &str, key: &str) -> Option<&'a Declared<'a>> {
-        match self.resolved.packages.get(pkg)?.names.get(base)? {
-            TopName::Group(expansions) => expansions.get(key),
-            TopName::Decl(_) => None,
-        }
-    }
-
     /// The install name of plugin `name` as `file` imports it.
     fn install(&self, file: FileId, name: &str) -> String {
         self.resolved.files[&file].plugins[name].install.clone()
     }
 
-    /// A field chain, `a.b.c` (§6.5): its static part, a package's or template's
-    /// member, `env.NAME` or a plugin's member, then each field of the value, folded
-    /// while the chain is a literal key path off a constant.
+    /// A field chain, `a.b.c` (§6.5): its static part, a package's member, `env.NAME` or
+    /// a plugin's member, then each field of the value, folded while the chain is a
+    /// literal key path off a constant.
     fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Expr {
         let (root, members) = flatten(expr);
         let (file, span) = (cx.file, expr.span);
@@ -1317,27 +1214,12 @@ impl<'a> Builder<'a> {
                 Some(Target::Package(pkg)) => {
                     let key = member_key(first);
                     match resolved.packages[pkg].names.get(&key) {
-                        Some(TopName::Decl(declared)) if members.len() > 1 => {
+                        Some(declared) if members.len() > 1 => {
                             match enum_member(declared.decl, members[1].0) {
                                 Some(member) => (member, 2),
                                 None => (self.declared(file, span, declared), 1),
                             }
                         }
-                        Some(TopName::Decl(declared)) => (self.declared(file, span, declared), 1),
-                        Some(TopName::Group(_)) => match members.get(1) {
-                            Some(&(next, _)) => {
-                                match self.expansion(pkg, &key, &member_key(next)) {
-                                    Some(declared) => (self.declared(file, span, declared), 2),
-                                    None => (self.not_a_value(file, span), members.len()),
-                                }
-                            }
-                            None => (self.group(file, span, pkg, &key), 1),
-                        },
-                        None => (self.not_a_value(file, span), members.len()),
-                    }
-                }
-                Some(Target::Group { pkg, base }) => {
-                    match self.expansion(pkg, base, &member_key(first)) {
                         Some(declared) => (self.declared(file, span, declared), 1),
                         None => (self.not_a_value(file, span), members.len()),
                     }
@@ -1416,15 +1298,14 @@ impl<'a> Builder<'a> {
     }
 
     /// Whether `root`, the base of a chain or an index, is a literal key path off a
-    /// constant or a template binding (§5.7), whose reads are folded here and typed plain
-    /// by the checker.
+    /// constant (§5.7), whose reads are folded here and typed plain by the checker.
     fn constant_path(&self, cx: &Cx<'_>, root: &ast::Expr) -> bool {
         root.literal_path_root()
             .is_some_and(|(_, name)| name != "_" && !cx.is_local(name))
     }
 
-    /// `base[index]` (§6.5, §14.6): `env[name]`, a templated name's expansion, or a
-    /// list's, map's or service's item. A plain literal key off a constant path is folded.
+    /// `base[index]` (§6.5, §14.6): `env[name]`, or a list's, map's or service's item.
+    /// A plain literal key off a constant path is folded.
     fn index(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1434,28 +1315,8 @@ impl<'a> Builder<'a> {
     ) -> Expr {
         if let ExprKind::Name(name) = &base.kind {
             if cx.is_top(name) {
-                match self.lookup(cx.file, name, base.span) {
-                    Some(Target::Std("env")) => {
-                        return Expr::EnvIndex(Box::new(self.expr(cx, index, VALUE)));
-                    }
-                    Some(Target::Group { pkg, base: group }) => {
-                        let index = self.expr(cx, index, VALUE);
-                        let key = match &index {
-                            Expr::Value(Value::Str(key)) => Some(key.clone()),
-                            Expr::Value(Value::Int(key)) => Some(key.to_string()),
-                            _ => None,
-                        };
-                        if let Some(declared) = key.and_then(|key| self.expansion(pkg, group, &key))
-                        {
-                            return self.declared(cx.file, base.span, declared);
-                        }
-                        return Expr::Expansion {
-                            name: self.text(cx.file, base.span).to_string(),
-                            group: Box::new(self.group(cx.file, base.span, pkg, group)),
-                            index: Box::new(index),
-                        };
-                    }
-                    _ => {}
+                if let Some(Target::Std("env")) = self.lookup(cx.file, name, base.span) {
+                    return Expr::EnvIndex(Box::new(self.expr(cx, index, VALUE)));
                 }
             }
         }
@@ -1508,7 +1369,7 @@ impl<'a> Builder<'a> {
     }
 
     /// A callee named outright at `span`: a proc, a local one by its hidden identity
-    /// (§4.5), a prelude or std function, a plugin's action.
+    /// (§4.4), a prelude or std function, a plugin's action.
     fn static_callee(
         &self,
         cx: &Cx<'_>,
@@ -1535,22 +1396,9 @@ impl<'a> Builder<'a> {
                     name: f.name,
                 })
             }
-            (Target::Decl { pkg, .. }, []) => match resolved.packages[pkg].names.get(name)? {
-                TopName::Decl(declared) => proc(declared),
-                TopName::Group(_) => None,
-            },
-            (Target::Group { pkg, base }, [(member, _)]) => {
-                proc(self.expansion(pkg, base, &member_key(member))?)
-            }
-            (Target::Package(pkg), [(member, _), rest @ ..]) if rest.len() <= 1 => {
-                let key = member_key(member);
-                match (resolved.packages[pkg].names.get(&key)?, rest) {
-                    (TopName::Decl(declared), []) => proc(declared),
-                    (TopName::Group(_), [(next, _)]) => {
-                        proc(self.expansion(pkg, &key, &member_key(next))?)
-                    }
-                    _ => None,
-                }
+            (Target::Decl { pkg, .. }, []) => proc(resolved.packages[pkg].names.get(name)?),
+            (Target::Package(pkg), [(member, _)]) => {
+                proc(resolved.packages[pkg].names.get(&member_key(member))?)
             }
             (Target::Std(ns), [(Member::Name(member), _)]) => {
                 let f = stdlib::lookup(Some(ns), &member.name)?;

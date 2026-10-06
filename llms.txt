@@ -274,7 +274,7 @@ name that is not is an error whose hint spells it right:
 | Declared                                | Case          | Examples                              |
 |-----------------------------------------|---------------|---------------------------------------|
 | struct and enum types, handle types     | `Ada_Case`    | `Repo`, `Http_Request`                |
-| constants, templated ones included      | `UPPER_SNAKE` | `REPO`, `GIT_WRITES`                  |
+| constants                               | `UPPER_SNAKE` | `REPO`, `GIT_WRITES`                  |
 | everything else                         | `lower_snake` | `ship_task()`, `repo_jail :: sandbox` |
 
 Everything else is procs, definitions, parameters, locals, loop variables, struct fields,
@@ -398,8 +398,7 @@ it is the one spelling everywhere: a reference from another package (`shared.hea
 the CLI and the dashboard (`afkd start reports.nightly`), the dashboard's group (the
 package; `main` renders at the top level), the run directory
 (`runs/reports.nightly/<run id>/`) and the worktree branch
-(`afkd/run/reports.nightly/<token>`). A templated definition `hooks[blog]` is
-`hooks.blog`; an `instances` copy `develop.1`.
+(`afkd/run/reports.nightly/<token>`). An `instances` copy is `develop.1`.
 
 A two-package tree, one fence per file:
 
@@ -448,7 +447,6 @@ order-independent within a package, and unique across its files.
 | `name :: proc(params) -> T { … }`      | a proc                          | 8  |
 | `name :: service(kind) { … }`          | a service with its trigger kind | 12 |
 | `Name :: struct { … }`                 | a struct type                   | 6  |
-| `for k, v in CONST { name[k] :: … }`   | one definition per item         | 5  |
 
 `daemon { … }` is not a definition but a singleton block of `package main` (§16). The
 kind in parentheses is fixed at declaration and cannot be computed.
@@ -466,33 +464,6 @@ enum key takes a bare word (`effort high`); an unknown key is an error with a
 did-you-mean, and a repeated one an error naming both lines. The keys a schema names as
 code slots take a parameter list and a block, `on_run(run: core.Run) { … }`, and a map key
 takes a map literal: `env { GH_TOKEN: GH_TOKEN }`.
-
-**Templated definitions.** A top-level `for` over a constant declares definitions once per
-item, at load. Its body holds only declarations, each indexed by a string or an int;
-expansions must be unique. A reference reads the index as a field, `hooks.blog`, or
-computed, `hooks[name]`; iterating the template's name in code yields its definitions.
-
-```conf
-import "core"
-import "core:schedule"
-
-SITES :: {
-  blog: { dir: "/srv/blog", host: "blog.example.com" },
-  shop: { dir: "/srv/shop", host: "shop.example.com" },
-}
-
-for name, site in SITES {
-  deploy[name] :: service(interval) {
-    every 1h
-
-    work_dir site.dir
-
-    on_run(run: core.Run) {
-      $ rsync -a ./ #{site.host}:/var/www
-    }
-  }
-}
-```
 
 ---
 
@@ -1716,8 +1687,8 @@ strconv.parse_float(s: string) -> float?           s as a float, or nil when it 
   fails unless `force=true`; `fs.remove_dir` is `rmdir` unless `recursive=true`.
   `fs.write_file` creates or replaces a whole file, so a reader never sees half of it and
   a failed write keeps the old content; a missing parent is `no such directory`.
-- **`daemon.start/stop/restart/run`** take a service's name, `self` or a templated
-  expansion; a name addresses the service and every live copy, `self` never fans out.
+- **`daemon.start/stop/restart/run`** take a service's name or `self`; a name addresses
+  the service and every live copy, `self` never fans out.
   `wait` defaults to `true` for another service and `false` for `self`, the running
   service named explicitly and its family's base, where `wait=true` is an error. A
   `timeout` with nothing to wait on is an error. An action on `self` is **deferred**
