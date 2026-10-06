@@ -3,9 +3,9 @@
 //!
 //! A std function is *fallible* (§7.9) when it returns a `core.Process_Result` or a package's
 //! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
-//! type rather than kept here. One function, `fs.read`, hands its failure back as a second
-//! value instead (`error_value`); where one value is expected it gives its first, and a
-//! failure fails the run.
+//! type rather than kept here. One function, `fs.read_file`, hands its failure back as a
+//! second value instead (`error_value`); where one value is expected it gives its first, and
+//! a failure fails the run.
 //!
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
@@ -100,7 +100,7 @@ pub(crate) struct StdFn {
     params: &'static [StdParam],
     ret: Option<StdTy>,
     /// Hands its failure back as a second value, an `fs.Error?` that is `nil` on success
-    /// (§14.2's `fs.read`); where one value is expected the call gives its first and a
+    /// (§14.2's `fs.read_file`); where one value is expected the call gives its first and a
     /// failure fails the run (§7.9).
     pub(crate) error_value: bool,
 }
@@ -220,7 +220,7 @@ static FUNCTIONS: &[StdFn] = &[
         error_value: true,
         ..fun(
             Some("fs"),
-            "read",
+            "read_file",
             &[pos("path", StdTy::Str)],
             Some(StdTy::Str),
         )
@@ -370,8 +370,17 @@ static FUNCTIONS: &[StdFn] = &[
     ),
 ];
 
-/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`.
+/// Old spellings that still load, with a warning, as the function they were renamed to:
+/// `(namespace, old name, new name)`. Gone once `fs.read` is an error.
+const STAGED: &[(&str, &str, &str)] = &[("fs", "read", "read_file")];
+
+/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`; a staged
+/// old name finds the function it was renamed to.
 pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
+    let name = STAGED
+        .iter()
+        .find(|&&(staged_ns, old, _)| ns == Some(staged_ns) && name == old)
+        .map_or(name, |&(_, _, new)| new);
     FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
 }
 
@@ -457,8 +466,8 @@ mod tests {
     }
 
     #[test]
-    fn fs_read_alone_hands_back_its_error() {
-        let read = lookup(Some("fs"), "read").unwrap().signature();
+    fn fs_read_file_alone_hands_back_its_error() {
+        let read = lookup(Some("fs"), "read_file").unwrap().signature();
         let fs_error = Type::optional(Type::Error(ErrorOf::Fs));
         assert_eq!(read.rets, [Type::String, fs_error.clone()]);
         let remove_dir = lookup(Some("fs"), "remove_dir").unwrap().signature();
@@ -470,7 +479,10 @@ mod tests {
             .filter(|f| f.error_value)
             .map(|f| (f.ns, f.name))
             .collect();
-        assert_eq!(erring, [(Some("fs"), "read")]);
+        assert_eq!(erring, [(Some("fs"), "read_file")]);
+        assert_eq!(lookup(Some("fs"), "read").unwrap().name, "read_file");
+        assert!(lookup(None, "read").is_none());
+        assert!(!members("fs").contains(&"read"));
     }
 
     #[test]

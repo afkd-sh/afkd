@@ -7,8 +7,12 @@
 mod support;
 
 use afkd_lang::ir::{Callee, Expr, Kind, SettingValue, StmtKind};
-use afkd_lang::{check_top, needs_std_import, parse_settings, SettingsFile, SourceFile};
-use support::{assert_typecheck, build_ir, config_dir, env_of, provider, typecheck};
+use afkd_lang::{
+    calls_fs_read, check_top, needs_std_import, parse_settings, SettingsFile, SourceFile,
+};
+use support::{
+    assert_typecheck, build_ir, check_diagnostics, config_dir, env_of, provider, typecheck,
+};
 
 const EXAMPLE: &str = r##"import "core"
 import "core:fs"
@@ -18,7 +22,7 @@ nightly :: service(daily) {
   at [ "02:00" ]
 
   on_run(run: core.Run) {
-    notes := fs.read("#{run.scratch_dir}/notes.md")
+    notes := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
 }
@@ -59,7 +63,7 @@ daemon.afkd:4:15: warning: core is not imported in this file
   hint: add import "core" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 daemon.afkd:5:14: warning: fs is not imported in this file
-    notes := fs.read("#{run.scratch_dir}/notes.md")
+    notes := fs.read_file("#{run.scratch_dir}/notes.md")
              ^^
   hint: add import "core:fs" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
@@ -212,7 +216,7 @@ tidy :: service(daily) {
 
   on_run(run: core.Run) {
     fs.archive("#{run.scratch_dir}/ログ")
-    text, err := std_fs.read("#{run.scratch_dir}/notes.md")
+    text, err := std_fs.read_file("#{run.scratch_dir}/notes.md")
     if err != nil {
       fail "unreadable: #{err.message} (#{err.path})"
     }
@@ -478,8 +482,8 @@ deploy :: service(hook) {
 
 #[test]
 fn a_std_alias_reaches_the_same_function() {
-    // `std_fs.read` and `std_fs.Error` type as `fs.read` and `fs.Error` do; a typo is the
-    // std package's own no-member error, under the name the file wrote. `fs` itself is
+    // `std_fs.read_file` and `std_fs.Error` type as `fs.read_file` and `fs.Error` do; a typo
+    // is the std package's own no-member error, under the name the file wrote. `fs` itself is
     // unknown, and its hint names the import's `as` name, never `fs` again.
     let dir = config_dir(&[(
         "daemon.afkd",
@@ -487,7 +491,7 @@ fn a_std_alias_reaches_the_same_function() {
 import "core:fs" as std_fs
 
 load :: proc(path: string) -> (string, std_fs.Error?) {
-  text, err := std_fs.read(path)
+  text, err := std_fs.read_file(path)
   return text, err
 }
 
@@ -496,7 +500,7 @@ count :: proc(path: string) -> int {
   if err != nil {
     return 0
   }
-  return len(text) + std_fs.reed(path)
+  return len(text) + std_fs.reed_file(path)
 }
 
 made :: proc() -> int {
@@ -504,7 +508,7 @@ made :: proc() -> int {
 }
 
 notes :: proc() -> string {
-  text, _ := fs.read("ノート.md")
+  text, _ := fs.read_file("ノート.md")
   return text
 }
 
@@ -518,17 +522,17 @@ stopped :: proc() {
         &[],
         &[],
         r#"daemon.afkd:22:14: error: unknown name "fs"
-  text, _ := fs.read("ノート.md")
+  text, _ := fs.read_file("ノート.md")
              ^^
-  hint: this file imports "core:fs" as std_fs: write std_fs.read
+  hint: this file imports "core:fs" as std_fs: write std_fs.read_file
 daemon.afkd:27:3: error: unknown name "svc"
   svc.stop()
   ^^^
   hint: did you mean "std_daemon.stop()"?
-daemon.afkd:14:29: error: std namespace std_fs has no member "reed"
-  return len(text) + std_fs.reed(path)
-                            ^^^^
-  hint: did you mean "read"?
+daemon.afkd:14:29: error: std namespace std_fs has no member "reed_file"
+  return len(text) + std_fs.reed_file(path)
+                            ^^^^^^^^^
+  hint: did you mean "read_file"?
 daemon.afkd:18:10: error: expected int, found fs.Error?
   return std_fs.make_dir("キャッシュ")
          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -822,7 +826,7 @@ import "core:strconv"
 import "vendor:claude"
 
 budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
-  count := strconv.parse_int(fs.read("count.txt")) ?? 0
+  count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
   ratio := strconv.parse_float(reply.text) ?? 0.5
   if strconv.parse_int(input) == nil { fail "not a number: #{input}" }
   return count, ratio
@@ -994,4 +998,105 @@ fn a_staging_warning_is_what_the_repo_gate_reads() {
     let rendered = typecheck(dir.path(), &[], &[]);
     assert_eq!(rendered.matches(": warning: ").count(), 3, "{rendered}");
     assert!(!rendered.contains(": error: "), "{rendered}");
+}
+
+/// A nightly service that reads its notes with the old spelling `fs.read`, both where one
+/// value is expected and destructured, through the namespace `ns` that `imports` binds.
+fn reads_notes(imports: &str, ns: &str) -> String {
+    format!(
+        r##"import "core"; import "core:schedule"; import "vendor:claude"{imports}
+
+builder :: agent(claude)
+
+nightly :: service(daily) {{
+  at [ "02:00" ]
+
+  on_run(run: core.Run) {{
+    notes := {ns}.read("#{{run.scratch_dir}}/メモ — notes ✓.md")
+    text, err := {ns}.read("/srv/ノート/40 commit ✓.md")
+    builder <- {ns}.read("#{{run.scratch_dir}}/prompt.md")
+    $ echo #{{notes}} #{{text}} #{{err == nil}}
+  }}
+}}
+"##
+    )
+}
+
+#[test]
+fn fs_read_still_loads_as_fs_read_file() {
+    // `fs.read` was renamed `fs.read_file`: until the next change makes it an error, each call
+    // loads with a warning whose hint writes the new name under the file's own binding,
+    // `afkd fmt` leaves it as written, and it lowers to `fs.read_file` itself, so it runs
+    // exactly as the new spelling does.
+    let imported = config_dir(&[("daemon.afkd", &reads_notes("; import \"core:fs\"", "fs"))]);
+    assert_typecheck(
+        imported.path(),
+        &[],
+        &[],
+        r##"daemon.afkd:9:14: warning: fs.read is now fs.read_file
+    notes := fs.read("#{run.scratch_dir}/メモ — notes ✓.md")
+             ^^^^^^^
+  hint: write fs.read_file
+daemon.afkd:10:18: warning: fs.read is now fs.read_file
+    text, err := fs.read("/srv/ノート/40 commit ✓.md")
+                 ^^^^^^^
+  hint: write fs.read_file
+daemon.afkd:11:16: warning: fs.read is now fs.read_file
+    builder <- fs.read("#{run.scratch_dir}/prompt.md")
+               ^^^^^^^
+  hint: write fs.read_file
+"##,
+    );
+    let aliased = config_dir(&[(
+        "daemon.afkd",
+        &reads_notes("; import \"core:fs\" as std_fs", "std_fs"),
+    )]);
+    let rendered = typecheck(aliased.path(), &[], &[]);
+    assert_eq!(
+        rendered
+            .matches(": warning: fs.read is now fs.read_file\n")
+            .count(),
+        3,
+        "{rendered}"
+    );
+    assert_eq!(
+        rendered.matches("  hint: write std_fs.read_file\n").count(),
+        3,
+        "{rendered}"
+    );
+    assert!(!rendered.contains(": error: "), "{rendered}");
+
+    for dir in [&imported, &aliased] {
+        let found = check_diagnostics(dir.path());
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!(found.iter().all(calls_fs_read), "{found:?}");
+        assert!(!found.iter().any(needs_std_import), "{found:?}");
+
+        let src = std::fs::read_to_string(dir.path().join("daemon.afkd")).unwrap();
+        let formatted = afkd_lang::format(&src).expect("a staged spelling formats");
+        assert_eq!(formatted.matches(".read(").count(), 3, "{formatted}");
+        assert!(!formatted.contains("read_file"), "{formatted}");
+
+        let program = build_ir(dir.path(), &[], &[]).unwrap_or_else(|e| panic!("lowers:\n{e}"));
+        let Some(SettingValue::Code(code)) = program.services[0].settings.get("on_run") else {
+            panic!("on_run is a code slot");
+        };
+        let reads: Vec<_> = code
+            .body
+            .stmts
+            .iter()
+            .filter_map(|stmt| match &stmt.kind {
+                StmtKind::Let { value, .. } | StmtKind::LetMany { value, .. } => Some(value),
+                _ => None,
+            })
+            .map(|value| match value {
+                Expr::Call {
+                    callee: Callee::Std { ns, name },
+                    ..
+                } => (*ns, *name),
+                other => panic!("a std call: {other:?}"),
+            })
+            .collect();
+        assert_eq!(reads, [(Some("fs"), "read_file"); 2]);
+    }
 }

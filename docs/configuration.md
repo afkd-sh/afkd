@@ -120,7 +120,7 @@ file imports each std package it uses the way it imports a package or a plugin:
 | Import                   | Gives                                                                    |
 |--------------------------|--------------------------------------------------------------------------|
 | `import "core"`          | the runtime's types: `core.Run`, `core.Outcome`, `core.Process_Result`, … |
-| `import "core:fs"`       | `fs.read`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` |
+| `import "core:fs"`       | `fs.read_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` |
 | `import "core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error`                |
 | `import "core:env"`      | `env.NAME`, `env[name]`, `env.vars`                                      |
 | `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_slots`, `daemon.reset_slots`, `daemon.Error` |
@@ -135,7 +135,7 @@ file imports each std package it uses the way it imports a package or a plugin:
 - A std import binds its name — `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv`,
   `fswatch`, `webhook`, `claude`, `codex` — in that file only, like every import. `core:schedule` binds no
   name: its kinds are written bare, `service(daily)`.
-- `as` renames a std import: `import "core:fs" as std_fs` gives `std_fs.read` and
+- `as` renames a std import: `import "core:fs" as std_fs` gives `std_fs.read_file` and
   `std_fs.Error`, and `import "core:webhook" as hook` gives `service(hook)`. A file that
   imports two things with one name renames the std import, so a config package named `fs`
   sits beside `import "core:fs" as std_fs`, and one named `claude` beside
@@ -460,12 +460,12 @@ enum is expected.
 A call that runs a program returns a `core.Process_Result`; any other call that can fail
 returns only its package's error, `nil` when it worked:
 
-| Type                  | Fields                                                | Returned by                                                                |
-|-----------------------|-------------------------------------------------------|----------------------------------------------------------------------------|
-| `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh(…)`, `git.fetch(…)`, a `$` value                                       |
-| `fs.Error?`           | `message`, `path`                                     | `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.read`'s second value |
-| `daemon.Error?`       | `message`, `service`                                  | every `daemon.*` call                                                      |
-| `trello.Error?`       | `message`                                             | a plugin's actions, `trello.move_to` here                                  |
+| Type                  | Fields                                                | Returned by                                                                     |
+|-----------------------|-------------------------------------------------------|---------------------------------------------------------------------------------|
+| `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh(…)`, `git.fetch(…)`, a `$` value                                            |
+| `fs.Error?`           | `message`, `path`                                     | `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.read_file`'s second value |
+| `daemon.Error?`       | `message`, `service`                                  | every `daemon.*` call                                                           |
+| `trello.Error?`       | `message`                                             | a plugin's actions, `trello.move_to` here                                       |
 
 `ok` says whether the program succeeded; `code` is the exit status (`-1` when there is
 none, as after a timeout); `stdout` and `stderr` are the process's own output; `error` says
@@ -479,7 +479,7 @@ plugin. An error has no `ok`: test `err != nil`, and read `err.message` there.
 err := fs.make_dir("cache", parents=true)      // err: fs.Error?
 if err != nil { fail "cannot make cache: #{err.message}" }
 
-text, read_err := fs.read(NOTES)               // read_err: fs.Error?
+text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
 stop_err := daemon.stop(develop)               // daemon.Error?
 move_err := trello.move_to(card, "Review")     // trello.Error?
 ```
@@ -662,9 +662,10 @@ fails the run, a used one does not**:
 | discarded: `_ = sh(…)`, `_ = $ make lint`   | nothing; the value and its failure are dropped  |
 | passed, returned or stored: `check(sh(…))`  | nothing; the receiver decides                   |
 
-`fs.read` hands its failure back as a second value, an `fs.Error?`: `text, err := fs.read(p)`
-uses it, so the run carries on with the reason in `err.message`, and `text, _ := fs.read(p)`
-ignores it. Where one value is expected, as in `builder <- fs.read(p)`, a failure fails the run.
+`fs.read_file` hands its failure back as a second value, an `fs.Error?`:
+`text, err := fs.read_file(p)` uses it, so the run carries on with the reason in
+`err.message`, and `text, _ := fs.read_file(p)` ignores it. Where one value is expected, as
+in `builder <- fs.read_file(p)`, a failure fails the run.
 
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, adding to a missing
@@ -801,9 +802,9 @@ Verdict :: enum { blocked, approved, rejected }
 
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
-    builder <- fs.read("#{PROMPTS}/#{build}")
+    builder <- fs.read_file("#{PROMPTS}/#{build}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
-    critic <- fs.read("#{PROMPTS}/#{critique}")
+    critic <- fs.read_file("#{PROMPTS}/#{critique}")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -956,7 +957,7 @@ overrides afkd's choice.
 ### Sends and replies
 
 `agent <- prompt` runs the agent once with the prompt, a `string`, and binds loosest of all,
-so the right side is a whole expression. `fs.read(path)` loads a prompt file at run time.
+so the right side is a whole expression. `fs.read_file(path)` loads a prompt file at run time.
 A send is fallible like any call: as a statement a failed or timed-out agent fails the
 run; assigned, or read through `.ok`, it does not. There are no call-site overrides — a
 different timeout or model for one send means declaring a second agent.
@@ -964,7 +965,7 @@ different timeout or model for one send means declaring a second agent.
 <!-- validate: steps -->
 ```conf
 coder <- "Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}."
-builder <- fs.read("docs/agents/40-commit.md")
+builder <- fs.read_file("docs/agents/40-commit.md")
 reply := critic <- `
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
@@ -2119,7 +2120,7 @@ command `git.fetch`, `git.is_merged` or an `fs` action covers —
 
 | Signature | Notes |
 |-----------|-------|
-| `fs.read(path: string) -> (string, fs.Error?)` | reads a text file at run time; the second value is `nil`, or an `fs.Error` whose `message` is why it could not be read (`no such file`, `permission denied`, …) with the text `""`. Where one value is expected it gives the text, and a failure fails the run |
+| `fs.read_file(path: string) -> (string, fs.Error?)` | reads a text file at run time; the second value is `nil`, or an `fs.Error` whose `message` is why it could not be read (`no such file`, `permission denied`, …) with the text `""`. Where one value is expected it gives the text, and a failure fails the run |
 | `fs.is_file(path: string) -> bool` | a regular file exists |
 | `fs.is_dir(path: string) -> bool` | a directory exists |
 | `fs.exists(path: string) -> bool` | anything exists at the path |
@@ -2279,7 +2280,7 @@ for a double are `nil`.
 
 <!-- validate: steps -->
 ```conf
-count := strconv.parse_int(fs.read("count.txt")) ?? 0
+count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
 ratio := strconv.parse_float(" 0.75\n") ?? 0.5
 $ echo "#{count + 1} #{ratio}"
 ```
@@ -2663,7 +2664,7 @@ never does.
 
 ```text
 selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
-    buidler <- fs.read("#{PROMPTS}/#{build}")
+    buidler <- fs.read_file("#{PROMPTS}/#{build}")
     ^^^^^^^
   hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
 ```

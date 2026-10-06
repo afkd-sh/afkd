@@ -1531,7 +1531,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/std_namespace_not_a_value",
             "std namespace fs is not a value",
-            "import \"core:fs\"\ngo :: proc() {\n  s := fs[\"read\"]\n}\n",
+            "import \"core:fs\"\ngo :: proc() {\n  s := fs[\"read_file\"]\n}\n",
         ),
         main_case(
             "check/std_namespace_has_no_member",
@@ -1540,8 +1540,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "check/std_function_not_a_value",
-            "fs.read is a function",
-            "import \"core:fs\"\ngo :: proc() {\n  read := fs.read\n}\n",
+            "fs.read_file is a function",
+            "import \"core:fs\"\ngo :: proc() {\n  read := fs.read_file\n}\n",
         ),
         main_case(
             "check/std_package_not_a_value",
@@ -1607,7 +1607,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/too_many_positional",
             "takes 1 positional argument",
-            "import \"core:fs\"\ngo :: proc() {\n  text := fs.read(\"a.md\", \"b.md\")\n}\n",
+            "import \"core:fs\"\ngo :: proc() {\n  text := fs.read_file(\"a.md\", \"b.md\")\n}\n",
         ),
         main_case(
             "check/no_parameter",
@@ -2051,6 +2051,11 @@ fn cases() -> Vec<Case> {
             "daemon {\n  listen   \"0.0.0.0:8788\"\n  password none\n}\n",
         ),
         main_case(
+            "warn/fs_read_is_renamed",
+            "fs.read is now fs.read_file",
+            "import \"core:fs\"\ngo :: proc() {\n  notes, err := fs.read(\"/srv/メモ — notes ✓.md\")\n}\n",
+        ),
+        main_case(
             "warn/sh_duplicates_std",
             "this sh command duplicates fs.make_dir",
             "go :: proc() {\n  sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
@@ -2150,7 +2155,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 302;
+const SITES: usize = 303;
 
 #[test]
 fn the_catalogue_covers_every_site() {

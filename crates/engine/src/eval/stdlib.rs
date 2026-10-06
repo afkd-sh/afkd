@@ -27,16 +27,16 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 impl Evaluator<'_, '_> {
-    /// `fs.read(path)`: the file's text, or why it could not be read (§14.2). A fault
+    /// `fs.read_file(path)`: the file's text, or why it could not be read (§14.2). A fault
     /// is an argument the checker rules out.
-    pub(super) fn fs_read(
+    pub(super) fn fs_read_file(
         &self,
         frame: &mut Frame,
         args: &[Arg],
         ctx: &RunContext,
     ) -> Result<Result<String, Unread>, Fault> {
         let [path] = self.bind(frame, args, ["path"], ctx)?;
-        let given = string(frame, path, "fs.read's path")?;
+        let given = string(frame, path, "fs.read_file's path")?;
         let path = ctx.resolve_path(&given);
         Ok(self.seams.fs.read(&path).map_err(|err| Unread {
             reason: read_reason(&err),
@@ -77,8 +77,8 @@ impl Evaluator<'_, '_> {
                 }),
                 [other] => Err(frame.fault(expected_opt("int's argument", "a float", other))),
             },
-            (Some("fs"), "read") => self
-                .fs_read(frame, args, ctx)?
+            (Some("fs"), "read_file") => self
+                .fs_read_file(frame, args, ctx)?
                 .map(Val::Str)
                 .map_err(|unread| frame.fault(unread.failure())),
             (Some("fs"), "is_file" | "is_dir" | "exists") => {
@@ -410,10 +410,10 @@ fn props(flags: &[(&str, bool)]) -> SettingsTree {
     )
 }
 
-/// A file `fs.read` could not read, and why.
+/// A file `fs.read_file` could not read, and why.
 pub(super) struct Unread {
     pub(super) path: PathBuf,
-    /// The `message` of `fs.read`'s second value (§14.2).
+    /// The `message` of `fs.read_file`'s second value (§14.2).
     pub(super) reason: String,
     /// The path as the call gave it: the error's `path`.
     pub(super) given: String,
@@ -423,7 +423,7 @@ impl Unread {
     /// What the run fails with when the read's error is not taken.
     pub(super) fn failure(&self) -> String {
         format!(
-            "fs.read: cannot read {}: {}",
+            "fs.read_file: cannot read {}: {}",
             self.path.display(),
             self.reason
         )

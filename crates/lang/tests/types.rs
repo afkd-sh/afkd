@@ -583,7 +583,7 @@ develop :: service(manual) {
     cost := reply.cost
     turns := reply.turns + 1
     dir := fs.scrtch_dir
-    read := fs.read
+    read := fs.read_file
     copy := develop.1
     other := self.names
   }
@@ -614,11 +614,11 @@ apps/fields.afkd:12:19: error: codex.Reply has no field "cost"
 apps/fields.afkd:14:15: error: std namespace fs has no member "scrtch_dir"
     dir := fs.scrtch_dir
               ^^^^^^^^^^
-  hint: its members are read, is_file, is_dir, exists, make_dir, remove_file and remove_dir
-apps/fields.afkd:15:13: error: fs.read is a function
-    read := fs.read
-            ^^^^^^^
-  hint: call it: fs.read(…)
+  hint: its members are read_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+apps/fields.afkd:15:13: error: fs.read_file is a function
+    read := fs.read_file
+            ^^^^^^^^^^^^
+  hint: call it: fs.read_file(…)
 apps/fields.afkd:17:19: error: core.Service has no field "names"
     other := self.names
                   ^^^^^
@@ -670,7 +670,7 @@ values :: proc() {
   p := some_proc
   q := sh
   t := fs.nope
-  r := fs.read
+  r := fs.read_file
   s := fs["x"]
 }
 "##,
@@ -754,11 +754,11 @@ daemon.afkd:25:8: error: prelude function "sh" is not a value
 daemon.afkd:26:11: error: std namespace fs has no member "nope"
   t := fs.nope
           ^^^^
-  hint: its members are read, is_file, is_dir, exists, make_dir, remove_file and remove_dir
-daemon.afkd:27:8: error: fs.read is a function
-  r := fs.read
-       ^^^^^^^
-  hint: call it: fs.read(…)
+  hint: its members are read_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+daemon.afkd:27:8: error: fs.read_file is a function
+  r := fs.read_file
+       ^^^^^^^^^^^^
+  hint: call it: fs.read_file(…)
 daemon.afkd:28:8: error: std namespace fs is not a value
   s := fs["x"]
        ^^

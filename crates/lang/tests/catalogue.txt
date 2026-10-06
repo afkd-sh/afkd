@@ -1389,19 +1389,19 @@ daemon.afkd:2:10: error: .1 selects a service's instance copy
   hint: drop .1
 == check/std_namespace_not_a_value ==
 daemon.afkd:3:8: error: std namespace fs is not a value
-  s := fs["read"]
+  s := fs["read_file"]
        ^^
   hint: name one of its members, as in fs.<name>
 == check/std_namespace_has_no_member ==
 daemon.afkd:3:13: error: std namespace fs has no member "scrtch_dir"
   dir := fs.scrtch_dir
             ^^^^^^^^^^
-  hint: its members are read, is_file, is_dir, exists, make_dir, remove_file and remove_dir
+  hint: its members are read_file, is_file, is_dir, exists, make_dir, remove_file and remove_dir
 == check/std_function_not_a_value ==
-daemon.afkd:3:11: error: fs.read is a function
-  read := fs.read
-          ^^^^^^^
-  hint: call it: fs.read(…)
+daemon.afkd:3:11: error: fs.read_file is a function
+  read := fs.read_file
+          ^^^^^^^^^^^^
+  hint: call it: fs.read_file(…)
 == check/std_package_not_a_value ==
 daemon.afkd:3:8: error: std package core is not a value
   c := core["Run"]
@@ -1465,9 +1465,9 @@ daemon.afkd:2:20: error: timeout is named-only
                    ^^
   hint: pass it by name: timeout=5m
 == check/too_many_positional ==
-daemon.afkd:3:27: error: fs.read takes 1 positional argument
-  text := fs.read("a.md", "b.md")
-                          ^^^^^^
+daemon.afkd:3:32: error: fs.read_file takes 1 positional argument
+  text := fs.read_file("a.md", "b.md")
+                               ^^^^^^
   hint: remove the extra argument
 == check/no_parameter ==
 daemon.afkd:5:18: error: deploy has no parameter "versoin"
@@ -1887,6 +1887,11 @@ daemon.afkd:3:12: warning: password none binds the TCP endpoint unauthenticated
            ^^^^
   note: anyone who reaches the listen address controls afkd
   hint: a literal password "none" is quoted
+== warn/fs_read_is_renamed ==
+daemon.afkd:3:17: warning: fs.read is now fs.read_file
+  notes, err := fs.read("/srv/メモ — notes ✓.md")
+                ^^^^^^^
+  hint: write fs.read_file
 == warn/sh_duplicates_std ==
 daemon.afkd:2:6: warning: this sh command duplicates fs.make_dir
   sh("mkdir -p /srv/キャッシュ")

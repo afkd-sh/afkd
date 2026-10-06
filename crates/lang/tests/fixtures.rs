@@ -238,10 +238,10 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "gate"),
         r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
-    (builder <- fs.read("#{PROMPTS}/#{build}"))
+    (builder <- fs.read_file("#{PROMPTS}/#{build}"))
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
-    (critic <- fs.read("#{PROMPTS}/#{critique}"))
+    (critic <- fs.read_file("#{PROMPTS}/#{critique}"))
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
   return .rejected

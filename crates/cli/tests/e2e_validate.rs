@@ -1178,7 +1178,7 @@ nightly :: service(daily) {
   at [ "02:00" ]
 
   on_run(run: core.Run) {
-    notes := fs.read("#{run.scratch_dir}/notes.md")
+    notes := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
 }
@@ -1220,7 +1220,7 @@ fn a_package_named_fs_beside_core_fs_as_std_fs_validates() {
         "import \"core\"\nimport \"core:fs\" as std_fs\nimport \"core:schedule\"\nimport \"fs\"\n\n\
          tidy :: service(daily) {\n  at [ \"03:00\" ]\n\n  on_run(run: core.Run) {\n    \
          fs.archive(\"#{run.scratch_dir}/ログ\")\n    \
-         text, err := std_fs.read(\"#{run.scratch_dir}/notes.md\")\n    \
+         text, err := std_fs.read_file(\"#{run.scratch_dir}/notes.md\")\n    \
          if err != nil {\n      fail \"unreadable: #{err.message}\"\n    }\n    \
          $ echo #{text}\n  }\n}\n",
     );

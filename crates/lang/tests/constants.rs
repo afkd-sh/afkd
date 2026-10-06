@@ -310,7 +310,7 @@ SELF  :: self
 DEF   :: builder
 PROC  :: gate
 FN    :: sh
-FS    :: fs.read
+FS    :: fs.read_file
 VALUE :: kanban.me
 GROUP :: hooks
 HOOK  :: hooks.blog
@@ -346,9 +346,9 @@ daemon.afkd:14:10: error: a constant must be known at load: prelude function "sh
 FN    :: sh
          ^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
-daemon.afkd:15:10: error: a constant must be known at load: fs.read is not
-FS    :: fs.read
-         ^^^^^^^
+daemon.afkd:15:10: error: a constant must be known at load: fs.read_file is not
+FS    :: fs.read_file
+         ^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
 daemon.afkd:16:10: error: a constant must be known at load: plugin value kanban.me is not
 VALUE :: kanban.me

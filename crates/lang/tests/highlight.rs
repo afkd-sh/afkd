@@ -62,7 +62,7 @@ nightly :: service(kanban.board) {
   queue heavy
   on_run(run: core.Run) {
     reply := builder <- `
-      Build #{run.id} — 日本語 ✓ and say "#{fs.read("notes.md") ?? "none"}"
+      Build #{run.id} — 日本語 ✓ and say "#{fs.read_file("notes.md") ?? "none"}"
       `
     $ cargo build --release #{run.id} ##{literal} \
       && echo done

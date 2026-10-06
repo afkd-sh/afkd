@@ -44,8 +44,8 @@ implement_and_review :: service(interval) {
     coder <- "Implement the next item in TODO.md. Keep changes minimal and tested."
     reviewer <- "Review the diff for correctness and clarity. Do not modify anything."
 
-    // `fs.read` loads a prompt from a file when it runs: reach for it when the
+    // `fs.read_file` loads a prompt from a file when it runs: reach for it when the
     // prompt is long, or shared across services, so it lives in one versioned file.
-    coder <- fs.read("prompts/summarize-release.md")
+    coder <- fs.read_file("prompts/summarize-release.md")
   }
 }

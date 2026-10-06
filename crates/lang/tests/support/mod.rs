@@ -1254,6 +1254,26 @@ pub(crate) fn typecheck(
         + &checked.render_diagnostics(&program)
 }
 
+/// The checker's diagnostics for `dir`'s `daemon.afkd`, with no plugins installed and
+/// an empty environment.
+pub(crate) fn check_diagnostics(dir: &Path) -> Vec<afkd_lang::Diagnostic> {
+    let program = load_dir(dir, &[]);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    let schemas = TestSchemas::new();
+    let opts = CheckOptions {
+        installed: &[],
+        schemas: &schemas,
+        env: &env,
+    };
+    let checked = afkd_lang::check(&program, &resolved, &opts);
+    checked
+        .diagnostics
+        .into_iter()
+        .map(|d| d.diagnostic)
+        .collect()
+}
+
 /// The IR of `dir`'s config under the environment `vars`, with the plugin schemas of
 /// [`TestSchemas`], or every error in the §18.1 text form, back to back.
 pub(crate) fn build_ir(

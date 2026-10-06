@@ -147,9 +147,9 @@
 //!   run.
 //! - **A package's error** (§5.4) is a `Val::Error`, and `nil` when the call worked. Its
 //!   `path` is the path as the call was given it, not as the work dir resolves it, and its
-//!   `message` is what the run fails with when it is unused, but for `fs.read`, whose
+//!   `message` is what the run fails with when it is unused, but for `fs.read_file`, whose
 //!   message is the bare reason (`no such file`).
-//! - **`fs.read` gives its error only where it is destructured or under `_ =`** (§14.2):
+//! - **`fs.read_file` gives its error only where it is destructured or under `_ =`** (§14.2):
 //!   there it is a `Val::Values` of the text, `""` on failure, and `nil` or its `fs.Error`;
 //!   anywhere else it is the text, and a failure fails the run.
 //! - **What a later change builds fails the run** with a located message naming the
@@ -342,20 +342,20 @@ impl Evaluator<'_, '_> {
     }
 
     /// `value` on the right of a destructuring or `_ =`, where a call gives all its
-    /// values: `fs.read` its text and its error (§14.2), anything else its value.
+    /// values: `fs.read_file` its text and its error (§14.2), anything else its value.
     fn values(&self, frame: &mut Frame, value: &ir::Expr, ctx: &RunContext) -> Result<Val, Fault> {
         let ir::Expr::Call {
             callee:
                 ir::Callee::Std {
                     ns: Some("fs"),
-                    name: "read",
+                    name: "read_file",
                 },
             args,
         } = value
         else {
             return self.eval(frame, value, ctx);
         };
-        Ok(Val::Values(match self.fs_read(frame, args, ctx)? {
+        Ok(Val::Values(match self.fs_read_file(frame, args, ctx)? {
             Ok(text) => vec![Val::Str(text), Val::Nil],
             Err(unread) => {
                 let error = CallError::new(unread.failure(), unread.reason);

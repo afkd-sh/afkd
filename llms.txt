@@ -381,7 +381,7 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | Import            | Gives                                                               |
 |-------------------|---------------------------------------------------------------------|
 | `"core"`          | `core.Run`, `core.Outcome`, `core.Process_Result` and the rest (§5) |
-| `"core:fs"`       | `fs.read`, `fs.exists`, `fs.make_dir`, … and `fs.Error` (§14)       |
+| `"core:fs"`       | `fs.read_file`, `fs.exists`, `fs.make_dir`, … and `fs.Error` (§14)  |
 | `"core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree` and `git.Error`        |
 | `"core:env"`      | `env.NAME`, `env[name]` and `env.vars`                              |
 | `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
@@ -541,7 +541,7 @@ a type of `import "core"`. `code` is `-1` when there is no exit status, as
 after a timeout; `error` says why the call failed and is empty when it did not. Any other
 call that can fail returns only its package's error, `nil` when it worked: `fs.Error?`
 (`message`, `path`) from `fs.make_dir`, `fs.remove_file`, `fs.remove_dir` and as
-`fs.read`'s second value; `daemon.Error?` (`message`, `service`) from every `daemon.*`
+`fs.read_file`'s second value; `daemon.Error?` (`message`, `service`) from every `daemon.*`
 call; `<leaf>.Error?` (`message`) from a plugin's actions, which afkd provides for every
 provider. `path` is the path as the call was given it; `service` the service the call
 named, empty for `reload`, `quit` and the slot calls. An error has no `ok`: test it with
@@ -551,7 +551,7 @@ named, empty for `reload`, `quit` and the slot calls. An error has no `ok`: test
 err := fs.make_dir("cache", parents=true)      // err: fs.Error?
 if err != nil { fail "cannot make cache: #{err.message}" }
 
-text, read_err := fs.read(NOTES)               // read_err: fs.Error?
+text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
 stop_err := daemon.stop(develop)               // daemon.Error?
 move_err := trello.move_to(card, "Review")     // trello.Error?
 ```
@@ -710,10 +710,10 @@ actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as
 | discarded: `_ = sh(…)`, `_ = $ make lint`     | nothing; the value and its failure are dropped  |
 | passed, returned or stored: `check(sh(…))`    | nothing; the receiver decides                   |
 
-`fs.read` hands its failure back as a second value instead, an `fs.Error?`:
-`text, err := fs.read(p)` uses it, so the run carries on with the reason in `err.message`;
-`text, _ :=` ignores it. Where one value is expected, as in `builder <- fs.read(p)`, a
-failure fails the run.
+`fs.read_file` hands its failure back as a second value instead, an `fs.Error?`:
+`text, err := fs.read_file(p)` uses it, so the run carries on with the reason in
+`err.message`; `text, _ :=` ignores it. Where one value is expected, as in
+`builder <- fs.read_file(p)`, a failure fails the run.
 
 Everything else fails the run outright: `fail`, a proc whose body failed (a proc's
 failure reaches its caller and cannot be caught), an index out of range, adding to a
@@ -847,9 +847,9 @@ Verdict :: enum { blocked, approved, rejected }
 
 gate :: proc(run: core.Run, phase: string) -> Verdict {
   for _ in 0..<3 {
-    builder <- fs.read("#{PROMPTS}/#{phase}-build.md")
+    builder <- fs.read_file("#{PROMPTS}/#{phase}-build.md")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
-    critic <- fs.read("#{PROMPTS}/#{phase}-critique.md")
+    critic <- fs.read_file("#{PROMPTS}/#{phase}-critique.md")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -915,8 +915,8 @@ unrecognized claude model earns a warning and is forwarded anyway, so a brand-ne
 works before afkd learns its name, and codex models are never warned about.
 
 **Sends.** `agent <- prompt` runs the agent once with a `string` prompt; it binds loosest,
-so the right side is a whole expression, and `fs.read("p.md")` loads a prompt file at run
-time. A send is fallible like any call (§7). There are no call-site overrides: a
+so the right side is a whole expression, and `fs.read_file("p.md")` loads a prompt file
+at run time. A send is fallible like any call (§7). There are no call-site overrides: a
 different timeout or model for one send is a second agent. Its value is the kind's reply:
 `ok`, `text` (the final message), `duration` and `error` for every kind, plus `turns` and
 `session` (the conversation id) for claude and codex and `cost` (formatted, `$0.42`) for
@@ -1666,7 +1666,7 @@ float(x: int) -> float                             the nearest double to x
 int(x: float) -> int                               drop the fraction, toward zero; outside
                                                    the 64-bit range fails the run
 
-fs.read(path: string) -> (string, fs.Error?)       read a text file at run time; the second
+fs.read_file(path: string) -> (string, fs.Error?)  read a text file at run time; the second
                                                    value is nil, or an fs.Error saying why it
                                                    could not be read, with the text ""; as one
                                                    value, a failure fails the run
@@ -1984,7 +1984,7 @@ into one `... and N more in <file>` line:
 
 ```text
 selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
-    buidler <- fs.read("#{PROMPTS}/#{build}")
+    buidler <- fs.read_file("#{PROMPTS}/#{build}")
     ^^^^^^^
   hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
 ```
@@ -2220,7 +2220,7 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
    `on_run(run: core.Run) { … }`.
 5. **A plugin or std package used but not imported in that file.** Imports are per file:
    `service(trello)` in a file with no `import "@afkd/trello"` is an unknown kind, even
-   when a sibling file imports it, and `fs.read` or `core.Run` wants `import "core:fs"` or
+   when a sibling file imports it, and `fs.read_file` or `core.Run` wants `import "core:fs"` or
    `import "core"` in each file that writes it.
 6. **A relative `work_dir`.** If you write the key, the value must be absolute — even
    `"."` is an error — and under a sandbox it must also be bound, or the commands start

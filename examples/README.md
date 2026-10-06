@@ -50,7 +50,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`06-sandbox`](gallery/06-sandbox/) | A reusable `name :: sandbox { … }` policy applied two ways: a `with sandbox(name) { … }` region and the whole-service `sandbox name` setting. |
 | [`07-worktree`](gallery/07-worktree/) | `with git.worktree("<rev>") { for _ in 0..<3 { … if sh("cmd").ok { break } } }` — an isolated worktree with a retry loop. |
 | [`08-service-lifecycle`](gallery/08-service-lifecycle/) | `on_start` / `on_run` / `on_stop` — set up once, run each time, tear down defensively. |
-| [`09-agent-permissions`](gallery/09-agent-permissions/) | An agent with `tools` / `allow` / `deny`, a stricter second agent instead of a call-site override, and `fs.read` for a prompt file. |
+| [`09-agent-permissions`](gallery/09-agent-permissions/) | An agent with `tools` / `allow` / `deny`, a stricter second agent instead of a call-site override, and `fs.read_file` for a prompt file. |
 | [`10-shared-proc`](gallery/10-shared-proc/) | One `proc` called by two services. |
 | [`12-import`](gallery/12-import/) | `import "shared"` — a package directory whose definitions another file reaches as `shared.name`. |
 | [`13-environment`](gallery/13-environment/) | `env { … }` service baseline plus `with env.vars({ … }) { … }` — set environment variables and scope them to one block. |

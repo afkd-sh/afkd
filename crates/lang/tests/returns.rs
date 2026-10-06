@@ -344,7 +344,7 @@ go :: proc(x: string) {
 }
 
 #[test]
-fn fs_read_gives_its_error_destructured() {
+fn fs_read_file_gives_its_error_destructured() {
     assert_main(
         r##"import "core:fs"; import "vendor:claude"
 NOTES :: "/srv/notes ünï"
@@ -352,21 +352,21 @@ NOTES :: "/srv/notes ünï"
 builder :: agent(claude)
 
 whole :: proc(p: string) -> string {
-  return fs.read(p)
+  return fs.read_file(p)
 }
 
 go :: proc(p: string) {
-  notes, err := fs.read("#{NOTES}/40 commit ✓.md")
+  notes, err := fs.read_file("#{NOTES}/40 commit ✓.md")
   if err != nil {
     notes = "no notes"
     $ echo "#{err.message} — #{err.path}"
   }
-  builder <- fs.read("#{NOTES}/prompt.md")
-  text, _ := (fs.read(p))
-  a, e := fs.read(p)
-  a, e = fs.read("#{NOTES}/日本.md")
-  _ = fs.read(p)
-  x := fs.read(p)
+  builder <- fs.read_file("#{NOTES}/prompt.md")
+  text, _ := (fs.read_file(p))
+  a, e := fs.read_file(p)
+  a, e = fs.read_file("#{NOTES}/日本.md")
+  _ = fs.read_file(p)
+  x := fs.read_file(p)
   if e != nil {
     $ echo #{e.message}
   }
@@ -378,42 +378,42 @@ go :: proc(p: string) {
 }
 
 #[test]
-fn fs_read_errors_are_the_usual_ones() {
+fn fs_read_file_errors_are_the_usual_ones() {
     assert_main(
         r#"import "core:fs"
 both :: proc(p: string) -> (string, fs.Error?) {
-  return fs.read(p)
+  return fs.read_file(p)
 }
 
 go :: proc(p: string) {
-  text, err := fs.read(p)
+  text, err := fs.read_file(p)
   $ echo #{text} #{err}
-  a, b, c := fs.read(p)
+  a, b, c := fs.read_file(p)
   s := ""
-  _, s = fs.read(p)
-  fs.read(p)
+  _, s = fs.read_file(p)
+  fs.read_file(p)
   $ echo #{a} #{b} #{c} #{s}
 }
 "#,
         r#"daemon.afkd:3:10: error: return gives 1 value, but proc "both" returns 2
-  return fs.read(p)
-         ^^^^^^^^^^
+  return fs.read_file(p)
+         ^^^^^^^^^^^^^^^
   hint: give one value per return type, comma-separated: (string, fs.Error?)
 daemon.afkd:8:20: error: cannot interpolate an fs.Error?
   $ echo #{text} #{err}
                    ^^^
   hint: err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }
-daemon.afkd:9:14: error: 3 names, but fs.read(p) gives 2 values
-  a, b, c := fs.read(p)
-             ^^^^^^^^^^
+daemon.afkd:9:14: error: 3 names, but fs.read_file(p) gives 2 values
+  a, b, c := fs.read_file(p)
+             ^^^^^^^^^^^^^^^
   hint: give one name per value; _ drops one
 daemon.afkd:11:10: error: expected string, found fs.Error?
-  _, s = fs.read(p)
-         ^^^^^^^^^^
+  _, s = fs.read_file(p)
+         ^^^^^^^^^^^^^^^
   note: s is declared here (daemon.afkd:10)
-daemon.afkd:12:3: error: the string that fs.read returns is discarded
-  fs.read(p)
-  ^^^^^^^^^^
+daemon.afkd:12:3: error: the string that fs.read_file returns is discarded
+  fs.read_file(p)
+  ^^^^^^^^^^^^^^^
   hint: use it, as in a condition or an assignment, or drop the call
 "#,
     );

@@ -650,7 +650,7 @@ develop :: service(kanban) {
     if err != nil {
       fail "cannot make cache: #{err.message} at #{err.path}"
     }
-    text, read_err := fs.read(NOTES)
+    text, read_err := fs.read_file(NOTES)
     if read_err != nil {
       $ echo "no notes: #{read_err.message} (#{read_err.path})"
     }

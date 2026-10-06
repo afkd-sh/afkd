@@ -42,7 +42,7 @@ critic :: agent(claude) { model "opus" }
 heavy :: queue { slots 1 }
 
 calls :: proc() {
-  text := fs.reed("plan.md")
+  text := fs.reed_file("plan.md")
   git.fecth("origin", "master")
   critic("review the plan")
   LIMIT()
@@ -58,10 +58,10 @@ calls :: proc() {
         dir.path(),
         &[],
         &[],
-        r#"apps/callees.afkd:8:14: error: std namespace fs has no member "reed"
-  text := fs.reed("plan.md")
-             ^^^^
-  hint: did you mean "read"?
+        r#"apps/callees.afkd:8:14: error: std namespace fs has no member "reed_file"
+  text := fs.reed_file("plan.md")
+             ^^^^^^^^^
+  hint: did you mean "read_file"?
 apps/callees.afkd:9:7: error: std namespace git has no member "fecth"
   git.fecth("origin", "master")
       ^^^^^
@@ -109,7 +109,7 @@ calls :: proc() {
   ok = retry(cmd="cargo test")
   sh("cargo test", 5m)
   sh(cwd="/tmp", "ls")
-  text := fs.read("a.md", "b.md")
+  text := fs.read_file("a.md", "b.md")
   ok = retry(5)
   ok = retry("cargo test", 5, pause=1s)
 }
@@ -157,9 +157,9 @@ apps/args.afkd:13:18: error: a positional argument cannot follow a named one
   sh(cwd="/tmp", "ls")
                  ^^^^
   hint: pass positional arguments first
-apps/args.afkd:14:27: error: fs.read takes 1 positional argument
-  text := fs.read("a.md", "b.md")
-                          ^^^^^^
+apps/args.afkd:14:32: error: fs.read_file takes 1 positional argument
+  text := fs.read_file("a.md", "b.md")
+                               ^^^^^^
   hint: remove the extra argument
 apps/args.afkd:15:14: error: expected string, found int
   ok = retry(5)

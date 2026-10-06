@@ -80,7 +80,7 @@ A config is a tree of `.afkd` files. The entry file is `daemon.afkd`; its direct
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
-`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time` and `core:strconv` hold `fs.read`, `git.fetch`, `env.HOME`, `daemon.start`, `time.sleep` and `strconv.parse_int`; and the service kinds come from `core:schedule` (`interval`, `daily`, `hourly`, `monthly`, `manual`), `core:fswatch` and `core:webhook`. Each file imports what it uses, and `as` renames a std import, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import still loads for now, with a warning naming the import to add.
+`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time` and `core:strconv` hold `fs.read_file`, `git.fetch`, `env.HOME`, `daemon.start`, `time.sleep` and `strconv.parse_int`; and the service kinds come from `core:schedule` (`interval`, `daily`, `hourly`, `monthly`, `manual`), `core:fswatch` and `core:webhook`. Each file imports what it uses, and `as` renames a std import, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import still loads for now, with a warning naming the import to add.
 
 <!-- validate: file daemon.afkd -->
 ```afkd
@@ -580,7 +580,7 @@ What a call returns is a type of its own: `sh` returns a `core.Process_Result`, 
 | Type | Fields | Comes from |
 | --- | --- | --- |
 | `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh`, `git.fetch`, a `$` command used as a value |
-| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, and `fs.read`'s second value |
+| `fs.Error?` | `message`, `path` | `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, and `fs.read_file`'s second value |
 | `daemon.Error?` | `message`, `service` | every `daemon` call |
 | `kanban.Error?` | `message` | every action of a plugin, here `kanban`'s |
 
@@ -954,7 +954,7 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results an
 
 ### Reading a file
 
-`fs.read` returns a file's text and, as a second value, why it could not be read: `nil` when it could, else a reason such as `no such file`. Taken as one value, `builder <- fs.read(path)`, a missing or unreadable file fails the run. To handle a missing file yourself, destructure it and check the error.
+`fs.read_file` returns a file's text and, as a second value, why it could not be read: `nil` when it could, else a reason such as `no such file`. Taken as one value, `builder <- fs.read_file(path)`, a missing or unreadable file fails the run. To handle a missing file yourself, destructure it and check the error.
 
 ```afkd
 import "core"
@@ -965,7 +965,7 @@ NOTES :: "/srv/app/RELEASE_NOTES.md"
 
 publish :: service(manual) {
   on_run(run: core.Run) {
-    notes, err := fs.read(NOTES)
+    notes, err := fs.read_file(NOTES)
     if err != nil {
       $ ./release
       return
@@ -1133,7 +1133,7 @@ Full rules: [agents](../lang-v2.md#9-agents), [settings](../lang-v2.md#91-settin
 
 ### Sending a prompt
 
-`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read`. `<-` binds loosest, so the whole right side is the prompt. A send is a call that can fail, so as a statement a failed or timed-out send fails the run. A send takes no options: a different timeout or model means a second agent.
+`agent <- prompt` runs the agent once on a string: an interpolated one, a backtick string, or a file read with `fs.read_file`. `<-` binds loosest, so the whole right side is the prompt. A send is a call that can fail, so as a statement a failed or timed-out send fails the run. A send takes no options: a different timeout or model means a second agent.
 
 ```afkd
 import "core"
@@ -1161,7 +1161,7 @@ develop :: service(manual) {
       Write a commit message for the staged diff.
       Keep the subject under 72 characters.
       `
-    coder <- fs.read("#{PROMPTS}/review.md")
+    coder <- fs.read_file("#{PROMPTS}/review.md")
   }
 }
 ```
@@ -1891,7 +1891,7 @@ coder :: agent(claude) {
 }
 
 work :: proc(run: core.Run, card: kanban.Card) {
-  coder <- fs.read("#{run.scratch_dir}/task.md")
+  coder <- fs.read_file("#{run.scratch_dir}/task.md")
   $ cargo test --workspace
   $ echo #{card.id} #{card.key} >> #{run.scratch_dir}/claimed.txt
 }

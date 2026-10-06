@@ -1251,7 +1251,7 @@ $ echo four"#,
 #[test]
 fn a_worktree_scope_moves_the_current_directory_in() {
     let h = Harness::new(
-        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := fs.read(\"notes.md\")\n  $ printf %s #{p}\n}\nsh(\"after\")",
+        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := fs.read_file(\"notes.md\")\n  $ printf %s #{p}\n}\nsh(\"after\")",
         "",
     );
     h.fs.put("/wt/run1/notes.md", "wt ✓ notes\n日本");
@@ -3735,7 +3735,7 @@ site :: service(daily) {
   at [ "02:00" ]
 
   on_run(run: core.Run) {
-    notes := fs.read("#{run.scratch_dir}/notes.md")
+    notes := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
 }
@@ -3752,7 +3752,7 @@ fn the_std_imports_example_runs() {
         .collect();
     let aliased = STD_IMPORTS_EXAMPLE
         .replace("import \"core:fs\"", "import \"core:fs\" as std_fs")
-        .replace("fs.read(", "std_fs.read(");
+        .replace("fs.read_file(", "std_fs.read_file(");
     for src in [STD_IMPORTS_EXAMPLE.to_string(), without, aliased] {
         let h = Harness::files(&[("daemon.afkd", &src)]);
         h.fs.put("/scratch/run1/notes.md", "夜間 — ünï's notes\nline two");
@@ -3766,9 +3766,9 @@ fn the_std_imports_example_runs() {
 }
 
 #[test]
-fn fs_read_reads_a_file_against_the_current_directory() {
+fn fs_read_file_reads_a_file_against_the_current_directory() {
     let h = Harness::new(
-        "p := fs.read(\"prompts/40 commit ✓.md\")\n$ printf %s #{p}\nbuilder <- fs.read(\"/etc/afkd/prompt.md\")\n$ echo #{fs.read(\"gone.md\")}",
+        "p := fs.read_file(\"prompts/40 commit ✓.md\")\n$ printf %s #{p}\nbuilder <- fs.read_file(\"/etc/afkd/prompt.md\")\n$ echo #{fs.read_file(\"gone.md\")}",
         AGENTS,
     );
     h.fs.put("/work/prompts/40 commit ✓.md", "line one\nünï 日本 it's\n");
@@ -3778,7 +3778,7 @@ fn fs_read_reads_a_file_against_the_current_directory() {
         h.run(),
         h.fault(
             "gone.md",
-            "fs.read: cannot read /work/gone.md: no such file"
+            "fs.read_file: cannot read /work/gone.md: no such file"
         )
     );
     assert_eq!(
@@ -3789,9 +3789,9 @@ fn fs_read_reads_a_file_against_the_current_directory() {
 }
 
 #[test]
-fn fs_read_destructured_hands_back_its_error() {
+fn fs_read_file_destructured_hands_back_its_error() {
     let h = Harness::new(
-        "text, err := fs.read(\"gone.md\")\nreason := \"none\"\nif err != nil {\n    text = \"no notes\"\n    reason = \"#{err.message} at #{err.path}\"\n}\nt2, e2 := fs.read(\"notes ünï.md\")\nt3, _ := (fs.read(\"gone.md\"))\na, y := fs.read(\"notes ünï.md\")\na, y = fs.read(\"/srv/ノート/gone ✓.md\")\n_ = fs.read(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} #{e2 == nil} [#{t3}] [#{a}] #{y == nil}\nif y != nil {\n    $ printf %s #{y.path} #{y.message}\n}",
+        "text, err := fs.read_file(\"gone.md\")\nreason := \"none\"\nif err != nil {\n    text = \"no notes\"\n    reason = \"#{err.message} at #{err.path}\"\n}\nt2, e2 := fs.read_file(\"notes ünï.md\")\nt3, _ := (fs.read_file(\"gone.md\"))\na, y := fs.read_file(\"notes ünï.md\")\na, y = fs.read_file(\"/srv/ノート/gone ✓.md\")\n_ = fs.read_file(\"gone.md\")\n$ printf %s #{text} #{reason} #{t2} #{e2 == nil} [#{t3}] [#{a}] #{y == nil}\nif y != nil {\n    $ printf %s #{y.path} #{y.message}\n}",
         "",
     );
     h.fs.put("/work/notes ünï.md", "line one\nünï 日本 it's\n");
@@ -3811,16 +3811,16 @@ fn fs_read_destructured_hands_back_its_error() {
 const GONE: &str = "notes ünï/gone ✓.md";
 
 #[test]
-fn fs_read_alone_still_fails_the_run() {
+fn fs_read_file_alone_still_fails_the_run() {
     let h = Harness::new(
-        &format!("builder <- fs.read(\"{GONE}\")\n$ echo next"),
+        &format!("builder <- fs.read_file(\"{GONE}\")\n$ echo next"),
         AGENTS,
     );
     assert_eq!(
         h.run(),
         h.fault(
             "builder",
-            "fs.read: cannot read /work/notes ünï/gone ✓.md: no such file"
+            "fs.read_file: cannot read /work/notes ünï/gone ✓.md: no such file"
         )
     );
     assert!(h.worker.tasks().is_empty());
@@ -3829,7 +3829,7 @@ fn fs_read_alone_still_fails_the_run() {
     // The reason a destructuring hands back is the one the single form fails with.
     let destructured = Harness::new(
         &format!(
-            "_, err := fs.read(\"{GONE}\")\nif err != nil {{\n    $ printf %s #{{err.message}}\n}}"
+            "_, err := fs.read_file(\"{GONE}\")\nif err != nil {{\n    $ printf %s #{{err.message}}\n}}"
         ),
         "",
     );
@@ -4338,7 +4338,7 @@ $ echo #{n == nil} #{f == nil}"#,
 /// reads are the run's.
 const STRCONV_EXAMPLE: &str = r#"input := "12x"
 reply := builder <- "how sure are you, from 0 to 1?"
-count := strconv.parse_int(fs.read("count.txt")) ?? 0
+count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
 ratio := strconv.parse_float(reply.text) ?? 0.5
 $ echo #{count + 1} #{ratio}
 if strconv.parse_int(input) == nil { fail "not a number: #{input}" }"#;
@@ -4879,7 +4879,7 @@ site :: service(manual) {
     if err != nil {
       fail "cannot make cache: #{err.message} at #{err.path}"
     }
-    text, read_err := fs.read(NOTES)
+    text, read_err := fs.read_file(NOTES)
     if read_err != nil {
       $ echo no notes: #{read_err.message} #{read_err.path}
     }

@@ -187,6 +187,16 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
     checker.finish()
 }
 
+/// The warning a call of `fs.read` gives: it loads as `fs.read_file`, which it was renamed
+/// to. An error once the repo's own configs are rewritten.
+const FS_READ_STAGED: &str = "fs.read is now fs.read_file";
+
+/// Whether `diagnostic` is the warning a call of `fs.read` gives. The repo's own files and
+/// examples must give none; gone once `fs.read` is an error.
+pub fn calls_fs_read(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Warning && diagnostic.message == FS_READ_STAGED
+}
+
 mod settings;
 
 pub(crate) use settings::{find_kind, FoundKind};
@@ -411,7 +421,7 @@ struct Pos {
     /// this check, the note reporting one; `None` where a bare word is not reported.
     bare_word: Option<&'static str>,
     /// The right of a destructuring or `_ =` (§7.2, §7.3), where a call gives all its
-    /// values, `fs.read`'s error included (§14.2).
+    /// values, `fs.read_file`'s error included (§14.2).
     several: bool,
 }
 
@@ -3753,7 +3763,7 @@ impl<'a> Checker<'a> {
                     )),
             );
         }
-        // Where one value is expected, `fs.read` gives its text alone (§7.9).
+        // Where one value is expected, `fs.read_file` gives its text alone (§7.9).
         if !pos.several && std.is_some_and(|f| f.error_value) {
             return sig.rets[..1].to_vec();
         }
@@ -3829,6 +3839,16 @@ impl<'a> Checker<'a> {
                     if ns != "env" || member.name == "vars" =>
                 {
                     return match stdlib::lookup(Some(ns), &member.name) {
+                        // A staged old spelling: it calls the function it was renamed to.
+                        Some(f) if f.name != member.name => {
+                            let name = self.text(sc.file, root.span);
+                            self.push(
+                                sc.file,
+                                Diagnostic::warning(callee.span, FS_READ_STAGED)
+                                    .hint(format!("write {name}.{}", f.name)),
+                            );
+                            Callee::Std(f)
+                        }
                         Some(f) => Callee::Std(f),
                         None => {
                             let name = self.text(sc.file, root.span);

@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! afkd/selfdev.afkd:112:5: error: unknown name "buidler"
-//!     buidler <- fs.read("#{PROMPTS}/#{build}")
+//!     buidler <- fs.read_file("#{PROMPTS}/#{build}")
 //!     ^^^^^^^
 //!   hint: did you mean "builder" (afkd/selfdev.afkd:41)?
 //! ```
