@@ -3408,26 +3408,27 @@ mod tests {
     }
 
     #[test]
-    fn validate_report_warns_on_a_jitter_range_written_with_to() {
-        // The old `lo to hi` still validates, until the next change makes it an error: no
-        // error, and one warning whose hint writes the range the new way.
+    fn validate_rejects_a_jitter_range_written_with_to() {
+        // The old `lo to hi` is a load error whose hint writes the range the new way.
         let (_dir, path) =
             write_tree(&[("daemon.afkd", service_src("interval", "every 4m to 7m"))]);
-        let report = validate_report(&path, &ProviderRegistry::builtin());
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-        let [ConfigWarning::Lang {
-            file,
+        let err = validate(&path, &ProviderRegistry::builtin())
+            .expect_err("a `to` range must fail validation");
+        let ConfigError::Lang {
             line,
             message,
             rendered,
             ..
-        }] = report.warnings.as_slice()
+        } = &err
         else {
-            panic!("one lang warning, not {:?}", report.warnings);
+            panic!("a lang error, not {err:?}");
         };
-        assert_eq!(file, &path);
         assert_eq!(*line, 4);
         assert_eq!(message, "a jitter range is written lo~hi, not lo to hi");
+        assert!(
+            rendered.contains("error: a jitter range is written lo~hi"),
+            "{rendered}"
+        );
         assert!(rendered.contains("hint: write 4m~7m"), "{rendered}");
     }
 

@@ -7,7 +7,7 @@ mod support;
 use std::fs;
 use std::path::Path;
 
-use afkd_lang::{format, format_settings, FormatError};
+use afkd_lang::{format, format_settings, FormatError, Label, LabelKind, Severity};
 use support::{config_dir, settings_files, settings_tree, tree, typecheck, v2_files};
 
 /// The main file of a tree whose package `apps` holds the files under test.
@@ -475,17 +475,28 @@ brownout :: service(interval) {
 }
 
 #[test]
-fn a_jitter_range_written_with_to_is_not_formatted() {
-    // The old spelling loads with a warning; fmt reports it rather than rewrite it.
+fn a_jitter_range_written_with_to_is_refused() {
+    // The old spelling is an error on the range itself, whose hint writes it the new way.
     let src = "import \"core:schedule\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src) else {
         panic!("a `to` range formats");
     };
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert!(afkd_lang::writes_a_to_range(&diagnostics[0]));
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("one diagnostic, not {diagnostics:?}");
+    };
+    assert_eq!(diagnostic.severity, Severity::Error);
     assert_eq!(
-        &src[diagnostics[0].span.start..diagnostics[0].span.end],
-        "4m to 7m"
+        diagnostic.message,
+        "a jitter range is written lo~hi, not lo to hi"
+    );
+    assert_eq!(&src[diagnostic.span.start..diagnostic.span.end], "4m to 7m");
+    assert_eq!(
+        diagnostic.labels,
+        [Label {
+            kind: LabelKind::Hint,
+            message: "write 4m~7m".into(),
+            at: None,
+        }]
     );
 }
 

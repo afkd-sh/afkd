@@ -84,7 +84,7 @@ use crate::ast::{
     StrPart, StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
-use crate::diag::{Diagnostic, Severity, Span};
+use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
@@ -103,16 +103,6 @@ pub struct Parsed {
     pub file: File,
     /// Every error in the file, ordered by where it starts.
     pub diagnostics: Vec<Diagnostic>,
-}
-
-/// The warning on a jitter range written `lo to hi`, which still loads until the form
-/// becomes an error.
-const TO_RANGE: &str = "a jitter range is written lo~hi, not lo to hi";
-
-/// Whether `diagnostic` is the warning on a jitter range written `lo to hi`: the repo
-/// gate's reader, gone once the form is an error.
-pub fn writes_a_to_range(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Warning && diagnostic.message == TO_RANGE
 }
 
 /// Parses one package file's text.
@@ -1356,8 +1346,8 @@ impl<'s> Parser<'s> {
     }
 
     /// `key value`, `key lo~hi`, `key { … }` or `key(params) { … }`. `key lo to hi`, the
-    /// old jitter range, still reads, with a warning: a value followed by a name on its
-    /// line is otherwise never valid, so the name `to` stays free everywhere else.
+    /// old jitter range, is an error whose hint writes `lo~hi`: a value followed by a name
+    /// on its line is otherwise never valid, so the name `to` stays free everywhere else.
     fn setting(&mut self) -> PResult<Setting> {
         if self.at_kw(Keyword::Package) {
             return Err(self.package_line());
@@ -1391,7 +1381,8 @@ impl<'s> Parser<'s> {
                         &self.src[hi.span.start..hi.span.end],
                     );
                     self.diags.push(
-                        Diagnostic::warning(span, TO_RANGE).hint(format!("write {low}~{high}")),
+                        Diagnostic::error(span, "a jitter range is written lo~hi, not lo to hi")
+                            .hint(format!("write {low}~{high}")),
                     );
                     SettingValue::Jitter { lo, hi, span }
                 } else if self.at(&TokenKind::Comma) {

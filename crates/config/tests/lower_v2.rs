@@ -516,9 +516,9 @@ groom :: service(kanban) {
 }
 
 #[test]
-fn a_jitter_range_lowers_the_same_written_with_tilde_or_to() {
-    // `lo to hi` still loads, with a warning, until the next change makes it an error; the
-    // range it lowers to is the one the engine samples from, so both jitter alike.
+fn a_jitter_range_lowers_the_same_with_or_without_spaces() {
+    // The range it lowers to is the one the engine samples from, so both spellings jitter
+    // alike.
     let src = |every: &str| {
         format!(
             "import \"core\"; import \"core:schedule\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run(run: core.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
@@ -526,14 +526,12 @@ fn a_jitter_range_lowers_the_same_written_with_tilde_or_to() {
     };
     let tilde = v2(&src("4m~7m"), &[]);
     let spaced = v2(&src("4m ~ 7m"), &[]);
-    let to = v2(&src("4m to 7m"), &[]);
-    for config in [&tilde, &spaced, &to] {
+    for config in [&tilde, &spaced] {
         assert_eq!(
             config.services[0].trigger.settings.opt_scalar("every"),
             Some("4m..7m")
         );
     }
-    assert_eq!(declarative(&tilde), declarative(&to));
     assert_eq!(declarative(&tilde), declarative(&spaced));
 }
 

@@ -1828,26 +1828,21 @@ fn repo_package_files() -> Vec<PathBuf> {
     files
 }
 
-/// The staging warnings `input` loads with: a std name used without its import or a
-/// retired spelling of one (lang-v2 §3.4), or a jitter range written `lo to hi` (§2.6),
-/// each rendered and named by `at`.
+/// The staging warnings `input` loads with (lang-v2 §3.4): a std name used without its
+/// import, or a retired spelling of one, each rendered and named by `at`.
 fn staged_in_process(at: &str, input: &fence::Input, plugins: &fence::Plugins) -> Vec<String> {
     fence::check(input, plugins)
         .iter()
-        .filter(|found| {
-            afkd_lang::needs_std_import(&found.diagnostic)
-                || afkd_lang::writes_a_to_range(&found.diagnostic)
-        })
+        .filter(|found| afkd_lang::needs_std_import(&found.diagnostic))
         .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
         .collect()
 }
 
 #[test]
-fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
-    // The repo writes the std imports it uses (lang-v2 §3.4) and its jitter ranges `lo~hi`
-    // (§2.6): no fence of a snippet page and no package file it ships or tests with loads
-    // with a staging warning, so nothing a reader copies teaches the spelling the staging
-    // is retiring. A package file is checked
+fn no_repo_afkd_file_or_fence_needs_a_std_import() {
+    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
+    // and no package file it ships or tests with loads with a staging warning, so nothing a
+    // reader copies teaches the spelling the staging is retiring. A package file is checked
     // alone, since its imports are its own; errors are other tests' business, as an invalid
     // fixture fails on purpose.
     let plugins = in_process_plugins();
@@ -1881,8 +1876,7 @@ fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
     }
     assert!(
         staged.is_empty(),
-        "{} staging warning(s): add the std import each names, or write the jitter range \
-         lo~hi:\n\n{}",
+        "{} staging warning(s): add the std import each names:\n\n{}",
         staged.len(),
         staged.join("\n")
     );
