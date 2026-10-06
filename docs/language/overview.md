@@ -207,7 +207,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 ### Integers and durations
 
-Integers are decimal, with `_` allowed between digits; negative ones use `-`. A duration is an integer and one unit, `ms`, `s`, `m` or `h`. There is no day unit and no compound form: write `90m`, not `1h30m`. Where a schedule allows it, `lo to hi` is a jitter range, and each wait is picked at random inside it.
+Integers are decimal, with `_` allowed between digits; negative ones use `-`. A duration is an integer and one unit, `ms`, `s`, `m` or `h`. There is no day unit and no compound form: write `90m`, not `1h30m`. Where a schedule allows it, `lo~hi` is a jitter range, and each wait is picked at random inside it.
 
 ```afkd
 import "core"
@@ -219,7 +219,7 @@ GRACE     :: 500ms
 BUDGET    :: 90m
 
 poller :: service(interval) {
-  every 1m to 3m
+  every 1m~3m
 
   on_run(run: core.Run) {
     $ ./poll --max #{MAX_LINES} --offset #{OFFSET} --grace #{GRACE} --budget #{BUDGET}
@@ -1657,7 +1657,7 @@ The trigger kind is the argument of `service(...)`, and its settings sit flat in
 
 ### `interval`
 
-`every` is the gap between runs: a duration, or a jitter range `a to b` that picks a fresh gap each time. The first run comes one period after the service starts. `catch_up true`, which every clock kind takes, remembers when the next run is due across restarts and sleep, and makes up at most one missed run.
+`every` is the gap between runs: a duration, or a jitter range `a~b` that picks a fresh gap each time. The first run comes one period after the service starts. `catch_up true`, which every clock kind takes, remembers when the next run is due across restarts and sleep, and makes up at most one missed run.
 
 ```afkd
 import "core"
@@ -1665,7 +1665,7 @@ import "core:git"
 import "core:schedule"
 
 mirror :: service(interval) {
-  every    4m to 6m
+  every    4m~6m
   catch_up true
 
   work_dir "/srv/mirror"
@@ -1901,7 +1901,7 @@ develop :: service(kanban) {
   api_key         "REPLACE_ME"
   token           "REPLACE_ME"
   pick_from       "Up for Grabs"
-  poll_interval   1m to 3m
+  poll_interval   1m~3m
   max_attempts    3
   follow_comments 5m
 

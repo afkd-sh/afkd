@@ -549,7 +549,7 @@ impl<'s> Printer<'s> {
                 let doc = Doc::Concat(vec![
                     Doc::text(format!("{key} ")),
                     self.expr(lo),
-                    Doc::text(" to "),
+                    Doc::text("~"),
                     self.expr(hi),
                 ]);
                 keyed(doc, key)

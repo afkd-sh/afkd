@@ -96,7 +96,7 @@ pub(crate) const PRELUDE: [&str; 6] = ["sh", "sandbox", "len", "delete_key", "in
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 28] = [
+const RESERVED: [&str; 27] = [
     "package",
     "import",
     "proc",
@@ -109,7 +109,6 @@ const RESERVED: [&str; 28] = [
     "fail",
     "with",
     "parallel",
-    "to",
     "struct",
     "enum",
     "true",

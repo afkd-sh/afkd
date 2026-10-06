@@ -116,7 +116,7 @@ café :: 1
 daemon.afkd:1:8: error: `..` is not an operator
 X :: 2m..3m
        ^^
-  hint: a jitter range is `2m to 3m`; `..<` is the loop range
+  hint: a jitter range is `2m~3m`; `..<` is the loop range
 == lexer/ampersand ==
 daemon.afkd:3:8: error: unexpected `&`
 X :: A & B
@@ -153,10 +153,15 @@ X :: 0..<3
       ^^^
   hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
 == parser/jitter_out_of_place ==
-daemon.afkd:1:9: error: unexpected `to`
-X :: 1m to 2m
-        ^^
-  hint: `to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`
+daemon.afkd:1:8: error: unexpected `~`
+X :: 1m~2m
+       ^
+  hint: `~` makes a jitter range only as a setting's value, `poll_interval 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
+== parser/jitter_written_with_to ==
+daemon.afkd:3:9: warning: a jitter range is written lo~hi, not lo to hi
+  every 4m to 7m
+        ^^^^^^^^
+  hint: write 4m~7m
 == parser/single_pipe ==
 daemon.afkd:2:14: error: unexpected `|`
   ready := a | b
@@ -177,10 +182,10 @@ go :: proc(if: int) {
            ^^
   hint: `if` is a reserved word; pick another name
 == parser/reserved_word_at_top_level ==
-daemon.afkd:1:1: error: expected a declaration, found `to`
-to :: 1
-^^
-  hint: `to` is a reserved word; pick another name
+daemon.afkd:1:1: error: expected a declaration, found `with`
+with :: 1
+^^^^
+  hint: `with` is a reserved word; pick another name
 == parser/unmatched ==
 daemon.afkd:1:1: error: unmatched `}`
 }
@@ -1593,25 +1598,25 @@ daemon.afkd:3:13: error: autostart takes a value, not a { … } block
   hint: write autostart true
 == settings/no_jitter_range ==
 daemon.afkd:4:12: error: debounce takes no jitter range
-  debounce 1s to 2s
-           ^^^^^^^^
+  debounce 1s~2s
+           ^^^^^
   hint: write one duration
 == settings/jitter_end_not_a_duration ==
-daemon.afkd:3:15: error: expected duration, found int
-  every 1m to 5
-              ^
+daemon.afkd:3:12: error: expected duration, found int
+  every 1m~5
+           ^
   note: setting "every" takes a duration
   hint: a duration has a unit: write 5s or 5m
 == settings/jitter_of_one_duration ==
 daemon.afkd:3:9: error: a jitter range needs two different durations
-  every 2m to 2m
-        ^^^^^^^^
+  every 2m~2m
+        ^^^^^
   hint: write one duration for a fixed value
 == settings/jitter_runs_backwards ==
 daemon.afkd:3:9: error: a jitter range runs from low to high
-  every 5m to 1m
-        ^^^^^^^^
-  hint: write 1m to 5m
+  every 5m~1m
+        ^^^^^
+  hint: write 1m~5m
 == settings/enum_has_no_value ==
 daemon.afkd:6:12: error: priority has no value "urgent"
   priority urgent
@@ -1814,8 +1819,8 @@ keys "ctrl-q"
   hint: write keys { key value … }
 == top/takes_a_list_of_chords ==
 top.afkd:3:10: error: quit takes a list of chords
-    quit 1s to 2s
-         ^^^^^^^^
+    quit 1s~2s
+         ^^^^^
   hint: write quit "ctrl-x"
 == top/cannot_interpolate ==
 top.afkd:1:13: error: cannot interpolate a list[int]

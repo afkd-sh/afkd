@@ -128,6 +128,7 @@ fn token_role(kind: &TokenKind) -> Option<Role> {
         | TokenKind::LArrow
         | TokenKind::QuestionQuestion
         | TokenKind::Question
+        | TokenKind::Tilde
         | TokenKind::Arrow => Role::Structure,
         _ => return None,
     })

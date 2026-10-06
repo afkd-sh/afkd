@@ -104,7 +104,8 @@ pub enum TokenKind {
     AndAnd,
     /// `||`
     OrOr,
-    /// `~`, the named-only parameter marker.
+    /// `~`: a jitter range's separator in a setting's value, or the named-only
+    /// parameter marker (§2.6, §8.1).
     Tilde,
     /// `..<`
     DotDotLt,
@@ -187,8 +188,6 @@ pub enum Keyword {
     With,
     /// `parallel`
     Parallel,
-    /// `to`, the jitter range's separator.
-    To,
     /// `struct`
     Struct,
     /// `enum`
@@ -205,7 +204,7 @@ pub enum Keyword {
 
 impl Keyword {
     /// Every keyword, in §2.5's order.
-    pub const ALL: [Keyword; 19] = [
+    pub const ALL: [Keyword; 18] = [
         Keyword::Package,
         Keyword::Import,
         Keyword::Proc,
@@ -218,7 +217,6 @@ impl Keyword {
         Keyword::Fail,
         Keyword::With,
         Keyword::Parallel,
-        Keyword::To,
         Keyword::Struct,
         Keyword::Enum,
         Keyword::True,
@@ -242,7 +240,6 @@ impl Keyword {
             Keyword::Fail => "fail",
             Keyword::With => "with",
             Keyword::Parallel => "parallel",
-            Keyword::To => "to",
             Keyword::Struct => "struct",
             Keyword::Enum => "enum",
             Keyword::True => "true",
@@ -1008,7 +1005,7 @@ impl<'a> Lexer<'a> {
                 self.pos = start + 2;
                 self.diags.push(
                     Diagnostic::error(Span::new(start, self.pos), "`..` is not an operator")
-                        .hint("a jitter range is `2m to 3m`; `..<` is the loop range"),
+                        .hint("a jitter range is `2m~3m`; `..<` is the loop range"),
                 );
                 self.push(TokenKind::Invalid, start);
                 return;

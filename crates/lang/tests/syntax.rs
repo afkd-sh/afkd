@@ -132,7 +132,7 @@ daemon
 #[test]
 fn settings_values_jitter_maps_code_and_nested_bodies() {
     let src = r##"s :: service(interval) {
-  every 1m to 3m
+  every 1m~3m
   effort high
   deny  [ "Edit", "Bash(git push *)" ]
   read_write [
@@ -162,7 +162,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
     assert_tree(
         src,
         r##"s :: service(interval)
-  every 1m to 3m
+  every 1m~3m
   effort high
   deny ["Edit", "Bash(git push *)"]
   read_write [REPO, "#{env.HOME}/.cargo/"]
@@ -183,6 +183,64 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   on_run(run: core.Run)
     $ make
 "##,
+    );
+}
+
+#[test]
+fn a_jitter_range_is_lo_tilde_hi_with_or_without_spaces() {
+    // §2.6: `~` joins the two ends; spaces around it are allowed and read the same.
+    let tight = "poll :: service(interval) {\n  every 4m~7m\n}\n";
+    let spaced = "poll :: service(interval) {\n  every 4m ~ 7m\n}\n";
+    for src in [tight, spaced] {
+        assert_tree(src, "poll :: service(interval)\n  every 4m~7m\n");
+        let parsed = parse(src);
+        let Item::Decl(decl) = &parsed.file.items[0] else {
+            panic!("poll is a declaration")
+        };
+        let DeclValue::Def(def) = &decl.value else {
+            panic!("poll is a definition")
+        };
+        let setting = &def.body.as_ref().unwrap().settings[0];
+        let SettingValue::Jitter { lo, hi, span } = &setting.value else {
+            panic!("{src:?}: every is a jitter range")
+        };
+        let text = |span: Span| &src[span.start..span.end];
+        assert_eq!((text(lo.span), text(hi.span)), ("4m", "7m"), "{src:?}");
+        assert_eq!(text(*span), text(setting.value.span()), "{src:?}");
+        assert!(text(*span).starts_with("4m") && text(*span).ends_with("7m"));
+    }
+}
+
+#[test]
+fn a_tilde_is_a_named_only_marker_in_params_and_a_jitter_range_in_a_setting() {
+    // The two never meet, so position tells them apart (§2.6, §8.1).
+    assert_tree(
+        r##"wait :: proc(cmd: string, ~at: duration = 1m) -> bool {
+  return true
+}
+poll :: service(interval) {
+  every 4m~7m
+  on_run() {
+    wait("make — 構築", at=5m)
+  }
+}
+"##,
+        r##"wait :: proc(cmd: string, ~at: duration = 1m) -> bool
+  return true
+poll :: service(interval)
+  every 4m~7m
+  on_run()
+    wait("make — 構築", at=5m)
+"##,
+    );
+}
+
+#[test]
+fn to_is_an_ordinary_name() {
+    // No longer a keyword: a constant, a parameter, a local and a setting's value.
+    assert_tree(
+        "to :: 1\ngo :: proc(to: int) -> int {\n  to := to + 1\n  return to\n}\nnear :: service(interval) {\n  every to\n}\n",
+        "to :: 1\ngo :: proc(to: int) -> int\n  to := (to + 1)\n  return to\nnear :: service(interval)\n  every to\n",
     );
 }
 
@@ -535,7 +593,7 @@ retry :: proc(cmd: string, ~pause: duration = 5s) -> bool {
   return r.ok || r.stdout == "名前 🦀"
 }
 develop :: service(kanban) {
-  poll_interval 1m to 3m
+  poll_interval 1m~3m
   env { GH_TOKEN: GH_TOKEN }
 }
 "##;
@@ -602,8 +660,8 @@ develop :: service(kanban) {
     assert_eq!(text(def.kind_span), "service");
     assert!(text(def.span).starts_with("service(kanban) {"));
     let body = def.body.as_ref().unwrap();
-    assert_eq!(text(body.settings[0].span), "poll_interval 1m to 3m");
-    assert_eq!(text(body.settings[0].value.span()), "1m to 3m");
+    assert_eq!(text(body.settings[0].span), "poll_interval 1m~3m");
+    assert_eq!(text(body.settings[0].value.span()), "1m~3m");
     let SettingValue::Expr(env) = &body.settings[1].value else {
         panic!("a map")
     };

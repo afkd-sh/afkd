@@ -289,7 +289,7 @@ fn dump_setting(setting: &Setting, depth: usize, out: &mut String) {
     match &setting.value {
         SettingValue::Expr(value) => line(out, depth, &format!("{key} {}", expr(value))),
         SettingValue::Jitter { lo, hi, .. } => {
-            line(out, depth, &format!("{key} {} to {}", expr(lo), expr(hi)));
+            line(out, depth, &format!("{key} {}~{}", expr(lo), expr(hi)));
         }
         SettingValue::Block(block) => {
             line(out, depth, &format!("{key} {{code}}"));

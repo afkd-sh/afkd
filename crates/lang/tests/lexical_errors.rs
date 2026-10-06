@@ -279,7 +279,7 @@ fn a_v1_range_and_a_v1_continuation() {
         "kanban/kanban.afkd:1:11: error: `..` is not an operator
 poll :: 2m..3m
           ^^
-  hint: a jitter range is `2m to 3m`; `..<` is the loop range
+  hint: a jitter range is `2m~3m`; `..<` is the loop range
 kanban/kanban.afkd:2:10: error: `\\` continues a line only on a `$` line
 x :: 1 + \\
          ^

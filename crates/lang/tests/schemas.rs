@@ -110,7 +110,7 @@ hourly_job :: service(hourly) {
 
 watcher :: service(fswatch) {
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
-  debounce 1s to 2s
+  debounce 1s~2s
   events   [ create, modfy ]
   on_run(run: core.Run, changes: list[string]) {
     $ make
@@ -118,7 +118,7 @@ watcher :: service(fswatch) {
 }
 
 ticker :: service(interval) {
-  every     3m to 2m
+  every     3m~2m
   catch_up  yes
   autostart { }
   on_run(run: core.Run) {
@@ -127,7 +127,7 @@ ticker :: service(interval) {
 }
 
 poller :: service(interval) {
-  every  2m to 2m
+  every  2m~2m
   on_run "make"
 }
 
@@ -209,8 +209,8 @@ apps/settings.afkd:39:14: error: a path in paths cannot start with ~
              ^^^^^^^
   hint: write "#{env.HOME}/…"
 apps/settings.afkd:40:12: error: debounce takes no jitter range
-  debounce 1s to 2s
-           ^^^^^^^^
+  debounce 1s~2s
+           ^^^^^
   hint: write one duration
 apps/settings.afkd:41:22: error: events has no value "modfy"
   events   [ create, modfy ]
@@ -218,9 +218,9 @@ apps/settings.afkd:41:22: error: events has no value "modfy"
   hint: did you mean "modify"?
   note: events takes create, modify or delete
 apps/settings.afkd:48:13: error: a jitter range runs from low to high
-  every     3m to 2m
-            ^^^^^^^^
-  hint: write 2m to 3m
+  every     3m~2m
+            ^^^^^
+  hint: write 2m~3m
 apps/settings.afkd:49:13: error: unknown name "yes"
   catch_up  yes
             ^^^
@@ -230,8 +230,8 @@ apps/settings.afkd:50:13: error: autostart takes a value, not a { … } block
             ^^^
   hint: write autostart true
 apps/settings.afkd:57:10: error: a jitter range needs two different durations
-  every  2m to 2m
-         ^^^^^^^^
+  every  2m~2m
+         ^^^^^
   hint: write one duration for a fixed value
 apps/settings.afkd:58:10: error: on_run is a code slot
   on_run "make"

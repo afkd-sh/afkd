@@ -151,7 +151,7 @@ develop :: service(kanban) {
   pick_from     "Up for Grabs"
   min_age       1m
   max_attempts  2
-  poll_interval 1m to 3m
+  poll_interval 1m~3m
 
   on_claim(run: core.Run, card: kanban.Card) {
     kanban.add_member(card, kanban.me)
@@ -215,8 +215,8 @@ discuss :: service(kanban) {
   discuss_with    anyone
   min_age         1m
   max_attempts    1
-  poll_interval   1m to 3m
-  follow_comments 5s to 15s
+  poll_interval   1m~3m
+  follow_comments 5s~15s
 
   work_dir    REPO
   sandbox     repo_jail

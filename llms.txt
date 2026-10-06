@@ -286,9 +286,9 @@ plugins' enum words and a plugin's own names are data and are not checked. `_` a
 discard name, legal only as a `for` binding.
 
 **Reserved words** may not be declared as any name: the keywords `package` `import`
-`proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct`
-`enum` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue`
-`service`; and the prelude `sh` `sandbox` `len` `delete_key` `int` `float`.
+`proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `struct` `enum`
+`true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue` `service`;
+and the prelude `sh` `sandbox` `len` `delete_key` `int` `float`.
 Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv` and the service
 kinds are bound by a std import in the file that writes one (§3), and are free names anywhere else.
 
@@ -299,8 +299,8 @@ kinds are bound by a std import in the file that writes one (§3), and are free 
   exponent form, and no float durations (`1500ms`, not `1.5s`).
 - Durations: an integer and one unit, `ms` `s` `m` `h` — `500ms`, `30s`, `15m`, `4h`. No
   day unit and no compound form: `90m`, never `1h30m`.
-- Jitter ranges: `lo to hi`, two durations, `lo < hi`, only where a setting allows one
-  (§13): `poll_interval 1m to 3m`. Each read picks uniformly in the range.
+- Jitter ranges: `lo~hi`, two durations, `lo < hi`, only where a setting allows one
+  (§13): `poll_interval 1m~3m`. Each read picks uniformly in the range.
 - Booleans: `true` and `false`, nothing else.
 - Strings: `"…"` on one line, with the escapes `\"` `\\` `\n` `\t`; any other backslash
   is an error.
@@ -1425,7 +1425,7 @@ when a run ends, and the **first run is after one full period** — to act at st
 period from that run.
 
 **Jitter.** `every`, and a tracker's `poll_interval` and `follow_comments`, take a range
-`lo to hi` that is resampled on every cycle, so copies do not run in lockstep. An
+`lo~hi` that is resampled on every cycle, so copies do not run in lockstep. An
 inverted or zero-width range is an error, and so is a range anywhere else. A tracker's
 `poll_interval` is the gap *between* checks: it checks the moment it starts, then falls
 into its cadence.
@@ -1483,7 +1483,7 @@ import "core:webhook"
 HOOK_SECRET :: env.DEPLOY_HOOK_SECRET ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
 
 heartbeat :: service(interval) {
-  every    30m to 40m
+  every    30m~40m
   catch_up true
 
   on_run(run: core.Run) {
@@ -1621,8 +1621,8 @@ develop :: service(trello) {
   api_key         "REPLACE_ME"
   token           "REPLACE_ME"
   pick_from       "Up for Grabs"
-  poll_interval   1m to 3m
-  follow_comments 5s to 15s
+  poll_interval   1m~3m
+  follow_comments 5s~15s
   max_attempts    2
 
   work_dir "/srv/widgets"

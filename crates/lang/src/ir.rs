@@ -192,7 +192,7 @@ pub enum SettingValue {
     /// A list whose items take enum words, each item a word or a value:
     /// `day 1, first_mon`.
     List(Vec<SettingValue>),
-    /// A jittered duration, `lo to hi` (§2.6).
+    /// A jittered duration, `lo~hi` (§2.6).
     Jitter(Value, Value),
     /// A sandbox or queue, by identity.
     Ref(DefRef),

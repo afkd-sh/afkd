@@ -105,7 +105,7 @@ pub struct Key {
     pub ty: ValueType,
     /// A body must set it.
     pub required: bool,
-    /// It takes a jitter range `lo to hi` as well as one duration (§2.6).
+    /// It takes a jitter range `lo~hi` as well as one duration (§2.6).
     pub jitter: bool,
     /// What it is when not set, if anything.
     pub default: Option<Value>,
@@ -901,7 +901,7 @@ fn check_setting<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, setting: &'a Sett
     }
 }
 
-/// `lo to hi` of setting `key`: two durations, `lo < hi` (§2.6).
+/// `lo~hi` of setting `key`: two durations, `lo < hi` (§2.6).
 fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Expr, span: Span) {
     let mut fits = true;
     for end in [lo, hi] {
@@ -927,7 +927,7 @@ fn jitter<'a, C: SettingsCx<'a>>(cx: &mut C, key: &Key, lo: &'a Expr, hi: &'a Ex
         let (lo, hi) = (cx.text(lo.span), cx.text(hi.span));
         cx.push(
             Diagnostic::error(span, "a jitter range runs from low to high")
-                .hint(format!("write {hi} to {lo}")),
+                .hint(format!("write {hi}~{lo}")),
         );
     }
 }

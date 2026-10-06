@@ -84,7 +84,7 @@ use crate::ast::{
     StrPart, StructDecl, TemplateFor, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
@@ -103,6 +103,16 @@ pub struct Parsed {
     pub file: File,
     /// Every error in the file, ordered by where it starts.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The warning on a jitter range written `lo to hi`, which still loads until the form
+/// becomes an error.
+const TO_RANGE: &str = "a jitter range is written lo~hi, not lo to hi";
+
+/// Whether `diagnostic` is the warning on a jitter range written `lo to hi`: the repo
+/// gate's reader, gone once the form is an error.
+pub fn writes_a_to_range(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Warning && diagnostic.message == TO_RANGE
 }
 
 /// Parses one package file's text.
@@ -474,8 +484,9 @@ impl<'s> Parser<'s> {
             TokenKind::Invalid => return,
             TokenKind::DotDotLt => Diagnostic::error(span, "unexpected `..<`")
                 .hint("`..<` makes a range only in a `for` head: `for i in 0..<n`"),
-            TokenKind::Kw(Keyword::To) => Diagnostic::error(span, "unexpected `to`").hint(
-                "`to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`",
+            TokenKind::Tilde => Diagnostic::error(span, "unexpected `~`").hint(
+                "`~` makes a jitter range only as a setting's value, `poll_interval 1m~3m`, \
+                 or marks a named-only parameter: `proc(~at: int)`",
             ),
             TokenKind::Pipe => Diagnostic::error(span, "unexpected `|`").hint("`||` is logical or"),
             TokenKind::Question => Diagnostic::error(span, "unexpected `?`")
@@ -503,8 +514,8 @@ impl<'s> Parser<'s> {
     }
 
     /// Reports keyword `kw`, the next token, where {what}, a name, is expected. Not
-    /// through [`Self::unexpected`], so a `to` here reads as a name that is taken rather
-    /// than a jitter range out of place.
+    /// through [`Self::unexpected`], so a keyword here reads as a name that is taken
+    /// rather than an operator out of place.
     fn reserved(&mut self, what: &str, kw: Keyword) -> Bail {
         let span = self.peek().span;
         let word = kw.as_str();
@@ -1344,7 +1355,9 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `key value`, `key lo to hi`, `key { … }` or `key(params) { … }`.
+    /// `key value`, `key lo~hi`, `key { … }` or `key(params) { … }`. `key lo to hi`, the
+    /// old jitter range, still reads, with a warning: a value followed by a name on its
+    /// line is otherwise never valid, so the name `to` stays free everywhere else.
     fn setting(&mut self) -> PResult<Setting> {
         if self.at_kw(Keyword::Package) {
             return Err(self.package_line());
@@ -1365,9 +1378,21 @@ impl<'s> Parser<'s> {
             }
             _ => {
                 let lo = self.expr()?;
-                if self.eat(&TokenKind::Kw(Keyword::To)).is_some() {
+                if self.eat(&TokenKind::Tilde).is_some() {
                     let hi = self.expr()?;
                     let span = Span::new(lo.span.start, hi.span.end);
+                    SettingValue::Jitter { lo, hi, span }
+                } else if matches!(self.peek_kind(), TokenKind::Ident(word) if word == "to") {
+                    self.bump();
+                    let hi = self.expr()?;
+                    let span = Span::new(lo.span.start, hi.span.end);
+                    let (low, high) = (
+                        &self.src[lo.span.start..lo.span.end],
+                        &self.src[hi.span.start..hi.span.end],
+                    );
+                    self.diags.push(
+                        Diagnostic::warning(span, TO_RANGE).hint(format!("write {low}~{high}")),
+                    );
                     SettingValue::Jitter { lo, hi, span }
                 } else if self.at(&TokenKind::Comma) {
                     SettingValue::Expr(self.bare_list(&key, lo)?)

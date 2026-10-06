@@ -15,7 +15,7 @@ import "kanban/tools"
 // a line comment
 /* a /* nested */ block */
 LIMIT :: 1_000
-poll :: 500ms to 4h
+poll :: 500ms~4h
 gate :: proc(phase: string, ~build: string = "b", tries := 3) -> Verdict? {
   x := tries * 2 / 1 + 1 - 1_000.25
   x += 1; x -= 1 | 1
@@ -54,9 +54,9 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 7:1 Ident(poll) "poll"
 7:6 ColonColon "::"
 7:9 Duration(500ms) "500ms"
-7:15 Kw(to) "to"
-7:18 Duration(4h) "4h"
-7:20 Newline "\n"
+7:14 Tilde "~"
+7:15 Duration(4h) "4h"
+7:17 Newline "\n"
 8:1 Ident(gate) "gate"
 8:6 ColonColon "::"
 8:9 Kw(proc) "proc"
@@ -394,6 +394,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         "_",
         "_x9",
         "self_",
+        "to",
     ] {
         assert_eq!(
             support::kinds(word),
@@ -410,7 +411,7 @@ fn a_jitter_range_lexes_even_when_the_checker_will_reject_it() {
         unit: DurationUnit::M,
     };
     // `lo < hi` is the checker's rule (§2.6); to the lexer both are well-formed.
-    for (src, lo, hi) in [("2m to 2m", 2, 2), ("3m to 2m", 3, 2), ("1m to 3m", 1, 3)] {
+    for (src, lo, hi) in [("2m~2m", 2, 2), ("3m~2m", 3, 2), ("1m~3m", 1, 3)] {
         let lexed = lex(src);
         assert!(
             lexed.diagnostics.is_empty(),
@@ -420,7 +421,7 @@ fn a_jitter_range_lexes_even_when_the_checker_will_reject_it() {
         let kinds: Vec<_> = lexed.tokens.into_iter().map(|t| t.kind).collect();
         assert_eq!(
             kinds,
-            [m(lo), TokenKind::Kw(Keyword::To), m(hi), TokenKind::Eof],
+            [m(lo), TokenKind::Tilde, m(hi), TokenKind::Eof],
             "{src}"
         );
     }

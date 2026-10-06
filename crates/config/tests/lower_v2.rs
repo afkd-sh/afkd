@@ -488,7 +488,7 @@ groomer :: agent(kanban.fast) {
 groom :: service(kanban) {
   board         "https://kanban.example/b/42/看板"
   pick_from     "Discussion"
-  poll_interval 1m to 3m
+  poll_interval 1m~3m
 
   on_run(run: core.Run, card: kanban.Card) {
     $ true
@@ -513,6 +513,28 @@ groom :: service(kanban) {
         Some("https://kanban.example/b/42/看板")
     );
     assert_eq!(trigger.settings.opt_scalar("poll_interval"), Some("1m..3m"));
+}
+
+#[test]
+fn a_jitter_range_lowers_the_same_written_with_tilde_or_to() {
+    // `lo to hi` still loads, with a warning, until the next change makes it an error; the
+    // range it lowers to is the one the engine samples from, so both jitter alike.
+    let src = |every: &str| {
+        format!(
+            "import \"core\"; import \"core:schedule\"\n\nbrownout :: service(interval) {{\n  every {every}\n  on_run(run: core.Run) {{\n    $ echo \"降格 — #{{run.id}}\"\n  }}\n}}\n"
+        )
+    };
+    let tilde = v2(&src("4m~7m"), &[]);
+    let spaced = v2(&src("4m ~ 7m"), &[]);
+    let to = v2(&src("4m to 7m"), &[]);
+    for config in [&tilde, &spaced, &to] {
+        assert_eq!(
+            config.services[0].trigger.settings.opt_scalar("every"),
+            Some("4m..7m")
+        );
+    }
+    assert_eq!(declarative(&tilde), declarative(&to));
+    assert_eq!(declarative(&tilde), declarative(&spaced));
 }
 
 #[test]

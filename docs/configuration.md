@@ -249,7 +249,7 @@ data and are not checked. `_` alone is the discard name, legal only as a `for` b
 
 | Group            | Words                                                                                              |
 |------------------|----------------------------------------------------------------------------------------------------|
-| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `to` `struct` `enum` `true` `false` `nil` `self` |
+| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `struct` `enum` `true` `false` `nil` `self` |
 | definition kinds | `agent` `sandbox` `queue` `service`                                                                |
 | prelude          | `sh` `sandbox` `len` `delete_key` `int` `float`                                                    |
 
@@ -268,7 +268,7 @@ the settings block wherever it stands.
   exponent form, and a duration is never a float (`1500ms`, not `1.5s`).
 - **Durations**: an integer and one unit, `ms`, `s`, `m` or `h`: `500ms`, `30s`, `15m`,
   `4h`. No day unit and no compound form — write `90m`, not `1h30m`.
-- **Jitter ranges**: `lo to hi`, two durations with `lo < hi`, legal only where a setting
+- **Jitter ranges**: `lo~hi`, two durations with `lo < hi`, legal only where a setting
   allows one (see [Durations and jitter](#durations-and-jitter)).
 - **Booleans**: `true` and `false`, and nothing else.
 - **Strings**: `"…"` on one line, with the escapes `\"` `\\` `\n` `\t`; any other
@@ -1643,7 +1643,7 @@ next, and only the empty list keeps brackets: `[ ]`. Runs never overlap, and the
 ### Durations and jitter
 
 On the repeating waits — `interval`'s `every`, and a tracker's `poll_interval` and
-`follow_comments` — a range `lo to hi` (`every 2m to 3m`) picks a fresh duration in it on
+`follow_comments` — a range `lo~hi` (`every 2m~3m`) picks a fresh duration in it on
 **each** cycle, so several copies of a service stop running in lockstep. `lo < hi` is
 required; an equal or inverted range is an error naming the key, and so is a range where
 the key takes one duration (`debounce`, an agent's `timeout`).
@@ -1672,7 +1672,7 @@ running an `every 24h` service by hand postpones its next run by a whole new day
 <!-- validate: decl -->
 ```conf
 heartbeat :: service(interval) {
-  every 30m to 40m
+  every 30m~40m
 
   on_run(run: core.Run) {
     $ echo still alive
@@ -2017,7 +2017,7 @@ develop :: service(trello) {
   api_key       "REPLACE_ME"
   token         "REPLACE_ME"
   pick_from     "Up for Grabs"
-  poll_interval 1m to 3m
+  poll_interval 1m~3m
   max_attempts  2
 
   work_dir "/path/to/widgets"

@@ -3393,19 +3393,42 @@ mod tests {
 
     #[test]
     fn validate_accepts_a_jittered_every_and_rejects_a_bad_range() {
-        // A `2m to 3m` range on `every` validates (it is sampled per cycle at run time,
+        // A `2m~3m` range on `every` validates (it is sampled per cycle at run time,
         // never at validate); an equal range is caught at load, naming what is wrong.
-        let (_dir, good) =
-            write_tree(&[("daemon.afkd", service_src("interval", "every 2m to 3m"))]);
+        let (_dir, good) = write_tree(&[("daemon.afkd", service_src("interval", "every 2m~3m"))]);
         validate(&good, &ProviderRegistry::builtin()).expect("a jittered `every` range validates");
 
-        let (_dir, bad) = write_tree(&[("daemon.afkd", service_src("interval", "every 2m to 2m"))]);
+        let (_dir, bad) = write_tree(&[("daemon.afkd", service_src("interval", "every 2m~2m"))]);
         let err = validate(&bad, &ProviderRegistry::builtin())
             .expect_err("an equal-bounds range must fail validation");
         assert_eq!(
             lang_message(&err),
             "a jitter range needs two different durations"
         );
+    }
+
+    #[test]
+    fn validate_report_warns_on_a_jitter_range_written_with_to() {
+        // The old `lo to hi` still validates, until the next change makes it an error: no
+        // error, and one warning whose hint writes the range the new way.
+        let (_dir, path) =
+            write_tree(&[("daemon.afkd", service_src("interval", "every 4m to 7m"))]);
+        let report = validate_report(&path, &ProviderRegistry::builtin());
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let [ConfigWarning::Lang {
+            file,
+            line,
+            message,
+            rendered,
+            ..
+        }] = report.warnings.as_slice()
+        else {
+            panic!("one lang warning, not {:?}", report.warnings);
+        };
+        assert_eq!(file, &path);
+        assert_eq!(*line, 4);
+        assert_eq!(message, "a jitter range is written lo~hi, not lo to hi");
+        assert!(rendered.contains("hint: write 4m~7m"), "{rendered}");
     }
 
     #[test]

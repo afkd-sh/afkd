@@ -413,7 +413,7 @@ kanban.fast, action kanban.move_to, value kanban.me, withable kanban.lock`.
 | `[[handle]]` | a handle type: `name`, `Ada_Case` like every type (`Card`, `Pull_Request`; install refuses another case), which a config writes as `leaf.Name` (`kanban.Card`), and its `[[handle.field]]`s |
 | `[[handle.field]]` | one read-only field of the handle beyond `id` and `key`: `name` and `type` |
 | `[[kind]]` | `name`; `role`, `trigger` or `worker`; `main = true` on at most one kind, trigger or worker, which a config then writes as the bare leaf; `claims = true` on a trigger that takes one item per run, so its slots are passed the item's handle and afkd's claim keys (`poll_interval`, `max_attempts`, `follow_comments`) apply |
-| `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo to hi` range), `required = true` or a `default` |
+| `[[kind.setting]]` | one setting of the kind's services or agents: `name`, `type`, and optionally `values` (an enum's words), `jitter = true` (a `duration` that takes a `lo~hi` range), `required = true` or a `default` |
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `ok`, `text`, `duration` and `error`: `name` and `type` |
 | `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
@@ -472,7 +472,7 @@ anything is placed, and names the rule.
   as `queue` or `for`.
 - **A name a config cannot write**: a handle type, field, kind, setting, slot, reply
   field, action, parameter, value or withable that is not an identifier, is `_`, or is a
-  keyword such as `to`, `in` or `return`. A parameter may not be any reserved word at all,
+  keyword such as `for`, `in` or `return`. A parameter may not be any reserved word at all,
   `env` and `sandbox` included.
 - **More than one main kind.**
 - **A reserved service key** (lang-v2 §12.1) as a trigger kind's setting or slot:

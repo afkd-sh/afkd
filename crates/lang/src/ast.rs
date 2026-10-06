@@ -398,7 +398,7 @@ pub enum SettingValue {
     /// An expression: a literal, a name, a bare enum word, a list, a map literal. A bare
     /// comma list, `a, b`, is the [`ExprKind::List`] `[ a, b ]` is, spanning its items.
     Expr(Expr),
-    /// `lo to hi`, a jittered duration.
+    /// `lo~hi`, a jittered duration.
     Jitter {
         /// The low end.
         lo: Expr,

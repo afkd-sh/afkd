@@ -738,15 +738,15 @@ x :: . 5
 #[test]
 fn a_range_or_jitter_operator_out_of_place() {
     assert_diagnostics(
-        "x :: 0..<3\ny :: 1m to 2m\n",
+        "x :: 0..<3\ny :: 1m~2m\n",
         r##"kanban/kanban.afkd:1:7: error: unexpected `..<`
 x :: 0..<3
       ^^^
   hint: `..<` makes a range only in a `for` head: `for i in 0..<n`
-kanban/kanban.afkd:2:9: error: unexpected `to`
-y :: 1m to 2m
-        ^^
-  hint: `to` makes a jitter range only as a setting's value: `poll_interval 1m to 3m`
+kanban/kanban.afkd:2:8: error: unexpected `~`
+y :: 1m~2m
+       ^
+  hint: `~` makes a jitter range only as a setting's value, `poll_interval 1m~3m`, or marks a named-only parameter: `proc(~at: int)`
 "##,
     );
 }
@@ -888,10 +888,9 @@ fn a_single_pipe_is_not_logical_or() {
 
 #[test]
 fn a_reserved_word_where_a_name_goes() {
-    // A parameter, a field and a top-level name. `to` reads as a taken name here, not
-    // as a jitter range out of place.
+    // A parameter, a field and a top-level name.
     assert_diagnostics(
-        "gate :: proc(if: int) {\n}\nRepo :: struct { url: string, for: int }\nto :: 1\n",
+        "gate :: proc(if: int) {\n}\nRepo :: struct { url: string, for: int }\nwith :: 1\n",
         r##"kanban/kanban.afkd:1:14: error: expected a parameter name, found `if`
 gate :: proc(if: int) {
              ^^
@@ -900,10 +899,10 @@ kanban/kanban.afkd:3:31: error: expected a field name, found `for`
 Repo :: struct { url: string, for: int }
                               ^^^
   hint: `for` is a reserved word; pick another name
-kanban/kanban.afkd:4:1: error: expected a declaration, found `to`
-to :: 1
-^^
-  hint: `to` is a reserved word; pick another name
+kanban/kanban.afkd:4:1: error: expected a declaration, found `with`
+with :: 1
+^^^^
+  hint: `with` is a reserved word; pick another name
 "##,
     );
 }

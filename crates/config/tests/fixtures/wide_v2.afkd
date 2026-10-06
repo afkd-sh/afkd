@@ -104,7 +104,7 @@ hook :: service(webhook) {
 }
 
 poll :: service(interval) {
-  every    2m to 3m
+  every    2m~3m
   catch_up true
 
   on_run(run: core.Run) {

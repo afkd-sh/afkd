@@ -2778,7 +2778,7 @@ mod tests {
                 import "lun"
 
                 keeper :: service(interval) {
-                  every    1m to 3m
+                  every    1m~3m
                   work_dir "/repo"
                   on_run(run: core.Run) {
                     $ true
@@ -3196,7 +3196,7 @@ mod tests {
         assert_eq!(label_of("interval", "every 2m"), "Every 2m");
         assert_eq!(label_of("interval", "every 30s"), "Every 30s");
         // A jittered range echoes whole, as the `lo..hi` the config holds.
-        assert_eq!(label_of("interval", "every 1m to 3m"), "Every 1m..3m");
+        assert_eq!(label_of("interval", "every 1m~3m"), "Every 1m..3m");
     }
 
     #[test]
@@ -3271,7 +3271,7 @@ mod tests {
         // than eliding in the dashboard.
         let faceted = [
             label_of("interval", "every 10m"),
-            label_of("interval", "every 1m to 3m"),
+            label_of("interval", "every 1m~3m"),
             label_of("daily", r#"at [ "02:00" ]"#),
             label_of("daily", r#"at [ "09:00", "17:00" ]"#),
             label_of("hourly", r#"at [ ":15" ]"#),
@@ -3762,7 +3762,7 @@ mod tests {
                 r#"import "core"; import "core:schedule"
 
                 refine :: service(interval) {
-                  every    1m to 3m
+                  every    1m~3m
                   work_dir "/repo"
                   on_run(run: core.Run) {
                     $ true
@@ -3934,7 +3934,7 @@ mod tests {
                     r#"import "core"; import "core:schedule"
 
                     keeper :: service(interval) {{
-                      every    1m to 3m
+                      every    1m~3m
                       work_dir "/repo"
                       on_run(run: core.Run) {{
                         $ true
@@ -5143,7 +5143,7 @@ mod tests {
                 r#"import "core"; import "core:schedule"
 
                 refine :: service(interval) {
-                  every    1m to 3m
+                  every    1m~3m
                   work_dir "/repo"
                   icon     "🛠️"
                   on_start() {

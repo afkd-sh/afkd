@@ -494,7 +494,7 @@ import "@acme/kanban"
 develop :: service(kanban) {
   review_lst   "Ready — 準備"
   discuss_with nobody
-  settle       10s to 20s
+  settle       10s~20s
   on_claim(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo "claimed #{card.title}"
   }
@@ -546,8 +546,8 @@ board/cards.afkd:7:16: error: discuss_with has no value "nobody"
   hint: write one of its words, such as discuss_with owner
   note: discuss_with takes owner or anyone
 board/cards.afkd:8:16: error: settle takes no jitter range
-  settle       10s to 20s
-               ^^^^^^^^^^
+  settle       10s~20s
+               ^^^^^^^
   hint: write one duration
 board/cards.afkd:9:46: error: too many parameters: on_claim under service(kanban) gives (run: core.Run, card: kanban.Card)
   on_claim(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
@@ -597,7 +597,7 @@ import "@acme/kanban"
 develop :: service(kanban) {
   board        "Sprint — 監視"
   discuss_with anyone
-  min_age      1m to 3m
+  min_age      1m~3m
   on_claim(run: core.Run, card: kanban.Card) {
     $ echo claimed
   }

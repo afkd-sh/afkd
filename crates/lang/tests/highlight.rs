@@ -58,7 +58,7 @@ builder :: agent(claude) {
 }
 
 nightly :: service(kanban.board) {
-  every 30m to 45m
+  every 30m~45m
   queue heavy
   on_run(run: core.Run) {
     reply := builder <- `
@@ -108,7 +108,8 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("service", 0, Structure),
         ("kanban.board", 0, Identity),
         ("30m", 0, Literal),
-        ("to", 1, Structure),
+        ("~", 0, Structure),
+        ("45m", 0, Literal),
         ("queue", 0, Structure),
         ("on_run", 0, Plain),
         ("core", 0, Identity),

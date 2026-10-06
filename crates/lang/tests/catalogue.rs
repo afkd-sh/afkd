@@ -307,8 +307,13 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "parser/jitter_out_of_place",
-            "unexpected `to`",
-            "X :: 1m to 2m\n",
+            "unexpected `~`",
+            "X :: 1m~2m\n",
+        ),
+        main_case(
+            "parser/jitter_written_with_to",
+            "written lo~hi",
+            "import \"core\"; import \"core:schedule\"\nbrownout :: service(interval) {\n  every 4m to 7m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "parser/single_pipe",
@@ -329,8 +334,8 @@ fn cases() -> Vec<Case> {
         ),
         main_case(
             "parser/reserved_word_at_top_level",
-            "found `to`",
-            "to :: 1\n",
+            "found `with`",
+            "with :: 1\n",
         ),
         main_case("parser/unmatched", "unmatched `}`", "}\nX :: 1\n"),
         main_case(
@@ -1742,22 +1747,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/no_jitter_range",
             "takes no jitter range",
-            "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/日本\"\n  debounce 1s to 2s\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
+            "import \"core\"; import \"core:fswatch\"\ndocs :: service(fswatch) {\n  paths    \"docs/日本\"\n  debounce 1s~2s\n  on_run(run: core.Run, changes: list[string]) {\n    $ make docs\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_end_not_a_duration",
             "expected duration, found int",
-            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 1m to 5\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 1m~5\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_of_one_duration",
             "needs two different durations",
-            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 2m to 2m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 2m~2m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/jitter_runs_backwards",
             "runs from low to high",
-            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 5m to 1m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\npoll :: service(interval) {\n  every 5m~1m\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/enum_has_no_value",
@@ -1981,7 +1986,7 @@ fn cases() -> Vec<Case> {
         top_case(
             "top/takes_a_list_of_chords",
             "quit takes a list of chords",
-            "keys {\n  global {\n    quit 1s to 2s\n  }\n}\n",
+            "keys {\n  global {\n    quit 1s~2s\n  }\n}\n",
         ),
         top_case(
             "top/cannot_interpolate",
@@ -2145,7 +2150,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 301;
+const SITES: usize = 302;
 
 #[test]
 fn the_catalogue_covers_every_site() {

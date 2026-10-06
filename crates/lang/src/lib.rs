@@ -47,7 +47,7 @@
 //! ```
 //! use afkd_lang::{lex, parse, Item, SourceFile, TokenKind};
 //!
-//! let src = "poll :: 1m to 3m\n";
+//! let src = "poll :: 1m~3m\n";
 //! let lexed = lex(src);
 //! assert!(lexed.diagnostics.is_empty());
 //! assert!(matches!(lexed.tokens[1].kind, TokenKind::ColonColon));
@@ -113,7 +113,7 @@ pub use package::{
     LoadOptions, LoadedFile, LoadedPackage, PackageImport, PackageOrigin, PluginImport,
     PluginShape, Program, SettingsFile, StdImport, Tree,
 };
-pub use parser::{parse, parse_settings, Parsed, ParsedSettings};
+pub use parser::{parse, parse_settings, writes_a_to_range, Parsed, ParsedSettings};
 pub use printer::{format, format_settings, FormatError};
 pub use resolve::{
     is_reserved_word, reserved_words, resolve, Declared, FileScope, ImportedPlugin, PackageNames,

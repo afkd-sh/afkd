@@ -451,6 +451,45 @@ fn settings_values_align_in_a_run() {
 }
 
 #[test]
+fn a_jitter_range_prints_lo_tilde_hi() {
+    // §2.6: the spaces around `~` drop, and the aligned run keeps its column.
+    let before = "import \"core:schedule\"
+
+brownout :: service(interval) {
+  every 4m ~ 7m
+  catch_up true
+}
+";
+    let after = "import \"core:schedule\"
+
+brownout :: service(interval) {
+  every    4m~7m
+  catch_up true
+}
+";
+    assert_format_keeps_values(before, after);
+    assert_settings_format(
+        "poll_interval   1m ~ 3m\nfollow_comments 5s~15s\n",
+        "poll_interval   1m~3m\nfollow_comments 5s~15s\n",
+    );
+}
+
+#[test]
+fn a_jitter_range_written_with_to_is_not_formatted() {
+    // The old spelling loads with a warning; fmt reports it rather than rewrite it.
+    let src = "import \"core:schedule\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";
+    let Err(FormatError::Syntax(diagnostics)) = format(src) else {
+        panic!("a `to` range formats");
+    };
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert!(afkd_lang::writes_a_to_range(&diagnostics[0]));
+    assert_eq!(
+        &src[diagnostics[0].span.start..diagnostics[0].span.end],
+        "4m to 7m"
+    );
+}
+
+#[test]
 fn constants_align_their_double_colon() {
     let before = r##"PROMPTS :: "docs/agents"
 REPO :: "/home/user/Projects/webshop"

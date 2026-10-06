@@ -714,10 +714,10 @@ name = "lock"
             (
                 action(
                     "move_to",
-                    &param("to", "type = \"string\"\nnamed_only = true"),
+                    &param("else", "type = \"string\"\nnamed_only = true"),
                 ),
-                "declares parameter `to` on action `move_to`, which is a keyword; a keyword \
-                 cannot name a plugin's parameter",
+                "declares parameter `else` on action `move_to`, which is a keyword; a \
+                 keyword cannot name a plugin's parameter",
             ),
         ];
         for (tables, expected) in cases {
@@ -1448,7 +1448,7 @@ name = "lock"
                  type `duration`",
             ),
             (
-                "type = \"duration\"\ndefault = \"1m to 3m\"",
+                "type = \"duration\"\ndefault = \"1m~3m\"",
                 "declares setting `pick_from` on kind `card` with a `default` that is not of \
                  type `duration`",
             ),
