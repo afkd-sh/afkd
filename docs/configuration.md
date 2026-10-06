@@ -1454,7 +1454,8 @@ repaints the card with no restart asked for.
   during a run coalesces into one pending run.
 - `on_stop()` runs once when the service stops: after a clean stop, a faulted run or a
   faulted `on_start`. It does not run after each run, and it has to tolerate an `on_start`
-  that never finished.
+  that never finished. On a daemon quit it runs only after the last run in any service has
+  ended, so a process `on_start` launched stays up while the daemon waits for that run.
 - A bare `return` ends a slot early with success; `fail` ends it with a fault.
 
 **A foreground command that never returns wedges the graceful drain**, since afkd waits for

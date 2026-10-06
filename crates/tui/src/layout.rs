@@ -8732,8 +8732,9 @@ mod tests {
             },
             m.started,
         );
-        // The idle card settles first: the engine emits `service_paused(true)` for it as
-        // its drain thread joins, while the busy card is still draining its in-flight run.
+        // The idle card settles first: once nothing is in flight the engine releases every
+        // held card together, and the idle card's `on_stop` finishes (`service_paused(true)`)
+        // while the busy card is still in its own — the frame only reads each card's state.
         m.apply(
             ServiceEvent::Paused {
                 service: "nightly_docs".into(),
@@ -8815,6 +8816,51 @@ mod tests {
             "got {:?}",
             header_text(&v),
         );
+    }
+
+    #[test]
+    fn quitting_renders_a_held_idle_card_in_its_own_state() {
+        // ADR-0026's 2026-10-06 quit hold: while a run is in flight anywhere, the engine
+        // announces only the busy card `stopping` and holds the idle one up, emitting nothing
+        // for it — so the idle card keeps reading `idle` (it really is still up) while the
+        // header announces the drain.
+        let mut m = model();
+        for service in ["deploy_stage", "nightly_docs"] {
+            m.apply(
+                ServiceEvent::Armed {
+                    service: service.into(),
+                },
+                m.started,
+            );
+        }
+        m.apply(
+            ServiceEvent::RunStarted {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        m.begin_quitting(m.started);
+        m.apply(
+            ServiceEvent::Draining {
+                service: "deploy_stage".into(),
+            },
+            m.started,
+        );
+        let v = view(&m, m.started + Duration::from_secs(134));
+        let row = |name: &str| {
+            service_rows(&v)
+                .into_iter()
+                .find(|r| r.service.ends_with(name))
+                .unwrap()
+        };
+        assert_eq!(badge_of(row("deploy_stage")), Badge::Stopping);
+        assert_eq!(
+            badge_of(row("nightly_docs")),
+            Badge::Idle,
+            "a held idle card keeps its own state while quitting"
+        );
+        assert_eq!(v.header.state_word, "Quitting");
+        assert_eq!(v.header.status, HeaderStatus::Draining(1));
     }
 
     #[test]

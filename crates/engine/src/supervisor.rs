@@ -17,7 +17,7 @@
 //!   `process::exit` itself — staying pure and testable — the binary maps the
 //!   outcome to the exit code (slice B).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -414,7 +414,8 @@ enum ServiceState {
     /// in the systemd unit, and that governs an *external* stop only.
     ///
     /// `stop` is the token that stop wound down — not cancelled, so the run in flight
-    /// runs to its end — kept so a [`Force`](ServiceControl::Force) can cancel it.
+    /// runs to its end — kept so a [`Force`](ServiceControl::Force) can cancel it. Under a
+    /// daemon quit the token is also held ([`StopToken::hold`]), and the drain releases it.
     Stopping {
         acks: Vec<AckSender>,
         stop: StopToken,
@@ -566,6 +567,11 @@ enum Event {
     /// interrupt can still escalate to `kill_all` — force-quit stays reachable even when
     /// the only services left are draining via detached control-`Stop` joiners (P0-A).
     Drained,
+    /// A drained service's thread reached its pre-`on_stop` park under the quit hold
+    /// ([`StopToken::hold`]): it has nothing left in flight. Posted by the hold's own
+    /// notice, never by a front-end; the drain releases every parked service into its
+    /// `on_stop` once no service has anything in flight.
+    Held(String),
 }
 
 impl Supervisor {
@@ -694,7 +700,7 @@ impl Supervisor {
         // Phase 2 — Drain: wind every service down and race the join against a second
         // interrupt. Either way it ends the run — `Graceful` when every service settles,
         // `Forced` when a second interrupt escalates to `kill_all`.
-        drain_or_force(&rx, &tx, &mut services, groups, due)
+        drain_or_force(&rx, &tx, &mut services, groups, &self.active_runs, due)
     }
 }
 
@@ -949,8 +955,9 @@ fn run_until_interrupt(
             }
             // The first interrupt: move to draining.
             Ok(Event::Interrupt) => return Some(()),
-            // `Drained` only arises during the drain phase; ignore it defensively here.
-            Ok(Event::Drained) => {}
+            // `Drained` and `Held` only arise during the drain phase; ignore them
+            // defensively here.
+            Ok(Event::Drained | Event::Held(_)) => {}
             // Every sender gone without an interrupt: treat as a completed drain.
             Err(_) => return None,
         }
@@ -958,15 +965,29 @@ fn run_until_interrupt(
 }
 
 /// Phase 2 — Drain: wind every still-running service down — no new work, the run in
-/// flight runs to its end — and race the join against a second interrupt — but report
-/// each service's stop **per card** as its own thread joins (ADR-0026 quit frame), not as
-/// one aggregate "all drained".
+/// flight runs to its end — and race the join against a second interrupt, in **two
+/// phases** (ADR-0026's 2026-10-06 amendment), reporting each service's stop **per card**
+/// as its own thread joins (ADR-0026 quit frame), not as one aggregate "all drained".
 ///
-/// The service **table is retained** (`&mut services`), not consumed: each still-`Running`
-/// entry is transitioned to `Stopping` in place (its `Service`/spec staying in the table),
-/// its token wound down, and its join off-loaded to its own `supervisor-drain-{name}` joiner
-/// thread, which posts [`Event::Stopped(name)`] when that thread (and its `cleanup`) has
-/// finished.
+/// 1. **Hold.** Every still-`Running` entry is transitioned to `Stopping` in place (its
+///    `Service`/spec staying in the table), its token **held** ([`StopToken::hold`]) — the
+///    wind-down plus a park before `on_stop` — and its join off-loaded to its own
+///    `supervisor-drain-{name}` joiner thread. A service with nothing left in flight parks
+///    and posts [`Event::Held`]; none runs its `on_stop` or exits, so whatever a service
+///    keeps alive outside afkd (a bot `on_start` launched detached) stays up while a run
+///    anywhere is still going. The phase lasts while any service is still blocking it: a
+///    held one that has not parked yet (a run, or an `on_start`, still in flight), or one
+///    adopted mid-stop from an earlier control, which blocks until it has settled.
+/// 2. **Stop.** Once nothing blocks, every parked service is released together
+///    ([`QuitHold::release_if_clear`]): each runs its `on_stop`, its joiner posts
+///    [`Event::Stopped(name)`], and [`finish_stop`] transitions `Stopping → Stopped` and
+///    emits `service_paused(true)` **then**. The drain ends [`Shutdown::Graceful`] once
+///    every drained service has settled — still gated on the slowest run. With nothing in
+///    flight at the quit, phase 1 is empty and every service stops at once.
+///
+/// The dashboard follows the phases: a held service with a run in flight at the quit (its
+/// token in `active_runs`) is announced `stopping` at once, as before; a held idle one keeps
+/// its state — it really is still up — and is announced `stopping` at its release.
 ///
 /// Completion is keyed to a `draining` counter — the number of services this drain is
 /// still waiting to settle:
@@ -986,8 +1007,11 @@ fn run_until_interrupt(
 ///   interrupt can still escalate to [`ProcessGroups::kill_all`]. Mirrors the pre-rewrite
 ///   empty-handles → `Drained`.
 ///
-/// A second interrupt during this race escalates to `kill_all` — reachable promptly because
-/// the loop is always back in `rx.recv()` (P0-A). `rx`/`tx` are shared by reference.
+/// A second interrupt during either phase escalates to `kill_all` — reachable promptly
+/// because the loop is always back in `rx.recv()` (P0-A) — and cancels every token the drain
+/// held, so a service still parked in phase 1 wakes and exits **without** its `on_stop` (the
+/// `kill_all` has already reaped whatever it kept alive, ADR-0040 §5). `rx`/`tx` are shared
+/// by reference.
 ///
 /// `due` is threaded only so the settles below reach [`finish_stop`]'s park clear: a
 /// control-`Stop` whose join lands inside the drain must still forget its record. The drain
@@ -999,6 +1023,7 @@ fn drain_or_force(
     tx: &mpsc::Sender<Event>,
     services: &mut HashMap<String, Service>,
     groups: &dyn ProcessGroups,
+    active_runs: &ActiveRuns,
     due: Option<&dyn DueJournal>,
 ) -> Shutdown {
     // The count of services this drain is still waiting to settle. Each `Running` entry is
@@ -1006,38 +1031,45 @@ fn drain_or_force(
     // entry is counted and left to its dispatch-time joiner. `finish_stop` decrements as each
     // settles (the "who settles which card" job the old `remaining` map held).
     let mut draining: usize = 0;
+    // Phase 1's accounting: what still blocks it, who has parked, and every held token.
+    let mut hold = QuitHold::default();
     for service in services.values_mut() {
+        let name = service.spec.name.clone();
         // Take the state out, leaving a transient `Stopped` placeholder that every arm
         // overwrites; each arm then decides what becomes of the previous state and of
         // the acks it held.
         match std::mem::replace(&mut service.state, ServiceState::Stopped) {
             ServiceState::Running { stop, handle } => {
-                // Wind this service's token down — never cancel it, exactly as a control
-                // `Stop` does: the trigger starts nothing new and every interruptible wait
-                // wakes, but the run in flight carries on to its end — then off-load its
-                // join to a per-service joiner thread that posts `Event::Stopped(name)`
-                // when the thread (and its cleanup) has finished. One joiner per service keeps each card's settle
-                // independent of the slowest; completion (below) stays gated on `draining`,
-                // so exit timing is unchanged. The `Service`/spec stays in the table so an
-                // abort leaves a valid Phase-1 table behind.
-                stop.wind_down();
-                // The token flip is the real `Running → Stopping` transition: tell the
-                // front-end so the model holds a genuine `Stopping` for this drained
-                // service (ADR-0026), not an `is_quitting()` display remap. Emitted only
-                // here — the already-`Stopping` control-`Stop` arm below carries its
-                // `Stopping` from dispatch and must not re-emit.
-                service.spec.report.service_stopping();
-                let joined_name = service.spec.name.clone();
-                spawn_join_notifier(
-                    format!("supervisor-drain-{joined_name}"),
-                    handle,
-                    joined_name,
-                    tx,
-                );
+                // Hold this service's token: wind it down — never cancel it, exactly as a
+                // control `Stop` does, so the trigger starts nothing new and every
+                // interruptible wait wakes while the run in flight carries on to its end —
+                // and keep its thread parked before `on_stop` until phase 2. Its join is
+                // off-loaded to a per-service joiner thread that posts
+                // `Event::Stopped(name)` when the thread (and its cleanup) has finished, so
+                // each card settles on its own; completion (below) stays gated on
+                // `draining`. The `Service`/spec stays in the table so an abort leaves a
+                // valid Phase-1 table behind.
+                let held_tx = tx.clone();
+                let held_name = name.clone();
+                stop.hold(move || {
+                    let _ = held_tx.send(Event::Held(held_name));
+                });
+                // A service with a run in flight is genuinely `Running → Stopping` now: tell
+                // the front-end so the model holds a real `Stopping` (ADR-0026), not an
+                // `is_quitting()` display remap. An idle one is still up until phase 2
+                // releases it, and is announced then. The already-`Stopping` control-`Stop`
+                // arm below carries its `Stopping` from dispatch and must not re-emit.
+                if !active_runs.tokens_for(&name).is_empty() {
+                    service.spec.report.service_stopping();
+                    hold.announced.insert(name.clone());
+                }
+                spawn_join_notifier(format!("supervisor-drain-{name}"), handle, name.clone(), tx);
+                hold.tokens.push(stop.clone());
                 service.state = ServiceState::Stopping {
                     acks: Vec::new(),
                     stop,
                 };
+                hold.blocking.insert(name);
                 draining += 1;
             }
             // A control-`Stop` is in flight: its token is already flipped and its handle was
@@ -1046,9 +1078,11 @@ fn drain_or_force(
             // dispatch-time joiner already posts `Event::Stopped(name)` on this same channel,
             // so the loop below settles its card via `finish_stop` and decrements uniformly
             // with the drained `Running` services. Its waiters are restored untouched and
-            // settle `Completed` at their own edge — the drain does not cancel a stop.
+            // settle `Completed` at their own edge — the drain does not cancel a stop. It
+            // may still be finishing a run, so it blocks phase 1 until it has settled.
             ServiceState::Stopping { acks, stop } => {
                 service.state = ServiceState::Stopping { acks, stop };
+                hold.blocking.insert(name);
                 draining += 1;
             }
             // A control-`Restart` is in flight. Count it like a `Stopping` (its
@@ -1070,6 +1104,7 @@ fn drain_or_force(
                     acks: Vec::new(),
                     stop,
                 };
+                hold.blocking.insert(name);
                 draining += 1;
             }
             // An init-crashed arm is being joined by its dispatch-time joiner, which posts
@@ -1080,6 +1115,7 @@ fn drain_or_force(
             // matching that arm: this stop was not requested.
             prev @ ServiceState::Crashing { .. } => {
                 service.state = prev;
+                hold.blocking.insert(name);
                 draining += 1;
             }
             // Already joined via its off-loaded joiner; contributes nothing.
@@ -1100,7 +1136,7 @@ fn drain_or_force(
     // can still escalate to `kill_all` (P0-A: force-quit stays reachable even when every
     // service was already `Stopping`/`Stopped`). Spawned, like the per-service joiners, so
     // a queued second interrupt wins the race — matching the pre-rewrite empty-handles
-    // joiner.
+    // joiner. Nothing draining means nothing blocks either, so there is no hold to lift.
     if draining == 0 {
         let done_tx = tx.clone();
         let _ = thread::Builder::new()
@@ -1115,12 +1151,22 @@ fn drain_or_force(
         // each in-flight service's join to land however long its run takes (ADR-0026). A
         // second interrupt still escalates promptly — the loop is always back in `rx.recv()`.
         match rx.recv() {
+            // A held service parked before its `on_stop`: it has nothing left in flight. If
+            // it was the last thing phase 1 waited on, phase 2 starts.
+            Ok(Event::Held(name)) => {
+                if hold.blocking.remove(&name) {
+                    hold.parked.push(name);
+                }
+                hold.release_if_clear(services);
+            }
             // A drained or adopted-`Stopping` service's thread joined: settle THIS card now
             // via `finish_stop` (transition `Stopping → Stopped`, emit `service_paused(true)`
             // — after its thread and cleanup have finished), then finish once every in-flight
             // service has settled. A `name` that no longer transitions (already `Stopped`/
             // unknown) is a genuinely late/racing `Stopped`: `finish_stop` is `false` and it
-            // is ignored (no decrement, no double settle).
+            // is ignored (no decrement, no double settle). A join also ends that service's
+            // phase-1 block — an adopted one that settled, or a held one whose thread was
+            // already past its park point at the quit and so never parks.
             Ok(Event::Stopped(name)) => {
                 if finish_stop(&name, services, due) {
                     draining -= 1;
@@ -1128,12 +1174,19 @@ fn drain_or_force(
                         return Shutdown::Graceful;
                     }
                 }
+                hold.blocking.remove(&name);
+                hold.release_if_clear(services);
             }
             // The vacuous-drain barrier: nothing was drained, so finish gracefully.
             Ok(Event::Drained) => return Shutdown::Graceful,
-            // A second interrupt won the race: forced shutdown.
+            // A second interrupt won the race: forced shutdown. Cancelling every held token
+            // frees a service still parked in phase 1 without its `on_stop` — `kill_all`
+            // already reaped whatever it kept alive — so no service thread is left blocked.
             Ok(Event::Interrupt) => {
                 groups.kill_all();
+                for stop in &hold.tokens {
+                    stop.stop();
+                }
                 return Shutdown::Forced;
             }
             // Any control during the drain is ignored — the run is shutting down (no new
@@ -1144,6 +1197,48 @@ fn drain_or_force(
             Ok(Event::Control(_request)) => {}
             // Senders gone without a stop/interrupt message: treat as drained.
             Err(_) => return Shutdown::Graceful,
+        }
+    }
+}
+
+/// The drain's phase-1 accounting (see [`drain_or_force`]): what phase 1 still waits on,
+/// which held services have parked before their `on_stop`, and whether phase 2 has begun.
+#[derive(Default)]
+struct QuitHold {
+    /// The services phase 1 still waits on: a held one that has not parked, or one
+    /// adopted mid-stop that has not settled.
+    blocking: HashSet<String>,
+    /// The held services parked before their `on_stop`, in park order.
+    parked: Vec<String>,
+    /// The services already announced `stopping` at the quit, for a run in flight.
+    announced: HashSet<String>,
+    /// Every token the drain held, cancelled by a force so no parked thread is left.
+    tokens: Vec<StopToken>,
+    /// Whether phase 2 has begun: the parked services were released.
+    released: bool,
+}
+
+impl QuitHold {
+    /// Begin phase 2 once nothing blocks: announce every parked service `stopping` (unless
+    /// it already was, at the quit) and release it into its `on_stop`. Runs once.
+    fn release_if_clear(&mut self, services: &HashMap<String, Service>) {
+        if self.released || !self.blocking.is_empty() {
+            return;
+        }
+        self.released = true;
+        for name in &self.parked {
+            let Some(Service {
+                state: ServiceState::Stopping { stop, .. },
+                spec,
+                ..
+            }) = services.get(name)
+            else {
+                continue;
+            };
+            if !self.announced.contains(name) {
+                spec.report.service_stopping();
+            }
+            stop.release();
         }
     }
 }
@@ -1969,10 +2064,15 @@ fn dispatch_control(
 ///
 /// **The graceful-drain contract (§6).** `cleanup` is most valuable on shutdown,
 /// so it runs on the graceful-drain path, not only on a self-terminating drive
-/// loop. On the first interrupt the supervisor broadcasts `wind_down()` (flipping
-/// this loop's token to its wind-down level) and drains by *joining* the service
-/// threads; `trigger.drive(...)` observes that flip and returns, and `cleanup` then runs **on this same thread,
-/// before the join completes**. Two consequences, both load-bearing here:
+/// loop. On the first interrupt the supervisor **holds** every service's token
+/// ([`StopToken::hold`]: its wind-down level, plus a park) and drains by *joining* the
+/// service threads; `trigger.drive(...)` observes that flip and returns, the thread
+/// parks in [`StopToken::park_while_held`] until no service has a run in flight, and
+/// only once the drain releases it does `cleanup` run **on this same thread, before
+/// the join completes** — so a quit never tears down what this service keeps alive
+/// while another service's run is still going. A service stop or restart never holds,
+/// so its `cleanup` runs as soon as `drive` returns. Two consequences, both
+/// load-bearing here:
 ///
 ///   1. **`cleanup` runs under the *run* `StopToken`, already wound down.** The
 ///      `stop` stamped onto the lifecycle base below is *this loop's* token — the
@@ -1990,8 +2090,8 @@ fn dispatch_control(
 ///      second interrupt.** It is a courtesy on the way down, not a barrier: a
 ///      `cleanup` that runs long is hard-cut by the second-interrupt escalation in
 ///      [`Supervisor::run`], which calls [`ProcessGroups::kill_all`] — killing
-///      every spawn, including anything `cleanup` itself started. That escalation
-///      path is unchanged by the lifecycle bracket.
+///      every spawn, including anything `cleanup` itself started — and cancels the
+///      held token, so a thread still parked skips `cleanup` altogether.
 #[allow(clippy::too_many_arguments)]
 fn run_service_lifecycle(
     name: &str,
@@ -2009,8 +2109,8 @@ fn run_service_lifecycle(
     // Lifecycle runs observe this loop's stop — the *same* token the trigger
     // waits on and the supervisor flips on the first interrupt (all clones share
     // one flag). On a graceful drain this token is already wound down (not
-    // cancelled) by the time `cleanup` runs after `drive` returns, so `cleanup`
-    // runs every statement while its interruptible waits (`sleep`) wake
+    // cancelled) by the time `cleanup` runs after `drive` returns (and after the
+    // quit's hold is released), so `cleanup` runs every statement while its interruptible waits (`sleep`) wake
     // immediately and cannot park the drain thread (§6). A control stop or restart
     // winds it down the same way; only an abandon cancels it.
     let lifecycle_base = lifecycle_base.clone().with_stop(stop.clone());
@@ -2072,15 +2172,18 @@ fn run_service_lifecycle(
 
     // cleanup ALWAYS runs (clean return, faulted drive, AND faulted/partial init),
     // and its fault is best-effort — logged, changing nothing, because nothing
-    // runs after it (§5).
-    if let Signal::Fault(reason) = runner.run_body(&lifecycle_base, cleanup) {
-        // Best-effort, routed through the sink (ADR-0027): the old `eprintln!` line
-        // under the default StdioSink, captured off-terminal under an interactive sink.
-        fault_line(
-            sink,
-            name,
-            &format!("cleanup failed (best-effort, ignored): {reason}"),
-        );
+    // runs after it (§5). Under a quit's hold every exit path parks here first, until
+    // no service has a run in flight (§6); only a force quit cutting the hold skips it.
+    if stop.park_while_held() {
+        if let Signal::Fault(reason) = runner.run_body(&lifecycle_base, cleanup) {
+            // Best-effort, routed through the sink (ADR-0027): the old `eprintln!` line
+            // under the default StdioSink, captured off-terminal under an interactive sink.
+            fault_line(
+                sink,
+                name,
+                &format!("cleanup failed (best-effort, ignored): {reason}"),
+            );
+        }
     }
 
     if let Some(reason) = fault {
@@ -4275,10 +4378,11 @@ mod tests {
     fn a_control_arriving_mid_drain_is_ignored() {
         // ADR-0026 one-shutdown-mechanism: during a graceful drain every control is
         // swallowed — no new starts while shutting down. A `keeper` that parks
-        // forever holds the drain in-flight; the `drainer` settles first (draining decrements
-        // without completing the drain). A `Start{drainer}` sent mid-drain must NOT re-arm the
-        // now-`Stopped` drainer (were it dispatched, Start would re-run init and re-arm it) —
-        // then a second interrupt still escalates to `kill_all`.
+        // forever holds the drain in-flight; the idle `drainer` is held up through it (a quit
+        // runs no `on_stop` while a run is in flight anywhere). A `Start{drainer}` sent
+        // mid-drain must NOT reach the dispatch (were it dispatched, it would answer from
+        // the dispatch rather than the drop) — then a second interrupt still escalates to
+        // `kill_all`.
         let drainer_runner = RecordingRunner::new();
         let drainer_log = drainer_runner.log();
         let drainer = recording_service(
@@ -4300,7 +4404,7 @@ mod tests {
             SandboxStack::default(),
             &park,
         );
-        let reporter = Arc::new(RecordingReporter::new());
+        let reporter = Arc::new(StoppingRecorder::new());
         let events = reporter.events();
         let (sender, inbox) = control_channel();
         let supervisor = Supervisor::new(vec![drainer, keeper])
@@ -4318,14 +4422,14 @@ mod tests {
         wait_for(&events, "armed:drainer");
         wait_for(&events, "armed:keeper");
 
-        // First interrupt → drain. drainer wakes and settles to `Stopped` (the drain's
-        // `draining` counter decrements from 2 to 1 without completing); keeper parks,
-        // holding the drain in-flight.
+        // First interrupt → drain. drainer winds down and is held before its `on_stop`;
+        // keeper parks, holding the drain in-flight. `draining` is announced once the
+        // interrupt has left the running loop, so the control below meets the drain.
         signals.release();
-        wait_for(&events, "paused:drainer:true");
+        wait_for(&events, "draining");
 
-        // A control mid-drain: swallowed. A `Start{drainer}` would re-arm the Stopped drainer
-        // if dispatched — it must not. Sent **with an ack**, which is what turns "we waited a
+        // A control mid-drain: swallowed. A `Start{drainer}` must not be dispatched. Sent
+        // **with an ack**, which is what turns "we waited a
         // bit and nothing happened" into a positive observation: the drain's ignore arm drops
         // the request, and that drop resolves the ack `Undelivered` (ADR-0052 §5a). Blocking
         // on it therefore proves the supervisor received this control and threw it away
@@ -5269,7 +5373,8 @@ mod tests {
         // service contributes nothing and never blocks or double-settles.
         //
         // A: a `Stopping` service whose control-Stop join hangs on a closed gate.
-        // B: a `Running` service that drains promptly on the graceful broadcast.
+        // B: a `Running` idle service, held on the graceful broadcast until A has settled
+        //    (A may still be finishing a run, so the quit runs no `on_stop` before it).
         // C: a parked `Stopped` service (autostart false) — settled once at boot, never
         //    armed, never in `remaining`.
         let runner_a = GatedRunner::new();
@@ -5291,16 +5396,10 @@ mod tests {
             trace: SupervisedService::noop_trace(),
             queue: None,
         };
-        // B is `Running`: it arms, parks on UntilStop (no run), and drains when the
+        // B is `Running`: it arms, waits on UntilStop (no run), and is held when the
         // graceful broadcast flips its token.
-        let b = recording_service(
-            "B",
-            RecordingRunner::new(),
-            vec![Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
-            SandboxStack::default(),
-        );
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (b, b_probe) = hold_probe_service("B", &log, None);
         // C is parked `Stopped` at boot (ADR-0043): it emits `paused:C:true` once and is
         // never armed.
         let mut c = recording_service(
@@ -5349,12 +5448,14 @@ mod tests {
         // Exactly ONE interrupt: the single graceful `q`.
         signals.release();
 
-        // B drains fully (it was `Running`): its card settles during the drain.
-        wait_for(&events, "paused:B:true");
+        // B winds down and is held (it was `Running` and idle): its `on_stop` waits for A,
+        // whose earlier stop may still be finishing a run, so its card does not settle yet.
+        wait_held_or_logged(&b_probe, &log, "B: cleanup");
+        assert_eq!(log_count(&log, "B: cleanup"), 0, "B is held behind A");
+        assert!(!events.lock().unwrap().iter().any(|e| e == "paused:B:true"));
 
         // NEGATIVE: even though every `Running` service (B) is done, the drain has
-        // NOT completed — it still waits for the `Stopping` A. Today's code returns
-        // `Graceful` after B and fails this assertion.
+        // NOT completed — it still waits for the `Stopping` A.
         assert!(
             done_rx
                 .recv_timeout(std::time::Duration::from_millis(300))
@@ -5363,13 +5464,15 @@ mod tests {
         );
 
         // Release A's gate: its run returns, the drive returns, cleanup runs, the thread
-        // joins, the detached joiner posts `Event::Stopped(A)`, `remaining` empties.
+        // joins, the detached joiner posts `Event::Stopped(A)`; that releases B, whose
+        // `on_stop` runs and whose join empties `remaining`.
         set_flag(&gate_a);
         let outcome = done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the drain must complete once A's pending stop-join finishes");
         assert_eq!(outcome, Shutdown::Graceful);
         run.join().unwrap();
+        assert_eq!(log_count(&log, "B: cleanup"), 1);
 
         // Each service settled exactly once — A and B during the drain, C once
         // at boot (never re-settled, never blocking completion).
@@ -5455,8 +5558,8 @@ mod tests {
         //    `Running` arm announces once at that flip (`stopping:A == 1`); the drain then
         //    finds A already `Stopping` and its `Stopping` arm contributes NOTHING — so the
         //    single count proves the drain did not re-emit, not that the edge went silent.
-        // B: a `Running` service that drains on the single graceful `q` — the drain's own
-        //    `Running` arm announces it once (`stopping:B == 1`).
+        // B: a `Running` idle service held on the single graceful `q` — the drain announces
+        //    it once, at its release once A has settled (`stopping:B == 1`).
         let runner_a = GatedRunner::new();
         let entered_a = runner_a.entered_signal();
         let gate_a = runner_a.gate();
@@ -5476,14 +5579,8 @@ mod tests {
             trace: SupervisedService::noop_trace(),
             queue: None,
         };
-        let b = recording_service(
-            "B",
-            RecordingRunner::new(),
-            vec![Tick::UntilStop],
-            Vec::new(),
-            Vec::new(),
-            SandboxStack::default(),
-        );
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let (b, b_probe) = hold_probe_service("B", &log, None);
 
         let reporter = Arc::new(StoppingRecorder::new());
         let events = reporter.events();
@@ -5521,11 +5618,12 @@ mod tests {
         // Exactly ONE interrupt: the single graceful `q`.
         signals.release();
 
-        // B drains (it was `Running`): `service_stopping` then, on join, `paused`.
-        wait_for(&events, "stopping:B");
-        wait_for(&events, "paused:B:true");
+        // B is held (it was `Running` and idle): still up behind A, so not yet `stopping`.
+        wait_held_or_logged(&b_probe, &log, "B: cleanup");
+        assert!(!events.lock().unwrap().iter().any(|e| e == "stopping:B"));
 
-        // Release A's gate so its pending stop-join finishes and the drain completes.
+        // Release A's gate so its pending stop-join finishes, B is released (`stopping`,
+        // then on join `paused`), and the drain completes.
         set_flag(&gate_a);
         let outcome = done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -5534,7 +5632,7 @@ mod tests {
         run.join().unwrap();
 
         let seen = events.lock().unwrap();
-        // B was `Running` → drained → emitted exactly once.
+        // B was `Running` → held, then released → emitted exactly once.
         assert_eq!(
             seen.iter().filter(|e| **e == "stopping:B").count(),
             1,
@@ -5558,6 +5656,339 @@ mod tests {
             "the drain edge must emit `draining` exactly once, got {seen:?}",
         );
         assert!(!groups.killed(), "a graceful drain must not kill");
+    }
+
+    // ---- ADR-0026 (2026-10-06): a quit holds every service up until no run is in flight
+
+    /// One service of the quit-hold fixture: a [`StepsRunner`] that logs, into a log shared
+    /// across services, every lifecycle step it runs (`"<svc>: <cmd>"`) and the end of each
+    /// run (`"<svc>: run end"`), and publishes the service's own stop token — the one its
+    /// thread parks on under the quit hold — from the first lifecycle body (`init`). A
+    /// **busy** probe (`active_runs` set) registers its run there, as the system runner does,
+    /// and blocks on `gate` ignoring the stop, so the run stays in flight until the test
+    /// opens it; an idle probe never runs.
+    struct HoldProbeRunner {
+        name: String,
+        log: Arc<Mutex<Vec<String>>>,
+        stop: Arc<Mutex<Option<StopToken>>>,
+        active_runs: Option<Arc<ActiveRuns>>,
+        entered: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl StepsRunner for HoldProbeRunner {
+        fn run_once(&self, base: &RunContext) -> Signal {
+            if let Some(active_runs) = &self.active_runs {
+                active_runs.register(&self.name, base.run_token.as_str());
+                set_flag(&self.entered);
+                wait_gate(&self.gate);
+                lock(&self.log).push(format!("{}: run end", self.name));
+                active_runs.deregister(&self.name, base.run_token.as_str());
+            }
+            Signal::Proceed
+        }
+
+        fn run_body(&self, base: &RunContext, body: &[Step]) -> Signal {
+            lock(&self.stop).get_or_insert_with(|| base.stop.clone());
+            for step in body {
+                if let Step::RunCmd { cmd, .. } = step {
+                    lock(&self.log).push(format!("{}: {cmd}", self.name));
+                }
+            }
+            Signal::Proceed
+        }
+    }
+
+    /// The test's handle on one [`HoldProbeRunner`] service.
+    struct HoldProbe {
+        stop: Arc<Mutex<Option<StopToken>>>,
+        entered: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    }
+
+    impl HoldProbe {
+        /// The service's own stop token, published by its `init`.
+        #[track_caller]
+        fn stop(&self) -> StopToken {
+            let deadline = std::time::Instant::now() + FLAG_DEADLINE;
+            loop {
+                if let Some(stop) = lock(&self.stop).clone() {
+                    return stop;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the probe's init never published its stop token",
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        /// Let the busy probe's run end.
+        fn open(&self) {
+            set_flag(&self.gate);
+        }
+    }
+
+    /// A hold-probe service named `name` logging into `log`: busy (one gated run in flight,
+    /// registered in `active_runs`) when `active_runs` is given, idle otherwise. Its
+    /// `on_stop` logs `"<name>: cleanup"`.
+    fn hold_probe_service(
+        name: &str,
+        log: &Arc<Mutex<Vec<String>>>,
+        active_runs: Option<&Arc<ActiveRuns>>,
+    ) -> (SupervisedService, HoldProbe) {
+        let probe = HoldProbe {
+            stop: Arc::new(Mutex::new(None)),
+            entered: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+            gate: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+        };
+        let runner = HoldProbeRunner {
+            name: name.to_string(),
+            log: Arc::clone(log),
+            stop: Arc::clone(&probe.stop),
+            active_runs: active_runs.cloned(),
+            entered: Arc::clone(&probe.entered),
+            gate: Arc::clone(&probe.gate),
+        };
+        // A busy probe runs once (the gated run), then waits for the stop; an idle one only
+        // waits for the stop.
+        let ticks = match active_runs {
+            Some(_) => vec![Tick::Elapsed, Tick::UntilStop],
+            None => vec![Tick::UntilStop],
+        };
+        let mut service = recording_service(
+            name,
+            RecordingRunner::new(),
+            ticks,
+            Vec::new(),
+            RecordingRunner::body("cleanup"),
+            SandboxStack::default(),
+        );
+        service.runner = Arc::new(runner);
+        (service, probe)
+    }
+
+    /// The phase-1 barrier: poll until `probe`'s service is parked under the quit hold, or
+    /// `log` holds `needle` — its `on_stop` already ran, today's order, which the caller then
+    /// asserts against. Either way it ends on an observation, never on a sleep.
+    #[track_caller]
+    fn wait_held_or_logged(probe: &HoldProbe, log: &Arc<Mutex<Vec<String>>>, needle: &str) {
+        let stop = probe.stop();
+        let deadline = std::time::Instant::now() + FLAG_DEADLINE;
+        while !stop.is_parked() && !lock(log).iter().any(|e| e == needle) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the service neither parked under the hold nor logged {needle:?}; log {:?}",
+                *lock(log),
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// The index of `needle` in `log`, panicking with the log when it is absent.
+    #[track_caller]
+    fn log_index(log: &Arc<Mutex<Vec<String>>>, needle: &str) -> usize {
+        let log = lock(log);
+        log.iter()
+            .position(|e| e == needle)
+            .unwrap_or_else(|| panic!("{needle:?} missing from {log:?}"))
+    }
+
+    /// How many times `needle` appears in `log`.
+    fn log_count(log: &Arc<Mutex<Vec<String>>>, needle: &str) -> usize {
+        lock(log).iter().filter(|e| *e == needle).count()
+    }
+
+    /// Spawn `services` under a gated interrupt, with `active_runs` wired and a
+    /// [`StoppingRecorder`] attached: the quit-hold tests' rig.
+    #[allow(clippy::type_complexity)]
+    fn spawn_hold_run(
+        services: Vec<SupervisedService>,
+        active_runs: &Arc<ActiveRuns>,
+    ) -> (
+        Arc<Mutex<Vec<String>>>,
+        Arc<GatedSignals>,
+        Arc<MockProcessGroups>,
+        thread::JoinHandle<Shutdown>,
+    ) {
+        let reporter = Arc::new(StoppingRecorder::new());
+        let events = reporter.events();
+        let supervisor = Supervisor::new(services)
+            .with_reporter(reporter)
+            .with_active_runs(Arc::clone(active_runs));
+        let signals = Arc::new(GatedSignals::new());
+        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+        let groups = Arc::new(MockProcessGroups::new());
+        let groups_for_run = Arc::clone(&groups);
+        let run =
+            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
+        (events, signals, groups, run)
+    }
+
+    #[test]
+    fn a_quit_holds_an_idle_services_on_stop_until_the_run_in_flight_ends() {
+        // Now an idle service stays up — `on_stop` unrun, not `stopped`, still showing its
+        // own state rather than `stopping` — until the run in flight elsewhere ends; then
+        // both stop and the drain ends graceful.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (idle, idle_probe) = hold_probe_service("idle", &log, None);
+        let (busy, busy_probe) = hold_probe_service("busy", &log, Some(&active_runs));
+        let (events, signals, groups, run) = spawn_hold_run(vec![idle, busy], &active_runs);
+        wait_flag(&busy_probe.entered, "busy entered");
+        wait_for(&events, "armed:idle");
+
+        signals.release();
+        wait_held_or_logged(&idle_probe, &log, "idle: cleanup");
+        assert_eq!(
+            log_count(&log, "idle: cleanup"),
+            0,
+            "the idle service's on_stop must wait for the run in flight, log {:?}",
+            *lock(&log),
+        );
+        {
+            let seen = events.lock().unwrap();
+            assert!(!seen.iter().any(|e| e == "paused:idle:true"), "{seen:?}");
+            assert!(
+                !seen.iter().any(|e| e == "stopping:idle"),
+                "a held idle service keeps its state, not `stopping`: {seen:?}",
+            );
+            assert!(
+                seen.iter().any(|e| e == "stopping:busy"),
+                "the service with a run in flight shows `stopping` at the quit: {seen:?}",
+            );
+        }
+
+        busy_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!groups.killed(), "a graceful quit must not kill");
+        assert_eq!(log_count(&log, "idle: cleanup"), 1);
+        assert_eq!(log_count(&log, "busy: cleanup"), 1);
+        assert!(
+            log_index(&log, "busy: run end") < log_index(&log, "idle: cleanup"),
+            "the idle on_stop runs only after the run in flight ends, log {:?}",
+            *lock(&log),
+        );
+        let seen = events.lock().unwrap();
+        for needle in [
+            "paused:idle:true",
+            "paused:busy:true",
+            "stopping:idle",
+            "stopping:busy",
+        ] {
+            assert_eq!(
+                seen.iter().filter(|e| *e == needle).count(),
+                1,
+                "{needle} exactly once, got {seen:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_run_ending_mid_drain_holds_its_on_stop_until_the_other_run_ends() {
+        // A service whose own run ends mid-drain stays up too: its `on_stop` waits until no
+        // service has a run in flight.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (a, a_probe) = hold_probe_service("a", &log, Some(&active_runs));
+        let (b, b_probe) = hold_probe_service("b", &log, Some(&active_runs));
+        let (events, signals, groups, run) = spawn_hold_run(vec![a, b], &active_runs);
+        wait_flag(&a_probe.entered, "a entered");
+        wait_flag(&b_probe.entered, "b entered");
+
+        signals.release();
+        wait_for(&events, "stopping:a");
+        wait_for(&events, "stopping:b");
+        a_probe.open();
+        wait_held_or_logged(&a_probe, &log, "a: cleanup");
+        assert_eq!(log_count(&log, "a: run end"), 1);
+        assert_eq!(
+            log_count(&log, "a: cleanup"),
+            0,
+            "a's on_stop must wait for b's run, log {:?}",
+            *lock(&log),
+        );
+        assert!(!events.lock().unwrap().iter().any(|e| e == "paused:a:true"));
+
+        b_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!groups.killed());
+        assert!(
+            log_index(&log, "b: run end") < log_index(&log, "a: cleanup"),
+            "a's on_stop runs only after b's run ends, log {:?}",
+            *lock(&log),
+        );
+        assert_eq!(log_count(&log, "a: cleanup"), 1);
+        assert_eq!(log_count(&log, "b: cleanup"), 1);
+    }
+
+    #[test]
+    fn a_quit_with_nothing_in_flight_stops_every_service_at_once() {
+        // Phase 1 is empty: every idle service parks, the last park releases them all, and
+        // the quit returns as fast as it did before the hold.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (a, _a_probe) = hold_probe_service("a", &log, None);
+        let (b, _b_probe) = hold_probe_service("b", &log, None);
+        let (events, signals, groups, run) = spawn_hold_run(vec![a, b], &active_runs);
+        wait_for(&events, "armed:a");
+        wait_for(&events, "armed:b");
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!groups.killed());
+        assert_eq!(log_count(&log, "a: cleanup"), 1);
+        assert_eq!(log_count(&log, "b: cleanup"), 1);
+        let seen = events.lock().unwrap();
+        for needle in ["stopping:a", "stopping:b", "paused:a:true", "paused:b:true"] {
+            assert_eq!(
+                seen.iter().filter(|e| *e == needle).count(),
+                1,
+                "{needle} exactly once, got {seen:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_second_interrupt_during_the_hold_still_forces() {
+        // A force in phase 1 is still the force quit: `kill_all`, `Forced`, and the held
+        // service's thread is freed without its `on_stop` (the kill already reaped whatever
+        // it kept alive).
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (idle, idle_probe) = hold_probe_service("idle", &log, None);
+        let (busy, busy_probe) = hold_probe_service("busy", &log, Some(&active_runs));
+        let (events, signals, groups, run) = spawn_hold_run(vec![idle, busy], &active_runs);
+        wait_flag(&busy_probe.entered, "busy entered");
+        wait_for(&events, "armed:idle");
+
+        signals.release();
+        wait_held_or_logged(&idle_probe, &log, "idle: cleanup");
+        let idle_stop = idle_probe.stop();
+        assert!(idle_stop.is_parked(), "log {:?}", *lock(&log));
+
+        signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Forced);
+        assert!(groups.killed(), "a second interrupt still forces kill_all");
+        let deadline = std::time::Instant::now() + FLAG_DEADLINE;
+        while idle_stop.is_parked() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the force must free the held service's thread",
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // The freed thread skips its `on_stop` on its way out.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(
+            log_count(&log, "idle: cleanup"),
+            0,
+            "a force during the hold skips the held on_stop, log {:?}",
+            *lock(&log),
+        );
+        // Teardown: let the busy run end, so no service thread is left blocked.
+        busy_probe.open();
     }
 
     #[test]
@@ -7224,7 +7655,14 @@ mod tests {
         // it, waits for that joiner's `Event::Stopped`, and settles it.
         let groups = MockProcessGroups::new();
         assert_eq!(
-            drain_or_force(&rx, &tx, &mut run.services, &groups, Some(due.as_ref())),
+            drain_or_force(
+                &rx,
+                &tx,
+                &mut run.services,
+                &groups,
+                &ActiveRuns::new(),
+                Some(due.as_ref())
+            ),
             Shutdown::Graceful
         );
 
@@ -7333,7 +7771,14 @@ mod tests {
         });
 
         let groups = MockProcessGroups::new();
-        let outcome = drain_or_force(&rx, &tx, &mut run.services, &groups, Some(due.as_ref()));
+        let outcome = drain_or_force(
+            &rx,
+            &tx,
+            &mut run.services,
+            &groups,
+            &ActiveRuns::new(),
+            Some(due.as_ref()),
+        );
         assert!(
             releaser.join().expect("the releaser must not panic"),
             "the drain must flip the in-flight run's own token",
@@ -8502,7 +8947,7 @@ mod tests {
 
         let groups = MockProcessGroups::new();
         assert_eq!(
-            drain_or_force(&rx, &tx, &mut services, &groups, None),
+            drain_or_force(&rx, &tx, &mut services, &groups, &ActiveRuns::new(), None),
             Shutdown::Graceful
         );
 
@@ -9541,9 +9986,10 @@ mod tests {
         wait_flag(&entered, "entered");
 
         // Enter the drain — the gated run keeps it from completing — then send a control
-        // the drain will ignore.
+        // the drain will ignore. `draining` is announced after the first interrupt has left
+        // the running loop, so a control sent after it can only meet the drain.
         signals.release();
-        wait_for(&events, "stopping:svc");
+        wait_for(&events, "draining");
         let ignored = pending(
             &sender,
             ServiceControl::Start {

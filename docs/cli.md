@@ -103,7 +103,8 @@ Each `$` line narrates as `run_cmd:` and each `<-` send as `run_agent:`, naming 
 agent and the prompt's first words.
 
 An interrupt (`Ctrl-C`, or `SIGTERM` under a service manager) begins a graceful
-drain: in-flight work finishes, then the process exits `0`. A **second** interrupt
+drain: in-flight work finishes, then every service runs its `on_stop` and the process
+exits `0`. A **second** interrupt
 forces the quit instead and exits `130`. `SIGHUP` hot-reloads the config in place.
 
 This is the only mode that writes: the run lock, the control socket, the daemon

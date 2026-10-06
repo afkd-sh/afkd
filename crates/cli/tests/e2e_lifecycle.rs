@@ -256,6 +256,226 @@ beta :: service(interval) {
     );
 }
 
+/// `worker` is spliced in beside it.
+fn long_lived_config(worker: &str) -> String {
+    format!(
+        r#"import "core"; import "core:schedule"
+
+brain :: service(interval) {{
+  every 1h
+
+  on_start() {{
+    sh("echo $$ > bot.pid; exec sleep 120", detached=true)
+  }}
+
+  on_run(run: core.Run) {{
+    $ true
+  }}
+
+  on_stop() {{
+    $ kill -- -$(cat bot.pid)
+    $ echo brain-on_stop >> order.txt
+  }}
+}}
+
+{worker}"#
+    )
+}
+
+/// Kills the process group recorded in `bot.pid` on drop, so a test that fails before the
+/// daemon's own `on_stop` ran leaves no detached `sleep 120` behind.
+struct BotGuard(PathBuf);
+
+impl BotGuard {
+    /// The bot's pid (its group id), once `bot.pid` holds it.
+    fn pid(&self) -> Option<i32> {
+        std::fs::read_to_string(&self.0).ok()?.trim().parse().ok()
+    }
+}
+
+impl Drop for BotGuard {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid() {
+            // SAFETY: a negative pid signals that process group; a stale one is ESRCH.
+            unsafe { libc::kill(-pid, libc::SIGKILL) };
+        }
+    }
+}
+
+/// Poll until `pid` is no longer a live process, up to `budget`. Returns whether it went.
+fn wait_gone(pid: i32, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    while proc_live(pid) {
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
+/// A quit keeps a long-lived service up until the last run anywhere ends (ADR-0026's
+/// 2026-10-06 amendment). Were it stopped at once, its `on_stop` would kill the detached
+/// process it keeps, and the daemon would then wait for the longest run before it came
+/// back. Here the quit lands
+/// while `worker` has a finite run in flight: `brain`'s `on_stop` must not run and its
+/// detached child must stay alive until that run ends; then the child is gone and the
+/// daemon exits 0. `order.txt` gathers both services' last words in the order they ran.
+#[test]
+fn a_quit_keeps_a_long_lived_services_child_up_until_the_last_run_ends() {
+    let dir = dir_with_config(&long_lived_config(
+        r#"worker :: service(interval) {
+  every 100ms
+
+  on_run(run: core.Run) {
+    if sh("test ! -f started.marker").ok {
+      $ touch started.marker; until test -f release.marker; do sleep 0.05; done
+      $ echo worker-finished >> order.txt
+    }
+  }
+}
+"#,
+    ));
+    let bot = BotGuard(dir.path().join("bot.pid"));
+    let order = dir.path().join("order.txt");
+    let child = spawn_headless_streaming(dir.path(), &[]);
+    assert!(
+        wait_for(&dir.path().join("started.marker"), Duration::from_secs(10)),
+        "the worker's run started"
+    );
+    assert!(
+        wait_for(&bot.0, Duration::from_secs(10)),
+        "brain's on_start launched the bot"
+    );
+    let pid = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(pid) = bot.pid() {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "bot.pid never held a pid"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    assert!(proc_live(pid), "the bot is up before the quit");
+
+    child.signal(libc::SIGINT);
+    assert!(
+        child.wait_for_stderr_line(DRAIN_NOTICE, Duration::from_secs(10)),
+        "the interrupt began the graceful drain"
+    );
+    // Before the hold, brain's on_stop ran within milliseconds of the quit. The window is
+    // a sampling period proving an absence over time, not a sequencing barrier; the order
+    // in `order.txt` below is the deterministic proof.
+    let stopped_early = wait_for_line(&order, "brain-on_stop", Duration::from_secs(2));
+    assert!(
+        !stopped_early,
+        "brain's on_stop must wait for the worker's run; order.txt={:?}",
+        std::fs::read_to_string(&order).unwrap_or_default(),
+    );
+    assert!(proc_live(pid), "the bot stays up while a run is in flight");
+
+    std::fs::write(dir.path().join("release.marker"), "").expect("release the worker");
+    let out = child.reap(Duration::from_secs(10));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{stderr}"
+    );
+    let body = std::fs::read_to_string(&order).unwrap_or_default();
+    assert_eq!(
+        body.lines().collect::<Vec<_>>(),
+        ["worker-finished", "brain-on_stop"],
+        "brain's on_stop ran only after the worker's run ended; stderr=\n{stderr}",
+    );
+    assert!(
+        wait_gone(pid, Duration::from_secs(5)),
+        "brain's on_stop took the bot down"
+    );
+}
+
+/// With nothing in flight at the quit the hold is empty: every service stops at once, the
+/// long-lived service's `on_stop` takes its child down, and the daemon exits 0 promptly.
+#[test]
+fn a_quit_with_nothing_in_flight_still_exits_promptly() {
+    let dir = dir_with_config(&long_lived_config(
+        r#"worker :: service(interval) {
+  every 1h
+
+  on_run(run: core.Run) {
+    $ touch never.marker
+  }
+}
+"#,
+    ));
+    let bot = BotGuard(dir.path().join("bot.pid"));
+    let child = spawn_headless_streaming(dir.path(), &[]);
+    assert!(
+        child.wait_for_stderr_line(SUPERVISING_BANNER, Duration::from_secs(10)),
+        "the daemon armed and installed its signal handler"
+    );
+    let pid = {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(pid) = bot.pid() {
+                break pid;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "brain's on_start never launched the bot"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    let signalled = std::time::Instant::now();
+    child.signal(libc::SIGINT);
+    let out = child.reap(Duration::from_secs(10));
+    let elapsed = signalled.elapsed();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "graceful drain exits 0; stderr=\n{stderr}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "a quit with nothing in flight exits promptly, took {elapsed:?}",
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "order.txt"),
+        "brain-on_stop",
+        "brain's on_stop ran on the way out"
+    );
+    assert!(
+        wait_gone(pid, Duration::from_secs(5)),
+        "brain's on_stop took the bot down"
+    );
+    assert!(
+        !dir.path().join("never.marker").exists(),
+        "the hour-long interval never ran"
+    );
+}
+
+/// Poll until `path` holds a line equal to `line`, up to `budget`. Returns whether it did.
+fn wait_for_line(path: &std::path::Path, line: &str, budget: Duration) -> bool {
+    let deadline = std::time::Instant::now() + budget;
+    loop {
+        let body = std::fs::read_to_string(path).unwrap_or_default();
+        if body.lines().any(|l| l == line) {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// An `sh(…, timeout=…)` statement whose command wedges is torn down through the real
 /// escalation ladder (ADR-0037), faulting the run (lang-v2 §7.9: a timeout on anything
 /// not assigned fails the run): the statement *after* the timed-out one is skipped, but a
