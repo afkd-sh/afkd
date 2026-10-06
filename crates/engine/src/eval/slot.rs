@@ -95,10 +95,9 @@ fn noun(name: &str) -> String {
 
 /// A `core.Outcome`.
 fn outcome(post_run: &PostRun) -> Val {
-    let duration = i64::try_from(post_run.duration.as_millis()).unwrap_or(i64::MAX);
     record([
         ("ok", Val::Bool(post_run.ok)),
-        ("duration", Val::Duration(duration)),
+        ("duration", Val::Duration(super::ms(post_run.duration))),
         ("error", Val::Str(post_run.error.clone())),
     ])
 }

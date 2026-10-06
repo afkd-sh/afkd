@@ -199,7 +199,7 @@ impl Val {
 
     /// The text `#{…}` inserts (§2.6): a string as is, an int in decimal, a float as
     /// its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a
-    /// duration in its largest whole unit.
+    /// duration in at most its two largest units.
     pub(crate) fn interp_text(&self) -> Result<String, String> {
         match self {
             Val::Int(_) | Val::Float(_) | Val::Bool(_) | Val::Str(_) | Val::Duration(_) => self

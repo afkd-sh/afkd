@@ -89,7 +89,7 @@ PROMPT [PROMPT] = "日本語 🦀 -1998\n##{literal}"
 SET [SET] = "s3cret"
 SHARED [SHARED] = "world, \"hi\"\n"
 SITES [SITES] = { blog: { dir: "/srv/blog", port: 8080 }, "web-ui": { dir: "/srv/ui", port: 8081 } }
-TEXTS [TEXTS] = "90m 1500ms -1998 true 0s"
+TEXTS [TEXTS] = "1h30m 2s -1998 true 0ms"
 UI [UI] = 8081
 UNSET [UNSET] = "dev-hook"
 "#,

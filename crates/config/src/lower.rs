@@ -292,9 +292,8 @@ impl Lowering {
     fn atom(&mut self, at: At<'_>, key: &str, value: &Value) -> Option<String> {
         let text = match value {
             Value::Str(text) => text.clone(),
-            Value::Int(_) | Value::Float(_) | Value::Bool(_) | Value::Duration(_) => {
-                value.interp_text()?
-            }
+            Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
+            Value::Duration(_) => value.to_string(),
             // No schema type admits a struct, so one never reaches a setting.
             Value::List(_) | Value::Map(_) | Value::Struct { .. } => {
                 self.error(

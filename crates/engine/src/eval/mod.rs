@@ -922,14 +922,14 @@ fn millis(span: Duration) -> u64 {
     u64::try_from(span.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// A span as a `duration` value's milliseconds.
+/// A span as a `duration` value's milliseconds, rounded half up: 999.6ms is `1000ms`.
 fn ms(span: Duration) -> i64 {
-    i64::try_from(span.as_millis()).unwrap_or(i64::MAX)
+    i64::try_from((span.as_nanos() + 500_000) / 1_000_000).unwrap_or(i64::MAX)
 }
 
-/// A span in the language's own duration spelling (§2.6): `10m`, `1500ms`.
+/// A span as a duration literal (§2.6): `10m`, `1500ms`.
 fn spelled(span: Duration) -> String {
-    Value::Duration(ms(span)).interp_text().unwrap_or_default()
+    Value::Duration(ms(span)).to_string()
 }
 
 /// The service `self` names (§8.4), which the run's context carries.

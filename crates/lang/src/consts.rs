@@ -88,7 +88,7 @@ pub enum Value {
 
 impl Value {
     /// The text `#{…}` inserts for this value (§2.6): a string as is, an int in
-    /// decimal, a float as its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a duration in its largest whole unit.
+    /// decimal, a float as its shortest round-trip decimal with a `.`, a bool as `true` or `false`, a duration in at most its two largest units.
     /// `None` for a value that does not interpolate.
     pub fn interp_text(&self) -> Option<String> {
         match self {
@@ -96,7 +96,7 @@ impl Value {
             Value::Int(value) => Some(value.to_string()),
             Value::Float(value) => Some(value.to_string()),
             Value::Bool(value) => Some(value.to_string()),
-            Value::Duration(ms) => Some(duration_text(*ms)),
+            Value::Duration(ms) => Some(interp_duration(*ms)),
             Value::List(_) | Value::Map(_) | Value::Struct { .. } | Value::Nil => None,
         }
     }
@@ -117,8 +117,8 @@ impl Value {
     }
 }
 
-/// `ms` in the largest of `h`, `m`, `s` and `ms` that divides it: `90m`, `1500ms`,
-/// `0s`, `-5m`.
+/// `ms` as its source form, the largest of `h`, `m`, `s` and `ms` that divides it:
+/// `90m`, `1500ms`, `0s`, `-5m`.
 fn duration_text(ms: i64) -> String {
     if ms == 0 {
         return "0s".into();
@@ -128,6 +128,39 @@ fn duration_text(ms: i64) -> String {
         .find(|(per, _)| ms % per == 0)
         .unwrap_or((1, "ms"));
     format!("{}{unit}", ms / per)
+}
+
+/// `ms` as `#{…}` writes it: at most its two largest units, the second left out when
+/// it is zero, rounded half up to the smaller one: `1d14h`, `1m30s`, `30s`, `150ms`.
+/// Days and hours from a day up, hours and minutes from an hour, minutes and seconds
+/// from a minute, whole seconds from a second, whole milliseconds below that. A value
+/// that rounds up to the next band's floor is written by that band: `59.5s` is `1m`.
+fn interp_duration(ms: i64) -> String {
+    const SEC: u64 = 1_000;
+    const MIN: u64 = 60 * SEC;
+    const HOUR: u64 = 60 * MIN;
+    const UNITS: [(u64, &str); 4] = [(24 * HOUR, "d"), (HOUR, "h"), (MIN, "m"), (SEC, "s")];
+    let sign = if ms < 0 { "-" } else { "" };
+    let size = ms.unsigned_abs();
+    if size < SEC {
+        return format!("{sign}{size}ms");
+    }
+    // The band of a size of at least a second: the index of its larger unit.
+    let band = |size: u64| UNITS.iter().position(|&(per, _)| size >= per).unwrap_or(3);
+    // `size` is at most 2^63 and half a step at most 30m, so the sum fits a u64.
+    let step = UNITS.get(band(size) + 1).map_or(SEC, |&(per, _)| per);
+    let rounded = (size + step / 2) / step * step;
+    // A carry lands exactly on the next band's floor, so `rounded` needs no second
+    // rounding in its own band.
+    let large = band(rounded);
+    let (per, unit) = UNITS[large];
+    match UNITS
+        .get(large + 1)
+        .map(|&(small, unit)| (rounded % per / small, unit))
+    {
+        Some((rest, small)) if rest > 0 => format!("{sign}{}{unit}{rest}{small}", rounded / per),
+        _ => format!("{sign}{}{unit}", rounded / per),
+    }
 }
 
 /// `text` as the inside of a `"…"` string: `"`, `\`, newline and tab escaped, `#{`
@@ -1649,6 +1682,58 @@ mod tests {
     }
 
     #[test]
+    fn durations_interpolate_as_their_two_largest_units() {
+        const S: i64 = 1_000;
+        const M: i64 = 60 * S;
+        const H: i64 = 60 * M;
+        const D: i64 = 24 * H;
+        let rows = [
+            (D + 14 * H + 22 * M, "1d14h"),
+            (2 * D + 5 * M, "2d"),
+            (3 * H + 5 * M + 40 * S, "3h6m"),
+            (M + 30_900, "1m31s"),
+            (59_600, "1m"),
+            (H + 59 * M + 31 * S, "2h"),
+            (30_400, "30s"),
+            (150, "150ms"),
+            (0, "0ms"),
+            // Below a second nothing rounds; a second on is whole seconds.
+            (999, "999ms"),
+            (S, "1s"),
+            (S + 499, "1s"),
+            (S + 500, "2s"),
+            // The band edges: a carry is written by the band it lands in.
+            (59_400, "59s"),
+            (59_500, "1m"),
+            (M, "1m"),
+            (59 * M + 29 * S, "59m29s"),
+            (59 * M + 30 * S, "59m30s"),
+            (59 * M + 59_400, "59m59s"),
+            (59 * M + 59_500, "1h"),
+            (H, "1h"),
+            (H + 29_999, "1h"),
+            (H + 30 * S, "1h1m"),
+            (23 * H + 59 * M + 29 * S, "23h59m"),
+            (23 * H + 59 * M + 30 * S, "1d"),
+            (D, "1d"),
+            (D + 29 * M + 59 * S, "1d"),
+            (D + 30 * M, "1d1h"),
+            (400 * D + 23 * H, "400d23h"),
+            // A negative is its size's text after a `-`.
+            (-(M + 30 * S), "-1m30s"),
+            (-150, "-150ms"),
+            (-59_500, "-1m"),
+            (-D, "-1d"),
+        ];
+        for (ms, text) in rows {
+            assert_eq!(interp_duration(ms), text, "{ms}ms");
+        }
+        // The extremes neither overflow nor lose their sign.
+        assert_eq!(interp_duration(i64::MAX), "106751991167d7h");
+        assert_eq!(interp_duration(i64::MIN), "-106751991167d7h");
+    }
+
+    #[test]
     fn values_print_as_source() {
         let map = Value::Map(BTreeMap::from([
             ("blog".into(), Value::Int(1)),
@@ -1684,8 +1769,9 @@ mod tests {
     fn interpolation_text() {
         assert_eq!(
             Value::Duration(90 * 60_000).interp_text().as_deref(),
-            Some("90m")
+            Some("1h30m")
         );
+        assert_eq!(Value::Duration(90 * 60_000).to_string(), "90m");
         assert_eq!(Value::Int(-3).interp_text().as_deref(), Some("-3"));
         let two = Value::Float(Float::new(2.0).unwrap());
         assert_eq!(two.interp_text().as_deref(), Some("2.0"));

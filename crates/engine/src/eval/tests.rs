@@ -593,7 +593,7 @@ $ echo #{m.keep ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0]} #{(grid.row ?? [ ])
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["echo 'b'", "echo 'z' 'c' '2' '7' '5' '3' '3500ms'"]
+        ["echo 'b'", "echo 'z' 'c' '2' '7' '5' '3' '4s'"]
     );
 }
 
@@ -2063,7 +2063,7 @@ fn sh_returns_a_result() {
     assert_eq!(
         h.commands.seen(),
         [
-            "printf %s 'false' '3' 'first line\n日本語 ✓ it'\\''s\n' 'warn: ünïcode\n' 'exit status 3' '1500ms'",
+            "printf %s 'false' '3' 'first line\n日本語 ✓ it'\\''s\n' 'warn: ünïcode\n' 'exit status 3' '2s'",
             "echo 'false' '-1' 'killed by SIGTERM'",
             "echo '-1' 'could not launch /bin/sh: No such file or directory' ''",
         ]
@@ -2074,6 +2074,65 @@ fn sh_returns_a_result() {
     );
     assert_eq!(h.closed("serve").0, NodeStatus::Killed);
     assert_eq!(h.closed("x").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_spans_duration_rounds_to_the_millisecond() {
+    let h = Harness::new(
+        "up := sh(\"x\")\ndown := sh(\"y\")\n$ echo #{up.duration} #{down.duration}",
+        "",
+    );
+    for micros in [999_600, 999_400] {
+        h.commands.push_shell(ShellOutcome {
+            elapsed: Duration::from_micros(micros),
+            ..ShellOutcome::ok()
+        });
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo '1s' '999ms'"]);
+    // The trace node keeps its own whole milliseconds.
+    assert_eq!(h.closed("x").1, 999);
+}
+
+#[test]
+fn a_duration_interpolates_as_its_two_largest_units() {
+    let rows = [
+        ("24h + 14h + 22m", "1d14h"),
+        ("48h + 5m", "2d"),
+        ("3h + 5m + 40s", "3h6m"),
+        ("1m + 30s + 900ms", "1m31s"),
+        ("59s + 600ms", "1m"),
+        ("1h + 59m + 31s", "2h"),
+        ("30s + 400ms", "30s"),
+        ("150ms", "150ms"),
+        ("0s", "0ms"),
+        ("59s + 400ms", "59s"),
+        ("59m + 59s + 500ms", "1h"),
+        ("23h + 59m + 30s", "1d"),
+        ("30s - 2m", "-1m30s"),
+    ];
+    let parts: Vec<String> = rows
+        .iter()
+        .map(|(expr, _)| format!("#{{{expr}}}"))
+        .collect();
+    let parts = parts.join(" ");
+    let h = Harness::new(
+        &format!("t := \"took {parts} ✓\"\n$ echo #{{t}}\n$ echo {parts}"),
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let texts: Vec<&str> = rows.iter().map(|&(_, text)| text).collect();
+    let quoted: Vec<String> = texts.iter().map(|text| shell_quote(text)).collect();
+    assert_eq!(
+        h.commands.seen(),
+        [
+            format!(
+                "echo {}",
+                shell_quote(&format!("took {} ✓", texts.join(" ")))
+            ),
+            format!("echo {}", quoted.join(" ")),
+        ]
+    );
 }
 
 #[test]
@@ -2411,7 +2470,7 @@ fn runtime_arithmetic_matches_the_constant_folder() {
         assert_eq!(pair[0], pair[1], "{expr}");
     }
     assert_eq!(seen[0], "echo '-3'");
-    assert_eq!(seen[10], "echo '5430s'");
+    assert_eq!(seen[10], "echo '1h31m'");
     assert_eq!(seen[2 * 17], "echo '0.30000000000000004'");
     assert_eq!(seen[2 * 21], "echo '-0.0'");
     assert_eq!(seen[2 * 22], "echo '1000000000000000000000.0'");
@@ -2599,7 +2658,7 @@ fn outcome_and_item_reach_the_hooks() {
     let error = "daemon.afkd:9: command failed: cargo test — 日本 (exit status 1)\nsecond line";
     let failed = PostRun {
         ok: false,
-        duration: Duration::from_millis(1_500),
+        duration: Duration::from_micros(999_600),
         error: error.into(),
     };
     assert_eq!(
@@ -2610,11 +2669,8 @@ fn outcome_and_item_reach_the_hooks() {
         h.commands.seen(),
         [
             "echo claimed '7 ✓' 'card:7 ✓' in 'run1'".to_string(),
-            "echo done 'card:7 ✓' 'true' '90s' ''".to_string(),
-            format!(
-                "echo failed 'card:7 ✓' after '1500ms': {}",
-                shell_quote(error)
-            ),
+            "echo done 'card:7 ✓' 'true' '1m30s' ''".to_string(),
+            format!("echo failed 'card:7 ✓' after '1s': {}", shell_quote(error)),
         ]
     );
 }
