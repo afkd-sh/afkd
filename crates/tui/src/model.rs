@@ -4549,6 +4549,15 @@ impl DashboardModel {
                     self.flash(Notice::Refused(refusal), at);
                 }
             }
+            ServiceEvent::ControlRefused { service, message } => {
+                // The quitting daemon will not start this service again before the
+                // restart: take back whatever optimistic edge the key minted — no settle
+                // event is coming for it — and flash the daemon's reason.
+                if let Some(card) = self.card_mut(&service) {
+                    card.revert_optimistic();
+                }
+                self.flash(Notice::DaemonError(message), at);
+            }
             // --- reconcile group (ADR-0028): app-synthesized, folded here so every
             // model transition stays in the one reducer. ---
             ServiceEvent::Added {
@@ -12140,6 +12149,55 @@ mod tests {
             at,
             vec![CardModel::seed("lunchbox::develop", "interval 30s", false)],
         )
+    }
+
+    #[test]
+    fn control_refused_reverts_the_optimistic_edge_and_flashes() {
+        // ADR-0026 (2026-10-07): a quitting daemon refuses `[s]` on a service its quit has
+        // already stopped. No settle event is coming, so the optimistic `Starting` badge is
+        // taken back to the stopped card the press found, and the daemon's reason flashes.
+        let stopped_at = Instant::now();
+        let mut m = no_op_model(stopped_at);
+        m.apply(
+            ServiceEvent::Paused {
+                service: "lunchbox::develop".into(),
+                paused: true,
+            },
+            stopped_at,
+        );
+        m.begin_quitting(stopped_at);
+        let before = card(&m, "lunchbox::develop").clone();
+        assert_eq!(before.badge, Badge::Stopped);
+
+        let pressed_at = stopped_at + Duration::from_secs(95);
+        m.apply(
+            ServiceEvent::Starting {
+                service: "lunchbox::develop".into(),
+            },
+            pressed_at,
+        );
+        assert_eq!(card(&m, "lunchbox::develop").badge, Badge::Starting);
+        m.apply(
+            ServiceEvent::ControlRefused {
+                service: "lunchbox::develop".into(),
+                message: "The daemon is shutting down".into(),
+            },
+            pressed_at + Duration::from_millis(4),
+        );
+        let after = card(&m, "lunchbox::develop");
+        assert_eq!(
+            after.badge,
+            Badge::Stopped,
+            "the pre-press state is restored"
+        );
+        assert_eq!(after.state_entered_at, before.state_entered_at);
+        assert_eq!(after.started_at, before.started_at);
+        assert_eq!(
+            m.flash_message(pressed_at + Duration::from_millis(4))
+                .as_deref(),
+            Some("✕ The daemon is shutting down"),
+        );
+        assert!(m.is_quitting(), "the refusal leaves the drain as it was");
     }
 
     #[test]

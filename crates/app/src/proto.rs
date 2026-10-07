@@ -539,9 +539,10 @@ pub enum ReloadOutcome {
 /// client renders a full dashboard immediately, the [`Quitting`](Meta::Quitting)
 /// drain announcement, an out-of-band [`Error`](Meta::Error), and the
 /// [`Reloaded`](Meta::Reloaded) outcome the daemon broadcasts after a `reload` so
-/// `Ctrl+R` lands in the client footer — plus the two frames addressed to a **single**
-/// client: [`ControlNoOp`](Meta::ControlNoOp), the outcome of a command it issued, and
-/// [`Status`](Meta::Status), the status document it asked for.
+/// `Ctrl+R` lands in the client footer — plus the frames addressed to a **single**
+/// client: [`ControlNoOp`](Meta::ControlNoOp) and [`ControlRefused`](Meta::ControlRefused),
+/// the outcome of a command it issued, and [`Status`](Meta::Status), the status document
+/// it asked for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "meta", rename_all = "snake_case")]
 pub enum Meta {
@@ -614,6 +615,22 @@ pub enum Meta {
     ControlNoOp {
         /// The service the no-op'd command named.
         service: String,
+    },
+    /// An operator command a **quitting** daemon refused
+    /// ([`Refused`](afkd_engine::control::LifecycleOutcome::Refused)): it would start work
+    /// in a service the quit has stopped or is stopping (ADR-0026's 2026-10-07
+    /// amendment). The quit serves a command per service — one whose quit stage has not
+    /// been reached works as usual — so the refusal is the daemon's answer, not the
+    /// client's guess. Sent **only to the client that issued the command**, like
+    /// [`ControlNoOp`](Meta::ControlNoOp): a dashboard reverts the card's optimistic edge
+    /// and flashes `message`, a scripted client prints it as the verb's failure.
+    /// Additive variant, so an older client decodes it to [`Unknown`](Meta::Unknown) and
+    /// ignores it (§3 skew) — no [`PROTO_VERSION`] bump.
+    ControlRefused {
+        /// The service the refused command named.
+        service: String,
+        /// Why, as a sentence to show: `The daemon is shutting down`.
+        message: String,
     },
     /// A single service's card is **gone** — the out-of-band twin of
     /// [`Reloaded`](Meta::Reloaded)'s `dropped` list: the same verdict, a different
@@ -1595,6 +1612,24 @@ mod tests {
             r#"{"type":"meta","meta":"control_no_op","service":"lunchbox::develop"}"#
         );
         assert_eq!(from_line::<Frame>(&line).unwrap(), no_op);
+    }
+
+    #[test]
+    fn meta_control_refused_wire_tag_and_round_trips() {
+        // A quitting daemon's per-service refusal, addressed to the issuing client: the
+        // service and the sentence to show, tagged `control_refused`, additive (an older
+        // client decodes `Meta::Unknown` — no PROTO_VERSION bump). A namespaced pool copy,
+        // the shape a quit refuses most (`afkd::develop.1` mid-quit).
+        let refused = Frame::Meta(Meta::ControlRefused {
+            service: "afkd::develop.1".to_string(),
+            message: "The daemon is shutting down".to_string(),
+        });
+        let line = to_line(&refused);
+        assert_eq!(
+            line,
+            r#"{"type":"meta","meta":"control_refused","service":"afkd::develop.1","message":"The daemon is shutting down"}"#
+        );
+        assert_eq!(from_line::<Frame>(&line).unwrap(), refused);
     }
 
     #[test]

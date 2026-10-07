@@ -27,6 +27,7 @@ use crate::command::{
 use crate::context::{RunContext, RunToken};
 use crate::control::{
     control_channel, ControlHandle, ControlRequest, ControlScope, LifecycleOutcome, ServiceControl,
+    QUIT_REFUSAL,
 };
 use crate::filesystem::FileSystem;
 use crate::interp::Interpreter;
@@ -4315,6 +4316,42 @@ fn daemon_restart_restarts_another_service_and_waits() {
 }
 
 #[test]
+fn a_daemon_start_a_quitting_daemon_refuses_is_a_daemon_error() {
+    // ADR-0026 (2026-10-07): the quit has stopped `web`, so the start is refused — an
+    // error the caller sees, its node failed — and an ignored one fails the run.
+    let h = Harness::new(
+        "r := daemon.start(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.start(web)\n$ echo never",
+        WEB,
+    );
+    let (ctx, rx) = h.controlled();
+    let signal = std::thread::scope(|scope| {
+        let run = scope.spawn(|| h.run_over(&h.commands, &ctx));
+        for _ in 0..2 {
+            let request = rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the run sent a request");
+            request
+                .ack
+                .expect("a waiting send carries an ack")
+                .resolve(LifecycleOutcome::Refused);
+        }
+        run.join().unwrap()
+    });
+    assert_eq!(
+        signal,
+        h.fault(
+            "    daemon.start",
+            "daemon.start web: the daemon is shutting down"
+        )
+    );
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'web' 'the daemon is shutting down'"]
+    );
+    assert_eq!(h.closed("daemon.start web").0, NodeStatus::Failed);
+}
+
+#[test]
 fn daemon_stop_that_times_out_is_a_failed_result() {
     let mut h = Harness::new(
         "r := daemon.stop(web, wait=true, timeout=30s)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\ndaemon.stop(web, wait=true, timeout=30s)\n$ echo never",
@@ -4430,6 +4467,29 @@ fn daemon_reload_asks_for_a_reload() {
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
     // Neither reload nor quit is a node.
     assert_eq!(h.opened().len(), 1);
+}
+
+#[test]
+fn daemon_reload_while_quitting_is_a_daemon_error() {
+    // ADR-0026 (2026-10-07): a quitting daemon queues no reload — the restart reads the
+    // config anyway — and says so to the body that asked; ignoring it fails the run.
+    let mut h = Harness::new(
+        "r := daemon.reload()\nif r != nil {\n    $ echo #{r.message}\n}\ndaemon.reload()\n$ echo never",
+        "",
+    );
+    h.reporter = Arc::new(RecordingReporter::new().refusing_reload(QUIT_REFUSAL));
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "    daemon.reload",
+            "daemon.reload: the daemon is shutting down"
+        )
+    );
+    assert!(h.reporter.saw("reload_requested:site"));
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'daemon.reload: the daemon is shutting down'"]
+    );
 }
 
 #[test]

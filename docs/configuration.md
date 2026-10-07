@@ -1488,8 +1488,10 @@ repaints the card with no restart asked for.
   during a run coalesces into one pending run.
 - `on_stop()` runs once when the service stops: after a clean stop, a faulted run or a
   faulted `on_start`. It does not run after each run, and it has to tolerate an `on_start`
-  that never finished. On a daemon quit it runs only after the last run in any service has
-  ended, so a process `on_start` launched stays up while the daemon waits for that run.
+  that never finished. A daemon quit stops the services in bands by their typical run time,
+  slowest first, waiting for each band before the next, so a service in a later band keeps
+  running until its band is reached; a service that keeps a detached process alive stops
+  last, so a process `on_start` launched stays up until every other service has stopped.
 - A bare `return` ends a slot early with success; `fail` ends it with a fault.
 
 **A foreground command that never returns wedges the graceful drain**, since afkd waits for
@@ -2179,8 +2181,8 @@ lanes.
 | `daemon.stop(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | it is stopped: drained and `on_stop()` done |
 | `daemon.restart(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | it is started again |
 | `daemon.run(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | the run is delivered, not finished |
-| `daemon.reload() -> daemon.Error?` | the reload is queued: config is re-read and reconciled in place, between runs |
-| `daemon.quit() -> daemon.Error?` | the daemon drains and exits 0 for its process manager to relaunch it |
+| `daemon.reload() -> daemon.Error?` | the reload is queued: config is re-read and reconciled in place, between runs; during a quit nothing is queued and it returns a `daemon.Error` (the daemon is shutting down) |
+| `daemon.quit() -> daemon.Error?` | the daemon quits, stopping its services slowest first, and exits 0 for its process manager to relaunch it; during a quit it changes nothing |
 | `daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?` | the lane admits `capacity` (0 to 32) at once, in memory only |
 | `daemon.reset_capacity(q: core.Queue) -> daemon.Error?` | the lane is back at its declared capacity |
 
@@ -2191,7 +2193,9 @@ lanes.
   belongs to — a wait there could only ever block on itself, so `wait=true` on the running
   service is an error. `timeout` is optional too, and without a wait to bound it is an error.
   A wait never blocks the daemon, only the waiting service; on expiry the call fails with a
-  `daemon.Error` whose `service` is `s`.
+  `daemon.Error` whose `service` is `s`. During a quit, starting, running or restarting a
+  service the quit has already stopped, or is stopping, fails the same way with the message
+  "the daemon is shutting down".
 - An action on `self` is **deferred** until the current slot returns: `daemon.stop(self)`
   finishes the run, `on_stop()` included, and then stops the service, which stays stopped
   across a reload until it is started. `daemon.start(self)` is an error.

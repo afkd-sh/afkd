@@ -169,6 +169,10 @@ pub(crate) use daemonlog::DaemonLog;
 mod headless;
 pub use headless::run_headless;
 
+/// The daemon's run-time lookup a graceful quit orders the services by (ADR-0026's
+/// 2026-10-07 amendment): the run corpus and the status model's last run.
+mod runtimes;
+
 /// The `instances auto` pool controller (ADR-0047's `auto` amendment): the reporter
 /// decorator that grows and retires a service's elastic pool while the daemon runs.
 mod autoscale;
@@ -2310,6 +2314,10 @@ fn build_service(
         // `ReportingRunner` stops the service on its first faulted run. Unlike
         // `autostart` it outlives boot — a re-armed service still carries it.
         stop_on_error: service.stop_on_error,
+        // `keep_runs always` keeps every run's record, which a graceful quit reads its
+        // typical run time from; `on_fail` keeps only failures, so the quit reads that
+        // service's last run in memory instead (ADR-0026's 2026-10-07 amendment).
+        keeps_runs: service.persist_runs,
         trigger: built.trigger,
         runner: Arc::new(runner),
         clock: Arc::new(SystemClock::new()),

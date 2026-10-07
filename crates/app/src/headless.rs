@@ -26,9 +26,10 @@
 //! into the freshly-installed binary but leaves an explicit `systemctl stop`
 //! stopped.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
@@ -37,7 +38,7 @@ use std::time::Duration;
 use afkd_config::{Config, ConfigError, Service, StripSpans};
 use afkd_engine::active_runs::ActiveRuns;
 use afkd_engine::clock::{Clock, WaitOutcome};
-use afkd_engine::control::{control_channel, ControlSender, ServiceControl};
+use afkd_engine::control::{control_channel, ControlSender, ServiceControl, QUIT_REFUSAL};
 use afkd_engine::interrupt::{Interrupt, SignalSource};
 use afkd_engine::queue::QueueRegistry;
 use afkd_engine::report::Reporter;
@@ -55,6 +56,7 @@ use crate::factories::{companion_specs, ProviderRegistry};
 use crate::host::SocketHost;
 use crate::proto::{ReloadOutcome, ServiceState};
 use crate::reconcile::{behaves_the_same, reconcile, ConfigOfRecord};
+use crate::runtimes::DaemonRunTimes;
 use crate::status::{StatusHandle, PARKED_STATE};
 use crate::{
     build_first, build_reload, outcome_of, sandbox_registry, status_file_path, uses_in_sandbox,
@@ -145,15 +147,14 @@ pub fn run_headless(
 
     // The interrupt inbox is the supervisor's one `SignalSource`: a real SIGINT/SIGTERM
     // forwards into it, and `quit_requested` raises it too — one shutdown mechanism, not
-    // several. Forward interrupts on a detached thread (the process outlives it only on
-    // exit).
+    // several, each interrupt keeping its kind. Forward interrupts on a detached thread
+    // (the process outlives it only on exit).
     let inbox = Arc::new(InterruptInbox::new());
     {
         let inbox = Arc::clone(&inbox);
         let listener = Arc::clone(&listener);
         thread::spawn(move || loop {
-            listener.next_interrupt();
-            inbox.raise();
+            inbox.raise(listener.next_interrupt());
         });
     }
 
@@ -437,7 +438,15 @@ pub fn run_headless(
         .with_active_runs(Arc::clone(&active_runs))
         // …and the SAME due journal the trigger factories bound their trackers to, so the
         // stop edge forgets the record of a service afkd parked itself (`catch_up`).
-        .with_due_journal(crate::current_due_journal());
+        .with_due_journal(crate::current_due_journal())
+        // …and the run times a graceful quit orders the services by (ADR-0026's
+        // 2026-10-07 amendment): the run corpus `afkd runs` reads, under the same default
+        // `<state dir>/runs` base the socket host serves from, and the last run time the
+        // status model holds.
+        .with_run_times(Arc::new(DaemonRunTimes::new(
+            crate::paths::state_dir().map(|state| state.join(crate::paths::RUNS_LEAF)),
+            Arc::clone(&reporter),
+        )));
     let signals: Arc<dyn SignalSource + Send + Sync> =
         Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
     let groups = Arc::clone(&process_groups);
@@ -705,6 +714,19 @@ fn headless_reload(
         eprintln!("afkd: reload: {msg}");
         daemon.reload(msg);
     };
+    // A quitting daemon reconciles nothing: the restart reads the config anyway, and a
+    // service a reload added or restaged mid-quit would belong to no quit stage (ADR-0026's
+    // 2026-10-07 amendment). The wire `reload` is refused at the host and `daemon.reload()`
+    // at the reporter, each to its caller; what reaches here is a SIGHUP or a reload
+    // queued just before the drain edge, which has no caller to answer — the operator's
+    // log, the daemon log and the client broadcast carry it.
+    if reporter.is_quitting() {
+        return narrate(
+            ReloadOutcome::Failed,
+            format!("reload refused: {QUIT_REFUSAL}"),
+            Vec::new(),
+        );
+    }
     // The reload's own plugin discovery (ADR-0082 §9: at load and at reload only), walked
     // **once** and shared with the two `behaves_the_same`/`reconcile` schema reads below,
     // so a reload does not stat the plugins root three times. A manifest fault takes the
@@ -1533,12 +1555,14 @@ fn trigger_detail(service: &Service, providers: &ProviderRegistry) -> String {
     detail
 }
 
-/// A counting interrupt inbox the headless run raises and the supervisor drains on:
+/// A queued interrupt inbox the headless run raises and the supervisor drains on:
 /// it is a [`SignalSource`] (so the supervisor's existing shutdown machine reads it
-/// unchanged) whose interrupts arrive from a forwarded real SIGINT/SIGTERM and from
-/// an `afkd_quit` request alike. One shutdown mechanism, not several.
+/// unchanged) whose interrupts arrive from a forwarded real SIGINT/SIGTERM
+/// ([`Interrupt::Signal`]) and from an `afkd_quit` request ([`Interrupt::Request`])
+/// alike, in arrival order and each with its kind — a second request during the quit
+/// changes nothing, a second signal forces it. One shutdown mechanism, not several.
 pub(crate) struct InterruptInbox {
-    pending: Mutex<usize>,
+    pending: Mutex<VecDeque<Interrupt>>,
     woken: Condvar,
 }
 
@@ -1546,15 +1570,15 @@ impl InterruptInbox {
     /// A fresh inbox with no pending interrupts.
     pub(crate) fn new() -> Self {
         Self {
-            pending: Mutex::new(0),
+            pending: Mutex::new(VecDeque::new()),
             woken: Condvar::new(),
         }
     }
 
-    /// Raise one interrupt, waking a supervisor blocked in `next_interrupt`.
-    pub(crate) fn raise(&self) {
+    /// Raise one interrupt of `kind`, waking a supervisor blocked in `next_interrupt`.
+    pub(crate) fn raise(&self, kind: Interrupt) {
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
-        *pending += 1;
+        pending.push_back(kind);
         self.woken.notify_one();
     }
 }
@@ -1563,9 +1587,8 @@ impl SignalSource for InterruptInbox {
     fn next_interrupt(&self) -> Interrupt {
         let mut pending = self.pending.lock().unwrap_or_else(|p| p.into_inner());
         loop {
-            if *pending > 0 {
-                *pending -= 1;
-                return Interrupt;
+            if let Some(kind) = pending.pop_front() {
+                return kind;
             }
             pending = self.woken.wait(pending).unwrap_or_else(|p| p.into_inner());
         }
@@ -1613,6 +1636,10 @@ pub(crate) struct HeadlessReporter {
     /// error) is recorded here as the reporter sees each event. Best-effort / possibly a
     /// no-op log, so this is a plain field, not gated on anything.
     daemon: Arc<DaemonLog>,
+    /// Set at the drain edge ([`Reporter::draining`]): the daemon is quitting, so a
+    /// reload is refused rather than queued — the restart reads the config anyway
+    /// (ADR-0026's 2026-10-07 amendment).
+    quitting: AtomicBool,
 }
 
 impl HeadlessReporter {
@@ -1629,7 +1656,22 @@ impl HeadlessReporter {
             status: OnceLock::new(),
             lanes: OnceLock::new(),
             daemon,
+            quitting: AtomicBool::new(false),
         }
+    }
+
+    /// Whether the daemon has crossed its drain edge and is quitting.
+    pub(crate) fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    /// How long `service`'s last completed run took, as the status model holds it — the
+    /// in-memory half of a quit's run-time lookup ([`crate::runtimes::DaemonRunTimes`]).
+    /// `None` before the status model is attached or before the service has run.
+    pub(crate) fn last_run(&self, service: &str) -> Option<Duration> {
+        self.status()?
+            .last_run_ms(service)
+            .map(Duration::from_millis)
     }
 
     /// Attach the status snapshot once the service list is known (idempotent).
@@ -1845,17 +1887,29 @@ impl Reporter for HeadlessReporter {
     fn quit_requested(&self, _service: &str) {
         // Raise the inbox so the supervisor drains; the run loop maps the graceful drain
         // to `Outcome::Success` (exit 0) and the process manager relaunches us (ADR-0049,
-        // headless).
-        self.inbox.raise();
+        // headless). A request, not a signal: one arriving while the quit is already
+        // under way changes nothing (ADR-0026's 2026-10-07 amendment).
+        self.inbox.raise(Interrupt::Request);
     }
 
-    fn reload_requested(&self, _service: &str) {
+    fn reload_requested(&self, _service: &str) -> Result<(), String> {
+        // A quitting daemon queues no reload — the restart reads the config anyway — and
+        // says so to the body that asked, rather than answering a reload that will never
+        // happen (ADR-0026's 2026-10-07 amendment).
+        if self.is_quitting() {
+            return Err(QUIT_REFUSAL.to_string());
+        }
         // Feed the coalescing reload channel — the SAME call the wire `reload_trigger`
         // closure makes (a SIGHUP raises it too). The main loop parks on `next_reload`,
         // wakes with `Wake::Reload`, and runs `headless_reload` (reconcile +
         // `broadcast_reload_result`) between runs (ADR-0028). Non-blocking: the in-flight
         // step that ran `afkd_reload` finishes against its original config.
         self.listener.request_reload();
+        Ok(())
+    }
+
+    fn draining(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
     }
 
     fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
@@ -1992,7 +2046,7 @@ mod tests {
             Arc::new(DaemonLog::disabled()),
         );
 
-        reporter.reload_requested("svc");
+        assert_eq!(reporter.reload_requested("svc"), Ok(()));
 
         let (tx, rx) = std::sync::mpsc::channel();
         let handle = {
@@ -2005,6 +2059,62 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(5))
             .expect("reload_requested did not enqueue a reload on the listener's channel");
         handle.join().expect("next_reload thread");
+    }
+
+    #[test]
+    fn reload_requested_after_draining_is_refused_and_not_queued() {
+        // ADR-0026 (2026-10-07): once the daemon crosses its drain edge, a body's
+        // `daemon.reload()` is answered with the refusal instead of queued — the restart
+        // reads the config anyway, and the body that asked must not hear "queued".
+        let listener = Arc::new(SignalListener::install().expect("install"));
+        let reporter = HeadlessReporter::new(
+            Arc::new(InterruptInbox::new()),
+            Arc::clone(&listener),
+            Arc::new(DaemonLog::disabled()),
+        );
+        assert!(!reporter.is_quitting());
+        reporter.draining();
+        assert!(reporter.is_quitting());
+        assert_eq!(
+            reporter.reload_requested("selfdev::develop"),
+            Err("the daemon is shutting down".to_string()),
+        );
+
+        // Nothing reached the reload channel: a reader stays parked until the test feeds
+        // it one itself.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = {
+            let listener = Arc::clone(&listener);
+            thread::spawn(move || {
+                listener.next_reload();
+                let _ = tx.send(());
+            })
+        };
+        assert!(
+            rx.recv_timeout(Duration::from_millis(300)).is_err(),
+            "a refused reload must not be queued",
+        );
+        listener.request_reload();
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the reader wakes on the test's own reload");
+        handle.join().expect("next_reload thread");
+    }
+
+    #[test]
+    fn a_quit_request_after_a_signal_is_not_a_second_interrupt() {
+        // The inbox keeps each interrupt's kind, in arrival order: a `daemon.quit()` landing
+        // after a SIGTERM is a request — which a draining supervisor ignores — not the
+        // second signal that would force the quit.
+        let inbox = Arc::new(InterruptInbox::new());
+        let reporter = HeadlessReporter::new(
+            Arc::clone(&inbox),
+            Arc::new(SignalListener::install().expect("install")),
+            Arc::new(DaemonLog::disabled()),
+        );
+        inbox.raise(Interrupt::Signal);
+        reporter.quit_requested("selfdev::update");
+        assert_eq!(inbox.next_interrupt(), Interrupt::Signal);
+        assert_eq!(inbox.next_interrupt(), Interrupt::Request);
     }
 
     // --- the `afkd_queue` step's reporter hop (ADR-0052 §11) ------------------
@@ -2184,7 +2294,7 @@ mod tests {
         // through the SAME `SignalSource` seam the real listener satisfies. An empty
         // service set drains immediately once the first interrupt is consumed.
         let inbox = Arc::new(InterruptInbox::new());
-        inbox.raise();
+        inbox.raise(Interrupt::Signal);
         let groups = ChildProcessGroups::new();
         let signals: Arc<dyn SignalSource + Send + Sync> =
             Arc::clone(&inbox) as Arc<dyn SignalSource + Send + Sync>;
@@ -3660,7 +3770,7 @@ mod tests {
         );
 
         // Drain: the leaked joiner's killed run returns, and the interrupt ends the run.
-        sup.inbox.raise();
+        sup.inbox.raise(Interrupt::Signal);
         assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
     }
 
@@ -3734,7 +3844,7 @@ mod tests {
             "the fixture's marker guard must hold the trigger to exactly one run",
         );
 
-        sup.inbox.raise();
+        sup.inbox.raise(Interrupt::Signal);
         assert_eq!(sup.handle.join().unwrap(), Shutdown::Graceful);
     }
 
@@ -4999,6 +5109,29 @@ mod tests {
         assert!(
             !reporter.is_poisoned("lunchbox::printouts"),
             "the poison lifts with the thread",
+        );
+    }
+
+    #[test]
+    fn a_reload_while_quitting_is_refused() {
+        // A SIGHUP, or a reload queued just before the drain edge, reaches the reload path
+        // after the daemon began quitting: nothing is reconciled — the drift that would
+        // otherwise restage `infra.mongo` sends no control — and the refusal is logged.
+        let (commands, log) = reload_run(
+            &drift_fixture(false, OLD_INIT),
+            &drift_fixture(false, NEW_INIT),
+            &["infra.keeper"],
+            |reporter| reporter.draining(),
+        );
+        assert_eq!(
+            commands,
+            Vec::<String>::new(),
+            "a quitting daemon reconciles nothing"
+        );
+        assert!(
+            log.iter()
+                .any(|line| line.contains("reload refused: the daemon is shutting down")),
+            "the daemon log carries the refusal: {log:?}",
         );
     }
 

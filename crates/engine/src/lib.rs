@@ -112,6 +112,9 @@
 //! - [`trigger`] — the [`trigger::Trigger`] seam and the [`trigger::IntervalTrigger`],
 //!   [`trigger::DailyTrigger`], [`trigger::HourlyTrigger`], [`trigger::MonthlyTrigger`]
 //!   (ADR-0048), and [`trigger::NoneTrigger`] (ADR-0028) implementations.
+//! - [`quit`] — the order a graceful quit stops services in: the [`quit::RunTimes`]
+//!   lookup, the run-time bands slowest first, and the detached keepers last
+//!   (ADR-0026's 2026-10-07 amendment).
 //! - [`supervisor`] — the service supervisor and the shutdown state machine.
 
 #![deny(clippy::unwrap_used, clippy::expect_used)]
@@ -140,6 +143,7 @@ pub mod narrate;
 pub mod payload;
 pub mod process;
 pub mod queue;
+pub mod quit;
 pub mod readiness;
 pub mod recover;
 pub mod report;

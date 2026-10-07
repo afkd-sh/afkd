@@ -128,10 +128,15 @@ pub trait Reporter: Send + Sync {
     /// it — re-read + reconcile + `broadcast_reload_result` — between runs, not
     /// inside the step. `service` is the service whose body ran the step, carried
     /// only for the bound-name idiom; the intent is process-wide, not per-service.
-    /// Defaulted to a no-op so every existing `Reporter` (and test-double) keeps
-    /// compiling untouched — only the live `HeadlessReporter` overrides it.
-    fn reload_requested(&self, service: &str) {
+    ///
+    /// `Err(reason)` means the reload was **not** queued — the daemon is quitting, and
+    /// the restart reads the config anyway (ADR-0026's 2026-10-07 amendment) — and the
+    /// body that asked sees `reason` as a `daemon.Error`. Defaulted to a queued no-op so
+    /// every existing `Reporter` (and test-double) keeps compiling untouched — only the
+    /// live `HeadlessReporter` overrides it.
+    fn reload_requested(&self, service: &str) -> Result<(), String> {
         let _ = service;
+        Ok(())
     }
 
     /// The `afkd_queue` step ran and asked for a **lane's** width (ADR-0052 §11): set
@@ -252,7 +257,9 @@ impl Reporter for NoopReporter {
     fn service_crashed(&self, _service: &str, _reason: &str) {}
     fn service_abandoned(&self, _service: &str, _reason: &str) {}
     fn quit_requested(&self, _service: &str) {}
-    fn reload_requested(&self, _service: &str) {}
+    fn reload_requested(&self, _service: &str) -> Result<(), String> {
+        Ok(())
+    }
     fn queue_parallelism_requested(&self, _service: &str, _queue: &str, _parallelism: usize) {}
     fn draining(&self) {}
     fn service_next_run(&self, _service: &str, _remaining: Option<Duration>) {}
@@ -383,9 +390,9 @@ impl ReportHandle {
         self.reporter.quit_requested(&self.service);
     }
 
-    /// Forward [`Reporter::reload_requested`] for the bound service.
-    pub fn reload_requested(&self) {
-        self.reporter.reload_requested(&self.service);
+    /// Forward [`Reporter::reload_requested`] for the bound service, and its answer.
+    pub fn reload_requested(&self) -> Result<(), String> {
+        self.reporter.reload_requested(&self.service)
     }
 
     /// Forward [`Reporter::queue_parallelism_requested`] for the bound service.
@@ -569,7 +576,7 @@ mod tests {
         // The two the daemon reaches only through a step: without them the test's name
         // ("every method") overstated what it drove.
         reporter.quit_requested("svc");
-        reporter.reload_requested("svc");
+        assert_eq!(reporter.reload_requested("svc"), Ok(()));
         reporter.draining();
         reporter.service_next_run("svc", Some(Duration::from_millis(1800)));
         reporter.service_next_run("svc", None);
@@ -617,7 +624,11 @@ mod tests {
             "force-stopped; thread abandoned — it reclaims once the thread finishes",
         );
         reporter.quit_requested("lunchbox::develop");
-        reporter.reload_requested("lunchbox::develop");
+        assert_eq!(
+            reporter.reload_requested("lunchbox::develop"),
+            Ok(()),
+            "the default queues the reload",
+        );
         reporter.draining();
         reporter.service_next_run("lunchbox::develop", Some(Duration::from_secs(16_260)));
         reporter.service_next_run("lunchbox::develop", None);

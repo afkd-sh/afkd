@@ -215,13 +215,18 @@ impl std::fmt::Debug for ServiceControl {
     }
 }
 
+/// Why a quitting daemon refuses a command (ADR-0026's 2026-10-07 amendment): the one
+/// wording every surface that answers a [`LifecycleOutcome::Refused`] carries.
+pub const QUIT_REFUSAL: &str = "the daemon is shutting down";
+
 /// How one dispatched [`ServiceControl`] ended, as reported back to a `wait true`
 /// lifecycle step (ADR-0052 §5a).
 ///
-/// Only [`TimedOut`](Self::TimedOut) raises a `Signal::Fault`; every other outcome lets
-/// the step proceed. `Interrupted` because shutdown is not a run failure; `Undelivered`
-/// because a control reaching no supervisor is inert, never fatal; `Superseded` because
-/// the supersede is another actor's decision, not this step's error.
+/// Only [`TimedOut`](Self::TimedOut) and [`Refused`](Self::Refused) raise a
+/// `Signal::Fault`; every other outcome lets the step proceed. `Interrupted` because
+/// shutdown is not a run failure; `Undelivered` because a control reaching no supervisor
+/// is inert, never fatal; `Superseded` because the supersede is another actor's decision,
+/// not this step's error.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LifecycleOutcome {
     /// The command reached its terminal state: the service parked `Stopped` (a stop), was
@@ -240,6 +245,10 @@ pub enum LifecycleOutcome {
     Undelivered,
     /// The step's `timeout` elapsed before the command reached its terminal state.
     TimedOut,
+    /// The daemon is shutting down and this command would start work in a service its
+    /// quit has stopped or is stopping — or it is one a quit never serves (ADR-0026's
+    /// 2026-10-07 amendment). Answered, never dropped, so the caller sees why.
+    Refused,
 }
 
 /// The completion cell an [`AckSender`]/[`AckWaiter`] pair share.
@@ -570,6 +579,7 @@ mod tests {
             name: name.to_string(),
             autostart: false,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base.clone())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(Vec::new())),

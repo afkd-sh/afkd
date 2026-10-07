@@ -1217,6 +1217,16 @@ where
             model.apply(ServiceEvent::ControlNoOp { service }, Instant::now());
             Repaint::Now
         }
+        // A quitting daemon refused a command this client sent (ADR-0026's 2026-10-07
+        // amendment): that service's quit stage has begun. Revert the card's optimistic edge
+        // as a no-op does, and flash the daemon's reason — repaint now.
+        Frame::Meta(Meta::ControlRefused { service, message }) => {
+            model.apply(
+                ServiceEvent::ControlRefused { service, message },
+                Instant::now(),
+            );
+            Repaint::Now
+        }
         // An orphan stopped, so the daemon pulled its card out of band from any reload — the
         // same fold a reload's `dropped` verdict takes, one name at a time. No flash: the
         // operator pressed the key, and a footer message for their own stop would be noise.
@@ -1522,11 +1532,12 @@ impl TopCommand {
 /// gate that swallowed it — the drain, the selection, or the card's own state — so the
 /// status line says why without a second predicate re-deciding it.
 fn top_command(control: &Control, model: &DashboardModel) -> TopCommand {
-    // While the daemon is draining, refuse every operator verb — Start/Stop/Run/Restart
-    // *and* the global Reload: a draining daemon has nothing useful to do with any of them,
-    // and forwarding one would only earn a `Meta::Error` (or a dropped ack). The refusal is
-    // read from the shared table, which the footer and `?` legend consult to hide exactly
-    // these keys — one source of truth, so the two sides cannot drift.
+    // While the daemon is draining, refuse the global Reload: the restart reads the config
+    // anyway, and forwarding it would only earn a `Meta::Error`. The service verbs and lane
+    // widths go through — a quit serves them per service, by its stop band, and answers one
+    // it will not serve with `Meta::ControlRefused` (ADR-0026's 2026-10-07 amendment). The
+    // refusal is read from the shared table, which the footer and `?` legend consult to hide
+    // exactly these keys — one source of truth, so the two sides cannot drift.
     if refused_now(model, control) {
         return TopCommand::Refused(Refusal::Draining);
     }
@@ -3278,12 +3289,19 @@ mod tests {
                 .collect::<Vec<_>>()
         );
 
-        // …and the drain refuses it outright, so nothing reaches the wire at all (the
-        // client half of the daemon's own refusal).
+        // …and a drain sends it all the same: a quit serves a lane width, since a lane whose
+        // services' stop band has not been reached still runs work (ADR-0026, 2026-10-07).
         model.begin_quitting(now);
-        for control in [Control::QueueWiden, Control::QueueNarrow] {
-            assert_eq!(top_command(&control, &model).sent(), vec![], "{control:?}");
-        }
+        assert_eq!(
+            top_command(&Control::QueueWiden, &model).sent(),
+            vec![(
+                Command::QueueParallelism {
+                    queue: "ops::媒体-gpu".into(),
+                    parallelism: 3,
+                },
+                None
+            )],
+        );
     }
 
     #[test]
@@ -3591,8 +3609,8 @@ mod tests {
     /// lifecycle group crosses via [`event_to_service_event`]; the reconcile group
     /// (`Added`/`Changed`/`Orphaned`/`Adopted`/`Staled`/`Dropped`) is constructed by
     /// [`apply_frame`]'s `Reloaded` arm; the optimistic group (`Starting`/`Stopping`, and the
-    /// `ControlNoOp` that takes one back) is minted by the control dispatch and
-    /// [`apply_frame`]'s `ControlNoOp` arm.
+    /// `ControlNoOp`/`ControlRefused` that take one back) is minted by the control dispatch
+    /// and [`apply_frame`]'s `ControlNoOp`/`ControlRefused` arms.
     // Allowed because the guard is a *compile-time* check: it is never called, by design, so
     // rustc sees it as dead. Deleting it would let a new `ServiceEvent` variant land unwired.
     #[allow(dead_code)]
@@ -3615,6 +3633,7 @@ mod tests {
             | ServiceEvent::Starting { .. }
             | ServiceEvent::Stopping { .. }
             | ServiceEvent::ControlNoOp { .. }
+            | ServiceEvent::ControlRefused { .. }
             | ServiceEvent::Added { .. }
             | ServiceEvent::Changed { .. }
             | ServiceEvent::Orphaned { .. }
@@ -6396,39 +6415,42 @@ mod tests {
     }
 
     #[test]
-    fn top_command_refuses_every_verb_while_quitting() {
-        // Once the daemon is draining, every operator verb — including the
-        // global Reload, and including a card that would otherwise be eligible (a `Stopped`
-        // card `can_start()`) — resolves to an empty `Vec`, so nothing reaches the wire.
+    fn top_command_refuses_only_reload_while_quitting() {
+        // Once the daemon is
+        // draining, the global Reload resolves to an empty `Vec` — the restart reads the
+        // config anyway — while the service verbs follow card eligibility as ever: a quit
+        // serves them per service, and the daemon answers the ones it will not serve.
         let mut model = model_with(vec![card("a", Badge::Stopped)]);
         model.begin_quitting(Instant::now());
         assert!(model.is_quitting());
+        assert_eq!(top_command(&Control::Reload, &model).sent(), vec![]);
+        // …and the *display* side reads the refusal from the same predicate, so the key the
+        // footer and `?` legend stop advertising during a drain is exactly this one — one
+        // source of truth, not two lists that can drift.
+        assert!(afkd_tui::quitting_refuses(&Control::Reload));
+        // A `Stopped` card `can_start()`, so `s` reaches the wire with its optimistic edge.
+        assert_eq!(
+            top_command(&Control::StartSelected, &model).sent(),
+            vec![(
+                Command::Start {
+                    service: "a".into()
+                },
+                Some(ServiceEvent::Starting {
+                    service: "a".into()
+                })
+            )],
+        );
+        // The controls a drain leaves alone: every service verb, the force-emit second
+        // press, detaching, answering a modal, a pure selection/filter intent, a terminal
+        // resize, an idle tick. None may be hidden from the legend.
         for control in [
             Control::StartSelected,
             Control::StopSelected,
             Control::RunSelected,
             Control::RestartSelected,
-            Control::Reload,
-        ] {
-            assert_eq!(
-                top_command(&control, &model).sent(),
-                vec![],
-                "{control:?} must be refused while quitting"
-            );
-            // …and the *display* side reads the refusal from the same predicate, so the keys
-            // the footer and `?` legend stop advertising during a drain are exactly these —
-            // one source of truth, not two lists that can drift.
-            assert!(
-                afkd_tui::quitting_refuses(&control),
-                "{control:?} is refused, so the legend must hide its key"
-            );
-        }
-        // The force-emit control is the second press of the same (refused) stop key.
-        assert!(afkd_tui::quitting_refuses(&Control::ForceConfirmed));
-        // The controls a drain leaves alone: detaching, answering a modal, a pure
-        // selection/filter intent, a terminal resize, an idle tick. None names an operator
-        // key, so none may be hidden from the legend — a draining board still reflows.
-        for control in [
+            Control::ForceConfirmed,
+            Control::QueueWiden,
+            Control::QueueNarrow,
             Control::Quit,
             Control::ConfirmAccepted,
             Control::ConfirmCancelled,
@@ -6440,9 +6462,6 @@ mod tests {
                 !afkd_tui::quitting_refuses(&control),
                 "{control:?} stays live through a drain"
             );
-            // Falling through the gate still resolves to nothing on the wire: these are not
-            // operator verbs, so `command_for_card` drops them.
-            assert_eq!(top_command(&control, &model).sent(), vec![]);
         }
     }
 
@@ -7131,29 +7150,27 @@ mod tests {
             Some("✕ lunchbox::デプロイ is starting")
         );
 
-        // (b) Every refused verb while the daemon drains, `Ctrl+R` included: nothing reaches
-        // the wire, and the refusal reads as one — never as an acknowledgement. `x` on a live
-        // card is in the set too: the force arm stands aside while draining, so the stop
-        // reaches the operator arm and is refused there.
+        // (b) `Ctrl+R` while the daemon drains — the one verb a drain refuses client-side:
+        // nothing reaches the wire, and the refusal reads as one — never as an
+        // acknowledgement. A service verb is the daemon's to refuse (ADR-0026, 2026-10-07):
+        // `x` on a live card still reaches the wire.
         let mut draining = selected_row(Badge::Idle);
         draining.begin_quitting(Instant::now());
-        for control in [
-            Control::StartSelected,
-            Control::StopSelected,
-            Control::RunSelected,
-            Control::RestartSelected,
-            Control::Reload,
-        ] {
-            let now = Instant::now();
-            let (dispatched, recorded) = dispatch_at(control.clone(), &mut draining, now);
-            assert!(recorded.is_empty(), "{control:?} is refused while draining");
-            assert!(dispatched.redraw, "{control:?}: the refusal repaints");
-            assert_eq!(
-                draining.flash_message(now).as_deref(),
-                Some("✕ The daemon is shutting down"),
-                "{control:?}: a refusal acks nothing"
-            );
-        }
+        let now = Instant::now();
+        let (dispatched, recorded) = dispatch_at(Control::Reload, &mut draining, now);
+        assert!(recorded.is_empty(), "Reload is refused while draining");
+        assert!(dispatched.redraw, "the refusal repaints");
+        assert_eq!(
+            draining.flash_message(now).as_deref(),
+            Some("✕ The daemon is shutting down"),
+            "a refusal acks nothing"
+        );
+        let (_, recorded) = dispatch_at(Control::StopSelected, &mut draining, now);
+        assert_eq!(
+            recorded.len(),
+            1,
+            "a stop reaches the quitting daemon: {recorded:?}"
+        );
 
         // (c) `Ctrl+R` on a live model reaches the wire and acks the press; the daemon's own
         // `Meta::Reloaded` verdict then takes the line over when it lands.
@@ -7350,6 +7367,40 @@ mod tests {
         assert_eq!(
             model.flash_message(Instant::now()).as_deref(),
             Some("✕ lunchbox::デプロイ has nothing to do")
+        );
+    }
+
+    #[test]
+    fn a_control_refused_frame_reverts_the_start_and_flashes_why() {
+        // ADR-0026 (2026-10-07), through the client's two halves: during a quit `s` on a
+        // stopped card still dispatches and folds its edge — the daemon decides per service
+        // — and the daemon's refusal folds through `apply_frame`, taking the edge back and
+        // flashing its reason.
+        let sink_for = |_: &str| -> Arc<dyn LogSink> { unreachable!("a meta frame mints no sink") };
+        let mut sinks: HashMap<String, Arc<dyn LogSink>> = HashMap::new();
+        let mut model = selected_row(Badge::Stopped);
+        model.begin_quitting(Instant::now());
+        let recorded = dispatch_recording(Control::StartSelected, &mut model);
+        assert_eq!(
+            recorded,
+            vec![Command::Start {
+                service: "lunchbox::デプロイ".into()
+            }]
+        );
+        assert_eq!(model.cards[0].badge, Badge::Starting, "the edge folded");
+        apply_frame(
+            Frame::Meta(Meta::ControlRefused {
+                service: "lunchbox::デプロイ".into(),
+                message: "The daemon is shutting down".into(),
+            }),
+            &mut model,
+            &sink_for,
+            &mut sinks,
+        );
+        assert_eq!(model.cards[0].badge, Badge::Stopped, "and was taken back");
+        assert_eq!(
+            model.flash_message(Instant::now()).as_deref(),
+            Some("✕ The daemon is shutting down")
         );
     }
 

@@ -1691,11 +1691,12 @@ impl Reporter for BroadcastReporter {
         self.inner.quit_requested(service);
     }
 
-    fn reload_requested(&self, service: &str) {
+    fn reload_requested(&self, service: &str) -> Result<(), String> {
         // Forward only — the inner `HeadlessReporter` enqueues onto the existing
-        // coalescing reload channel, and the reload's verdicts already reach clients
-        // via `broadcast_reload_result`; no new per-service wire frame is needed.
-        self.inner.reload_requested(service);
+        // coalescing reload channel (or refuses, quitting), and the reload's verdicts
+        // already reach clients via `broadcast_reload_result`; no new per-service wire
+        // frame is needed.
+        self.inner.reload_requested(service)
     }
 
     fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
@@ -2555,17 +2556,18 @@ fn handle_connection(
                         Command::Validate => {
                             let _ = reply_tx.try_send(validate_answer(&shared));
                         }
-                        // While draining, refuse every operator command *and* `reload`
-                        // rather than forward it into a loop that would silently drop it (or
-                        // kick off a reconcile against a draining supervisor). Reply
-                        // `Meta::Error` so the client flashes a reason instead of failing
-                        // silently — the client's own gate is optimistic, so the daemon must
-                        // not depend on a well-behaved one.
-                        _ if lock(&shared).quitting_since.is_some() => {
+                        // While draining, refuse `reload` rather than kick off a reconcile
+                        // against a quitting supervisor — the restart reads the config
+                        // anyway (ADR-0026's 2026-10-07 amendment). Reply `Meta::Error` so
+                        // the client flashes a reason instead of failing silently. Operator
+                        // verbs and lane widths are **not** refused here: a quit serves each
+                        // per service, by its stage, and the supervisor answers a refused
+                        // verb itself (`Meta::ControlRefused`, below).
+                        Command::Reload if lock(&shared).quitting_since.is_some() => {
                             let refusal: Arc<str> = format!(
                                 "{}\n",
                                 proto::to_line(&Frame::Meta(Meta::Error {
-                                    message: "The daemon is shutting down".to_string(),
+                                    message: DRAINING_REFUSAL.to_string(),
                                 }))
                             )
                             .into();
@@ -2575,11 +2577,12 @@ fn handle_connection(
                         // A lane's parallelism (the dashboard's `+`/`-`): not a
                         // `ServiceControl` — it names a lane, carries no recipe, and is
                         // applied straight to the live registry — so, like `reload`, it is
-                        // handled here rather than forwarded to the supervisor. It mutates,
-                        // so it sits **after** the drain guard above. The effective width is
-                        // broadcast to every client (a second dashboard's next keypress must
-                        // start from the truth); an unknown lane is refused to the asker
-                        // alone and moves nothing.
+                        // handled here rather than forwarded to the supervisor. It is served
+                        // during a quit too: a lane whose services' stage has not been
+                        // reached still runs work (ADR-0026's 2026-10-07 amendment). The
+                        // effective width is broadcast to every client (a second dashboard's
+                        // next keypress must start from the truth); an unknown lane is
+                        // refused to the asker alone and moves nothing.
                         Command::QueueParallelism { queue, parallelism } => {
                             // Cloned out from under the registry lock, so the slot's own lock
                             // (and the `notify_all` a widen wakes the line with) is never
@@ -3137,6 +3140,11 @@ fn to_service_control(command: Command) -> Option<ServiceControl> {
     }
 }
 
+/// The sentence a quitting daemon answers a refused command with, on every wire surface:
+/// a `reload`'s `Meta::Error` and a verb's `Meta::ControlRefused` (ADR-0026's 2026-10-07
+/// amendment). The CLI prints it as `afkd <verb>: The daemon is shutting down`.
+const DRAINING_REFUSAL: &str = "The daemon is shutting down";
+
 /// The service named by an **operator** command — every verb the wire carries for a human
 /// to send (`start`/`stop`/`restart`/`run`/`abandon`), each of which gets its outcome awaited
 /// so a [`LifecycleOutcome::NoOp`] is reported back to the client that issued it.
@@ -3168,8 +3176,9 @@ fn awaited_service(control: &ServiceControl) -> Option<&str> {
 
 /// Send one awaited command with a completion handle and watch its outcome on a detached
 /// thread, writing `Meta::ControlNoOp` back to the **issuing** client if the supervisor
-/// resolved it a no-op. Only that client applied the optimistic badge, so only it has
-/// something to revert — this is deliberately not a broadcast.
+/// resolved it a no-op, or `Meta::ControlRefused` if a quitting supervisor refused it
+/// (ADR-0026's 2026-10-07 amendment). Only that client applied the optimistic badge, so
+/// only it has something to revert — this is deliberately not a broadcast.
 ///
 /// The wait must not run on the mux thread: a `Stop`'s ack parks until the service thread
 /// joins, which would stall every later key from this client. A thread per awaited command
@@ -3198,22 +3207,22 @@ fn spawn_ack_watch(
     std::thread::Builder::new()
         .name("afkd-host-ack".into())
         .spawn(move || {
-            // Only `NoOp` is actionable: every other outcome (a real `Completed`, a
-            // `Superseded`, the drop-resolved `Undelivered`, an `Interrupted` from the
-            // connection going away, a `TimedOut`) either settles the card through the
-            // event stream or leaves nothing to say.
-            if waiter.wait(&SystemClock::new(), &stop, Some(CONTROL_ACK_WAIT))
-                == LifecycleOutcome::NoOp
-            {
-                let frame: Arc<str> = format!(
-                    "{}\n",
-                    proto::to_line(&Frame::Meta(Meta::ControlNoOp { service }))
-                )
-                .into();
-                // `try_send` like every other write to a client queue: a full queue drops
-                // the frame rather than back-pressuring.
-                let _ = tx.try_send(frame);
-            }
+            // Only `NoOp` and `Refused` are actionable: every other outcome (a real
+            // `Completed`, a `Superseded`, the drop-resolved `Undelivered`, an `Interrupted`
+            // from the connection going away, a `TimedOut`) either settles the card through
+            // the event stream or leaves nothing to say.
+            let meta = match waiter.wait(&SystemClock::new(), &stop, Some(CONTROL_ACK_WAIT)) {
+                LifecycleOutcome::NoOp => Meta::ControlNoOp { service },
+                LifecycleOutcome::Refused => Meta::ControlRefused {
+                    service,
+                    message: DRAINING_REFUSAL.to_string(),
+                },
+                _ => return,
+            };
+            let frame: Arc<str> = format!("{}\n", proto::to_line(&Frame::Meta(meta))).into();
+            // `try_send` like every other write to a client queue: a full queue drops the
+            // frame rather than back-pressuring.
+            let _ = tx.try_send(frame);
         })
         .ok();
 }
@@ -6951,11 +6960,12 @@ mod tests {
     }
 
     #[test]
-    fn a_control_command_while_quitting_is_refused_with_an_error() {
-        // Once draining, an operator command is refused outright — it never reaches the
-        // control receiver (which would silently drop it), and the client is told why via
-        // `Meta::Error` rather than failing silently. Belt for the client's optimistic gate.
-        let (host, path, rx, _dir) = started(&["web"]);
+    fn a_control_command_while_quitting_reaches_the_supervisor_and_a_refusal_answers_it() {
+        // ADR-0026 (2026-10-07): a quit serves or refuses each verb per service, so the host
+        // no longer refuses operator commands outright — the command reaches the supervisor,
+        // and when the supervisor refuses it (that service's quit stage has begun) the
+        // issuing client is told why with `Meta::ControlRefused`.
+        let (host, path, rx, _dir) = started(&["afkd::develop.1"]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
         let mut client = TestClient::connect(&path);
         client.attach();
@@ -6963,20 +6973,24 @@ mod tests {
         observer.draining();
         assert_eq!(client.read::<Frame>(), Frame::Meta(Meta::Quitting));
 
-        // A hand-rolled client forces a Start onto the draining daemon.
         client.send(&Frame::Command(Command::Start {
-            service: "web".into(),
+            service: "afkd::develop.1".into(),
         }));
+        let request = recv_request(&rx);
+        assert!(
+            matches!(&request.command, ServiceControl::Start { name, .. } if name == "afkd::develop.1"),
+        );
+        // Stand in for the quitting supervisor's refusal.
+        request
+            .ack
+            .expect("an awaited verb carries an ack")
+            .resolve(LifecycleOutcome::Refused);
         assert_eq!(
             client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
+            Frame::Meta(Meta::ControlRefused {
+                service: "afkd::develop.1".into(),
                 message: "The daemon is shutting down".into(),
             })
-        );
-        // Nothing reached the control receiver — the command was refused, not forwarded.
-        assert!(
-            rx.recv_timeout(Duration::from_millis(300)).is_err(),
-            "a command refused while quitting must not mux into a ServiceControl"
         );
         drop(host);
     }
@@ -6984,7 +6998,8 @@ mod tests {
     #[test]
     fn a_reload_while_quitting_does_not_reconcile() {
         // A mid-drain `Ctrl-R` must not kick off a reconcile against a draining
-        // supervisor — the reload seam is refused too, with the same `Meta::Error`.
+        // supervisor — the one verb the host still refuses outright during a quit, with
+        // `Meta::Error` (ADR-0026's 2026-10-07 amendment).
         use std::sync::atomic::AtomicUsize;
 
         let dir = tempfile::tempdir().unwrap();
@@ -8293,11 +8308,11 @@ mod tests {
     }
 
     #[test]
-    fn a_draining_daemon_refuses_a_lane_change() {
-        // The lane verb mutates, so it sits behind the drain guard with every other
-        // operator verb — the client's own gate is optimistic, so the daemon must not depend
-        // on a well-behaved one. The refusal is the shared shutting-down message and the lane
-        // does not move.
+    fn a_draining_daemon_serves_a_lane_change() {
+        // ADR-0026 (2026-10-07): a quit stops services band by band, and a lane whose
+        // services' band has not been reached still runs work — brownout narrows
+        // `shared.develop` as a control mid-quit — so the lane verb is served during a
+        // drain like any other time, and broadcast.
         let lane = "ops::媒体-gpu";
         let (host, path, queues, _dir) = started_with_lanes(&[(lane, 2)]);
         let observer = host.reporter(Arc::new(NoopReporter), Arc::new(OrphanStash::default()));
@@ -8313,15 +8328,12 @@ mod tests {
         }));
         assert_eq!(
             client.read::<Frame>(),
-            Frame::Meta(Meta::Error {
-                message: "The daemon is shutting down".into(),
+            Frame::Meta(Meta::QueueParallelism {
+                queue: lane.into(),
+                parallelism: 5,
             })
         );
-        assert_eq!(
-            queues.slot(lane).parallelism(),
-            2,
-            "a refused lane change moves no lane"
-        );
+        assert_eq!(queues.slot(lane).parallelism(), 5, "the lane moved");
         drop(host);
     }
 

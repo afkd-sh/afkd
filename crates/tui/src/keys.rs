@@ -247,21 +247,15 @@ fn named_glyph(named: NamedKey) -> &'static str {
 }
 
 /// The actions the input side **refuses while the daemon is draining** — the display half
-/// of `top_command`'s blanket quitting refusal (`crates/app/src/top.rs`), which turns away
-/// every operator verb plus the global reload. One table, consulted by both sides through
-/// [`refused_while_quitting`] (dispatch reaches it via `crate::shell::quitting_refuses`), so
-/// a footer can never advertise a key the drain would swallow, nor hide one that still works.
-pub(crate) const REFUSED_WHILE_QUITTING: &[Action] = &[
-    act::LIST_START,
-    act::LIST_STOP,
-    act::LIST_RUN,
-    act::LIST_RESTART,
-    act::LIST_QUEUE_WIDEN,
-    act::LIST_QUEUE_NARROW,
-    act::QUEUE_ROW_NARROW,
-    act::QUEUE_ROW_WIDEN,
-    act::RELOAD,
-];
+/// of `top_command`'s quitting refusal (`crates/app/src/top.rs`), which turns away the
+/// global reload: the restart reads the config anyway. The operator verbs and the lane keys
+/// are deliberately absent (ADR-0026's 2026-10-07 amendment): a quit stops services band by
+/// band, a service whose band has not been reached still works, and the daemon itself
+/// answers a verb it will not serve with a refusal the dashboard flashes. One table,
+/// consulted by both sides through [`refused_while_quitting`] (dispatch reaches it via
+/// `crate::shell::quitting_refuses`), so a footer can never advertise a key the drain would
+/// swallow, nor hide one that still works.
+pub(crate) const REFUSED_WHILE_QUITTING: &[Action] = &[act::RELOAD];
 
 /// Whether `action` is one the drain refuses — see [`REFUSED_WHILE_QUITTING`].
 pub(crate) fn refused_while_quitting(action: Action) -> bool {
@@ -772,33 +766,30 @@ mod tests {
                 assert_eq!(drained.all(action), live.all(action), "{action:?}");
             }
         }
-        // The four lane keys are in it because they *mutate the daemon* — a draining daemon
-        // refuses the wire command outright — unlike the busy lens and `view`, which are pure
-        // client-side toggles (named below). Both spellings of the lane verbs are listed: the
-        // `+`/`-` pair a service row spends and the `h`/`l` pair a `Queues` row spends resolve
-        // to the same two wire commands, so a drain must take away both or the footer would
-        // advertise an `h` its own dispatch refuses.
-        assert_eq!(
-            REFUSED_WHILE_QUITTING,
-            &[
-                act::LIST_START,
-                act::LIST_STOP,
-                act::LIST_RUN,
-                act::LIST_RESTART,
-                act::LIST_QUEUE_WIDEN,
-                act::LIST_QUEUE_NARROW,
-                act::QUEUE_ROW_NARROW,
-                act::QUEUE_ROW_WIDEN,
-                act::RELOAD
-            ]
-        );
-        // Without the bit the table is inert — the same `Keys` advertises all nine.
+        // The table is the one ADR-0026's 2026-10-07 amendment leaves: the global reload,
+        // which a draining daemon refuses outright, and nothing else. The operator verbs and
+        // all four lane keys stay — a service whose quit band has not been reached still
+        // takes them, and the daemon answers the ones it will not serve itself.
+        assert_eq!(REFUSED_WHILE_QUITTING, &[act::RELOAD]);
+        for kept in [
+            act::LIST_START,
+            act::LIST_STOP,
+            act::LIST_RUN,
+            act::LIST_RESTART,
+            act::LIST_QUEUE_WIDEN,
+            act::LIST_QUEUE_NARROW,
+            act::QUEUE_ROW_NARROW,
+            act::QUEUE_ROW_WIDEN,
+        ] {
+            assert!(!refused_while_quitting(kept), "{kept:?} survives the drain");
+        }
+        // Without the bit the table is inert — the same `Keys` advertises reload.
         assert!(REFUSED_WHILE_QUITTING
             .iter()
             .all(|&a| live.primary(a).is_some()));
         // Named explicitly because it is a decision, not an omission: the busy lens is a pure
-        // view toggle like `view` — it never reaches the daemon, so `top_command`'s blanket
-        // quitting refusal is not in play, and the drain must not swallow it. A lensed board
+        // view toggle like `view` — it never reaches the daemon, so `top_command`'s quitting
+        // refusal is not in play, and the drain must not swallow it. A lensed board
         // is exactly how an operator watches a drain finish.
         for kept in [act::LIST_FILTER_BUSY, act::LIST_VIEW] {
             assert!(!refused_while_quitting(kept), "{kept:?} survives the drain");

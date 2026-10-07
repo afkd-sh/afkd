@@ -2,7 +2,7 @@
 //! (SIGHUP) delivery via `signal-hook`.
 //!
 //! A background thread owns the `signal-hook` iterator and routes each signal:
-//! **SIGINT** and **SIGTERM** both forward one [`Interrupt`] onto the interrupt
+//! **SIGINT** and **SIGTERM** both forward one [`Interrupt::Signal`] onto the interrupt
 //! channel ([`SignalSource::next_interrupt`] blocks on it), so the supervisor's
 //! shutdown machine drains on either — a `systemctl stop` (SIGTERM) gets the
 //! same graceful drain as a `Ctrl-C` (SIGINT). Reading the source twice
@@ -25,7 +25,7 @@ use signal_hook::iterator::Signals;
 /// A hook the forwarder thread calls with each delivered signal's name (`"SIGINT"`,
 /// `"SIGTERM"`, `"SIGHUP"`) **before** it forwards the interrupt/reload, so a caller can
 /// name which signal arrived without changing the [`SignalSource`] contract (which
-/// collapses SIGINT/SIGTERM into a bare [`Interrupt`]). The headless daemon uses it to
+/// collapses SIGINT/SIGTERM into one [`Interrupt::Signal`]). The headless daemon uses it to
 /// record the signal in its `daemon.log` (ADR-0065); [`install`](SignalListener::install)
 /// passes a no-op, so every existing caller is unchanged. Must not block or panic — it
 /// runs on the signal-forwarding thread.
@@ -64,7 +64,7 @@ impl SignalListener {
 
     /// [`install`](Self::install) that also names each delivered signal to `observer`
     /// before forwarding it (ADR-0065), for a caller that logs which signal arrived. The
-    /// routing is otherwise identical: SIGINT/SIGTERM → one [`Interrupt`], SIGHUP → a
+    /// routing is otherwise identical: SIGINT/SIGTERM → one [`Interrupt::Signal`], SIGHUP → a
     /// coalesced [`Reload`].
     pub fn install_with_observer(observer: SignalObserver) -> std::io::Result<Self> {
         let mut signals = Signals::new([SIGINT, SIGTERM, SIGHUP])?;
@@ -92,7 +92,7 @@ impl SignalListener {
                         // other registered signal, though only these three are).
                         sig => {
                             observer(if sig == SIGINT { "SIGINT" } else { "SIGTERM" });
-                            if tx.send(Interrupt).is_err() {
+                            if tx.send(Interrupt::Signal).is_err() {
                                 break; // interrupt receiver dropped: nothing left to notify.
                             }
                         }
@@ -130,7 +130,7 @@ impl SignalSource for SignalListener {
         let rx = self.rx.lock().unwrap_or_else(|p| p.into_inner());
         // The forwarding thread runs forever, so `recv` only errors if it has
         // gone — fail safe toward shutdown rather than block forever.
-        rx.recv().unwrap_or(Interrupt)
+        rx.recv().unwrap_or(Interrupt::Signal)
     }
 }
 
@@ -165,7 +165,7 @@ mod tests {
     ///
     /// The channel the signal did *not* go to is what carries the proof: the return
     /// value cannot, because `next_interrupt` is infallible by construction — it
-    /// answers `Interrupt` even when the forwarding thread is gone — so asserting
+    /// answers `Interrupt::Signal` even when the forwarding thread is gone — so asserting
     /// on it would restate the signature, not the routing.
     #[test]
     fn sigint_and_sigterm_are_delivered_on_the_interrupt_channel_only() {

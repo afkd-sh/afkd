@@ -24,9 +24,7 @@ use crate::clock::WaitOutcome;
 // stop propagates into the branches, while the block can *also* flip the child
 // itself to cancel the remaining siblings on the first branch fault. The token
 // carries two levels — a drain's or a service stop's wind-down and an abandon's
-// cancel — and the child cascades each separately. A daemon quit adds a third
-// thing on top, the hold, which only the service thread's park reads and which no
-// child inherits.
+// cancel — and the child cascades each separately.
 
 /// A cooperative stop flag shared between the supervisor and a service loop.
 ///
@@ -45,12 +43,6 @@ use crate::clock::WaitOutcome;
 ///   child. The evaluator's per-statement check reads it, so only an abandon
 ///   cuts a run at its next statement.
 ///
-/// A daemon quit winds down through a **hold** ([`StopToken::hold`]) rather than a
-/// bare wind-down: the same wind-down, plus an instruction to the service thread to
-/// park before its `on_stop` ([`StopToken::park_while_held`]) until the drain
-/// [releases](StopToken::release) it — so no service tears down what it keeps alive
-/// while a run anywhere is still in flight. A cancel cuts the hold.
-///
 /// Either flip wakes any [`crate::clock::Clock::wait`] blocked on it immediately,
 /// without killing children. Cloning shares the same underlying flags.
 #[derive(Clone, Default)]
@@ -66,7 +58,6 @@ impl std::fmt::Debug for StopToken {
         f.debug_struct("StopToken")
             .field("stopped", &state.stopped)
             .field("cancelled", &state.cancelled)
-            .field("held", &state.held)
             .finish()
     }
 }
@@ -85,15 +76,6 @@ struct StopState {
     stopped: bool,
     /// Whether this token is cancelled: flipped by a cancel only. Implies `stopped`.
     cancelled: bool,
-    /// Whether a daemon quit holds this token's service thread before its `on_stop`
-    /// (set by [`StopToken::hold`], cleared by [`StopToken::release`]). Never
-    /// cascaded: only the service thread parks, never a run's scoped children.
-    held: bool,
-    /// The notice [`StopToken::park_while_held`] gives, once, when the service
-    /// thread parks under the hold — the drain's "this one has nothing in flight".
-    on_park: Option<Box<dyn FnOnce() + Send>>,
-    /// Whether the service thread is parked in [`StopToken::park_while_held`] now.
-    parked: bool,
     /// Children linked to this token (ADR-0009 §8). A flip here flips each of
     /// them at the same level and wakes their waiters, so a parent flip
     /// propagates into every scoped child without a watcher thread. A cancelled
@@ -128,70 +110,6 @@ impl StopToken {
     /// them.
     pub fn wind_down(&self) {
         flip(&self.inner, false);
-    }
-
-    /// Wind the token down for a daemon quit and **hold** its service thread: the
-    /// [`StopToken::wind_down`] flip, plus an instruction to the thread to park in
-    /// [`StopToken::park_while_held`] before its `on_stop` until a
-    /// [`StopToken::release`] (or a cancel) frees it. `on_park` is called once, by
-    /// the thread, as it parks.
-    ///
-    /// The hold is set before the wind-down flips, so a thread whose drive returns
-    /// because of *this* wind-down always finds it.
-    pub fn hold(&self, on_park: impl FnOnce() + Send + 'static) {
-        {
-            let mut state = lock(&self.inner.state);
-            state.held = true;
-            state.on_park = Some(Box::new(on_park));
-        }
-        flip(&self.inner, false);
-    }
-
-    /// Lift a [`StopToken::hold`]: the parked service thread wakes and goes on to
-    /// its `on_stop`. The token stays wound down, so the wake can never read as an
-    /// elapsed [`StopToken::wait_timeout`].
-    pub fn release(&self) {
-        let mut state = lock(&self.inner.state);
-        state.held = false;
-        state.on_park = None;
-        self.inner.woken.notify_all();
-    }
-
-    /// The service thread's one park point before its `on_stop`. Without a hold it
-    /// returns `true` at once, whatever the cancel level — a service stop, a restart
-    /// and an abandon never park. Under a hold it gives the `on_park` notice and
-    /// blocks until a [`StopToken::release`] (`true`: run `on_stop`) or a cancel
-    /// (`false`: a force quit cut the hold, so `on_stop` is skipped).
-    pub fn park_while_held(&self) -> bool {
-        let on_park = {
-            let mut state = lock(&self.inner.state);
-            if !state.held {
-                return true;
-            }
-            state.parked = true;
-            state.on_park.take()
-        };
-        // Called with the lock dropped: the notice may block on its own channel.
-        if let Some(on_park) = on_park {
-            on_park();
-        }
-        let mut state = lock(&self.inner.state);
-        while state.held && !state.cancelled {
-            state = self
-                .inner
-                .woken
-                .wait(state)
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-        }
-        state.parked = false;
-        !state.cancelled
-    }
-
-    /// Whether the service thread is parked under a hold right now — the
-    /// supervisor tests' barrier for "this service reached the end of its work".
-    #[cfg(test)]
-    pub(crate) fn is_parked(&self) -> bool {
-        lock(&self.inner.state).parked
     }
 
     /// Whether the token is winding down — by a wind-down or a cancel. The level a
@@ -618,82 +536,5 @@ mod tests {
         assert!(child.is_cancelled());
         assert!(parent.is_stopped());
         assert!(!parent.is_cancelled());
-    }
-
-    /// Poll `cond` until it holds or ten seconds pass — a bounded barrier on another
-    /// thread's progress that cannot hang CI.
-    fn eventually(cond: impl Fn() -> bool) -> bool {
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if cond() {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        cond()
-    }
-
-    #[test]
-    fn a_hold_winds_down_and_parks_until_released() {
-        // A daemon quit: the service takes no new work (wound down, not cancelled),
-        // its thread parks before `on_stop` and says so once, and the release lets it
-        // go on to `on_stop`.
-        let token = StopToken::new();
-        let notices = Arc::new(Mutex::new(0));
-        let counted = Arc::clone(&notices);
-        token.hold(move || *lock(&counted) += 1);
-        assert!(token.is_stopped());
-        assert!(!token.is_cancelled(), "a hold never cancels");
-        assert!(format!("{token:?}").contains("held: true"));
-        let parker = token.clone();
-        let parked = std::thread::spawn(move || parker.park_while_held());
-        assert!(eventually(|| token.is_parked()), "the thread parks");
-        assert_eq!(*lock(&notices), 1, "the park notice fires once");
-        assert!(!parked.is_finished(), "a held park waits for the release");
-        token.release();
-        assert!(parked.join().unwrap(), "a release lets on_stop run");
-        assert!(!token.is_parked());
-        assert!(token.is_stopped(), "a release leaves the token wound down");
-        // Released, the park point is a no-op and the notice is spent.
-        assert!(token.park_while_held());
-        assert_eq!(*lock(&notices), 1);
-    }
-
-    #[test]
-    fn a_cancel_frees_a_held_park_and_reports_skip() {
-        // A second interrupt during the hold: the cancel wakes the parked thread and
-        // tells it to skip `on_stop`.
-        let token = StopToken::new();
-        token.hold(|| {});
-        let parker = token.clone();
-        let parked = std::thread::spawn(move || parker.park_while_held());
-        assert!(eventually(|| token.is_parked()));
-        token.stop();
-        assert!(!parked.join().unwrap(), "a cancelled hold skips on_stop");
-        assert!(!token.is_parked());
-    }
-
-    #[test]
-    fn park_without_a_hold_returns_at_once_even_cancelled() {
-        // A service stop, a restart and an abandon never hold: the park point lets
-        // `on_stop` run straight away, cancelled or not.
-        let token = StopToken::new();
-        assert!(token.park_while_held());
-        token.wind_down();
-        assert!(token.park_while_held());
-        token.stop();
-        assert!(token.park_while_held());
-    }
-
-    #[test]
-    fn a_hold_winds_children_down_but_does_not_hold_them() {
-        // A run's scoped children see the quit's wind-down, but only the service
-        // thread parks: a child's park point is a no-op.
-        let parent = StopToken::new();
-        let child = parent.child();
-        parent.hold(|| {});
-        assert!(child.is_stopped());
-        assert!(!child.is_cancelled());
-        assert!(child.park_while_held());
     }
 }

@@ -8018,13 +8018,15 @@ staubchen_north :: service(interval) {
 /// The drain **footer**, read off a real client's grid: a wedged service can hold a drain for
 /// an hour, so this is the footer an operator stares at the whole time. It must be the normal
 /// contextual legend — every key that still works is still advertised — minus exactly the
-/// control verbs `top_command` refuses, and it must not restate the drain the header above it
-/// already reports.
+/// one verb `top_command` refuses while quitting, the reload, and it must not restate the
+/// drain the header above it already reports. The service verbs stay: a quit serves them
+/// per service, by its band, and answers the ones it will not serve itself (ADR-0026's
+/// 2026-10-07 amendment).
 ///
 /// The fixture is the adversarial one: the service is wedged in `Stopping`, which off-drain is
-/// the single state that advertises the *most* refused keys (`x force-stop` fills its
-/// otherwise-empty slot, `s`/`r`/`Ctrl+R` ride alongside). Being in package main puts it
-/// on the grid — and under the cursor — the moment the client attaches.
+/// the single state that advertises the *most* keys (`x force-stop` fills its otherwise-empty
+/// slot, `s`/`r`/`Ctrl+R` ride alongside). Being in package main puts it on the grid — and
+/// under the cursor — the moment the client attaches.
 #[test]
 fn top_drain_footer_keeps_the_legend_minus_the_refused_keys() {
     let dir = dir_with_tree(
@@ -8082,21 +8084,19 @@ staubchen_north :: service(interval) {
             "the drain footer dropped the live hint {live:?}; screen:\n{screen}"
         );
     }
-    // None of the refused verbs is advertised — including the `force-stop` this very
-    // `Stopping` row would otherwise be the one state to offer.
-    for refused in [
-        "force-stop",
-        "s start",
-        "x stop",
-        "t run now",
-        "r restart",
-        "Ctrl+R reload",
-    ] {
+    // The service verbs a quit serves are still advertised — the `force-stop` this very
+    // `Stopping` row offers among them, since a quit serves an abandon too — and the refused
+    // reload is not.
+    for served in ["x force-stop", "s start", "r restart"] {
         assert!(
-            !screen.contains(refused),
-            "the drain footer advertises the refused {refused:?}; screen:\n{screen}"
+            screen.contains(served),
+            "the drain footer dropped the served {served:?}; screen:\n{screen}"
         );
     }
+    assert!(
+        !screen.contains("Ctrl+R reload"),
+        "the drain footer advertises the refused reload; screen:\n{screen}"
+    );
     // The drain is reported once, by the header: no footer banner, and the `(N busy)` count
     // occurs exactly once across the whole grid. The *count* is what is counted, not the word
     // — the footer's `b busy ○` lens cell is a key hint whose `○` reports the lens and names
@@ -8133,18 +8133,21 @@ staubchen_north :: service(interval) {
             "the drained help overlay dropped {live:?}; screen:\n{help}"
         );
     }
-    for refused in [
+    for served in [
         "Start service",
         "Stop service",
         "Run now",
         "Restart service",
-        "Reload config",
     ] {
         assert!(
-            !help.contains(refused),
-            "the drained help overlay advertises the refused {refused:?}; screen:\n{help}"
+            help.contains(served),
+            "the drained help overlay dropped the served {served:?}; screen:\n{help}"
         );
     }
+    assert!(
+        !help.contains("Reload config"),
+        "the drained help overlay advertises the refused reload; screen:\n{help}"
+    );
 
     // Close the overlay before detaching (`q` is captured by the overlay's own translator).
     top.send(b"?");
@@ -8153,15 +8156,15 @@ staubchen_north :: service(interval) {
         "the help overlay never closed; last screen:\n{}",
         top.screen()
     );
-    // A refused verb is not swallowed silently: pressed anyway, it writes nothing and the
+    // The refused reload is not swallowed silently: pressed anyway, it writes nothing and the
     // footer says why — on its own row, for its 4 s, in place of the legend checked above
     // (which is why that check runs first).
-    top.send(b"s");
+    top.send(b"\x12");
     assert!(
         top.wait_until(BUDGET, |s| s
             .lines()
             .any(|l| l.trim() == "✕ The daemon is shutting down")),
-        "a refused `s` during the drain never said why; last screen:\n{}",
+        "a refused `Ctrl+R` during the drain never said why; last screen:\n{}",
         top.screen()
     );
     top.send(b"q");

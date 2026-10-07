@@ -35,4 +35,13 @@ pub trait ProcessGroups {
 
     /// `killpg(SIGKILL)` every tracked group so no child outlives the parent.
     fn kill_all(&self);
+
+    /// Whether `service` launched a **detached** group that is still alive — a bot an
+    /// `on_start` keeps running outside afkd (ADR-0040). A graceful quit asks it once, at
+    /// the quit, to stop such a service only after every other one (ADR-0026's 2026-10-07
+    /// amendment). `false` by default: a registry that tracks no detached launch has none.
+    fn keeps_detached_alive(&self, service: &str) -> bool {
+        let _ = service;
+        false
+    }
 }

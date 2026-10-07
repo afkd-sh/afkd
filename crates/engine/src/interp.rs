@@ -30,7 +30,7 @@ use crate::command::{
     CommandOutcome, CommandRunner, CommandStatus, PluginCommandOutcome, PluginCommandRunner,
 };
 use crate::context::RunContext;
-use crate::control::{LifecycleOutcome, ServiceControl};
+use crate::control::{LifecycleOutcome, ServiceControl, QUIT_REFUSAL};
 use crate::eval;
 use crate::filesystem::FileSystem;
 use crate::log::LogStream;
@@ -1366,8 +1366,16 @@ impl<'a> Interpreter<'a> {
                 // reentrancy hazard. It only breadcrumbs; the main loop applies the
                 // reload between runs (ADR-0028), so the in-flight run finishes
                 // against its original config and the new one lands on the next run.
-                ctx.report.reload_requested();
-                Flow::proceed()
+                // A quitting daemon queues nothing and says why (ADR-0026's 2026-10-07
+                // amendment): the restart reads the config anyway, and the body that
+                // asked is the caller who must see it.
+                match ctx.report.reload_requested() {
+                    Ok(()) => Flow::proceed(),
+                    Err(reason) => {
+                        self.narrate(ctx, "ERR", &format!("afkd_reload (refused: {reason})"));
+                        Flow::of(Signal::Fault(format!("daemon.reload: {reason}")))
+                    }
+                }
             }
             Step::AfkdQueue {
                 queue, parallelism, ..
@@ -1425,6 +1433,12 @@ impl<'a> Interpreter<'a> {
                             action.keyword()
                         )))
                     }
+                    // A quitting daemon would not start this work (ADR-0026's 2026-10-07
+                    // amendment): the caller sees the refusal as its step's fault.
+                    Some(LifecycleOutcome::Refused) => Flow::of(Signal::Fault(format!(
+                        "{} {name}: {QUIT_REFUSAL}",
+                        action.keyword()
+                    ))),
                     _ => Flow::proceed(),
                 }
             }
@@ -2071,6 +2085,15 @@ impl<'a> Interpreter<'a> {
                     ctx,
                     "ERR",
                     &format!("{keyword} {name} (timed out after {bound})"),
+                );
+                return Some(outcome);
+            }
+            // The other outcome that fails the step: a quitting daemon refused it.
+            LifecycleOutcome::Refused => {
+                self.narrate(
+                    ctx,
+                    "ERR",
+                    &format!("{keyword} {name} (refused: {QUIT_REFUSAL})"),
                 );
                 return Some(outcome);
             }
@@ -3814,6 +3837,43 @@ mod tests {
     }
 
     #[test]
+    fn afkd_reload_refused_while_quitting_faults_the_step() {
+        // ADR-0026 (2026-10-07): a quitting daemon queues no reload, and the body that
+        // asked is the caller who sees it — the step faults with the reason and narrates
+        // `ERR`, while the breadcrumb is still left.
+        use crate::report::ReportHandle;
+        use crate::testutil::RecordingReporter;
+        use std::sync::Arc;
+        let p = Parts::new();
+        let reporter = Arc::new(RecordingReporter::new().refusing_reload(QUIT_REFUSAL));
+        let events = reporter.events();
+        let captured = crate::testutil::RecordingSink::shared();
+        let narration = crate::log::CapturedOutput {
+            sink: Arc::clone(&captured) as Arc<dyn crate::log::LogSink>,
+            prefix: Arc::from(&b"[svc] "[..]),
+            node: None,
+        };
+        let c = ctx()
+            .with_report(ReportHandle::new(reporter, "svc"))
+            .with_narration(Some(narration));
+        let signal = p.interp().run(&[Step::AfkdReload { line: 0 }], &c);
+        assert_eq!(
+            signal,
+            Signal::Fault("daemon.reload: the daemon is shutting down".into()),
+        );
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec!["reload_requested:svc".to_string()],
+        );
+        let lines = captured.trimmed();
+        assert!(
+            lines.iter().any(|l| l.contains("ERR")
+                && l.contains("afkd_reload (refused: the daemon is shutting down)")),
+            "{lines:?}",
+        );
+    }
+
+    #[test]
     fn afkd_queue_applies_and_proceeds_without_blocking() {
         // ADR-0052 §11: `afkd_queue` hands the width to the front-end, which applies it
         // inline, and returns `Proceed` at once — no `wait` bag, nothing to time out. So
@@ -4151,6 +4211,29 @@ mod tests {
                 d.lines
             );
         }
+    }
+
+    /// A quitting daemon refusing the command (ADR-0026, 2026-10-07) is the other outcome
+    /// that fails the step: it narrates `ERR` with the reason and faults, so the caller
+    /// sees why nothing started.
+    #[test]
+    fn a_refused_lifecycle_step_narrates_err_and_faults() {
+        let d = dispatched_resolving(
+            lifecycle(LifecycleAction::Start, LifecycleTarget::Named("db".into())),
+            Some("me"),
+            LifecycleOutcome::Refused,
+        );
+        assert_eq!(
+            d.signal,
+            Signal::Fault("afkd_start db: the daemon is shutting down".into()),
+        );
+        assert_eq!(d.lines.len(), 1, "{:?}", d.lines);
+        assert!(
+            d.lines[0].contains("ERR")
+                && d.lines[0].contains("afkd_start db (refused: the daemon is shutting down)"),
+            "got {:?}",
+            d.lines
+        );
     }
 
     /// A `Named` other service waits by default; the executing service — as `self` or by

@@ -243,6 +243,20 @@ impl StatusHandle {
         model.to_compact_json()
     }
 
+    /// How long `service`'s last completed run took, in milliseconds — the `run 36s`
+    /// `afkd status` shows — or `None` when it has not finished a run since the daemon
+    /// started. A graceful quit orders a service that keeps no run records by it
+    /// (ADR-0026's 2026-10-07 amendment).
+    pub(crate) fn last_run_ms(&self, service: &str) -> Option<u64> {
+        let model = self.model.lock().unwrap_or_else(|p| p.into_inner());
+        model
+            .services
+            .get(service)?
+            .last_run
+            .as_ref()
+            .map(|run| run.duration_ms)
+    }
+
     // --- the folds, one per meaningful Reporter event -----------------------
 
     /// The service armed (`init` succeeded, trigger about to poll): now idle.

@@ -4464,10 +4464,11 @@ mod tests {
         assert_eq!(list_with(&none, key('+')), Control::Continue);
         assert_eq!(list_with(&none, key('-')), Control::Continue);
 
-        // Both are verbs the daemon mutates on, so `quitting_refuses` turns them away — the
+        // A quit serves a lane width (ADR-0026, 2026-10-07): a lane whose services' band has
+        // not been reached still runs work, so `quitting_refuses` lets both through — the
         // display side's `REFUSED_WHILE_QUITTING` and the dispatch gate read one table.
-        assert!(quitting_refuses(&Control::QueueWiden));
-        assert!(quitting_refuses(&Control::QueueNarrow));
+        assert!(!quitting_refuses(&Control::QueueWiden));
+        assert!(!quitting_refuses(&Control::QueueNarrow));
     }
 
     #[test]

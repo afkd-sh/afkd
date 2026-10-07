@@ -7,17 +7,20 @@
 //! Running ──1st interrupt──▶ Graceful ──2nd interrupt──▶ Forced
 //! ```
 //!
-//! - **Graceful** (1st interrupt): tell the user, wind every loop down (waking
-//!   any [`Clock::wait`]), start no new work, and drain by joining the loop
-//!   threads. A wind-down does not cancel: the run in flight runs to its end,
-//!   post-run hooks included. It does **not** kill children.
-//! - **Forced** (2nd interrupt during the drain): call
+//! - **Graceful** (1st interrupt of either [`Interrupt`] kind): tell the user and
+//!   stop the services in run-time bands, slowest first ([`crate::quit`]): each band
+//!   is a batch of ordinary per-service stops — wind the loop down (waking any
+//!   [`Clock::wait`]), start no new work, run `on_stop`, join the thread — and the
+//!   next band begins once every service in this one has settled. A service in a
+//!   later band keeps working until then. A wind-down does not cancel: the run in
+//!   flight runs to its end, post-run hooks included. It does **not** kill children.
+//! - **Forced** (2nd [`Interrupt::Signal`] during the drain): call
 //!   [`ProcessGroups::kill_all`] so no child outlives the parent, then report
 //!   the exit-130 **intent** as [`Shutdown::Forced`]. The engine never calls
 //!   `process::exit` itself — staying pure and testable — the binary maps the
 //!   outcome to the exit code (slice B).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::mpsc;
 use std::sync::Arc;
 use std::thread;
@@ -29,13 +32,14 @@ use crate::clock::Clock;
 use crate::context::RunContext;
 use crate::control::{
     control_channel, AckSender, AckWaiter, ControlHandle, ControlRequest, ControlScope,
-    ControlSender, LifecycleOutcome, ServiceControl,
+    ControlSender, LifecycleOutcome, ServiceControl, QUIT_REFUSAL,
 };
 use crate::duejournal::DueJournal;
-use crate::interrupt::SignalSource;
+use crate::interrupt::{Interrupt, SignalSource};
 use crate::log::{stdio_sink, LogSink, LogStream};
 use crate::process::ProcessGroups;
 use crate::queue::{Lane, QueuedRunner};
+use crate::quit::{family_key, typical, Member, NoRunTimes, QuitOrder, RunTimes};
 use crate::report::{NoopReporter, ReportHandle, Reporter};
 use crate::signal::Signal;
 use crate::step::{RunFacts, StepsRunner};
@@ -70,6 +74,12 @@ pub struct SupervisedService {
     /// it is **not** boot-only: it rides the retained [`ReportingRunner`], so a
     /// fault-stopped service that is re-armed still carries the policy.
     pub stop_on_error: bool,
+    /// Whether the service keeps every run's record on disk (`keep_runs always`, the
+    /// default) rather than only its failures. A graceful quit reads it to choose where
+    /// the service's typical run time comes from (ADR-0026's 2026-10-07 amendment): the
+    /// median of its recorded runs, or — for a service whose records are only failures —
+    /// its last run in memory.
+    pub keeps_runs: bool,
     /// The trigger owning when this service runs. Held behind an `Arc` so the
     /// supervisor can **retain** it and re-arm the service on a fresh thread after
     /// a control `Stop`/`Start` (ADR-0026): a re-arm reuses the same recipe rather
@@ -308,6 +318,8 @@ impl StepsRunner for ReportingRunner {
 /// the first boot — `Start` is symmetric with first arm (it re-runs `init`).
 struct RetainedSpec {
     name: String,
+    /// [`SupervisedService::keeps_runs`], kept for the quit's run-time lookup.
+    keeps_runs: bool,
     trigger: Arc<dyn Trigger + Send + Sync>,
     /// The runner, already wrapped in the [`ReportingRunner`] decorator so
     /// every (re-)arm routes runs/lifecycle bodies through the observer — and, when
@@ -414,8 +426,7 @@ enum ServiceState {
     /// in the systemd unit, and that governs an *external* stop only.
     ///
     /// `stop` is the token that stop wound down — not cancelled, so the run in flight
-    /// runs to its end — kept so a [`Force`](ServiceControl::Force) can cancel it. Under a
-    /// daemon quit the token is also held ([`StopToken::hold`]), and the drain releases it.
+    /// runs to its end — kept so a [`Force`](ServiceControl::Force) can cancel it.
     Stopping {
         acks: Vec<AckSender>,
         stop: StopToken,
@@ -539,6 +550,10 @@ pub struct Supervisor {
     /// again, while afkd merely not running leaves every record standing. `None` (the
     /// default) makes every clear a no-op.
     due: Option<Arc<dyn DueJournal>>,
+    /// Where a graceful quit reads the run times it orders the services by
+    /// ([`crate::quit`]), set by [`Supervisor::with_run_times`]. The [`NoRunTimes`]
+    /// default knows none, so a quit stops every service in one band, at once.
+    run_times: Arc<dyn RunTimes>,
 }
 
 /// The one event the `run` select loop blocks on: an interrupt (the shutdown
@@ -546,8 +561,9 @@ pub struct Supervisor {
 /// stop. Interrupt and control arrive on **independent** forwarder threads, so neither
 /// path can block the other (ADR-0026).
 enum Event {
-    /// An interrupt from the [`SignalSource`] (the shutdown machine's input).
-    Interrupt,
+    /// An interrupt from the [`SignalSource`] (the shutdown machine's input), and its
+    /// kind: either begins the quit, and only a second [`Interrupt::Signal`] forces it.
+    Interrupt(Interrupt),
     /// A per-service start/stop command from the front-end (ADR-0026), or from a
     /// lifecycle step — the latter optionally carrying the completion handle a
     /// `wait true` blocks on (ADR-0052 §5a).
@@ -567,11 +583,6 @@ enum Event {
     /// interrupt can still escalate to `kill_all` — force-quit stays reachable even when
     /// the only services left are draining via detached control-`Stop` joiners (P0-A).
     Drained,
-    /// A drained service's thread reached its pre-`on_stop` park under the quit hold
-    /// ([`StopToken::hold`]): it has nothing left in flight. Posted by the hold's own
-    /// notice, never by a front-end; the drain releases every parked service into its
-    /// `on_stop` once no service has anything in flight.
-    Held(String),
 }
 
 impl Supervisor {
@@ -585,6 +596,7 @@ impl Supervisor {
             control: None,
             active_runs: ActiveRuns::new(),
             due: None,
+            run_times: Arc::new(NoRunTimes),
         }
     }
 
@@ -626,14 +638,24 @@ impl Supervisor {
         self
     }
 
+    /// Attach the run times a graceful quit orders the services by (ADR-0026's
+    /// 2026-10-07 amendment): the daemon's run records and its in-memory last run per
+    /// service. Read once, at the quit.
+    pub fn with_run_times(mut self, run_times: Arc<dyn RunTimes>) -> Self {
+        self.run_times = run_times;
+        self
+    }
+
     /// Run every service until shutdown, returning the shutdown outcome.
     ///
     /// The main loop **selects** over `{ interrupt, control, per-service stop }` (ADR-0026):
     /// per-service start/stop commands dispatch while the run is live; the first
-    /// interrupt winds every service down and begins the drain; a second interrupt
-    /// during the drain escalates to a forced shutdown. `notify` delivers the
-    /// user-facing graceful-shutdown message (the binary writes it to stderr; tests
-    /// capture it), keeping the engine free of direct I/O.
+    /// interrupt begins the drain, which stops the services band by band (ADR-0026's
+    /// 2026-10-07 amendment); a second [`Interrupt::Signal`] during the drain escalates
+    /// to a forced shutdown. `notify` delivers the user-facing graceful-shutdown message
+    /// and the drain's daemon-log lines — each band it begins, each control it refuses
+    /// (the binary writes them to stderr; tests capture them), keeping the engine free of
+    /// direct I/O.
     pub fn run(
         self,
         signals: Arc<dyn SignalSource + Send + Sync>,
@@ -697,10 +719,22 @@ impl Supervisor {
         // vacuous "all senders gone" path above returns before here, so it never fires.
         self.reporter.draining();
 
-        // Phase 2 — Drain: wind every service down and race the join against a second
-        // interrupt. Either way it ends the run — `Graceful` when every service settles,
-        // `Forced` when a second interrupt escalates to `kill_all`.
-        drain_or_force(&rx, &tx, &mut services, groups, &self.active_runs, due)
+        // Phase 2 — Drain: stop the services band by band and race the joins against a
+        // second interrupt. Either way it ends the run — `Graceful` when every service
+        // settles, `Forced` when a second interrupt escalates to `kill_all`. The drain
+        // serves some controls, so it takes everything the dispatch does.
+        drain_or_force(
+            &rx,
+            &tx,
+            &mut services,
+            &self.reporter,
+            &self_tx,
+            groups,
+            &self.active_runs,
+            self.run_times.as_ref(),
+            notify,
+            due,
+        )
     }
 }
 
@@ -786,6 +820,7 @@ fn build_retained(
         // retained spec deliberately does not carry it (a `Start` always arms).
         autostart: _,
         stop_on_error,
+        keeps_runs,
         trigger,
         runner,
         clock,
@@ -828,6 +863,7 @@ fn build_retained(
     };
     Arc::new(RetainedSpec {
         name,
+        keeps_runs,
         trigger,
         runner,
         clock,
@@ -864,14 +900,15 @@ fn spawn_forwarders(
     internal: mpsc::Receiver<ControlRequest>,
 ) {
     // The interrupt forwarder: each interrupt the source delivers becomes one
-    // `Event::Interrupt`. Detached for the process's single run (see above).
+    // `Event::Interrupt`, its kind passed through. Detached for the process's single run
+    // (see above).
     let interrupt_tx = tx.clone();
     let interrupt_signals = Arc::clone(signals);
     let _ = thread::Builder::new()
         .name("supervisor-interrupts".into())
         .spawn(move || loop {
-            interrupt_signals.next_interrupt();
-            if interrupt_tx.send(Event::Interrupt).is_err() {
+            let kind = interrupt_signals.next_interrupt();
+            if interrupt_tx.send(Event::Interrupt(kind)).is_err() {
                 return;
             }
         });
@@ -953,191 +990,90 @@ fn run_until_interrupt(
             Ok(Event::Stopped(name)) => {
                 finish_stop(&name, services, due);
             }
-            // The first interrupt: move to draining.
-            Ok(Event::Interrupt) => return Some(()),
-            // `Drained` and `Held` only arise during the drain phase; ignore them
-            // defensively here.
-            Ok(Event::Drained | Event::Held(_)) => {}
+            // The first interrupt, of either kind: move to draining.
+            Ok(Event::Interrupt(_)) => return Some(()),
+            // `Drained` only arises during the drain phase; ignore it defensively here.
+            Ok(Event::Drained) => {}
             // Every sender gone without an interrupt: treat as a completed drain.
             Err(_) => return None,
         }
     }
 }
 
-/// Phase 2 — Drain: wind every still-running service down — no new work, the run in
-/// flight runs to its end — and race the join against a second interrupt, in **two
-/// phases** (ADR-0026's 2026-10-06 amendment), reporting each service's stop **per card**
-/// as its own thread joins (ADR-0026 quit frame), not as one aggregate "all drained".
+/// Phase 2 — Drain: stop every still-running service **band by band**, slowest first
+/// (ADR-0026's 2026-10-07 amendment, [`crate::quit`]), racing the joins against a second
+/// interrupt and reporting each service's stop **per card** as its own thread joins
+/// (ADR-0026 quit frame), not as one aggregate "all drained".
 ///
-/// 1. **Hold.** Every still-`Running` entry is transitioned to `Stopping` in place (its
-///    `Service`/spec staying in the table), its token **held** ([`StopToken::hold`]) — the
-///    wind-down plus a park before `on_stop` — and its join off-loaded to its own
-///    `supervisor-drain-{name}` joiner thread. A service with nothing left in flight parks
-///    and posts [`Event::Held`]; none runs its `on_stop` or exits, so whatever a service
-///    keeps alive outside afkd (a bot `on_start` launched detached) stays up while a run
-///    anywhere is still going. The phase lasts while any service is still blocking it: a
-///    held one that has not parked yet (a run, or an `on_start`, still in flight), or one
-///    adopted mid-stop from an earlier control, which blocks until it has settled.
-/// 2. **Stop.** Once nothing blocks, every parked service is released together
-///    ([`QuitHold::release_if_clear`]): each runs its `on_stop`, its joiner posts
-///    [`Event::Stopped(name)`], and [`finish_stop`] transitions `Stopping → Stopped` and
-///    emits `service_paused(true)` **then**. The drain ends [`Shutdown::Graceful`] once
-///    every drained service has settled — still gated on the slowest run. With nothing in
-///    flight at the quit, phase 1 is empty and every service stops at once.
+/// A quit may only change the order services stop in, never what they show, so:
 ///
-/// The dashboard follows the phases: a held service with a run in flight at the quit (its
-/// token in `active_runs`) is announced `stopping` at once, as before; a held idle one keeps
-/// its state — it really is still up — and is announced `stopping` at its release.
+/// 1. **Prelude.** A `Running` entry stays `Running` — it is ordered, not stopped yet. A
+///    control-`Stop` already in flight (`Stopping`) or an init-crashed arm being joined
+///    (`Crashing`) is adopted as it is: its dispatch-time joiner posts the terminal
+///    [`Event::Stopped`] on this same channel, and its waiters settle `Completed` at their
+///    own edge — the drain does not cancel a stop. A control-`Restart` in flight is
+///    **downgraded** to `Stopping`, so its settle parks the service rather than re-arming
+///    it, and its waiters resolve `Superseded` (ADR-0052 §5a). These are in no band, but
+///    the drain waits for them.
+/// 2. **Plan.** Every `Running` entry is ordered by its family's typical run time
+///    ([`typical`] over `run_times`) and whether it keeps a detached process alive
+///    ([`ProcessGroups::keeps_detached_alive`]), into the [`QuitOrder`]'s stages.
+/// 3. **Stages.** [`advance`] begins the first stage: every member is stopped exactly as
+///    a control `Stop` stops one service ([`begin_stop`]: wound down, never cancelled, so
+///    the run in flight finishes; announced `stopping`; its join off-loaded to a
+///    `supervisor-drain-{name}` joiner). Each join settles that card through
+///    [`finish_stop`] — `Stopping → Stopped`, `service_paused(true)` **then**, after its
+///    thread and `on_stop` have finished — and once every member of the stage has settled
+///    the next stage begins. Meanwhile a service in a later stage keeps firing and
+///    running with its real state and next run. The drain ends [`Shutdown::Graceful`]
+///    once every stage has begun and every entry in the table has settled.
 ///
-/// Completion is keyed to a `draining` counter — the number of services this drain is
-/// still waiting to settle:
+/// **Controls** are served or refused per stage while the quit is under way, and dropped
+/// once it has stopped everything it will ([`quit_control`]).
 ///
-/// - A service already `Stopping` (its control-`Stop` join in flight) carries no handle
-///   here — it was moved into a detached joiner at `Stop` dispatch — but it **is** counted,
-///   left in place, so the graceful drain waits for it. That dispatch-time joiner already
-///   posts the terminal [`Event::Stopped(name)`] on this same channel, so the loop settles
-///   its card once and decrements uniformly with a drained `Running` service — no new joiner
-///   is spawned for it. A `Stopped` service has already joined and contributes nothing.
-/// - **Vacuous completion**: `draining == 0` only when there is genuinely nothing to wait on
-///   — no `Running` and no `Stopping` service (every service already `Stopped`, or there were
-///   none). Then no per-service joiner will post a `Stopped` to wake `rx.recv()` (only the
-///   detached interrupt forwarder holds a sender), so an empty drain would otherwise block
-///   forever. A spawned barrier posts a terminal [`Event::Drained`] — **through the channel,
-///   not a synchronous return** — so the loop still ends gracefully *and* a racing second
-///   interrupt can still escalate to [`ProcessGroups::kill_all`]. Mirrors the pre-rewrite
-///   empty-handles → `Drained`.
+/// **Vacuous completion**: when nothing is running or stopping at the quit no joiner will
+/// ever post a `Stopped`, so a spawned barrier posts a terminal [`Event::Drained`] —
+/// **through the channel, not a synchronous return** — so the loop still ends gracefully
+/// *and* a racing second interrupt can still escalate to [`ProcessGroups::kill_all`]
+/// (P0-A: force-quit stays reachable even when every service was already
+/// `Stopping`/`Stopped`).
 ///
-/// A second interrupt during either phase escalates to `kill_all` — reachable promptly
-/// because the loop is always back in `rx.recv()` (P0-A) — and cancels every token the drain
-/// held, so a service still parked in phase 1 wakes and exits **without** its `on_stop` (the
-/// `kill_all` has already reaped whatever it kept alive, ADR-0040 §5). `rx`/`tx` are shared
-/// by reference.
+/// A second [`Interrupt::Signal`] during any stage escalates to `kill_all` — reachable
+/// promptly because the loop is always back in `rx.recv()` (P0-A). A second
+/// [`Interrupt::Request`] (another `daemon.quit()`, a second self-update) changes nothing:
+/// the quit it asks for is under way. `rx`/`tx` are shared by reference.
 ///
 /// `due` is threaded only so the settles below reach [`finish_stop`]'s park clear: a
 /// control-`Stop` whose join lands inside the drain must still forget its record. The drain
 /// itself raises `forget_due_on_settle` on nobody, so a shutdown clears **nothing** by
 /// construction — only *afkd not running* earns a `catch_up` make-up, so a drain must leave
 /// every record standing.
+// The dispatch's pass-throughs plus the quit's own collaborators; bundling them into a
+// context struct would churn every call site for no behavioural gain.
+#[allow(clippy::too_many_arguments)]
 fn drain_or_force(
     rx: &mpsc::Receiver<Event>,
     tx: &mpsc::Sender<Event>,
     services: &mut HashMap<String, Service>,
+    reporter: &Arc<dyn Reporter>,
+    control: &ControlSender,
     groups: &dyn ProcessGroups,
-    active_runs: &ActiveRuns,
+    active_runs: &Arc<ActiveRuns>,
+    run_times: &dyn RunTimes,
+    notify: &dyn Fn(&str),
     due: Option<&dyn DueJournal>,
 ) -> Shutdown {
-    // The count of services this drain is still waiting to settle. Each `Running` entry is
-    // transitioned to `Stopping` in place and off-loaded to a joiner; each already-`Stopping`
-    // entry is counted and left to its dispatch-time joiner. `finish_stop` decrements as each
-    // settles (the "who settles which card" job the old `remaining` map held).
-    let mut draining: usize = 0;
-    // Phase 1's accounting: what still blocks it, who has parked, and every held token.
-    let mut hold = QuitHold::default();
     for service in services.values_mut() {
-        let name = service.spec.name.clone();
-        // Take the state out, leaving a transient `Stopped` placeholder that every arm
-        // overwrites; each arm then decides what becomes of the previous state and of
-        // the acks it held.
-        match std::mem::replace(&mut service.state, ServiceState::Stopped) {
-            ServiceState::Running { stop, handle } => {
-                // Hold this service's token: wind it down — never cancel it, exactly as a
-                // control `Stop` does, so the trigger starts nothing new and every
-                // interruptible wait wakes while the run in flight carries on to its end —
-                // and keep its thread parked before `on_stop` until phase 2. Its join is
-                // off-loaded to a per-service joiner thread that posts
-                // `Event::Stopped(name)` when the thread (and its cleanup) has finished, so
-                // each card settles on its own; completion (below) stays gated on
-                // `draining`. The `Service`/spec stays in the table so an abort leaves a
-                // valid Phase-1 table behind.
-                let held_tx = tx.clone();
-                let held_name = name.clone();
-                stop.hold(move || {
-                    let _ = held_tx.send(Event::Held(held_name));
-                });
-                // A service with a run in flight is genuinely `Running → Stopping` now: tell
-                // the front-end so the model holds a real `Stopping` (ADR-0026), not an
-                // `is_quitting()` display remap. An idle one is still up until phase 2
-                // releases it, and is announced then. The already-`Stopping` control-`Stop`
-                // arm below carries its `Stopping` from dispatch and must not re-emit.
-                if !active_runs.tokens_for(&name).is_empty() {
-                    service.spec.report.service_stopping();
-                    hold.announced.insert(name.clone());
-                }
-                spawn_join_notifier(format!("supervisor-drain-{name}"), handle, name.clone(), tx);
-                hold.tokens.push(stop.clone());
-                service.state = ServiceState::Stopping {
-                    acks: Vec::new(),
-                    stop,
-                };
-                hold.blocking.insert(name);
-                draining += 1;
-            }
-            // A control-`Stop` is in flight: its token is already flipped and its handle was
-            // off-loaded to a detached joiner thread at dispatch — there is no handle here to
-            // take. Count it and leave it in place so the graceful drain waits for it: that
-            // dispatch-time joiner already posts `Event::Stopped(name)` on this same channel,
-            // so the loop below settles its card via `finish_stop` and decrements uniformly
-            // with the drained `Running` services. Its waiters are restored untouched and
-            // settle `Completed` at their own edge — the drain does not cancel a stop. It
-            // may still be finishing a run, so it blocks phase 1 until it has settled.
-            ServiceState::Stopping { acks, stop } => {
-                service.state = ServiceState::Stopping { acks, stop };
-                hold.blocking.insert(name);
-                draining += 1;
-            }
-            // A control-`Restart` is in flight. Count it like a `Stopping` (its
-            // dispatch-time joiner posts the same terminal `Event::Stopped`) and
-            // **downgrade** it, so the settle parks the service instead of re-arming:
-            // a shutdown must never spawn a fresh service thread. Emits no
-            // `service_stopping()`, matching the already-`Stopping` arm — it carries its
-            // in-flight stop from dispatch. Only Phase 1 can enter `Restarting` (the drain
-            // ignores every control), so the drain meets it only here; the downgrade parks
-            // it `Stopped` — the drain intent wins over the pending restart, consistent
-            // with "nothing re-arms". The downgrade **cancels** the pending re-arm, so its
-            // waiters resolve `Superseded` (ADR-0052 §5a); the `Stopping` written in its
-            // place starts with none and keeps the restart's token for an abandon.
-            ServiceState::Restarting { acks, stop } => {
-                resolve_acks(acks, LifecycleOutcome::Superseded);
-                // Downgrade to `Stopping`: the drain intent wins over the pending restart,
-                // so the terminal `Stopped` parks the service instead of re-arming it.
-                service.state = ServiceState::Stopping {
-                    acks: Vec::new(),
-                    stop,
-                };
-                hold.blocking.insert(name);
-                draining += 1;
-            }
-            // An init-crashed arm is being joined by its dispatch-time joiner, which posts
-            // the same terminal `Event::Stopped(name)` on this channel. Count it and leave
-            // it in place, exactly like the already-`Stopping` arm — restored as `Crashing`
-            // (not downgraded to `Stopping`) so the settle still re-announces the crash
-            // rather than reporting a paused service. No `service_stopping()` emit,
-            // matching that arm: this stop was not requested.
-            prev @ ServiceState::Crashing { .. } => {
-                service.state = prev;
-                hold.blocking.insert(name);
-                draining += 1;
-            }
-            // Already joined via its off-loaded joiner; contributes nothing.
-            ServiceState::Stopped => service.state = ServiceState::Stopped,
-            // Force-abandoned (Decision 3): its thread is leaked, not joined, so the drain
-            // neither waits on it nor counts it — that leaked thread is reaped by the
-            // second-interrupt `kill_all` on exit. Restore the terminal state and move on.
-            // Its surviving joiner may still land an `Event::Stopped` mid-drain; that
-            // reclaims the entry through `finish_stop` (`Abandoned → Stopped`) and returns
-            // `false`, so it does not decrement a `draining` it was never counted into.
-            ServiceState::Abandoned => service.state = ServiceState::Abandoned,
+        // Only a pending restart changes here: the drain intent wins over it, so the
+        // terminal `Stopped` parks the service instead of re-arming it — a shutdown never
+        // spawns a fresh service thread it did not ask for.
+        if let ServiceState::Restarting { .. } = service.state {
+            downgrade_restart(service);
         }
     }
 
-    // Vacuous completion: with nothing draining there is no per-service joiner to post a
-    // terminal `Stopped`. Spawn a barrier that posts `Drained` through the channel — not a
-    // synchronous return — so the loop still ends gracefully AND a racing second interrupt
-    // can still escalate to `kill_all` (P0-A: force-quit stays reachable even when every
-    // service was already `Stopping`/`Stopped`). Spawned, like the per-service joiners, so
-    // a queued second interrupt wins the race — matching the pre-rewrite empty-handles
-    // joiner. Nothing draining means nothing blocks either, so there is no hold to lift.
-    if draining == 0 {
+    let mut order = plan_quit(services, groups, run_times);
+    if advance(&mut order, services, tx, notify) {
         let done_tx = tx.clone();
         let _ = thread::Builder::new()
             .name("supervisor-drain".into())
@@ -1151,96 +1087,234 @@ fn drain_or_force(
         // each in-flight service's join to land however long its run takes (ADR-0026). A
         // second interrupt still escalates promptly — the loop is always back in `rx.recv()`.
         match rx.recv() {
-            // A held service parked before its `on_stop`: it has nothing left in flight. If
-            // it was the last thing phase 1 waited on, phase 2 starts.
-            Ok(Event::Held(name)) => {
-                if hold.blocking.remove(&name) {
-                    hold.parked.push(name);
-                }
-                hold.release_if_clear(services);
-            }
-            // A drained or adopted-`Stopping` service's thread joined: settle THIS card now
-            // via `finish_stop` (transition `Stopping → Stopped`, emit `service_paused(true)`
-            // — after its thread and cleanup have finished), then finish once every in-flight
-            // service has settled. A `name` that no longer transitions (already `Stopped`/
-            // unknown) is a genuinely late/racing `Stopped`: `finish_stop` is `false` and it
-            // is ignored (no decrement, no double settle). A join also ends that service's
-            // phase-1 block — an adopted one that settled, or a held one whose thread was
-            // already past its park point at the quit and so never parks.
+            // A service's thread joined — a stage member, an adopted stop, or a stop a
+            // control served mid-quit: settle THIS card now via `finish_stop`, then begin
+            // the next stage if this one is done. A `name` that no longer transitions is a
+            // late/racing `Stopped`, which `finish_stop` ignores.
             Ok(Event::Stopped(name)) => {
-                if finish_stop(&name, services, due) {
-                    draining -= 1;
-                    if draining == 0 {
-                        return Shutdown::Graceful;
-                    }
+                finish_stop(&name, services, due);
+                if advance(&mut order, services, tx, notify) {
+                    return Shutdown::Graceful;
                 }
-                hold.blocking.remove(&name);
-                hold.release_if_clear(services);
             }
-            // The vacuous-drain barrier: nothing was drained, so finish gracefully.
+            // The vacuous-drain barrier: nothing was left to stop, so finish gracefully.
             Ok(Event::Drained) => return Shutdown::Graceful,
-            // A second interrupt won the race: forced shutdown. Cancelling every held token
-            // frees a service still parked in phase 1 without its `on_stop` — `kill_all`
-            // already reaped whatever it kept alive — so no service thread is left blocked.
-            Ok(Event::Interrupt) => {
+            // A second OS interrupt won the race: forced shutdown.
+            Ok(Event::Interrupt(Interrupt::Signal)) => {
                 groups.kill_all();
-                for stop in &hold.tokens {
-                    stop.stop();
-                }
                 return Shutdown::Forced;
             }
-            // Any control during the drain is ignored — the run is shutting down (no new
-            // starts), one shutdown mechanism only (ADR-0026) — and the request is
-            // **dropped**, which resolves any ack it carried `Undelivered` (ADR-0052 §5a).
-            // That is what lets a `cleanup` body's `afkd_stop x { wait true }`, issued
-            // during the drain, proceed rather than wedge it.
-            Ok(Event::Control(_request)) => {}
+            // A second graceful request asks for the quit already under way.
+            Ok(Event::Interrupt(Interrupt::Request)) => {}
+            // A control mid-quit: served, refused, or dropped by the stage it targets. A
+            // served one can settle a stage (a `Force` abandoning its last member).
+            Ok(Event::Control(request)) => {
+                quit_control(
+                    request,
+                    &order,
+                    services,
+                    tx,
+                    reporter,
+                    control,
+                    groups,
+                    active_runs,
+                    notify,
+                    due,
+                );
+                if advance(&mut order, services, tx, notify) {
+                    return Shutdown::Graceful;
+                }
+            }
             // Senders gone without a stop/interrupt message: treat as drained.
             Err(_) => return Shutdown::Graceful,
         }
     }
 }
 
-/// The drain's phase-1 accounting (see [`drain_or_force`]): what phase 1 still waits on,
-/// which held services have parked before their `on_stop`, and whether phase 2 has begun.
-#[derive(Default)]
-struct QuitHold {
-    /// The services phase 1 still waits on: a held one that has not parked, or one
-    /// adopted mid-stop that has not settled.
-    blocking: HashSet<String>,
-    /// The held services parked before their `on_stop`, in park order.
-    parked: Vec<String>,
-    /// The services already announced `stopping` at the quit, for a run in flight.
-    announced: HashSet<String>,
-    /// Every token the drain held, cancelled by a force so no parked thread is left.
-    tokens: Vec<StopToken>,
-    /// Whether phase 2 has begun: the parked services were released.
-    released: bool,
+/// Order the quit (step 2 of [`drain_or_force`]): every `Running` entry, by its typical
+/// run time and whether it keeps a detached process alive.
+fn plan_quit(
+    services: &HashMap<String, Service>,
+    groups: &dyn ProcessGroups,
+    run_times: &dyn RunTimes,
+) -> QuitOrder {
+    QuitOrder::plan(
+        services
+            .values()
+            .filter(|service| matches!(service.state, ServiceState::Running { .. }))
+            .map(|service| {
+                let name = &service.spec.name;
+                Member {
+                    name: name.clone(),
+                    time: typical(run_times, name, service.spec.keeps_runs),
+                    keeps_detached: groups.keeps_detached_alive(name),
+                }
+            }),
+    )
 }
 
-impl QuitHold {
-    /// Begin phase 2 once nothing blocks: announce every parked service `stopping` (unless
-    /// it already was, at the quit) and release it into its `on_stop`. Runs once.
-    fn release_if_clear(&mut self, services: &HashMap<String, Service>) {
-        if self.released || !self.blocking.is_empty() {
-            return;
+/// Whether `state` has settled for good: joined (`Stopped`) or given up on (`Abandoned`,
+/// whose leaked thread the drain never waits for).
+fn settled(state: &ServiceState) -> bool {
+    matches!(state, ServiceState::Stopped | ServiceState::Abandoned)
+}
+
+/// Whether every member of the stage the quit is waiting on has settled — vacuously so
+/// before the first stage.
+fn stage_settled(order: &QuitOrder, services: &HashMap<String, Service>) -> bool {
+    let Some(stage) = order.current() else {
+        return true;
+    };
+    services
+        .values()
+        .filter(|service| stage.keys.contains(&family_key(&service.spec.name)))
+        .all(|service| settled(&service.state))
+}
+
+/// Begin every stage whose predecessor has settled (step 3 of [`drain_or_force`]), and
+/// answer whether the quit is over: every stage begun and every entry in the table
+/// settled — the adopted stops included.
+///
+/// Beginning a stage writes its line to the daemon log through `notify` —
+/// `quit: stopping <band> - <services>` — so the journal says what the quit is waiting
+/// on, then stops each member that is still up: a `Running` one through [`begin_stop`], a
+/// `Restarting` one (a restart served while its stage was pending) by downgrading it as
+/// the prelude does. A member already stopping is waited for; a settled one needs nothing.
+fn advance(
+    order: &mut QuitOrder,
+    services: &mut HashMap<String, Service>,
+    tx: &mpsc::Sender<Event>,
+    notify: &dyn Fn(&str),
+) -> bool {
+    while stage_settled(order, services) {
+        let Some(stage) = order.next_stage() else {
+            return services.values().all(|service| settled(&service.state));
+        };
+        let mut members: Vec<&mut Service> = services
+            .values_mut()
+            .filter(|service| stage.keys.contains(&family_key(&service.spec.name)))
+            .filter(|service| !settled(&service.state))
+            .collect();
+        members.sort_by(|a, b| a.spec.name.cmp(&b.spec.name));
+        if !members.is_empty() {
+            let names: Vec<&str> = members.iter().map(|s| s.spec.name.as_str()).collect();
+            notify(&format!(
+                "quit: stopping {} - {}",
+                stage.label,
+                names.join(", ")
+            ));
         }
-        self.released = true;
-        for name in &self.parked {
-            let Some(Service {
-                state: ServiceState::Stopping { stop, .. },
-                spec,
-                ..
-            }) = services.get(name)
-            else {
-                continue;
-            };
-            if !self.announced.contains(name) {
-                spec.report.service_stopping();
+        for service in members {
+            match std::mem::replace(&mut service.state, ServiceState::Stopped) {
+                ServiceState::Running { stop, handle } => {
+                    let thread_name = format!("supervisor-drain-{}", service.spec.name);
+                    service.state =
+                        begin_stop(&service.spec, stop, handle, Vec::new(), thread_name, tx);
+                }
+                ServiceState::Restarting { acks, stop } => {
+                    service.state = ServiceState::Restarting { acks, stop };
+                    downgrade_restart(service);
+                }
+                prev => service.state = prev,
             }
-            stop.release();
         }
     }
+    false
+}
+
+/// Downgrade a `Restarting` entry to `Stopping` for the quit: its in-flight stop's joiner
+/// now parks the service instead of re-arming it. The downgrade cancels the pending
+/// re-arm, so its waiters resolve `Superseded` (ADR-0052 §5a); the `Stopping` written in
+/// its place starts with none and keeps the restart's token for an abandon. Emits no
+/// `service_stopping()`: the restart announced its drain at its own token flip.
+fn downgrade_restart(service: &mut Service) {
+    if let ServiceState::Restarting { acks, stop } =
+        std::mem::replace(&mut service.state, ServiceState::Stopped)
+    {
+        resolve_acks(acks, LifecycleOutcome::Superseded);
+        service.state = ServiceState::Stopping {
+            acks: Vec::new(),
+            stop,
+        };
+    }
+}
+
+/// Serve, refuse or drop one control that arrived during the quit (ADR-0026's 2026-10-07
+/// amendment). The target is resolved to its family, which shares one stage, so a
+/// family-addressed request is decided for every member at once.
+///
+/// - Once every stage has begun and settled — only stops adopted at the quit are left —
+///   every control is **dropped**, resolving its ack `Undelivered` (ADR-0052 §5a), as a
+///   drain always has: an `on_stop` that stops another service cannot wedge the quit.
+/// - `Start`, `Run` and `Restart` of a service whose stage has not begun are **served**:
+///   it works as if no quit were pending. Of any other service — its stage has begun, or
+///   it is in no stage because it was not running at the quit — they are **refused**:
+///   they would start work the quit has stopped or is stopping.
+/// - `Stop`, `Force`, `Crashed` and `Remove` are always served: none starts work, and none
+///   can wedge the quit.
+/// - `Insert` and `Restage` are refused: nothing a reload adds or restages belongs to a
+///   stage, and the restart reads the config anyway.
+///
+/// A refusal answers the ack [`Refused`](LifecycleOutcome::Refused). With no ack to
+/// answer, it writes the refusal on the target's own log sink when the target is known —
+/// so the service's scrollback says why it did not start — and always writes a line to
+/// the daemon log through `notify`, so it is never silent.
+// The dispatch's pass-throughs plus the quit's own; see `drain_or_force`.
+#[allow(clippy::too_many_arguments)]
+fn quit_control(
+    request: ControlRequest,
+    order: &QuitOrder,
+    services: &mut HashMap<String, Service>,
+    tx: &mpsc::Sender<Event>,
+    reporter: &Arc<dyn Reporter>,
+    control: &ControlSender,
+    groups: &dyn ProcessGroups,
+    active_runs: &Arc<ActiveRuns>,
+    notify: &dyn Fn(&str),
+    due: Option<&dyn DueJournal>,
+) {
+    if order.begun_all() && stage_settled(order, services) {
+        return;
+    }
+    let pending = |name: &str| order.pending(&family_key(name));
+    let refused = match &request.command {
+        ServiceControl::Start { name, .. } => (!pending(name)).then_some(("start", name)),
+        ServiceControl::Run { name } => (!pending(name)).then_some(("run", name)),
+        ServiceControl::Restart { name } => (!pending(name)).then_some(("restart", name)),
+        ServiceControl::Insert(svc) => Some(("insert", &svc.name)),
+        ServiceControl::Restage { name, .. } => Some(("restage", name)),
+        ServiceControl::Stop(_)
+        | ServiceControl::Force(_)
+        | ServiceControl::Crashed { .. }
+        | ServiceControl::Remove(_) => None,
+    };
+    let Some((verb, name)) = refused else {
+        dispatch_control(
+            request,
+            services,
+            tx,
+            reporter,
+            control,
+            groups,
+            active_runs,
+            due,
+        );
+        return;
+    };
+    let name = name.clone();
+    match request.ack {
+        Some(ack) => ack.resolve(LifecycleOutcome::Refused),
+        None => {
+            if let Some(service) = services.get(&name) {
+                fault_line(
+                    service.spec.sink.as_ref(),
+                    &name,
+                    &format!("refused {verb}: {QUIT_REFUSAL}"),
+                );
+            }
+        }
+    }
+    notify(&format!("quit: refused {verb} {name}: {QUIT_REFUSAL}"));
 }
 
 /// Finish an off-loaded control-`Stop`/`Restart` **or** graceful-drain settle (P0-A /
@@ -1269,13 +1343,12 @@ impl QuitHold {
 /// honoured here rather than only at the dispatch. Taken before the state match, so a
 /// force-abandoned service still forgets when its leaked thread finally exits.
 ///
-/// Returns `true` iff it actually took one of the two *counted* edges, so the drain loop
-/// decrements its `draining` counter only on a **real** settle (mirroring the old
-/// `remaining.remove` → `Some`). A `Stopped` that races a global shutdown — the entry is
-/// gone, or is already `Running`/`Stopped` — returns `false` and is ignored, as does the
-/// abandon reclaim (the drain never counted that service). Phase 1's caller ignores the
-/// return (it tracks no completion count); the drain never sees `Restarting` (it is
-/// downgraded to `Stopping` in the prelude).
+/// Returns `true` iff it actually took one of the stop/restart/crash edges — a **real**
+/// settle. A `Stopped` that races a global shutdown — the entry is gone, or is already
+/// `Running`/`Stopped` — returns `false` and is ignored, as does the abandon reclaim. Both
+/// loops ignore the return: the drain reads the settled table itself ([`advance`]). The
+/// drain meets `Restarting` here only for a restart it served while that service's quit
+/// stage was pending, which re-arms it as in Phase 1.
 fn finish_stop(
     name: &str,
     services: &mut HashMap<String, Service>,
@@ -1309,7 +1382,7 @@ fn finish_stop(
         // crash window — refused while the entry was still `Running`, emitting nothing —
         // from stranding the front-end's optimistic `Starting` badge: this edge folds it
         // back to `Crashed`, which is startable again. No acks to resolve (the notice never
-        // carries one). `true` so the drain's bookkeeping is uniform.
+        // carries one). `true`: a real settle.
         ServiceState::Crashing { reason } => {
             service.spec.report.service_crashed(&reason);
             true
@@ -1321,10 +1394,8 @@ fn finish_stop(
         // carrier of the poison bit (the host snapshot entry, the tui card, the headless
         // reload set) clears on. Holds no acks — the `Force` resolved them `Undelivered`.
         //
-        // Returns **`false`**: the drain never counted an abandoned service into `draining`
-        // (its prelude arm restores the state and takes no handle from it), so a `true` here
-        // would decrement for a service the drain is not waiting on and end a real drain one
-        // settle early.
+        // Returns **`false`**: the abandon already counted as settled, so this is a reclaim,
+        // not a settle.
         ServiceState::Abandoned => {
             service.spec.report.service_paused(true);
             false
@@ -1376,6 +1447,35 @@ fn rearm(service: &mut Service) {
     service.spec.report.service_paused(false);
     let (handle, stop) = service.spec.arm();
     service.state = ServiceState::Running { stop, handle };
+}
+
+/// Begin stopping one `Running` service and return its `Stopping` state — the one
+/// per-service stop, shared by a control [`Stop`](ServiceControl::Stop) and each stage of
+/// a graceful quit ([`advance`]), so a quit stops a service exactly as `afkd stop` does.
+///
+/// Wind down the service's token — never a cancel: the run in flight runs every
+/// statement to its end and decides its own outcome, no further attempt, round, poll or
+/// claim starts, the trigger's `drive` returns, and `cleanup` runs on the service thread
+/// under the wound-down token (the lifecycle bracket), so `on_stop` runs in full. Only a
+/// `Force` cancels it. The token flip is the real `Running → Stopping` transition, so it
+/// is announced (`service_stopping`) at the flip, before the join is off-loaded, and the
+/// badge shows for the whole stop window — the engine is the sole source on the DSL
+/// path, and on the operator path it folds idempotently onto the client's optimistic
+/// edge. Then the join is off-loaded to a joiner named `thread_name`, so the select loop
+/// is never blocked on it; its `Event::Stopped` is what settles the card. `acks` are the
+/// waiters that settle with it.
+fn begin_stop(
+    spec: &RetainedSpec,
+    stop: StopToken,
+    handle: thread::JoinHandle<()>,
+    acks: Vec<AckSender>,
+    thread_name: String,
+    tx: &mpsc::Sender<Event>,
+) -> ServiceState {
+    stop.wind_down();
+    spec.report.service_stopping();
+    spawn_join_notifier(thread_name, handle, spec.name.clone(), tx);
+    ServiceState::Stopping { acks, stop }
 }
 
 /// Off-load `handle`'s join to a short-lived thread named `thread_name` that posts
@@ -1443,8 +1543,8 @@ fn fanned(command: &ServiceControl) -> Option<(FanVerb, &str)> {
 }
 
 /// Fold the members' outcomes into the one the caller hears: the strongest thing that
-/// happened anywhere in the family, ranked `Completed > Superseded > Interrupted >
-/// Undelivered > NoOp`. An empty iterator is `NoOp` — nothing happened.
+/// happened anywhere in the family, ranked `Refused > Completed > Superseded >
+/// Interrupted > Undelivered > NoOp`. An empty iterator is `NoOp` — nothing happened.
 ///
 /// So a `wait true` `afkd_stop bosse` over four armed copies narrates `completed`, and one
 /// over a family with nothing running narrates `no-op`, exactly as the same verb does for
@@ -1452,6 +1552,10 @@ fn fanned(command: &ServiceControl) -> Option<(FanVerb, &str)> {
 fn fold_outcomes(outcomes: impl Iterator<Item = LifecycleOutcome>) -> LifecycleOutcome {
     fn rank(outcome: LifecycleOutcome) -> u8 {
         match outcome {
+            // A quit refuses a whole family at once (`quit_control` decides by the
+            // family's stage before any fan-out), so a fold never mixes it with another
+            // outcome; ranked first all the same, so a refusal is never hidden.
+            LifecycleOutcome::Refused => 6,
             LifecycleOutcome::Completed => 5,
             LifecycleOutcome::Superseded => 4,
             LifecycleOutcome::Interrupted => 3,
@@ -1706,31 +1810,19 @@ fn dispatch_control(
             // ack no-op).
             match std::mem::replace(&mut service.state, ServiceState::Stopped) {
                 ServiceState::Running { stop, handle } => {
-                    // Wind down ONLY this service's token — exactly as the graceful drain
-                    // does, never a cancel: the run in flight runs every statement to its
-                    // end and decides its own outcome, no further attempt, round, poll or
-                    // claim starts, the trigger's `drive` returns, and `cleanup` runs on
-                    // the service thread under the wound-down token (the lifecycle
-                    // bracket), so `on_stop` runs in full. Only a `Force` cancels it. Then
-                    // off-load the join so the select loop is never blocked on it; when the
-                    // join completes the joiner posts `Event::Stopped(name)` back, which
-                    // transitions Stopping → Stopped and emits `service_paused(true)` THEN
-                    // (mirrors the global-drain joiner). `service_paused(true)` is
-                    // deliberately NOT emitted here — only after the thread (and its
-                    // cleanup) has finished. The waiter parks until that same edge.
-                    stop.wind_down();
-                    // The token flip is the real `Running → Stopping` transition — announce it
-                    // exactly as the graceful drain announces its own (`drain_or_force`). The DSL
-                    // `afkd_stop` path has no client to paint an optimistic `Stopping` badge, so
-                    // the engine is the sole source; on the operator path this folds idempotently
-                    // onto the client's optimistic edge. Emitted at the flip, before the join is
-                    // off-loaded, so the badge shows for the whole drain window.
-                    service.spec.report.service_stopping();
-                    spawn_join_notifier(format!("supervisor-stop-{name}"), handle, name, tx);
-                    service.state = ServiceState::Stopping {
-                        acks: ack.into_iter().collect(),
+                    // Stop ONLY this service — the one stop a quit's stages reuse
+                    // ([`begin_stop`]): wound down, never cancelled, announced `stopping`,
+                    // its join off-loaded. `service_paused(true)` is deliberately NOT
+                    // emitted here — only after the thread (and its cleanup) has finished.
+                    // The waiter parks until that same edge.
+                    service.state = begin_stop(
+                        &service.spec,
                         stop,
-                    };
+                        handle,
+                        ack.into_iter().collect(),
+                        format!("supervisor-stop-{name}"),
+                        tx,
+                    );
                     // The run this token just wound down may still re-anchor the record on
                     // its way out; carry the park intent to the join, which wins.
                     service.forget_due_on_settle = true;
@@ -2064,15 +2156,11 @@ fn dispatch_control(
 ///
 /// **The graceful-drain contract (§6).** `cleanup` is most valuable on shutdown,
 /// so it runs on the graceful-drain path, not only on a self-terminating drive
-/// loop. On the first interrupt the supervisor **holds** every service's token
-/// ([`StopToken::hold`]: its wind-down level, plus a park) and drains by *joining* the
-/// service threads; `trigger.drive(...)` observes that flip and returns, the thread
-/// parks in [`StopToken::park_while_held`] until no service has a run in flight, and
-/// only once the drain releases it does `cleanup` run **on this same thread, before
-/// the join completes** — so a quit never tears down what this service keeps alive
-/// while another service's run is still going. A service stop or restart never holds,
-/// so its `cleanup` runs as soon as `drive` returns. Two consequences, both
-/// load-bearing here:
+/// loop. On the first interrupt the supervisor stops the services band by band, each
+/// with the per-service stop ([`begin_stop`]), which winds this loop's token down;
+/// `trigger.drive(...)` observes that flip and returns, and `cleanup` then runs **on
+/// this same thread, before the join completes**. Two consequences, both load-bearing
+/// here:
 ///
 ///   1. **`cleanup` runs under the *run* `StopToken`, already wound down.** The
 ///      `stop` stamped onto the lifecycle base below is *this loop's* token — the
@@ -2090,8 +2178,8 @@ fn dispatch_control(
 ///      second interrupt.** It is a courtesy on the way down, not a barrier: a
 ///      `cleanup` that runs long is hard-cut by the second-interrupt escalation in
 ///      [`Supervisor::run`], which calls [`ProcessGroups::kill_all`] — killing
-///      every spawn, including anything `cleanup` itself started — and cancels the
-///      held token, so a thread still parked skips `cleanup` altogether.
+///      every spawn, including anything `cleanup` itself started. That escalation
+///      path is unchanged by the lifecycle bracket.
 #[allow(clippy::too_many_arguments)]
 fn run_service_lifecycle(
     name: &str,
@@ -2109,8 +2197,8 @@ fn run_service_lifecycle(
     // Lifecycle runs observe this loop's stop — the *same* token the trigger
     // waits on and the supervisor flips on the first interrupt (all clones share
     // one flag). On a graceful drain this token is already wound down (not
-    // cancelled) by the time `cleanup` runs after `drive` returns (and after the
-    // quit's hold is released), so `cleanup` runs every statement while its interruptible waits (`sleep`) wake
+    // cancelled) by the time `cleanup` runs after `drive` returns, so `cleanup`
+    // runs every statement while its interruptible waits (`sleep`) wake
     // immediately and cannot park the drain thread (§6). A control stop or restart
     // winds it down the same way; only an abandon cancels it.
     let lifecycle_base = lifecycle_base.clone().with_stop(stop.clone());
@@ -2172,18 +2260,15 @@ fn run_service_lifecycle(
 
     // cleanup ALWAYS runs (clean return, faulted drive, AND faulted/partial init),
     // and its fault is best-effort — logged, changing nothing, because nothing
-    // runs after it (§5). Under a quit's hold every exit path parks here first, until
-    // no service has a run in flight (§6); only a force quit cutting the hold skips it.
-    if stop.park_while_held() {
-        if let Signal::Fault(reason) = runner.run_body(&lifecycle_base, cleanup) {
-            // Best-effort, routed through the sink (ADR-0027): the old `eprintln!` line
-            // under the default StdioSink, captured off-terminal under an interactive sink.
-            fault_line(
-                sink,
-                name,
-                &format!("cleanup failed (best-effort, ignored): {reason}"),
-            );
-        }
+    // runs after it (§5).
+    if let Signal::Fault(reason) = runner.run_body(&lifecycle_base, cleanup) {
+        // Best-effort, routed through the sink (ADR-0027): the old `eprintln!` line
+        // under the default StdioSink, captured off-terminal under an interactive sink.
+        fault_line(
+            sink,
+            name,
+            &format!("cleanup failed (best-effort, ignored): {reason}"),
+        );
     }
 
     if let Some(reason) = fault {
@@ -2260,6 +2345,7 @@ mod tests {
             // Boot-arm as today by default; the autostart tests set this explicitly.
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -2292,7 +2378,16 @@ mod tests {
 
         assert_eq!(outcome, Shutdown::Graceful);
         assert!(!groups.killed(), "graceful shutdown must not kill_all");
-        assert_eq!(messages.lock().unwrap().len(), 1, "user told once");
+        // The user is told once; the daemon log then names the one band (no run times
+        // known, so both services stop together).
+        assert_eq!(
+            *messages.lock().unwrap(),
+            [
+                "Interrupt received: stopping after current work. \
+                 Press interrupt again to force quit.",
+                "quit: stopping over 2h - a, b",
+            ],
+        );
     }
 
     /// A generous deadline for a `supervisor.run()` join — matching the
@@ -2327,6 +2422,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(NoneTrigger::new(base())),
             runner: Arc::clone(runner) as Arc<dyn StepsRunner + Send + Sync>,
             // `none` parks on the gate's idle cap; an empty script defaults to UntilStop,
@@ -2350,6 +2446,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(CountingRunner::new()),
             clock: Arc::new(FakeClock::parkable([Tick::Park], Arc::clone(switch))),
@@ -2472,6 +2569,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -2504,6 +2602,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::parkable(ticks, Arc::clone(switch))),
@@ -3043,6 +3142,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -3194,6 +3294,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
@@ -3569,6 +3670,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(ticks)),
@@ -3788,33 +3890,56 @@ mod tests {
     /// called, then yields one interrupt per release — a controllable shutdown so a
     /// test can run control commands first, then end the run on demand.
     struct GatedSignals {
-        pending: std::sync::Mutex<usize>,
+        pending: std::sync::Mutex<std::collections::VecDeque<Interrupt>>,
         woken: std::sync::Condvar,
+        /// How many times `next_interrupt` has been entered: the forwarder entering it
+        /// again means it has posted everything it read before.
+        reads: AtomicUsize,
     }
 
     impl GatedSignals {
         fn new() -> Self {
             Self {
-                pending: std::sync::Mutex::new(0),
+                pending: std::sync::Mutex::new(std::collections::VecDeque::new()),
                 woken: std::sync::Condvar::new(),
+                reads: AtomicUsize::new(0),
             }
         }
 
-        /// Release one interrupt (the test's "send the shutdown signal now").
+        /// Block until `next_interrupt` has been entered at least `n` times.
+        #[track_caller]
+        fn await_reads(&self, n: usize) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while self.reads.load(SeqCst) < n {
+                assert!(std::time::Instant::now() < deadline, "{n} reads never came");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+
+        /// Release one OS interrupt (the test's "send the shutdown signal now").
         fn release(&self) {
+            self.raise(Interrupt::Signal);
+        }
+
+        /// Release one graceful quit request (a `daemon.quit()`, a self-update).
+        fn request(&self) {
+            self.raise(Interrupt::Request);
+        }
+
+        fn raise(&self, kind: Interrupt) {
             let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            *p += 1;
+            p.push_back(kind);
             self.woken.notify_one();
         }
     }
 
     impl SignalSource for GatedSignals {
-        fn next_interrupt(&self) -> crate::interrupt::Interrupt {
+        fn next_interrupt(&self) -> Interrupt {
+            self.reads.fetch_add(1, SeqCst);
             let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if *p > 0 {
-                    *p -= 1;
-                    return crate::interrupt::Interrupt;
+                if let Some(kind) = p.pop_front() {
+                    return kind;
                 }
                 p = self.woken.wait(p).unwrap_or_else(|e| e.into_inner());
             }
@@ -3918,6 +4043,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
@@ -4375,13 +4501,12 @@ mod tests {
     }
 
     #[test]
-    fn a_control_arriving_mid_drain_is_ignored() {
-        // ADR-0026 one-shutdown-mechanism: during a graceful drain every control is
-        // swallowed — no new starts while shutting down. A `keeper` that parks
-        // forever holds the drain in-flight; the idle `drainer` is held up through it (a quit
-        // runs no `on_stop` while a run is in flight anywhere). A `Start{drainer}` sent
-        // mid-drain must NOT reach the dispatch (were it dispatched, it would answer from
-        // the dispatch rather than the drop) — then a second interrupt still escalates to
+    fn a_start_mid_drain_of_a_service_the_quit_stopped_is_refused() {
+        // ADR-0026 (2026-10-07): a quit starts no work in a service it has stopped. With no
+        // run times both services share the one band, so the quit stops them together; a
+        // `keeper` that parks forever holds the drain in-flight while the idle `drainer`
+        // settles. A `Start{drainer}` sent mid-drain is refused — answered, so the caller
+        // sees why — and never re-arms it; then a second interrupt still escalates to
         // `kill_all`.
         let drainer_runner = RecordingRunner::new();
         let drainer_log = drainer_runner.log();
@@ -4422,18 +4547,14 @@ mod tests {
         wait_for(&events, "armed:drainer");
         wait_for(&events, "armed:keeper");
 
-        // First interrupt → drain. drainer winds down and is held before its `on_stop`;
-        // keeper parks, holding the drain in-flight. `draining` is announced once the
-        // interrupt has left the running loop, so the control below meets the drain.
+        // First interrupt → drain. drainer settles to `Stopped`; keeper parks, holding the
+        // drain in-flight.
         signals.release();
-        wait_for(&events, "draining");
+        wait_for(&events, "paused:drainer:true");
 
-        // A control mid-drain: swallowed. A `Start{drainer}` must not be dispatched. Sent
-        // **with an ack**, which is what turns "we waited a
-        // bit and nothing happened" into a positive observation: the drain's ignore arm drops
-        // the request, and that drop resolves the ack `Undelivered` (ADR-0052 §5a). Blocking
-        // on it therefore proves the supervisor received this control and threw it away
-        // rather than acting on it — and orders the second interrupt strictly after.
+        // A `Start{drainer}` mid-drain: refused. Sent **with an ack**, which is what turns
+        // "we waited a bit and nothing happened" into a positive observation, and orders
+        // the second interrupt strictly after.
         let waiter_stop = StopToken::new();
         let (ack, waiter) = AckWaiter::pair(&waiter_stop);
         sender.send_request(ControlRequest {
@@ -4446,16 +4567,16 @@ mod tests {
         });
         assert_eq!(
             waiter.wait(&FakeClock::new([]), &waiter_stop, None),
-            LifecycleOutcome::Undelivered,
-            "the drain must receive the control and drop it, not dispatch it",
+            LifecycleOutcome::Refused,
+            "the drain must refuse a start of a service it stopped",
         );
 
-        // Second interrupt → forced shutdown (still reachable during the held drain).
+        // Second interrupt → forced shutdown (still reachable during the drain).
         signals.release();
         let outcome = join_within(run, RUN_DEADLINE);
         assert_eq!(outcome, Shutdown::Forced);
         assert!(groups.killed(), "a second interrupt still forces kill_all");
-        // The mid-drain Start was ignored: drainer armed and ran init exactly once.
+        // The mid-drain Start was refused: drainer armed and ran init exactly once.
         assert_eq!(
             events
                 .lock()
@@ -5194,6 +5315,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // One Elapsed → exactly one run (which then hangs on the gate); the loop
             // never reaches a second tick.
@@ -5275,6 +5397,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // One Elapsed → one run (which hangs on the gate). On gate-open the drive
             // sees the flipped stop on its next tick (UntilStop) and returns.
@@ -5373,8 +5496,7 @@ mod tests {
         // service contributes nothing and never blocks or double-settles.
         //
         // A: a `Stopping` service whose control-Stop join hangs on a closed gate.
-        // B: a `Running` idle service, held on the graceful broadcast until A has settled
-        //    (A may still be finishing a run, so the quit runs no `on_stop` before it).
+        // B: a `Running` service that drains promptly on the graceful broadcast.
         // C: a parked `Stopped` service (autostart false) — settled once at boot, never
         //    armed, never in `remaining`.
         let runner_a = GatedRunner::new();
@@ -5385,6 +5507,7 @@ mod tests {
             name: "A".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
@@ -5396,10 +5519,16 @@ mod tests {
             trace: SupervisedService::noop_trace(),
             queue: None,
         };
-        // B is `Running`: it arms, waits on UntilStop (no run), and is held when the
+        // B is `Running`: it arms, parks on UntilStop (no run), and drains when the
         // graceful broadcast flips its token.
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let (b, b_probe) = hold_probe_service("B", &log, None);
+        let b = recording_service(
+            "B",
+            RecordingRunner::new(),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            Vec::new(),
+            SandboxStack::default(),
+        );
         // C is parked `Stopped` at boot (ADR-0043): it emits `paused:C:true` once and is
         // never armed.
         let mut c = recording_service(
@@ -5448,14 +5577,12 @@ mod tests {
         // Exactly ONE interrupt: the single graceful `q`.
         signals.release();
 
-        // B winds down and is held (it was `Running` and idle): its `on_stop` waits for A,
-        // whose earlier stop may still be finishing a run, so its card does not settle yet.
-        wait_held_or_logged(&b_probe, &log, "B: cleanup");
-        assert_eq!(log_count(&log, "B: cleanup"), 0, "B is held behind A");
-        assert!(!events.lock().unwrap().iter().any(|e| e == "paused:B:true"));
+        // B drains fully (it was `Running`): its card settles during the drain.
+        wait_for(&events, "paused:B:true");
 
         // NEGATIVE: even though every `Running` service (B) is done, the drain has
-        // NOT completed — it still waits for the `Stopping` A.
+        // NOT completed — it still waits for the `Stopping` A. Today's code returns
+        // `Graceful` after B and fails this assertion.
         assert!(
             done_rx
                 .recv_timeout(std::time::Duration::from_millis(300))
@@ -5464,15 +5591,13 @@ mod tests {
         );
 
         // Release A's gate: its run returns, the drive returns, cleanup runs, the thread
-        // joins, the detached joiner posts `Event::Stopped(A)`; that releases B, whose
-        // `on_stop` runs and whose join empties `remaining`.
+        // joins, the detached joiner posts `Event::Stopped(A)`, `remaining` empties.
         set_flag(&gate_a);
         let outcome = done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("the drain must complete once A's pending stop-join finishes");
         assert_eq!(outcome, Shutdown::Graceful);
         run.join().unwrap();
-        assert_eq!(log_count(&log, "B: cleanup"), 1);
 
         // Each service settled exactly once — A and B during the drain, C once
         // at boot (never re-settled, never blocking completion).
@@ -5558,8 +5683,8 @@ mod tests {
         //    `Running` arm announces once at that flip (`stopping:A == 1`); the drain then
         //    finds A already `Stopping` and its `Stopping` arm contributes NOTHING — so the
         //    single count proves the drain did not re-emit, not that the edge went silent.
-        // B: a `Running` idle service held on the single graceful `q` — the drain announces
-        //    it once, at its release once A has settled (`stopping:B == 1`).
+        // B: a `Running` service that drains on the single graceful `q` — the drain's own
+        //    `Running` arm announces it once (`stopping:B == 1`).
         let runner_a = GatedRunner::new();
         let entered_a = runner_a.entered_signal();
         let gate_a = runner_a.gate();
@@ -5568,6 +5693,7 @@ mod tests {
             name: "A".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner_a),
@@ -5579,8 +5705,14 @@ mod tests {
             trace: SupervisedService::noop_trace(),
             queue: None,
         };
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let (b, b_probe) = hold_probe_service("B", &log, None);
+        let b = recording_service(
+            "B",
+            RecordingRunner::new(),
+            vec![Tick::UntilStop],
+            Vec::new(),
+            Vec::new(),
+            SandboxStack::default(),
+        );
 
         let reporter = Arc::new(StoppingRecorder::new());
         let events = reporter.events();
@@ -5618,12 +5750,11 @@ mod tests {
         // Exactly ONE interrupt: the single graceful `q`.
         signals.release();
 
-        // B is held (it was `Running` and idle): still up behind A, so not yet `stopping`.
-        wait_held_or_logged(&b_probe, &log, "B: cleanup");
-        assert!(!events.lock().unwrap().iter().any(|e| e == "stopping:B"));
+        // B drains (it was `Running`): `service_stopping` then, on join, `paused`.
+        wait_for(&events, "stopping:B");
+        wait_for(&events, "paused:B:true");
 
-        // Release A's gate so its pending stop-join finishes, B is released (`stopping`,
-        // then on join `paused`), and the drain completes.
+        // Release A's gate so its pending stop-join finishes and the drain completes.
         set_flag(&gate_a);
         let outcome = done_rx
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -5632,7 +5763,7 @@ mod tests {
         run.join().unwrap();
 
         let seen = events.lock().unwrap();
-        // B was `Running` → held, then released → emitted exactly once.
+        // B was `Running` → drained → emitted exactly once.
         assert_eq!(
             seen.iter().filter(|e| **e == "stopping:B").count(),
             1,
@@ -5658,16 +5789,16 @@ mod tests {
         assert!(!groups.killed(), "a graceful drain must not kill");
     }
 
-    // ---- ADR-0026 (2026-10-06): a quit holds every service up until no run is in flight
+    // ---- ADR-0026 (2026-10-07): a quit stops services in bands by run time, slowest first
 
-    /// One service of the quit-hold fixture: a [`StepsRunner`] that logs, into a log shared
-    /// across services, every lifecycle step it runs (`"<svc>: <cmd>"`) and the end of each
-    /// run (`"<svc>: run end"`), and publishes the service's own stop token — the one its
-    /// thread parks on under the quit hold — from the first lifecycle body (`init`). A
-    /// **busy** probe (`active_runs` set) registers its run there, as the system runner does,
-    /// and blocks on `gate` ignoring the stop, so the run stays in flight until the test
-    /// opens it; an idle probe never runs.
-    struct HoldProbeRunner {
+    /// One service of the quit fixture: a [`StepsRunner`] that logs, into a log shared
+    /// across services, every lifecycle step it runs (`"<svc>: <cmd>"`), the start of each
+    /// run (`"<svc>: run"`) and, for a busy probe, its end (`"<svc>: run end"`), and
+    /// publishes the service's own stop token from the first lifecycle body (`init`). A
+    /// **busy** probe (`active_runs` set) registers its run there, as the system runner
+    /// does, and blocks on `gate` ignoring the stop, so the run stays in flight until the
+    /// test opens it.
+    struct QuitProbeRunner {
         name: String,
         log: Arc<Mutex<Vec<String>>>,
         stop: Arc<Mutex<Option<StopToken>>>,
@@ -5676,8 +5807,9 @@ mod tests {
         gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
     }
 
-    impl StepsRunner for HoldProbeRunner {
+    impl StepsRunner for QuitProbeRunner {
         fn run_once(&self, base: &RunContext) -> Signal {
+            lock(&self.log).push(format!("{}: run", self.name));
             if let Some(active_runs) = &self.active_runs {
                 active_runs.register(&self.name, base.run_token.as_str());
                 set_flag(&self.entered);
@@ -5699,14 +5831,15 @@ mod tests {
         }
     }
 
-    /// The test's handle on one [`HoldProbeRunner`] service.
-    struct HoldProbe {
+    /// The test's handle on one [`QuitProbeRunner`] service.
+    struct QuitProbe {
         stop: Arc<Mutex<Option<StopToken>>>,
         entered: Arc<(Mutex<bool>, std::sync::Condvar)>,
         gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+        sink: Arc<RecordingSink>,
     }
 
-    impl HoldProbe {
+    impl QuitProbe {
         /// The service's own stop token, published by its `init`.
         #[track_caller]
         fn stop(&self) -> StopToken {
@@ -5727,61 +5860,256 @@ mod tests {
         fn open(&self) {
             set_flag(&self.gate);
         }
+
+        /// What the service's own log sink got, trimmed.
+        fn sink_lines(&self) -> Vec<String> {
+            self.sink.trimmed()
+        }
     }
 
-    /// A hold-probe service named `name` logging into `log`: busy (one gated run in flight,
-    /// registered in `active_runs`) when `active_runs` is given, idle otherwise. Its
-    /// `on_stop` logs `"<name>: cleanup"`.
-    fn hold_probe_service(
+    /// How a quit-probe service drives.
+    enum Drive {
+        /// Never runs: waits for its stop.
+        Idle,
+        /// Runs once — a gated run in flight, registered in the registry — then waits.
+        Busy(Arc<ActiveRuns>),
+        /// Runs again and again on a real [`IntervalTrigger`] over a [`TickingClock`],
+        /// reporting its next run to `reporter`, until its stop.
+        Ticking(Arc<dyn Reporter>),
+    }
+
+    /// A quit-probe service named `name` logging into `log`, driving as `drive`. Its
+    /// `init` logs `"<name>: init"` and its `on_stop` `"<name>: cleanup"`; its faults go to
+    /// its own [`RecordingSink`].
+    fn quit_probe_service(
         name: &str,
         log: &Arc<Mutex<Vec<String>>>,
-        active_runs: Option<&Arc<ActiveRuns>>,
-    ) -> (SupervisedService, HoldProbe) {
-        let probe = HoldProbe {
+        drive: Drive,
+    ) -> (SupervisedService, QuitProbe) {
+        let probe = QuitProbe {
             stop: Arc::new(Mutex::new(None)),
             entered: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
             gate: Arc::new((Mutex::new(false), std::sync::Condvar::new())),
+            sink: RecordingSink::shared(),
         };
-        let runner = HoldProbeRunner {
+        let runner = QuitProbeRunner {
             name: name.to_string(),
             log: Arc::clone(log),
             stop: Arc::clone(&probe.stop),
-            active_runs: active_runs.cloned(),
+            active_runs: match &drive {
+                Drive::Busy(active_runs) => Some(Arc::clone(active_runs)),
+                Drive::Idle | Drive::Ticking(_) => None,
+            },
             entered: Arc::clone(&probe.entered),
             gate: Arc::clone(&probe.gate),
-        };
-        // A busy probe runs once (the gated run), then waits for the stop; an idle one only
-        // waits for the stop.
-        let ticks = match active_runs {
-            Some(_) => vec![Tick::Elapsed, Tick::UntilStop],
-            None => vec![Tick::UntilStop],
         };
         let mut service = recording_service(
             name,
             RecordingRunner::new(),
-            ticks,
             Vec::new(),
+            RecordingRunner::body("init"),
             RecordingRunner::body("cleanup"),
             SandboxStack::default(),
         );
+        match drive {
+            Drive::Idle => service.clock = Arc::new(FakeClock::new([Tick::UntilStop])),
+            Drive::Busy(_) => {
+                service.clock = Arc::new(FakeClock::new([Tick::Elapsed, Tick::UntilStop]));
+            }
+            Drive::Ticking(reporter) => {
+                service.trigger = Arc::new(
+                    IntervalTrigger::with_default_interval(base())
+                        .with_report(ReportHandle::new(reporter, name)),
+                );
+                service.clock = Arc::new(TickingClock);
+            }
+        }
         service.runner = Arc::new(runner);
+        service.sink = Arc::clone(&probe.sink) as Arc<dyn LogSink>;
         (service, probe)
     }
 
-    /// The phase-1 barrier: poll until `probe`'s service is parked under the quit hold, or
-    /// `log` holds `needle` — its `on_stop` already ran, today's order, which the caller then
-    /// asserts against. Either way it ends on an observation, never on a sleep.
-    #[track_caller]
-    fn wait_held_or_logged(probe: &HoldProbe, log: &Arc<Mutex<Vec<String>>>, needle: &str) {
-        let stop = probe.stop();
-        let deadline = std::time::Instant::now() + FLAG_DEADLINE;
-        while !stop.is_parked() && !lock(log).iter().any(|e| e == needle) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the service neither parked under the hold nor logged {needle:?}; log {:?}",
-                *lock(log),
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
+    /// A [`Clock`] whose every wait elapses after a few real milliseconds unless the stop
+    /// flips first — a service on it keeps firing, as a fast periodic service does, until
+    /// it is stopped.
+    struct TickingClock;
+
+    impl Clock for TickingClock {
+        fn now(&self) -> std::time::Instant {
+            std::time::Instant::now()
+        }
+
+        fn wait(&self, _dur: std::time::Duration, stop: &StopToken) -> crate::clock::WaitOutcome {
+            stop.wait_timeout(std::time::Duration::from_millis(5))
+        }
+    }
+
+    /// The run times the quit fixture orders by: each service's last run, in memory.
+    struct FixedTimes(HashMap<String, std::time::Duration>);
+
+    impl FixedTimes {
+        fn new(times: &[(&str, std::time::Duration)]) -> Arc<Self> {
+            Arc::new(Self(
+                times
+                    .iter()
+                    .map(|(name, time)| (name.to_string(), *time))
+                    .collect(),
+            ))
+        }
+    }
+
+    impl RunTimes for FixedTimes {
+        fn recorded(&self, _service: &str, _n: usize) -> Vec<std::time::Duration> {
+            Vec::new()
+        }
+
+        fn last(&self, service: &str) -> Option<std::time::Duration> {
+            self.0.get(service).copied()
+        }
+    }
+
+    const HOURS_3: std::time::Duration = std::time::Duration::from_secs(3 * 3600);
+    const MINUTES_45: std::time::Duration = std::time::Duration::from_secs(45 * 60);
+    const MINUTE_1: std::time::Duration = std::time::Duration::from_secs(60);
+
+    /// The quit fixture's reporter: [`StoppingRecorder`]'s edges plus the two a later band
+    /// reports while it keeps working — `run_started:<svc>` and
+    /// `next_run:<svc>:<some|none>`.
+    struct QuitRecorder {
+        events: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl QuitRecorder {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                events: Arc::new(Mutex::new(Vec::new())),
+            })
+        }
+
+        fn push(&self, event: String) {
+            self.events.lock().unwrap().push(event);
+        }
+    }
+
+    impl Reporter for QuitRecorder {
+        fn service_armed(&self, service: &str) {
+            self.push(format!("armed:{service}"));
+        }
+        fn service_paused(&self, service: &str, paused: bool) {
+            self.push(format!("paused:{service}:{paused}"));
+        }
+        fn service_stopping(&self, service: &str) {
+            self.push(format!("stopping:{service}"));
+        }
+        fn draining(&self) {
+            self.push("draining".to_string());
+        }
+        fn service_next_run(&self, service: &str, remaining: Option<std::time::Duration>) {
+            let some = if remaining.is_some() { "some" } else { "none" };
+            self.push(format!("next_run:{service}:{some}"));
+        }
+        fn run_started(&self, service: &str) {
+            self.push(format!("run_started:{service}"));
+        }
+        fn step_entered(&self, _service: &str, _breadcrumb: &str) {}
+        fn run_ok(&self, _service: &str, _elapsed: std::time::Duration) {}
+        fn run_failed(&self, _service: &str, _reason: &str, _elapsed: std::time::Duration) {}
+        fn agent_finished(
+            &self,
+            _service: &str,
+            _turns: Option<u32>,
+            _tokens: Option<u64>,
+            _cost: Option<f64>,
+        ) {
+        }
+        fn service_error(&self, _service: &str, _reason: &str) {}
+        fn service_crashed(&self, _service: &str, _reason: &str) {}
+    }
+
+    /// One running quit fixture.
+    struct QuitRig {
+        events: Arc<Mutex<Vec<String>>>,
+        /// The drain's daemon-log lines (`notify`), minus the first-interrupt banner.
+        notes: Arc<Mutex<Vec<String>>>,
+        signals: Arc<GatedSignals>,
+        groups: Arc<MockProcessGroups>,
+        sender: ControlSender,
+    }
+
+    impl QuitRig {
+        /// Spawn `services` under a gated interrupt with `reporter`, `active_runs`, the
+        /// run `times` and the process `groups` wired.
+        fn spawn(
+            services: Vec<SupervisedService>,
+            reporter: &Arc<QuitRecorder>,
+            active_runs: &Arc<ActiveRuns>,
+            times: Arc<FixedTimes>,
+            groups: MockProcessGroups,
+        ) -> (Self, thread::JoinHandle<Shutdown>) {
+            let events = Arc::clone(&reporter.events);
+            let (sender, inbox) = control_channel();
+            let supervisor = Supervisor::new(services)
+                .with_reporter(Arc::clone(reporter) as Arc<dyn Reporter>)
+                .with_control(Some(inbox))
+                .with_active_runs(Arc::clone(active_runs))
+                .with_run_times(times);
+            let signals = Arc::new(GatedSignals::new());
+            let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
+                Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
+            let groups = Arc::new(groups);
+            let groups_for_run = Arc::clone(&groups);
+            let notes = Arc::new(Mutex::new(Vec::new()));
+            let notes_for_run = Arc::clone(&notes);
+            let run = thread::spawn(move || {
+                let notify = |line: &str| {
+                    if line.starts_with("quit: ") {
+                        lock(&notes_for_run).push(line.to_string());
+                    }
+                };
+                supervisor.run(sig_for_run, groups_for_run.as_ref(), &notify)
+            });
+            let rig = Self {
+                events,
+                notes,
+                signals,
+                groups,
+                sender,
+            };
+            (rig, run)
+        }
+
+        /// Send `command` with an ack and wait for its answer.
+        fn ask(&self, command: ServiceControl) -> LifecycleOutcome {
+            let stop = StopToken::new();
+            settle(pending(&self.sender, command, &stop), &stop)
+        }
+
+        fn notes(&self) -> Vec<String> {
+            lock(&self.notes).clone()
+        }
+
+        fn seen(&self, needle: &str) -> bool {
+            self.events.lock().unwrap().iter().any(|e| e == needle)
+        }
+
+        fn count(&self, needle: &str) -> usize {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == needle)
+                .count()
+        }
+
+        /// The index of the first `needle` in the event log, panicking with the log when
+        /// it is absent.
+        #[track_caller]
+        fn index(&self, needle: &str) -> usize {
+            let events = self.events.lock().unwrap();
+            events
+                .iter()
+                .position(|e| e == needle)
+                .unwrap_or_else(|| panic!("{needle:?} missing from {events:?}"))
         }
     }
 
@@ -5799,196 +6127,521 @@ mod tests {
         lock(log).iter().filter(|e| *e == needle).count()
     }
 
-    /// Spawn `services` under a gated interrupt, with `active_runs` wired and a
-    /// [`StoppingRecorder`] attached: the quit-hold tests' rig.
-    #[allow(clippy::type_complexity)]
-    fn spawn_hold_run(
-        services: Vec<SupervisedService>,
-        active_runs: &Arc<ActiveRuns>,
-    ) -> (
-        Arc<Mutex<Vec<String>>>,
-        Arc<GatedSignals>,
-        Arc<MockProcessGroups>,
-        thread::JoinHandle<Shutdown>,
-    ) {
-        let reporter = Arc::new(StoppingRecorder::new());
-        let events = reporter.events();
-        let supervisor = Supervisor::new(services)
-            .with_reporter(reporter)
-            .with_active_runs(Arc::clone(active_runs));
-        let signals = Arc::new(GatedSignals::new());
-        let sig_for_run: Arc<dyn SignalSource + Send + Sync> =
-            Arc::clone(&signals) as Arc<dyn SignalSource + Send + Sync>;
-        let groups = Arc::new(MockProcessGroups::new());
-        let groups_for_run = Arc::clone(&groups);
-        let run =
-            thread::spawn(move || supervisor.run(sig_for_run, groups_for_run.as_ref(), &|_| {}));
-        (events, signals, groups, run)
-    }
-
     #[test]
-    fn a_quit_holds_an_idle_services_on_stop_until_the_run_in_flight_ends() {
-        // Now an idle service stays up — `on_stop` unrun, not `stopped`, still showing its
-        // own state rather than `stopping` — until the run in flight elsewhere ends; then
-        // both stop and the drain ends graceful.
+    fn a_quit_stops_the_slowest_bucket_first_and_waits_for_it() {
+        // The slowest first. `slow` (3h, a run in flight) is the slowest
+        // band and stops first; `medium` (45m) and `fast` (1m) stay up, idle with their
+        // real state, until every service before them has settled `stopped`.
         let log = Arc::new(Mutex::new(Vec::new()));
         let active_runs = ActiveRuns::new();
-        let (idle, idle_probe) = hold_probe_service("idle", &log, None);
-        let (busy, busy_probe) = hold_probe_service("busy", &log, Some(&active_runs));
-        let (events, signals, groups, run) = spawn_hold_run(vec![idle, busy], &active_runs);
-        wait_flag(&busy_probe.entered, "busy entered");
-        wait_for(&events, "armed:idle");
-
-        signals.release();
-        wait_held_or_logged(&idle_probe, &log, "idle: cleanup");
-        assert_eq!(
-            log_count(&log, "idle: cleanup"),
-            0,
-            "the idle service's on_stop must wait for the run in flight, log {:?}",
-            *lock(&log),
+        let (slow, slow_probe) =
+            quit_probe_service("slow", &log, Drive::Busy(Arc::clone(&active_runs)));
+        let (medium, _) = quit_probe_service("medium", &log, Drive::Idle);
+        let (fast, _) = quit_probe_service("fast", &log, Drive::Idle);
+        let times = FixedTimes::new(&[
+            ("slow", HOURS_3),
+            ("medium", MINUTES_45),
+            ("fast", MINUTE_1),
+        ]);
+        let (rig, run) = QuitRig::spawn(
+            vec![slow, medium, fast],
+            &QuitRecorder::new(),
+            &active_runs,
+            times,
+            MockProcessGroups::new(),
         );
-        {
-            let seen = events.lock().unwrap();
-            assert!(!seen.iter().any(|e| e == "paused:idle:true"), "{seen:?}");
+        wait_flag(&slow_probe.entered, "slow entered");
+        wait_for(&rig.events, "armed:medium");
+        wait_for(&rig.events, "armed:fast");
+
+        rig.signals.release();
+        wait_for(&rig.events, "stopping:slow");
+        // `slow` cannot settle while its run is gated, so no later band can have begun:
+        // these negatives are not a race.
+        for later in ["medium", "fast"] {
             assert!(
-                !seen.iter().any(|e| e == "stopping:idle"),
-                "a held idle service keeps its state, not `stopping`: {seen:?}",
+                !rig.seen(&format!("stopping:{later}")),
+                "{later} is still up"
             );
-            assert!(
-                seen.iter().any(|e| e == "stopping:busy"),
-                "the service with a run in flight shows `stopping` at the quit: {seen:?}",
-            );
+            assert_eq!(log_count(&log, &format!("{later}: cleanup")), 0);
         }
-
-        busy_probe.open();
-        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
-        assert!(!groups.killed(), "a graceful quit must not kill");
-        assert_eq!(log_count(&log, "idle: cleanup"), 1);
-        assert_eq!(log_count(&log, "busy: cleanup"), 1);
+        assert_eq!(rig.notes(), ["quit: stopping over 2h - slow"]);
         assert!(
-            log_index(&log, "busy: run end") < log_index(&log, "idle: cleanup"),
-            "the idle on_stop runs only after the run in flight ends, log {:?}",
-            *lock(&log),
+            !slow_probe.stop().is_cancelled(),
+            "a quit winds down, never cuts"
         );
-        let seen = events.lock().unwrap();
-        for needle in [
-            "paused:idle:true",
-            "paused:busy:true",
-            "stopping:idle",
-            "stopping:busy",
-        ] {
-            assert_eq!(
-                seen.iter().filter(|e| *e == needle).count(),
-                1,
-                "{needle} exactly once, got {seen:?}",
-            );
+
+        slow_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!rig.groups.killed(), "a graceful quit must not kill");
+        assert!(rig.index("paused:slow:true") < rig.index("stopping:medium"));
+        assert!(rig.index("stopping:medium") < rig.index("paused:medium:true"));
+        assert!(rig.index("paused:medium:true") < rig.index("stopping:fast"));
+        assert!(log_index(&log, "slow: run end") < log_index(&log, "slow: cleanup"));
+        assert!(log_index(&log, "slow: cleanup") < log_index(&log, "medium: cleanup"));
+        assert!(log_index(&log, "medium: cleanup") < log_index(&log, "fast: cleanup"));
+        for name in ["slow", "medium", "fast"] {
+            assert_eq!(rig.count(&format!("stopping:{name}")), 1, "{name}");
+            assert_eq!(rig.count(&format!("paused:{name}:true")), 1, "{name}");
         }
-    }
-
-    #[test]
-    fn a_run_ending_mid_drain_holds_its_on_stop_until_the_other_run_ends() {
-        // A service whose own run ends mid-drain stays up too: its `on_stop` waits until no
-        // service has a run in flight.
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let active_runs = ActiveRuns::new();
-        let (a, a_probe) = hold_probe_service("a", &log, Some(&active_runs));
-        let (b, b_probe) = hold_probe_service("b", &log, Some(&active_runs));
-        let (events, signals, groups, run) = spawn_hold_run(vec![a, b], &active_runs);
-        wait_flag(&a_probe.entered, "a entered");
-        wait_flag(&b_probe.entered, "b entered");
-
-        signals.release();
-        wait_for(&events, "stopping:a");
-        wait_for(&events, "stopping:b");
-        a_probe.open();
-        wait_held_or_logged(&a_probe, &log, "a: cleanup");
-        assert_eq!(log_count(&log, "a: run end"), 1);
         assert_eq!(
-            log_count(&log, "a: cleanup"),
-            0,
-            "a's on_stop must wait for b's run, log {:?}",
-            *lock(&log),
+            rig.notes(),
+            [
+                "quit: stopping over 2h - slow",
+                "quit: stopping 30m to 2h - medium",
+                "quit: stopping under 5m - fast",
+            ],
         );
-        assert!(!events.lock().unwrap().iter().any(|e| e == "paused:a:true"));
-
-        b_probe.open();
-        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
-        assert!(!groups.killed());
-        assert!(
-            log_index(&log, "b: run end") < log_index(&log, "a: cleanup"),
-            "a's on_stop runs only after b's run ends, log {:?}",
-            *lock(&log),
-        );
-        assert_eq!(log_count(&log, "a: cleanup"), 1);
-        assert_eq!(log_count(&log, "b: cleanup"), 1);
     }
 
     #[test]
-    fn a_quit_with_nothing_in_flight_stops_every_service_at_once() {
-        // Phase 1 is empty: every idle service parks, the last park releases them all, and
-        // the quit returns as fast as it did before the hold.
+    fn a_later_bucket_keeps_firing_while_an_earlier_one_stops() {
+        // While the slow band stops, a fast periodic service works exactly as if no quit
+        // were pending: it keeps starting runs and reporting a real next run — nothing
+        // shows an idle "next run 0s" that never comes — and the slow run is never cut.
         let log = Arc::new(Mutex::new(Vec::new()));
         let active_runs = ActiveRuns::new();
-        let (a, _a_probe) = hold_probe_service("a", &log, None);
-        let (b, _b_probe) = hold_probe_service("b", &log, None);
-        let (events, signals, groups, run) = spawn_hold_run(vec![a, b], &active_runs);
-        wait_for(&events, "armed:a");
-        wait_for(&events, "armed:b");
+        let reporter = QuitRecorder::new();
+        let (slow, slow_probe) =
+            quit_probe_service("slow", &log, Drive::Busy(Arc::clone(&active_runs)));
+        let (fast, _) = quit_probe_service(
+            "fast",
+            &log,
+            Drive::Ticking(Arc::clone(&reporter) as Arc<dyn Reporter>),
+        );
+        let times = FixedTimes::new(&[("slow", HOURS_3), ("fast", MINUTE_1)]);
+        let (rig, run) = QuitRig::spawn(
+            vec![slow, fast],
+            &reporter,
+            &active_runs,
+            times,
+            MockProcessGroups::new(),
+        );
+        wait_flag(&slow_probe.entered, "slow entered");
+        wait_for(&rig.events, "run_started:fast");
 
-        signals.release();
-        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
-        assert!(!groups.killed());
-        assert_eq!(log_count(&log, "a: cleanup"), 1);
-        assert_eq!(log_count(&log, "b: cleanup"), 1);
-        let seen = events.lock().unwrap();
-        for needle in ["stopping:a", "stopping:b", "paused:a:true", "paused:b:true"] {
-            assert_eq!(
-                seen.iter().filter(|e| *e == needle).count(),
-                1,
-                "{needle} exactly once, got {seen:?}",
-            );
-        }
-    }
-
-    #[test]
-    fn a_second_interrupt_during_the_hold_still_forces() {
-        // A force in phase 1 is still the force quit: `kill_all`, `Forced`, and the held
-        // service's thread is freed without its `on_stop` (the kill already reaped whatever
-        // it kept alive).
-        let log = Arc::new(Mutex::new(Vec::new()));
-        let active_runs = ActiveRuns::new();
-        let (idle, idle_probe) = hold_probe_service("idle", &log, None);
-        let (busy, busy_probe) = hold_probe_service("busy", &log, Some(&active_runs));
-        let (events, signals, groups, run) = spawn_hold_run(vec![idle, busy], &active_runs);
-        wait_flag(&busy_probe.entered, "busy entered");
-        wait_for(&events, "armed:idle");
-
-        signals.release();
-        wait_held_or_logged(&idle_probe, &log, "idle: cleanup");
-        let idle_stop = idle_probe.stop();
-        assert!(idle_stop.is_parked(), "log {:?}", *lock(&log));
-
-        signals.release();
-        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Forced);
-        assert!(groups.killed(), "a second interrupt still forces kill_all");
+        rig.signals.release();
+        wait_for(&rig.events, "stopping:slow");
+        let quit_at = rig.events.lock().unwrap().len();
+        let runs_after_quit = || {
+            rig.events.lock().unwrap()[quit_at..]
+                .iter()
+                .filter(|e| *e == "run_started:fast")
+                .count()
+        };
         let deadline = std::time::Instant::now() + FLAG_DEADLINE;
-        while idle_stop.is_parked() {
+        while runs_after_quit() < 3 {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the force must free the held service's thread",
+                "fast stopped firing during the quit: {:?}",
+                rig.events.lock().unwrap()[quit_at..].to_vec(),
             );
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        // The freed thread skips its `on_stop` on its way out.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        assert_eq!(
-            log_count(&log, "idle: cleanup"),
-            0,
-            "a force during the hold skips the held on_stop, log {:?}",
-            *lock(&log),
+        assert!(
+            rig.events.lock().unwrap()[quit_at..]
+                .iter()
+                .any(|e| e == "next_run:fast:some"),
+            "fast reports a real next run during the quit",
         );
-        // Teardown: let the busy run end, so no service thread is left blocked.
-        busy_probe.open();
+        assert!(!rig.seen("stopping:fast"), "fast's band has not begun");
+        assert!(!slow_probe.stop().is_cancelled(), "the slow run is not cut");
+
+        slow_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(log_index(&log, "slow: run end") < log_index(&log, "slow: cleanup"));
+        assert!(rig.index("paused:slow:true") < rig.index("stopping:fast"));
+        assert_eq!(rig.count("paused:fast:true"), 1);
+    }
+
+    #[test]
+    fn a_detached_keeper_stops_after_every_bucket_and_the_drain_is_graceful() {
+        // `brain` keeps a bot alive outside afkd and has no run time — which alone would
+        // put it in the slowest band. It stops last, after every band, whatever its time.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (brain, _) = quit_probe_service("brain", &log, Drive::Idle);
+        let (slow, slow_probe) =
+            quit_probe_service("slow", &log, Drive::Busy(Arc::clone(&active_runs)));
+        let (fast, _) = quit_probe_service("fast", &log, Drive::Idle);
+        let times = FixedTimes::new(&[("slow", HOURS_3), ("fast", MINUTE_1)]);
+        let (rig, run) = QuitRig::spawn(
+            vec![brain, slow, fast],
+            &QuitRecorder::new(),
+            &active_runs,
+            times,
+            MockProcessGroups::new().with_detached("brain"),
+        );
+        wait_flag(&slow_probe.entered, "slow entered");
+        wait_for(&rig.events, "armed:brain");
+        wait_for(&rig.events, "armed:fast");
+
+        rig.signals.release();
+        wait_for(&rig.events, "stopping:slow");
+        assert!(!rig.seen("stopping:brain"), "the keeper stays up");
+        assert_eq!(log_count(&log, "brain: cleanup"), 0);
+
+        slow_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!rig.groups.killed());
+        assert!(rig.index("paused:fast:true") < rig.index("stopping:brain"));
+        assert!(log_index(&log, "fast: cleanup") < log_index(&log, "brain: cleanup"));
+        assert_eq!(
+            rig.notes(),
+            [
+                "quit: stopping over 2h - slow",
+                "quit: stopping under 5m - fast",
+                "quit: stopping last (keeps a detached process) - brain",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_control_to_a_later_bucket_is_served_during_the_quit() {
+        // A service whose band has not been reached takes controls as usual: a `run`
+        // runs it, a `stop` stops it, and a `start` re-arms it — after which its band
+        // stops it like any other.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (slow, slow_probe) =
+            quit_probe_service("slow", &log, Drive::Busy(Arc::clone(&active_runs)));
+        let (fast, _) = quit_probe_service("fast", &log, Drive::Idle);
+        let times = FixedTimes::new(&[("slow", HOURS_3), ("fast", MINUTE_1)]);
+        let (rig, run) = QuitRig::spawn(
+            vec![slow, fast],
+            &QuitRecorder::new(),
+            &active_runs,
+            times,
+            MockProcessGroups::new(),
+        );
+        wait_flag(&slow_probe.entered, "slow entered");
+        wait_for(&rig.events, "armed:fast");
+        rig.signals.release();
+        wait_for(&rig.events, "stopping:slow");
+
+        assert_eq!(
+            rig.ask(ServiceControl::Run {
+                name: "fast".into()
+            }),
+            LifecycleOutcome::Completed,
+        );
+        let deadline = std::time::Instant::now() + FLAG_DEADLINE;
+        while log_count(&log, "fast: run") == 0 {
+            assert!(std::time::Instant::now() < deadline, "fast never ran");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+
+        assert_eq!(
+            rig.ask(ServiceControl::Stop("fast".into())),
+            LifecycleOutcome::Completed,
+        );
+        assert_eq!(log_count(&log, "fast: cleanup"), 1);
+        assert_eq!(
+            rig.ask(ServiceControl::Start {
+                name: "fast".into(),
+                recipe: None,
+            }),
+            LifecycleOutcome::Completed,
+        );
+        wait_for(&rig.events, "paused:fast:false");
+        assert!(rig.notes().iter().all(|n| !n.starts_with("quit: refused")));
+
+        slow_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(log_count(&log, "fast: init"), 2, "the start re-armed fast");
+        assert_eq!(
+            log_count(&log, "fast: cleanup"),
+            2,
+            "and its band stopped it"
+        );
+        let band_stop = rig
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .rposition(|e| e == "stopping:fast");
+        assert!(Some(rig.index("paused:slow:true")) < band_stop);
+    }
+
+    #[test]
+    fn a_restart_start_or_run_of_a_stopping_service_is_refused() {
+        // `slow`'s band is stopping it: nothing may start work in it again. Each refusal
+        // is answered — never dropped — so the caller sees why.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (slow, slow_probe) =
+            quit_probe_service("slow", &log, Drive::Busy(Arc::clone(&active_runs)));
+        let (fast, _) = quit_probe_service("fast", &log, Drive::Idle);
+        let times = FixedTimes::new(&[("slow", HOURS_3), ("fast", MINUTE_1)]);
+        let (rig, run) = QuitRig::spawn(
+            vec![slow, fast],
+            &QuitRecorder::new(),
+            &active_runs,
+            times,
+            MockProcessGroups::new(),
+        );
+        wait_flag(&slow_probe.entered, "slow entered");
+        rig.signals.release();
+        wait_for(&rig.events, "stopping:slow");
+
+        for command in [
+            ServiceControl::Start {
+                name: "slow".into(),
+                recipe: None,
+            },
+            ServiceControl::Run {
+                name: "slow".into(),
+            },
+            ServiceControl::Restart {
+                name: "slow".into(),
+            },
+            ServiceControl::Insert(Box::new(service("added", vec![Tick::UntilStop]))),
+        ] {
+            let label = format!("{command:?}");
+            assert_eq!(rig.ask(command), LifecycleOutcome::Refused, "{label}");
+        }
+        // With no ack to answer, the refusal lands on the target's own log and the
+        // daemon log.
+        rig.sender.send(ServiceControl::Run {
+            name: "slow".into(),
+        });
+        let deadline = std::time::Instant::now() + FLAG_DEADLINE;
+        while !rig
+            .notes()
+            .iter()
+            .any(|n| n == "quit: refused run slow: the daemon is shutting down")
+            || rig
+                .notes()
+                .iter()
+                .filter(|n| n.starts_with("quit: refused run slow"))
+                .count()
+                < 2
+        {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "notes {:?}",
+                rig.notes()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            slow_probe.sink_lines(),
+            ["[slow] refused run: the daemon is shutting down"],
+        );
+        assert!(rig
+            .notes()
+            .iter()
+            .any(|n| n == "quit: refused insert added: the daemon is shutting down"));
+
+        slow_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!rig.seen("paused:slow:false"), "nothing re-armed slow");
+        assert_eq!(log_count(&log, "slow: init"), 1);
+        assert_eq!(log_count(&log, "slow: run"), 1, "no forced run started");
+        assert_eq!(log_count(&log, "slow: cleanup"), 1);
+    }
+
+    #[test]
+    fn a_start_or_run_of_a_service_its_bucket_already_stopped_is_refused() {
+        // `long` (3h, idle) is the first band and settles `stopped` while `mid` (45m) is
+        // still finishing a run in the next. A finished band is neither "not reached yet"
+        // nor "the quit is over": a start, run or restart of `long` is refused, not served
+        // and not dropped.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (long, long_probe) = quit_probe_service("long", &log, Drive::Idle);
+        let (mid, mid_probe) =
+            quit_probe_service("mid", &log, Drive::Busy(Arc::clone(&active_runs)));
+        let times = FixedTimes::new(&[("long", HOURS_3), ("mid", MINUTES_45)]);
+        let (rig, run) = QuitRig::spawn(
+            vec![long, mid],
+            &QuitRecorder::new(),
+            &active_runs,
+            times,
+            MockProcessGroups::new(),
+        );
+        wait_flag(&mid_probe.entered, "mid entered");
+        wait_for(&rig.events, "armed:long");
+        rig.signals.release();
+        wait_for(&rig.events, "paused:long:true");
+        wait_for(&rig.events, "stopping:mid");
+
+        for command in [
+            ServiceControl::Start {
+                name: "long".into(),
+                recipe: None,
+            },
+            ServiceControl::Run {
+                name: "long".into(),
+            },
+            ServiceControl::Restart {
+                name: "long".into(),
+            },
+        ] {
+            let label = format!("{command:?}");
+            assert_eq!(rig.ask(command), LifecycleOutcome::Refused, "{label}");
+        }
+        rig.sender.send(ServiceControl::Run {
+            name: "long".into(),
+        });
+        let deadline = std::time::Instant::now() + FLAG_DEADLINE;
+        while long_probe.sink_lines().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no refusal on long's log"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(
+            long_probe.sink_lines(),
+            ["[long] refused run: the daemon is shutting down"],
+        );
+        assert!(rig
+            .notes()
+            .iter()
+            .any(|n| n == "quit: refused run long: the daemon is shutting down"));
+
+        mid_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!rig.seen("paused:long:false"), "nothing re-armed long");
+        assert_eq!(log_count(&log, "long: init"), 1);
+        assert_eq!(log_count(&log, "long: cleanup"), 1);
+        assert_eq!(log_count(&log, "long: run"), 0);
+    }
+
+    #[test]
+    fn a_second_interrupt_forces_at_any_point() {
+        // A second OS interrupt is the force quit whichever stage the quit is in: while
+        // the first band stops, and while the final, detached-keeper stage does.
+        for keeper_stage in [false, true] {
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let active_runs = ActiveRuns::new();
+            let (busy, busy_probe) =
+                quit_probe_service("busy", &log, Drive::Busy(Arc::clone(&active_runs)));
+            let (other, _) = quit_probe_service("other", &log, Drive::Idle);
+            // First case: `busy` is the slow band. Second: `busy` keeps a detached process,
+            // so it is the last stage, reached once `other` has stopped.
+            let (times, groups) = if keeper_stage {
+                (
+                    FixedTimes::new(&[("other", HOURS_3)]),
+                    MockProcessGroups::new().with_detached("busy"),
+                )
+            } else {
+                (
+                    FixedTimes::new(&[("busy", HOURS_3), ("other", MINUTE_1)]),
+                    MockProcessGroups::new(),
+                )
+            };
+            let (rig, run) = QuitRig::spawn(
+                vec![busy, other],
+                &QuitRecorder::new(),
+                &active_runs,
+                times,
+                groups,
+            );
+            wait_flag(&busy_probe.entered, "busy entered");
+            wait_for(&rig.events, "armed:other");
+            rig.signals.release();
+            wait_for(&rig.events, "stopping:busy");
+            assert_eq!(rig.seen("paused:other:true"), keeper_stage);
+
+            rig.signals.release();
+            assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Forced);
+            assert!(
+                rig.groups.killed(),
+                "a second interrupt still forces kill_all"
+            );
+            // Teardown: let the gated run end, so no service thread is left blocked.
+            busy_probe.open();
+        }
+    }
+
+    #[test]
+    fn a_second_quit_request_changes_nothing() {
+        // A second graceful request — another `daemon.quit()`, a second self-update, the
+        // nightly update — mid-quit is not a force: the order and the outcome hold.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let (slow, slow_probe) =
+            quit_probe_service("slow", &log, Drive::Busy(Arc::clone(&active_runs)));
+        let (fast, _) = quit_probe_service("fast", &log, Drive::Idle);
+        let times = FixedTimes::new(&[("slow", HOURS_3), ("fast", MINUTE_1)]);
+        let (rig, run) = QuitRig::spawn(
+            vec![slow, fast],
+            &QuitRecorder::new(),
+            &active_runs,
+            times,
+            MockProcessGroups::new(),
+        );
+        wait_flag(&slow_probe.entered, "slow entered");
+        wait_for(&rig.events, "armed:fast");
+        rig.signals.request();
+        wait_for(&rig.events, "stopping:slow");
+
+        rig.signals.request();
+        // The forwarder reading a third time means it has posted the second request; a
+        // control sent now queues behind it, so its answer proves the drain handled the
+        // request — and was still serving `fast`'s band — first.
+        rig.signals.await_reads(3);
+        assert_eq!(
+            rig.ask(ServiceControl::Run {
+                name: "fast".into()
+            }),
+            LifecycleOutcome::Completed,
+        );
+        assert!(!rig.groups.killed());
+        assert!(!rig.seen("stopping:fast"));
+
+        slow_probe.open();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!rig.groups.killed(), "a second request never kills");
+        assert!(rig.index("paused:slow:true") < rig.index("stopping:fast"));
+    }
+
+    #[test]
+    fn a_quit_with_nothing_in_flight_stops_every_bucket_promptly() {
+        // Nothing in flight: every band stops at once, one after another, and the keeper
+        // last — the quit still ends promptly.
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let active_runs = ActiveRuns::new();
+        let names = ["slow", "medium", "fast", "brain"];
+        let services = names
+            .iter()
+            .map(|name| quit_probe_service(name, &log, Drive::Idle).0)
+            .collect();
+        let times = FixedTimes::new(&[
+            ("slow", HOURS_3),
+            ("medium", MINUTES_45),
+            ("fast", MINUTE_1),
+            ("brain", MINUTE_1),
+        ]);
+        let (rig, run) = QuitRig::spawn(
+            services,
+            &QuitRecorder::new(),
+            &active_runs,
+            times,
+            MockProcessGroups::new().with_detached("brain"),
+        );
+        for name in names {
+            wait_for(&rig.events, &format!("armed:{name}"));
+        }
+
+        rig.signals.release();
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert!(!rig.groups.killed());
+        for name in names {
+            assert_eq!(log_count(&log, &format!("{name}: cleanup")), 1, "{name}");
+            assert_eq!(rig.count(&format!("paused:{name}:true")), 1, "{name}");
+        }
+        assert_eq!(
+            rig.notes(),
+            [
+                "quit: stopping over 2h - slow",
+                "quit: stopping 30m to 2h - medium",
+                "quit: stopping under 5m - fast",
+                "quit: stopping last (keeps a detached process) - brain",
+            ],
+        );
     }
 
     #[test]
@@ -6004,6 +6657,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -6087,6 +6741,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -6154,6 +6809,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -6249,6 +6905,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -6425,6 +7082,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -6647,6 +7305,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // Arm 1 runs once (gated), then parks; every later re-arm has an exhausted
             // script and simply parks on `UntilStop` (no run), so only arm 1 gates.
@@ -6805,6 +7464,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             clock: Arc::new(FakeClock::new(vec![Tick::Elapsed, Tick::UntilStop])),
             runner: Arc::new(runner),
@@ -7097,6 +7757,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(NoneTrigger::new(base())),
             runner: Arc::new(RecordingRunner::new()),
             clock: Arc::new(FakeClock::new(vec![Tick::Interrupted])),
@@ -7629,6 +8290,31 @@ mod tests {
         ));
     }
 
+    /// Run [`drain_or_force`] over a hand-built table, with no reporter, no run times
+    /// (one band) and nothing listening to its daemon-log lines.
+    fn drain_table(
+        rx: &mpsc::Receiver<Event>,
+        tx: &mpsc::Sender<Event>,
+        services: &mut HashMap<String, Service>,
+        groups: &dyn ProcessGroups,
+        due: Option<&dyn DueJournal>,
+    ) -> Shutdown {
+        let reporter: Arc<dyn Reporter> = Arc::new(NoopReporter);
+        let (control, _inbox) = control_channel();
+        drain_or_force(
+            rx,
+            tx,
+            services,
+            &reporter,
+            &control,
+            groups,
+            &ActiveRuns::new(),
+            &NoRunTimes,
+            &|_| {},
+            due,
+        )
+    }
+
     #[test]
     fn a_stop_that_settles_inside_the_drain_still_forgets_the_due_record() {
         // The stop is dispatched, then the daemon quits before its join lands — so the
@@ -7655,14 +8341,7 @@ mod tests {
         // it, waits for that joiner's `Event::Stopped`, and settles it.
         let groups = MockProcessGroups::new();
         assert_eq!(
-            drain_or_force(
-                &rx,
-                &tx,
-                &mut run.services,
-                &groups,
-                &ActiveRuns::new(),
-                Some(due.as_ref())
-            ),
+            drain_table(&rx, &tx, &mut run.services, &groups, Some(due.as_ref())),
             Shutdown::Graceful
         );
 
@@ -7771,14 +8450,7 @@ mod tests {
         });
 
         let groups = MockProcessGroups::new();
-        let outcome = drain_or_force(
-            &rx,
-            &tx,
-            &mut run.services,
-            &groups,
-            &ActiveRuns::new(),
-            Some(due.as_ref()),
-        );
+        let outcome = drain_table(&rx, &tx, &mut run.services, &groups, Some(due.as_ref()));
         assert!(
             releaser.join().expect("the releaser must not panic"),
             "the drain must flip the in-flight run's own token",
@@ -8321,6 +8993,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(FaultingTrigger::new(DRIVE_FAULT, faults)),
             runner: Arc::new(runner),
             clock: Arc::new(FakeClock::new(Vec::new())),
@@ -8417,6 +9090,7 @@ mod tests {
             name: "docs".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(trigger),
             runner: Arc::clone(&runner) as Arc<dyn StepsRunner + Send + Sync>,
             clock: Arc::new(FakeClock::new(Vec::new())),
@@ -8947,7 +9621,7 @@ mod tests {
 
         let groups = MockProcessGroups::new();
         assert_eq!(
-            drain_or_force(&rx, &tx, &mut services, &groups, &ActiveRuns::new(), None),
+            drain_table(&rx, &tx, &mut services, &groups, None),
             Shutdown::Graceful
         );
 
@@ -9375,6 +10049,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner,
             // One run, then park until this service's stop.
@@ -9486,6 +10161,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner: Arc::new(SelfStoppingRunner),
             // Park in the drive until the self-sent Stop flips this loop's token.
@@ -9973,24 +10649,38 @@ mod tests {
     }
 
     #[test]
-    fn a_control_dropped_by_the_drain_resolves_undelivered() {
-        // Obligation 5: the drain's ignore-other-controls arm **drops** the request, whose
-        // `AckSender::drop` releases the waiter as `Undelivered` rather than hanging it.
-        // This is why a `cleanup` body issuing `afkd_stop x { wait true }` during a drain
-        // proceeds instead of wedging it.
+    fn controls_after_every_bucket_has_stopped_are_dropped() {
+        // Obligation 5 under ADR-0026 (2026-10-07): once every stage of the quit has begun
+        // and settled, the drain lingers only on stops adopted at the quit, and a control
+        // then is **dropped**, whose `AckSender::drop` releases the waiter as `Undelivered`
+        // rather than hanging it. This is why a `cleanup` body issuing
+        // `afkd_stop x { wait true }` at the end of a quit proceeds instead of wedging it.
         let stop = StopToken::new();
         let runner = GatedRunner::new();
         let entered = runner.entered_signal();
         let gate = runner.gate();
-        let (sender, events, signals, run) = spawn_run(vec![gated_service("svc", runner)]);
+        let (sender, events, signals, run) = spawn_run(vec![
+            gated_service("svc", runner),
+            service("idle", vec![Tick::UntilStop]),
+        ]);
         wait_flag(&entered, "entered");
 
-        // Enter the drain — the gated run keeps it from completing — then send a control
-        // the drain will ignore. `draining` is announced after the first interrupt has left
-        // the running loop, so a control sent after it can only meet the drain.
+        // A control `Stop` before the quit: `svc` is `Stopping`, its gated run in flight,
+        // and the quit adopts it in no stage. The quit's one stage holds `idle` alone.
+        sender.send(ServiceControl::Stop("svc".into()));
+        wait_for(&events, "stopping:svc");
         signals.release();
-        wait_for(&events, "draining");
-        let ignored = pending(
+        wait_for(&events, "paused:idle:true");
+        assert!(
+            !events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| e == "paused:svc:true"),
+            "the adopted stop is still in flight",
+        );
+
+        let dropped = pending(
             &sender,
             ServiceControl::Start {
                 name: "svc".into(),
@@ -9998,10 +10688,20 @@ mod tests {
             },
             &stop,
         );
-        assert_eq!(settle(ignored, &stop), LifecycleOutcome::Undelivered);
+        assert_eq!(settle(dropped, &stop), LifecycleOutcome::Undelivered);
 
         set_flag(&gate);
-        assert_eq!(run.join().unwrap(), Shutdown::Graceful);
+        assert_eq!(join_within(run, RUN_DEADLINE), Shutdown::Graceful);
+        assert_eq!(
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "paused:svc:false")
+                .count(),
+            0,
+            "the dropped start never re-armed svc",
+        );
     }
 
     #[test]
@@ -10458,6 +11158,7 @@ mod tests {
             name: "svc".to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             // A cooperative drive: the flipped stop ends it on the next tick (no wedge).
             clock: Arc::new(FakeClock::new(vec![Tick::UntilStop])),
@@ -10989,6 +11690,7 @@ mod tests {
             name: name.to_string(),
             autostart: true,
             stop_on_error: false,
+            keeps_runs: true,
             trigger: Arc::new(IntervalTrigger::with_default_interval(base())),
             runner,
             clock: Arc::new(FakeClock::new(ticks)),

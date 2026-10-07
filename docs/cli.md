@@ -103,9 +103,13 @@ Each `$` line narrates as `run_cmd:` and each `<-` send as `run_agent:`, naming 
 agent and the prompt's first words.
 
 An interrupt (`Ctrl-C`, or `SIGTERM` under a service manager) begins a graceful
-drain: in-flight work finishes, then every service runs its `on_stop` and the process
-exits `0`. A **second** interrupt
-forces the quit instead and exits `130`. `SIGHUP` hot-reloads the config in place.
+quit: the services stop in bands by their typical run time, slowest first, each band
+stopped the way `afkd stop` stops one service and waited for before the next, so a
+service in a later band keeps working until its band is reached and no run in flight is
+cut. A service that keeps a detached process alive stops last, then the process exits
+`0`. Each band is named on stderr as it begins (`quit: stopping 30m to 2h - …`). A
+**second** interrupt forces the quit instead and exits `130`. `SIGHUP` hot-reloads the
+config in place.
 
 This is the only mode that writes: the run lock, the control socket, the daemon
 log, and one directory per run.
@@ -406,6 +410,15 @@ Repeating a verb is safe: stopping a stopped service, or starting a running one,
 says so and exits `0`, the way any service manager behaves. A verb the daemon
 considered and declined names the state it declined from, and exits `1`.
 
+A daemon that is quitting still serves `stop`, and serves `start`, `run` and
+`restart` for a service whose band of the quit has not been reached. A `start`, `run`
+or `restart` of a service the quit has stopped or is stopping is refused, and the verb
+exits `1` naming the shutdown:
+
+```text
+afkd start: The daemon is shutting down
+```
+
 ### `afkd start SERVICE` — re-arm a stopped service
 
 Reports `armed` only once the service's `on_start` has actually **succeeded** —
@@ -522,8 +535,8 @@ afkd reload || { echo "config did not load; the old one is still running" >&2; e
 ```
 
 A reload that changes nothing is not a failure — it exits `0` and says so
-(`Config reloaded · no changes`). A daemon that is draining refuses the reload
-and the verb exits `1` naming the shutdown, as it does for every other verb.
+(`Config reloaded · no changes`). A daemon that is quitting refuses the reload
+and the verb exits `1` naming the shutdown: the restart reads the config anyway.
 
 Reloading is otherwise unchanged: added services arrive **parked** (a `start`
 arms them), a changed running service keeps its old recipe until it is restarted,
@@ -590,8 +603,9 @@ is what the next read returns.
 
 Every other outcome is a one-line reason on stderr at exit `1`: a lane no service is
 on, a daemon whose services name no lane at all, a lane the daemon does not have
-(which is refused, never created), a daemon that is draining, and one that could not
-be reached. A number that is not a whole number from 0 to 32 is a usage error at exit
+(which is refused, never created), and a daemon that could not be reached. A daemon
+that is quitting still takes the number: its lanes keep running work until their
+services' band of the quit is reached. A number that is not a whole number from 0 to 32 is a usage error at exit
 `2`, refused before anything dials — the daemon would otherwise clamp it and hand
 back a capacity nobody asked for:
 

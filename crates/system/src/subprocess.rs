@@ -316,6 +316,11 @@ struct Group {
 /// (ADR-0011 §6/§7).
 pub struct ChildProcessGroups {
     groups: Mutex<Vec<Group>>,
+    /// The groups launched **detached** (ADR-0040), each under the service whose body
+    /// launched it — what [`ProcessGroups::keeps_detached_alive`] answers from. A
+    /// detached child is never reaped by afkd, so an entry stays until a probe finds its
+    /// group gone and prunes it.
+    detached: Mutex<Vec<(String, Pid)>>,
     /// The platform-selected confinement backend consulted at the chokepoint
     /// ([`ChildProcessGroups::spawn_in_group`]). Per spawn the chokepoint
     /// **composes** the run's [`SandboxStack`] into a `ResolvedPolicy`
@@ -332,6 +337,7 @@ impl Default for ChildProcessGroups {
     fn default() -> Self {
         Self {
             groups: Mutex::new(Vec::new()),
+            detached: Mutex::new(Vec::new()),
             confiner: None,
         }
     }
@@ -374,6 +380,12 @@ impl ChildProcessGroups {
             token: token.to_string(),
             pgid,
         });
+    }
+
+    /// Record that `service` launched the group `pgid` detached (ADR-0040): a process it
+    /// keeps alive outside afkd, such as a bot, which a graceful quit stops last.
+    pub fn mark_detached(&self, service: &str, pgid: Pid) {
+        lock(&self.detached).push((service.to_string(), pgid));
     }
 
     /// Forget a group once its child has been reaped.
@@ -645,6 +657,15 @@ impl ProcessGroups for ChildProcessGroups {
             // simply errors and is ignored.
             let _ = killpg(group.pgid, Signal::SIGKILL);
         }
+    }
+
+    /// Whether a group `service` launched detached is still alive — probed with
+    /// signal 0, as the escalation ladder probes, so `EPERM` reads as alive. A group
+    /// found gone is pruned on the way.
+    fn keeps_detached_alive(&self, service: &str) -> bool {
+        let mut detached = lock(&self.detached);
+        detached.retain(|(_, pgid)| group_present(*pgid));
+        detached.iter().any(|(owner, _)| owner == service)
     }
 }
 
@@ -1332,6 +1353,39 @@ mod tests {
             RealOps(pgid).wait_until_gone(GRACES[0]),
             "the whole process group/tree must be gone after kill_all"
         );
+    }
+
+    /// The quit's "goes last" probe (ADR-0026, 2026-10-07): a group a service launched
+    /// detached keeps that service alive-outside-afkd while it lives, for that service
+    /// alone, and stops counting once it is gone.
+    #[test]
+    fn keeps_detached_alive_tracks_a_live_detached_group() {
+        let process_groups = ChildProcessGroups::new();
+        let spec = SpawnSpec::new("sleep")
+            .arg("30")
+            .stdio(SpawnStdio::PipedCapture);
+        let (mut child, pgid) = process_groups
+            .spawn_in_group("run-bot", &spec, &SandboxStack::default())
+            .expect("spawn sleep");
+        assert!(
+            !process_groups.keeps_detached_alive("butler::brain"),
+            "not marked yet"
+        );
+        process_groups.mark_detached("butler::brain", pgid);
+        assert!(process_groups.keeps_detached_alive("butler::brain"));
+        assert!(
+            !process_groups.keeps_detached_alive("butler::brain.1"),
+            "another service keeps nothing alive",
+        );
+
+        let _ = killpg(pgid, Signal::SIGKILL);
+        let _ = child.wait();
+        process_groups.deregister(pgid);
+        assert!(
+            !process_groups.keeps_detached_alive("butler::brain"),
+            "a dead group keeps nothing alive",
+        );
+        assert!(lock(&process_groups.detached).is_empty(), "and is pruned");
     }
 
     #[test]

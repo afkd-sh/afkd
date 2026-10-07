@@ -1103,8 +1103,8 @@ impl Reporter for Autoscale {
         self.inner.quit_requested(service);
     }
 
-    fn reload_requested(&self, service: &str) {
-        self.inner.reload_requested(service);
+    fn reload_requested(&self, service: &str) -> Result<(), String> {
+        self.inner.reload_requested(service)
     }
 
     fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
@@ -1155,6 +1155,7 @@ mod tests {
     use std::sync::mpsc::Receiver;
 
     use afkd_engine::control::{control_channel, ControlRequest, ControlScope};
+    use afkd_engine::interrupt::Interrupt;
     use afkd_engine::report::NoopReporter;
     use afkd_system::SignalListener;
 
@@ -3449,7 +3450,7 @@ mod tests {
             "the drop is narrated: {log}",
         );
 
-        run.inbox.raise();
+        run.inbox.raise(Interrupt::Signal);
         let _ = run.handle.join();
     }
 
@@ -3626,7 +3627,7 @@ mod tests {
 
         release(&hold);
         drain_to_eof(ready_end);
-        run.inbox.raise();
+        run.inbox.raise(Interrupt::Signal);
         let _ = run.handle.join();
     }
 
@@ -3816,7 +3817,7 @@ mod tests {
                 .contains("service bosse.1: dropped (pool retired)")
         });
 
-        run.inbox.raise();
+        run.inbox.raise(Interrupt::Signal);
         let _ = run.handle.join();
     }
 
@@ -3980,7 +3981,7 @@ mod tests {
             );
         }
 
-        run.inbox.raise();
+        run.inbox.raise(Interrupt::Signal);
         let _ = run.handle.join();
     }
 
@@ -4076,7 +4077,7 @@ mod tests {
 
         // The drain cuts the lane wait rather than waiting on it: the waiter is dropped
         // within one `STOP_POLL` slice and the run simply never starts.
-        run.inbox.raise();
+        run.inbox.raise(Interrupt::Signal);
         let _ = run.handle.join();
     }
 

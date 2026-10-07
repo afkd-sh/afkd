@@ -553,9 +553,9 @@ mod tests {
     #[test]
     fn a_quitting_legend_keeps_every_live_row() {
         // A drain can be held for an hour by one wedged service, so the `?` overlay stays the
-        // full list legend throughout — it drops only the rows the input side refuses
-        // (`top_command`'s start/stop/trigger/restart/reload), and keeps everything the
-        // operator can still press while they wait.
+        // full list legend throughout — it drops only the row the input side refuses
+        // (`top_command`'s reload), and keeps everything the operator can still press while
+        // they wait: a quit serves the service verbs per service (ADR-0026, 2026-10-07).
         let quitting = joined_grouped_with(&ViewMode::List, stock().quitting(true));
         for live in [
             "Move selection",
@@ -570,24 +570,20 @@ mod tests {
             "Clear filter",
             "Quit",
             "Close help",
+            "Start service",
+            "Stop service",
+            "Run now",
+            "Restart service",
         ] {
             assert!(
                 quitting.contains(live),
                 "a still-pressable row stays advertised: {live:?}: {quitting}"
             );
         }
-        for gone in [
-            "Start service",
-            "Stop service",
-            "Run now",
-            "Restart service",
-            "Reload config",
-        ] {
-            assert!(
-                !quitting.contains(gone),
-                "a refused row is dropped: {gone:?}: {quitting}"
-            );
-        }
+        assert!(
+            !quitting.contains("Reload config"),
+            "the refused reload row is dropped: {quitting}"
+        );
         // The four sigil rows explain glyphs, not keys, so a drain leaves them alone — whole,
         // clause included: the 🕸️ note names the *operation* that adopts the staged recipe, so
         // there is no promised keystroke for the drain's refusal to falsify.

@@ -1482,10 +1482,11 @@ fn reload_refuses_a_surplus_positional() {
     assert_eq!(err, "afkd: refusing unrecognized input: other.afkd");
 }
 
-/// A **draining** daemon refuses `reload` like every other operator verb
-/// (it would otherwise kick off a reconcile against a supervisor that is winding down), and
-/// the client reports that refusal in the daemon's own words with exit 1 — not a timeout,
-/// and certainly not a success.
+/// A **draining** daemon refuses `reload` (it would otherwise kick off a
+/// reconcile against a supervisor that is winding down, and the restart reads the config
+/// anyway), and the client reports that refusal in the daemon's own words with exit 1 — not
+/// a timeout, and certainly not a success. A `start` of the service the quit is stopping is
+/// refused the same way, by the supervisor itself (ADR-0026's 2026-10-07 amendment).
 ///
 /// The escalation is open-coded rather than run through `force_quit`, which owns the first
 /// interrupt itself: here the first one has to land before the command is sent.
@@ -1528,6 +1529,15 @@ develop :: service(interval) {
         err, "afkd reload: The daemon is shutting down",
         "the daemon's own refusal text, prefixed as a statement about the invocation"
     );
+
+    let (code, out, err) = control(dir.path(), &["start", SVC]);
+    assert_eq!(
+        code,
+        Some(1),
+        "a refused start is a failure; stdout=\n{out}\nstderr=\n{err}"
+    );
+    assert_eq!(out, "", "a refusal says nothing on stdout");
+    assert_eq!(err, "afkd start: The daemon is shutting down");
 
     daemon.signal(libc::SIGINT);
     assert_eq!(

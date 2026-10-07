@@ -1399,7 +1399,7 @@ impl SignalSource for ScriptedSignals {
         loop {
             if *remaining > 0 {
                 *remaining -= 1;
-                return Interrupt;
+                return Interrupt::Signal;
             }
             self.waiters.bump();
             remaining = self.idle.wait(remaining).unwrap_or_else(|p| p.into_inner());
@@ -1414,12 +1414,21 @@ pub struct MockProcessGroups {
     kills: AtomicUsize,
     killed_groups: Mutex<Vec<String>>,
     terminated: Mutex<Vec<(String, Duration)>>,
+    /// The services [`ProcessGroups::keeps_detached_alive`] answers `true` for.
+    detached: HashSet<String>,
 }
 
 impl MockProcessGroups {
     /// A double that has not yet been asked to kill anything.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Answer [`ProcessGroups::keeps_detached_alive`] `true` for `service`: it keeps a
+    /// detached process alive, as a bot `on_start` does.
+    pub fn with_detached(mut self, service: &str) -> Self {
+        self.detached.insert(service.to_string());
+        self
     }
 
     /// Whether `kill_all` was called at least once.
@@ -1465,6 +1474,10 @@ impl ProcessGroups for MockProcessGroups {
 
     fn kill_all(&self) {
         self.kills.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn keeps_detached_alive(&self, service: &str) -> bool {
+        self.detached.contains(service)
     }
 }
 
@@ -1908,6 +1921,8 @@ pub struct RecordingReporter {
     record_stopping: bool,
     record_agent_finished: bool,
     record_next_run: bool,
+    /// The reason `reload_requested` refuses with, set by [`Self::refusing_reload`].
+    refuse_reload: Option<String>,
 }
 
 impl RecordingReporter {
@@ -1945,6 +1960,13 @@ impl RecordingReporter {
     /// every beat, which would flood every supervisor vector.
     pub fn recording_next_run(mut self) -> Self {
         self.record_next_run = true;
+        self
+    }
+
+    /// Refuse every `reload_requested` with `reason`, as a quitting daemon does; the
+    /// request is still recorded.
+    pub fn refusing_reload(mut self, reason: &str) -> Self {
+        self.refuse_reload = Some(reason.to_string());
         self
     }
 
@@ -2094,10 +2116,11 @@ impl Reporter for RecordingReporter {
         // it does not perturb the drain-spanning exact-match vectors.
         self.push(format!("quit_requested:{service}"));
     }
-    fn reload_requested(&self, service: &str) {
+    fn reload_requested(&self, service: &str) -> Result<(), String> {
         // Fires only on the `afkd_reload` step, never on a drain, so recording
         // it does not perturb the drain-spanning exact-match vectors.
         self.push(format!("reload_requested:{service}"));
+        self.refuse_reload.clone().map_or(Ok(()), Err)
     }
     fn queue_parallelism_requested(&self, service: &str, queue: &str, parallelism: usize) {
         // Fires only on the `afkd_queue` step, never on a drain, so recording it does
@@ -2290,7 +2313,7 @@ mod tests {
         // direct evidence the exhausted read blocks, where "had not finished yet" is
         // equally true of a thread that has not been scheduled.
         let signals = Arc::new(ScriptedSignals::new(1));
-        assert!(matches!(signals.next_interrupt(), Interrupt));
+        assert_eq!(signals.next_interrupt(), Interrupt::Signal);
         let s = Arc::clone(&signals);
         let waiter = std::thread::spawn(move || s.next_interrupt());
         signals.await_waiters(1);

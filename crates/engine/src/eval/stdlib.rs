@@ -20,7 +20,7 @@ use super::value::{shell_quote, CallError, CallResult, Session, Val};
 use super::{expected, spelled, Evaluator, Fault, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
-use crate::control::LifecycleOutcome;
+use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
 use crate::interp::{control_of, targets_self};
 use crate::signal::Signal;
 use crate::sync::lock;
@@ -346,18 +346,26 @@ impl Evaluator<'_, '_> {
             &ctx.with_node(id),
         );
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
-        let timed_out = outcome == Some(LifecycleOutcome::TimedOut);
-        let status = if timed_out {
+        // A bounded wait that ran out, or a quitting daemon refusing to start work
+        // (ADR-0026's 2026-10-07 amendment), is the caller's `daemon.Error`.
+        let error = match outcome {
+            Some(LifecycleOutcome::TimedOut) => Some(format!(
+                "timed out after {}",
+                spelled(timeout.unwrap_or_default())
+            )),
+            Some(LifecycleOutcome::Refused) => Some(QUIT_REFUSAL.to_string()),
+            _ => None,
+        };
+        let status = if error.is_some() {
             NodeStatus::Failed
         } else {
             NodeStatus::Ok
         };
         ctx.trace
             .closed(id, status, super::millis(elapsed), None, None, None, None);
-        if !timed_out {
+        let Some(error) = error else {
             return Ok(Val::Nil);
-        }
-        let error = format!("timed out after {}", spelled(timeout.unwrap_or_default()));
+        };
         let failure = format!("daemon.{verb} {name}: {error}");
         Ok(daemon_error(&name, failure, error))
     }

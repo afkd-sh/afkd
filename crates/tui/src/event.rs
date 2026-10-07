@@ -182,6 +182,18 @@ pub enum ServiceEvent {
         /// The service whose command no-op'd.
         service: String,
     },
+    /// A **quitting** daemon refused the command that minted one of the two edges above
+    /// (ADR-0026's 2026-10-07 amendment): that service's quit stage has begun, so it will
+    /// not start again before the restart. Like [`ControlNoOp`](Self::ControlNoOp) no
+    /// settle event is coming, so the card's optimistic edge is taken back — and the
+    /// daemon's reason is flashed, since the refusal is a decision, not a no-op. Driven by
+    /// a `control_refused` frame.
+    ControlRefused {
+        /// The service whose command was refused.
+        service: String,
+        /// The daemon's reason, to flash: `The daemon is shutting down`.
+        message: String,
+    },
     // --- reconcile group (ADR-0028): app-synthesized, never Reporter-transcribed,
     // never channel-carried; folded app-side via `DashboardModel::apply`. ---
     /// A new service from a reload (the reconcile "added" case): append a card seeded

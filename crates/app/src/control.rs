@@ -328,7 +328,9 @@ fn frame_names(frame: &Frame, service: &str) -> bool {
         Frame::Event(event) => event_service(event) == Some(service),
         Frame::Log(log) => log.service == service,
         Frame::Trace(trace) => trace.service == service,
-        Frame::Meta(Meta::ControlNoOp { service: named }) => named == service,
+        Frame::Meta(
+            Meta::ControlNoOp { service: named } | Meta::ControlRefused { service: named, .. },
+        ) => named == service,
         _ => false,
     }
 }
@@ -338,8 +340,14 @@ fn frame_names(frame: &Frame, service: &str) -> bool {
 /// backfill burst, and other services' events all flow on this same connection.
 fn classify(verb: ControlVerb, pre: &Pre, service: &str, frame: &Frame) -> Verdict {
     match frame {
-        // The daemon is draining: it refuses every operator verb with its own text.
+        // The daemon is draining: an older one refuses every operator verb with its own
+        // text, a current one only the verbs its quit will not serve — this service's quit
+        // stage has begun (ADR-0026's 2026-10-07 amendment).
         Frame::Meta(Meta::Error { message }) => Verdict::Done(draining_refusal(verb, message)),
+        Frame::Meta(Meta::ControlRefused {
+            service: named,
+            message,
+        }) if named == service => Verdict::Done(draining_refusal(verb, message)),
         // The daemon consciously did nothing. What that *means* is read off the snapshot,
         // never off the frame — which carries no verb and no reason, by design.
         Frame::Meta(Meta::ControlNoOp { service: named }) if named == service => Verdict::Done(
@@ -548,6 +556,16 @@ fn drive_family(
             // The daemon is draining: it refuses the whole invocation with its own text,
             // once — the refusal is about the daemon, not about any copy.
             Ok(Frame::Meta(Meta::Error { message })) => {
+                return Verdicts::Whole(draining_refusal(verb, &message))
+            }
+            // A quit refuses a family as one — its copies share one quit stage — so a
+            // refusal of any copy still waiting is the answer for the whole invocation,
+            // printed once (ADR-0026's 2026-10-07 amendment).
+            Ok(Frame::Meta(Meta::ControlRefused { service, message }))
+                if members
+                    .iter()
+                    .any(|m| m.report.is_none() && m.name == service) =>
+            {
                 return Verdicts::Whole(draining_refusal(verb, &message))
             }
             Ok(frame) => {
@@ -1131,6 +1149,34 @@ mod tests {
     }
 
     #[test]
+    fn a_quitting_daemons_refusal_of_this_service_is_what_the_verb_prints() {
+        // ADR-0026 (2026-10-07): a quit refuses a verb per service, answering the issuing
+        // client `Meta::ControlRefused`. The verb prints the daemon's sentence, as for the
+        // old blanket refusal; one naming another service is not this command's answer.
+        let refused = |service: &str| {
+            Frame::Meta(Meta::ControlRefused {
+                service: service.into(),
+                message: "The daemon is shutting down".into(),
+            })
+        };
+        assert_eq!(
+            resolved(ControlVerb::Run, &pre("stopping"), SVC, &refused(SVC)),
+            Some(Report::fail("afkd run: The daemon is shutting down"))
+        );
+        assert!(frame_names(&refused(SVC), SVC));
+        assert_eq!(
+            classify(
+                ControlVerb::Run,
+                &pre("stopping"),
+                SVC,
+                &refused("afkd::develop.1")
+            ),
+            Verdict::Ignore,
+        );
+        assert!(!frame_names(&refused("afkd::develop.1"), SVC));
+    }
+
+    #[test]
     fn the_admission_matrix_names_the_three_arms_that_announce_nothing() {
         // D6, cell by cell. The three `Drains` cells are exactly the supervisor arms that
         // report nothing until a drain (or a run in flight) ends: a stop **or a restart**
@@ -1629,6 +1675,39 @@ mod tests {
         assert!(
             started.elapsed() >= FAST_SETTLE,
             "the draining copy kept its full settle budget",
+        );
+    }
+
+    #[test]
+    fn a_quit_refusing_one_copy_refuses_the_invocation_once() {
+        // A quit decides a family by its one stage, so the first copy's refusal answers
+        // the whole `afkd start <family>`, printed once — and it is the line a single
+        // service prints, over the same frame.
+        let family = wide_family();
+        let refusal = Frame::Meta(Meta::ControlRefused {
+            service: family[1].clone(),
+            message: "The daemon is shutting down".into(),
+        });
+        let mut m = members(
+            ControlVerb::Start,
+            &[
+                (&family[0], "stopped"),
+                (&family[1], "stopped"),
+                (&family[2], "stopped"),
+            ],
+        );
+        let (_tx, rx) = channel(vec![refusal.clone()]);
+        let verdicts = drive_family(ControlVerb::Start, &mut m, &rx, FAST_ACCEPT, FAST_SETTLE);
+        assert_eq!(
+            verdicts,
+            Verdicts::Whole(Report::fail("afkd start: The daemon is shutting down")),
+        );
+        let Verdicts::Whole(whole) = verdicts else {
+            unreachable!("a whole-command verdict")
+        };
+        assert_eq!(
+            Verdict::Done(whole),
+            classify(ControlVerb::Start, &pre("stopped"), &family[1], &refusal),
         );
     }
 

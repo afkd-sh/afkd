@@ -790,18 +790,17 @@ fn queue_over_a_gated_endpoint_with_no_password_exits_one_naming_it() {
 
 // --- A draining daemon, and an unreachable one --------------------------------------
 
-/// A **draining** daemon refuses the set like every other operator verb, in its own words, at
-/// exit 1 — and the lane is where it was.
+/// A **draining** daemon still takes the set (ADR-0026's 2026-10-07 amendment): a quit stops
+/// services band by band, and a lane whose services' band has not been reached still runs
+/// work — brownout narrows `shared.develop` mid-quit — so the width moves, at exit 0.
 ///
-/// The unmoved half is a real read-back rather than an inference: with the daemon still
-/// draining, a second `afkd queue <lane>` reads the pre-drain width. That read is available
-/// precisely because the read forms send no command frame — the drain guard is an arm of the
-/// inbound-command match and never sees them — while `attach` itself works mid-drain, and the
-/// snapshot's widths are stamped off the **live** registry.
+/// The moved half is a real read-back rather than an inference: with the daemon still
+/// draining, a second `afkd queue <lane>` reads the new width off the **live** registry the
+/// snapshot's widths are stamped from, while `attach` itself works mid-drain.
 ///
 /// The escalation is open-coded: the first interrupt has to land before the command is sent.
 #[test]
-fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
+fn queue_at_a_draining_daemon_is_served_and_moves_the_lane() {
     let (dir, daemon) = wedged_daemon_with(&[("lun", holder("    $ sleep 45\n")), ("ops", ops(1))]);
     assert!(
         wait_for_log(dir.path(), "loaded:"),
@@ -824,19 +823,15 @@ fn queue_at_a_draining_daemon_is_refused_and_moves_no_lane() {
     let (code, out, err) = afkd(dir.path(), &["queue", LANE, "3"]);
     assert_eq!(
         code,
-        Some(1),
-        "a refused set is a failure; stdout=\n{out}\nstderr=\n{err}"
+        Some(0),
+        "a set mid-quit is served; stdout=\n{out}\nstderr=\n{err}"
     );
-    assert_eq!(out, "", "a refusal says nothing on stdout");
-    assert_eq!(
-        err, "afkd queue: The daemon is shutting down",
-        "the daemon's own refusal text, prefixed as a statement about the invocation"
-    );
+    assert_eq!(out, format!("{LANE}: parallelism 3"));
 
-    // …and the lane really did not move, read back off the still-draining daemon.
+    // …and the lane really moved, read back off the still-draining daemon.
     let (code, out, err) = afkd(dir.path(), &["queue", LANE]);
     assert_eq!(code, Some(0), "a read works mid-drain; stderr=\n{err}");
-    assert_eq!(out, "1", "the refused set moved the lane anyway");
+    assert_eq!(out, "3", "the served set moved the lane");
 
     daemon.signal(libc::SIGINT);
     assert_eq!(

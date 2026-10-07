@@ -2563,7 +2563,7 @@ pub(crate) fn format_elapsed(d: std::time::Duration) -> String {
 /// (`Quitting <elapsed> (n busy)`), and a wedged service can hold one for an hour — so the
 /// footer keeps its normal contextual legend rather than spending the whole line
 /// duplicating the header. What it drops is exactly the hints the input side refuses
-/// (`keys::REFUSED_WHILE_QUITTING`: start/stop/force-stop/trigger/restart/reload), and it
+/// (`keys::REFUSED_WHILE_QUITTING`: reload — the verbs a quit serves per service stay), and it
 /// drops them *through* `keys` — a refused action reads as unbound — so no branch below
 /// needs to know about the drain and none can advertise a dead key.
 ///
@@ -5745,9 +5745,10 @@ mod tests {
 
     #[test]
     fn the_lens_survives_the_drain_and_keeps_what_has_not_settled() {
-        // The drain refuses the operator verbs, never a view toggle — so a quitting
-        // board still advertises `b busy ○` while `s`/`x`/`t`/`r` are gone, and lensing it
-        // shows exactly the services that have not yet settled `Stopped`. The badges are the
+        // The drain never swallows a view toggle — so a quitting board still advertises
+        // `b busy ○` beside the service verbs a quit serves per service (ADR-0026,
+        // 2026-10-07), and lensing it shows exactly the services that have not yet settled
+        // `Stopped`. The badges are the
         // ones the engine really produces mid-drain: `Stopping` until each thread joins, then
         // `Stopped` (`service_paused(true)`), with a `Crashed` alarm riding along.
         let mut m = crate::model::testkit::ambiguous_leaves();
@@ -5771,11 +5772,10 @@ mod tests {
             "the drain does not swallow the lens: {:?}",
             v.footer_text()
         );
-        for refused in ["s start", "x stop", "t run now", "r restart"] {
-            assert_eq!(
-                v.footer_cell(refused),
-                None,
-                "{refused:?} is refused while draining: {:?}",
+        for kept in ["s start", "t run now", "r restart"] {
+            assert!(
+                v.footer_cell(kept).is_some(),
+                "{kept:?} is still advertised while draining: {:?}",
                 v.footer_text()
             );
         }
@@ -8739,9 +8739,9 @@ mod tests {
             },
             m.started,
         );
-        // The idle card settles first: once nothing is in flight the engine releases every
-        // held card together, and the idle card's `on_stop` finishes (`service_paused(true)`)
-        // while the busy card is still in its own — the frame only reads each card's state.
+        // The idle card settles first: the engine emits `service_paused(true)` for it as its
+        // thread joins after its `on_stop`, while the busy card is still draining its
+        // in-flight run — the frame only reads each card's state.
         m.apply(
             ServiceEvent::Paused {
                 service: "nightly_docs".into(),
@@ -8826,11 +8826,12 @@ mod tests {
     }
 
     #[test]
-    fn quitting_renders_a_held_idle_card_in_its_own_state() {
-        // ADR-0026's 2026-10-06 quit hold: while a run is in flight anywhere, the engine
-        // announces only the busy card `stopping` and holds the idle one up, emitting nothing
-        // for it — so the idle card keeps reading `idle` (it really is still up) while the
-        // header announces the drain.
+    fn quitting_renders_a_later_bucket_idle_card_in_its_own_state() {
+        // ADR-0026's 2026-10-07 quit order: the engine stops services band by band, slowest
+        // first, and a service whose band has not been reached keeps working, emitting only
+        // its real edges — so its idle card keeps reading `idle` (it really is still up, and
+        // will run before its band stops it) while the busy card of the band being stopped
+        // reads `stopping` and the header announces the drain.
         let mut m = model();
         for service in ["deploy_stage", "nightly_docs"] {
             m.apply(
@@ -8864,7 +8865,7 @@ mod tests {
         assert_eq!(
             badge_of(row("nightly_docs")),
             Badge::Idle,
-            "a held idle card keeps its own state while quitting"
+            "a later band's idle card keeps its own state while quitting"
         );
         assert_eq!(v.header.state_word, "Quitting");
         assert_eq!(v.header.status, HeaderStatus::Draining(1));
@@ -9248,8 +9249,9 @@ mod tests {
     fn quitting_keeps_the_contextual_legend() {
         // A drain can be held for an hour by one wedged service, so the footer the
         // operator stares at stays the normal contextual legend — everything still pressable
-        // is still advertised — and the refused control verbs are the only thing it loses.
-        // The drain prose itself is gone: the header is the sole place it is reported.
+        // is still advertised, the service verbs included, since a quit serves them per
+        // service (ADR-0026, 2026-10-07) — and the refused reload is the only thing it
+        // loses. The drain prose itself is gone: the header is the sole place it is reported.
         let mut m = draining();
         m.begin_quitting(m.started);
 
@@ -9257,15 +9259,18 @@ mod tests {
         // stop/trigger/restart).
         m.apply_intent(crate::model::UiIntent::SelectDown); // row 1 — deploy_stage
         let svc = view(&m, m.started).footer_text();
-        // The drained footer opens on its first surviving key — the control verbs are refused,
-        // so `o output` leads — and names nothing (the row bar carries the selection).
+        // The drained footer opens on the service verbs, as any footer does, and names
+        // nothing (the row bar carries the selection).
         assert!(
-            svc.starts_with("o output")
+            svc.starts_with("s start")
                 && !svc.contains("deploy_stage")
                 && !svc.contains(DEFAULT_ICON),
             "the drained footer opens at a live key and names nothing: {svc}"
         );
         for live in [
+            "x stop",
+            "t run now",
+            "r restart",
             "o output",
             "i info",
             "Enter peek",
@@ -9287,19 +9292,9 @@ mod tests {
             );
         }
 
-        // Neither footer advertises a refused verb, and neither restates the drain.
+        // Neither footer advertises the refused reload, and neither restates the drain.
         for footer in [&svc, &group] {
-            for gone in [
-                " start",
-                " stop",
-                "force-stop",
-                "run now",
-                "restart",
-                "reload",
-                "Ctrl+R",
-                "Quitting",
-                "draining",
-            ] {
+            for gone in ["reload", "Ctrl+R", "Quitting", "draining"] {
                 assert!(
                     !footer.contains(gone),
                     "a drained footer must not carry {gone:?}: {footer}"
@@ -9434,7 +9429,7 @@ mod tests {
         let expired = view(&m, m.started + crate::model::FLASH_TIMEOUT);
         let ft = expired.footer_text();
         assert!(
-            ft.starts_with("o output") && ft.contains("? help") && !ft.contains("deploy_stage"),
+            ft.contains("o output") && ft.contains("? help") && !ft.contains("deploy_stage"),
             "the expired flash reverts to the contextual legend, not a drain prompt: {ft:?}"
         );
     }
@@ -13117,10 +13112,10 @@ mod tests {
     }
 
     #[test]
-    fn a_draining_daemon_advertises_neither_lane_verb_on_a_lane_row() {
-        // `Keys::quitting` reads a refused action as unbound, and both lane
-        // verbs are in `REFUSED_WHILE_QUITTING` — so the arm drops both cells rather than
-        // advertising an `h` the dispatch would swallow.
+    fn a_draining_daemon_still_advertises_both_lane_verbs_on_a_lane_row() {
+        // A quit serves a lane
+        // width — a lane whose services' band has not been reached still runs work — so
+        // neither lane verb is in `REFUSED_WHILE_QUITTING` and the arm keeps both cells.
         let mut m = queue_board();
         m.apply_intent(crate::model::UiIntent::SelectLast);
         // The drain bit is the **model's** — `list_view` re-derives it from the run state, so
@@ -13128,13 +13123,13 @@ mod tests {
         m.begin_quitting(m.started);
         let v = view(&m, m.started);
         let cells = v.footer_cells();
-        for gone in ["h narrow", "l widen"] {
+        for kept in ["h narrow", "l widen"] {
             assert!(
-                !cells.iter().any(|(c, _)| c == gone),
-                "a drain takes {gone:?} away: {cells:?}"
+                cells.iter().any(|(c, _)| c == kept),
+                "a drain keeps {kept:?}: {cells:?}"
             );
         }
-        // The arm is not emptied — the keys that still work are still there.
+        // …beside the rest of the arm.
         assert!(cells.iter().any(|(c, _)| c == "q quit"), "{cells:?}");
     }
 

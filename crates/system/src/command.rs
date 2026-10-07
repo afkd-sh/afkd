@@ -474,7 +474,14 @@ impl ShellCommandRunner {
             .process_groups
             .spawn_in_group(ctx.run_token.as_str(), &spec, &ctx.sandbox)
         {
-            Ok((_child, _pgid)) => {
+            Ok((_child, pgid)) => {
+                // Attributed to the service whose body launched it — the run token
+                // names the run, not the service — so a graceful quit can stop a
+                // service that keeps a process alive outside afkd last (ADR-0026's
+                // 2026-10-07 amendment).
+                if let Some(service) = &ctx.service {
+                    self.process_groups.mark_detached(service, pgid);
+                }
                 self.narrate("BG", &format!("{verb}: {cmd}"));
                 Ok(())
             }
@@ -1330,6 +1337,31 @@ mod tests {
             group_gone(pgid),
             "the registered detached group must be gone after kill_all",
         );
+    }
+
+    /// A detached launch is attributed to the service whose body made it, so a graceful
+    /// quit can stop that service last (ADR-0026, 2026-10-07); a run with no service to
+    /// name marks nothing.
+    #[test]
+    fn a_detached_launch_marks_its_group_under_the_service() {
+        let dir = TempDir::new().unwrap();
+        let process_groups = ChildProcessGroups::new();
+        let runner = ShellCommandRunner::new(Arc::clone(&process_groups), LinePrefix::plain("svc"));
+
+        assert!(runner.spawn_detached("echo $$ > pid; exec sleep 30", &ctx_in(&dir)));
+        let anonymous = wait_for_pgid(&dir.path().join("pid"));
+        assert!(!process_groups.keeps_detached_alive("bot"));
+
+        let ctx = ctx_in(&dir).with_service("bot");
+        assert!(runner.spawn_detached("echo $$ > pid2; exec sleep 30", &ctx));
+        let pgid = wait_for_pgid(&dir.path().join("pid2"));
+        assert!(process_groups.keeps_detached_alive("bot"));
+        assert!(!process_groups.keeps_detached_alive("other"));
+
+        process_groups.kill_all();
+        let _ = waitpid(Pid::from_raw(pgid), None);
+        let _ = waitpid(Pid::from_raw(anonymous), None);
+        assert!(!process_groups.keeps_detached_alive("bot"));
     }
 
     /// After reaping the terminated leader, the group is gone.
