@@ -565,7 +565,7 @@ fn a_returning_slot_must_return_on_every_path() {
         r##"daemon.afkd:17:3: error: slot "pick" of "staging" can reach its end without returning string
   }
   ^
-  hint: end every path with return or fail
+  hint: end every path with return or fail(…)
 daemon.afkd:19:12: error: slot "on_done" declares no return type, so return takes no value
     return "done"
            ^^^^^^

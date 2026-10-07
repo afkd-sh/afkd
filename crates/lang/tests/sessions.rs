@@ -43,7 +43,7 @@ develop :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "list the risks in what you just wrote"
-  if !r.ok { fail "#{r.error}" }
+  if !r.ok { fail(r.error) }
 }
 "##;
 

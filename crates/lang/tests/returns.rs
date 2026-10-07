@@ -1,7 +1,8 @@
-//! Multiple return values and `_` discards through the type checker (lang-v2 §2.4,
-//! §7.2, §7.3, §7.6, §7.9): `-> (A, B)`, `return a, b`, the destructurings `a, b := f()`
-//! and `a, b = f()`, and `_ = expr`. Each load error is the full §18.1 text a user
-//! reads, the parser's and resolver's diagnostics first.
+//! Multiple return values, `_` discards and `fail(…)` through the type checker
+//! (lang-v2 §2.4, §7.2, §7.3, §7.6, §7.9, §7.10): `-> (A, B)`, `return a, b`, the
+//! destructurings `a, b := f()` and `a, b = f()`, `_ = expr`, and `fail(…)` ending a
+//! path. Each load error is the full §18.1 text a user reads, the parser's and
+//! resolver's diagnostics first.
 
 mod support;
 
@@ -307,7 +308,7 @@ fetched :: proc() -> bool {
 }
 
 scoped :: proc() -> (int, core.Scope) {
-  fail "never"
+  fail("never")
 }
 "#,
         r#"daemon.afkd:11:27: error: core.Scope cannot be a parameter or return type
@@ -415,6 +416,75 @@ daemon.afkd:12:3: error: the string that fs.read_file returns is discarded
   fs.read_file(p)
   ^^^^^^^^^^^^^^^
   hint: use it, as in a condition or an assignment, or drop the call
+"#,
+    );
+}
+
+#[test]
+fn a_proc_ending_in_fail_needs_no_return() {
+    // `fail(…)` never returns (lang-v2 §7.10): it ends a path for §7.6, and narrows the
+    // rest of its block after `if x == nil { fail(…) }` as `return` does (§5.7).
+    assert_main(
+        r#"
+NOTES :: { plan: "計画 ✓" }
+
+last :: proc(reason: string) -> int {
+  fail(reason)
+}
+
+pick :: proc(ok: bool) -> (int, string) {
+  if ok {
+    return 1, "日本 ✓"
+  } else if !ok {
+    fail()
+  } else {
+    fail("never — 決して")
+  }
+}
+
+size :: proc(key: string) -> int {
+  path := NOTES[key]
+  if path == nil {
+    fail("no path for #{key} — 日本")
+  }
+  return len(path)
+}
+
+wrapped :: proc() -> int {
+  (fail("in parentheses"))
+}
+"#,
+        "",
+    );
+}
+
+#[test]
+fn fail_has_no_value() {
+    assert_main(
+        r#"
+go :: proc(reason: string) {
+  x := fail()
+  $ echo #{fail(reason)}
+  if fail() { }
+  y := [ fail("a"), "b" ]
+}
+"#,
+        r#"daemon.afkd:3:8: error: fail returns nothing, so it is a statement only
+  x := fail()
+       ^^^^^^
+  hint: call it on a line of its own
+daemon.afkd:4:12: error: fail returns nothing, so it is a statement only
+  $ echo #{fail(reason)}
+           ^^^^^^^^^^^^
+  hint: call it on a line of its own
+daemon.afkd:5:6: error: fail returns nothing, so it is a statement only
+  if fail() { }
+     ^^^^^^
+  hint: call it on a line of its own
+daemon.afkd:6:10: error: fail returns nothing, so it is a statement only
+  y := [ fail("a"), "b" ]
+         ^^^^^^^^^
+  hint: call it on a line of its own
 "#,
     );
 }

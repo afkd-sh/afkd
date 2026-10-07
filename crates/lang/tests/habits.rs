@@ -396,7 +396,7 @@ site :: service(manual) {
         r##"apps/habits.afkd:5:12: error: a slot returns no value
     return "done ✓"
            ^^^^^^^^
-  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`
+  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
 "##,
     );
 }

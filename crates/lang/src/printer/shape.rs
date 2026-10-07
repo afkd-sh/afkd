@@ -224,10 +224,10 @@ fn stmt(stmt: &mut Stmt) {
         }
         StmtKind::Return(values) => values.iter_mut().for_each(expr),
         StmtKind::Expr(value) => expr(value),
-        StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => string(lit),
+        StmtKind::Shell(lit) => string(lit),
         StmtKind::Block(b) => block(b),
         StmtKind::Decl(d) => decl(d),
-        StmtKind::Break | StmtKind::Fail(None) => {}
+        StmtKind::Break => {}
     }
 }
 

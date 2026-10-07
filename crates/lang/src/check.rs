@@ -1314,7 +1314,7 @@ impl<'a> Checker<'a> {
                         show_types(rets)
                     ),
                 )
-                .hint("end every path with return or fail"),
+                .hint("end every path with return or fail(…)"),
             );
         }
     }
@@ -1825,10 +1825,9 @@ impl<'a> Checker<'a> {
                 };
                 self.push(sc.file, Diagnostic::error(stmt.span, message).hint(hint));
             }
-            StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => {
+            StmtKind::Shell(lit) => {
                 self.interps(sc, lit);
             }
-            StmtKind::Fail(None) => {}
             StmtKind::Block(block) => self.block(sc, block),
             StmtKind::Expr(value) => self.expr_stmt(sc, value),
             StmtKind::Decl(decl) => self.local_decl(decl),
@@ -2258,7 +2257,7 @@ impl<'a> Checker<'a> {
                 self.push(
                     sc.file,
                     Diagnostic::error(spanned(), "a slot returns no value").hint(
-                        "a slot returns nothing: write `return` alone, keep the value in a local, or `fail \"reason\"`",
+                        "a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`",
                     ),
                 );
                 return;
@@ -5313,7 +5312,8 @@ fn is_nil(expr: &Expr) -> bool {
 /// §7.6: whether every path through `block` ends in `return` or `fail`.
 fn terminates(block: &Block) -> bool {
     block.stmts.iter().any(|stmt| match &stmt.kind {
-        StmtKind::Return(_) | StmtKind::Fail(_) => true,
+        StmtKind::Return(_) => true,
+        StmtKind::Expr(value) => value.fail_call().is_some(),
         StmtKind::If(stmt) => if_terminates(stmt),
         StmtKind::With { body, .. } | StmtKind::Block(body) => terminates(body),
         _ => false,

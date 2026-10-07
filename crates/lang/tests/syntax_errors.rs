@@ -673,12 +673,14 @@ kanban/kanban.afkd:3:3: error: `:=` declares a plain name
   hint: assign into a field or index with `=`
 "##,
     );
+    // Only a string or nothing after it reads as the staged keyword form (lang-v2
+    // §7.10): a reason held in a name is not taken for one.
     assert_diagnostics(
         "p :: proc() { fail reason }\n",
-        r##"kanban/kanban.afkd:1:20: error: `fail` takes a string
+        r##"kanban/kanban.afkd:1:20: error: missing `;` between two statements on one line
 p :: proc() { fail reason }
                    ^^^^^^
-  hint: interpolate a value into the reason: `fail "#{reason}"`
+  hint: separate them with `;`, or put each on its own line
 "##,
     );
     assert_diagnostics(

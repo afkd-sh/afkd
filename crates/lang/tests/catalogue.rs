@@ -461,9 +461,9 @@ fn cases() -> Vec<Case> {
             "import \"vendor:claude\"\n\ngo :: proc() {\n  reply: claude.Reply\n}\n",
         ),
         main_case(
-            "parser/fail_without_string",
-            "`fail` takes a string",
-            "go :: proc() {\n  fail 1\n}\n",
+            "parser/fail_written_as_a_keyword",
+            "`fail` is a call",
+            "go :: proc(n: int) {\n  fail \"失敗 ✗ #{n} tests\"\n}\n",
         ),
         main_case(
             "parser/else_without_if",

@@ -344,7 +344,7 @@ pub enum StmtKind {
     Return(Vec<Expr>),
     /// `break`
     Break,
-    /// `fail` or `fail "reason"`.
+    /// `fail(…)`, the prelude call that ends the run (§7.10); `None` for `fail()`.
     Fail(Option<Expr>),
     /// A bare `{ }`.
     Block(Block),

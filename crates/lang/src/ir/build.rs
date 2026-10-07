@@ -1044,11 +1044,11 @@ impl<'a> Builder<'a> {
                     .collect(),
             ),
             ast::StmtKind::Break => StmtKind::Break,
-            ast::StmtKind::Fail(reason) => {
-                StmtKind::Fail(reason.as_ref().map(|reason| self.string(cx, reason)))
-            }
             ast::StmtKind::Block(block) => StmtKind::Block(self.block(cx, block)),
-            ast::StmtKind::Expr(value) => StmtKind::Expr(self.expr(cx, value, VALUE)),
+            ast::StmtKind::Expr(value) => match value.fail_call() {
+                Some(reason) => StmtKind::Fail(reason.map(|reason| self.expr(cx, reason, VALUE))),
+                None => StmtKind::Expr(self.expr(cx, value, VALUE)),
+            },
             ast::StmtKind::Shell(line) => StmtKind::Shell(self.parts(cx, line)),
             ast::StmtKind::Decl(_) => return None,
         };

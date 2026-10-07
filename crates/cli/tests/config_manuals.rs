@@ -388,7 +388,7 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
         ),
         (
             "lang-v2 §2.5: prelude",
-            &["sh", "sandbox", "len", "delete_key", "int", "float"],
+            &["sh", "sandbox", "len", "delete_key", "int", "float", "fail"],
         ),
     ] {
         for word in reserved {
@@ -1828,23 +1828,27 @@ fn repo_package_files() -> Vec<PathBuf> {
     files
 }
 
-/// The staging warnings `input` loads with (lang-v2 §3.4): a std name used without its
-/// import, or a retired spelling of one, each rendered and named by `at`.
+/// The staging warnings `input` loads with: a std name used without its import or a
+/// retired spelling of one (lang-v2 §3.4), or a `fail` written as a keyword (§7.10), each
+/// rendered and named by `at`.
 fn staged_in_process(at: &str, input: &fence::Input, plugins: &fence::Plugins) -> Vec<String> {
     fence::check(input, plugins)
         .iter()
-        .filter(|found| afkd_lang::needs_std_import(&found.diagnostic))
+        .filter(|found| {
+            afkd_lang::needs_std_import(&found.diagnostic)
+                || afkd_lang::writes_fail_as_a_keyword(&found.diagnostic)
+        })
         .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
         .collect()
 }
 
 #[test]
 fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
-    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
-    // and no package file it ships or tests with loads with a staging warning, so nothing a
-    // reader copies teaches the spelling the staging is retiring. A package file is checked
-    // alone, since its imports are its own; errors are other tests' business, as an invalid
-    // fixture fails on purpose.
+    // The repo writes the std imports it uses (lang-v2 §3.4) and `fail` as a call (§7.10):
+    // no fence of a snippet page and no package file it ships or tests with loads with a
+    // staging warning, so nothing a reader copies teaches the spelling the staging is
+    // retiring. A package file is checked alone, since its imports are its own; errors are
+    // other tests' business, as an invalid fixture fails on purpose.
     let plugins = in_process_plugins();
     let mut staged = Vec::new();
     for (page, doc, _) in SNIPPET_PAGES {
@@ -1876,7 +1880,8 @@ fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
     }
     assert!(
         staged.is_empty(),
-        "{} staging warning(s): add the std import each names:\n\n{}",
+        "{} staging warning(s): add the std import each names, or write fail as a call, \
+         fail(reason):\n\n{}",
         staged.len(),
         staged.join("\n")
     );
@@ -2392,7 +2397,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
                    daemon.stop(self)\n\
                    daemon.run(shared.nightly)\n\
                    reply := reviewer <- \"again, #{run.id}\"\n\
-                   if !reply.ok { fail \"no review\" }\n";
+                   if !reply.ok { fail(\"no review\") }\n";
     let text = wrapped(Shape::Steps, partial);
     // One definition per distinct name, no duplicate for the repeated agent — and the
     // prompt's, the comment's and the command's prose never became a definition.
@@ -3046,7 +3051,7 @@ const FRAGMENTS_PAGE: &str = r#"# Fragments
 reply := reviewer <- `
   差分を確認して ✓
   `
-if !reply.ok{ fail "échec" }
+if !reply.ok{ fail("échec") }
 ```
 
 ```afkd fragment
@@ -3081,7 +3086,7 @@ fn a_fragment_fence_is_formatted_in_the_first_frame_that_parses() {
     assert_eq!((rewrite.first, rewrite.lines), (4, 4));
     assert_eq!(
         rewrite.text,
-        "reply := reviewer <- `\n  差分を確認して ✓\n  `\nif !reply.ok { fail \"échec\" }\n"
+        "reply := reviewer <- `\n  差分を確認して ✓\n  `\nif !reply.ok { fail(\"échec\") }\n"
     );
     assert!(
         unparsed.message.starts_with("fragments.md:20: ")

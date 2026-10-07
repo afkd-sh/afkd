@@ -188,7 +188,7 @@ fn the_cards_example_checks_clean() {
         r#"import "core"; import "core:schedule"
 ship :: proc(name: string) -> core.Process_Result {
   status := $ git status --porcelain
-  if status.stdout != "" { fail "dirty tree:\n#{status.stdout}" }
+  if status.stdout != "" { fail("dirty tree:\n#{status.stdout}") }
 
   branch := $ git rev-parse --verify HEAD
   branch = $ git rev-parse --abbrev-ref HEAD
@@ -258,7 +258,7 @@ daemon.afkd:14:17: error: cannot interpolate a Repo
 daemon.afkd:20:12: error: a slot returns no value
     return $ make lint
            ^^^^^^^^^^^
-  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`
+  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
 "#,
     );
 }

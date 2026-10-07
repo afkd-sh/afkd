@@ -31,7 +31,7 @@ gate :: proc(phase: string, ~build: string = "b", tries := 3) -> Verdict? {
   with sandbox(net = true) {
     $ echo "#{phase}" // stays
   }
-  if false { fail "no" } else { return self }
+  if false { fail("no") } else { return self }
   parallel { }
   msg := `
     try #{x + 1} ##{x}
@@ -198,16 +198,18 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 23:3 Kw(if) "if"
 23:6 Kw(false) "false"
 23:12 LBrace "{"
-23:14 Kw(fail) "fail"
+23:14 Ident(fail) "fail"
+23:18 LParen "("
 23:19 Str "\"no\""
   text "no"
-23:24 RBrace "}"
-23:26 Kw(else) "else"
-23:31 LBrace "{"
-23:33 Kw(return) "return"
-23:40 Kw(self) "self"
-23:45 RBrace "}"
-23:46 Newline "\n"
+23:23 RParen ")"
+23:25 RBrace "}"
+23:27 Kw(else) "else"
+23:32 LBrace "{"
+23:34 Kw(return) "return"
+23:41 Kw(self) "self"
+23:46 RBrace "}"
+23:47 Newline "\n"
 24:3 Kw(parallel) "parallel"
 24:12 LBrace "{"
 24:14 RBrace "}"
@@ -389,6 +391,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         "delete_key",
         "int",
         "float",
+        "fail",
         "Package",
         "packages",
         "_",

@@ -193,7 +193,7 @@ impl Canon {
             StmtKind::Expr(value) => self.expr(value),
             StmtKind::Block(block) => self.block(block),
             StmtKind::Decl(decl) => self.decl(decl),
-            StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
+            StmtKind::Break | StmtKind::Shell(_) => {}
         }
         dollar(stmt);
     }

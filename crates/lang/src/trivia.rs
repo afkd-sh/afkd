@@ -200,7 +200,7 @@ impl<'t> Tree<'t> {
             StmtKind::Expr(value) => self.expr(value),
             StmtKind::Decl(decl) => self.decl_parts(&mut decl.value),
             // A string's `#{…}`s hold no recorded comment.
-            StmtKind::Break | StmtKind::Fail(_) | StmtKind::Shell(_) => {}
+            StmtKind::Break | StmtKind::Shell(_) => {}
         }
     }
 

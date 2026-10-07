@@ -216,7 +216,7 @@ tidy :: service(daily) {
     fs.archive("#{run.scratch_dir}/ログ")
     text, err := std_fs.read_file("#{run.scratch_dir}/notes.md")
     if err != nil {
-      fail "unreadable: #{err.message} (#{err.path})"
+      fail("unreadable: #{err.message} (#{err.path})")
     }
     $ echo #{text}
   }
@@ -826,7 +826,7 @@ import "vendor:claude"
 budget :: proc(input: string, reply: claude.Reply) -> (int, float) {
   count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
   ratio := strconv.parse_float(reply.text) ?? 0.5
-  if strconv.parse_int(input) == nil { fail "not a number: #{input}" }
+  if strconv.parse_int(input) == nil { fail("not a number: #{input}") }
   return count, ratio
 }
 "##;
@@ -845,7 +845,7 @@ const WRITE_FILE_EXAMPLE: &str = r##"import "core:fs"
 
 save :: proc(dir: string, notes: string) {
   err := fs.write_file("#{dir}/notes.md", notes)
-  if err != nil { fail "could not save notes: #{err.message}" }
+  if err != nil { fail("could not save notes: #{err.message}") }
 
   fs.write_file("#{dir}/plan.md", notes)   // on its own line: a failure fails the run
 }

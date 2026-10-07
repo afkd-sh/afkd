@@ -302,7 +302,7 @@ deploy :: service(manual) {
       attempt += 1
       target = "#{TARGET}-#{attempt}"
     }
-    fail "no target took the deploy"
+    fail("no target took the deploy")
   }
 }
 ```
@@ -334,7 +334,7 @@ tests :: service(manual) {
   on_run(run: core.Run) {
     passed := retry("cargo test", pause=30s)
     if !passed {
-      fail "cargo test failed #{RETRIES} times"
+      fail("cargo test failed #{RETRIES} times")
     }
   }
 }
@@ -569,7 +569,7 @@ probe :: service(manual) {
     port := ports[name] ?? 9100
     problem := check(port)
     if problem != nil {
-      fail "#{problem.reason}"
+      fail(problem.reason)
     }
     $ echo #{HOOK} #{port} #{PORTS.web}
   }
@@ -679,7 +679,7 @@ TARGET :: "staging"
 deploy :: service(manual) {
   on_run(run: core.Run) {
     if TARGET == "production" && fs.is_file("/srv/app/FREEZE") {
-      fail "production is frozen"
+      fail("production is frozen")
     } else if TARGET == "staging" {
       $ ./deploy --fast #{TARGET}
     } else {
@@ -756,7 +756,7 @@ fetch :: service(manual) {
       }
     }
     if !got {
-      fail "no mirror had the release"
+      fail("no mirror had the release")
     }
     $ tar -xzf release.tar.gz
   }
@@ -820,7 +820,7 @@ backup :: service(manual) {
     notify("ops", "backup started")
     if !sh("./backup").ok {
       notify("ops", "backup failed", true)
-      fail "backup failed"
+      fail("backup failed")
     }
   }
 }
@@ -845,7 +845,7 @@ release :: service(manual) {
     notify("ops", "release started", via="slack")
     if !sh("./smoke-test", timeout=10m).ok {
       notify("ops", "smoke test failed", true, via="pager", retries=5)
-      fail "smoke test failed"
+      fail("smoke test failed")
     }
   }
 }
@@ -886,7 +886,7 @@ release :: service(manual) {
   on_run(run: core.Run) {
     failed := count_failures(CHECKS)
     if verdict(failed) == .hold {
-      fail "#{failed} of #{len(CHECKS)} checks failed"
+      fail("#{failed} of #{len(CHECKS)} checks failed")
     }
     $ ./ship
   }
@@ -929,7 +929,7 @@ A run that fails stops where it failed, and the run tree marks it failed.
 
 ### `fail`
 
-`fail "reason"` ends the run with that reason, and a bare `fail` uses the reason `failed`. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
+`fail(reason)` ends the run with that reason, any `string` expression, and `fail()` uses the reason `failed`. It is a prelude call that never returns: like `return`, it ends a path through a proc that returns a value, and the rest of a block after `if x == nil { fail(…) }` sees `x` as set. It has no value, so it is a statement only. A failure inside a proc fails the caller's run too, and the caller cannot catch it.
 
 ```afkd
 import "core"
@@ -940,7 +940,7 @@ REPOS :: [ "/srv/web", "/srv/api" ]
 
 pull :: proc(path: string) {
   if !fs.is_dir("#{path}/.git") {
-    fail "#{path} is not a git checkout"
+    fail("#{path} is not a git checkout")
   }
   $ git -C #{path} pull --ff-only
 }
@@ -986,7 +986,7 @@ publish :: service(manual) {
     }
 
     if !check(sh("cargo test", timeout=20m)) {
-      fail "tests failed"
+      fail("tests failed")
     }
 
     $ ./upload target/release/app
@@ -1017,7 +1017,7 @@ publish :: service(manual) {
       return
     }
     if len(notes) == 0 {
-      fail "#{NOTES} is empty"
+      fail("#{NOTES} is empty")
     }
     $ ./release --notes #{notes}
   }
@@ -1122,14 +1122,14 @@ tidy_check :: service(manual) {
   on_run(run: core.Run) {
     r := sh("git status --porcelain", timeout=30s)
     if !r.ok {
-      fail "git status exited #{r.code} after #{r.duration}: #{r.error}\n#{r.stderr}"
+      fail("git status exited #{r.code} after #{r.duration}: #{r.error}\n#{r.stderr}")
     }
     if len(r.stdout) == 0 {
       $ echo the tree is clean
       return
     }
     $ printf '%s' #{r.stdout} > $AFKD_SCRATCH_DIR/dirty.txt
-    fail "uncommitted changes in /srv/app"
+    fail("uncommitted changes in /srv/app")
   }
 }
 ```
@@ -1237,11 +1237,11 @@ gate :: service(manual) {
       Answer with exactly yes or no.
       `
     if !reply.ok {
-      fail "the critic did not answer: #{reply.error}"
+      fail("the critic did not answer: #{reply.error}")
     }
     $ echo #{reply.cost} #{reply.turns} #{reply.duration} >> #{run.scratch_dir}/critic.log
     if reply.text != "yes" {
-      fail "the critic said: #{reply.text}"
+      fail("the critic said: #{reply.text}")
     }
     $ ./ship
   }
@@ -1302,7 +1302,7 @@ pairing :: agent(claude) {
 review :: proc(chat: claude.Session) {
   r := chat <- "List the risks in what you just wrote."
   if !r.ok {
-    fail "#{r.error}"
+    fail(r.error)
   }
 }
 
@@ -1488,7 +1488,7 @@ release_check :: service(manual) {
             return
           }
           if !sh("cargo test --release", timeout=45m).ok {
-            fail "the release branch fails its tests"
+            fail("the release branch fails its tests")
           }
           $ cargo bench --no-run
         }
@@ -1529,7 +1529,7 @@ ci :: service(manual) {
         r := sh("cargo test --workspace", timeout=30m)
         $ echo tests took #{r.duration} >> #{log_file}
         if !r.ok {
-          fail "cargo test: #{r.error}"
+          fail("cargo test: #{r.error}")
         }
       }
     }
@@ -2033,7 +2033,7 @@ develop :: service(kanban) {
       if r != nil {
         $ echo could not label #{card.key}: #{r.message} >> #{run.scratch_dir}/notes.txt
       }
-      fail "the tests fail: #{tests.error}"
+      fail("the tests fail: #{tests.error}")
     }
     report(card, "Tests pass for #{card.key}, run #{run.id}.")
     kanban.move_to(card, "Review", at=.bottom)
@@ -2260,11 +2260,11 @@ config_watch :: service(fswatch) {
   on_run(run: core.Run, changes: list[string]) {
     check := sh("afkd validate", timeout=1m)
     if !check.ok {
-      fail "#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}"
+      fail("#{len(changes)} changed file(s), and the config does not load:\n#{check.stdout}")
     }
     err := daemon.reload()
     if err != nil {
-      fail "reload: #{err.message}"
+      fail("reload: #{err.message}")
     }
   }
 }

@@ -7,7 +7,7 @@ mod support;
 use afkd_lang::ast::{
     Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart, TypeKind,
 };
-use afkd_lang::{lex, parse, SourceFile, Span};
+use afkd_lang::{format, lex, parse, writes_fail_as_a_keyword, FormatError, SourceFile, Span};
 use proptest::prelude::*;
 
 /// Asserts `src` parses without an error into `tree`.
@@ -253,7 +253,7 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
   timeout (1m)
   env ({ A: "b" })
 }
-t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card] { fail }
+t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card] { fail() }
 "##;
     assert_tree(
         src,
@@ -268,7 +268,7 @@ t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card] { fail }
   timeout (1m)
   env ({A: "b"})
 t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card]
-  fail
+  fail()
 "##,
     );
     // The slot keeps where its parameter list and the whole slot are, for diagnostics.
@@ -333,9 +333,9 @@ fn every_statement_form() {
   m.key = value
   xs[0] = value
   if verdict == "blocked" {
-    fail "card unimplementable as written - see card comment"
+    fail("card unimplementable as written - see card comment")
   } else if verdict == "rejected" {
-    fail
+    fail()
   } else {
     return
   }
@@ -374,9 +374,9 @@ wait -= 1s
 m.key = value
 xs[0] = value
 if (verdict == "blocked")
-  fail "card unimplementable as written - see card comment"
+  fail("card unimplementable as written - see card comment")
 else if (verdict == "rejected")
-  fail
+  fail()
 else
   return
 for v in xs
@@ -400,6 +400,80 @@ reply := (critic <- `Is this diff safe to ship? Answer yes or no.`)
 $ touch #{path} $AFKD_SCRATCH_DIR/*.ok
 return (reply.ok && (reply.text == "yes"))"##,
     );
+}
+
+#[test]
+fn fail_written_as_a_keyword_warns_and_parses_as_the_call() {
+    // The staged keyword form (lang-v2 §7.10): a string or nothing after `fail` reads as
+    // the call its hint writes, with one warning each, and `afkd fmt` does not rewrite it.
+    let keyword = r##"import "core"
+
+p :: proc(run: core.Run) {
+  fail "失敗 ✗ #{run.id}"
+  fail `
+    日本 — the critic said no
+    `
+  if run.id == "" { fail }
+  fail; fail
+  fail
+}
+"##;
+    let call = r##"import "core"
+
+p :: proc(run: core.Run) {
+  fail("失敗 ✗ #{run.id}")
+  fail(`
+    日本 — the critic said no
+    `
+  )
+  if run.id == "" { fail() }
+  fail(); fail()
+  fail()
+}
+"##;
+    assert_eq!(support::parse_diagnostics(call), "");
+    assert_eq!(support::tree(keyword), support::tree(call));
+    let parsed = parse(keyword);
+    assert_eq!(parsed.diagnostics.len(), 6);
+    assert!(parsed.diagnostics.iter().all(writes_fail_as_a_keyword));
+    support::assert_text(
+        &support::parse_diagnostics(keyword),
+        r##"kanban/kanban.afkd:4:3: warning: `fail` is a call, not a keyword
+  fail "失敗 ✗ #{run.id}"
+  ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write fail("失敗 ✗ #{run.id}")
+kanban/kanban.afkd:5:3: warning: `fail` is a call, not a keyword
+  fail `
+  ^^^^^^
+  hint: write fail(`…`), its `)` on the line after the closing backtick
+kanban/kanban.afkd:8:21: warning: `fail` is a call, not a keyword
+  if run.id == "" { fail }
+                    ^^^^
+  hint: write fail()
+kanban/kanban.afkd:9:3: warning: `fail` is a call, not a keyword
+  fail; fail
+  ^^^^
+  hint: write fail()
+kanban/kanban.afkd:9:9: warning: `fail` is a call, not a keyword
+  fail; fail
+        ^^^^
+  hint: write fail()
+kanban/kanban.afkd:10:3: warning: `fail` is a call, not a keyword
+  fail
+  ^^^^
+  hint: write fail()
+"##,
+    );
+    assert!(matches!(format(keyword), Err(FormatError::Syntax(_))));
+    // It loads: the warnings are all the checker reports.
+    let dir = support::config_dir(&[("daemon.afkd", keyword)]);
+    let checked = support::typecheck(dir.path(), &[], &[]);
+    assert_eq!(
+        checked.matches(": warning: `fail` is a call").count(),
+        6,
+        "{checked}"
+    );
+    assert!(!checked.contains(": error:"), "{checked}");
 }
 
 #[test]

@@ -247,7 +247,7 @@ impl<'a> CheckerCx<'_, 'a> {
                         show_types(rets)
                     ),
                 )
-                .hint("end every path with return or fail"),
+                .hint("end every path with return or fail(…)"),
             );
         }
     }

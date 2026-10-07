@@ -215,6 +215,15 @@ static FUNCTIONS: &[StdFn] = &[
     ),
     fun(None, "int", &[pos("x", StdTy::Float)], Some(StdTy::Int)),
     fun(None, "float", &[pos("x", StdTy::Int)], Some(StdTy::Float)),
+    fun(
+        None,
+        "fail",
+        &[StdParam {
+            presence: Presence::Default,
+            ..pos("reason", StdTy::Str)
+        }],
+        None,
+    ),
     // §14.2
     StdFn {
         error_value: true,
@@ -436,6 +445,17 @@ mod tests {
         assert_eq!(timeout.presence, Presence::Optional);
         assert_eq!(sh.rets, [Type::ProcessResult]);
         assert!(!sh.params[0].named_only);
+    }
+
+    #[test]
+    fn fail_takes_one_positional_reason_with_a_default_and_returns_nothing() {
+        let fail = lookup(None, "fail").unwrap().signature();
+        assert_eq!(fail.params.len(), 1);
+        assert_eq!(fail.params[0].name, "reason");
+        assert!(!fail.params[0].named_only);
+        assert_eq!(fail.params[0].presence, Presence::Default);
+        assert!(fail.rets.is_empty());
+        assert!(namespaces_of("fail").is_empty());
     }
 
     #[test]

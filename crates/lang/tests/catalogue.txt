@@ -321,11 +321,11 @@ daemon.afkd:4:22: error: expected `=` and the local's value, found a line break
   reply: claude.Reply
                      ^
   hint: a local needs a value: write `name: T = value`
-== parser/fail_without_string ==
-daemon.afkd:2:8: error: `fail` takes a string
-  fail 1
-       ^
-  hint: interpolate a value into the reason: `fail "#{reason}"`
+== parser/fail_written_as_a_keyword ==
+daemon.afkd:2:3: warning: `fail` is a call, not a keyword
+  fail "失敗 ✗ #{n} tests"
+  ^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: write fail("失敗 ✗ #{n} tests")
 == parser/else_without_if ==
 daemon.afkd:2:3: error: `else` without `if`
   else {
@@ -1091,7 +1091,7 @@ poll :: proc(tries := 3, cmd: string) {
 daemon.afkd:5:1: error: proc "label" can reach its end without returning string
 }
 ^
-  hint: end every path with return or fail
+  hint: end every path with return or fail(…)
 == check/recursive_call ==
 daemon.afkd:2:3: error: recursive call: plan -> review -> plan
   review()
@@ -1101,7 +1101,7 @@ daemon.afkd:2:3: error: recursive call: plan -> review -> plan
 daemon.afkd:8:3: error: slot "pick" of "staging" can reach its end without returning string
   }
   ^
-  hint: end every path with return or fail
+  hint: end every path with return or fail(…)
 == check/schema_literal ==
 daemon.afkd:2:12: error: a schema's instance is a settings body, not a literal
 STAGING :: Target{ host: "staging.example.com", retries: 5 }
@@ -1197,7 +1197,7 @@ daemon.afkd:6:12: error: split returns 2 values, where one value is expected
 daemon.afkd:4:12: error: a slot returns no value
     return 1
            ^
-  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`
+  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
 == check/condition_not_a_bool ==
 daemon.afkd:2:6: error: a condition is a bool, found string
   if name {

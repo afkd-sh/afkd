@@ -66,7 +66,7 @@ nightly :: service(kanban.board) {
       `
     $ cargo build --release #{run.id} ##{literal} \
       && echo done
-    if !reply.ok { fail "build failed: #{reply.error}" }
+    if !reply.ok { fail("build failed: #{reply.error}") }
     daemon.set_slots(heavy, 2)
     with sandbox(repo_only) { sh("ls") }
     for i in 0..<len(hooks) { time.sleep(1s) }
@@ -132,7 +132,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("##{", 0, String),
         ("&& echo done", 0, Deferred),
         ("if", 0, Structure),
-        ("fail", 0, Structure),
+        ("fail", 0, Identity),
         ("\"build failed: ", 0, String),
         ("#{reply.error}", 0, Deferred),
         ("daemon", 0, Identity),

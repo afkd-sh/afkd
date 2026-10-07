@@ -619,7 +619,7 @@ worker :: service(interval) {
     }
 }
 
-/// `fail "reason"` is terminal (lang-v2 §7.10): it ends the run with a fault, so **no
+/// `fail("reason")` is terminal (lang-v2 §7.10): it ends the run with a fault, so **no
 /// statement after it in the same body runs**. Because nothing after `fail` executes,
 /// there is no trailing sentinel inside the faulting branch; instead the first run does
 /// the fail-work under the guard, and `alive.marker` (touched *outside* the guard,
@@ -637,7 +637,7 @@ worker :: service(interval) {
   on_run(run: core.Run) {
     if sh("test ! -f before.marker").ok {
       $ touch before.marker
-      fail "boom"
+      fail("boom")
       $ touch after.marker
     }
     $ touch alive.marker
@@ -679,7 +679,7 @@ fn fail_in_a_phase_propagates_across_two_proc_levels() {
 
 phase_a :: proc() {
   $ touch phase_a_before.marker
-  fail "boom"
+  fail("boom")
   $ touch phase_a_after.marker
 }
 
@@ -820,7 +820,7 @@ coder :: agent(claude) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "list the risks in what you just wrote — リスク"
-  if !r.ok { fail "#{r.error}" }
+  if !r.ok { fail(r.error) }
 }
 
 ticker :: service(interval) {

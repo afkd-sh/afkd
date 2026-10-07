@@ -56,7 +56,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`13-environment`](gallery/13-environment/) | `env { … }` service baseline plus `with env.vars({ … }) { … }` — set environment variables and scope them to one block. |
 | [`14-parallel`](gallery/14-parallel/) | `parallel { … }` with `sh(…, timeout=…)` — run independent checks concurrently, joining fail-fast. |
 | [`15-background-service`](gallery/15-background-service/) | `sh(…, detached=true)` with `time.sleep`, `fs.is_file` and `on_stop` — supervise a long-running child process. |
-| [`16-control-flow`](gallery/16-control-flow/) | `if` / `&&` / `\|\|` / `!` / `else` / `fail` over `sh(…).ok` — guard on a short-circuiting condition and end the run explicitly. |
+| [`16-control-flow`](gallery/16-control-flow/) | `if` / `&&` / `\|\|` / `!` / `else` / `fail(…)` over `sh(…).ok` — guard on a short-circuiting condition and end the run explicitly. |
 | [`19-monthly-report`](gallery/19-monthly-report/) | `service(monthly)` + `day` / `at` / `timezone` — run on given days of the month, including the `last` day. |
 | [`20-self-update`](gallery/20-self-update/) | `daemon.quit()` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly built binary. |
 | [`21-webhook-doorbell`](gallery/21-webhook-doorbell/) | `service(webhook)` + `secret` / `listen` — run on an authenticated inbound HTTP request (a capability-URL doorbell). |

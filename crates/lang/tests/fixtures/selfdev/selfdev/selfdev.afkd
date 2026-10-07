@@ -109,18 +109,18 @@ gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> V
 plan :: proc(run: core.Run) {
   verdict := gate(run, "plan", "20-plan-build.md", "21-plan-critique.md")
   if verdict == .blocked {
-    fail "card unimplementable as written - see card comment"
+    fail("card unimplementable as written - see card comment")
   } else if verdict == .rejected {
-    fail "plan not approved within retries"
+    fail("plan not approved within retries")
   }
 }
 
 implement :: proc(run: core.Run) {
   verdict := gate(run, "impl", "30-implement-build.md", "31-implement-critique.md")
   if verdict == .blocked {
-    fail "implementation blocked - see card comment"
+    fail("implementation blocked - see card comment")
   } else if verdict == .rejected {
-    fail "implementation not approved within retries"
+    fail("implementation not approved within retries")
   }
 }
 
@@ -128,12 +128,12 @@ implement :: proc(run: core.Run) {
 commit :: proc(run: core.Run) {
   builder <- fs.read_file("#{PROMPTS}/40-commit.md")
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
-    fail "commit blocked: approval stale, real change needed - see card comment"
+    fail("commit blocked: approval stale, real change needed - see card comment")
   }
 
   git.fetch("origin", "master")
   if !git.is_merged("HEAD", into="origin/master") {
-    fail "the commit never reached origin/master - the push did not land"
+    fail("the commit never reached origin/master - the push did not land")
   }
 }
 

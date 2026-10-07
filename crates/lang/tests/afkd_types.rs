@@ -445,7 +445,7 @@ fn scope_is_never_a_parameter_return_or_field() {
 keep :: proc(r: fs.Error?) { }
 proc_out :: proc(p: core.Process_Result) { }
 reply_out :: proc() -> claude.Reply {
-  fail "never"
+  fail("never")
 }
 scoped :: proc(s: core.Scope) { }
 replies :: proc(l: list[claude.Reply]) { }
@@ -648,7 +648,7 @@ develop :: service(kanban) {
   on_run(run: core.Run, card: kanban.Card) {
     err := fs.make_dir("cache ünï", parents=true)
     if err != nil {
-      fail "cannot make cache: #{err.message} at #{err.path}"
+      fail("cannot make cache: #{err.message} at #{err.path}")
     }
     text, read_err := fs.read_file(NOTES)
     if read_err != nil {

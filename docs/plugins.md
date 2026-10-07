@@ -958,7 +958,7 @@ nightly :: service(interval) {
   on_run(run: core.Run) {
     review := reviewer <- "review the デプロイ notes"
     if !review.ok {
-      fail "the review did not finish: #{review.error}"
+      fail("the review did not finish: #{review.error}")
     }
     $ echo #{review.words} words: #{review.text}
   }

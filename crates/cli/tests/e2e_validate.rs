@@ -1221,7 +1221,7 @@ fn a_package_named_fs_beside_core_fs_as_std_fs_validates() {
          tidy :: service(daily) {\n  at [ \"03:00\" ]\n\n  on_run(run: core.Run) {\n    \
          fs.archive(\"#{run.scratch_dir}/ログ\")\n    \
          text, err := std_fs.read_file(\"#{run.scratch_dir}/notes.md\")\n    \
-         if err != nil {\n      fail \"unreadable: #{err.message}\"\n    }\n    \
+         if err != nil {\n      fail(\"unreadable: #{err.message}\")\n    }\n    \
          $ echo #{text}\n  }\n}\n",
     );
     write_sibling(

@@ -482,7 +482,7 @@ notify :: proc(repos: list[string], ports: map[int], attempt: int, reason: strin
   label := "#{reason}"
   count := "#{attempt}"
   since := "#{r.duration}"
-  fail "#{reason}"
+  fail(reason)
 }
 "##,
         ),

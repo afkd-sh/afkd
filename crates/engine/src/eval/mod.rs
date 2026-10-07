@@ -12,7 +12,7 @@
 //! Decisions the spec leaves to the evaluator:
 //! - **A fault names where it happened**: `<file>:<line>: <message>`, the line of the
 //!   statement running in the frame's own file, so a fault inside a proc names the
-//!   proc's line and reaches the caller unchanged. A bare `fail` reads `failed`.
+//!   proc's line and reaches the caller unchanged. `fail()` with no reason reads `failed`.
 //! - **A proc's trace node is labelled with its identity** (§3.6): `lib.tidy`, or bare
 //!   `tidy` in `package main`, of kind [`NodeKind::Workflow`] as v1's `run_workflow`.
 //! - **A `$` line's failure names its exit status**, `exit status N`, or `killed by a

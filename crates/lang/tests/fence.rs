@@ -56,7 +56,7 @@ const FRAME_IMPORTS: &str = "import \"core\"\nimport \"core:fs\"\nimport \"core:
 const STEPS: &str = "// 再確認 — review, then report ✓\n\
                      reply := reviewer <- `\n  差分を確認して: #{run.id}\n  `\n\
                      $ echo \"résumé\" #{reply.text}\n\
-                     if !reply.ok {\n  fail \"échec : #{repyl.error}\"\n}\n";
+                     if !reply.ok {\n  fail(\"échec : #{repyl.error}\")\n}\n";
 
 #[test]
 fn a_steps_error_reads_against_the_block_not_the_frame() {
@@ -74,7 +74,7 @@ fn a_steps_error_reads_against_the_block_not_the_frame() {
     assert_eq!(
         error.diagnostic.render(&error.file),
         "daemon.afkd:7:19: error: unknown name \"repyl\"\n  \
-         fail \"échec : #{repyl.error}\"\n                  ^^^^^\n  \
+         fail(\"échec : #{repyl.error}\")\n                  ^^^^^\n  \
          hint: did you mean \"reply\" (daemon.afkd:2)?\n"
     );
 }
@@ -351,7 +351,7 @@ fn a_check_answer_is_the_18_1_shape_with_byte_offsets() {
         d["end"].as_u64().unwrap() as usize,
     );
     assert_eq!(&STEPS[start..end], "repyl");
-    assert_eq!(d["source"], "  fail \"échec : #{repyl.error}\"");
+    assert_eq!(d["source"], "  fail(\"échec : #{repyl.error}\")");
 
     let tree = serde_json::json!({
         "shape": "file",
@@ -480,7 +480,7 @@ fn the_shape_words_round_trip() {
 const CANONICAL_STEPS: &str = "// 再確認 — review, then report ✓\n\
                                reply := reviewer <- `\n  差分を確認して: #{run.id} 🚀\n  `\n\
                                $ cargo test --workspace \\\n    --no-fail-fast\n\
-                               if !reply.ok {\n  fail \"échec : #{reply.error}\" // 失敗 ✗\n}\n";
+                               if !reply.ok {\n  fail(\"échec : #{reply.error}\") // 失敗 ✗\n}\n";
 
 #[test]
 fn a_canonical_steps_block_formats_to_itself_without_its_frame() {
@@ -493,7 +493,7 @@ fn a_canonical_steps_block_formats_to_itself_without_its_frame() {
 fn a_steps_block_out_of_style_comes_back_canonical_without_its_frame() {
     let misindented = CANONICAL_STEPS
         .replace("if !reply.ok {", "  if !reply.ok{")
-        .replace("  fail ", "      fail ");
+        .replace("  fail(", "      fail(");
     assert_ne!(misindented, CANONICAL_STEPS);
     assert_eq!(
         format_block(Shape::Steps, &misindented).unwrap(),

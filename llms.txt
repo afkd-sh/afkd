@@ -286,9 +286,9 @@ plugins' enum words and a plugin's own names are data and are not checked. `_` a
 discard name, legal only as a `for` binding.
 
 **Reserved words** may not be declared as any name: the keywords `package` `import`
-`proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `struct` `enum`
+`proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum`
 `schema` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue` `service`;
-and the prelude `sh` `sandbox` `len` `delete_key` `int` `float`.
+and the prelude `sh` `sandbox` `len` `delete_key` `int` `float` `fail`.
 Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv` and the service
 kinds are bound by a std import in the file that writes one (§3), and are free names anywhere else.
 
@@ -524,7 +524,7 @@ named, empty for `reload`, `quit` and the slot calls. An error has no `ok`: test
 
 ```
 err := fs.make_dir("cache", parents=true)      // err: fs.Error?
-if err != nil { fail "cannot make cache: #{err.message}" }
+if err != nil { fail("cannot make cache: #{err.message}") }
 
 text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
 stop_err := daemon.stop(develop)               // daemon.Error?
@@ -672,7 +672,7 @@ nightly :: service(daily) {
 
   on_run(run: core.Run) {
     if check_all(REPOS) > 0 {
-      fail "some checks are red"
+      fail("some checks are red")
     }
   }
 }
@@ -694,7 +694,7 @@ opens a scope; a bare block is a statement too, mostly one `parallel` branch.
 | `for …`                            | loop, always bounded (below)                         |
 | `break`                            | leave the innermost `for`                            |
 | `return`, `return expr`            | end a proc (with its value), or a slot early         |
-| `fail`, `fail "reason"`            | end the run with a fault (`"failed"` when no reason) |
+| `fail()`, `fail("reason")`         | end the run with a fault (`"failed"` when no reason) |
 | `parallel { … }`, `parallel for …` | run branches at once, joining fail-fast              |
 | `with scope { … }`                 | run a block inside a scope, torn down after          |
 | `$ command`                        | run the rest of the line as a shell command          |
@@ -729,7 +729,7 @@ actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as
 `err.message`; `text, _ :=` ignores it. Where one value is expected, as in
 `builder <- fs.read_file(p)`, a failure fails the run.
 
-Everything else fails the run outright: `fail`, a proc whose body failed (a proc's
+Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's
 failure reaches its caller and cannot be caught), an index out of range, adding to a
 missing map key (`m[k] += v`), a division by zero, an overflow (a float that would be
 infinite too), a timeout on anything not assigned.
@@ -786,7 +786,7 @@ release :: service(manual) {
   on_run(run: core.Run) {
     r := $ git diff --quiet
     if !r.ok {
-      fail "the working tree is dirty (git exited #{r.code})"
+      fail("the working tree is dirty (git exited #{r.code})")
     }
     parallel(max=2) for check in CHECKS {
       sh(check, timeout=20m)
@@ -809,7 +809,7 @@ release :: service(manual) {
       }
       time.sleep(30s)
     }
-    fail "the smoke test never passed — 煙テスト"
+    fail("the smoke test never passed — 煙テスト")
   }
 }
 ```
@@ -890,10 +890,10 @@ pipeline :: service(interval) {
     verdict := gate(run, "plan")
     if verdict != .approved {
       report(self, verdict)
-      fail "the plan was #{verdict}"
+      fail("the plan was #{verdict}")
     }
     if !retry("cargo test", 5, pause=1s) {
-      fail "tests stayed red"
+      fail("tests stayed red")
     }
   }
 }
@@ -1362,7 +1362,7 @@ Target :: enum { staging, production }
 ship :: proc(run: core.Run, target: Target) {
   architect <- "Write release notes for #{target} to $AFKD_SCRATCH_DIR/notes.md."
   if !fs.is_file("#{run.scratch_dir}/notes.md") {
-    fail "no release notes in run #{run.id}"
+    fail("no release notes in run #{run.id}")
   }
   with env.vars({ DEPLOY_ENV: "#{target}" }) {
     sh("./deploy.sh", timeout=15m)
@@ -2084,7 +2084,7 @@ backup :: service(daily) {
     fs.make_dir("/srv/backups/daily", parents=true)
     r := sh("./backup.sh", timeout=30m)
     if !r.ok {
-      fail "backup did not finish: #{r.error}"
+      fail("backup did not finish: #{r.error}")
     }
     fs.remove_file("/srv/data/.lock", force=true)
   }
@@ -2112,7 +2112,7 @@ vite :: service(interval) {
 
   on_run(run: core.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
-      fail "vite stopped answering"
+      fail("vite stopped answering")
     }
   }
 
@@ -2203,7 +2203,7 @@ task :: proc(run: core.Run) {
     if fs.is_file("#{run.scratch_dir}/review.ok") { break }
   }
   if !fs.is_file("#{run.scratch_dir}/review.ok") {
-    fail "the critic never signed off"
+    fail("the critic never signed off")
   }
   $ git commit -am 'automated change'
 }

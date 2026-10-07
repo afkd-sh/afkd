@@ -155,7 +155,7 @@
     "prelude": {
       "comment": "Painted by the word and the next character only, so a dotted pkg.len call is painted as the prelude function.",
       "patterns": [
-        { "match": "\\b(sh|len|delete_key|int|float)\\b", "name": "support.function.afkd" },
+        { "match": "\\b(sh|len|delete_key|int|float|fail)\\b", "name": "support.function.afkd" },
         { "match": "\\b(sandbox)(?=\\s*\\()", "name": "support.function.afkd" }
       ]
     },
@@ -167,7 +167,7 @@
     },
 
     "keyword-control": {
-      "match": "\\b(if|else|for|in|return|break|fail|with|parallel)\\b",
+      "match": "\\b(if|else|for|in|return|break|with|parallel)\\b",
       "name": "keyword.control.afkd"
     },
 

@@ -249,9 +249,9 @@ data and are not checked. `_` alone is the discard name, legal only as a `for` b
 
 | Group            | Words                                                                                              |
 |------------------|----------------------------------------------------------------------------------------------------|
-| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
+| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | definition kinds | `agent` `sandbox` `queue` `service`                                                                |
-| prelude          | `sh` `sandbox` `len` `delete_key` `int` `float`                                                    |
+| prelude          | `sh` `sandbox` `len` `delete_key` `int` `float` `fail`                                             |
 
 `sandbox` and `queue` deliberately serve several roles (a definition kind, a service
 setting, and for `sandbox` a prelude function). Nothing else is reserved: `core`, `fs`,
@@ -456,7 +456,7 @@ plugin. An error has no `ok`: test `err != nil`, and read `err.message` there.
 
 ```
 err := fs.make_dir("cache", parents=true)      // err: fs.Error?
-if err != nil { fail "cannot make cache: #{err.message}" }
+if err != nil { fail("cannot make cache: #{err.message}") }
 
 text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
 stop_err := daemon.stop(develop)               // daemon.Error?
@@ -500,7 +500,7 @@ check :: proc(path: string) -> (int, Problem?) {
 report :: proc(path: string, name: string?) {
   n, problem := check(path)
   if problem != nil {
-    fail "#{problem.reason}"
+    fail(problem.reason)
   }
   $ echo #{n} #{name ?? "unnamed"}
 }
@@ -633,7 +633,7 @@ several steps one `parallel` branch.
 | `for v in xs { … }`                   | loops; see the forms below                                             |
 | `break`                               | leaves the innermost `for`                                             |
 | `return`, `return expr`               | ends a proc (with its value) or a slot, early                          |
-| `fail`, `fail "reason"`               | ends the run with a fault carrying the reason (`"failed"` by default)    |
+| `fail()`, `fail("reason")`            | ends the run with a fault carrying the reason (`"failed"` by default)    |
 | `parallel { … }`, `parallel for …`    | runs branches at once, joining fail-fast                               |
 | `with scope { … }`                    | runs a block inside a scope, tearing it down after                     |
 | `$ command`                           | runs the rest of the line as a shell command                           |
@@ -669,7 +669,7 @@ for _ in 0..<3 {
   if sh("cargo test", timeout=20m).ok {
     break
   } else if tries == 3 {
-    fail "tests still red after #{tries} tries"
+    fail("tests still red after #{tries} tries")
   }
   time.sleep(30s)
 }
@@ -695,7 +695,7 @@ fails the run, a used one does not**:
 `err.message`, and `text, _ := fs.read_file(p)` ignores it. Where one value is expected, as
 in `builder <- fs.read_file(p)`, a failure fails the run.
 
-Everything else fails the run outright: `fail`, a proc whose body failed (a proc's failure
+Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, adding to a missing
 map key (`m[k] += v`), a division by zero, an overflow (a float that would be infinite too), and a
 timeout on anything not assigned.
@@ -704,7 +704,7 @@ timeout on anything not assigned.
 ```conf
 r := sh("./migrate.sh --dry-run", timeout=5m)
 if !r.ok {
-  fail "dry run exited #{r.code}: #{r.error}"
+  fail("dry run exited #{r.code}: #{r.error}")
 }
 if r.stdout != "" {
   $ ./migrate.sh
@@ -748,7 +748,7 @@ $ cd web && \
 ```conf
 status := $ git status --porcelain
 if status.stdout != "" {
-  fail "dirty tree:\n#{status.stdout}"
+  fail("dirty tree:\n#{status.stdout}")
 }
 _ = $ docker stop web
 ```
@@ -849,12 +849,12 @@ retry :: proc(cmd: string, tries := 3, ~pause := 5s) -> bool {
 ship :: proc(run: core.Run) {
   verdict := gate(run, "plan", "20-plan-build.md", "21-plan-critique.md")
   if verdict == .blocked {
-    fail "blocked - see the card"
+    fail("blocked - see the card")
   } else if verdict == .rejected {
-    fail "not approved within three tries"
+    fail("not approved within three tries")
   }
   if !retry("cargo test", 5, pause=1s) {
-    fail "tests stayed red"
+    fail("tests stayed red")
   }
 }
 ```
@@ -1060,7 +1060,7 @@ plan_and_build :: proc(coder: claude.Agent, key: string) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "list the risks in what you just wrote"
-  if !r.ok { fail "#{r.error}" }
+  if !r.ok { fail(r.error) }
 }
 ```
 
@@ -1507,7 +1507,7 @@ vite :: service(interval) {
 
   on_run(run: core.Run) {
     if !sh("curl -fsS http://localhost:5173/", timeout=10s).ok {
-      fail "vite stopped answering"
+      fail("vite stopped answering")
     }
   }
 
@@ -1610,7 +1610,7 @@ design :: service(manual) {
   on_run(run: core.Run) {
     architect <- "Write your design to $AFKD_SCRATCH_DIR/design.md, in English or 日本語."
     if !fs.is_file("#{run.scratch_dir}/design.md") {
-      fail "the architect wrote no design in run #{run.id}"
+      fail("the architect wrote no design in run #{run.id}")
     }
     $ cp #{run.scratch_dir}/design.md docs/
   }

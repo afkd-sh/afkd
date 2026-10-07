@@ -748,10 +748,6 @@ impl<'s> Printer<'s> {
                 Doc::Concat(docs)
             }
             StmtKind::Break => Doc::text("break"),
-            StmtKind::Fail(None) => Doc::text("fail"),
-            StmtKind::Fail(Some(reason)) => {
-                Doc::Concat(vec![Doc::text("fail "), self.string(reason)])
-            }
             StmtKind::Block(block) => self.block(block),
             StmtKind::Expr(value) => self.expr(value),
             StmtKind::Shell(command) => self.string(command),

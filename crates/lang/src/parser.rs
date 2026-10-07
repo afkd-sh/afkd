@@ -92,7 +92,7 @@ use crate::ast::{
     Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
-use crate::diag::{Diagnostic, Span};
+use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
@@ -111,6 +111,16 @@ pub struct Parsed {
     pub file: File,
     /// Every error in the file, ordered by where it starts.
     pub diagnostics: Vec<Diagnostic>,
+}
+
+/// The warning on a `fail` written as the keyword it was, `fail "reason"` or a bare
+/// `fail`, which still loads until the form becomes an error.
+const FAIL_KEYWORD: &str = "`fail` is a call, not a keyword";
+
+/// Whether `diagnostic` is the warning on a `fail` written as a keyword: the repo gate's
+/// reader, gone once the form is an error.
+pub fn writes_fail_as_a_keyword(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Warning && diagnostic.message == FAIL_KEYWORD
 }
 
 /// Parses one package file's text.
@@ -1747,22 +1757,6 @@ impl<'s> Parser<'s> {
                 self.bump();
                 StmtKind::Break
             }
-            TokenKind::Kw(Keyword::Fail) => {
-                self.bump();
-                match self.peek_kind() {
-                    TokenKind::Str(_) | TokenKind::Fenced(_) => {
-                        StmtKind::Fail(Some(self.str_lit()))
-                    }
-                    _ if self.at_terminator() => StmtKind::Fail(None),
-                    _ => {
-                        self.unexpected(|span, _| {
-                            Diagnostic::error(span, "`fail` takes a string")
-                                .hint("interpolate a value into the reason: `fail \"#{reason}\"`")
-                        });
-                        return Err(Bail);
-                    }
-                }
-            }
             TokenKind::LBrace => StmtKind::Block(self.block()?),
             TokenKind::Shell(_) => StmtKind::Shell(self.str_lit()),
             TokenKind::Kw(Keyword::Package) => return Err(self.package_line()),
@@ -1800,6 +1794,9 @@ impl<'s> Parser<'s> {
                 self.body()?;
                 return Err(Bail);
             }
+            TokenKind::Ident(word) if word == "fail" && self.at_fail_keyword() => {
+                self.fail_keyword()
+            }
             TokenKind::Ident(_) if self.at_decl() => StmtKind::Decl(Box::new(self.decl()?)),
             &TokenKind::Kw(kw) if self.nth(1) == &TokenKind::ColonColon => {
                 return Err(self.reserved("a declaration", kw));
@@ -1807,6 +1804,60 @@ impl<'s> Parser<'s> {
             _ => self.expr_stmt()?,
         };
         Ok(Stmt::new(kind, self.since(start)))
+    }
+
+    /// Whether the `fail` here is written as the old keyword, `fail "reason"` or a bare
+    /// `fail`: a string or the statement's end follows it.
+    fn at_fail_keyword(&self) -> bool {
+        matches!(
+            self.nth(1),
+            TokenKind::Str(_)
+                | TokenKind::Fenced(_)
+                | TokenKind::Newline
+                | TokenKind::Semi
+                | TokenKind::RBrace
+                | TokenKind::Eof
+        )
+    }
+
+    /// `fail "reason"` or a bare `fail`, the keyword `fail` was (lang-v2 §7.10). It still
+    /// reads, as the call `fail("reason")` or `fail()`, with a warning: a statement of a
+    /// name followed by a string or nothing is otherwise never valid, so this takes
+    /// nothing a call could mean.
+    fn fail_keyword(&mut self) -> StmtKind {
+        let word = self.bump().span;
+        let (args, hint) = match self.peek_kind() {
+            TokenKind::Str(_) | TokenKind::Fenced(_) => {
+                let lit = self.str_lit();
+                let hint = match lit.kind {
+                    StrKind::Fenced => {
+                        "write fail(`…`), its `)` on the line after the closing backtick"
+                            .to_string()
+                    }
+                    _ => format!("write fail({})", &self.src[lit.span.start..lit.span.end]),
+                };
+                let span = lit.span;
+                let arg = Arg {
+                    name: None,
+                    value: Expr::new(ExprKind::Str(lit), span),
+                    span,
+                    trivia: Trivia::NONE,
+                };
+                (vec![arg], hint)
+            }
+            _ => (Vec::new(), "write fail()".to_string()),
+        };
+        let span = self.since(word.start);
+        self.diags
+            .push(Diagnostic::warning(span, FAIL_KEYWORD).hint(hint));
+        let callee = Expr::new(ExprKind::Name("fail".to_string()), word);
+        StmtKind::Expr(Expr::new(
+            ExprKind::Call {
+                callee: Box::new(callee),
+                args,
+            },
+            span,
+        ))
     }
 
     /// An expression statement, `:=`, a typed local, an assignment or a destructuring.

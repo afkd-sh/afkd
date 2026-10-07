@@ -238,7 +238,6 @@ fn block_names(diags: &mut Vec<Diagnostic>, block: &Block) {
             | StmtKind::AssignMany { .. }
             | StmtKind::Return(_)
             | StmtKind::Break
-            | StmtKind::Fail(_)
             | StmtKind::Expr(_)
             | StmtKind::Shell(_) => {}
         }

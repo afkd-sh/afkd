@@ -40,7 +40,7 @@ worker :: service(interval) {
   on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       if !fs.is_file("seed.txt") {
-        fail "on_start never seeded seed.txt"
+        fail("on_start never seeded seed.txt")
       }
       $ cat seed.txt >> log.txt
       for _ in 0..<2 {

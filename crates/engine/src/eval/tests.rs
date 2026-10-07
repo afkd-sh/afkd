@@ -990,12 +990,33 @@ fn bare_return_ends_a_slot_with_success() {
 
 #[test]
 fn fail_ends_the_run_with_its_reason() {
-    let h = Harness::new("n := 3\n$ echo before\nfail \"#{n} tests failed: ünï\"", "");
-    assert_eq!(h.run(), h.fault("fail ", "3 tests failed: ünï"));
+    // A reason held in a local, not a literal: any string expression.
+    let h = Harness::new(
+        "n := 3\nreason := \"#{n} tests failed: ünï 😀\"\n$ echo before\nfail(reason)\n$ echo never",
+        "",
+    );
+    assert_eq!(h.run(), h.fault("fail(reason)", "3 tests failed: ünï 😀"));
     assert_eq!(h.commands.seen(), ["echo before"]);
 
-    let bare = Harness::new("$ echo before\nfail", "");
-    assert_eq!(bare.run(), bare.fault("    fail", "failed"));
+    let literal = Harness::new("fail(\"日本 ✗\")\n$ echo never", "");
+    assert_eq!(literal.run(), literal.fault("fail(", "日本 ✗"));
+    assert!(literal.commands.seen().is_empty());
+
+    let bare = Harness::new("$ echo before\nfail()\n$ echo never", "");
+    assert_eq!(bare.run(), bare.fault("fail()", "failed"));
+    assert_eq!(bare.commands.seen(), ["echo before"]);
+}
+
+#[test]
+fn a_fail_written_as_a_keyword_still_faults() {
+    // The staged keyword form (lang-v2 §7.10) loads with a warning and runs as the call.
+    let h = Harness::new("$ echo before\nfail \"boom ✗\"\n$ echo never", "");
+    assert_eq!(h.run(), h.fault("fail \"", "boom ✗"));
+    assert_eq!(h.commands.seen(), ["echo before"]);
+
+    let bare = Harness::new("$ echo before\nfail\n$ echo never", "");
+    assert_eq!(bare.run(), bare.fault("fail", "failed"));
+    assert_eq!(bare.commands.seen(), ["echo before"]);
 }
 
 #[test]
@@ -1224,11 +1245,11 @@ fn with_tears_down_on_every_exit() {
             status: NodeStatus::Ok,
         },
         Exit {
-            body: "with git.worktree(\"origin/master\") {\n  fail \"no\"\n  $ echo never\n}",
+            body: "with git.worktree(\"origin/master\") {\n  fail(\"no\")\n  $ echo never\n}",
             rest: "",
             script: |_| {},
             stops: false,
-            signal: |h| h.fault("fail \"no\"", "no"),
+            signal: |h| h.fault("fail(\"no\")", "no"),
             status: NodeStatus::Failed,
         },
         Exit {
@@ -2150,9 +2171,9 @@ fn other_failures_always_fail() {
     // A failing proc: its fault reaches the caller unchanged, naming the proc's line.
     let h = Harness::new(
         "boom()\n$ echo after",
-        "boom :: proc() {\n  $ echo in\n  fail \"boom\"\n}\n",
+        "boom :: proc() {\n  $ echo in\n  fail(\"boom\")\n}\n",
     );
-    assert_eq!(h.run(), h.fault("fail \"boom\"", "boom"));
+    assert_eq!(h.run(), h.fault("fail(\"boom\")", "boom"));
     assert_eq!(h.commands.seen(), ["echo in"]);
     assert_eq!(h.closed("boom").0, NodeStatus::Failed);
 
@@ -2462,7 +2483,7 @@ check :: proc(path: string) -> (int, Problem?) {
 go :: proc(p: string, name: string?) {
   n, problem := check(p)
   if problem != nil {
-    fail "#{problem.reason}"
+    fail(problem.reason)
   }
   label := name ?? "unnamed"
   $ echo #{n} #{label}
@@ -2488,7 +2509,7 @@ fn the_optional_example_runs() {
     tree(&h);
     assert_eq!(
         h.run(),
-        h.fault("fail \"#{problem.reason}\"", "日本 missing: gone 日本.txt")
+        h.fault("fail(problem.reason)", "日本 missing: gone 日本.txt")
     );
     assert!(h.commands.seen().is_empty(), "{:?}", h.commands.seen());
 }
@@ -2546,7 +2567,7 @@ fn floats_compute_and_interpolate() {
     let body = |done: i64, total: i64| {
         format!(
             "done := {done}\ntotal := {total}\nratio := float(done) / float(total)\n\
-             if ratio >= PARK_AT {{ fail \"over budget: #{{ratio}}\" }}\n\
+             if ratio >= PARK_AT {{ fail(\"over budget: #{{ratio}}\") }}\n\
              slots := int(ratio * 7.0)\n\
              $ echo #{{0.92}} #{{2.0}} #{{ratio}} #{{slots}} #{{BUDGET}} #{{-REARM_AT}}"
         )
@@ -2559,7 +2580,7 @@ fn floats_compute_and_interpolate() {
     );
 
     let over = Harness::new(&body(19, 20), consts);
-    assert_eq!(over.run(), over.fault("fail ", "over budget: 0.95"));
+    assert_eq!(over.run(), over.fault("fail(", "over budget: 0.95"));
     assert!(over.commands.seen().is_empty());
 
     // `int` drops the fraction toward zero, down to the least int.
@@ -3437,7 +3458,7 @@ site :: service(kanban) {
 
 review :: proc(chat: claude.Session) {
   r := chat <- "list the risks in what you just wrote"
-  if !r.ok { fail "#{r.error}" }
+  if !r.ok { fail(r.error) }
 }
 "##;
     let h = Harness::files(&[("daemon.afkd", src)]);
@@ -4386,7 +4407,7 @@ fn daemon_on_self_is_deferred_until_the_slot_ends() {
 
     // A copy naming its family base defers too, and reaches every copy; a failed slot
     // still sends what it deferred.
-    let h = Harness::new("daemon.restart(site)\nfail \"boom\"", "");
+    let h = Harness::new("daemon.restart(site)\nfail(\"boom\")", "");
     let (ctx, rx) = h.controlled();
     assert_eq!(
         h.run_over(&h.commands, &ctx.with_service("site.1")),
@@ -4579,21 +4600,21 @@ reply := builder <- "how sure are you, from 0 to 1?"
 count := strconv.parse_int(fs.read_file("count.txt")) ?? 0
 ratio := strconv.parse_float(reply.text) ?? 0.5
 $ echo #{count + 1} #{ratio}
-if strconv.parse_int(input) == nil { fail "not a number: #{input}" }"#;
+if strconv.parse_int(input) == nil { fail("not a number: #{input}") }"#;
 
 #[test]
 fn the_strconv_example_runs() {
     let h = Harness::new(STRCONV_EXAMPLE, AGENTS);
     h.fs.put("/work/count.txt", "41\n");
     h.worker.push(finished(Some(1), None, "0.75\n", None));
-    assert_eq!(h.run(), h.fault("fail ", "not a number: 12x"));
+    assert_eq!(h.run(), h.fault("fail(", "not a number: 12x"));
     assert_eq!(h.commands.seen(), ["echo '42' '0.75'"]);
 
     // Text that is not a number falls back.
     let h = Harness::new(STRCONV_EXAMPLE, AGENTS);
     h.fs.put("/work/count.txt", "lots — ünï 日本\n");
     h.worker.push(finished(Some(1), None, "inf", None));
-    assert_eq!(h.run(), h.fault("fail ", "not a number: 12x"));
+    assert_eq!(h.run(), h.fault("fail(", "not a number: 12x"));
     assert_eq!(h.commands.seen(), ["echo '1' '0.5'"]);
 
     // An input that is one passes.
@@ -5115,7 +5136,7 @@ site :: service(manual) {
   on_run(run: core.Run) {
     err := fs.make_dir("cache ünï", parents=true)
     if err != nil {
-      fail "cannot make cache: #{err.message} at #{err.path}"
+      fail("cannot make cache: #{err.message} at #{err.path}")
     }
     text, read_err := fs.read_file(NOTES)
     if read_err != nil {

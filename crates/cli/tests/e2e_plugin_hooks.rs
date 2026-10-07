@@ -1050,7 +1050,7 @@ fn an_attempt_failing_in_a_drain_gets_no_retry_and_on_fail_runs_in_full() {
         drain_config(
             home,
             3,
-            "    fail \"cut short ✗\"\n",
+            "    fail(\"cut short ✗\")\n",
             &on_fail_hook(home),
             "",
         )
@@ -1228,7 +1228,7 @@ fn a_service_stop_then_a_fault_runs_on_fail_once_with_no_retry() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!("{}{}", on_fail_hook(home), on_stop_hook(home));
         let stopper = stopper(home, "started", "go");
-        drain_config(home, 3, "    fail \"cut short ✗\"\n", &hooks, &stopper)
+        drain_config(home, 3, "    fail(\"cut short ✗\")\n", &hooks, &stopper)
     });
     let dir = home.path();
     let (out, err, code) = run(dir, &["validate"]);
@@ -1281,7 +1281,7 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
     let home = home_configured_with_hello(&["kanban:1"], "kanban:1", HELLO_MARKS, |home| {
         let hooks = format!("{}{}", on_fail_hook(home), on_stop_hook(home));
         let stopper = stopper(home, "between", "go2");
-        drain_config(home, 2, "    fail \"first attempt ✗\"\n", &hooks, &stopper)
+        drain_config(home, 2, "    fail(\"first attempt ✗\")\n", &hooks, &stopper)
     });
     let dir = home.path();
     // The run does not block: the hold is the plugin's, between the attempts.

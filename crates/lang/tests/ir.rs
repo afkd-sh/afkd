@@ -140,7 +140,7 @@ fn the_before_after_task_is_a_resolved_statement_tree() {
     assert_eq!(check.cond, is_file);
     assert_eq!(check.then.stmts[0].kind, StmtKind::Break);
 
-    // if !fs.is_file(…) { fail "…" }
+    // if !fs.is_file(…) { fail("…") }
     let StmtKind::If(signed_off) = &stmts[1].kind else {
         panic!("an if: {:?}", stmts[1]);
     };

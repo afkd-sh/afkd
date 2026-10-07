@@ -1255,7 +1255,7 @@ nightly :: service(manual) {
   on_run(run: core.Run) {
     if retry("cargo test", 5, pause=1s) { return }
     ok := retry("cargo build")
-    if !ok { fail "cargo build failed" }
+    if !ok { fail("cargo build failed") }
   }
 }
 "##;
@@ -1550,9 +1550,9 @@ ship :: proc(ok: bool) -> core.Process_Result? {
 fn if_else_keeps_close_brace_and_else_on_one_line() {
     let before = r##"plan :: proc(verdict: string) {
   if verdict == "blocked" {
-    fail "card unimplementable as written"
+    fail("card unimplementable as written")
   }   else if verdict == "rejected" {
-    fail "plan not approved within retries"
+    fail("plan not approved within retries")
   }else{
     return
   }
@@ -1560,9 +1560,9 @@ fn if_else_keeps_close_brace_and_else_on_one_line() {
 "##;
     let after = r##"plan :: proc(verdict: string) {
   if verdict == "blocked" {
-    fail "card unimplementable as written"
+    fail("card unimplementable as written")
   } else if verdict == "rejected" {
-    fail "plan not approved within retries"
+    fail("plan not approved within retries")
   } else {
     return
   }

@@ -47,7 +47,7 @@ named :: proc(name: string?, ~fallback: string? = nil) -> string {
 go :: proc(p: string, name: string?, hooks: map[string], key: string) {
   n, problem := check(p)
   if problem != nil {
-    fail "#{problem.reason}"
+    fail(problem.reason)
   }
   label := name ?? "unnamed"
   $ echo #{n} #{label} #{env.HOME} "#{env.HOME}/x"
@@ -157,7 +157,7 @@ narrow :: proc(a: string?, b: string?, c: string?, d: bool?) {
   }
   $ echo #{b} #{c}
   if d == nil {
-    fail "no d — 日本"
+    fail("no d — 日本")
   }
   if d {
     $ echo yes

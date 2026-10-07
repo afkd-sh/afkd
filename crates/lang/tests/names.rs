@@ -556,6 +556,11 @@ gate :: proc(len: int) {
   x := _
   for _ in 0..<3 { }
 }
+fail :: proc() { }
+notify :: proc(fail: string) { }
+report :: proc() {
+  fail := "失敗 ✗"
+}
 "#,
         ),
         ("float/files.afkd", "\n"),
@@ -613,6 +618,18 @@ daemon.afkd:14:8: error: "_" cannot be read
   x := _
        ^
   hint: give the value a name to read it
+daemon.afkd:17:1: error: "fail" is a reserved word and cannot be a name
+fail :: proc() { }
+^^^^
+  hint: pick another name
+daemon.afkd:18:16: error: "fail" is a reserved word and cannot be a name
+notify :: proc(fail: string) { }
+               ^^^^
+  hint: pick another name
+daemon.afkd:20:3: error: "fail" is a reserved word and cannot be a name
+  fail := "失敗 ✗"
+  ^^^^
+  hint: pick another name
 "#,
     );
 }

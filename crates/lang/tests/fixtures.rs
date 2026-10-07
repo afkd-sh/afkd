@@ -351,7 +351,7 @@ fn the_before_and_after_example_parses_clean() {
     if fs.is_file("#{run.scratch_dir}/review.ok")
       break
   if (!fs.is_file("#{run.scratch_dir}/review.ok"))
-    fail "the critic never signed off"
+    fail("the critic never signed off")
   $ git commit -am 'automated change'
 "##
     );

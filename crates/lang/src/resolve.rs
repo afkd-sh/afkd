@@ -93,7 +93,8 @@ use crate::suggest::{habit_hint, nearest, shortened, snippet};
 use crate::types::Type;
 
 /// The prelude functions (§14.1).
-pub(crate) const PRELUDE: [&str; 6] = ["sh", "sandbox", "len", "delete_key", "int", "float"];
+pub(crate) const PRELUDE: [&str; 7] =
+    ["sh", "sandbox", "len", "delete_key", "int", "float", "fail"];
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
@@ -107,7 +108,6 @@ const RESERVED: [&str; 28] = [
     "in",
     "return",
     "break",
-    "fail",
     "with",
     "parallel",
     "struct",
@@ -126,6 +126,7 @@ const RESERVED: [&str; 28] = [
     "delete_key",
     "int",
     "float",
+    "fail",
 ];
 
 const MAIN: &str = "main";
@@ -1953,8 +1954,8 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_expr(w, value, VALUE);
                 }
             }
-            StmtKind::Break | StmtKind::Fail(None) => {}
-            StmtKind::Fail(Some(lit)) | StmtKind::Shell(lit) => self.walk_str(w, lit),
+            StmtKind::Break => {}
+            StmtKind::Shell(lit) => self.walk_str(w, lit),
             StmtKind::Block(block) => self.walk_block(w, block),
             StmtKind::Expr(value) => self.walk_expr(w, value, VALUE),
             StmtKind::Decl(decl) => self.walk_local(w, decl),

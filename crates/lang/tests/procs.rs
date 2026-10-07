@@ -40,7 +40,7 @@ decide :: proc(ok: bool) -> Decision {
   if ok {
     return .go
   } else if !ok {
-    fail "not ok: 日本語の理由"
+    fail("not ok: 日本語の理由")
   } else {
     return .wait
   }
@@ -61,11 +61,11 @@ version :: proc() -> string {
         r#"apps/paths.afkd:5:1: error: proc "pick" can reach its end without returning string
 }
 ^
-  hint: end every path with return or fail
+  hint: end every path with return or fail(…)
 apps/paths.afkd:11:1: error: proc "scan" can reach its end without returning int
 }
 ^
-  hint: end every path with return or fail
+  hint: end every path with return or fail(…)
 "#,
     );
 }
@@ -119,7 +119,7 @@ apps/returns.afkd:13:10: error: expected string, found int
 apps/returns.afkd:18:12: error: a slot returns no value
     return 1
            ^
-  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail "reason"`
+  hint: a slot returns nothing: write `return` alone, keep the value in a local, or `fail(reason)`
 "#,
     );
 }
@@ -174,7 +174,7 @@ poll :: proc(tries := 3, cmd: string) { }
 apps/params.afkd:8:45: error: proc "outcome" can reach its end without returning fs.Error?
 outcome :: proc(cmd: string) -> fs.Error? { }
                                             ^
-  hint: end every path with return or fail
+  hint: end every path with return or fail(…)
 apps/params.afkd:10:32: error: expected int, found string
 defaults :: proc(~tries: int = "three", ~stamp := sh("date"), ~who := self, ~dir := run.scratch_dir, ~seen: list[string] = [ ]) { }
                                ^^^^^^^

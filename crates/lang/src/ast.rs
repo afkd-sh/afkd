@@ -585,8 +585,6 @@ pub enum StmtKind {
     Return(Vec<Expr>),
     /// `break`
     Break,
-    /// `fail` or `fail "reason"`.
-    Fail(Option<StrLit>),
     /// A bare `{ }`.
     Block(Block),
     /// An expression statement: a call or a send, which the checker enforces.
@@ -687,6 +685,19 @@ impl Expr {
     /// Whether it is the discard `_` (lang-v2 §2.4), as the whole of a target.
     pub fn is_discard(&self) -> bool {
         matches!(&self.kind, ExprKind::Name(name) if name == "_")
+    }
+
+    /// A call to the prelude's `fail` (lang-v2 §7.10), which ends the run: `Some` with
+    /// the reason, if one is given, when this is `fail(…)`, parentheses stripped. `fail`
+    /// is reserved, so the bare name can only be the prelude's.
+    pub fn fail_call(&self) -> Option<Option<&Expr>> {
+        match &self.kind {
+            ExprKind::Paren(inner) => inner.fail_call(),
+            ExprKind::Call { callee, args } if matches!(&callee.kind, ExprKind::Name(name) if name == "fail") => {
+                Some(args.first().map(|arg| &arg.value))
+            }
+            _ => None,
+        }
     }
 
     /// The root of a literal key path, with its name: a bare name, then only `.key`
