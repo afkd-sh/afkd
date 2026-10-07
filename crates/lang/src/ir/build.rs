@@ -29,6 +29,11 @@
 //! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
 //!   the string `staging`, in code and in a setting alike, as the constant evaluator has
 //!   them.
+//! - **An instance is its value** (§5.11), which the constant evaluator gave it, and
+//!   each slot it writes is a proc under the identity `<instance>::<slot>`
+//!   (`staging::on_done`, `deploy.staging::on_done`). A call through an instance,
+//!   static or not, is a [`Callee::Slot`], which the run resolves by the instance it
+//!   reaches; a field read off an instance known at load is folded.
 //! - **Every installed companion is an item** (§16.1), whether or not a file configures
 //!   it: installing one is what runs it, so one with no file is there with no settings.
 //! - **Local definitions are hoisted** (§4.4): a local agent, sandbox or proc is an
@@ -60,7 +65,9 @@ use crate::consts::{self, apply_binary, apply_unary, OpFault, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
-use crate::resolve::{flatten, identity, member_key, Declared, LocalDef, Resolved, Target};
+use crate::resolve::{
+    flatten, identity, member_key, slot_identity, Declared, LocalDef, Resolved, Target,
+};
 use crate::schema::{self, listed_scratch, Schema, ValueType};
 use crate::stdlib;
 
@@ -328,12 +335,65 @@ impl<'a> Builder<'a> {
             line: self.line(file.id, decl.name.span),
         };
         match &decl.value {
-            DeclValue::Const(_) | DeclValue::Struct(_) | DeclValue::Enum(_) => {}
+            DeclValue::Const(_)
+            | DeclValue::Struct(_)
+            | DeclValue::Enum(_)
+            | DeclValue::Schema(_) => {}
             DeclValue::Proc(proc) => {
                 let code = self.proc_code(&mut cx, proc, origin.line);
                 self.out.procs.push(Proc { origin, code });
             }
             DeclValue::Def(def) => self.definition(&mut cx, decl, def, origin),
+            DeclValue::Instance(instance) => self.instance_slots(&cx, instance, &origin),
+        }
+    }
+
+    /// The procs the written slots of `instance`, declared as `origin`, are (§5.11): each
+    /// under its [`slot_identity`], at its key's line.
+    fn instance_slots(&mut self, cx: &Cx<'_>, instance: &ast::InstanceDecl, origin: &Origin) {
+        for setting in &instance.body.settings {
+            let ast::SettingValue::Slot(slot) = &setting.value else {
+                continue;
+            };
+            let identity = slot_identity(&origin.identity, &setting.key.name);
+            self.taken.insert(identity.clone());
+            let line = self.line(cx.file, setting.key.span);
+            let mut inner = cx.hoist(identity.clone());
+            let code = self.slot_code(&mut inner, slot, line);
+            let origin = Origin {
+                identity,
+                line,
+                ..origin.clone()
+            };
+            self.out.procs.push(Proc { origin, code });
+        }
+    }
+
+    /// A schema slot's code, as a proc's (§5.11): its parameters positional, a `_` kept so
+    /// the arguments after it keep their places.
+    fn slot_code(&mut self, cx: &mut Cx<'_>, slot: &ast::Slot, line: usize) -> Code {
+        let params = slot
+            .params
+            .iter()
+            .map(|param| Param {
+                name: param.name.name.clone(),
+                named_only: false,
+                default: None,
+            })
+            .collect();
+        cx.locals.extend(
+            slot.params
+                .iter()
+                .filter(|param| param.name.name != "_")
+                .map(|param| param.name.name.clone()),
+        );
+        let body = self.block(cx, &slot.body);
+        Code {
+            file: cx.path.to_path_buf(),
+            line,
+            params,
+            slot_params: Vec::new(),
+            body,
         }
     }
 
@@ -917,7 +977,12 @@ impl<'a> Builder<'a> {
                     self.out.procs.push(Proc { origin, code });
                 }
                 DeclValue::Def(def) => self.definition(&mut inner, decl, def, origin),
-                DeclValue::Const(_) | DeclValue::Struct(_) | DeclValue::Enum(_) => {}
+                // A schema and an instance are never local, which the resolver reports.
+                DeclValue::Const(_)
+                | DeclValue::Struct(_)
+                | DeclValue::Enum(_)
+                | DeclValue::Schema(_)
+                | DeclValue::Instance(_) => {}
             }
         }
     }
@@ -1136,11 +1201,11 @@ impl<'a> Builder<'a> {
         Expr::Value(poisoned())
     }
 
-    /// What `declared`, read as the text at `span`, is as a value: a constant's value or
-    /// a definition by identity.
+    /// What `declared`, read as the text at `span`, is as a value: a constant's or an
+    /// instance's value, or a definition by identity.
     fn declared(&mut self, file: FileId, span: Span, declared: &Declared) -> Expr {
         match &declared.decl.value {
-            DeclValue::Const(_) => match &declared.value {
+            DeclValue::Const(_) | DeclValue::Instance(_) => match &declared.value {
                 Some(value) => Expr::Value(value.clone()),
                 None => {
                     self.not_known(file, span);
@@ -1160,7 +1225,9 @@ impl<'a> Builder<'a> {
                 );
                 Expr::Value(poisoned())
             }
-            DeclValue::Struct(_) | DeclValue::Enum(_) => self.not_a_value(file, span),
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
+                self.not_a_value(file, span)
+            }
         }
     }
 
@@ -1192,7 +1259,10 @@ impl<'a> Builder<'a> {
                 );
                 Expr::Value(poisoned())
             }
-            DeclValue::Struct(_) | DeclValue::Enum(_) => self.not_a_value(cx.file, span),
+            DeclValue::Struct(_)
+            | DeclValue::Enum(_)
+            | DeclValue::Schema(_)
+            | DeclValue::Instance(_) => self.not_a_value(cx.file, span),
         }
     }
 
@@ -1272,6 +1342,12 @@ impl<'a> Builder<'a> {
                     if constant && fields.contains_key(&name.name) =>
                 {
                     Expr::Value(fields.remove(&name.name).unwrap_or_else(poisoned))
+                }
+                // An instance is fixed at load, wherever it is read from.
+                (Member::Name(name), Expr::Value(Value::Instance(mut instance)))
+                    if instance.fields.contains_key(&name.name) =>
+                {
+                    Expr::Value(instance.fields.remove(&name.name).unwrap_or_else(poisoned))
                 }
                 (Member::Name(name), base) => Expr::Field {
                     base: Box::new(base),
@@ -1364,6 +1440,17 @@ impl<'a> Builder<'a> {
                     return found;
                 }
             }
+        }
+        // The checker admits a field called only when it is a schema's slot.
+        if let ExprKind::Field {
+            base,
+            member: Member::Name(slot),
+        } = &callee.kind
+        {
+            return Callee::Slot {
+                instance: Box::new(self.expr(cx, base, VALUE)),
+                slot: slot.name.clone(),
+            };
         }
         Callee::Value(Box::new(self.expr(cx, callee, VALUE)))
     }

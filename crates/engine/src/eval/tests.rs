@@ -645,6 +645,191 @@ grow :: proc(repo: Repo) -> Repo {
     );
 }
 
+/// The schema example of lang-v2 §5.11, verbatim.
+const TARGETS: &str = r#"
+Target :: schema {
+  host:    string,
+  retries: int = 3,
+  notify:  string?,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+  on_done() {
+    $ ./notify.sh staging
+  }
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+}
+
+deploy :: proc(t: Target) {
+  $ ./deploy.sh #{t.host}
+  t.on_done()
+}
+"#;
+
+#[test]
+fn schema_instances_run() {
+    // `deploy(staging)` runs the notify command, `deploy(production)` does not: it
+    // leaves `on_done` out, so calling it does nothing (§5.11). A left-out field takes
+    // its default.
+    let h = Harness::new(
+        "deploy(staging)\ndeploy(production)\n$ echo #{production.retries} #{staging.retries}",
+        TARGETS,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "./deploy.sh 'staging.example.com'",
+            "./notify.sh staging",
+            "./deploy.sh 'example.com'",
+            "echo '5' '3'",
+        ]
+    );
+}
+
+#[test]
+fn schema_slots_take_arguments_and_return() {
+    // A slot is called in the caller's context with its schema's signature, through an
+    // instance named outright or any value of the schema's type, and is a call node of
+    // the run tree under its `<instance>::<slot>` identity.
+    let h = Harness::new(
+        r#"chosen := staging.pick([ "a", "line one\nline 二" ])
+$ echo #{chosen}
+production.on_done("nothing runs")
+for t in TARGETS {
+  $ echo #{t.host} #{t.notify ?? "none"} #{t.pick([ "x", "y" ])}
+}"#,
+        r#"
+Target :: schema {
+  host:    string,
+  notify:  string?,
+  pick:    proc(xs: list[string]) -> string,
+  on_done: proc(note: string),
+}
+
+staging :: Target {
+  host   "staging.example.com"
+  notify "ops ✓"
+  pick(xs: list[string]) {
+    return xs[len(xs) - 1]
+  }
+}
+
+production :: Target {
+  host "例え.example.com"
+  pick(items: list[string]) {
+    return items[0]
+  }
+}
+
+TARGETS :: [ staging, production ]
+"#,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'line one\nline 二'",
+            "echo 'staging.example.com' 'ops ✓' 'y'",
+            "echo '例え.example.com' 'none' 'x'",
+        ]
+    );
+    let calls: Vec<String> = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
+        .map(|(.., label)| label)
+        .collect();
+    assert_eq!(
+        calls,
+        ["staging::pick", "staging::pick", "production::pick"]
+    );
+}
+
+#[test]
+fn schema_instances_run_across_packages() {
+    // An instance and its schema are exported like any definition (§5.11): a slot of
+    // another package's instance is called by its qualified name, and a local
+    // instance of that package's schema passes as its type.
+    let main = service(
+        "deploy.staging.on_done()\nship(local_target)\n$ echo #{deploy.staging.host}",
+        r#"
+ship :: proc(t: deploy.Target) {
+  t.on_done()
+}
+
+local_target :: deploy.Target {
+  host "local ✓"
+  on_done() {
+    $ ./notify.sh local
+  }
+}
+"#,
+    )
+    .replacen("\n", "\n\nimport \"deploy\"\n", 1);
+    let h = Harness::files(&[
+        ("daemon.afkd", &main),
+        (
+            "deploy/targets.afkd",
+            "\n\nTarget :: schema {\n  host:    string,\n  on_done: proc(),\n}\n\nstaging :: Target {\n  host \"staging.example.com\"\n  on_done() {\n    $ ./notify.sh staging\n  }\n}\n",
+        ),
+    ]);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "./notify.sh staging",
+            "./notify.sh local",
+            "echo 'staging.example.com'",
+        ]
+    );
+    let calls: Vec<String> = h
+        .opened()
+        .into_iter()
+        .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
+        .map(|(.., label)| label)
+        .collect();
+    assert_eq!(
+        calls,
+        ["deploy.staging::on_done", "ship", "local_target::on_done"]
+    );
+}
+
+#[test]
+fn schema_slot_discards_bind_nothing() {
+    // `_` skips a parameter of a schema's slot (§12.6): the arguments after it keep
+    // their places, and nothing is bound under `_`.
+    let h = Harness::new(
+        r#"one.pair(1, "ü 二")
+two.pair(1, "ü 二")"#,
+        r#"
+Pairs :: schema {
+  pair: proc(a: int, b: string),
+}
+
+one :: Pairs {
+  pair(_: int, b: string) {
+    $ echo #{b}
+  }
+}
+
+two :: Pairs {
+  pair(_: int, _: string) {
+    $ echo none
+  }
+}
+"#,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["echo 'ü 二'", "echo none"]);
+}
+
 #[test]
 fn if_takes_the_first_true_branch() {
     let h = Harness::new(

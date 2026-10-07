@@ -12,7 +12,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Comments](#comments)
    - [Literals](#literals): [strings and interpolation](#strings-and-interpolation), [backtick strings](#backtick-strings), [integers and durations](#integers-and-durations), [booleans](#booleans), [lists and maps](#lists-and-maps)
    - [Locals and constants](#locals-and-constants): [inference and annotation](#inference-and-annotation), [value semantics](#value-semantics)
-   - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the core types](#the-core-types)
+   - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [schemas](#schemas), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the core types](#the-core-types)
 2. **Control flow and procs**
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
    - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values)
@@ -492,6 +492,52 @@ nightly :: service(daily) {
 `APP` still reads `main` afterwards: `release` is a copy.
 
 Full rules: [structs](../lang-v2.md#58-structs).
+
+### Schemas
+
+A schema is a settings type you declare yourself, with `Name :: schema { ... }`, and fill in at the top level with a settings body, as you fill in an agent or a service. A field may have a default, may be optional, `string?`, or may be a code slot, typed `proc()`. Each filled-in schema is an instance, a value of the schema's type: a proc takes it as a parameter, `.` reads its fields, and its slots are called like procs.
+
+```afkd
+import "core"
+import "core:schedule"
+
+Target :: schema {
+  host: string,
+  retries: int = 3,
+  notify: string?,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+
+  on_done() {
+    $ ./notify.sh staging
+  }
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+}
+
+deploy :: proc(t: Target) {
+  $ ./deploy.sh #{t.host} --retries #{t.retries}
+  t.on_done()
+}
+
+ship :: service(manual) {
+  on_run(run: core.Run) {
+    for t in [ staging, production ] {
+      deploy(t)
+    }
+  }
+}
+```
+
+`staging` takes the default of 3 retries, and its notify script runs after its deploy. `production` leaves its slot out, so calling it does nothing. An instance is fixed at load: no code can change its fields.
+
+Full rules: [schemas](../lang-v2.md#511-schemas).
 
 ### Nil and optional types
 

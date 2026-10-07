@@ -33,6 +33,9 @@
 //!   name: it fits only itself, never a map or a struct of the same shape. It prints
 //!   bare (`Repo`), as its own package writes it. Whether two values of one compare
 //!   depends on its fields, which the checker looks up.
+//! - **Schemas are nominal** (§5.11). A schema's type is its declaration, by package and
+//!   name, printed bare; its values are its instances, fixed at load. Two never compare
+//!   and one never interpolates: an instance is a named configuration, not data.
 //! - **Optionals fit one way** (§5.7). A `T` fits a `T?`, and a `T?` a `U?` when `T`
 //!   fits `U`; a `T?` never fits a plain `T`. `T?` of a `T?` is the same `T?`
 //!   ([`Type::optional`]), so a `map[T?]`'s read is no `T??`. An optional neither orders
@@ -101,6 +104,14 @@ pub enum Type {
         /// name are two types.
         local: Option<(FileId, usize)>,
     },
+    /// A schema (§5.11), declared as `Name :: schema { … }` in package `pkg`: the type
+    /// of its instances.
+    Schema {
+        /// The declaring package.
+        pkg: String,
+        /// The schema's name: `Target`.
+        name: String,
+    },
     /// A package's error type (§5.4): what a fallible call other than a process
     /// returns, as an optional that is `nil` when it worked.
     Error(ErrorOf),
@@ -131,7 +142,8 @@ impl Type {
             TypeKind::Map(item) => Type::Map(Box::new(Type::from_ast(item, named))),
             TypeKind::Optional(inner) => Type::optional(Type::from_ast(inner, named)),
             TypeKind::Named(name) => named(name),
-            TypeKind::Error => Type::Unknown,
+            // A schema slot's signature is no value's type; the checker reads it apart.
+            TypeKind::Proc(_) | TypeKind::Error => Type::Unknown,
         }
     }
 
@@ -208,7 +220,8 @@ impl Type {
             | Type::Scope
             | Type::Run
             | Type::Outcome
-            | Type::WebhookRequest => false,
+            | Type::WebhookRequest
+            | Type::Schema { .. } => false,
             Type::List(item) | Type::Map(item) | Type::Optional(item) => item.comparable(),
             _ => true,
         }
@@ -387,7 +400,7 @@ impl fmt::Display for Type {
                 let leaf = install.rsplit('/').next().unwrap_or(install);
                 write!(f, "{leaf}.{name}")
             }
-            Type::Struct { name, .. } => f.write_str(name),
+            Type::Struct { name, .. } | Type::Schema { name, .. } => f.write_str(name),
             Type::Error(of) => write!(f, "{of}.Error"),
             Type::ProcessResult => f.write_str("core.Process_Result"),
             Type::Reply(kind) => f.write_str(&kind.type_name("Reply")),

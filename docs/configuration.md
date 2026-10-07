@@ -232,12 +232,12 @@ on a `$` line, where it belongs to the shell.
 reference must match the declared spelling exactly. Every declared name is written in its
 case, and a name that is not is an error whose hint spells it right:
 
-- **types are `Ada_Case`**: structs, enums, and the handle types plugins declare (`Repo`,
-  `Http_Request`);
+- **types are `Ada_Case`**: structs, enums, schemas, and the handle types plugins declare
+  (`Repo`, `Http_Request`);
 - **constants are `UPPER_SNAKE`**: every top-level `name :: value` that is not a
-  definition, a proc, a struct or an enum (`REPO`, `GIT_WRITES`);
-- **everything else is `lower_snake`**: procs, definitions, parameters, locals, loop
-  variables, struct fields, enum members and package names.
+  definition, a proc, a struct, an enum, a schema or an instance (`REPO`, `GIT_WRITES`);
+- **everything else is `lower_snake`**: procs, definitions, schema instances, parameters,
+  locals, loop variables, struct and schema fields, enum members and package names.
 
 A case splits a name into words at each `_` and where its case changes, so the hint for
 `myRepo` names `"my_repo"`, for `MyStruct` `"My_Struct"`, and for a constant spelled in
@@ -249,7 +249,7 @@ data and are not checked. `_` alone is the discard name, legal only as a `for` b
 
 | Group            | Words                                                                                              |
 |------------------|----------------------------------------------------------------------------------------------------|
-| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `struct` `enum` `true` `false` `nil` `self` |
+| keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | definition kinds | `agent` `sandbox` `queue` `service`                                                                |
 | prelude          | `sh` `sandbox` `len` `delete_key` `int` `float`                                                    |
 
@@ -355,6 +355,8 @@ unless `??` supplies a value, and an empty one is `""`.
 | `name :: proc(params) -> T { … }`  | a proc                                                | [Procs](#procs)               |
 | `name :: service(kind) { … }`      | a service and its trigger kind                        | [Services](#services)         |
 | `Name :: struct { … }`             | a struct type                                         | [Types and values](#types-and-values) |
+| `Name :: schema { … }`             | a schema: a settings type of your own                 | [Schemas](#schemas)           |
+| `name :: Schema { … }`             | an instance of a schema                               | [Schemas](#schemas)           |
 
 The kind in parentheses is fixed at declaration and cannot be computed. `daemon { … }` is
 not a definition but a singleton settings block, valid only in `package main` (see
@@ -362,7 +364,7 @@ not a definition but a singleton settings block, valid only in `package main` (s
 
 ### Settings blocks
 
-The bodies of `queue`, `sandbox`, `agent` and `service` are settings: `key value`, one per
+The bodies of `queue`, `sandbox`, `agent`, `service` and a schema's instances are settings: `key value`, one per
 line or separated by `;`. Every key has a schema type and the value is an expression of
 that type — a literal, a constant, `env.NAME`, a list or map literal. A key typed as an
 enum takes a bare word (`effort high`, `network none`), and an unknown one is an error
@@ -401,6 +403,7 @@ parameters and return types are written.
 | `map[T]`     | string keys to values of one type    | `{ blog: "/srv/blog" }`             |
 | enum types   | a member of a set you declare        | `Target.staging`, `.staging`        |
 | struct types | records you declare                  | `Repo{ path: "/srv" }`              |
+| schema types | settings types you declare           | `staging :: Target { … }`           |
 | handle types | items a plugin declares              | `trello.Card`                       |
 | `core` types | the runtime's values                 | `core.Run`, `core.Process_Result`   |
 | error types  | why a call failed                    | `fs.Error`, `trello.Error`          |
@@ -408,7 +411,7 @@ parameters and return types are written.
 `int`, `float`, `bool`, `string`, `duration`, `list` and `map` are the primitives, and only
 they are global: every declared type lives in a namespace — `core` for the runtime's own, a
 std package for its error type, a plugin's name for its handles and its error type, a
-package for its structs and enums. An
+package for its structs, enums and schemas. An
 empty list or map literal takes its element type from context, and where there is none
 (`x := [ ]`) it is an error. An `int` and a `float` never mix: `1 + 0.5` is an error whose
 hint writes `float(1) + 0.5`, and `int(x)` drops a float's fraction, rounding toward zero.
@@ -527,6 +530,55 @@ nightly :: proc(repo: Repo) {
   for check in repo.checks {
     sh(check, timeout=30m)
   }
+}
+```
+
+### Schemas
+
+`Name :: schema { field: type, … }` declares a settings type of your own, and
+`name :: Name { … }` fills one in at the top level with a settings body, as an agent or a
+service is filled in: the same `key value` lines, the same did-you-mean for an unknown
+key, the same error for one written twice. A field may carry a default,
+`retries: int = 3`, a load-time value of its type. A `T?` field left out is `nil`. A
+field typed `proc(…)` is a code slot, written in the instance with the schema's whole
+signature; one that returns nothing may be left out, and calling it then does nothing.
+A field with no default that is not a `T?`, and a slot that returns a value, must be
+written.
+
+An instance is a value of its schema's type: a proc takes it as a parameter,
+`staging.host` reads a field, `staging.on_done()` calls a slot in the caller's context,
+and a constant list holds instances by name. Instances are fixed at load, so assigning a
+field is an error; they neither compare nor interpolate. An instance inside a proc is an
+error, and so is one written as a struct literal. Schemas and instances are exported like
+other definitions: `deploy.Target`, `deploy.staging`.
+
+<!-- validate: decl -->
+```conf
+Target :: schema {
+  host: string,
+  retries: int = 3,
+  notify: string?,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+
+  on_done() {
+    $ ./notify.sh staging
+  }
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+}
+
+TARGETS :: [ staging, production ]
+
+deploy :: proc(t: Target) {
+  $ ./deploy.sh #{t.host} --retries #{t.retries}
+  t.on_done()
 }
 ```
 

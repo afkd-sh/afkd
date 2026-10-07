@@ -137,6 +137,10 @@ pub enum DeclValue {
     Struct(StructDecl),
     /// An enum type: `enum { member, … }` (lang-v2 §5.2).
     Enum(EnumDecl),
+    /// A schema: `schema { field: type, … }` (lang-v2 §5.11).
+    Schema(SchemaDecl),
+    /// An instance of a schema: `Target { key value … }` (lang-v2 §5.11).
+    Instance(InstanceDecl),
 }
 
 impl DeclValue {
@@ -148,6 +152,8 @@ impl DeclValue {
             DeclValue::Proc(proc) => proc.span,
             DeclValue::Struct(decl) => decl.span,
             DeclValue::Enum(decl) => decl.span,
+            DeclValue::Schema(decl) => decl.span,
+            DeclValue::Instance(decl) => decl.span,
         }
     }
 }
@@ -236,6 +242,54 @@ pub struct EnumMember {
     pub trivia: Trivia,
 }
 
+/// `schema { field: type, … }` (lang-v2 §5.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaDecl {
+    /// The fields, in order; the parser reports an empty list.
+    pub fields: Vec<SchemaField>,
+    /// From `schema` to the closing `}`.
+    pub span: Span,
+    /// The comments and blank lines before its closing `}`.
+    pub end: Trivia,
+}
+
+/// One field of a schema: `name: type`, `name: type = default`, or a code slot
+/// `name: proc(params)`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SchemaField {
+    /// The field's name.
+    pub name: Ident,
+    /// Its type; `None` where the parser reported a `:=` default in its place.
+    pub ty: Option<Type>,
+    /// Its default, a load-time value; a slot field never has one.
+    pub default: Option<Expr>,
+    /// From the name to the end of the type or default.
+    pub span: Span,
+    /// Its comments and the blank lines before it.
+    pub trivia: Trivia,
+}
+
+impl SchemaField {
+    /// The slot's signature, when the field is a code slot.
+    pub fn slot(&self) -> Option<&ProcType> {
+        match &self.ty.as_ref()?.kind {
+            TypeKind::Proc(sig) => Some(sig),
+            _ => None,
+        }
+    }
+}
+
+/// `Target { key value … }`, an instance of a schema (lang-v2 §5.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceDecl {
+    /// The schema: `Target`, `deploy.Target`.
+    pub schema: QName,
+    /// The settings.
+    pub body: Body,
+    /// From the schema's name to the body's `}`.
+    pub span: Span,
+}
+
 /// `proc(params) -> T { body }` (lang-v2 §8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Proc {
@@ -299,8 +353,20 @@ pub enum TypeKind {
     /// handle type such as `kanban.Card`, or a user struct or enum, bare (`Repo`) or of
     /// another package (`shared.Repo`). The resolver judges the name.
     Named(QName),
+    /// `proc(params) -> T`, a code slot's signature: only ever the whole type of a
+    /// schema's field (lang-v2 §5.11). Boxed, so no type grows.
+    Proc(Box<ProcType>),
     /// Stands in for a type that could not be read; the error is already reported.
     Error,
+}
+
+/// `proc(name: T, …) -> R`, the signature of a schema's code slot (lang-v2 §5.11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcType {
+    /// The parameters, in order; each is named and typed.
+    pub params: Vec<SlotParam>,
+    /// The `-> T` or `-> (A, B)` return types; empty returns nothing.
+    pub rets: Vec<Type>,
 }
 
 /// `for binds in iter`: the head of a `for` statement.

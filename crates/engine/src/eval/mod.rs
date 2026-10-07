@@ -650,7 +650,10 @@ impl Evaluator<'_, '_> {
                     )
                 }
             };
-            callee.declare(&param.name, value);
+            // A schema slot's `_` takes its argument and binds nothing (§5.11).
+            if param.name != "_" {
+                callee.declare(&param.name, value);
+            }
         }
         let id = ctx.trace.opened(
             ctx.trace_node,

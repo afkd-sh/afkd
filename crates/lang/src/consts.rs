@@ -27,6 +27,12 @@
 //! - **An enum value is its member's name** (§5.2): `.staging` and `Target.staging` are
 //!   the string `staging`. Whether the member belongs to its enum is the checker's, so a
 //!   missing one has no value, silently.
+//! - **An instance is a value** (§5.11), evaluated as a constant is: every value field of
+//!   its schema, a written one as a settings body takes it (a bare word of an enum
+//!   field is its member, a lone value of a list field the list of it), one left out
+//!   its default, evaluated once in the schema's file, or `nil` for a `T?`. Its written
+//!   slots are procs, by identity. What the settings check reports leaves it with no
+//!   value, silently.
 //! - **A local constant** (§4.4) is evaluated once, in its own block's scope, whichever
 //!   constant forces it; a top-level constant never sees a local definition. An unknown
 //!   name in one is the code walk's to report, which says what it cannot read.
@@ -35,8 +41,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use crate::ast::{
-    self, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, Item, Member, QName, StrLit, StrPart,
-    UnaryOp,
+    self, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, InstanceDecl, Item, Member, QName,
+    SchemaField, SettingValue, StrLit, StrPart, TypeKind, UnaryOp,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Span};
@@ -44,8 +50,8 @@ use crate::float::Float;
 use crate::lexer::is_identifier;
 use crate::package::FileId;
 use crate::resolve::{
-    flatten, identity, member_key, member_span, self_outside, type_not_value, unknown_run,
-    Resolver, Target, TypeUse,
+    flatten, identity, member_key, member_span, self_outside, slot_identity, type_not_value,
+    unknown_run, Resolver, Target, TypeUse,
 };
 use crate::suggest::nearest;
 
@@ -73,8 +79,26 @@ pub enum Value {
         /// The fields.
         fields: BTreeMap<String, Value>,
     },
+    /// An instance of a schema (§5.11), known whole at load.
+    Instance(Box<Instance>),
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,
+}
+
+/// An instance of a schema (§5.11): every value field of its schema, and the procs its
+/// written slots are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Instance {
+    /// The schema's qualified identity (§3.6): `Target`, `deploy.Target`.
+    pub schema: String,
+    /// The instance's qualified identity: `staging`, `deploy.staging`.
+    pub identity: String,
+    /// Each value field, written or defaulted, a `T?` left out as `nil`, in byte-wise
+    /// name order.
+    pub fields: BTreeMap<String, Value>,
+    /// Each written slot, by name, to the identity of the proc it is:
+    /// `staging::on_done`. A slot left out is not here: calling it does nothing.
+    pub slots: BTreeMap<String, String>,
 }
 
 impl Value {
@@ -88,7 +112,11 @@ impl Value {
             Value::Float(value) => Some(value.to_string()),
             Value::Bool(value) => Some(value.to_string()),
             Value::Duration(ms) => Some(interp_duration(*ms)),
-            Value::List(_) | Value::Map(_) | Value::Struct { .. } | Value::Nil => None,
+            Value::List(_)
+            | Value::Map(_)
+            | Value::Struct { .. }
+            | Value::Instance(_)
+            | Value::Nil => None,
         }
     }
 }
@@ -157,7 +185,7 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
-/// `Repo{ branch: "main", path: "/srv" }`.
+/// `Repo{ branch: "main", path: "/srv" }`, and an instance by its name, `staging`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -187,6 +215,7 @@ impl fmt::Display for Value {
                 f.write_str(name)?;
                 entries_text(fields, f)
             }
+            Value::Instance(instance) => f.write_str(&instance.identity),
             Value::Nil => f.write_str("nil"),
         }
     }
@@ -220,6 +249,8 @@ enum Node<'p> {
     Const(&'p str, &'p str),
     /// A local constant (§4.4), by index into [`Resolver::locals`].
     Local(usize),
+    /// A schema field's default (§5.11), by package, schema and field index.
+    Default(&'p str, &'p str, usize),
 }
 
 /// The evaluator's memo, and the stack cycles are found on.
@@ -271,15 +302,28 @@ impl<'p> Resolver<'p, '_> {
                     let registered = self.tables[pkg.as_str()]
                         .get(name)
                         .is_some_and(|top| std::ptr::eq(top.decl, decl));
-                    if registered && matches!(decl.value, DeclValue::Const(_)) {
-                        self.force_const(pkg, name);
+                    if !registered {
+                        continue;
+                    }
+                    match &decl.value {
+                        DeclValue::Const(_) | DeclValue::Instance(_) => {
+                            self.force_const(pkg, name);
+                        }
+                        DeclValue::Schema(schema) => {
+                            for (i, field) in schema.fields.iter().enumerate() {
+                                if field.default.is_some() {
+                                    self.force_default(pkg, name, i);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
         }
     }
 
-    /// The value of top-level constant `name` of `pkg`.
+    /// The value of top-level constant or instance `name` of `pkg`.
     fn force_const(&mut self, pkg: &'p str, name: &'p str) -> Option<Value> {
         let node = Node::Const(pkg, name);
         if let Some(value) = self.memo.values.get(&node) {
@@ -290,9 +334,35 @@ impl<'p> Resolver<'p, '_> {
         }
         let top = &self.tables[pkg][name];
         let (decl, file) = (top.decl, top.file);
-        let DeclValue::Const(expr) = &decl.value else {
+        let cx = Cx { file, local: false };
+        self.memo.stack.push(node);
+        let value = match &decl.value {
+            DeclValue::Const(expr) => self.at_top(|this| this.eval(cx, expr)),
+            DeclValue::Instance(instance) => {
+                let identity = identity(pkg, name);
+                self.at_top(|this| this.eval_instance(cx, instance, identity))
+            }
+            _ => None,
+        };
+        self.done(node, value)
+    }
+
+    /// The default of field `index` of schema `name` of `pkg` (§5.11), evaluated in the
+    /// schema's file as a constant is.
+    fn force_default(&mut self, pkg: &'p str, name: &'p str, index: usize) -> Option<Value> {
+        let node = Node::Default(pkg, name, index);
+        if let Some(value) = self.memo.values.get(&node) {
+            return value.clone();
+        }
+        if self.cycle(node) {
+            return None;
+        }
+        let top = &self.tables[pkg][name];
+        let (decl, file) = (top.decl, top.file);
+        let DeclValue::Schema(schema) = &decl.value else {
             return None;
         };
+        let expr = schema.fields.get(index)?.default.as_ref()?;
         self.memo.stack.push(node);
         let cx = Cx { file, local: false };
         let value = self.at_top(|this| this.eval(cx, expr));
@@ -366,6 +436,19 @@ impl<'p> Resolver<'p, '_> {
         match node {
             Node::Const(pkg, name) => identity(pkg, name),
             Node::Local(id) => self.locals[id].decl.name.name.clone(),
+            Node::Default(pkg, name, index) => {
+                let field = self.schema_field(pkg, name, index);
+                let field = field.map_or("", |f| f.name.name.as_str());
+                format!("{}.{field}", identity(pkg, name))
+            }
+        }
+    }
+
+    /// Field `index` of schema `name` of `pkg`.
+    fn schema_field(&self, pkg: &'p str, name: &'p str, index: usize) -> Option<&'p SchemaField> {
+        match &self.tables[pkg][name].decl.value {
+            DeclValue::Schema(schema) => schema.fields.get(index),
+            _ => None,
         }
     }
 
@@ -379,6 +462,13 @@ impl<'p> Resolver<'p, '_> {
             Node::Local(id) => {
                 let site = &self.locals[id];
                 (site.file, site.decl.name.span)
+            }
+            Node::Default(pkg, name, index) => {
+                let top = &self.tables[pkg][name];
+                let span = self
+                    .schema_field(pkg, name, index)
+                    .map_or(top.span, |f| f.name.span);
+                (top.file, span)
             }
         }
     }
@@ -504,6 +594,126 @@ impl<'p> Resolver<'p, '_> {
         })
     }
 
+    /// Instance `instance` (§5.11), of identity `identity`: each written value field
+    /// evaluated as its type takes it, each written slot the proc
+    /// [`slot_identity`] names, and each field left out its default, `nil` for a `T?`, or
+    /// nothing for a slot. Whatever the settings check reports, an unknown key, a key
+    /// set twice, a value where a slot belongs or the reverse, or a required field left
+    /// out, leaves it with no value, silently.
+    fn eval_instance(
+        &mut self,
+        cx: Cx,
+        instance: &'p InstanceDecl,
+        identity: String,
+    ) -> Option<Value> {
+        let (pkg, decl) = self.schema_named(cx.file, &instance.schema)?;
+        let DeclValue::Schema(schema) = &decl.value else {
+            return None;
+        };
+        let name = decl.name.name.as_str();
+        let file = self.tables[pkg][name].file;
+        let mut fields = BTreeMap::new();
+        let mut slots = BTreeMap::new();
+        let mut ok = true;
+        for setting in &instance.body.settings {
+            let key = setting.key.name.as_str();
+            let field = schema.fields.iter().find(|f| f.name.name == key);
+            let Some(field) =
+                field.filter(|_| !fields.contains_key(key) && !slots.contains_key(key))
+            else {
+                ok = false;
+                continue;
+            };
+            match (&setting.value, field.slot(), &field.ty) {
+                (SettingValue::Slot(_), Some(_), _) => {
+                    slots.insert(key.to_string(), slot_identity(&identity, key));
+                }
+                (SettingValue::Expr(expr), None, Some(ty)) => {
+                    match self.eval_field(cx, expr, ty, file) {
+                        Some(value) => {
+                            fields.insert(key.to_string(), value);
+                        }
+                        None => ok = false,
+                    }
+                }
+                // `{ }` is an empty map where a map is wanted, as in any settings body.
+                (SettingValue::Block(block), None, Some(ty))
+                    if block.stmts.is_empty() && takes_map(ty) =>
+                {
+                    fields.insert(key.to_string(), Value::Map(BTreeMap::new()));
+                }
+                _ => ok = false,
+            }
+        }
+        for (i, field) in schema.fields.iter().enumerate() {
+            let key = field.name.name.as_str();
+            if field.slot().is_some() || fields.contains_key(key) {
+                continue;
+            }
+            let value = match &field.ty {
+                _ if field.default.is_some() => self.force_default(pkg, name, i),
+                Some(ast::Type {
+                    kind: TypeKind::Optional(_),
+                    ..
+                }) => Some(Value::Nil),
+                _ => None,
+            };
+            match value {
+                Some(value) => {
+                    fields.insert(key.to_string(), value);
+                }
+                None => ok = false,
+            }
+        }
+        ok.then(|| {
+            Value::Instance(Box::new(Instance {
+                schema: crate::resolve::identity(pkg, name),
+                identity,
+                fields,
+                slots,
+            }))
+        })
+    }
+
+    /// `expr`, the value an instance writes for a field of type `ty` declared in
+    /// `schema_file`, as a settings body takes it (§4.3): a bare word of the field's
+    /// enum is that member, a bare word that names nothing is the settings check's to
+    /// report, and a lone value of a list field is the list of it.
+    fn eval_field(
+        &mut self,
+        cx: Cx,
+        expr: &'p Expr,
+        ty: &'p ast::Type,
+        schema_file: FileId,
+    ) -> Option<Value> {
+        let ty = match &ty.kind {
+            TypeKind::Optional(inner) => inner,
+            _ => ty,
+        };
+        match (&ty.kind, &expr.kind) {
+            (TypeKind::List(item), ExprKind::List(items)) => {
+                let items: Vec<Option<Value>> = items
+                    .iter()
+                    .map(|value| self.eval_field(cx, value, item, schema_file))
+                    .collect();
+                items.into_iter().collect::<Option<_>>().map(Value::List)
+            }
+            (TypeKind::List(item), _) => match self.eval_field(cx, expr, item, schema_file)? {
+                list @ Value::List(_) if !matches!(item.kind, TypeKind::List(_)) => Some(list),
+                one => Some(Value::List(vec![one])),
+            },
+            (TypeKind::Named(name), ExprKind::Name(word))
+                if self.enum_named(schema_file, name).is_some() =>
+            {
+                Some(Value::Str(word.clone()))
+            }
+            (_, ExprKind::Name(word)) if word != "_" && self.lookup(cx.file, word).is_none() => {
+                None
+            }
+            _ => self.eval(cx, expr),
+        }
+    }
+
     /// Reports `what`, at `span`, as not known at load.
     fn not_load_time(&mut self, cx: Cx, span: Span, what: &str) -> Option<Value> {
         self.push(
@@ -569,7 +779,8 @@ impl<'p> Resolver<'p, '_> {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }
             DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
-            DeclValue::Struct(_) | DeclValue::Enum(_) => {
+            DeclValue::Instance(_) => self.force_const(pkg, &decl.name.name),
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
                 self.push(cx.file, type_not_value(span, written, &decl.value));
                 None
             }
@@ -656,6 +867,11 @@ impl<'p> Resolver<'p, '_> {
                 // A struct's missing field is the checker's.
                 Value::Struct { mut fields, .. } => {
                     value = fields.remove(&member_key(member))?;
+                    continue;
+                }
+                // So is an instance's, and a slot read as a value.
+                Value::Instance(instance) => {
+                    value = instance.fields.get(&member_key(member))?.clone();
                     continue;
                 }
                 // A field of anything else is the checker's.
@@ -928,6 +1144,15 @@ fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Value> {
         .iter()
         .any(|m| m.name.name == key)
         .then_some(Value::Str(key))
+}
+
+/// Whether a field of type `ty` holds a map, or nothing.
+fn takes_map(ty: &ast::Type) -> bool {
+    match &ty.kind {
+        TypeKind::Map(_) => true,
+        TypeKind::Optional(inner) => takes_map(inner),
+        _ => false,
+    }
 }
 
 fn checked(result: Option<i64>, wrap: fn(i64) -> Value) -> Result<Option<Value>, OpFault> {

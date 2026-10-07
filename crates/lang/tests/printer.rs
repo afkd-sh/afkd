@@ -1018,6 +1018,66 @@ Wide :: struct {
 }
 
 #[test]
+fn schemas_and_instances_print_as_declarations_and_settings_bodies() {
+    // A schema is laid out as a struct is, each field with its `= default` and a slot's
+    // `proc(…) -> T`; an instance's body is a settings body: keys aligned in a run, one
+    // blank line around each slot, and on one line when written on a quiet one.
+    let before = r##"Target :: schema {host:string,retries:int=3, // how often
+  notify: string?=nil,
+  on_done: proc( ),
+  pick: proc(xs:list[string],n:int)->(string,int),
+}
+Pair :: schema {a: int,b: proc(x: int)->string}
+
+staging :: Target {
+  host "staging.example.com" // 日本 ✓
+  retries 5
+  on_done() {
+    $ ./notify.sh "stäging"
+  }
+  notify "ops"
+  pick(xs: list[string], _: int) {
+    return xs[0], 1
+  }
+}
+production :: Target { host "example.com" }
+local :: deploy.Target {
+  host "localhost"; retries 1
+}
+"##;
+    let after = r##"Target :: schema {
+  host: string,
+  retries: int = 3, // how often
+  notify: string? = nil,
+  on_done: proc(),
+  pick: proc(xs: list[string], n: int) -> (string, int),
+}
+Pair :: schema { a: int, b: proc(x: int) -> string }
+
+staging :: Target {
+  host    "staging.example.com" // 日本 ✓
+  retries 5
+
+  on_done() {
+    $ ./notify.sh "stäging"
+  }
+
+  notify "ops"
+
+  pick(xs: list[string], _: int) {
+    return xs[0], 1
+  }
+}
+production :: Target { host "example.com" }
+local :: deploy.Target {
+  host    "localhost"
+  retries 1
+}
+"##;
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn enum_declarations_keep_the_authors_layout_and_values_glue_their_dot() {
     // An enum is laid out as a struct is: on one line when written on a quiet one, else
     // one member per line, each keeping its comments. A `.member` prints glued, as an

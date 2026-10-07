@@ -246,6 +246,36 @@ daemon.afkd:1:30: error: struct fields have no defaults
 Repo :: struct { url: string = "x" }
                              ^^^^^
   hint: every field is required: set it in each literal, and share a value through a constant, as in branch: MASTER
+== parser/schema_without_fields ==
+daemon.afkd:1:11: error: a schema declares at least one field
+Target :: schema {}
+          ^^^^^^^^^
+  hint: write its fields: `Name :: schema { field: type, … }`
+== parser/schema_field_without_type ==
+daemon.afkd:1:42: error: schema field `retries` needs a type
+Target :: schema { host: string, retries := 3 }
+                                         ^^^^
+  hint: write `retries: T = default`
+== parser/optional_slot_field ==
+daemon.afkd:1:35: error: a slot field is never optional
+Target :: schema { on_done: proc()? }
+                                  ^
+  hint: a slot that returns nothing may be left out of an instance already
+== parser/slot_field_default ==
+daemon.afkd:1:50: error: a slot field has no default
+Target :: schema { on_done: proc(note: string) = "./notify.sh ✓" }
+                                                 ^^^^^^^^^^^^^^^
+  hint: leave it out of an instance to do nothing, or write it there: `on_done(note: string) { … }`
+== parser/slot_type_parameter_without_type ==
+daemon.afkd:1:31: error: parameter `xs` of a slot type needs a type
+Target :: schema { pick: proc(xs) -> string }
+                              ^^
+  hint: write `xs: T`
+== parser/slot_type_outside_a_schema ==
+daemon.afkd:1:23: error: `proc(…)` is a type only of a schema's field
+ship :: proc(on_done: proc()) {
+                      ^^^^^^
+  hint: declare it as a schema field and fill it in an instance: `Name :: schema { on_done: proc() }`
 == parser/set_of_strings_as_a_type ==
 daemon.afkd:1:22: error: a type is not a set of strings
 ship :: proc(target: "staging" | "Production — 本番") {
@@ -764,6 +794,27 @@ Repo :: struct { url: string, url: string }
                               ^^^
   note: the first is here (daemon.afkd:1)
   hint: delete one
+== resolve/schema_field_declared_twice ==
+daemon.afkd:1:34: error: field "host" is declared twice
+Target :: schema { host: string, host: string = "例え.example.com" }
+                                 ^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: delete one
+== resolve/instance_of_a_struct ==
+daemon.afkd:2:14: error: "Repo" is a struct, not a schema
+main_repo :: Repo {
+             ^^^^
+  hint: a struct's value is a literal: NAME :: Repo{ … }
+== resolve/schema_in_a_proc ==
+daemon.afkd:2:3: error: a schema is declared at the top level, not inside a proc or slot
+  Target :: schema { host: string }
+  ^^^^^^
+  hint: move "Target" to the top level of the file
+== resolve/assign_to_an_instance ==
+daemon.afkd:6:3: error: cannot assign to instance "staging"
+  staging.host = "例え.example.com"
+  ^^^^^^^^^^^^
+  hint: an instance is fixed at load; copy the field into a local with :=
 == resolve/primitive_literal ==
 daemon.afkd:1:6: error: int is not a struct
 X :: int{ a: 1 }
@@ -1046,6 +1097,26 @@ daemon.afkd:2:3: error: recursive call: plan -> review -> plan
   review()
   ^^^^^^^^
   hint: a proc cannot call itself, directly or through other procs
+== check/schema_slot_can_reach_its_end ==
+daemon.afkd:8:3: error: slot "pick" of "staging" can reach its end without returning string
+  }
+  ^
+  hint: end every path with return or fail
+== check/schema_literal ==
+daemon.afkd:2:12: error: a schema's instance is a settings body, not a literal
+STAGING :: Target{ host: "staging.example.com", retries: 5 }
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: declare it at the top level: name :: Target { host "staging.example.com"; retries 5 }
+== check/assign_to_an_instance_field ==
+daemon.afkd:4:3: error: cannot assign to a field of t, an instance of Target
+  t.host = "例え.example.com"
+  ^^^^^^
+  hint: an instance is fixed at load; copy the field into a local with :=
+== check/schema_slot_read ==
+daemon.afkd:4:13: error: "on_done" is a slot of Target, called rather than read
+  hook := t.on_done
+            ^^^^^^^
+  hint: call it: t.on_done(…)
 == check/with_takes_a_scope ==
 daemon.afkd:2:8: error: with takes a core.Scope, found core.Process_Result
   with sh("make") {

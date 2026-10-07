@@ -41,6 +41,8 @@ fn outline(parsed: &Parsed) -> Vec<String> {
                 DeclValue::Proc(_) => "proc".to_string(),
                 DeclValue::Struct(_) => "struct".to_string(),
                 DeclValue::Enum(_) => "enum".to_string(),
+                DeclValue::Schema(_) => "schema".to_string(),
+                DeclValue::Instance(decl) => decl.schema.segments[0].name.clone(),
                 DeclValue::Def(def) => match &def.arg {
                     Some(arg) => format!("{}({})", def.kind.as_str(), arg.segments[0].name),
                     None => def.kind.as_str().to_string(),

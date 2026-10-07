@@ -129,6 +129,10 @@ impl Evaluator<'_, '_> {
                     },
                 },
                 Val::Def(def) if name == "name" => Val::Str(def.identity),
+                Val::Instance(instance) => match instance.fields.get(name) {
+                    Some(value) => Val::from_value(value),
+                    None => return Err(frame.fault(missing_key(name))),
+                },
                 other => {
                     return Err(frame.fault(format!("{} has no field {name}", other.describe())))
                 }
@@ -186,6 +190,22 @@ impl Evaluator<'_, '_> {
                 Callee::Plugin { install, action } => {
                     self.plugin_action(frame, install, action, args, ctx)?
                 }
+                Callee::Slot { instance, slot } => match self.eval(frame, instance, ctx)? {
+                    Val::Instance(instance) => match instance.slots.get(slot) {
+                        Some(identity) => self.call_proc(frame, identity, args, ctx)?,
+                        // A slot the instance leaves out does nothing (§5.11); its
+                        // arguments are still evaluated, as a call's are.
+                        None => {
+                            for arg in args {
+                                self.eval(frame, &arg.value, ctx)?;
+                            }
+                            Val::Unit
+                        }
+                    },
+                    other => {
+                        return Err(frame.fault(format!("{} has no slot {slot}", other.describe())))
+                    }
+                },
                 Callee::Value(_) => {
                     return Err(frame.fault("only a proc or a function can be called"))
                 }
@@ -285,6 +305,7 @@ fn constant(expr: &Expr) -> Option<&Value> {
             | Value::Struct {
                 fields: entries, ..
             } => entries.get(name),
+            Value::Instance(instance) => instance.fields.get(name),
             _ => None,
         },
         Expr::Index { base, index } => match (constant(base)?, constant(index)?) {

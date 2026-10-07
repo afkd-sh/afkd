@@ -386,6 +386,36 @@ fn cases() -> Vec<Case> {
             "Repo :: struct { url: string = \"x\" }\n",
         ),
         main_case(
+            "parser/schema_without_fields",
+            "a schema declares at least one field",
+            "Target :: schema {}\n",
+        ),
+        main_case(
+            "parser/schema_field_without_type",
+            "schema field `retries` needs a type",
+            "Target :: schema { host: string, retries := 3 }\n",
+        ),
+        main_case(
+            "parser/optional_slot_field",
+            "a slot field is never optional",
+            "Target :: schema { on_done: proc()? }\n",
+        ),
+        main_case(
+            "parser/slot_field_default",
+            "a slot field has no default",
+            "Target :: schema { on_done: proc(note: string) = \"./notify.sh ✓\" }\n",
+        ),
+        main_case(
+            "parser/slot_type_parameter_without_type",
+            "parameter `xs` of a slot type needs a type",
+            "Target :: schema { pick: proc(xs) -> string }\n",
+        ),
+        main_case(
+            "parser/slot_type_outside_a_schema",
+            "is a type only of a schema's field",
+            "ship :: proc(on_done: proc()) {\n}\n",
+        ),
+        main_case(
             "parser/set_of_strings_as_a_type",
             "a type is not a set of strings",
             "ship :: proc(target: \"staging\" | \"Production — 本番\") {\n}\n",
@@ -922,6 +952,26 @@ fn cases() -> Vec<Case> {
             "Repo :: struct { url: string, url: string }\n",
         ),
         main_case(
+            "resolve/schema_field_declared_twice",
+            "field \"host\" is declared twice",
+            "Target :: schema { host: string, host: string = \"例え.example.com\" }\n",
+        ),
+        main_case(
+            "resolve/instance_of_a_struct",
+            "\"Repo\" is a struct, not a schema",
+            "Repo :: struct { url: string }\nmain_repo :: Repo {\n  url \"/srv/リポ\"\n}\n",
+        ),
+        main_case(
+            "resolve/schema_in_a_proc",
+            "a schema is declared at the top level",
+            "go :: proc() {\n  Target :: schema { host: string }\n}\n",
+        ),
+        main_case(
+            "resolve/assign_to_an_instance",
+            "cannot assign to instance \"staging\"",
+            "Target :: schema { host: string }\nstaging :: Target {\n  host \"staging.example.com\"\n}\ngo :: proc() {\n  staging.host = \"例え.example.com\"\n}\n",
+        ),
+        main_case(
             "resolve/primitive_literal",
             "int is not a struct",
             "X :: int{ a: 1 }\n",
@@ -1199,6 +1249,26 @@ fn cases() -> Vec<Case> {
             "check/recursive_call",
             "recursive call",
             "plan :: proc() {\n  review()\n}\n\nreview :: proc() {\n  plan()\n}\n",
+        ),
+        main_case(
+            "check/schema_slot_can_reach_its_end",
+            "slot \"pick\" of \"staging\" can reach its end without returning string",
+            "Target :: schema { pick: proc(xs: list[string]) -> string }\n\nstaging :: Target {\n  pick(xs: list[string]) {\n    if len(xs) > 0 {\n      return xs[0]\n    }\n  }\n}\n",
+        ),
+        main_case(
+            "check/schema_literal",
+            "a schema's instance is a settings body, not a literal",
+            "Target :: schema { host: string, retries: int = 3 }\nSTAGING :: Target{ host: \"staging.example.com\", retries: 5 }\n",
+        ),
+        main_case(
+            "check/assign_to_an_instance_field",
+            "cannot assign to a field of t, an instance of Target",
+            "Target :: schema { host: string }\n\ngo :: proc(t: Target) {\n  t.host = \"例え.example.com\"\n}\n",
+        ),
+        main_case(
+            "check/schema_slot_read",
+            "\"on_done\" is a slot of Target, called rather than read",
+            "Target :: schema { host: string, on_done: proc() }\n\ngo :: proc(t: Target) {\n  hook := t.on_done\n}\n",
         ),
         main_case(
             "check/with_takes_a_scope",
@@ -2085,7 +2155,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 290;
+const SITES: usize = 303;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -99,6 +99,12 @@ impl Canon {
                 }
                 self.block(&mut proc.body);
             }
+            DeclValue::Schema(decl) => {
+                for default in decl.fields.iter_mut().filter_map(|f| f.default.as_mut()) {
+                    self.expr(default);
+                }
+            }
+            DeclValue::Instance(decl) => self.body(&mut decl.body),
             DeclValue::Struct(_) | DeclValue::Enum(_) => {}
         }
     }

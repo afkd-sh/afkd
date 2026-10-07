@@ -34,6 +34,14 @@
 //!   local, or when it is `}` and the `{` touches the name (`Repo{}`, so an empty
 //!   literal reports its missing fields). Anything else keeps its meaning, so `if ok {`,
 //!   `for r in repos {` and `if r == Repo{ path: p } {` need no parentheses.
+//! - **Schemas and instances (§5.11).** `Name :: schema { … }` declares a schema, its
+//!   fields read as a struct's are, each with an optional `= default`, and a field
+//!   typed `proc(params) -> T` a code slot. `proc(…)` is read anywhere a type is, but
+//!   reported anywhere but as the whole type of a schema's field. After `name ::`, a
+//!   name or dotted name and a `{` on its line that does not open a struct literal by
+//!   the rule above declare an instance, `staging :: Target { host "x" }`, its braces a
+//!   settings body: so `Target{ host: "x" }` stays a literal, for the checker to report,
+//!   and `Target { }`, spaced, is an empty instance.
 //! - **Typed locals (§7.2).** `name: T = value` declares a local of type `T`. Inside
 //!   braces, an `IDENT :` whose line reaches an `=` outside any brackets, before a `,`,
 //!   `;` or `}`, is one, so the braces are a block: no map entry or struct field holds a
@@ -79,9 +87,9 @@
 use crate::ast::{
     Arg, AssignOp, BinaryOp, Block, Body, Daemon, Decl, DeclValue, DefKind, Definition, Else,
     EnumDecl, EnumMember, Expr, ExprKind, FieldDecl, FieldInit, File, ForHead, ForIter, ForStmt,
-    Ident, IfStmt, Import, ImportKind, Item, MapEntry, MapKey, Member, ParallelBody, Param, Proc,
-    QName, Setting, SettingValue, Slot, SlotParam, Stmt, StmtKind, StrKind, StrLit, StrPart,
-    StructDecl, Trivia, Type, TypeKind, UnaryOp,
+    Ident, IfStmt, Import, ImportKind, InstanceDecl, Item, MapEntry, MapKey, Member, ParallelBody,
+    Param, Proc, ProcType, QName, SchemaDecl, SchemaField, Setting, SettingValue, Slot, SlotParam,
+    Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
 use crate::diag::{Diagnostic, Span};
@@ -872,8 +880,10 @@ impl<'s> Parser<'s> {
             TokenKind::Kw(Keyword::Proc) => DeclValue::Proc(self.proc(&name.name)?),
             TokenKind::Kw(Keyword::Struct) => DeclValue::Struct(self.struct_decl()?),
             TokenKind::Kw(Keyword::Enum) => DeclValue::Enum(self.enum_decl()?),
+            TokenKind::Kw(Keyword::Schema) => DeclValue::Schema(self.schema_decl()?),
             TokenKind::Ident(word) => match self.def_kind(word) {
                 Some(kind) => DeclValue::Def(self.definition(kind)?),
+                None if self.at_instance() => DeclValue::Instance(self.instance()?),
                 None => DeclValue::Const(self.expr()?),
             },
             _ => DeclValue::Const(self.expr()?),
@@ -958,23 +968,29 @@ impl<'s> Parser<'s> {
             return Err(self.expected("`(` and the parameters"));
         };
         let params = self.comma_list(open, Noun::Params, Self::param);
-        let rets = if self.eat(&TokenKind::Arrow).is_none() {
-            Vec::new()
-        } else if let Some(open) = self.eat(&TokenKind::LParen) {
-            if self.at(&TokenKind::RParen) {
-                let hint = "name the types it returns, or drop `-> ()` to return nothing";
-                return Err(self.expected_hint("a return type", hint.to_string()));
-            }
-            self.comma_list(open, Noun::Returns, |p| p.ty(Some(name)))
-        } else {
-            vec![self.ty(Some(name))?]
-        };
+        let rets = self.rets(name)?;
         let body = self.block()?;
         Ok(Proc {
             params,
             rets,
             body,
             span: self.since(start),
+        })
+    }
+
+    /// The return types after a proc's or a slot type's parameters, of the one named
+    /// `owner`: `-> T`, `-> (A, B)`, or none.
+    fn rets(&mut self, owner: &str) -> PResult<Vec<Type>> {
+        Ok(if self.eat(&TokenKind::Arrow).is_none() {
+            Vec::new()
+        } else if let Some(open) = self.eat(&TokenKind::LParen) {
+            if self.at(&TokenKind::RParen) {
+                let hint = "name the types it returns, or drop `-> ()` to return nothing";
+                return Err(self.expected_hint("a return type", hint.to_string()));
+            }
+            self.comma_list(open, Noun::Returns, |p| p.ty(Some(owner)))
+        } else {
+            vec![self.ty(Some(owner))?]
         })
     }
 
@@ -1079,6 +1095,147 @@ impl<'s> Parser<'s> {
         }))
     }
 
+    /// `schema { field: type, … }` (§5.11), at `schema`. Newlines inside the braces are
+    /// insignificant, as in a struct's.
+    fn schema_decl(&mut self) -> PResult<SchemaDecl> {
+        let start = self.bump().span.start;
+        let open = self.expect(&TokenKind::LBrace, "`{` and the schema's fields")?;
+        self.map_depth += 1;
+        let empty = self.at(&TokenKind::RBrace);
+        let fields = self.comma_list(open, Noun::Fields, Self::schema_field);
+        self.map_depth -= 1;
+        let span = self.since(start);
+        if empty {
+            self.diags.push(
+                Diagnostic::error(span, "a schema declares at least one field")
+                    .hint("write its fields: `Name :: schema { field: type, … }`"),
+            );
+        }
+        Ok(SchemaDecl {
+            fields,
+            span,
+            end: Trivia::NONE,
+        })
+    }
+
+    /// `name: type`, `name: type = default` or a slot `name: proc(params) -> T`. A
+    /// default without a type, a slot's default and an optional slot are reported and
+    /// read past, so the fields after them still parse.
+    fn schema_field(&mut self) -> PResult<SchemaField> {
+        let name = self.ident("a field name")?;
+        if let Some(sign) = self.eat(&TokenKind::ColonEq) {
+            let default = self.expr()?;
+            self.diags.push(
+                Diagnostic::error(
+                    Span::new(sign.start, default.span.end),
+                    format!("schema field `{}` needs a type", name.name),
+                )
+                .hint(format!("write `{}: T = default`", name.name)),
+            );
+            return Ok(SchemaField {
+                span: self.since(name.span.start),
+                name,
+                ty: None,
+                default: Some(default),
+                trivia: Trivia::NONE,
+            });
+        }
+        self.expect(&TokenKind::Colon, "`:` and the field's type")?;
+        let ty = if self.at_kw(Keyword::Proc) {
+            let ty = self.proc_type(&name.name)?;
+            if let Some(mark) = self.eat(&TokenKind::Question) {
+                self.diags.push(
+                    Diagnostic::error(mark, "a slot field is never optional")
+                        .hint("a slot that returns nothing may be left out of an instance already"),
+                );
+            }
+            ty
+        } else {
+            self.ty(Some(&name.name))?
+        };
+        let mut default = match self.eat(&TokenKind::Eq) {
+            Some(_) => Some(self.expr()?),
+            None => None,
+        };
+        if let (TypeKind::Proc(slot), Some(value)) = (&ty.kind, &default) {
+            let params: Vec<&str> = slot
+                .params
+                .iter()
+                .map(|p| &self.src[p.span.start..p.span.end])
+                .collect();
+            self.diags.push(
+                Diagnostic::error(value.span, "a slot field has no default").hint(format!(
+                    "leave it out of an instance to do nothing, or write it there: `{}({}) {{ … }}`",
+                    name.name,
+                    params.join(", ")
+                )),
+            );
+            default = None;
+        }
+        Ok(SchemaField {
+            span: self.since(name.span.start),
+            name,
+            ty: Some(ty),
+            default,
+            trivia: Trivia::NONE,
+        })
+    }
+
+    /// `proc(name: T, …) -> R`, a schema slot's signature (§5.11), at `proc`, of the
+    /// field `owner`. A parameter without a type is reported, and read as untyped.
+    fn proc_type(&mut self, owner: &str) -> PResult<Type> {
+        let start = self.bump().span.start;
+        let open = self.expect(&TokenKind::LParen, "`(` and the slot's parameters")?;
+        let params = self.comma_list(open, Noun::Params, Self::slot_param);
+        for param in params.iter().filter(|p| p.ty.is_none()) {
+            let name = &param.name.name;
+            self.diags.push(
+                Diagnostic::error(
+                    param.span,
+                    format!("parameter `{name}` of a slot type needs a type"),
+                )
+                .hint(format!("write `{name}: T`")),
+            );
+        }
+        let rets = self.rets(owner)?;
+        Ok(Type {
+            kind: TypeKind::Proc(Box::new(ProcType { params, rets })),
+            span: self.since(start),
+        })
+    }
+
+    /// Whether `name :: QName {` here, after the `::`, declares an instance of a schema:
+    /// the `{` on the qualified name's line, and not a struct literal's (see the module
+    /// docs).
+    fn at_instance(&self) -> bool {
+        let mut i = self.index(0);
+        loop {
+            if !matches!(self.tokens[i].kind, TokenKind::Ident(_)) {
+                return false;
+            }
+            match self.tokens[i + 1].kind {
+                TokenKind::Dot => i += 2,
+                TokenKind::LBrace => break,
+                _ => return false,
+            }
+        }
+        let name_end = self.tokens[i].span.end;
+        let brace = i + 1;
+        !self.src[name_end..self.tokens[brace].span.start].contains('\n')
+            && !self.struct_lit_at(brace, name_end)
+    }
+
+    /// `QName { body }`, an instance of a schema (§5.11), at the schema's name.
+    fn instance(&mut self) -> PResult<InstanceDecl> {
+        let schema = self.qname("a schema")?;
+        let body = self.body()?;
+        Ok(InstanceDecl {
+            span: self.since(schema.span.start),
+            schema,
+            body,
+        })
+    }
+
     /// `enum { member, … }` (§5.2), at `enum`. Newlines inside the braces are
     /// insignificant, as in a struct's.
     fn enum_decl(&mut self) -> PResult<EnumDecl> {
@@ -1139,6 +1296,17 @@ impl<'s> Parser<'s> {
             }
             TokenKind::Ident(_) if self.nth(1) == &TokenKind::Dot => {
                 TypeKind::Named(self.qname("a type")?)
+            }
+            TokenKind::Kw(Keyword::Proc) => {
+                let ty = self.proc_type(owner.unwrap_or("slot"))?;
+                self.diags.push(
+                    Diagnostic::error(ty.span, "`proc(…)` is a type only of a schema's field")
+                        .hint(
+                            "declare it as a schema field and fill it in an instance: \
+                             `Name :: schema { on_done: proc() }`",
+                        ),
+                );
+                TypeKind::Error
             }
             TokenKind::Ident(word) => {
                 let word = word.clone();
@@ -2229,7 +2397,14 @@ impl<'s> Parser<'s> {
         if self.src[expr.span.end..brace.start].contains('\n') {
             return false;
         }
-        let mut i = at + 1;
+        self.struct_lit_at(at, expr.span.end)
+    }
+
+    /// Whether the `{` at token `brace`, on the line of a name ending at `name_end`,
+    /// opens a struct literal by what follows it: `IDENT :` that is not a typed local,
+    /// or a `}` when the `{` touches the name.
+    fn struct_lit_at(&self, brace: usize, name_end: usize) -> bool {
+        let mut i = brace + 1;
         while self.tokens[i].kind == TokenKind::Newline {
             i += 1;
         }
@@ -2238,7 +2413,7 @@ impl<'s> Parser<'s> {
             self.tokens.get(i + 1).map(|t| &t.kind),
         ) {
             (TokenKind::Ident(_), Some(TokenKind::Colon)) => !self.typed_local_at(i),
-            (TokenKind::RBrace, _) => brace.start == expr.span.end,
+            (TokenKind::RBrace, _) => self.tokens[brace].span.start == name_end,
             _ => false,
         }
     }

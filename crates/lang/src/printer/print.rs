@@ -30,8 +30,8 @@ use super::doc::{render, Doc, Fence, Shift, INDENT};
 use crate::ast::{
     Arg, Block, Body, Comment, Decl, DeclValue, DefKind, Else, EnumDecl, Expr, ExprKind, FieldDecl,
     File, ForHead, ForIter, ForStmt, IfStmt, Import, Item, MapEntry, Member, ParallelBody, Param,
-    QName, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind, StrLit, StructDecl, Trivia,
-    Type, TypeKind,
+    QName, SchemaDecl, SchemaField, Setting, SettingValue, SlotParam, Stmt, StmtKind, StrKind,
+    StrLit, StructDecl, Trivia, Type, TypeKind,
 };
 use crate::diag::Span;
 use crate::lexer::lex;
@@ -78,6 +78,8 @@ enum ItemKind {
     Const,
     Struct,
     Enum,
+    Schema,
+    Instance,
     Proc,
     Def(DefKind),
     Daemon,
@@ -89,6 +91,8 @@ fn item_kind(item: &Item) -> ItemKind {
             DeclValue::Const(_) => ItemKind::Const,
             DeclValue::Struct(_) => ItemKind::Struct,
             DeclValue::Enum(_) => ItemKind::Enum,
+            DeclValue::Schema(_) => ItemKind::Schema,
+            DeclValue::Instance(_) => ItemKind::Instance,
             DeclValue::Proc(_) => ItemKind::Proc,
             DeclValue::Def(def) => ItemKind::Def(def.kind),
         },
@@ -422,7 +426,59 @@ impl<'s> Printer<'s> {
                 Doc::text(" :: enum "),
                 self.enum_decl(decl),
             ])),
+            DeclValue::Schema(decl) => Code::new(Doc::Concat(vec![
+                name,
+                Doc::text(" :: schema "),
+                self.schema_decl(decl),
+            ])),
+            DeclValue::Instance(decl) => Code::new(Doc::Concat(vec![
+                name,
+                Doc::text(format!(" :: {} ", qname(&decl.schema))),
+                self.body(&decl.body),
+            ])),
         }
+    }
+
+    /// A schema's fields: on one line when it was written on a quiet line, else one
+    /// `field: type,` per line, as a struct's are, each with its `= default`.
+    fn schema_decl(&mut self, decl: &SchemaDecl) -> Doc {
+        if self.quiet_line(decl.span) {
+            let fields = decl
+                .fields
+                .iter()
+                .map(|field| ListItem {
+                    doc: self.schema_field(field),
+                    trailing: Vec::new(),
+                })
+                .collect();
+            return comma_group("{", "}", "{ }", fields, true);
+        }
+        let indent = self.indent + INDENT;
+        let entries = decl
+            .fields
+            .iter()
+            .enumerate()
+            .map(|(i, field)| {
+                let blank = if i == 0 { 0 } else { first_gap(&field.trivia) };
+                self.entry(indent, field.span, &field.trivia, blank, |p| {
+                    let doc = p.schema_field(field);
+                    Code::new(Doc::Concat(vec![doc, Doc::text(",")]))
+                })
+            })
+            .collect();
+        self.braces(self.lines(entries, &decl.end, indent))
+    }
+
+    fn schema_field(&mut self, field: &SchemaField) -> Doc {
+        let mut docs = vec![Doc::text(&field.name.name)];
+        if let Some(ty) = &field.ty {
+            docs.push(Doc::text(format!(": {}", self.ty(ty))));
+        }
+        if let Some(default) = &field.default {
+            let sign = if field.ty.is_some() { " = " } else { " := " };
+            docs.extend([Doc::text(sign), self.expr(default)]);
+        }
+        Doc::Concat(docs)
     }
 
     fn struct_decl(&mut self, decl: &StructDecl) -> Doc {
@@ -842,6 +898,23 @@ impl<'s> Printer<'s> {
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
             TypeKind::Optional(inner) => format!("{}?", self.ty(inner)),
             TypeKind::Named(name) => qname(name),
+            TypeKind::Proc(slot) => {
+                let params: Vec<String> = slot
+                    .params
+                    .iter()
+                    .map(|param| match &param.ty {
+                        Some(ty) => format!("{}: {}", param.name.name, self.ty(ty)),
+                        None => param.name.name.clone(),
+                    })
+                    .collect();
+                let rets: Vec<String> = slot.rets.iter().map(|ret| self.ty(ret)).collect();
+                let rets = match rets.as_slice() {
+                    [] => String::new(),
+                    [ret] => format!(" -> {ret}"),
+                    rets => format!(" -> ({})", rets.join(", ")),
+                };
+                format!("proc({}){rets}", params.join(", "))
+            }
             TypeKind::Error => self.slice(ty.span).to_string(),
         }
     }

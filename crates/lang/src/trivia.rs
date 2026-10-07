@@ -116,6 +116,16 @@ impl<'t> Tree<'t> {
                 }
                 self.end(decl.span, &mut decl.end);
             }
+            DeclValue::Schema(decl) => {
+                for field in &mut decl.fields {
+                    self.node(field.span, &mut field.trivia);
+                    if let Some(default) = &mut field.default {
+                        self.expr(default);
+                    }
+                }
+                self.end(decl.span, &mut decl.end);
+            }
+            DeclValue::Instance(decl) => self.body(&mut decl.body),
         }
     }
 

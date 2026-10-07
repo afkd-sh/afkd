@@ -41,7 +41,7 @@ fn assert_tiles(src: &str) {
 /// a shebang, a nested block comment over lines, a plugin import, a declaration of a list,
 /// kinds, numbers and durations, a backtick prompt with wide glyphs and an interpolation holding a
 /// string, a `$` line with an interpolation, an escape and a continuation, and keywords used
-/// as words.
+/// as words, and a schema and an instance of one.
 const SOURCE: &str = r##"#!/usr/bin/env afkd
 /* the nightly build — 夜間 /* nested */ still a comment
    over lines */
@@ -74,6 +74,11 @@ nightly :: service(kanban.board) {
     ratio := 0.92
     return true
   }
+}
+
+Target :: schema { host: string, on_done: proc() }
+staging :: deploy.Target {
+  host "staging ✓"
 }
 "##;
 
@@ -150,6 +155,12 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("0.92", 0, Literal),
         ("return", 0, Structure),
         ("true", 0, Literal),
+        ("Target", 0, Identity),
+        ("schema", 0, Structure),
+        ("proc", 0, Structure),
+        ("staging", 0, Identity),
+        ("deploy.Target", 0, Identity),
+        ("\"staging ✓\"", 0, String),
     ] {
         let got = role_of(SOURCE, needle, nth);
         if got != role {
@@ -158,6 +169,20 @@ fn every_construct_paints_in_the_grammar_s_role() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     assert_tiles(SOURCE);
+}
+
+#[test]
+fn an_instance_header_names_its_schema_as_a_kind() {
+    // `name :: Schema {` and `name :: pkg.Schema {` paint the schema's whole name as a
+    // name, as `service(kind)` does its kind; a constant or a dotted value does not.
+    let src = "local :: deploy.Target { host \"ünï ✓\" }\nstaging :: Target {\n  on_done() {\n    $ echo 日本\n  }\n}\nREPO :: shared.repo\nlater :: deploy.Target\n";
+    assert_eq!(role_of(src, "local", 0), Role::Identity);
+    assert_eq!(role_of(src, "deploy.Target", 0), Role::Identity);
+    assert_eq!(role_of(src, "staging", 0), Role::Identity);
+    assert_eq!(role_of(src, "Target", 1), Role::Identity);
+    assert_eq!(role_of(src, "shared", 0), Role::Plain);
+    assert_eq!(role_of(src, "deploy", 1), Role::Plain);
+    assert_tiles(src);
 }
 
 #[test]

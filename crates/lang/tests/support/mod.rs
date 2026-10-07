@@ -265,6 +265,28 @@ fn dump_decl(decl: &Decl, depth: usize, out: &mut String) {
                 &format!("{name} :: enum {{ {} }}", members.join(", ")),
             );
         }
+        DeclValue::Schema(decl) => {
+            let fields: Vec<String> = decl
+                .fields
+                .iter()
+                .map(|field| {
+                    let t = field.ty.as_ref().map_or_else(|| "<none>".into(), ty);
+                    match &field.default {
+                        Some(default) => format!("{}: {t} = {}", field.name.name, expr(default)),
+                        None => format!("{}: {t}", field.name.name),
+                    }
+                })
+                .collect();
+            line(
+                out,
+                depth,
+                &format!("{name} :: schema {{ {} }}", fields.join(", ")),
+            );
+        }
+        DeclValue::Instance(decl) => {
+            line(out, depth, &format!("{name} :: {}", qname(&decl.schema)));
+            dump_settings(&decl.body, depth + 1, out);
+        }
     }
 }
 
@@ -438,6 +460,16 @@ fn ty(ty: &Type) -> String {
         TypeKind::Map(item) => format!("map[{}]", self::ty(item)),
         TypeKind::Optional(item) => format!("{}?", self::ty(item)),
         TypeKind::Named(name) => qname(name),
+        TypeKind::Proc(slot) => {
+            let params: Vec<String> = slot.params.iter().map(slot_param).collect();
+            let rets: Vec<String> = slot.rets.iter().map(self::ty).collect();
+            let ret = match rets.as_slice() {
+                [] => String::new(),
+                [one] => format!(" -> {one}"),
+                _ => format!(" -> ({})", rets.join(", ")),
+            };
+            format!("proc({}){ret}", params.join(", "))
+        }
         TypeKind::Error => "<error>".into(),
     }
 }
@@ -777,6 +809,16 @@ fn hold_decl<'a>(decl: &'a Decl, out: &mut Vec<Holder<'a>>) {
             }
             hold(out, decl.span, Held::End, &decl.end);
         }
+        DeclValue::Schema(decl) => {
+            for field in &decl.fields {
+                hold(out, field.span, Held::Node, &field.trivia);
+                if let Some(default) = &field.default {
+                    hold_expr(default, out);
+                }
+            }
+            hold(out, decl.span, Held::End, &decl.end);
+        }
+        DeclValue::Instance(decl) => hold_body(&decl.body, out),
     }
 }
 

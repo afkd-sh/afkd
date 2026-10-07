@@ -9,7 +9,8 @@
 //! - keywords, `self`, `::`, `:=`, `<-`, `??`, `?`, `->` and the definition kinds `agent`,
 //!   `sandbox`, `queue`, `service`, `daemon` are structure;
 //! - identity is a name being declared (`name ::` at the start of a line), the kind
-//!   argument of `service(…)`/`agent(…)`, the std package names `core`, `fs`, `git`,
+//!   argument of `service(…)`/`agent(…)`, the schema an instance fills in
+//!   (`staging :: deploy.Target {`), the std package names `core`, `fs`, `git`,
 //!   `env`, `daemon.`, `time.` and `strconv.`, the prelude's `sh`, `len`, `delete_key`,
 //!   `int`, `float` and `sandbox(`, a plugin import's path, and every `UPPER_SNAKE` and
 //!   `Ada_Case` word;
@@ -106,6 +107,7 @@ pub fn highlight(src: &str) -> Vec<(Span, Role)> {
     for (index, token) in tokens.iter().enumerate() {
         paint.plugin_import(tokens, index);
         paint.declaration(tokens, index);
+        paint.instance_header(tokens, index);
         if let TokenKind::Ident(name) = &token.kind {
             if matches!(name.as_str(), "service" | "agent")
                 && paint.next_on_line(tokens, index, &TokenKind::LParen)
@@ -275,6 +277,61 @@ impl<'a> Painter<'a> {
         }
         if self.next_on_line(tokens, index, &TokenKind::ColonColon) {
             self.span(name.span, Role::Identity);
+        }
+    }
+
+    /// The grammar's `instance-header`: a `lower_snake` word first on its line, `::`, then
+    /// a name whose last segment starts upper-case, `Target` or `deploy.Target`, and a `{`
+    /// on the line, paints the schema's whole name as a name, as a definition's kind is.
+    fn instance_header(&mut self, tokens: &[Token], index: usize) {
+        let first = |word: &str, upper: bool| {
+            word.starts_with(|c: char| match upper {
+                true => c.is_ascii_uppercase(),
+                false => c.is_ascii_lowercase() || c == '_',
+            })
+        };
+        let word = |at: usize| match tokens.get(at).map(|t| &t.kind) {
+            Some(TokenKind::Ident(word)) => Some(word.as_str()),
+            _ => None,
+        };
+        let Some(name) = word(index) else {
+            return;
+        };
+        let line_start = self.src[..tokens[index].span.start]
+            .rfind('\n')
+            .map_or(0, |at| at + 1);
+        if !first(name, false)
+            || !self.blank(line_start, tokens[index].span.start)
+            || !self.next_on_line(tokens, index, &TokenKind::ColonColon)
+            || !self.blank(
+                tokens[index + 1].span.end,
+                tokens[(index + 2).min(tokens.len() - 1)].span.start,
+            )
+        {
+            return;
+        }
+        // `pkg.` touching the schema's name, then the name itself.
+        let start = index + 2;
+        let touching = |at: usize| tokens[at].span.end == tokens[at + 1].span.start;
+        let last = match (
+            word(start),
+            tokens.get(start + 1).map(|t| &t.kind),
+            word(start + 2),
+        ) {
+            (Some(pkg), Some(TokenKind::Dot), Some(_))
+                if first(pkg, false) && touching(start) && touching(start + 1) =>
+            {
+                start + 2
+            }
+            _ => start,
+        };
+        match word(last) {
+            Some(schema) if first(schema, true) => {}
+            _ => return,
+        }
+        if self.next_on_line(tokens, last, &TokenKind::LBrace) {
+            let span = Span::new(tokens[start].span.start, tokens[last].span.end);
+            self.span(span, Role::Identity);
         }
     }
 

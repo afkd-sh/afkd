@@ -1,12 +1,13 @@
 //! Naming conventions (lang-v2 §2.4): the §18.2 "Names" check that every declared
 //! name is written in its case.
 //!
-//! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct
-//!   or an enum here, and a plugin's handle type where the app reads its manifest.
+//! - **Types are `Ada_Case`:** `Repo`, `My_Struct`, `Http_Request`. That is a struct,
+//!   an enum or a schema here, and a plugin's handle type where the app reads its
+//!   manifest.
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
-//!   too), parameters, locals, loop variables, struct fields, enum members and plugin
-//!   `as` names. A package's name is its directory's, which the loader checks with
+//!   too), schema instances, parameters, locals, loop variables, struct and schema
+//!   fields, enum members and plugin `as` names. A package's name is its directory's, which the loader checks with
 //!   [`is_package_name`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
@@ -173,6 +174,19 @@ fn decl_names(diags: &mut Vec<Diagnostic>, decl: &Decl) {
             if let Some(body) = &def.body {
                 body_names(diags, body);
             }
+        }
+        DeclValue::Schema(decl) => {
+            misnamed(diags, ident, "schema", Case::Ada);
+            for field in &decl.fields {
+                misnamed(diags, &field.name, "field", Case::Lower);
+                for param in field.slot().iter().flat_map(|slot| &slot.params) {
+                    misnamed(diags, &param.name, "parameter", Case::Lower);
+                }
+            }
+        }
+        DeclValue::Instance(decl) => {
+            misnamed(diags, ident, "instance", Case::Lower);
+            body_names(diags, &decl.body);
         }
     }
 }

@@ -70,6 +70,13 @@
 //!   with `==` when every field type does, recursively. Its fields are assignable where a
 //!   map's keys are, on a local or parameter; a constant's are the resolver's to refuse.
 //!   Only a struct is built from a literal: a handle or a `core` value is not.
+//! - **Schemas (§5.11)** are nominal too. An instance's body is checked against its
+//!   schema's fields as a definition's is against its kind: a value field takes a value
+//!   of its type, a user enum's member as the bare word, and a slot is code walked as a
+//!   proc's body is, with the schema's signature. A written slot is a node of the call
+//!   graph (§8.2); a call through a value of the schema's type reaches every instance's
+//!   slot of the name, so the recursion check and the agents a service reaches count
+//!   every slot such a call could run. An instance's fields are never assigned.
 //! - **Load-time ints** (`daemon.set_slots`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
 //! - **Optionals (§5.7).** `nil` takes its type from what is expected, never from the
@@ -106,7 +113,8 @@ use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
 use crate::resolve::{
-    flatten, identity, member_key, member_span, type_not_value, Origin, Resolved, Target, PRELUDE,
+    flatten, identity, member_key, member_span, slot_identity, type_not_value, Origin, Resolved,
+    Target, INSTANCE_FIXED, PRELUDE,
 };
 use crate::schema::{
     or_list, CallSchema, ParamType, PluginSchema, Schemas, ValueType, AGENT_KINDS, HANDLE_CORE,
@@ -205,11 +213,32 @@ struct DeclSite<'a> {
     pkg: &'a str,
 }
 
-/// Code that runs: a service's code slot, by index into [`Checker::slots`], or a proc.
+/// Code a call can reach, a node of the §8.2 call graph: a proc, or a slot an instance
+/// writes, by the instance and the setting's index in its body (§5.11).
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Node {
+    Proc(DeclKey),
+    Slot(DeclKey, usize),
+}
+
+/// Code that runs: a service's code slot, by index into [`Checker::slots`], or a node
+/// of the call graph.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Owner {
     Slot(usize),
-    Proc(DeclKey),
+    Code(Node),
+}
+
+/// What a call reaches: one node, or, through a value of a schema's type, the slot of
+/// that name of every instance of the schema that writes it (§5.11).
+#[derive(Clone, PartialEq, Eq)]
+enum To {
+    Node(Node),
+    AnySlot {
+        /// The schema's package and name.
+        schema: (String, String),
+        slot: String,
+    },
 }
 
 /// A service's code slot, for the agents it reaches (§9.4).
@@ -225,10 +254,11 @@ struct Slot<'a> {
     claims: bool,
 }
 
-/// A call from one proc to another, for the recursion check (§8.2).
+/// A call from one node of the call graph to what it reaches, for the recursion check
+/// (§8.2).
 struct Edge {
-    from: DeclKey,
-    to: DeclKey,
+    from: Node,
+    to: To,
     file: FileId,
     span: Span,
 }
@@ -251,8 +281,14 @@ struct Checker<'a> {
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
-    /// Each proc a slot or proc calls.
-    calls: Vec<(Owner, DeclKey)>,
+    /// What each slot, proc or schema slot calls.
+    calls: Vec<(Owner, To)>,
+    /// Each schema's instances, by the schema's package and name, in walk order.
+    instances: HashMap<(String, String), Vec<DeclKey>>,
+    /// A field callee is being typed, so a schema slot it reads is called, not read.
+    slot_call: bool,
+    /// The schema and signature of the slot such a callee named (§5.11).
+    slot_called: Option<((String, String), Rc<Signature>)>,
     /// Each agent a slot or proc names.
     agent_refs: Vec<(Owner, DeclKey)>,
     /// Each agent whose `session` is `per_claim`, and where that word is.
@@ -295,6 +331,13 @@ enum Code<'a> {
     /// A proc's body, with its return types.
     Proc {
         decl: &'a ast::Decl,
+        rets: Vec<Type>,
+    },
+    /// A slot an instance writes (§5.11): the instance, the setting's index in its body,
+    /// and the return types its schema gives the slot.
+    Called {
+        instance: &'a ast::Decl,
+        slot: usize,
         rets: Vec<Type>,
     },
 }
@@ -489,6 +532,12 @@ enum Callee<'a> {
     Std(&'static StdFn),
     /// A plugin action its manifest declares.
     Action(Rc<Signature>),
+    /// A schema's slot (§5.11), with what the call reaches: the slot of one instance, or
+    /// of every instance through a value; `None` for a slot the instance leaves out.
+    Slot {
+        sig: Rc<Signature>,
+        to: Option<To>,
+    },
     /// A plugin's withable, a member of a plugin with no schema, or a callee already
     /// reported: its arguments are only typed.
     Open,
@@ -535,6 +584,9 @@ impl<'a> Checker<'a> {
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
+            instances: HashMap::new(),
+            slot_call: false,
+            slot_called: None,
             agent_refs: Vec::new(),
             agent_per_claim: HashMap::new(),
             mistyped: HashSet::new(),
@@ -781,6 +833,35 @@ impl<'a> Checker<'a> {
             }
             // Its members are the resolver's.
             DeclValue::Enum(_) => {}
+            DeclValue::Schema(schema) => self.schema_decl(sc, schema),
+            DeclValue::Instance(instance) => self.instance_settings(sc, decl, instance),
+        }
+    }
+
+    /// A schema's fields (§5.11): a plugin's handle types in their types, and each
+    /// default against its field's type, at load.
+    fn schema_decl(&mut self, sc: &mut Scope<'a>, schema: &'a ast::SchemaDecl) {
+        for field in &schema.fields {
+            let Some(ty) = &field.ty else {
+                continue;
+            };
+            match field.slot() {
+                Some(slot) => {
+                    let params = slot.params.iter().filter_map(|p| p.ty.as_ref());
+                    for ty in params.chain(&slot.rets) {
+                        self.plugin_types(sc.file, ty);
+                    }
+                }
+                None => self.plugin_types(sc.file, ty),
+            }
+            if let Some(default) = &field.default {
+                let want = self.written_type(sc.file, ty);
+                let why = Why::Declared {
+                    what: format!("field {}", field.name.name),
+                    at: (sc.file, ty.span),
+                };
+                self.expect(sc, default, &want, VALUE, why);
+            }
         }
     }
 
@@ -978,8 +1059,34 @@ impl<'a> Checker<'a> {
     fn owner(sc: &Scope<'a>) -> Option<Owner> {
         match (sc.site, &sc.code) {
             (Site::Code, Code::Slot { slot: Some(i), .. }) => Some(Owner::Slot(*i)),
-            (Site::Code, Code::Proc { decl, .. }) => Some(Owner::Proc(key(decl))),
+            (Site::Code, _) => Self::node(sc).map(Owner::Code),
             _ => None,
+        }
+    }
+
+    /// The node of the call graph `sc` is in: a proc's body or a schema slot's.
+    fn node(sc: &Scope<'a>) -> Option<Node> {
+        match &sc.code {
+            Code::Proc { decl, .. } => Some(Node::Proc(key(decl))),
+            Code::Called { instance, slot, .. } => Some(Node::Slot(key(instance), *slot)),
+            Code::None | Code::Slot { .. } => None,
+        }
+    }
+
+    /// The nodes `to` reaches: itself, or each instance's written slot of the name.
+    fn targets(&self, to: &To) -> Vec<Node> {
+        match to {
+            To::Node(node) => vec![*node],
+            To::AnySlot { schema, slot } => self
+                .instances
+                .get(schema)
+                .into_iter()
+                .flatten()
+                .filter_map(|&instance| {
+                    let index = written_slot(self.sites[&instance].decl, slot)?;
+                    Some(Node::Slot(instance, index))
+                })
+                .collect(),
         }
     }
 
@@ -1004,13 +1111,37 @@ impl<'a> Checker<'a> {
                 );
                 Type::Unknown
             }
+            // An instance is known at load (§5.11).
+            DeclValue::Instance(instance) => self.instance_type(decl, instance),
             // Reported by the evaluator.
-            DeclValue::Struct(_) | DeclValue::Enum(_) if sc.site == Site::LoadTime => Type::Unknown,
-            DeclValue::Struct(_) | DeclValue::Enum(_) => {
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_)
+                if sc.site == Site::LoadTime =>
+            {
+                Type::Unknown
+            }
+            DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
                 let shown = self.text(sc.file, span);
                 self.push(sc.file, type_not_value(span, shown, &decl.value));
                 Type::Unknown
             }
+        }
+    }
+
+    /// The type of instance `instance`, declared as `decl`: its schema's, read in its
+    /// file; `Unknown` when the header names no schema, which the resolver reports.
+    fn instance_type(&self, decl: &'a ast::Decl, instance: &ast::InstanceDecl) -> Type {
+        let Some(site) = self.sites.get(&key(decl)) else {
+            return Type::Unknown;
+        };
+        match self
+            .resolved
+            .schema_named(self.program, site.file, &instance.schema)
+        {
+            Some((pkg, schema)) => Type::Schema {
+                pkg: pkg.to_string(),
+                name: schema.name.name.clone(),
+            },
+            None => Type::Unknown,
         }
     }
 
@@ -1265,6 +1396,12 @@ impl<'a> Checker<'a> {
         if let Some((pkg, decl)) = self.resolved.enum_named(self.program, file, name) {
             return enum_type(pkg, decl, self.local_key(file, decl));
         }
+        if let Some((pkg, decl)) = self.resolved.schema_named(self.program, file, name) {
+            return Type::Schema {
+                pkg: pkg.to_string(),
+                name: decl.name.name.clone(),
+            };
+        }
         let Some(scope) = self.resolved.files.get(&file) else {
             return Type::Unknown;
         };
@@ -1344,6 +1481,112 @@ impl<'a> Checker<'a> {
         Some(fields)
     }
 
+    /// The fields of schema type `ty` (§5.11), in declaration order, each typed in the
+    /// schema's file; `None` when `ty` is not a schema.
+    fn schema_fields(&self, ty: &Type) -> Option<Vec<SchemaFieldOf<'a>>> {
+        let Type::Schema { pkg, name } = ty else {
+            return None;
+        };
+        let declared = self.resolved.packages.get(pkg)?.names.get(name)?;
+        let DeclValue::Schema(schema) = &declared.decl.value else {
+            return None;
+        };
+        let file = declared.file;
+        let fields = schema
+            .fields
+            .iter()
+            .map(|field| {
+                let kind = match field.slot() {
+                    Some(slot) => FieldKind::Slot(Rc::new(self.slot_sig(file, field, slot))),
+                    None => FieldKind::Value(
+                        field
+                            .ty
+                            .as_ref()
+                            .map_or(Type::Unknown, |ty| self.written_type(file, ty)),
+                    ),
+                };
+                SchemaFieldOf { field, kind }
+            })
+            .collect();
+        Some(fields)
+    }
+
+    /// The signature of `field`'s slot type `slot`, written in `file` (§5.11): its
+    /// parameters positional and required, as a call binds them.
+    fn slot_sig(&self, file: FileId, field: &ast::SchemaField, slot: &ast::ProcType) -> Signature {
+        let params = slot
+            .params
+            .iter()
+            .map(|param| SigParam {
+                name: param.name.name.clone(),
+                ty: ParamTy::Is(
+                    param
+                        .ty
+                        .as_ref()
+                        .map_or(Type::Unknown, |ty| self.written_type(file, ty)),
+                ),
+                named_only: false,
+                presence: Presence::Required,
+                at: Some((file, param.name.span)),
+            })
+            .collect();
+        Signature {
+            params,
+            rets: slot
+                .rets
+                .iter()
+                .map(|ty| self.written_type(file, ty))
+                .collect(),
+            at: Some((file, field.name.span)),
+        }
+    }
+
+    /// The signature of slot `slot` of schema type `ty`, when it has one by that name.
+    fn schema_slot(&self, ty: &Type, slot: &str) -> Option<Rc<Signature>> {
+        self.schema_fields(ty)?
+            .into_iter()
+            .find(|f| f.field.name.name == slot)
+            .and_then(|f| match f.kind {
+                FieldKind::Slot(sig) => Some(sig),
+                FieldKind::Value(_) => None,
+            })
+    }
+
+    /// The instance `base`, the receiver of a slot call, names outright: `staging` or
+    /// `deploy.staging`; `None` for any other value of the schema's type.
+    fn instance_named(&self, sc: &Scope<'a>, base: &Expr) -> Option<&'a ast::Decl> {
+        let decl = match &strip_parens(base).kind {
+            ExprKind::Name(name) if sc.local(name).is_none() => {
+                match self.lookup(sc.file, name, base.span)? {
+                    Target::Decl { decl, .. } => decl,
+                    _ => return None,
+                }
+            }
+            ExprKind::Field {
+                base: root,
+                member: Member::Name(member),
+            } => {
+                let ExprKind::Name(name) = &root.kind else {
+                    return None;
+                };
+                if sc.local(name).is_some() {
+                    return None;
+                }
+                let Target::Package(pkg) = self.lookup(sc.file, name, root.span)? else {
+                    return None;
+                };
+                self.resolved
+                    .packages
+                    .get(pkg)?
+                    .names
+                    .get(&member.name)?
+                    .decl
+            }
+            _ => return None,
+        };
+        matches!(decl.value, DeclValue::Instance(_)).then_some(decl)
+    }
+
     /// Whether `==` and `!=` take two values of `ty` (§6.3): a struct when every field's
     /// type does, recursively.
     fn comparable(&self, ty: &Type) -> bool {
@@ -1372,29 +1615,45 @@ impl<'a> Checker<'a> {
     }
 
     /// §8.2: the call graph is acyclic. Each cycle is reported once, at its first call.
+    /// A call through a value of a schema's type reaches every instance's slot of its
+    /// name (§5.11).
     fn recursion(&mut self) {
-        let mut graph: HashMap<DeclKey, Vec<DeclKey>> = HashMap::new();
-        for edge in &self.edges {
-            graph.entry(edge.from).or_default().push(edge.to);
-            graph.entry(edge.to).or_default();
+        let edges: Vec<(&Edge, Vec<Node>)> = self
+            .edges
+            .iter()
+            .map(|edge| (edge, self.targets(&edge.to)))
+            .collect();
+        let mut graph: HashMap<Node, Vec<Node>> = HashMap::new();
+        for (edge, targets) in &edges {
+            graph.entry(edge.from).or_default().extend(targets);
+            for to in targets {
+                graph.entry(*to).or_default();
+            }
         }
-        let mut nodes: Vec<DeclKey> = graph.keys().copied().collect();
+        let mut nodes: Vec<Node> = graph.keys().copied().collect();
         nodes.sort_by_key(|node| self.decl_order(*node));
+        let mut found = Vec::new();
         for scc in tarjan(&nodes, &graph) {
-            let members: HashSet<DeclKey> = scc.iter().copied().collect();
-            let Some(first) = self
-                .edges
+            let members: HashSet<Node> = scc.iter().copied().collect();
+            let Some((first, to)) = edges
                 .iter()
-                .filter(|e| members.contains(&e.from) && members.contains(&e.to))
-                .filter(|e| scc.len() > 1 || e.from == e.to)
-                .min_by_key(|e| (e.file, e.span.start))
+                .filter(|(e, _)| members.contains(&e.from))
+                .filter_map(|(e, targets)| {
+                    let to = targets
+                        .iter()
+                        .find(|to| members.contains(to) && (scc.len() > 1 || **to == e.from))?;
+                    Some((*e, *to))
+                })
+                .min_by_key(|(e, _)| (e.file, e.span.start))
             else {
                 continue;
             };
             let mut chain = vec![first.from];
-            chain.extend(path(&graph, &members, first.to, first.from));
+            chain.extend(path(&graph, &members, to, first.from));
             let names: Vec<String> = chain.iter().map(|node| self.proc_name(*node)).collect();
-            let (file, span) = (first.file, first.span);
+            found.push((first.file, first.span, names));
+        }
+        for (file, span, names) in found {
             self.push(
                 file,
                 Diagnostic::error(span, format!("recursive call: {}", names.join(" -> ")))
@@ -1403,19 +1662,37 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn decl_order(&self, decl: DeclKey) -> (FileId, usize) {
-        let site = &self.sites[&decl];
-        (site.file, site.decl.span.start)
+    /// Where `node` is written: a proc's declaration, or a schema slot's setting.
+    fn decl_order(&self, node: Node) -> (FileId, usize) {
+        match node {
+            Node::Proc(decl) => {
+                let site = &self.sites[&decl];
+                (site.file, site.decl.span.start)
+            }
+            Node::Slot(instance, index) => {
+                let site = &self.sites[&instance];
+                let start = instance_setting(site.decl, index).map_or(0, |s| s.span.start);
+                (site.file, start)
+            }
+        }
     }
 
     /// A proc's qualified identity (§3.6), for a cycle's chain; a local one's name as
-    /// written (§4.4).
-    fn proc_name(&self, decl: DeclKey) -> String {
+    /// written (§4.4); a schema slot's proc identity, `staging::on_done` (§5.11).
+    fn proc_name(&self, node: Node) -> String {
+        let (decl, index) = match node {
+            Node::Proc(decl) => (decl, None),
+            Node::Slot(instance, index) => (instance, Some(index)),
+        };
         let site = &self.sites[&decl];
         let name = &site.decl.name.name;
-        match self.resolved.local(site.file, site.decl) {
-            Some(_) => name.clone(),
-            None => identity(site.pkg, name),
+        match (index, self.resolved.local(site.file, site.decl)) {
+            (Some(index), _) => {
+                let slot = instance_setting(site.decl, index).map_or("", |s| &s.key.name);
+                slot_identity(&identity(site.pkg, name), slot)
+            }
+            (None, Some(_)) => name.clone(),
+            (None, None) => identity(site.pkg, name),
         }
     }
 
@@ -1825,6 +2102,18 @@ impl<'a> Checker<'a> {
                     self.nil_member(sc, base.span, local, &ty, member);
                     return (Type::Unknown, root);
                 }
+                if let Type::Schema { .. } = ty {
+                    let shown = self.text(sc.file, base.span);
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            target.span,
+                            format!("cannot assign to a field of {shown}, an instance of {ty}"),
+                        )
+                        .hint(INSTANCE_FIXED),
+                    );
+                    return (Type::Unknown, root);
+                }
                 if matches!(ty, Type::Map(_) | Type::Struct { .. } | Type::Unknown) {
                     return (self.member(sc, &ty, member).0, root);
                 }
@@ -1938,21 +2227,55 @@ impl<'a> Checker<'a> {
             );
             return;
         }
-        match sc.code.clone() {
-            Code::Proc { decl, rets } if values.len() == rets.len() && !rets.is_empty() => {
-                let proc = decl.name.name.as_str();
+        // What returns: a proc, or a schema's slot (§5.11), with its return types and
+        // where each is written.
+        let (what, name, rets, ats) = match sc.code.clone() {
+            Code::Proc { decl, rets } => {
                 let written = match &decl.value {
                     DeclValue::Proc(proc) => proc.rets.as_slice(),
                     _ => &[],
                 };
-                for (i, (value, ty)) in values.iter().zip(&rets).enumerate() {
-                    let at = written.get(i).map_or(decl.name.span, |ret| ret.span);
-                    self.expect(sc, value, ty, VALUE, Why::Return { proc, ty, at });
+                let ats: Vec<Span> = (0..rets.len())
+                    .map(|i| written.get(i).map_or(decl.name.span, |ret| ret.span))
+                    .collect();
+                let name = decl.name.name.as_str();
+                (format!("proc \"{name}\""), name, rets, ats)
+            }
+            Code::Called {
+                instance,
+                slot,
+                rets,
+            } => {
+                let Some(setting) = instance_setting(instance, slot) else {
+                    return walk(self, sc);
+                };
+                let name = setting.key.name.as_str();
+                let ats = vec![setting.key.span; rets.len()];
+                (format!("slot \"{name}\""), name, rets, ats)
+            }
+            Code::Slot { .. } if !values.is_empty() => {
+                walk(self, sc);
+                self.push(
+                    sc.file,
+                    Diagnostic::error(spanned(), "a slot returns no value").hint(
+                        "a slot returns nothing: write `return` alone, keep the value in a local, or `fail \"reason\"`",
+                    ),
+                );
+                return;
+            }
+            Code::None | Code::Slot { .. } => return,
+        };
+        let called = matches!(sc.code, Code::Called { .. });
+        match rets {
+            rets if values.len() == rets.len() && !rets.is_empty() => {
+                for ((value, ty), at) in values.iter().zip(&rets).zip(ats) {
+                    let why = Why::Return { proc: name, ty, at };
+                    self.expect(sc, value, ty, VALUE, why);
                 }
             }
             // An unknown return type is the resolver's.
-            Code::Proc { rets, .. } if values.is_empty() && rets.contains(&Type::Unknown) => {}
-            Code::Proc { rets, .. } if values.is_empty() && !rets.is_empty() => {
+            rets if values.is_empty() && rets.contains(&Type::Unknown) => {}
+            rets if values.is_empty() && !rets.is_empty() => {
                 let (message, hint) = match rets.as_slice() {
                     [ty] => (
                         format!("return needs a value of type {ty}"),
@@ -1965,25 +2288,23 @@ impl<'a> Checker<'a> {
                 };
                 self.push(sc.file, Diagnostic::error(span, message).hint(hint));
             }
-            Code::Proc { decl, rets } if rets.is_empty() && !values.is_empty() => {
+            rets if rets.is_empty() && !values.is_empty() => {
                 walk(self, sc);
-                let hint = match values.len() {
-                    1 => "declare one with -> T after the parameters",
-                    _ => "declare them with -> (A, B) after the parameters",
+                let hint = match (called, values.len()) {
+                    (true, _) => "declare it in the schema's slot type, as in name: proc() -> T",
+                    (false, 1) => "declare one with -> T after the parameters",
+                    (false, _) => "declare them with -> (A, B) after the parameters",
                 };
                 self.push(
                     sc.file,
                     Diagnostic::error(
                         spanned(),
-                        format!(
-                            "proc \"{}\" declares no return type, so return takes no value",
-                            decl.name.name
-                        ),
+                        format!("{what} declares no return type, so return takes no value"),
                     )
                     .hint(hint),
                 );
             }
-            Code::Proc { decl, rets } if !values.is_empty() => {
+            rets if !values.is_empty() => {
                 // A multi-value call's values are not spread: `return g()` is one value.
                 walk(self, sc);
                 let k = values.len();
@@ -1992,9 +2313,8 @@ impl<'a> Checker<'a> {
                     Diagnostic::error(
                         spanned(),
                         format!(
-                            "return gives {k} value{}, but proc \"{}\" returns {}",
+                            "return gives {k} value{}, but {what} returns {}",
                             if k == 1 { "" } else { "s" },
-                            decl.name.name,
                             rets.len()
                         ),
                     )
@@ -2002,15 +2322,6 @@ impl<'a> Checker<'a> {
                         "give one value per return type, comma-separated: {}",
                         show_types(&rets)
                     )),
-                );
-            }
-            Code::Slot { .. } if !values.is_empty() => {
-                walk(self, sc);
-                self.push(
-                    sc.file,
-                    Diagnostic::error(spanned(), "a slot returns no value").hint(
-                        "a slot returns nothing: write `return` alone, keep the value in a local, or `fail \"reason\"`",
-                    ),
                 );
             }
             _ => {}
@@ -2218,6 +2529,35 @@ impl<'a> Checker<'a> {
         fields: &'a [FieldInit],
     ) -> Type {
         let ty = self.named_type(sc.file, name);
+        if let Type::Schema { .. } = ty {
+            // An instance is a top-level settings body (§5.11).
+            let written: Vec<String> = fields
+                .iter()
+                .map(|f| {
+                    let value = snippet(self.text(sc.file, f.value.span));
+                    format!("{} {value}", f.name.name)
+                })
+                .collect();
+            let body = match written.is_empty() {
+                true => "…".to_string(),
+                false => written.join("; "),
+            };
+            let schema = self.text(sc.file, name.span);
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    expr.span,
+                    "a schema's instance is a settings body, not a literal",
+                )
+                .hint(format!(
+                    "declare it at the top level: name :: {schema} {{ {body} }}"
+                )),
+            );
+            for field in fields {
+                self.expr(sc, &field.value, None, VALUE);
+            }
+            return Type::Unknown;
+        }
         let Some(declared) = self.struct_fields(&ty) else {
             let hint = match ty {
                 // Unknown, which the resolver reports.
@@ -2697,18 +3037,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                     Some(ty) if matches!(op, Eq | Ne) && !self.comparable(&ty) => {
-                        let hint = match ty.non_nil() {
-                            Type::Error(_) => {
-                                let x = snippet(self.text(sc.file, lhs.span));
-                                format!("an error compares only with nil: {x} != nil")
-                            }
-                            _ => "compare their fields one by one".to_string(),
-                        };
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(expr.span, format!("{ty} values cannot be compared"))
-                                .hint(hint),
-                        );
+                        self.not_comparable(sc, expr, lhs, &ty);
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
                         let side = if l.is_optional() { lhs } else { rhs };
@@ -2740,15 +3069,20 @@ impl<'a> Checker<'a> {
                 match &container {
                     Type::List(item) => {
                         let ty = self.expr(sc, lhs, Some(item), VALUE);
-                        if ty.join(item).is_none() {
-                            self.push(
+                        match ty.join(item) {
+                            None => self.push(
                                 sc.file,
                                 Diagnostic::error(
                                     expr.span,
                                     format!("cannot compare {ty} with {item}"),
                                 )
                                 .hint("the left side of in is one item of the list"),
-                            );
+                            ),
+                            // An item is found by `==` (§6.3).
+                            Some(ty) if !self.comparable(&ty) => {
+                                self.not_comparable(sc, expr, lhs, &ty);
+                            }
+                            Some(_) => {}
                         }
                     }
                     Type::Map(_) => self.map_key(sc, lhs),
@@ -2770,6 +3104,22 @@ impl<'a> Checker<'a> {
                 Type::Bool
             }
         }
+    }
+
+    /// Reports `expr`, which compares `lhs` with a value of type `ty` by `==`, `!=` or
+    /// `in`, as comparing values `ty` does not compare (§6.3).
+    fn not_comparable(&mut self, sc: &Scope<'a>, expr: &Expr, lhs: &Expr, ty: &Type) {
+        let hint = match ty.non_nil() {
+            Type::Error(_) => {
+                let x = snippet(self.text(sc.file, lhs.span));
+                format!("an error compares only with nil: {x} != nil")
+            }
+            _ => "compare their fields one by one".to_string(),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(expr.span, format!("{ty} values cannot be compared")).hint(hint),
+        );
     }
 
     /// The hint for an int and a float meeting at `expr`'s operator, which never mix
@@ -3121,6 +3471,7 @@ impl<'a> Checker<'a> {
     /// A map key read along it is a `V?`, unless the chain is a literal key path off a
     /// constant (§5.7).
     fn chain(&mut self, sc: &mut Scope<'a>, expr: &'a Expr) -> Type {
+        let slot_call = std::mem::take(&mut self.slot_call);
         let (root, members) = flatten(expr);
         let head = self.chain_head(sc, root, &members);
         if head.unset && head.used == members.len() {
@@ -3146,6 +3497,24 @@ impl<'a> Checker<'a> {
             if ty.is_optional() {
                 self.nil_member(sc, base, local.filter(|_| i == 0), &ty, member);
                 return Type::Unknown;
+            }
+            if let (Type::Schema { pkg, name: schema }, Member::Name(name)) = (&ty, member) {
+                if let Some(sig) = self.schema_slot(&ty, &name.name) {
+                    if slot_call && i + 1 == members.len() {
+                        self.slot_called = Some(((pkg.clone(), schema.clone()), sig));
+                        return Type::Unknown;
+                    }
+                    let (shown, slot) = (self.text(sc.file, base), &name.name);
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(
+                            name.span,
+                            format!("\"{slot}\" is a slot of {ty}, called rather than read"),
+                        )
+                        .hint(format!("call it: {shown}.{slot}(…)")),
+                    );
+                    return Type::Unknown;
+                }
             }
             let (next, key) = self.member(sc, &ty, member);
             ty = if key && !constant {
@@ -3335,6 +3704,25 @@ impl<'a> Checker<'a> {
                 return (Type::Unknown, false);
             }
             Type::Map(item) => return ((**item).clone(), true),
+            Type::Schema { .. } => {
+                let declared = self.schema_fields(ty).unwrap_or_default();
+                match declared.iter().find(|f| f.field.name.name == field) {
+                    Some(SchemaFieldOf {
+                        kind: FieldKind::Value(found),
+                        ..
+                    }) => return (found.clone(), false),
+                    // A slot, which the chain reports as read.
+                    Some(_) => return (Type::Unknown, false),
+                    None => {
+                        let names: Vec<&str> = declared
+                            .iter()
+                            .map(|f| f.field.name.name.as_str())
+                            .collect();
+                        self.push(sc.file, no_field(name.span, ty, field, &names));
+                        return (Type::Unknown, false);
+                    }
+                }
+            }
             Type::Struct { .. } => {
                 let declared = self.struct_fields(ty).unwrap_or_default();
                 if let Some((_, found, ..)) = declared.iter().find(|(name, ..)| *name == field) {
@@ -3514,17 +3902,7 @@ impl<'a> Checker<'a> {
         }
         let (sig, std, words) = match self.callee(sc, callee) {
             Callee::Proc(decl) => {
-                if let Some(owner) = Self::owner(sc) {
-                    self.calls.push((owner, key(decl)));
-                }
-                if let Code::Proc { decl: from, .. } = sc.code {
-                    self.edges.push(Edge {
-                        from: key(from),
-                        to: key(decl),
-                        file: sc.file,
-                        span: expr.span,
-                    });
-                }
+                self.called(sc, expr.span, To::Node(Node::Proc(key(decl))));
                 let sig = self.proc_sig(decl);
                 if let Code::Slot {
                     slot: Some(slot),
@@ -3554,6 +3932,12 @@ impl<'a> Checker<'a> {
                 (Rc::new(f.signature()), Some(f), words)
             }
             Callee::Action(sig) => (sig, None, Words::Action),
+            Callee::Slot { sig, to } => {
+                if let Some(to) = to {
+                    self.called(sc, expr.span, to);
+                }
+                (sig, None, Words::Resolver)
+            }
             Callee::Open => {
                 for arg in args {
                     // An open call's `.word` is its plugin's to judge.
@@ -3585,6 +3969,22 @@ impl<'a> Checker<'a> {
         sig.rets.clone()
     }
 
+    /// Records a call at `span` that reaches `to`: for the agents the code it is in
+    /// reaches (§9.4), and for the call graph (§8.2).
+    fn called(&mut self, sc: &Scope<'a>, span: Span, to: To) {
+        if let Some(owner) = Self::owner(sc) {
+            self.calls.push((owner, to.clone()));
+        }
+        if let Some(from) = Self::node(sc) {
+            self.edges.push(Edge {
+                from,
+                to,
+                file: sc.file,
+                span,
+            });
+        }
+    }
+
     fn callee(&mut self, sc: &mut Scope<'a>, callee: &'a Expr) -> Callee<'a> {
         let (root, members) = flatten(callee);
         // A name that is not a local: what it names decides the callee.
@@ -3611,12 +4011,16 @@ impl<'a> Checker<'a> {
                 (Some(Target::Decl { decl, .. }), []) => return self.decl_callee(sc, decl, callee),
                 (Some(Target::Package(pkg)), [(member, _), rest @ ..]) if rest.len() <= 1 => {
                     let names = &resolved.packages[pkg].names;
-                    let declared = match (names.get(&member_key(member)), rest) {
-                        (Some(declared), []) => declared,
+                    match (names.get(&member_key(member)), rest) {
+                        (Some(declared), []) => {
+                            return self.decl_callee(sc, declared.decl, callee);
+                        }
+                        // A slot of the package's instance, typed below (§5.11).
+                        (Some(declared), [_])
+                            if matches!(declared.decl.value, DeclValue::Instance(_)) => {}
                         // Missing, which the resolver reports.
                         _ => return Callee::Open,
-                    };
-                    return self.decl_callee(sc, declared.decl, callee);
+                    }
                 }
                 (Some(Target::Std(ns)), [(Member::Name(member), _)])
                     if ns != "env" || member.name == "vars" =>
@@ -3633,7 +4037,20 @@ impl<'a> Checker<'a> {
                 _ => {}
             }
         }
+        // A schema's slot is the one field that is called (§5.11): the chain typing the
+        // callee hands it back rather than reporting it as read.
+        self.slot_call = matches!(
+            callee.kind,
+            ExprKind::Field {
+                member: Member::Name(_),
+                ..
+            }
+        );
         let ty = self.expr(sc, callee, None, VALUE);
+        self.slot_call = false;
+        if let Some((schema, sig)) = self.slot_called.take() {
+            return self.slot_callee(sc, callee, schema, sig);
+        }
         let shown = self.text(sc.file, callee.span);
         match ty {
             Type::Unknown => Callee::Open,
@@ -3647,6 +4064,35 @@ impl<'a> Checker<'a> {
                 self.not_callable(sc, callee.span, what, hint)
             }
         }
+    }
+
+    /// The call of `callee`, a slot of schema `schema` whose signature is `sig` (§5.11):
+    /// through an instance named outright, it reaches that instance's written slot, or
+    /// nothing when the instance leaves the slot out; through any other value, every
+    /// instance's slot of the name.
+    fn slot_callee(
+        &self,
+        sc: &Scope<'a>,
+        callee: &'a Expr,
+        schema: (String, String),
+        sig: Rc<Signature>,
+    ) -> Callee<'a> {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(slot),
+        } = &strip_parens(callee).kind
+        else {
+            return Callee::Open;
+        };
+        let to = match self.instance_named(sc, base) {
+            Some(instance) => written_slot(instance, &slot.name)
+                .map(|index| To::Node(Node::Slot(key(instance), index))),
+            None => Some(To::AnySlot {
+                schema,
+                slot: slot.name.clone(),
+            }),
+        };
+        Callee::Slot { sig, to }
     }
 
     /// The provider plugin `file` imports as `name`, when its manifest has a schema.
@@ -3899,6 +4345,18 @@ impl<'a> Checker<'a> {
                 callee.span,
                 format!("struct \"{shown}\""),
                 format!("build one with a literal: {shown}{{ … }}"),
+            ),
+            DeclValue::Schema(_) => self.not_callable(
+                sc,
+                callee.span,
+                format!("schema \"{shown}\""),
+                format!("fill it in at the top level: name :: {shown} {{ … }}"),
+            ),
+            DeclValue::Instance(_) => self.not_callable(
+                sc,
+                callee.span,
+                format!("instance \"{shown}\""),
+                format!("call one of its slots: {shown}.<slot>(…)"),
             ),
             DeclValue::Enum(decl) => {
                 let first = decl
@@ -4413,6 +4871,38 @@ impl<'a> Checker<'a> {
 }
 
 // --- Helpers --------------------------------------------------------------------------
+
+/// One field of a schema (§5.11), as its instances fill it in.
+struct SchemaFieldOf<'a> {
+    field: &'a ast::SchemaField,
+    kind: FieldKind,
+}
+
+/// A schema field's type: a value's, or a code slot's signature.
+enum FieldKind {
+    Value(Type),
+    Slot(Rc<Signature>),
+}
+
+/// The setting at `index` of instance `decl`'s body.
+fn instance_setting(decl: &ast::Decl, index: usize) -> Option<&ast::Setting> {
+    match &decl.value {
+        DeclValue::Instance(instance) => instance.body.settings.get(index),
+        _ => None,
+    }
+}
+
+/// The index, in instance `decl`'s body, of the slot `slot` it writes, if it writes one.
+fn written_slot(decl: &ast::Decl, slot: &str) -> Option<usize> {
+    let DeclValue::Instance(instance) = &decl.value else {
+        return None;
+    };
+    instance
+        .body
+        .settings
+        .iter()
+        .position(|s| s.key.name == slot && matches!(s.value, SettingValue::Slot(_)))
+}
 
 /// The hint under `expected {expected}, found {found}` for the value written `shown` at
 /// `expr`: what to write instead, when the fix is mechanical; `None` when the message
@@ -4932,15 +5422,15 @@ fn same_str(a: &StrLit, b: &StrLit) -> bool {
 }
 
 /// The strongly connected components of `graph`, visiting `nodes` in order (Tarjan).
-fn tarjan(nodes: &[DeclKey], graph: &HashMap<DeclKey, Vec<DeclKey>>) -> Vec<Vec<DeclKey>> {
+fn tarjan(nodes: &[Node], graph: &HashMap<Node, Vec<Node>>) -> Vec<Vec<Node>> {
     struct State {
-        index: HashMap<DeclKey, usize>,
-        low: HashMap<DeclKey, usize>,
-        stack: Vec<DeclKey>,
-        on_stack: HashSet<DeclKey>,
-        out: Vec<Vec<DeclKey>>,
+        index: HashMap<Node, usize>,
+        low: HashMap<Node, usize>,
+        stack: Vec<Node>,
+        on_stack: HashSet<Node>,
+        out: Vec<Vec<Node>>,
     }
-    fn visit(node: DeclKey, graph: &HashMap<DeclKey, Vec<DeclKey>>, st: &mut State) {
+    fn visit(node: Node, graph: &HashMap<Node, Vec<Node>>, st: &mut State) {
         let n = st.index.len();
         st.index.insert(node, n);
         st.low.insert(node, n);
@@ -4986,12 +5476,12 @@ fn tarjan(nodes: &[DeclKey], graph: &HashMap<DeclKey, Vec<DeclKey>>) -> Vec<Vec<
 
 /// The shortest path from `from` to `to` inside `within`, both ends included.
 fn path(
-    graph: &HashMap<DeclKey, Vec<DeclKey>>,
-    within: &HashSet<DeclKey>,
-    from: DeclKey,
-    to: DeclKey,
-) -> Vec<DeclKey> {
-    let mut prev: HashMap<DeclKey, DeclKey> = HashMap::new();
+    graph: &HashMap<Node, Vec<Node>>,
+    within: &HashSet<Node>,
+    from: Node,
+    to: Node,
+) -> Vec<Node> {
+    let mut prev: HashMap<Node, Node> = HashMap::new();
     let mut queue = std::collections::VecDeque::from([from]);
     let mut seen = HashSet::from([from]);
     while let Some(node) = queue.pop_front() {

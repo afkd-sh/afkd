@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
-use afkd_lang::consts::{apply_binary, apply_unary, OpFault};
+use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault};
 use afkd_lang::ir::DefRef;
 use afkd_lang::{Float, Value};
 
@@ -32,6 +32,8 @@ pub(crate) enum Val {
     Handle(Box<Handle>),
     /// A definition, by identity: `self`, a service, an agent.
     Def(DefRef),
+    /// An instance of a schema (§5.11), fixed at load: copies are copies of one value.
+    Instance(Box<Instance>),
     /// A conversation with an agent (§9.5): copies name the same one.
     Session(Box<Session>),
     /// What a proc with no `-> T` and `delete_key` return.
@@ -154,6 +156,7 @@ impl Val {
                     .map(|(k, v)| (k.clone(), Val::from_value(v)))
                     .collect(),
             ),
+            Value::Instance(instance) => Val::Instance(instance.clone()),
         }
     }
 
@@ -187,6 +190,7 @@ impl Val {
                 }
                 Value::Map(entries)
             }
+            Val::Instance(instance) => Value::Instance(instance.clone()),
             Val::Result(_)
             | Val::Error(_)
             | Val::Reply(_)
@@ -227,6 +231,7 @@ impl Val {
             Val::Reply(_) => "an agent's reply",
             Val::Handle(_) => "a handle",
             Val::Def(_) => "a definition",
+            Val::Instance(_) => "an instance",
             Val::Session(_) => "a session",
             Val::Unit => "nothing",
             Val::Nil => "nil",

@@ -37,6 +37,9 @@
 //! - **Values not known at load** (`??` over a constant) skip every
 //!   value check rather than guess.
 //! - **An enum default** is held as a [`Value::Str`] of its word.
+//! - **A user schema's body** (§5.11) is checked by the same rules: its value fields are
+//!   [`ValueType::Typed`] by their written type, a user enum's are its words, and its
+//!   slots are [`Timing::Called`], with the return types [`SlotSig::rets`] names.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -178,6 +181,9 @@ pub enum ValueType {
     Tree(Box<ValueType>),
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
+    /// A value of a user schema's field (§5.11), of its written type: a constant, a
+    /// literal, `env.*`, an instance by name, a struct literal, `nil` for a `T?`.
+    Typed(Type),
 }
 
 impl ValueType {
@@ -210,6 +216,7 @@ impl ValueType {
             ValueType::Map(item, _) => Type::Map(Box::new(item.ty().unwrap_or(Type::Unknown))),
             ValueType::Sandbox => Type::Sandbox,
             ValueType::Queue => Type::Queue,
+            ValueType::Typed(ty) => ty.clone(),
             ValueType::Enum(_) | ValueType::Tree(_) | ValueType::Slot(_) => return None,
         })
     }
@@ -246,21 +253,36 @@ pub enum Timing {
     PreRun,
     /// A trigger hook run after it, such as `on_done`, which also gets the outcome.
     PostRun,
+    /// A user schema's slot (§5.11), run when code calls it.
+    Called,
 }
 
-/// A code slot's signature (§12.6): when it runs, and the parameters its kind passes.
+/// A code slot's signature (§12.6): when it runs, the parameters its kind passes, and
+/// what it returns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SlotSig {
     /// When it runs.
     pub timing: Timing,
     /// What it is passed, in order; a slot names every one.
     pub params: Vec<SlotParam>,
+    /// What it returns: only a user schema's slot returns anything (§5.11).
+    pub rets: Vec<Type>,
 }
 
 impl SlotSig {
-    /// A slot run at `timing`, passed `params`.
+    /// A slot run at `timing`, passed `params`, returning nothing.
     pub fn new(timing: Timing, params: Vec<SlotParam>) -> Self {
-        Self { timing, params }
+        Self {
+            timing,
+            params,
+            rets: Vec::new(),
+        }
+    }
+
+    /// The slot, returning `rets`.
+    pub fn returning(mut self, rets: Vec<Type>) -> Self {
+        self.rets = rets;
+        self
     }
 
     /// `key(a: T, b: U)`, the slot's whole signature, as a hint writes it.
@@ -1299,6 +1321,15 @@ fn example(ty: &ValueType) -> String {
         ValueType::Sandbox => "<sandbox>".into(),
         ValueType::Queue => "<queue>".into(),
         ValueType::Slot(sig) => format!("{} {{ … }}", sig.head("")),
+        ValueType::Typed(ty) => match ty.non_nil() {
+            Type::Int => "1".into(),
+            Type::Float => "1.5".into(),
+            Type::Bool => "true".into(),
+            Type::String => "\"…\"".into(),
+            Type::Duration => "5m".into(),
+            Type::List(_) => "[ … ]".into(),
+            _ => "…".into(),
+        },
     }
 }
 

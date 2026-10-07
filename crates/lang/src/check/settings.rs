@@ -35,7 +35,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::{
-    and_list, key, param_local, Checker, Code, DeclKey, Local, Owner, Scope, Site, Slot, Why, VALUE,
+    and_list, key, param_local, terminates, Checker, Code, FieldKind, Local, Node, Owner,
+    SchemaFieldOf, Scope, Site, Slot, Why, VALUE,
 };
 use crate::ast::{
     self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
@@ -48,11 +49,12 @@ use crate::ir;
 use crate::package::{FileDiagnostic, FileId, PluginShape};
 use crate::resolve::{flatten, member_key, Resolved, Target};
 use crate::schema::{
-    self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, Schema, Schemas,
-    SettingsCx, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN, MAX_ICON_WIDTH, MIN_SECRET_LEN,
+    self, check_body, check_file, listed_scratch, BodySite, Key, KindSchema, MapKeys, Schema,
+    Schemas, SettingsCx, SlotParam, SlotSig, Timing, ValueType, MAX_DESCRIPTION_LEN,
+    MAX_ICON_WIDTH, MIN_SECRET_LEN,
 };
 use crate::suggest::nearest;
-use crate::types::{kind_text, Type};
+use crate::types::{kind_text, show_types, ParamTy, Type};
 
 /// The body of a definition written without one: `name :: queue`.
 static EMPTY: Body = Body {
@@ -71,11 +73,13 @@ struct Service<'a> {
     claims: bool,
 }
 
-/// [`SettingsCx`] for a definition's or the `daemon` block's body.
+/// [`SettingsCx`] for a definition's, an instance's or the `daemon` block's body.
 struct CheckerCx<'c, 'a> {
     checker: &'c mut Checker<'a>,
     sc: &'c mut Scope<'a>,
     service: Option<Service<'a>>,
+    /// The instance whose body it is (§5.11), whose slots are code of their own.
+    instance: Option<&'a ast::Decl>,
 }
 
 impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
@@ -131,6 +135,9 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
     }
 
     fn code(&mut self, key: &Key, sig: &SlotSig, written: Option<&'a ast::Slot>, block: &'a Block) {
+        if let Some(instance) = self.instance {
+            return self.called(instance, key, sig, written, block);
+        }
         let slot = self.service.map(|service| {
             self.checker.slots.push(Slot {
                 service: service.decl,
@@ -181,11 +188,130 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
     }
 }
 
+impl<'a> CheckerCx<'_, 'a> {
+    /// Schema slot `key` of `instance`, its statements `block`, written as `written`, or
+    /// without its parentheses, which is reported (§5.11): walked as a proc's body is,
+    /// with the parameters its schema gives, and when it returns a value, on every path.
+    fn called(
+        &mut self,
+        instance: &'a ast::Decl,
+        key: &Key,
+        sig: &SlotSig,
+        written: Option<&'a ast::Slot>,
+        block: &'a Block,
+    ) {
+        let ast::DeclValue::Instance(decl) = &instance.value else {
+            return;
+        };
+        let index = decl
+            .body
+            .settings
+            .iter()
+            .position(|setting| match &setting.value {
+                SettingValue::Slot(slot) => std::ptr::eq(&slot.body, block),
+                SettingValue::Block(body) => std::ptr::eq(body, block),
+                _ => false,
+            });
+        let Some(index) = index else {
+            return;
+        };
+        let params = match written {
+            Some(written) => self
+                .checker
+                .slot_params(self.sc.file, key, sig, written, None),
+            // Reported as a slot missing its parentheses; its unknown names are Unknown.
+            None => Vec::new(),
+        };
+        let code = Code::Called {
+            instance,
+            slot: index,
+            rets: sig.rets.clone(),
+        };
+        self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
+            sc.frames.push(params);
+            this.block(sc, block);
+            sc.frames.pop();
+        });
+        // An unknown return type is the resolver's.
+        let rets = &sig.rets;
+        if !rets.is_empty() && !rets.contains(&Type::Unknown) && !terminates(block) {
+            let end = block.span.end;
+            self.checker.push(
+                self.sc.file,
+                Diagnostic::error(
+                    Span::new(end.saturating_sub(1), end),
+                    format!(
+                        "slot \"{}\" of \"{}\" can reach its end without returning {}",
+                        key.name,
+                        instance.name.name,
+                        show_types(rets)
+                    ),
+                )
+                .hint("end every path with return or fail"),
+            );
+        }
+    }
+}
+
 /// `setting`'s value, when it is an expression.
 fn expr_of<'a>(set: &HashMap<&'a str, &'a Setting>, key: &str) -> Option<&'a Expr> {
     match &set.get(key)?.value {
         SettingValue::Expr(expr) => Some(expr),
         _ => None,
+    }
+}
+
+/// The settings schema an instance of a schema with `fields` is checked against
+/// (§5.11): a value field required when it has no default and is not a `T?`, a slot
+/// required when it returns a value. Defaults are the evaluator's, not the check's.
+fn user_schema(fields: &[SchemaFieldOf<'_>]) -> Schema {
+    let keys = fields
+        .iter()
+        .map(|f| {
+            let (ty, required) = match &f.kind {
+                FieldKind::Slot(sig) => {
+                    let params = sig
+                        .params
+                        .iter()
+                        .map(|p| match &p.ty {
+                            ParamTy::Is(ty) => SlotParam::new(&p.name, ty.clone()),
+                            _ => SlotParam::new(&p.name, Type::Unknown),
+                        })
+                        .collect();
+                    let required = !sig.rets.is_empty();
+                    let sig = SlotSig::new(Timing::Called, params).returning(sig.rets.clone());
+                    (ValueType::Slot(sig), required)
+                }
+                FieldKind::Value(ty) => (
+                    field_value_type(ty),
+                    f.field.default.is_none() && !ty.is_optional(),
+                ),
+            };
+            Key {
+                name: f.field.name.name.clone(),
+                ty,
+                required,
+                jitter: false,
+                default: None,
+            }
+        })
+        .collect();
+    Schema::new(keys)
+}
+
+/// What a schema field of type `ty` takes in an instance's body: a list's items as
+/// their type takes them, a user enum's members as bare words (§4.3, §5.2), anything
+/// else as a value of the type.
+fn field_value_type(ty: &Type) -> ValueType {
+    match ty {
+        Type::List(item) => ValueType::list(field_value_type(item)),
+        Type::Map(item) => ValueType::Map(Box::new(field_value_type(item)), MapKeys::Any),
+        Type::Enum(e) if e.name.is_some() => ValueType::Enum(e.members.clone()),
+        Type::Optional(inner) => match field_value_type(inner) {
+            ValueType::Typed(_) => ValueType::Typed(ty.clone()),
+            words => words,
+        },
+        ty => ValueType::Typed(ty.clone()),
     }
 }
 
@@ -210,8 +336,41 @@ impl<'a> Checker<'a> {
             checker: self,
             sc,
             service,
+            instance: None,
         };
         check_body(&mut cx, body, schema, site)
+    }
+
+    /// An instance's body against its schema (§5.11): a value field as its type takes
+    /// it, a slot as code, and every rule of a settings body.
+    pub(super) fn instance_settings(
+        &mut self,
+        sc: &mut Scope<'a>,
+        decl: &'a ast::Decl,
+        instance: &'a ast::InstanceDecl,
+    ) {
+        let ty = self.instance_type(decl, instance);
+        let (Some(fields), Type::Schema { pkg, name }) = (self.schema_fields(&ty), &ty) else {
+            // A header naming no schema, which the resolver reports.
+            return self.untyped_body(sc, &instance.body, None);
+        };
+        self.instances
+            .entry((pkg.clone(), name.clone()))
+            .or_default()
+            .push(key(decl));
+        let schema = user_schema(&fields);
+        let site = BodySite {
+            what: format!("instance of {}", kind_text(&instance.schema)),
+            span: decl.name.span,
+            other: None,
+        };
+        let mut cx = CheckerCx {
+            checker: self,
+            sc,
+            service: None,
+            instance: Some(decl),
+        };
+        check_body(&mut cx, &instance.body, &schema, &site);
     }
 
     /// Types every setting of `body` for its own consistency only: its schema is not
@@ -847,9 +1006,14 @@ impl<'a> Checker<'a> {
                         )
                         .note("on_start and on_stop are not part of a run")
                     } else {
+                        // A schema's slot takes what its callers pass (§5.11).
+                        let verb = match sig.timing {
+                            Timing::Called => "takes",
+                            _ => "gives",
+                        };
                         Diagnostic::error(
                             param.span,
-                            format!("too many parameters: {name}{under} gives {}", sig.shown()),
+                            format!("too many parameters: {name}{under} {verb} {}", sig.shown()),
                         )
                     }
                 });
@@ -1013,9 +1177,10 @@ impl<'a> Checker<'a> {
     /// service whose trigger claims nothing reaches, directly or through other procs.
     /// Each is reported once, noting the first such service.
     pub(super) fn reach(&mut self) {
-        let mut graph: HashMap<Owner, Vec<DeclKey>> = HashMap::new();
+        let mut graph: HashMap<Owner, Vec<Node>> = HashMap::new();
         for (from, to) in &self.calls {
-            graph.entry(*from).or_default().push(*to);
+            let targets = self.targets(to);
+            graph.entry(*from).or_default().extend(targets);
         }
         let mut reported: HashSet<(FileId, usize)> = HashSet::new();
         let mut diags = Vec::new();
@@ -1027,8 +1192,8 @@ impl<'a> Checker<'a> {
             let mut queue = vec![Owner::Slot(i)];
             while let Some(owner) = queue.pop() {
                 for &to in graph.get(&owner).into_iter().flatten() {
-                    if owners.insert(Owner::Proc(to)) {
-                        queue.push(Owner::Proc(to));
+                    if owners.insert(Owner::Code(to)) {
+                        queue.push(Owner::Code(to));
                     }
                 }
             }

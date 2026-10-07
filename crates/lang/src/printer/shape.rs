@@ -118,6 +118,26 @@ fn decl(decl: &mut Decl) {
                 member.trivia = Trivia::NONE;
             }
         }
+        DeclValue::Schema(decl) => {
+            clear(&mut decl.span);
+            decl.end = Trivia::NONE;
+            for field in &mut decl.fields {
+                ident(&mut field.name);
+                clear(&mut field.span);
+                field.trivia = Trivia::NONE;
+                if let Some(t) = &mut field.ty {
+                    ty(t);
+                }
+                if let Some(default) = &mut field.default {
+                    expr(default);
+                }
+            }
+        }
+        DeclValue::Instance(decl) => {
+            clear(&mut decl.span);
+            qname(&mut decl.schema);
+            body(&mut decl.body);
+        }
     }
 }
 
@@ -324,6 +344,17 @@ fn ty(t: &mut Type) {
     match &mut t.kind {
         TypeKind::List(item) | TypeKind::Map(item) | TypeKind::Optional(item) => ty(item),
         TypeKind::Named(name) => qname(name),
+        TypeKind::Proc(slot) => {
+            for param in &mut slot.params {
+                ident(&mut param.name);
+                clear(&mut param.span);
+                param.trivia = Trivia::NONE;
+                if let Some(t) = &mut param.ty {
+                    ty(t);
+                }
+            }
+            slot.rets.iter_mut().for_each(ty);
+        }
         TypeKind::Error
         | TypeKind::Int
         | TypeKind::Float

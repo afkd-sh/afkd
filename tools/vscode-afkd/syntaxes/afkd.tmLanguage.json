@@ -10,6 +10,7 @@
     { "include": "#backtick-string" },
     { "include": "#string" },
     { "include": "#plugin-import" },
+    { "include": "#instance-header" },
     { "include": "#declaration" },
     { "include": "#kind-argument" },
     { "include": "#namespace" },
@@ -108,6 +109,16 @@
       }
     },
 
+    "instance-header": {
+      "comment": "An instance of a schema, name :: Schema { or name :: pkg.Schema {: the schema is named as a definition's kind is.",
+      "match": "^\\s*([a-z_]\\w*)\\s*(::)\\s*((?:[a-z_]\\w*\\.)?[A-Z]\\w*)(?=\\s*\\{)",
+      "captures": {
+        "1": { "name": "entity.name.declaration.afkd" },
+        "2": { "name": "keyword.operator.afkd" },
+        "3": { "name": "support.class.kind.afkd" }
+      }
+    },
+
     "declaration": {
       "match": "^\\s*([A-Za-z_]\\w*)\\s*(::)",
       "captures": {
@@ -161,7 +172,7 @@
     },
 
     "keyword-other": {
-      "match": "\\b(package|import|proc|struct|enum)\\b",
+      "match": "\\b(package|import|proc|struct|enum|schema)\\b",
       "name": "keyword.other.afkd"
     },
 

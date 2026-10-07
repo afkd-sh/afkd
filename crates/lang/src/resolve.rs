@@ -55,6 +55,10 @@
 //!   a type of a std package, a handle type of a plugin the file imports, or a struct
 //!   (§5.8) or enum (§5.2) of the file's package or of a package it imports; anything
 //!   else is an unknown type.
+//! - **Schemas and instances** (§5.11) are top-level only. An instance's header names a
+//!   schema, and nothing else; its settings are walked as a definition's, its code
+//!   slots as procs, since code calls them: `self` is an error there. An instance's
+//!   fields are never assigned, through the instance's name or anything else.
 //! - **Enum members** are each declared once, and no two differ only in case; a
 //!   `.member` is the checker's, which knows its enum.
 //! - **Local definitions** (§4.4) are scoped here alone. A block that declares any
@@ -93,7 +97,7 @@ pub(crate) const PRELUDE: [&str; 6] = ["sh", "sandbox", "len", "delete_key", "in
 
 /// §2.5's reserved words: the keywords, the definition kinds and the prelude. A std
 /// package's name is not one: it is bound only where it is imported (§3.4).
-const RESERVED: [&str; 27] = [
+const RESERVED: [&str; 28] = [
     "package",
     "import",
     "proc",
@@ -108,6 +112,7 @@ const RESERVED: [&str; 27] = [
     "parallel",
     "struct",
     "enum",
+    "schema",
     "true",
     "false",
     "nil",
@@ -127,6 +132,14 @@ const MAIN: &str = "main";
 
 /// The primitive types, which a bare word in a type position may also name (§5.1).
 const PRIMITIVES: [&str; 5] = ["int", "float", "bool", "string", "duration"];
+
+/// What an instance's header names, for a hint where it names something else (§5.11).
+const SCHEMA_HINT: &str =
+    "an instance fills in a schema, declared with Name :: schema { field: type, … }";
+
+/// Why an instance's fields are not assigned (§5.11).
+pub(crate) const INSTANCE_FIXED: &str =
+    "an instance is fixed at load; copy the field into a local with :=";
 
 /// Why a name cannot be a local, parameter or loop variable (§7.2).
 const SHADOW_HINT: &str =
@@ -337,6 +350,8 @@ pub(crate) enum TypeUse {
     /// The name of a struct literal, `Name{ … }`: what is not a struct the checker
     /// reports as not built from a literal.
     Literal,
+    /// The schema an instance fills in, `name :: Target { … }` (§5.11): only a schema.
+    Instance,
 }
 
 /// A local, parameter or loop variable in the code walk.
@@ -1071,6 +1086,18 @@ impl<'p> Resolved<'p> {
             .filter(|(_, decl)| matches!(decl.value, DeclValue::Enum(_)))
     }
 
+    /// The schema `name` names in `file` of `program`, with its package, as
+    /// [`Resolved::struct_named`] reads a struct.
+    pub(crate) fn schema_named<'r>(
+        &'r self,
+        program: &'r Program,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'r str, &'r ast::Decl)> {
+        self.decl_named(program, file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Schema(_)))
+    }
+
     /// The local definition `decl`, of `file`, when it is one (§4.4).
     pub(crate) fn local(&self, file: FileId, decl: &ast::Decl) -> Option<&LocalDef<'p>> {
         self.locals
@@ -1273,7 +1300,7 @@ impl<'p> Resolver<'p, '_> {
     fn walk_item(&mut self, w: &mut Walk<'p>, item: &'p Item) {
         match item {
             Item::Decl(decl) => self.walk_decl(w, decl),
-            Item::Daemon(daemon) => self.walk_body(w, &daemon.body, None),
+            Item::Daemon(daemon) => self.walk_body(w, &daemon.body, None, In::Slot),
         }
     }
 
@@ -1287,7 +1314,7 @@ impl<'p> Resolver<'p, '_> {
                     self.check_kind(w.file, def.kind, kind);
                 }
                 if let Some(body) = &def.body {
-                    self.walk_body(w, body, Some(def.kind));
+                    self.walk_body(w, body, Some(def.kind), In::Slot);
                 }
             }
             DeclValue::Proc(proc) => {
@@ -1313,6 +1340,48 @@ impl<'p> Resolver<'p, '_> {
             }
             DeclValue::Struct(fields) => self.walk_struct(w.file, fields),
             DeclValue::Enum(decl) => self.walk_enum(w.file, decl),
+            DeclValue::Schema(decl) => self.walk_schema(w.file, decl),
+            // A schema's slots are called from code, as procs are (§5.11).
+            DeclValue::Instance(decl) => {
+                self.check_type_name(w.file, &decl.schema, TypeUse::Instance);
+                self.walk_body(w, &decl.body, None, In::Proc);
+            }
+        }
+    }
+
+    /// A schema declaration's fields: each type, a slot's parameter and return types,
+    /// and each name declared once. A default is resolved as it is evaluated.
+    fn walk_schema(&mut self, file: FileId, decl: &'p ast::SchemaDecl) {
+        let mut seen: HashMap<&str, Span> = HashMap::new();
+        for field in &decl.fields {
+            match field.ty.as_ref().map(|ty| &ty.kind) {
+                Some(TypeKind::Proc(slot)) => {
+                    let params = slot.params.iter().filter_map(|p| p.ty.as_ref());
+                    for ty in params.chain(&slot.rets) {
+                        self.walk_type(file, ty, TypeUse::Signature);
+                    }
+                }
+                Some(_) => {
+                    let ty = field.ty.as_ref().expect("matched above");
+                    self.walk_type(file, ty, TypeUse::Field);
+                }
+                None => {}
+            }
+            let name = field.name.name.as_str();
+            if let Some(&first) = seen.get(name) {
+                let note = format!("the first is here {}", self.at(file, first));
+                self.push(
+                    file,
+                    Diagnostic::error(
+                        field.name.span,
+                        format!("field \"{name}\" is declared twice"),
+                    )
+                    .note(note)
+                    .hint("delete one"),
+                );
+                continue;
+            }
+            seen.insert(name, field.name.span);
         }
     }
 
@@ -1402,6 +1471,17 @@ impl<'p> Resolver<'p, '_> {
             .filter(|(_, decl)| matches!(decl.value, DeclValue::Enum(_)))
     }
 
+    /// The schema `name` names in `file` (§5.11), as [`Resolver::struct_named`] reads a
+    /// struct.
+    pub(crate) fn schema_named(
+        &self,
+        file: FileId,
+        name: &QName,
+    ) -> Option<(&'p str, &'p ast::Decl)> {
+        self.decl_named(file, name)
+            .filter(|(_, decl)| matches!(decl.value, DeclValue::Schema(_)))
+    }
+
     /// The declaration `Name` or `pkg.Name` names in `file`.
     fn decl_named(&self, file: FileId, name: &QName) -> Option<(&'p str, &'p ast::Decl)> {
         match name.segments.as_slice() {
@@ -1417,11 +1497,16 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The names of the structs and enums of package `pkg`.
+    /// The names of the structs, enums and schemas of package `pkg`.
     fn type_names(&self, pkg: &str) -> Vec<&'p str> {
         self.tables[pkg]
             .iter()
-            .filter(|(_, top)| matches!(top.decl.value, DeclValue::Struct(_) | DeclValue::Enum(_)))
+            .filter(|(_, top)| {
+                matches!(
+                    top.decl.value,
+                    DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_)
+                )
+            })
             .map(|(name, _)| *name)
             .collect()
     }
@@ -1439,8 +1524,18 @@ impl<'p> Resolver<'p, '_> {
             self.record_use(file, &ty.name, ty.span);
         }
         let segments: Vec<&str> = name.segments.iter().map(|s| s.name.as_str()).collect();
-        if self.struct_named(file, name).is_some() || self.enum_named(file, name).is_some() {
+        if self.schema_named(file, name).is_some() {
             return;
+        }
+        let user = self
+            .struct_named(file, name)
+            .or_else(|| self.enum_named(file, name));
+        match user {
+            Some((_, decl)) if used == TypeUse::Instance => {
+                return self.not_a_schema(file, name, Some(&decl.value));
+            }
+            Some(_) => return,
+            None => {}
         }
         let package = match segments.as_slice() {
             [pkg, _] => match self.lookup(file, pkg) {
@@ -1468,6 +1563,9 @@ impl<'p> Resolver<'p, '_> {
                     Some(staged) => self.stage(file, name.span, staged),
                     None => {}
                 }
+                if used == TypeUse::Instance {
+                    return self.not_a_schema(file, name, None);
+                }
                 if ty != Type::Scope {
                     return;
                 }
@@ -1476,7 +1574,7 @@ impl<'p> Resolver<'p, '_> {
                     TypeUse::Signature => format!("{written} cannot be a parameter or return type"),
                     TypeUse::Field => format!("{written} cannot be a struct field's type"),
                     // Building one is the checker's to report.
-                    TypeUse::Literal => return,
+                    TypeUse::Literal | TypeUse::Instance => return,
                 };
                 self.push(
                     file,
@@ -1492,7 +1590,12 @@ impl<'p> Resolver<'p, '_> {
                 Some(near) => format!("did you mean \"{pkg}.{near}\"?"),
                 None => format!("package {pkg} declares no struct or enum named {ty}"),
             },
-            (_, [plugin, _], _) if self.names[&file].plugins.contains_key(plugin) => return,
+            (_, [plugin, _], _) if self.names[&file].plugins.contains_key(plugin) => {
+                if used == TypeUse::Instance {
+                    self.not_a_schema(file, name, None);
+                }
+                return;
+            }
             (_, [word], _) if used == TypeUse::Literal && is_type_word(word) => {
                 self.push(
                     file,
@@ -1507,6 +1610,7 @@ impl<'p> Resolver<'p, '_> {
                 candidates.extend(self.type_names(pkg));
                 match nearest(word, &candidates) {
                     Some(near) => format!("did you mean \"{near}\"?"),
+                    None if used == TypeUse::Instance => SCHEMA_HINT.to_string(),
                     None => {
                         "the types are int, float, bool, string, duration, list[T], map[T], an \
                              enum or struct of this package or an imported one, and qualified \
@@ -1541,6 +1645,30 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
+    /// Reports `name`, the schema of an instance (§5.11), as naming a type that is not
+    /// one: a struct or enum declared as `decl`, or another type.
+    fn not_a_schema(&mut self, file: FileId, name: &QName, decl: Option<&DeclValue>) {
+        let written = self.text(file, name.span);
+        let (message, hint) = match decl {
+            Some(DeclValue::Struct(_)) => (
+                format!("\"{written}\" is a struct, not a schema"),
+                format!("a struct's value is a literal: NAME :: {written}{{ … }}"),
+            ),
+            Some(DeclValue::Enum(e)) => {
+                let first = e.members.first().map_or("member", |m| m.name.name.as_str());
+                (
+                    format!("\"{written}\" is an enum, not a schema"),
+                    format!("an enum's value is a member: NAME :: {written}.{first}"),
+                )
+            }
+            _ => (
+                format!("\"{written}\" is not a schema"),
+                SCHEMA_HINT.to_string(),
+            ),
+        };
+        self.push(file, Diagnostic::error(name.span, message).hint(hint));
+    }
+
     /// Warns that sandbox path `item`, the run's scratch dir, is bound already.
     fn scratch_bound(&mut self, w: &Walk<'p>, item: &Expr) {
         self.push(
@@ -1550,9 +1678,10 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
-    /// A definition's or the `daemon` block's settings, `def` being the definition's
-    /// kind.
-    fn walk_body(&mut self, w: &mut Walk<'p>, body: &'p Body, def: Option<DefKind>) {
+    /// A definition's, an instance's or the `daemon` block's settings, `def` being the
+    /// definition's kind, its code slots walked in `slot_at`: a service's own slots, or
+    /// an instance's, which are called as procs are (§5.11).
+    fn walk_body(&mut self, w: &mut Walk<'p>, body: &'p Body, def: Option<DefKind>, slot_at: In) {
         for setting in &body.settings {
             // A sandbox path list, whose items, a lone one included, may name the run's
             // scratch dir.
@@ -1592,7 +1721,7 @@ impl<'p> Resolver<'p, '_> {
                     for ty in slot.params.iter().filter_map(|p| p.ty.as_ref()) {
                         self.walk_type(w.file, ty, TypeUse::Signature);
                     }
-                    w.at = In::Slot;
+                    w.at = slot_at;
                     w.frames.push(Vec::new());
                     for param in slot.params.iter().filter(|p| p.name.name != "_") {
                         self.declare(w, &param.name, Role::Param);
@@ -1601,7 +1730,7 @@ impl<'p> Resolver<'p, '_> {
                     w.frames.pop();
                     w.at = In::Load;
                 }
-                SettingValue::Body(body) => self.walk_body(w, body, None),
+                SettingValue::Body(body) => self.walk_body(w, body, None, slot_at),
             }
         }
     }
@@ -1660,6 +1789,22 @@ impl<'p> Resolver<'p, '_> {
                 .hint(format!(
                     "move \"{name}\" to the top level of the file: the daemon finds services, queues and the daemon block only there"
                 )),
+            );
+            return;
+        }
+        let top = match &decl.value {
+            DeclValue::Schema(_) => Some("a schema"),
+            DeclValue::Instance(_) => Some("an instance"),
+            _ => None,
+        };
+        if let Some(what) = top {
+            self.push(
+                file,
+                Diagnostic::error(
+                    ident.span,
+                    format!("{what} is declared at the top level, not inside a proc or slot"),
+                )
+                .hint(format!("move \"{name}\" to the top level of the file")),
             );
             return;
         }
@@ -2183,6 +2328,14 @@ impl<'p> Resolver<'p, '_> {
                         format!("cannot assign to enum \"{name}\""),
                         "an enum is a type",
                     ),
+                    DeclValue::Schema(_) => (
+                        format!("cannot assign to schema \"{name}\""),
+                        "a schema is a type",
+                    ),
+                    DeclValue::Instance(_) => (
+                        format!("cannot assign to instance \"{name}\""),
+                        INSTANCE_FIXED,
+                    ),
                 },
                 Some(Target::Package(pkg)) => (
                     format!("cannot assign to a name of package \"{pkg}\""),
@@ -2532,6 +2685,10 @@ pub(crate) fn type_not_value(span: Span, shown: &str, decl: &DeclValue) -> Diagn
                 None => "an enum value is one of its members".to_string(),
             },
         ),
+        DeclValue::Schema(_) => (
+            "schema",
+            format!("fill it in at the top level: name :: {shown} {{ … }}"),
+        ),
         _ => ("struct", format!("build one with {shown}{{ … }}")),
     };
     Diagnostic::error(span, format!("{noun} \"{shown}\" is a type, not a value")).hint(hint)
@@ -2554,6 +2711,12 @@ pub(crate) fn identity(pkg: &str, name: &str) -> String {
     } else {
         format!("{pkg}.{name}")
     }
+}
+
+/// The identity of slot `slot` of the instance whose identity is `instance` (§5.11):
+/// `staging::on_done`, `deploy.staging::on_done`, the proc a written slot is.
+pub(crate) fn slot_identity(instance: &str, slot: &str) -> String {
+    format!("{instance}::{slot}")
 }
 
 /// The last segment of a plugin's install name (§16.2).

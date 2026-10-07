@@ -294,8 +294,8 @@ impl Lowering {
             Value::Str(text) => text.clone(),
             Value::Int(_) | Value::Float(_) | Value::Bool(_) => value.interp_text()?,
             Value::Duration(_) => value.to_string(),
-            // No schema type admits a struct, so one never reaches a setting.
-            Value::List(_) | Value::Map(_) | Value::Struct { .. } => {
+            // No schema type admits a struct or an instance, so neither reaches a setting.
+            Value::List(_) | Value::Map(_) | Value::Struct { .. } | Value::Instance(_) => {
                 self.error(
                     at,
                     format!("{key}: a nested list or map has no v1 spelling"),

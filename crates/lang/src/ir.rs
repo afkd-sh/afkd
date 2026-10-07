@@ -533,6 +533,14 @@ pub enum Callee {
         /// The action, its segments joined by `.`.
         action: String,
     },
+    /// A schema slot (§5.11), called through the instance `instance` evaluates to: the
+    /// proc its slot `slot` is, or nothing when the instance leaves it out.
+    Slot {
+        /// The instance.
+        instance: Box<Expr>,
+        /// The slot's name.
+        slot: String,
+    },
     /// A value the checker could not type, called when the run reaches it.
     Value(Box<Expr>),
 }

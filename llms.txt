@@ -273,12 +273,12 @@ name that is not is an error whose hint spells it right:
 
 | Declared                                | Case          | Examples                              |
 |-----------------------------------------|---------------|---------------------------------------|
-| struct and enum types, handle types     | `Ada_Case`    | `Repo`, `Http_Request`                |
+| struct, enum and schema types, handles  | `Ada_Case`    | `Repo`, `Http_Request`                |
 | constants                               | `UPPER_SNAKE` | `REPO`, `GIT_WRITES`                  |
 | everything else                         | `lower_snake` | `ship_task()`, `repo_jail :: sandbox` |
 
-Everything else is procs, definitions, parameters, locals, loop variables, struct fields,
-enum members and package names.
+Everything else is procs, definitions, schema instances, parameters, locals, loop
+variables, struct and schema fields, enum members and package names.
 
 The hint converts at word breaks (each `_`, and a change of case): `myRepo` becomes
 `"my_repo"`, and a struct spelled in lower snake becomes `"Repo_Info"`. Map keys, afkd's and
@@ -287,7 +287,7 @@ discard name, legal only as a `for` binding.
 
 **Reserved words** may not be declared as any name: the keywords `package` `import`
 `proc` `if` `else` `for` `in` `return` `break` `fail` `with` `parallel` `struct` `enum`
-`true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue` `service`;
+`schema` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue` `service`;
 and the prelude `sh` `sandbox` `len` `delete_key` `int` `float`.
 Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv` and the service
 kinds are bound by a std import in the file that writes one (§3), and are free names anywhere else.
@@ -447,6 +447,8 @@ order-independent within a package, and unique across its files.
 | `name :: proc(params) -> T { … }`      | a proc                          | 8  |
 | `name :: service(kind) { … }`          | a service with its trigger kind | 12 |
 | `Name :: struct { … }`                 | a struct type                   | 6  |
+| `Name :: schema { … }`                 | a settings type of your own     | 6  |
+| `name :: Schema { … }`                 | an instance of a schema         | 6  |
 
 `daemon { … }` is not a definition but a singleton block of `package main` (§16). The
 kind in parentheses is fixed at declaration and cannot be computed.
@@ -458,7 +460,8 @@ parameter (§12). A cycle is an error naming it. Constants are fully immutable, 
 entries included. There is no splice: a list constant is one value, and `list + list`
 concatenates (`TRUST + [ "/etc/resolv.conf" ]`).
 
-**Settings blocks.** The bodies of `queue`, `sandbox`, `agent` and `service` are
+**Settings blocks.** The bodies of `queue`, `sandbox`, `agent`, `service` and a schema's
+instances are
 `key value` settings, one per line or separated by `;`. Each key has a schema type; an
 enum key takes a bare word (`effort high`); an unknown key is an error with a
 did-you-mean, and a repeated one an error naming both lines. The keys a schema names as
@@ -485,6 +488,7 @@ types are written.
 | `map[T]`      | string keys to values of one type | `{ blog: "/srv/blog" }`           |
 | an enum type  | a member of a set you declare     | `Target.staging`, `.staging`      |
 | a struct type | a record you declare              | `Repo{ path: "/srv" }`            |
+| a schema type | a settings type you declare       | `staging :: Target { … }`         |
 | a handle type | an item a plugin declares         | `trello.Card`                     |
 | a `core` type | a value of the runtime's          | `core.Run`, `core.Process_Result` |
 | an error type | why a call failed                 | `fs.Error`, `trello.Error`        |
@@ -561,6 +565,45 @@ check :: proc(path: string) -> (int, Problem?) {
 `Name{ field: value, … }` names every field — no defaults, and a missing or unknown field
 is an error. Fields are read with `.`, `==` compares them all, and interpolating a struct
 is an error.
+
+**Schemas**: `Name :: schema { field: type, … }` declares a settings type of your own, and
+`name :: Name { … }` fills one in at the top level with a settings body, under every rule
+of one: `key value` lines, a did-you-mean for an unknown key, an error for one written
+twice. A field may carry a load-time default, `retries: int = 3`; a `T?` field left out
+is `nil`; a field typed `proc(…)` is a code slot, written with the schema's whole
+signature, and one that returns nothing may be left out (calling it then does nothing).
+Every other field must be written. An instance is a value of its schema's type: a proc
+takes it as a parameter, `staging.host` reads a field, `staging.on_done()` calls a slot
+in the caller's context, and a constant list holds instances by name. Instances are fixed
+at load and neither compare nor interpolate; one inside a proc, or written as a struct
+literal, is an error. Other packages name them `deploy.Target`, `deploy.staging`.
+
+```conf
+Target :: schema {
+  host: string,
+  retries: int = 3,
+  notify: string?,
+  on_done: proc(),
+}
+
+staging :: Target {
+  host "staging.example.com"
+
+  on_done() {
+    $ ./notify.sh staging
+  }
+}
+
+production :: Target {
+  host    "example.com"
+  retries 5
+}
+
+deploy :: proc(t: Target) {
+  $ ./deploy.sh #{t.host} --retries #{t.retries}
+  t.on_done()
+}
+```
 
 **Handles** are items a plugin declares and afkd delivers to a slot — `trello.Card`,
 `gitea.Pull_Request`. Their fields are read-only (`card.title`), and every handle has
@@ -1975,12 +2018,14 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
   holds no `.afkd` file, a directory name that is not a package name, two loaded packages
   with one name, an import of `main`, a cycle.
 - **names**: undefined, duplicated, case-only duplicates, not in their case, reserved,
-  shadowing, assigning a constant, a definition or a loop variable.
+  shadowing, assigning a constant, a definition, a loop variable or an instance's field, a
+  schema or an instance inside a proc, an instance of something that is not a schema.
 - **types**: every expression, argument, return and setting value; a member outside its
   enum, a `.member` with no enum expected, a string where an enum is expected; a non-`bool`
   condition; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted,
   `x := nil`; `??` on a left side that is never `nil`; untyped empty literals;
-  interpolating a list, map, struct, result or handle.
+  interpolating a list, map, struct, schema instance, result or handle; an instance written
+  as a struct literal, a slot read as a value, `proc(…)` anywhere but a schema field's type.
 - **procs and calls**: a path missing its `return`, recursion, a discarded non-call
   statement, unknown or repeated arguments, a named-only parameter passed positionally,
   `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the
