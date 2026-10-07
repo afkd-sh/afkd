@@ -92,7 +92,7 @@ use crate::ast::{
     Stmt, StmtKind, StrKind, StrLit, StrPart, StructDecl, Trivia, Type, TypeKind, UnaryOp,
 };
 use crate::collection;
-use crate::diag::{Diagnostic, Severity, Span};
+use crate::diag::{Diagnostic, Span};
 use crate::lexer::{lex, Interp, Keyword, Segment, Token, TokenKind, DOLLAR_HINT};
 use crate::naming::Case;
 use crate::suggest::{shortened, snippet};
@@ -111,16 +111,6 @@ pub struct Parsed {
     pub file: File,
     /// Every error in the file, ordered by where it starts.
     pub diagnostics: Vec<Diagnostic>,
-}
-
-/// The warning on a `fail` written as the keyword it was, `fail "reason"` or a bare
-/// `fail`, which still loads until the form becomes an error.
-const FAIL_KEYWORD: &str = "`fail` is a call, not a keyword";
-
-/// Whether `diagnostic` is the warning on a `fail` written as a keyword: the repo gate's
-/// reader, gone once the form is an error.
-pub fn writes_fail_as_a_keyword(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Warning && diagnostic.message == FAIL_KEYWORD
 }
 
 /// Parses one package file's text.
@@ -1820,10 +1810,10 @@ impl<'s> Parser<'s> {
         )
     }
 
-    /// `fail "reason"` or a bare `fail`, the keyword `fail` was (lang-v2 §7.10). It still
-    /// reads, as the call `fail("reason")` or `fail()`, with a warning: a statement of a
-    /// name followed by a string or nothing is otherwise never valid, so this takes
-    /// nothing a call could mean.
+    /// `fail "reason"` or a bare `fail`, the keyword `fail` was (lang-v2 §7.10). It is an
+    /// error whose hint writes the call `fail("reason")` or `fail()`, and the statement
+    /// still reads as that call, so nothing cascades: a statement of a name followed by a
+    /// string or nothing is otherwise never valid, so this takes nothing a call could mean.
     fn fail_keyword(&mut self) -> StmtKind {
         let word = self.bump().span;
         let (args, hint) = match self.peek_kind() {
@@ -1849,7 +1839,7 @@ impl<'s> Parser<'s> {
         };
         let span = self.since(word.start);
         self.diags
-            .push(Diagnostic::warning(span, FAIL_KEYWORD).hint(hint));
+            .push(Diagnostic::error(span, "`fail` is a call, not a keyword").hint(hint));
         let callee = Expr::new(ExprKind::Name("fail".to_string()), word);
         StmtKind::Expr(Expr::new(
             ExprKind::Call {

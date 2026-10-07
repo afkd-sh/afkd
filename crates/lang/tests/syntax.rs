@@ -7,7 +7,7 @@ mod support;
 use afkd_lang::ast::{
     Block, DeclValue, Expr, ExprKind, Item, SettingValue, StmtKind, StrPart, TypeKind,
 };
-use afkd_lang::{format, lex, parse, writes_fail_as_a_keyword, FormatError, SourceFile, Span};
+use afkd_lang::{format, lex, parse, FormatError, Severity, SourceFile, Span};
 use proptest::prelude::*;
 
 /// Asserts `src` parses without an error into `tree`.
@@ -403,9 +403,10 @@ return (reply.ok && (reply.text == "yes"))"##,
 }
 
 #[test]
-fn fail_written_as_a_keyword_warns_and_parses_as_the_call() {
-    // The staged keyword form (lang-v2 §7.10): a string or nothing after `fail` reads as
-    // the call its hint writes, with one warning each, and `afkd fmt` does not rewrite it.
+fn fail_written_as_a_keyword_is_an_error_whose_hint_writes_the_call() {
+    // The keyword form fail was (lang-v2 §7.10): a string or nothing after `fail` is one
+    // error each, whose hint writes the call, and it still reads as that call, so the
+    // checker reports nothing more.
     let keyword = r##"import "core"
 
 p :: proc(run: core.Run) {
@@ -435,45 +436,51 @@ p :: proc(run: core.Run) {
     assert_eq!(support::tree(keyword), support::tree(call));
     let parsed = parse(keyword);
     assert_eq!(parsed.diagnostics.len(), 6);
-    assert!(parsed.diagnostics.iter().all(writes_fail_as_a_keyword));
+    assert!(parsed
+        .diagnostics
+        .iter()
+        .all(|diagnostic| diagnostic.severity == Severity::Error
+            && diagnostic.message == "`fail` is a call, not a keyword"));
     support::assert_text(
         &support::parse_diagnostics(keyword),
-        r##"kanban/kanban.afkd:4:3: warning: `fail` is a call, not a keyword
+        r##"kanban/kanban.afkd:4:3: error: `fail` is a call, not a keyword
   fail "失敗 ✗ #{run.id}"
   ^^^^^^^^^^^^^^^^^^^^^^^
   hint: write fail("失敗 ✗ #{run.id}")
-kanban/kanban.afkd:5:3: warning: `fail` is a call, not a keyword
+kanban/kanban.afkd:5:3: error: `fail` is a call, not a keyword
   fail `
   ^^^^^^
   hint: write fail(`…`), its `)` on the line after the closing backtick
-kanban/kanban.afkd:8:21: warning: `fail` is a call, not a keyword
+kanban/kanban.afkd:8:21: error: `fail` is a call, not a keyword
   if run.id == "" { fail }
                     ^^^^
   hint: write fail()
-kanban/kanban.afkd:9:3: warning: `fail` is a call, not a keyword
+kanban/kanban.afkd:9:3: error: `fail` is a call, not a keyword
   fail; fail
   ^^^^
   hint: write fail()
-kanban/kanban.afkd:9:9: warning: `fail` is a call, not a keyword
+kanban/kanban.afkd:9:9: error: `fail` is a call, not a keyword
   fail; fail
         ^^^^
   hint: write fail()
-kanban/kanban.afkd:10:3: warning: `fail` is a call, not a keyword
+kanban/kanban.afkd:10:3: error: `fail` is a call, not a keyword
   fail
   ^^^^
   hint: write fail()
 "##,
     );
     assert!(matches!(format(keyword), Err(FormatError::Syntax(_))));
-    // It loads: the warnings are all the checker reports.
+    // It is a load error, and these six are every error the checker reports.
     let dir = support::config_dir(&[("daemon.afkd", keyword)]);
     let checked = support::typecheck(dir.path(), &[], &[]);
     assert_eq!(
-        checked.matches(": warning: `fail` is a call").count(),
+        checked
+            .matches(": error: `fail` is a call, not a keyword")
+            .count(),
         6,
         "{checked}"
     );
-    assert!(!checked.contains(": error:"), "{checked}");
+    assert_eq!(checked.matches(": error:").count(), 6, "{checked}");
 }
 
 #[test]

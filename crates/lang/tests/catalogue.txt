@@ -322,7 +322,7 @@ daemon.afkd:4:22: error: expected `=` and the local's value, found a line break
                      ^
   hint: a local needs a value: write `name: T = value`
 == parser/fail_written_as_a_keyword ==
-daemon.afkd:2:3: warning: `fail` is a call, not a keyword
+daemon.afkd:2:3: error: `fail` is a call, not a keyword
   fail "失敗 ✗ #{n} tests"
   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write fail("失敗 ✗ #{n} tests")

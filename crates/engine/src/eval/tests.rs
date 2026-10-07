@@ -1008,18 +1008,6 @@ fn fail_ends_the_run_with_its_reason() {
 }
 
 #[test]
-fn a_fail_written_as_a_keyword_still_faults() {
-    // The staged keyword form (lang-v2 §7.10) loads with a warning and runs as the call.
-    let h = Harness::new("$ echo before\nfail \"boom ✗\"\n$ echo never", "");
-    assert_eq!(h.run(), h.fault("fail \"", "boom ✗"));
-    assert_eq!(h.commands.seen(), ["echo before"]);
-
-    let bare = Harness::new("$ echo before\nfail\n$ echo never", "");
-    assert_eq!(bare.run(), bare.fault("fail", "failed"));
-    assert_eq!(bare.commands.seen(), ["echo before"]);
-}
-
-#[test]
 fn a_dollar_line_quotes_each_interpolation() {
     let h = Harness::new(
         "path := \"x/a b;c'd\"\nnote := \"line one\\nline two 日本\"\nempty := \"\"\n$ touch #{path} $AFKD_SCRATCH_DIR/*.ok\n$ printf %s #{note} #{empty}",
