@@ -767,9 +767,11 @@ import "core"
 import "core:env"
 import "@local/inbox"
 
+HOME :: env.get("HOME") ?? "/root"
+
 intake :: service(inbox) {
-  work_dir      "#{env.HOME}/inbox"
-  dir           "#{env.HOME}/inbox/queue"
+  work_dir      "#{HOME}/inbox"
+  dir           "#{HOME}/inbox/queue"
   poll_interval 5s
 
   on_run(run: core.Run, item: inbox.Item) {
@@ -951,8 +953,10 @@ reviewer :: agent(echoer) {
   model "fast"
 }
 
+HOME :: env.get("HOME") ?? "/root"
+
 nightly :: service(interval) {
-  work_dir "#{env.HOME}/repo"
+  work_dir "#{HOME}/repo"
   every    1h
 
   on_run(run: core.Run) {
@@ -1084,8 +1088,10 @@ import "core:env"
 import "core:schedule"
 import "@local/inbox"
 
+QUEUE :: "#{env.get("HOME") ?? "/root"}/inbox/queue"
+
 digest :: service(interval) {
-  work_dir "#{env.HOME}/inbox/queue"
+  work_dir QUEUE
   every    1h
 
   on_run(run: core.Run) {

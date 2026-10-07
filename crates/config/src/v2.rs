@@ -38,7 +38,7 @@ pub struct V2Options<'a> {
     pub installed: &'a [InstalledPlugin],
     /// The plugins' schemas and the skills that resolve.
     pub schemas: &'a dyn Schemas,
-    /// The environment `env.NAME` reads.
+    /// The environment `env.get(name)` reads.
     pub env: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -114,7 +114,7 @@ pub struct TopConf {
     pub color_fault: Option<String>,
 }
 
-/// Reads `top.afkd` at `path` (§17.2), reading `env.NAME` from `env`. No file is the
+/// Reads `top.afkd` at `path` (§17.2), reading `env.get(name)` from `env`. No file is the
 /// defaults. A bad `color` alone is set aside ([`TopConf::color_fault`]); any other fault
 /// is `Err` with every finding, so the caller falls back to the defaults for the whole
 /// file, as a v1 config that does not load does.

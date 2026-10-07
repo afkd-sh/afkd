@@ -97,7 +97,7 @@ pub(crate) fn client(path: &Path) -> ClientRead {
     client_in(path, &process_env)
 }
 
-/// [`client`], reading `env.NAME` from `env`.
+/// [`client`], reading `env.get(name)` from `env`.
 fn client_in(path: &Path, env: &dyn Fn(&str) -> Option<String>) -> ClientRead {
     if language(path) == Language::V1 {
         return ClientRead {
@@ -139,7 +139,7 @@ fn headline(finding: &Finding) -> String {
     }
 }
 
-/// The process environment, which `env.NAME` reads.
+/// The process environment, which `env.get(name)` reads.
 fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
@@ -326,7 +326,7 @@ mod tests {
             ("daemon.afkd", V2_MAIN),
             (
                 "top.afkd",
-                "endpoint \"münchen.example:9000\"\npassword env.AFKD_PASSWORD\ncolor    truecolor\n\nkeys {\n  global   { quit [ \"ctrl-q\" ] }\n  overview { show_info [ ] }\n}\n",
+                "endpoint \"münchen.example:9000\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\ncolor    truecolor\n\nkeys {\n  global   { quit [ \"ctrl-q\" ] }\n  overview { show_info [ ] }\n}\n",
             ),
         ]);
         let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret 日本")]));
@@ -403,7 +403,7 @@ mod tests {
             ("daemon.afkd", V2_MAIN),
             (
                 "top.afkd",
-                "endpoint \"h:1\"\npassword env.AFKD_PASSWORD\ncolor    neon\nkeys {\n  global { quit [ \"ctrl-q\" ] }\n}\n",
+                "endpoint \"h:1\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\ncolor    neon\nkeys {\n  global { quit [ \"ctrl-q\" ] }\n}\n",
             ),
         ]);
         let client = client_in(&entry, &env_of(&[("AFKD_PASSWORD", "s3cret")]));
@@ -776,7 +776,11 @@ develop :: service(kanban) {
                 1,
             ),
             ("a parse error", "endpoint \"h:1\"\nkeys {\n", 1),
-            ("two faults", "endpoint 5\npassword env.NOPE\ncolor truecolor\n", 2),
+            (
+                "two faults",
+                "endpoint 5\npassword env.get(\"NOPE\")\ncolor truecolor\n",
+                2,
+            ),
         ] {
             let (_dir, entry) = write_tree(&[("daemon.afkd", V2_MAIN), ("top.afkd", top_file)]);
             let client = client_in(&entry, &env_of(&[]));

@@ -90,8 +90,8 @@
 //!   narrows.
 //! - **A map key read is a `V?`**, except along a literal key path off a constant
 //!   ([`Expr::literal_path_root`]), whose keys the IR builder reads at load.
-//!   `env[name]` is a `string?`; `env.NAME` stays a `string`, and `??` takes it on
-//!   its left, since an unset one is not an error there.
+//!   `env.get(name)` is a `string?` (§14.6). `env.NAME` is staged: it stays a `string`,
+//!   `??` takes it on its left, since an unset one is not an error there, and it warns.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
 //!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
 //!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$`
@@ -108,7 +108,7 @@ use crate::ast::{
 };
 use crate::collection::{self, StdType};
 use crate::consts::Value;
-use crate::diag::{Diagnostic, Severity, Span};
+use crate::diag::{Diagnostic, LabelKind, Severity, Span};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
@@ -157,7 +157,7 @@ pub struct CheckOptions<'a> {
     pub installed: &'a [InstalledPlugin],
     /// The installed plugins' schemas, from their manifests.
     pub schemas: &'a dyn Schemas,
-    /// The daemon's environment, which `env.NAME` reads at load (§14.6): the one
+    /// The daemon's environment, which `env.get(name)` reads at load (§14.6): the one
     /// [`ResolveOptions`](crate::ResolveOptions) had.
     pub env: &'a dyn Fn(&str) -> Option<String>,
 }
@@ -566,6 +566,11 @@ impl Head {
         Self::value(Type::Unknown, members)
     }
 }
+
+/// The hint on a `??` whose left side is never nil, which the settings check of a
+/// settings file shares.
+pub(crate) const NEVER_NIL_HINT: &str =
+    "?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)";
 
 const EMPTY_HINT: &str =
     "write it where its type is known, such as an argument or an assignment to a typed local";
@@ -2438,7 +2443,7 @@ impl<'a> Checker<'a> {
             },
             ExprKind::Binary { op, lhs, rhs, .. } => self.binary(sc, expr, *op, lhs, rhs, expected),
             ExprKind::Field { .. } => self.chain(sc, expr),
-            ExprKind::Index { base, index } => self.index(sc, base, index),
+            ExprKind::Index { base, index } => self.index(sc, expr, base, index),
             ExprKind::Call { callee, args } => {
                 match self.call(sc, expr, callee, args, pos).as_slice() {
                     [] => {
@@ -3218,9 +3223,8 @@ impl<'a> Checker<'a> {
         {
             self.push(
                 sc.file,
-                Diagnostic::error(lhs.span, "the left side of ?? is never nil").hint(
-                    "?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME",
-                ),
+                Diagnostic::error(lhs.span, "the left side of ?? is never nil")
+                    .hint(NEVER_NIL_HINT),
             );
         }
         let base = l.non_nil().clone();
@@ -3362,7 +3366,7 @@ impl<'a> Checker<'a> {
             sc.file,
             Diagnostic::error(span, "nil has no type of its own").hint(format!(
                 "{x} := takes its type from its value: start {x} from a T? (a T? parameter, a proc \
-                 that returns T?, env[name], a map read m[k]), then check it with if {x} != nil {{ … }} \
+                 that returns T?, env.get(name), a map read m[k]), then check it with if {x} != nil {{ … }} \
                  or read it with {x} ?? …"
             )),
         );
@@ -3572,18 +3576,24 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            Target::Std("env") => match member {
-                Member::Name(_) => Head {
-                    ty: Type::String,
-                    used: 1,
-                    unset: true,
-                },
-                Member::Copy { span, .. } => {
-                    let key = member_key(member);
-                    self.no_member(sc, through(member), *span, "env", name, &key);
-                    Head::done(all)
+            // `env.get` and `env.vars` are functions, read below.
+            Target::Std("env") if !matches!(member, Member::Name(m) if stdlib::lookup(Some("env"), &m.name).is_some()) => {
+                match member {
+                    Member::Name(var) => {
+                        self.push(sc.file, env_field_staged(through(member), name, &var.name));
+                        Head {
+                            ty: Type::String,
+                            used: 1,
+                            unset: true,
+                        }
+                    }
+                    Member::Copy { span, .. } => {
+                        let key = member_key(member);
+                        self.no_member(sc, through(member), *span, "env", name, &key);
+                        Head::done(all)
+                    }
                 }
-            },
+            }
             Target::Std(ns) => {
                 // Not known at load, which the evaluator reports.
                 if sc.site == Site::LoadTime {
@@ -3642,7 +3652,7 @@ impl<'a> Checker<'a> {
         let members = stdlib::members(ns);
         let hint = match nearest(member, &members) {
             Some(near) => format!("did you mean \"{near}\"?"),
-            None if ns == "env" => "read a variable as env.NAME or env[name]".to_string(),
+            None if ns == "env" => format!("read a variable with {name}.get(\"NAME\")"),
             None => format!("its members are {}", and_list(&members)),
         };
         self.push(
@@ -3768,9 +3778,15 @@ impl<'a> Checker<'a> {
         (Type::Unknown, false)
     }
 
-    /// `base[index]`: a map's key read is a `V?`, unless the IR builder reads it at
-    /// load (§5.7).
-    fn index(&mut self, sc: &mut Scope<'a>, base: &'a Expr, index: &'a Expr) -> Type {
+    /// `base[index]`, read at `expr`: a map's key read is a `V?`, unless the IR builder
+    /// reads it at load (§5.7).
+    fn index(
+        &mut self,
+        sc: &mut Scope<'a>,
+        expr: &'a Expr,
+        base: &'a Expr,
+        index: &'a Expr,
+    ) -> Type {
         let root = match &base.kind {
             ExprKind::Name(name) if name != "_" && sc.local(name).is_none() => Some(name),
             _ => None,
@@ -3782,10 +3798,16 @@ impl<'a> Checker<'a> {
                     self.expr(sc, index, None, VALUE);
                     return Type::Unknown;
                 }
-                // A computed name is read when evaluated: unset is `nil` (§14.6).
+                // A variable is read with `env.get(name)` (§14.6). The read it meant is a
+                // `string?`, so nothing after it is reported again.
                 Some(Target::Std("env")) => {
                     self.expect(sc, index, &Type::String, VALUE, Why::Plain);
-                    self.plain_key(sc, index, "env");
+                    let key = self.text(sc.file, index.span);
+                    self.push(
+                        sc.file,
+                        Diagnostic::error(expr.span, format!("{name}[…] is now {name}.get(…)"))
+                            .hint(format!("write {name}.get({key})")),
+                    );
                     return Type::optional(Type::String);
                 }
                 Some(Target::Std(ns)) => {
@@ -3864,8 +3886,8 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// A bracket key of `shown`, a map or `env`, that is not a plain identifier literal,
-    /// which reads with a dot.
+    /// A bracket key of map `shown` that is a plain identifier literal, which reads with
+    /// a dot.
     fn plain_key(&mut self, sc: &Scope<'a>, index: &'a Expr, shown: &str) {
         if let ExprKind::Str(lit) = &index.kind {
             if let Some(key) = lit.plain().filter(|k| is_identifier(k)) {
@@ -3890,6 +3912,9 @@ impl<'a> Checker<'a> {
         pos: Pos,
     ) -> Vec<Type> {
         match sc.site {
+            // `env.get(…)` reads when it is evaluated, which in a constant or a default
+            // is at load (§14.6).
+            Site::LoadTime | Site::Default if self.is_env_get(sc, callee) => {}
             // Not known at load, which the evaluator reports; its arguments are not
             // looked at.
             Site::LoadTime => return vec![Type::Unknown],
@@ -3968,6 +3993,27 @@ impl<'a> Checker<'a> {
         sig.rets.clone()
     }
 
+    /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
+    fn is_env_get(&self, sc: &Scope<'a>, callee: &Expr) -> bool {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(member),
+        } = &callee.kind
+        else {
+            return false;
+        };
+        let ExprKind::Name(name) = &base.kind else {
+            return false;
+        };
+        member.name == "get"
+            && name != "_"
+            && sc.local(name).is_none()
+            && matches!(
+                self.lookup(sc.file, name, base.span),
+                Some(Target::Std("env"))
+            )
+    }
+
     /// Records a call at `span` that reaches `to`: for the agents the code it is in
     /// reaches (§9.4), and for the call graph (§8.2).
     fn called(&mut self, sc: &Scope<'a>, span: Span, to: To) {
@@ -4022,7 +4068,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 (Some(Target::Std(ns)), [(Member::Name(member), _)])
-                    if ns != "env" || member.name == "vars" =>
+                    if ns != "env" || stdlib::lookup(Some(ns), &member.name).is_some() =>
                 {
                     return match stdlib::lookup(Some(ns), &member.name) {
                         Some(f) => Callee::Std(f),
@@ -4957,6 +5003,30 @@ pub(crate) fn mismatch_hint(
     })
 }
 
+/// What the staging warning on an `env.NAME` read notes, and [`reads_env_by_field`] looks
+/// for.
+const ENV_FIELD_NOTE: &str =
+    "env.get(name) reads a variable when it is evaluated, and is nil when it is unset";
+
+/// The staging warning on `env.NAME`, read at `span` through `env`, the name the file
+/// binds `core:env` as (§14.6). The read still loads as it did: a `string`, read at
+/// load, that `??` takes when it is unset.
+pub(crate) fn env_field_staged(span: Span, env: &str, var: &str) -> Diagnostic {
+    Diagnostic::warning(span, format!("{env}.{var} is now {env}.get(\"{var}\")"))
+        .hint(format!("write {env}.get(\"{var}\")"))
+        .note(ENV_FIELD_NOTE)
+}
+
+/// Whether `diagnostic` is the staging warning on an `env.NAME` read. The repo's own
+/// files and examples must give none.
+pub fn reads_env_by_field(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Warning
+        && diagnostic
+            .labels
+            .iter()
+            .any(|l| l.kind == LabelKind::Note && l.message == ENV_FIELD_NOTE)
+}
+
 /// The hint for a `T?`, written `shown`, used where a `T` is needed (§5.7). Only a bare
 /// local narrows, so anything else is copied into one first.
 fn nil_hint(shown: &str) -> String {
@@ -5061,7 +5131,7 @@ fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Lo
         .collect()
 }
 
-fn strip_parens(mut expr: &Expr) -> &Expr {
+pub(crate) fn strip_parens(mut expr: &Expr) -> &Expr {
     while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }

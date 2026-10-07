@@ -370,7 +370,7 @@ ship :: proc(model: string, paths: list[string]) {
   helper :: proc() -> string {
     return model
   }
-  REGION_NAME :: env.REGION
+  REGION_NAME :: env.get("REGION") ?? "eu-north"
   writer <- "ship #{LABEL} to #{REGION_NAME}: #{helper()}"
 }
 "##,
@@ -380,26 +380,26 @@ ship :: proc(model: string, paths: list[string]) {
         dir.path(),
         &[],
         &[("REGION", "eu-west-1")],
-        r##"apps/reads.afkd:6:11: error: parameter "model" cannot be read in a local definition
+        r#"apps/reads.afkd:6:11: error: parameter "model" cannot be read in a local definition
     model model
           ^^^^^
   note: "writer" is evaluated at load, before any run, as a top-level definition is
-  hint: use a literal, a constant or env.NAME
+  hint: use a literal, a constant or env.get(…)
 apps/reads.afkd:8:23: error: local "tag" cannot be read in a local definition
   LABEL :: "release #{tag}"
                       ^^^
   note: "LABEL" is evaluated at load, before any run, as a top-level definition is
-  hint: use a literal, a constant or env.NAME
+  hint: use a literal, a constant or env.get(…)
 apps/reads.afkd:11:17: error: loop variable "p" cannot be read in a local definition
       read_only p
                 ^
   note: "jail" is evaluated at load, before any run, as a top-level definition is
-  hint: use a literal, a constant or env.NAME
+  hint: use a literal, a constant or env.get(…)
 apps/reads.afkd:15:12: error: local proc "helper" cannot capture parameter "model"
     return model
            ^^^^^
   hint: add a parameter to "helper" and pass model in
-"##,
+"#,
     );
 }
 
@@ -530,7 +530,7 @@ nightly :: service(daily) {
         dir.path(),
         &[],
         &[],
-        r##"apps/likes.afkd:4:3: error: constant "max_tries" is not UPPER_SNAKE
+        r#"apps/likes.afkd:4:3: error: constant "max_tries" is not UPPER_SNAKE
   max_tries :: 3
   ^^^^^^^^^
   hint: rename it to "MAX_TRIES"
@@ -545,7 +545,7 @@ apps/likes.afkd:6:3: error: constant cycle: A -> B -> A
 apps/likes.afkd:8:13: error: a constant must be known at load: a call is not
   CALLED :: len("x")
             ^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 apps/likes.afkd:10:10: error: self is valid only in a service's own slots
     s := self
          ^^^^
@@ -571,7 +571,7 @@ apps/likes.afkd:30:15: error: session per_claim needs a trigger that claims work
               ^^^^^^^^^
   note: agent "groomer" is used by service "nightly" (apps/likes.afkd:26), and service(daily) claims nothing
   hint: drop session per_claim, or use the agent only under a claiming trigger
-"##,
+"#,
     );
 }
 

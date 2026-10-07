@@ -11,8 +11,9 @@
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Load-time values** for value checks are literals, negated literals, interpolated
-//!   strings, constants, `pkg.NAME` and `env.NAME`. Anything else is unknown, and its
-//!   value checks are skipped.
+//!   strings, constants, `pkg.NAME`, `env.get(…)`, the staged `env.NAME`, and a `??`
+//!   whose left side is known. Anything else is unknown, and its value checks are
+//!   skipped.
 //! - **An agent used by a service** is one named anywhere in code the service's slots
 //!   reach. `session per_claim` on it under a service whose trigger claims nothing is an
 //!   error at the word, once.
@@ -39,8 +40,8 @@ use super::{
     SchemaFieldOf, Scope, Site, Slot, Why, VALUE,
 };
 use crate::ast::{
-    self, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting, SettingValue,
-    StrPart, Trivia, UnaryOp,
+    self, BinaryOp, Block, Body, DefKind, Definition, Expr, ExprKind, Member, QName, Setting,
+    SettingValue, StrPart, Trivia, UnaryOp,
 };
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Span};
@@ -1077,7 +1078,8 @@ impl<'a> Checker<'a> {
     // --- Values -------------------------------------------------------------------------
 
     /// `expr`'s value, when known at load: literals, negated literals, interpolated
-    /// strings, constants, `pkg.NAME` and `env.NAME`.
+    /// strings, constants, `pkg.NAME`, `env.get(…)`, `nil` when it is unset, the staged
+    /// `env.NAME`, and a `??` whose left side is known.
     pub(super) fn load_value(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
         let expr = super::strip_parens(expr);
         Some(match &expr.kind {
@@ -1120,6 +1122,24 @@ impl<'a> Checker<'a> {
                     .map(|e| Some((e.key.name.clone(), self.load_value(sc, &e.value)?)))
                     .collect::<Option<_>>()?,
             ),
+            ExprKind::Call { callee, args } if self.is_env_get(sc, callee) => {
+                let [arg] = args.as_slice() else {
+                    return None;
+                };
+                let Value::Str(name) = self.load_value(sc, &arg.value)? else {
+                    return None;
+                };
+                (self.opts.env)(&name).map_or(Value::Nil, Value::Str)
+            }
+            ExprKind::Binary {
+                op: BinaryOp::Coalesce,
+                lhs,
+                rhs,
+                ..
+            } => match self.load_value(sc, lhs)? {
+                Value::Nil => self.load_value(sc, rhs)?,
+                value => value,
+            },
             ExprKind::Name(name) if sc.local(name).is_none() => {
                 match self.lookup(sc.file, name, expr.span)? {
                     Target::Decl { decl, .. } => self.const_value(decl)?.clone(),

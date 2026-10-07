@@ -422,7 +422,7 @@ pub enum ParallelBody {
 /// An expression, every name in it resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
-    /// A value known at load: a literal, a constant, `env.NAME`.
+    /// A value known at load: a literal, a constant, the staged `env.NAME`.
     /// [`Value::Nil`] is `nil`, written or an `env.NAME` that is not set on the left of
     /// `??` (§5.7).
     Value(Value),
@@ -439,8 +439,8 @@ pub enum Expr {
         /// The member.
         name: String,
     },
-    /// `env[name]`, read when evaluated (§14.6).
-    EnvIndex(Box<Expr>),
+    /// `env.get(name)`, read when evaluated (§14.6): `nil` when the variable is unset.
+    EnvGet(Box<Expr>),
     /// `[ a, b ]`.
     List(Vec<Expr>),
     /// `{ key: value }`, in source order.

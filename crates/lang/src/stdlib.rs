@@ -33,6 +33,8 @@ enum StdTy {
     OptInt,
     /// `float?`
     OptFloat,
+    /// `string?`
+    OptStr,
     ProcessResult,
     Scope,
     /// The vendor kind's `<kind>.Agent`.
@@ -72,6 +74,7 @@ impl StdTy {
             StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
             StdTy::OptInt => Type::optional(Type::Int),
             StdTy::OptFloat => Type::optional(Type::Float),
+            StdTy::OptStr => Type::optional(Type::String),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
             StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
@@ -351,6 +354,12 @@ static FUNCTIONS: &[StdFn] = &[
     // §14.6
     fun(
         Some("env"),
+        "get",
+        &[pos("name", StdTy::Str)],
+        Some(StdTy::OptStr),
+    ),
+    fun(
+        Some("env"),
         "vars",
         &[pos("vars", StdTy::Env)],
         Some(StdTy::Scope),
@@ -482,7 +491,7 @@ mod tests {
         assert!(!members("daemon").contains(&"set_slots"));
         assert_eq!(renamed("daemon", "reset_slots"), Some("reset_capacity"));
         assert!(lookup(Some("daemon"), "reset_slots").is_none());
-        assert_eq!(members("env"), ["vars"]);
+        assert_eq!(members("env"), ["get", "vars"]);
         assert_eq!(members("time"), ["sleep"]);
         assert!(lookup(None, "sleep").is_none());
         assert_eq!(namespaces_of("sleep"), ["time"]);
@@ -532,6 +541,24 @@ mod tests {
         assert_eq!(renamed("fs", "read_file"), None);
         assert!(lookup(None, "read").is_none());
         assert!(!members("fs").contains(&"read"));
+    }
+
+    #[test]
+    fn env_get_takes_one_positional_name_and_returns_an_optional_string() {
+        let get = lookup(Some("env"), "get").unwrap().signature();
+        assert_eq!(get.rets, [Type::optional(Type::String)]);
+        let [name] = get.params.as_slice() else {
+            panic!("env.get takes one parameter: {:?}", get.params)
+        };
+        assert_eq!(name.name, "name");
+        assert!(!name.named_only);
+        assert_eq!(name.presence, Presence::Required);
+        assert!(
+            matches!(&name.ty, ParamTy::Is(Type::String)),
+            "{:?}",
+            name.ty
+        );
+        assert!(namespaces_of("get").contains(&"env"));
     }
 
     #[test]

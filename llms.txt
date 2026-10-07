@@ -328,8 +328,9 @@ import "core:env"
 REPO  :: "/srv/widgets"
 TRIES :: 3
 PAUSE :: 30s
-CACHE :: "#{env.HOME}/.cache/widgets/"
-HOOK  :: env.HOOK_SECRET ?? "REPLACE_ME"
+HOME  :: env.get("HOME") ?? "/root"
+CACHE :: "#{HOME}/.cache/widgets/"
+HOOK  :: env.get("HOOK_SECRET") ?? "REPLACE_ME"
 NOTE  :: "try #{TRIES} times, every #{PAUSE}; ##{x} and $HOME stay text — 世界 ✓"
 TOOLS :: [ "Bash", "Edit", "Read" ]
 SITES :: { blog: "/srv/blog", "web-ui": "/srv/web-ui" }
@@ -383,7 +384,7 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
 | `"core"`          | `core.Run`, `core.Outcome`, `core.Process_Result` and the rest (§5) |
 | `"core:fs"`       | `fs.read_file`, `fs.write_file`, … and `fs.Error` (§14)             |
 | `"core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree` and `git.Error`        |
-| `"core:env"`      | `env.NAME`, `env[name]` and `env.vars`                              |
+| `"core:env"`      | `env.get` and `env.vars`                                            |
 | `"core:daemon"`   | `daemon.start`, `daemon.stop`, … and `daemon.Error`                 |
 | `"core:time"`     | `time.sleep`                                                        |
 | `"core:strconv"`  | `strconv.parse_int` and `strconv.parse_float`                       |
@@ -454,11 +455,11 @@ order-independent within a package, and unique across its files.
 kind in parentheses is fixed at declaration and cannot be computed.
 
 **Constants.** The right side is a load-time expression — literals, other constants,
-`env.NAME`, operators, interpolation, list, map and struct literals — and calls are not
-allowed. Nothing a run knows is available: run data reaches code only as a slot's `run`
-parameter (§12). A cycle is an error naming it. Constants are fully immutable, items and
-entries included. There is no splice: a list constant is one value, and `list + list`
-concatenates (`TRUST + [ "/etc/resolv.conf" ]`).
+`env.get(…)`, operators, interpolation, list, map and struct literals — and calls are not
+allowed, but for `env.get(…)`. Nothing a run knows is available: run data reaches code
+only as a slot's `run` parameter (§12). A cycle is an error naming it. Constants are fully
+immutable, items and entries included. There is no splice: a list constant is one value,
+and `list + list` concatenates (`TRUST + [ "/etc/resolv.conf" ]`).
 
 **Settings blocks.** The bodies of `queue`, `sandbox`, `agent`, `service` and a schema's
 instances are
@@ -544,9 +545,9 @@ written only where a `T?` is expected (`x := nil` is an error). A `T?` is checke
 it is used as a `T`: inside `if x != nil { … }`, and after `if x == nil { return }`, `x`
 is a `T` (a local or parameter, not reassigned in between). `left ?? right` gives `right`
 when `left` is `nil` (a left side that is never `nil` is an error). A map key read is a
-`V?` (a missing key is `nil`) and so is `env[name]`; a constant read with written keys
-(`SITES.blog.dir`) is checked at load and is a plain `V`. `env.NAME` stays a `string`
-read at load (`env.NAME ?? "x"` covers an unset one), and an empty variable is `""`.
+`V?` (a missing key is `nil`) and so is `env.get(name)`; a constant read with written keys
+(`SITES.blog.dir`) is checked at load and is a plain `V`. `env.get("NAME") ?? "x"`
+covers an unset variable, and an empty variable is `""`.
 
 ```conf
 import "core:fs"
@@ -1466,8 +1467,9 @@ stopped and a retired pool copy forget their record. It lives in
 
 **`fswatch`.** A burst of changes collapses into **one run** once the tree has been quiet
 for `debounce`. A relative path resolves against `work_dir`; a leading `~` is an error —
-afkd expands no tilde, so write `"#{env.HOME}/…"`. Depth is the glob's job (`*.md` is
-top level, `**/*.md` any depth); there is no `recursive` key. An entry may name a single
+afkd expands no tilde, so write `"#{HOME}/…"` with `HOME :: env.get("HOME") ?? "/root"`.
+Depth is the glob's job (`*.md` is top level, `**/*.md` any depth); there is no
+`recursive` key. An entry may name a single
 file, which afkd watches through its directory so an atomic save keeps working. A path
 that cannot be watched when the service starts **crashes** it with the reason, rather
 than leaving it idle. `on_run(run: core.Run, changes: list[string])` gets every path that
@@ -1496,7 +1498,7 @@ import "core:fswatch"
 import "core:schedule"
 import "core:webhook"
 
-HOOK_SECRET :: env.DEPLOY_HOOK_SECRET ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
+HOOK_SECRET :: env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
 
 heartbeat :: service(interval) {
   every    30m~40m
@@ -1710,8 +1712,7 @@ git.fetch(remote: string, ref: string) -> core.Process_Result
 git.is_merged(commit: string, ~into: string) -> bool
 git.worktree(rev: string) -> core.Scope
 
-env.NAME                                           a string, read at load
-env[name]                                          a string?, read when evaluated (nil when unset)
+env.get(name: string) -> string?                   read when evaluated (nil when unset)
 env.vars(vars: map[string]) -> core.Scope          overlay variables for a block
 
 time.sleep(d: duration)                            a statement; a stop wakes it, not a fault
@@ -1753,12 +1754,14 @@ strconv.parse_float(s: string) -> float?           s as a float, or nil when it 
   **`git.worktree`** cuts a throwaway worktree from `rev` on the branch
   `afkd/run/<identity>/<token>` and removes both afterwards. Everything else is
   `sh("git …")`.
-- **`env.NAME`** reads the daemon's own environment at load, and unset is an error
-  unless `??` follows (empty is `""`); **`env[name]`** is for computed names, read when
-  evaluated, and is a `string?`: `nil` when unset.
-  Neither sees a service's `env` or an `env.vars` overlay, which are for child processes.
-  A `$VAR` in a string is the shell's: `work_dir "$HOME/repo"` keeps the dollar sign,
-  `work_dir "#{env.HOME}/repo"` is the path you meant.
+- **`env.get(name)`** reads the daemon's own environment when it is evaluated: in a
+  constant, a setting or a parameter default at load, in code when the line runs. It is
+  a `string?`: `nil` when unset, `""` when empty, so a config that needs a variable gives
+  it a default with `??` or checks it. It never sees a service's `env` or an `env.vars`
+  overlay, which are for child processes. A `$VAR` in a string is the shell's:
+  `work_dir "$HOME/repo"` keeps the dollar sign, `work_dir "#{HOME}/repo"`, with
+  `HOME :: env.get("HOME") ?? "/root"`, is the path you meant. `env[…]` is an error, and
+  `env.NAME` still loads with a warning whose hint writes `env.get("NAME")`.
 - **`time.sleep`** waits, from `import "core:time"`. There is no prelude `sleep(…)`: a
   bare `sleep(30s)` is an error whose hint writes `time.sleep(30s)`.
 - **`strconv.parse_int`** and **`strconv.parse_float`** turn text into a number, from
@@ -1805,7 +1808,7 @@ protocols, the control wire — is `docs/plugins.md`, published at
 never calls and no file imports. Installing one is its opt-in: every installed companion
 runs at startup and on reload, and uninstalling it stops it. Its settings live in
 `plugins/@scope/name.afkd`, beside its directory: settings only, no imports, no
-code, `env.NAME` allowed. afkd checks the file against the manifest's config schema and
+code, `env.get(…)` allowed. afkd checks the file against the manifest's config schema and
 hands the plugin the result at start and on every reload; no file means the manifest's
 defaults, a missing required key is an error, and a file for a plugin that is not
 installed is a warning.
@@ -1873,7 +1876,7 @@ import "core:env"
 daemon {
   runs_dir "/srv/afkd/runs"
   listen   "0.0.0.0:8788"
-  password env.AFKD_PASSWORD ?? "REPLACE_ME"
+  password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
 }
 ```
 
@@ -1972,7 +1975,7 @@ action is legal and merely warns: that is the ordinary shape of a rebind.
 ```conf
 // ~/.config/afkd/top.afkd
 endpoint "orion:8788"
-password env.AFKD_PASSWORD
+password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
 color    truecolor
 
 keys {
@@ -2259,9 +2262,10 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 9. **Blocking in `on_run`.** A foreground command that never returns wedges the graceful
    drain. Long-running processes start in `on_start()` with `sh(…, detached=true)` and
    are killed in `on_stop()` (§18).
-10. **Confusing `$VAR` with `env.NAME`.** `$HOME` in a string is literal to afkd and
-    expanded only by the shell; config-side, read the environment with `env.HOME` or
-    `"#{env.HOME}/repo"`, and an unset one is an error unless `??` supplies a value.
+10. **Confusing `$VAR` with `env.get`.** `$HOME` in a string is literal to afkd and
+    expanded only by the shell; config-side, read the environment with
+    `env.get("HOME")`, a `string?` that `??` gives a value when it is unset:
+    `HOME :: env.get("HOME") ?? "/root"`, then `"#{HOME}/repo"`.
 11. **Reading a green `validate` as "it will run".** `validate` never touches the
     filesystem. Run `doctor` to learn whether the agent runtime and the sandbox backend
     are actually available; a missing `work_dir` neither command catches.

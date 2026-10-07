@@ -80,7 +80,7 @@ A config is a tree of `.afkd` files. The entry file is `daemon.afkd`; its direct
 
 `import "shared"` loads the package in `shared/`, by its path from the config root, and its names are then read as `shared.name`. Every top-level name in a package is visible to all of its files and to every file that imports it. `import "@scope/name"` imports an installed plugin instead.
 
-`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time` and `core:strconv` hold `fs.read_file`, `git.fetch`, `env.HOME`, `daemon.start`, `time.sleep` and `strconv.parse_int`; and the service kinds come from `core:schedule` (`interval`, `daily`, `hourly`, `monthly`, `manual`), `core:fswatch` and `core:webhook`. Each file imports what it uses, and `as` renames a std import, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import still loads for now, with a warning naming the import to add.
+`import "core"` and `import "core:fs"` import a std package, from afkd's own `core` collection. Nothing outside the keywords and the prelude (`sh`, `len`, …) is there without one: `core` holds the runtime's types, such as `core.Run`; `core:fs`, `core:git`, `core:env`, `core:daemon`, `core:time` and `core:strconv` hold `fs.read_file`, `git.fetch`, `env.get`, `daemon.start`, `time.sleep` and `strconv.parse_int`; and the service kinds come from `core:schedule` (`interval`, `daily`, `hourly`, `monthly`, `manual`), `core:fswatch` and `core:webhook`. Each file imports what it uses, and `as` renames a std import, so a package of your own named `fs` sits beside `import "core:fs" as std_fs`. None of these names is reserved. A std name used without its import still loads for now, with a warning naming the import to add.
 
 <!-- validate: file daemon.afkd -->
 ```afkd
@@ -543,14 +543,14 @@ Full rules: [schemas](../lang-v2.md#511-schemas).
 
 `nil` means "nothing here", and only a type that says so can hold it: `string?` is a string or `nil`, `Problem?` a `Problem` or `nil`. A plain `string` is never `nil`, so it needs no check. A `T?` is checked before it is used as a `T`: inside `if x != nil { ... }`, and after `if x == nil { return }`, `x` is a `T`. `??` gives the value to use when the left side is `nil`.
 
-Reading a map key gives a `T?`, since the key may be missing, and so does `env[name]`, since the variable may be unset. A constant read with written keys, `PORTS.web`, is checked at load instead and is a plain value. `env.NAME` is read at load and is a plain `string`: an unset one is a load error, unless `??` gives a fallback. An empty variable is a value: `""`.
+Reading a map key gives a `T?`, since the key may be missing, and so does `env.get("NAME")`, since the variable may be unset. A constant read with written keys, `PORTS.web`, is checked at load instead and is a plain value. An empty variable is a value: `""`.
 
 ```afkd
 import "core"
 import "core:env"
 import "core:schedule"
 
-HOOK  :: env.HOOK_URL ?? "http://localhost:8788"
+HOOK  :: env.get("HOOK_URL") ?? "http://localhost:8788"
 PORTS :: { web: 8080, api: 9090 }
 
 Problem :: struct { reason: string }
@@ -1671,7 +1671,7 @@ import "core:fswatch"
 import "core:webhook"
 
 push_hook :: service(webhook) {
-  secret env.PUSH_HOOK_SECRET ?? "8d1f4c2e9b7a4e05a3c6d2f1b0e9c8a7"
+  secret env.get("PUSH_HOOK_SECRET") ?? "8d1f4c2e9b7a4e05a3c6d2f1b0e9c8a7"
 
   work_dir "/srv/app"
 
@@ -1841,7 +1841,7 @@ import "core:webhook"
 HOOKS :: "127.0.0.1:9000"
 
 deploy :: service(webhook) {
-  secret env.DEPLOY_HOOK_SECRET ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
+  secret env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
   listen HOOKS
 
   work_dir "/srv/app"
@@ -1856,7 +1856,7 @@ deploy :: service(webhook) {
 }
 
 rebuild :: service(webhook) {
-  secret env.REBUILD_HOOK_SECRET ?? "b6e02d9f41c873a5e7f0c2d4196a8b3e5d7c"
+  secret env.get("REBUILD_HOOK_SECRET") ?? "b6e02d9f41c873a5e7f0c2d4196a8b3e5d7c"
   listen HOOKS
 
   work_dir "/srv/app"
@@ -1907,8 +1907,8 @@ import "@acme/kanban"
 
 triage :: service(kanban) {
   board     "Engineering"
-  api_key   env.KANBAN_API_KEY ?? "REPLACE_ME"
-  token     env.KANBAN_TOKEN ?? "REPLACE_ME"
+  api_key   env.get("KANBAN_API_KEY") ?? "REPLACE_ME"
+  token     env.get("KANBAN_TOKEN") ?? "REPLACE_ME"
   pick_from "Inbox"
 
   work_dir "/srv/app"
@@ -2252,8 +2252,10 @@ import "core:env"
 import "core:fswatch"
 import "core:schedule"
 
+HOME :: env.get("HOME") ?? "/root"
+
 config_watch :: service(fswatch) {
-  paths    "#{env.HOME}/.config/afkd"
+  paths    "#{HOME}/.config/afkd"
   match    "**/*.afkd"
   debounce 2s
 

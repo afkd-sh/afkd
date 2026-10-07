@@ -11,10 +11,11 @@
 //!   the constant fail without a message here, so one mistake is not reported twice.
 //!   Failures of the value itself are reported: overflow, division by zero, a missing
 //!   literal key of a constant map (`SITES.shop`, `SITES["shop"]`), a list index out of
-//!   range, an unset `env.NAME` that is not the left side of `??`.
+//!   range, an unset staged `env.NAME` that is not the left side of `??`.
 //! - **Every other missing value is `nil`** (§5.7): a key read through a computed key or
 //!   off a value that is not a constant (`SITES[name]`, `(SITES).shop`), and an unset
-//!   `env[name]`. The checker types those reads `T?`.
+//!   variable read with `env.get(name)`, the one call a constant makes (§14.6). The
+//!   checker types those reads `T?`.
 //! - **No cascades.** A failed constant has no value, and whatever reads it fails
 //!   silently.
 //! - **`run` and `self` are not load-time names.** An unbound `run` is an unknown name
@@ -41,7 +42,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
 use crate::ast::{
-    self, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, InstanceDecl, Item, Member, QName,
+    self, Arg, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, InstanceDecl, Item, Member, QName,
     SchemaField, SettingValue, StrLit, StrPart, TypeKind, UnaryOp,
 };
 use crate::collection;
@@ -53,6 +54,7 @@ use crate::resolve::{
     flatten, identity, member_key, member_span, self_outside, slot_identity, type_not_value,
     unknown_run, Resolver, Target, TypeUse,
 };
+use crate::stdlib;
 use crate::suggest::nearest;
 
 /// A value known at load.
@@ -283,7 +285,7 @@ struct Cx {
     local: bool,
 }
 
-const CONST_HINT: &str = "a constant holds literals, other constants, env.*, operators, \
+const CONST_HINT: &str = "a constant holds literals, other constants, env.get(…), operators, \
      interpolation, lists, maps and struct literals";
 
 // --- Forcing ------------------------------------------------------------------------
@@ -562,6 +564,9 @@ impl<'p> Resolver<'p, '_> {
             ExprKind::Paren(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
                 self.eval_nil_ok(cx, expr, false)
             }
+            ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
+                self.env_get(cx, args)
+            }
             ExprKind::Call { .. } => self.not_load_time(cx, span, "a call"),
             ExprKind::Send { .. } => self.not_load_time(cx, span, "an agent send"),
             ExprKind::Shell(_) => self.not_load_time(cx, span, "a `$` command"),
@@ -714,6 +719,42 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
+    /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
+    fn is_env_get(&mut self, cx: Cx, callee: &Expr) -> bool {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(member),
+        } = &callee.kind
+        else {
+            return false;
+        };
+        match &base.kind {
+            ExprKind::Name(name) if name != "_" && member.name == "get" => matches!(
+                self.lookup_at(cx.file, name, base.span),
+                Some(Target::Std("env"))
+            ),
+            _ => false,
+        }
+    }
+
+    /// `env.get(name)` (§14.6): the variable, read as it is evaluated, which in a
+    /// constant is at load; `nil` when it is unset.
+    fn env_get(&mut self, cx: Cx, args: &'p [Arg]) -> Option<Value> {
+        // Arguments that do not bind are the checker's.
+        let [arg] = args else {
+            return None;
+        };
+        if arg.name.as_ref().is_some_and(|name| name.name != "name") {
+            return None;
+        }
+        // So is a name that is not a string.
+        let Value::Str(var) = self.eval(cx, &arg.value)? else {
+            return None;
+        };
+        let value = self.read_env(cx.file, arg.value.span, &var, true)?;
+        Some(value.map_or(Value::Nil, Value::Str))
+    }
+
     /// Reports `what`, at `span`, as not known at load.
     fn not_load_time(&mut self, cx: Cx, span: Span, what: &str) -> Option<Value> {
         self.push(
@@ -787,8 +828,8 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// A field chain, `a.b.c` (§6.5): a package's member, `env.NAME`, or a constant
-    /// map's key.
+    /// A field chain, `a.b.c` (§6.5): a package's member, the staged `env.NAME`, or a
+    /// constant map's key.
     fn eval_chain(&mut self, cx: Cx, expr: &'p Expr, nil_ok: bool) -> Option<Value> {
         let (root, members) = flatten(expr);
         let member = members[0].0;
@@ -812,7 +853,9 @@ impl<'p> Resolver<'p, '_> {
                         }
                     }
                 }
-                Some(Target::Std("env")) => {
+                // `env.get` and `env.vars` are functions, not load-time values.
+                Some(Target::Std("env")) if !matches!(member, Member::Name(m) if stdlib::lookup(Some("env"), &m.name).is_some()) =>
+                {
                     let Member::Name(var) = member else {
                         return None;
                     };
@@ -892,8 +935,7 @@ impl<'p> Resolver<'p, '_> {
         Some(value)
     }
 
-    /// `base[index]` (§6.5, §14.6): an `env` variable by computed name, a list item or
-    /// a map entry.
+    /// `base[index]` (§6.5): a list item or a map entry.
     fn eval_index(
         &mut self,
         cx: Cx,
@@ -909,14 +951,11 @@ impl<'p> Resolver<'p, '_> {
                 self.lookup_at(cx.file, name, base.span)
             };
             match target {
+                // `env[…]` is the checker's to report: a variable is read with
+                // `env.get(…)` (§14.6).
                 Some(Target::Std("env")) => {
-                    // A computed name that is not a string is the checker's.
-                    let Some(Value::Str(var)) = self.eval(cx, index) else {
-                        return None;
-                    };
-                    // A computed name is read as a `string?`: unset is `nil`.
-                    let value = self.read_env(cx.file, span, &var, true)?;
-                    return Some(value.map_or(Value::Nil, Value::Str));
+                    self.eval(cx, index);
+                    return None;
                 }
                 Some(target @ (Target::Package(_) | Target::Plugin)) => {
                     self.not_a_value(cx.file, base.span, target, name);

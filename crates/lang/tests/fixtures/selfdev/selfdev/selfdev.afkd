@@ -9,17 +9,18 @@ import "vendor:claude"
 import "shared"
 import "@test/kanban"
 
+HOME       :: env.get("HOME") ?? "/root"
 PROMPTS    :: "docs/agents"
 REPO       :: "/home/user/Projects/webshop"
 PLUGINS    :: "/home/user/Projects/webshop-themes"
 PNPM_STORE :: "/home/user/.pnpm-store"
 
 KANBAN_BOARD   :: "https://kanban.example/b/BOARDID/shop"
-KANBAN_API_KEY :: env.KANBAN_API_KEY
-KANBAN_TOKEN   :: env.KANBAN_TOKEN
+KANBAN_API_KEY :: env.get("KANBAN_API_KEY") ?? ""
+KANBAN_TOKEN   :: env.get("KANBAN_TOKEN") ?? ""
 
 // gh's keyring is unreachable inside the sandbox, so the token travels by env.
-GH_TOKEN :: env.GH_TOKEN
+GH_TOKEN :: env.get("GH_TOKEN") ?? ""
 
 // Git commands the review-only agents may never run.
 GIT_WRITES :: [
@@ -58,11 +59,11 @@ repo_jail :: sandbox {
 
   read_write REPO,
              PLUGINS,
-             "#{env.HOME}/.config/afkd/",
-             "#{env.HOME}/.cargo/",
-             "#{env.HOME}/.cache/pnpm/",
-             "#{env.HOME}/.claude/",
-             "#{env.HOME}/.claude.json",
+             "#{HOME}/.config/afkd/",
+             "#{HOME}/.cargo/",
+             "#{HOME}/.cache/pnpm/",
+             "#{HOME}/.claude/",
+             "#{HOME}/.claude.json",
              "#{PNPM_STORE}/"
 
   // NOTE: granting ~/.ssh exposes private keys to the agent.
@@ -74,12 +75,12 @@ repo_jail :: sandbox {
             "/etc/resolv.conf",
             "/etc/ssl/",
             "/usr/",
-            "#{env.HOME}/.gitconfig",
-            "#{env.HOME}/.local/bin/",
-            "#{env.HOME}/.local/share/claude/",
-            "#{env.HOME}/.local/share/nvm/",
-            "#{env.HOME}/.rustup/",
-            "#{env.HOME}/.ssh/"
+            "#{HOME}/.gitconfig",
+            "#{HOME}/.local/bin/",
+            "#{HOME}/.local/share/claude/",
+            "#{HOME}/.local/share/nvm/",
+            "#{HOME}/.rustup/",
+            "#{HOME}/.ssh/"
 }
 
 // Fresh marker state each run, and a tree that starts where master is.

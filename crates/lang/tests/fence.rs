@@ -163,7 +163,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     // A fragment reads std names as the file around it would, without a warning, and a
     // name it declares, binds or imports keeps its own meaning.
     let steps = "notes := fs.read_file(\"#{run.scratch_dir}/メモ — notes.md\")\n\
-                 if !fs.exists(\"/srv/日本\") {\n  $ echo #{notes} #{env.HOME ?? \"~\"}\n}\n";
+                 if !fs.exists(\"/srv/日本\") {\n  $ echo #{notes} #{env.get(\"HOME\") ?? \"~\"}\n}\n";
     let found = block(Shape::Steps, steps);
     assert!(found.is_empty(), "{}", rendered(&found));
 
@@ -253,10 +253,10 @@ fn a_top_block_reads_as_top_afkd() {
     let errors = errors_of(&found);
     assert_eq!(errors.len(), 1, "{}", rendered(&found));
     assert_eq!(errors[0].file.path(), fence::TOP_FILE);
-    // Every `env.NAME` reads the placeholder, so a password from the environment is fine.
+    // Every `env.get(…)` reads the placeholder, so a password from the environment is fine.
     let clean = block(
         Shape::Top,
-        "endpoint \"orion:8788\"\npassword env.TOP_PASSWORD\n",
+        "endpoint \"orion:8788\"\npassword env.get(\"TOP_PASSWORD\") ?? \"\"\n",
     );
     assert!(errors_of(&clean).is_empty(), "{}", rendered(&clean));
     // A `color` `afkd top` would set aside is still an error: a doc must not need that.
@@ -265,11 +265,13 @@ fn a_top_block_reads_as_top_afkd() {
 
 #[test]
 fn env_home_reads_the_doc_home_and_nothing_else_is_set() {
+    // Unset, `HOME` falls back to a relative path, which `work_dir` refuses.
     let home = "import \"core\"\nimport \"core:env\"\nimport \"core:schedule\"\n\n\
-                work :: service(manual) {\n  work_dir \"#{env.HOME}/src\"\n  on_run(run: core.Run) { }\n}\n";
+                HOME :: env.get(\"HOME\") ?? \".\"\n\n\
+                work :: service(manual) {\n  work_dir \"#{HOME}/src\"\n  on_run(run: core.Run) { }\n}\n";
     let found = block(Shape::Complete, home);
-    assert!(errors_of(&found).is_empty(), "{}", rendered(&found));
-    let other = home.replace("env.HOME", "env.AFKD_DOC_UNSET");
+    assert!(found.is_empty(), "{}", rendered(&found));
+    let other = home.replace("env.get(\"HOME\")", "env.get(\"AFKD_DOC_UNSET\")");
     assert!(!errors_of(&block(Shape::Complete, &other)).is_empty());
 }
 

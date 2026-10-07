@@ -885,7 +885,7 @@ count :: proc(p: string) -> int {
         r#"daemon.afkd:3:6: error: a constant must be known at load: a call is not
 W :: fs.write_file("ノート/計画 ✓.md", "日本\n")
      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:6:20: error: expected string, found int
   fs.write_file(p, 3)
                    ^
@@ -1037,8 +1037,8 @@ daemon.afkd:7:3: error: the int? that strconv.parse_int returns is discarded
 
 #[test]
 fn settings_files_read_env_without_an_import() {
-    // `top.afkd` takes no imports, so its `env.NAME` raises no staging warning.
-    let src = "endpoint \"orion:8788\"\npassword env.AFKD_PASSWORD\n";
+    // `top.afkd` takes no imports, so its `env.get(…)` raises no staging warning.
+    let src = "endpoint \"orion:8788\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n";
     let source = SourceFile::new("top.afkd", src);
     let parsed = parse_settings(source.text());
     let file = SettingsFile {

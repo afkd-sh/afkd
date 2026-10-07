@@ -50,7 +50,7 @@ fn imports() {
 fn every_declaration_form() {
     let src = r#"REPO   :: "/srv/名前 🦀"
 TRIES  :: 3
-HOOK   :: env.HOOK_API ?? "dev-hook"
+HOOK   :: env.get("HOOK_API") ?? "dev-hook"
 heavy  :: queue { capacity 2 }
 light  :: queue                 // 1 slot
 jail   :: sandbox {
@@ -84,7 +84,7 @@ daemon {
         src,
         r#"REPO :: "/srv/名前 🦀"
 TRIES :: 3
-HOOK :: (env.HOOK_API ?? "dev-hook")
+HOOK :: (env.get("HOOK_API") ?? "dev-hook")
 heavy :: queue
   capacity 2
 light :: queue
@@ -124,7 +124,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   deny  [ "Edit", "Bash(git push *)" ]
   read_write [
     REPO,
-    "#{env.HOME}/.cargo/",
+    "#{HOME}/.cargo/",
   ]
   env { GH_TOKEN: GH_TOKEN, "web-ui": "1" }
   labels {
@@ -152,7 +152,7 @@ fn settings_values_jitter_maps_code_and_nested_bodies() {
   every 1m~3m
   effort high
   deny ["Edit", "Bash(git push *)"]
-  read_write [REPO, "#{env.HOME}/.cargo/"]
+  read_write [REPO, "#{HOME}/.cargo/"]
   env {GH_TOKEN: GH_TOKEN, "web-ui": "1"}
   labels {"needs review": 1, done: 2}
   keys {body}
@@ -565,7 +565,7 @@ fn precedence_follows_the_table() {
     assert_expr("a - -b", "(a - (-b))");
     assert_expr("-a.b", "(-a.b)");
     assert_expr("x in xs && !(y in ys)", "((x in xs) && (!((y in ys))))");
-    assert_expr("env.X ?? \"d\"", "(env.X ?? \"d\")");
+    assert_expr("env.get(\"X\") ?? \"d\"", "(env.get(\"X\") ?? \"d\")");
     assert_expr("(a + b) * c", "(((a + b)) * c)");
     // Postfix binds tightest, in any run.
     assert_expr("develop.1", "develop.1");

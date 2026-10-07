@@ -289,7 +289,7 @@ apps/conds.afkd:13:15: error: a condition is a bool, found list[string]
 }
 
 #[test]
-fn coalesce_takes_an_optional_or_an_unset_env_name() {
+fn coalesce_takes_an_optional() {
     // `PORTS.shop` is a constant read, checked at load and never nil; `(PORTS).api` is
     // not one, so it is an `int?`. `m.blog ?? m.api` is a `string?`, which chains.
     let dir = config_dir(&[
@@ -299,18 +299,18 @@ fn coalesce_takes_an_optional_or_an_unset_env_name() {
             r##"import "core:env"
 
 PORTS :: { blog: 8788, api: 8789 }
-API   :: env.HOOK_API ?? "dev-hook"
+API   :: env.get("HOOK_API") ?? "dev-hook"
 PORT  :: PORTS.shop ?? 8000
 BAD   :: false ?? true
-MIXED :: env.HOOK_API ?? 1
+MIXED :: env.get("HOOK_API") ?? 1
 LOOSE :: (PORTS).api ?? 8000
 
 hook :: proc(n: int, m: map[string]) {
-  a := env["HOOK_#{n}"] ?? ""
+  a := env.get("HOOK_#{n}") ?? ""
   b := m.blog ?? "x"
   c := m["web-ui"] ?? "y"
   d := (m.api) ?? "z"
-  e := env.HOOK_API ?? env.HOOK_ALT ?? "none"
+  e := env.get("HOOK_API") ?? env.get("HOOK_ALT") ?? "none"
   f := n ?? 3
   g := m.blog ?? 3
   h := m.blog ?? m.api ?? "日本 none"
@@ -327,19 +327,19 @@ hook :: proc(n: int, m: map[string]) {
         r#"apps/coalesce.afkd:5:10: error: the left side of ?? is never nil
 PORT  :: PORTS.shop ?? 8000
          ^^^^^^^^^^
-  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 apps/coalesce.afkd:6:10: error: the left side of ?? is never nil
 BAD   :: false ?? true
          ^^^^^
-  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
-apps/coalesce.afkd:7:26: error: expected string, found int
-MIXED :: env.HOOK_API ?? 1
-                         ^
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+apps/coalesce.afkd:7:33: error: expected string, found int
+MIXED :: env.get("HOOK_API") ?? 1
+                                ^
   hint: write "1"
 apps/coalesce.afkd:16:8: error: the left side of ?? is never nil
   f := n ?? 3
        ^
-  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 apps/coalesce.afkd:17:18: error: expected string, found int
   g := m.blog ?? 3
                  ^
@@ -525,16 +525,13 @@ fn a_plain_key_is_read_with_a_dot() {
         MAIN,
         (
             "apps/keys.afkd",
-            r##"import "core:env"
+            r##"
 
 roots :: proc(m: map[string], repo: string) {
   a := m["blog"]
-  b := env["HOME"]
   c := m["web-ui"]
   d := m["#{repo}-dir"]
-  e := env["HOOK_#{repo}"] ?? ""
   f := m[1]
-  g := env[3]
 }
 "##,
         ),
@@ -547,18 +544,127 @@ roots :: proc(m: map[string], repo: string) {
   a := m["blog"]
          ^^^^^^
   hint: write m.blog
-apps/keys.afkd:5:12: error: a plain key is read with a dot
-  b := env["HOME"]
-           ^^^^^^
-  hint: write env.HOME
-apps/keys.afkd:9:10: error: expected string, found int
+apps/keys.afkd:7:10: error: expected string, found int
   f := m[1]
          ^
   hint: write "1"
-apps/keys.afkd:10:12: error: expected string, found int
+"#,
+    );
+}
+
+#[test]
+fn env_index_is_now_env_get() {
+    // `env[…]` is an error whose hint writes the same name as `env.get(…)`, under the
+    // name the file binds `core:env` as; the read it meant is a `string?`, so nothing
+    // after it is reported again.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/keys.afkd",
+            r##"import "core:env"
+
+HOME_DIR :: env["HOME"] ?? "/root"
+
+roots :: proc(repo: string) {
+  b := env["HOME"]
+  e := env["HOOK_#{repo}"] ?? ""
+  g := env[3]
+  $ echo #{b ?? "-"} #{e}
+}
+"##,
+        ),
+        (
+            "apps/aliased.afkd",
+            r##"import "core:env" as e
+
+hook :: proc(repo: string) {
+  h := e["HOOK_#{repo}_日本"]
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"apps/aliased.afkd:4:8: error: e[…] is now e.get(…)
+  h := e["HOOK_#{repo}_日本"]
+       ^^^^^^^^^^^^^^^^^^^^^^
+  hint: write e.get("HOOK_#{repo}_日本")
+apps/keys.afkd:3:13: error: env[…] is now env.get(…)
+HOME_DIR :: env["HOME"] ?? "/root"
+            ^^^^^^^^^^^
+  hint: write env.get("HOME")
+apps/keys.afkd:6:8: error: env[…] is now env.get(…)
+  b := env["HOME"]
+       ^^^^^^^^^^^
+  hint: write env.get("HOME")
+apps/keys.afkd:7:8: error: env[…] is now env.get(…)
+  e := env["HOOK_#{repo}"] ?? ""
+       ^^^^^^^^^^^^^^^^^^^
+  hint: write env.get("HOOK_#{repo}")
+apps/keys.afkd:8:8: error: env[…] is now env.get(…)
+  g := env[3]
+       ^^^^^^
+  hint: write env.get(3)
+apps/keys.afkd:8:12: error: expected string, found int
   g := env[3]
            ^
   hint: write "3"
+"#,
+    );
+}
+
+#[test]
+fn env_get_is_an_optional_string_at_every_site() {
+    // A read may be unset, so it is a `string?` wherever it is written: a `string` asks
+    // for a fallback or a nil check, and the name it reads is a string.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/reads.afkd",
+            r##"import "core:env"
+
+TOKEN :: env.get("GH_TOKEN")
+NEEDS :: TOKEN + "/x"
+OK    :: env.get("GH_TOKEN") ?? "none"
+
+reads :: proc(repo: string, label: string = env.get("LABEL") ?? "ラベル") {
+  x: string = env.get("A")
+  y: string = env.get("A") ?? "d"
+  h := env.get("HOOK_#{repo}")
+  if h != nil {
+    $ curl -fsS #{h}
+  }
+  n := env.get(3)
+  m := env.get("A") ?? 1
+  $ echo #{x} #{y} #{n ?? ""} #{OK} #{label}
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"apps/reads.afkd:4:10: error: cannot apply + to string? and string
+NEEDS :: TOKEN + "/x"
+         ^^^^^^^^^^^^
+  hint: TOKEN may be nil: check it first with if TOKEN != nil { … }, or give a fallback: TOKEN ?? …
+apps/reads.afkd:8:15: error: expected string, found string?
+  x: string = env.get("A")
+              ^^^^^^^^^^^^
+  note: local x is declared here (apps/reads.afkd:8)
+  hint: env.get("A") may be nil: give a fallback with env.get("A") ?? …, or copy it into a local and check that: x := env.get("A"), then if x != nil { … }
+apps/reads.afkd:14:16: error: expected string, found int
+  n := env.get(3)
+               ^
+  note: parameter name of env.get takes a string
+  hint: write "3"
+apps/reads.afkd:15:24: error: expected string, found int
+  m := env.get("A") ?? 1
+                       ^
+  hint: write "1"
 "#,
     );
 }
@@ -664,7 +770,7 @@ values :: proc() {
   z := shared[1]
   w := kanban["a"]
   b := shared.nope
-  a := env.UNSET
+  a := env.get
   n := len(shared)
   p := some_proc
   q := sh
@@ -691,15 +797,15 @@ helper :: proc() { }
         r#"daemon.afkd:9:6: error: a constant must be known at load: a call is not
 X :: retry(1, 2, 3, 4)
      ^^^^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:10:8: error: a constant must be known at load: service "develop" is not
 Y :: [ develop ]
        ^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:11:6: error: a constant must be known at load: proc "some_proc" is not
 Z :: some_proc
      ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:14:8: error: package shared is not a value
   x := shared
        ^^^^^^
@@ -727,14 +833,14 @@ daemon.afkd:19:8: error: plugin kanban is not a value
 daemon.afkd:20:15: error: package shared has no name "nope"
   b := shared.nope
               ^^^^
-daemon.afkd:21:8: error: environment variable UNSET is not set
-  a := env.UNSET
-       ^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.UNSET ?? "…"
 daemon.afkd:22:12: error: package shared is not a value
   n := len(shared)
            ^^^^^^
   hint: name one of its members, as in shared.<name>
+daemon.afkd:21:8: error: env.get is a function
+  a := env.get
+       ^^^^^^^
+  hint: call it: env.get(…)
 daemon.afkd:23:8: error: proc "some_proc" is not a value
   p := some_proc
        ^^^^^^^^^

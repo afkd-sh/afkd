@@ -1,6 +1,6 @@
 //! Optional types and `nil` through the type checker (lang-v2 §5.7, §6.3, §6.4, §6.5,
 //! §7.4): `T?`, where `nil` may stand, narrowing with `!= nil` and `== nil`, `??`, and
-//! the map and `env[name]` reads that are `T?`. Each load error is the full §18.1 text a
+//! the map and `env.get(name)` reads that are `T?`. Each load error is the full §18.1 text a
 //! user reads, the parser's and resolver's diagnostics first.
 
 mod support;
@@ -39,6 +39,7 @@ fn the_cards_example_checks_clean() {
     assert_main(
         r##"import "core:env"
 SITES :: { blog: { dir: "/srv/日本 blog" }, "web-ui": { dir: "/srv/ui" } }
+HOME  :: env.get("HOME") ?? "/root"
 
 named :: proc(name: string?, ~fallback: string? = nil) -> string {
   return name ?? fallback ?? "unnamed"
@@ -50,9 +51,9 @@ go :: proc(p: string, name: string?, hooks: map[string], key: string) {
     fail(problem.reason)
   }
   label := name ?? "unnamed"
-  $ echo #{n} #{label} #{env.HOME} "#{env.HOME}/x"
-  api := env.HOOK_API ?? "dev-hook"
-  h := env[key]
+  $ echo #{n} #{label} #{HOME} "#{HOME}/x"
+  api := env.get("HOOK_API") ?? "dev-hook"
+  h := env.get(key)
   if h != nil {
     $ echo #{h}
   }
@@ -126,7 +127,7 @@ go :: proc() {
         r##"daemon.afkd:3:11: error: nil has no type of its own
   last := nil
           ^^^
-  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env[name], a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
+  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
 "##,
     );
 }
@@ -336,7 +337,7 @@ daemon.afkd:5:18: error: nil compared with nil
 }
 
 #[test]
-fn coalesce_takes_an_optional_or_an_unset_env_name() {
+fn coalesce_takes_an_optional() {
     assert_main(
         r##"import "core:env"
 takes :: proc(s: string) {
@@ -346,8 +347,8 @@ takes :: proc(s: string) {
 chain :: proc(a: string?, b: string?, m: map[int], key: string) {
   takes(a ?? b ?? "c")
   takes(a ?? b)
-  takes(env.UNSET_NAME ?? "フォールバック")
-  takes(env[key] ?? "")
+  takes(env.get("UNSET_NAME") ?? "フォールバック")
+  takes(env.get(key) ?? "")
   x := a ?? nil
   y := m.k ?? "3"
   z := key ?? "k"
@@ -369,7 +370,7 @@ daemon.afkd:12:15: error: expected int, found string
 daemon.afkd:13:8: error: the left side of ?? is never nil
   z := key ?? "k"
        ^^^
-  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 "##,
     );
 }

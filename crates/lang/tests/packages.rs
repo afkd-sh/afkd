@@ -904,7 +904,7 @@ fn daemon_blocks() {
     let dir = tree(&[
         (
             "daemon.afkd",
-            "import \"apps\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.AFKD_PASSWORD\n}\n",
+            "import \"apps\"\n\ndaemon {\n  listen   \"0.0.0.0:8788\"\n  password env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n}\n",
         ),
         ("bind.afkd", "// 監視\n\ndaemon { runs_dir \"/srv/afkd/runs\" }\n"),
         ("apps/selfdev.afkd", "\ndaemon { }\n"),
@@ -933,7 +933,7 @@ fn companion_config_files_load() {
         // §16.4's example.
         (
             "plugins/@examples/web_ui.afkd",
-            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.WEB_UI_TOKEN\n",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
         ("plugins/@examples/web_ui/afkd-plugin.toml", "shape = \"companion\"\n"),
         ("plugins/@local/notifier.afkd", "package notifier\nchannel \"#ops\"\n"),

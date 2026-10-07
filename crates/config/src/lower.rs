@@ -776,7 +776,7 @@ impl Lowering {
                         });
                 }
                 // Only the bare word opens the endpoint: a quoted "none", a constant or an
-                // `env.*` holding it is a literal password (§17.1). v1 then keeps no
+                // `env.get(…)` holding it is a literal password (§17.1). v1 then keeps no
                 // `password` entry, so nothing downstream can mistake the sentinel.
                 ("password", ir::SettingValue::Word(word)) if word == "none" => {
                     password_none = true;

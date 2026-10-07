@@ -44,13 +44,14 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
-use crate::check::mismatch_hint;
+use crate::check::{env_field_staged, mismatch_hint, strip_parens, NEVER_NIL_HINT};
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
 use crate::ir;
 use crate::package::SettingsFile;
-use crate::suggest::{boolean_spelling, nearest, null_word, NO_NULL};
+use crate::stdlib;
+use crate::suggest::{boolean_spelling, nearest, null_word, snippet, NO_NULL};
 use crate::types::{with_article, Type};
 
 /// The most instances a service runs (§12.1, §12.5).
@@ -182,7 +183,7 @@ pub enum ValueType {
     /// A code slot: `(params) { statements }`, with its parameters and when it runs.
     Slot(SlotSig),
     /// A value of a user schema's field (§5.11), of its written type: a constant, a
-    /// literal, `env.*`, an instance by name, a struct literal, `nil` for a `T?`.
+    /// literal, `env.get(…)`, an instance by name, a struct literal, `nil` for a `T?`.
     Typed(Type),
 }
 
@@ -1126,7 +1127,7 @@ fn value_rules<'a, C: SettingsCx<'a>>(
             ),
             StrRule::Relative if text.starts_with('~') => cx.push(
                 Diagnostic::error(span, format!("a path in {name} cannot start with ~"))
-                    .hint("write \"#{env.HOME}/…\""),
+                    .hint("write \"#{HOME}/…\", with HOME :: env.get(\"HOME\") ?? \"/root\""),
             ),
             StrRule::Absolute | StrRule::Relative => {}
         },
@@ -1368,7 +1369,7 @@ fn is_env_name(name: &str) -> bool {
 
 // --- Settings files -------------------------------------------------------------------
 
-/// Checks `top.afkd` (§17.2) against its schema, reading `env.NAME` from `env`.
+/// Checks `top.afkd` (§17.2) against its schema, reading `env.get(…)` from `env`.
 pub fn check_top(file: &SettingsFile, env: &dyn Fn(&str) -> Option<String>) -> Vec<Diagnostic> {
     let site = BodySite {
         what: "top.afkd".into(),
@@ -1388,7 +1389,7 @@ pub struct TopRead {
     pub color_fault: Option<Diagnostic>,
 }
 
-/// Reads `top.afkd` (§17.2) as the client's settings, reading `env.NAME` from `env`.
+/// Reads `top.afkd` (§17.2) as the client's settings, reading `env.get(…)` from `env`.
 ///
 /// A bad `color` falls back on its own: when every error lies inside a `color` setting,
 /// the rest of the file is still read and the first such error comes back as
@@ -1441,7 +1442,7 @@ pub fn top_settings(
 }
 
 /// Reads settings-only `file`, which checked clean against `schema`, as what it sets: a
-/// bare word as a word, every other value evaluated, `env.NAME` read from `env` (§16.4).
+/// bare word as a word, every other value evaluated, `env.get(…)` read from `env` (§16.4).
 pub(crate) fn file_settings(
     file: &SettingsFile,
     schema: &Schema,
@@ -1455,7 +1456,7 @@ pub(crate) fn file_settings(
     cx.settings(file.body.settings.iter(), Keys::Schema(schema))
 }
 
-/// Checks settings-only `file` against `schema`: its values are literals and `env.NAME`
+/// Checks settings-only `file` against `schema`: its values are literals and `env.get(…)`
 /// only (§16.4, §17.2).
 pub(crate) fn check_file(
     file: &SettingsFile,
@@ -1476,9 +1477,10 @@ pub(crate) fn check_file(
     diags
 }
 
-const FILE_VALUE: &str = "a settings file value is a literal or env.NAME";
+const FILE_VALUE: &str = "a settings file value is a literal or env.get(…)";
 
-/// [`SettingsCx`] for a settings-only file: no names, no code, `env.NAME` read at load.
+/// [`SettingsCx`] for a settings-only file: no names, no code, `env.get(…)` read at load,
+/// as is the staged `env.NAME`.
 struct FileCx<'f> {
     file: &'f SettingsFile,
     env: &'f dyn Fn(&str) -> Option<String>,
@@ -1486,18 +1488,52 @@ struct FileCx<'f> {
 }
 
 impl FileCx<'_> {
-    /// `env.NAME`'s variable name, if `expr` is that.
+    /// The staged `env.NAME`'s variable name, if `expr` is that: `env.get` and `env.vars`
+    /// are functions.
     fn env_name(expr: &Expr) -> Option<&str> {
         let ExprKind::Field { base, member } = &expr.kind else {
             return None;
         };
         match (&base.kind, member) {
-            (ExprKind::Name(ns), crate::ast::Member::Name(var)) if ns == "env" => Some(&var.name),
+            (ExprKind::Name(ns), crate::ast::Member::Name(var))
+                if ns == "env" && stdlib::lookup(Some("env"), &var.name).is_none() =>
+            {
+                Some(&var.name)
+            }
             _ => None,
         }
     }
 
-    /// `env.NAME`'s value, when set.
+    /// The name argument of `env.get(name)` (§14.6), if `expr` is that call.
+    fn env_get(expr: &Expr) -> Option<&Expr> {
+        let ExprKind::Call { callee, args } = &expr.kind else {
+            return None;
+        };
+        let ExprKind::Field { base, member } = &callee.kind else {
+            return None;
+        };
+        match (&base.kind, member, args.as_slice()) {
+            (ExprKind::Name(ns), crate::ast::Member::Name(f), [arg])
+                if ns == "env"
+                    && f.name == "get"
+                    && arg.name.as_ref().is_none_or(|name| name.name == "name") =>
+            {
+                Some(&arg.value)
+            }
+            _ => None,
+        }
+    }
+
+    /// `expr`, of type `found`, where a string is needed, with `hint` when there is one.
+    fn not_a_string(&mut self, expr: &Expr, found: &Type, hint: Option<String>) {
+        let mut diag = Diagnostic::error(expr.span, format!("expected string, found {found}"));
+        if let Some(hint) = hint {
+            diag = diag.hint(hint);
+        }
+        self.diags.push(diag);
+    }
+
+    /// A variable's value, when set.
     fn read(&self, name: &str) -> Option<String> {
         (self.env)(name)
     }
@@ -1577,43 +1613,69 @@ impl FileCx<'_> {
                     (None, _) => Type::Map(Box::new(Type::Unknown)),
                 }
             }
+            // A variable's value is a string, `nil` when it is unset (§14.6).
+            ExprKind::Call { .. } if Self::env_get(expr).is_some() => {
+                let name = Self::env_get(expr).expect("an env.get call");
+                let ty = self.typed(name, Some(&Type::String), false);
+                if !ty.fits(&Type::String) {
+                    let shown = &self.file.source.text()[name.span.start..name.span.end];
+                    let hint = mismatch_hint(shown, name, &Type::String, &ty);
+                    self.not_a_string(name, &ty, hint);
+                }
+                Type::optional(Type::String)
+            }
+            // `left ?? right` (§6.4): the left side is a `string?`, or a staged `env.NAME`
+            // that may be unset, and the right side the string it falls back to, or a
+            // `string?` that chains on to another `??`.
             ExprKind::Binary {
                 op: crate::ast::BinaryOp::Coalesce,
                 lhs,
                 rhs,
                 ..
-            } if Self::env_name(lhs).is_some() => {
-                self.typed(lhs, None, true);
-                let ty = self.typed(rhs, Some(&Type::String), absent_ok);
-                if !ty.fits(&Type::String) {
-                    let var = Self::env_name(lhs).unwrap_or_default();
+            } => {
+                let left = self.typed(lhs, None, true);
+                let never_nil = Self::env_name(strip_parens(lhs)).is_none()
+                    && !matches!(left, Type::Optional(_) | Type::Unknown);
+                if never_nil {
                     self.diags.push(
-                        Diagnostic::error(rhs.span, format!("expected string, found {ty}"))
-                            .hint(format!("the default of env.{var} is a string: write \"…\"")),
+                        Diagnostic::error(lhs.span, "the left side of ?? is never nil")
+                            .hint(NEVER_NIL_HINT),
                     );
                 }
-                Type::String
+                let ty = self.typed(rhs, Some(&Type::String), absent_ok);
+                if ty.fits(&Type::String) {
+                    Type::String
+                } else if ty.fits(&Type::optional(Type::String)) {
+                    ty
+                } else {
+                    let hint = "the default of a variable is a string: write \"…\"";
+                    self.not_a_string(rhs, &ty, Some(hint.to_string()));
+                    Type::String
+                }
             }
             ExprKind::Field { .. } if Self::env_name(expr).is_some() => {
                 let name = Self::env_name(expr).unwrap_or_default();
-                if absent_ok || self.read(name).is_some() {
-                    return Type::String;
+                let set = absent_ok || self.read(name).is_some();
+                if !set {
+                    let message = format!("environment variable {name} is not set");
+                    let hint = format!(
+                        "set it in the daemon's environment, or read it with env.get(\"{name}\") ?? \"…\""
+                    );
+                    self.diags
+                        .push(Diagnostic::error(expr.span, message).hint(hint));
                 }
-                self.diags.push(
-                    Diagnostic::error(expr.span, format!("environment variable {name} is not set"))
-                        .hint(format!(
-                        "set it in the daemon's environment, or give a default: env.{name} ?? \"…\""
-                    )),
-                );
-                Type::Unknown
+                self.diags.push(env_field_staged(expr.span, "env", name));
+                if set {
+                    Type::String
+                } else {
+                    Type::Unknown
+                }
             }
             ExprKind::Error => Type::Unknown,
             _ => {
-                self.diags.push(
-                    Diagnostic::error(expr.span, FILE_VALUE).hint(
-                        "write the value itself, or env.NAME to read it from the environment",
-                    ),
-                );
+                self.diags.push(Diagnostic::error(expr.span, FILE_VALUE).hint(
+                    "write the value itself, or env.get(\"NAME\") ?? … to read it from the environment",
+                ));
                 Type::Unknown
             }
         }
@@ -1661,15 +1723,27 @@ impl FileCx<'_> {
                     .map(|e| Some((e.key.name.clone(), self.evaluate(&e.value)?)))
                     .collect::<Option<_>>()?,
             ),
+            ExprKind::Call { .. } => {
+                let Value::Str(name) = self.evaluate(Self::env_get(expr)?)? else {
+                    return None;
+                };
+                self.read(&name).map_or(Value::Nil, Value::Str)
+            }
             ExprKind::Binary {
                 op: crate::ast::BinaryOp::Coalesce,
                 lhs,
                 rhs,
                 ..
-            } => match self.read(Self::env_name(lhs)?) {
-                Some(value) => Value::Str(value),
-                None => self.evaluate(rhs)?,
-            },
+            } => {
+                let left = match Self::env_name(strip_parens(lhs)) {
+                    Some(name) => self.read(name).map_or(Value::Nil, Value::Str),
+                    None => self.evaluate(lhs)?,
+                };
+                match left {
+                    Value::Nil => self.evaluate(rhs)?,
+                    left => left,
+                }
+            }
             ExprKind::Field { .. } => Value::Str(self.read(Self::env_name(expr)?)?),
             _ => return None,
         })
@@ -1783,7 +1857,15 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
                 key.name,
                 with_article(&takes)
             ));
-        if let Some(hint) = mismatch_hint(shown, expr, want, found) {
+        // A settings file has no locals to check a `T?` in, so its one way out is `??`.
+        let hint = match found {
+            Type::Optional(item) if item.fits(want) => {
+                let x = snippet(shown);
+                Some(format!("{x} may be nil: give a fallback with {x} ?? …"))
+            }
+            _ => mismatch_hint(shown, expr, want, found),
+        };
+        if let Some(hint) = hint {
             diag = diag.hint(hint);
         }
         self.diags.push(diag);

@@ -57,11 +57,11 @@ fn the_complete_example_checks_clean_against_the_kanban_double() {
         dir.path(),
         &installed,
         &SELFDEV_ENV,
-        r##"selfdev/selfdev.afkd:148:1: error: missing required setting "board" for service(kanban)
+        r#"selfdev/selfdev.afkd:149:1: error: missing required setting "board" for service(kanban)
 develop :: service(kanban) {
 ^^^^^^^
   hint: add board "…"
-"##,
+"#,
     );
 }
 
@@ -207,7 +207,7 @@ hourly_job :: service(hourly) {
 apps/settings.afkd:39:14: error: a path in paths cannot start with ~
   paths    [ "~/src", "src", "/srv/afkd/docs" ]
              ^^^^^^^
-  hint: write "#{env.HOME}/…"
+  hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
 apps/settings.afkd:40:12: error: debounce takes no jitter range
   debounce 1s~2s
            ^^^^^
@@ -633,13 +633,13 @@ thme  dark
 "##,
     );
 
-    // `run.*` and an unset `env.NAME` in a config file; a file for a companion without
+    // `run.*` and an unset variable a `string` needs in a config file; a file for a companion without
     // a config schema, for a provider, and for a plugin that is not installed.
     let dir = config_dir(&[
         ("daemon.afkd", "\n"),
         (
             "plugins/@examples/web_ui.afkd",
-            "port  env.WEB_UI_PORT\ntoken \"#{run.id}\"\n",
+            "port  env.get(\"WEB_UI_PORT\")\ntoken \"#{run.id}\"\n",
         ),
         ("plugins/@local/quiet.afkd", "volume 3\n"),
         ("plugins/@test/kanban.afkd", "board \"b\"\n"),
@@ -662,14 +662,14 @@ plugins/@test/kanban.afkd:1:1: warning: @test/kanban is a provider plugin, which
 
 ^
   hint: its settings go in the services and agents of its kinds
-plugins/@examples/web_ui.afkd:1:7: error: environment variable WEB_UI_PORT is not set
-port  env.WEB_UI_PORT
-      ^^^^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.WEB_UI_PORT ?? "…"
-plugins/@examples/web_ui.afkd:2:10: error: a settings file value is a literal or env.NAME
+plugins/@examples/web_ui.afkd:1:7: error: expected int, found string?
+port  env.get("WEB_UI_PORT")
+      ^^^^^^^^^^^^^^^^^^^^^^
+  note: setting "port" takes an int
+plugins/@examples/web_ui.afkd:2:10: error: a settings file value is a literal or env.get(…)
 token "#{run.id}"
          ^^^^^^
-  hint: write the value itself, or env.NAME to read it from the environment
+  hint: write the value itself, or env.get("NAME") ?? … to read it from the environment
 plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
 volume 3
 ^
@@ -699,7 +699,7 @@ volume 3
         ),
         (
             "plugins/@examples/web_ui.afkd",
-            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.WEB_UI_TOKEN\n",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
     ]);
     let installed = [companion(dir.path(), "@examples/web_ui")];
@@ -784,9 +784,9 @@ jail :: sandbox {
   network   none
   read_only [ "/usr/" ]
 }
-
+HOME :: env.get("HOME") ?? "/root"
 cage :: sandbox {
-  read_write [ run.scratch_dir, "#{env.HOME}/src/", "/srv/data" ]
+  read_write [ run.scratch_dir, "#{HOME}/src/", "/srv/data" ]
 }
 
 outside :: service(manual) {
@@ -798,7 +798,7 @@ outside :: service(manual) {
 }
 
 inside :: service(manual) {
-  work_dir "#{env.HOME}/src/app"
+  work_dir "#{HOME}/src/app"
   sandbox  cage
   on_run(run: core.Run) {
     $ make
@@ -818,7 +818,7 @@ reviewer :: agent(claude) {
         &installed,
         &[("HOME", "/home/user")],
         r##"daemon.afkd:72:16: warning: the run's scratch dir is bound automatically
-  read_write [ run.scratch_dir, "#{env.HOME}/src/", "/srv/data" ]
+  read_write [ run.scratch_dir, "#{HOME}/src/", "/srv/data" ]
                ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
 daemon.afkd:5:28: warning: queue "paused" is paused at capacity 0
@@ -933,7 +933,7 @@ fn top_conf_is_checked() {
     // §17.2's example.
     let example = r#"// ~/.config/afkd/top.afkd
 endpoint "orion:8788"
-password env.AFKD_PASSWORD
+password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
 color    truecolor
 
 keys {
@@ -978,10 +978,10 @@ color    rainbow
          ^^^^^^^
   hint: write one of its words, such as color ansi
   note: color takes ansi, truecolor or auto
-top.afkd:4:10: error: a settings file value is a literal or env.NAME
+top.afkd:4:10: error: a settings file value is a literal or env.get(…)
 password run.id
          ^^^^^^
-  hint: write the value itself, or env.NAME to read it from the environment
+  hint: write the value itself, or env.get("NAME") ?? … to read it from the environment
 top.afkd:7:30: error: expected string, found int
   output { focus_next [ "w", 1 ] }
                              ^
@@ -1023,7 +1023,7 @@ fn top_settings_reads_a_clean_file_back() {
     // empty braces.
     let src = r#"// ~/.config/afkd/top.afkd
 endpoint "münchen.example:8788"
-password env.AFKD_PASSWORD ?? "unused"
+password env.get("AFKD_PASSWORD") ?? "unused"
 color    truecolor
 
 keys {
@@ -1130,8 +1130,8 @@ fn a_bad_color_is_set_aside_alone() {
             "top.afkd:3:7: error: truecolor is a bare word here",
         ),
         (
-            "color env.AFKD_COLOR",
-            "top.afkd:3:7: error: environment variable AFKD_COLOR is not set",
+            "color env.get(\"AFKD_COLOR\")",
+            "top.afkd:3:7: error: color takes a bare word",
         ),
         (
             "color ansi\ncolor truecolor",
@@ -1139,7 +1139,7 @@ fn a_bad_color_is_set_aside_alone() {
         ),
     ] {
         let src = format!(
-            "endpoint \"h:1\"\npassword env.AFKD_PASSWORD\n{color}\nkeys {{ global {{ quit [ \"ctrl-q\" ] }} }}\n"
+            "endpoint \"h:1\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"\"\n{color}\nkeys {{ global {{ quit [ \"ctrl-q\" ] }} }}\n"
         );
         let read = top_read(&src, &[("AFKD_PASSWORD", "s3cret")])
             .unwrap_or_else(|e| panic!("`{color}` drops only the colour:\n{e}"));
@@ -1154,6 +1154,54 @@ fn a_bad_color_is_set_aside_alone() {
         let rendered = fault.render(&SourceFile::new("top.afkd", src.as_str()));
         assert_eq!(rendered.lines().next(), Some(headline), "`{color}`");
     }
+}
+
+#[test]
+fn top_reads_env_get_without_an_import() {
+    // A settings file imports nothing, yet reads a variable: set, empty (a value, not
+    // unset) and unset, which falls back.
+    let src = "endpoint \"orion:8788\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n";
+    for (vars, read) in [
+        (
+            &[("AFKD_PASSWORD", "s3cret — 日本 ✓")][..],
+            "s3cret — 日本 ✓",
+        ),
+        (&[("AFKD_PASSWORD", "")][..], ""),
+        (&[][..], "REPLACE_ME"),
+    ] {
+        assert_eq!(top(src, vars), "", "{vars:?}");
+        let read_back = top_read(src, vars).expect("reads clean");
+        assert_eq!(
+            read_back.settings.get("password"),
+            Some(&text(read)),
+            "{vars:?}"
+        );
+    }
+    // A read is a `string?`: a `string` key asks for its fallback.
+    assert_text(
+        &top(
+            "password env.get(\"AFKD_PASSWORD\")\nendpoint env.get(\"AFKD_ENDPOINT\") ?? env.get(\"AFKD_HOST\") ?? 8788\ncolor env.get(3) ?? \"ansi\"\n",
+            &[],
+        ),
+        r#"top.afkd:1:10: error: expected string, found string?
+password env.get("AFKD_PASSWORD")
+         ^^^^^^^^^^^^^^^^^^^^^^^^
+  note: setting "password" takes a string
+  hint: env.get("AFKD_PASSWORD") may be nil: give a fallback with env.get("AFKD_PASSWORD") ?? …
+top.afkd:2:62: error: expected string, found int
+endpoint env.get("AFKD_ENDPOINT") ?? env.get("AFKD_HOST") ?? 8788
+                                                             ^^^^
+  hint: the default of a variable is a string: write "…"
+top.afkd:3:7: error: color takes a bare word
+color env.get(3) ?? "ansi"
+      ^^^^^^^^^^^^^^^^^^^^
+  hint: write one of ansi, truecolor or auto
+top.afkd:3:15: error: expected string, found int
+color env.get(3) ?? "ansi"
+              ^
+  hint: write "3"
+"#,
+    );
 }
 
 #[test]
@@ -1175,7 +1223,7 @@ color neon
 "#,
     );
     assert!(top_read("endpoint \"h:1\"\ncolor truecolor\nkeys {\n", &[]).is_err());
-    assert!(top_read("password env.AFKD_PASSWORD\ncolor ansi\n", &[]).is_err());
+    assert!(top_read("password env.get(\"AFKD_PASSWORD\")\ncolor ansi\n", &[]).is_err());
 }
 
 #[test]
@@ -1201,15 +1249,15 @@ fn an_empty_variable_in_a_setting_is_checked_as_the_empty_string() {
     // An empty variable is a value, not unset: the setting's own checks see "".
     let dir = config_dir(&[(
         "daemon.afkd",
-        "import \"core\"; import \"core:env\"; import \"core:webhook\"\nhook :: service(webhook) {\n  secret env.HOOK_SECRET\n  on_run(run: core.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
+        "import \"core\"; import \"core:env\"; import \"core:webhook\"\nhook :: service(webhook) {\n  secret env.get(\"HOOK_SECRET\") ?? \"unset\"\n  on_run(run: core.Run, request: webhook.Request) {\n    $ make\n  }\n}\n",
     )]);
     assert_typecheck(
         dir.path(),
         &[],
         &[("HOOK_SECRET", "")],
         r#"daemon.afkd:3:10: warning: webhook secret is shorter than 32 characters
-  secret env.HOOK_SECRET
-         ^^^^^^^^^^^^^^^
+  secret env.get("HOOK_SECRET") ?? "unset"
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   note: the secret is the only credential the trigger has
 "#,
     );
@@ -1371,7 +1419,7 @@ apps/lists.afkd:16:10: warning: skill "missing-日本" is not bundled or provide
 apps/lists.afkd:30:10: error: a path in paths cannot start with ~
   paths  "~/src/日本"
          ^^^^^^^^^^^^
-  hint: write "#{env.HOME}/…"
+  hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
 apps/lists.afkd:31:10: error: modify is a bare word here
   events "modify"
          ^^^^^^^^

@@ -12,7 +12,7 @@
 //
 // Constants are immutable and visible to every file of the package, in any order, so
 // a constant may be used above the line that declares it. They are evaluated once,
-// when the config loads; `env.NAME` reads the daemon's environment there.
+// when the config loads; `env.get("NAME")` reads the daemon's environment there.
 
 import "core"
 import "core:schedule"

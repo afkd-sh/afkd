@@ -23,7 +23,7 @@ const SELFDEV_ENV: [(&str, &str); 4] = [
 #[test]
 fn the_selfdev_fixture_resolves_clean() {
     // §24's tree: enum words (`effort high`, `network host`, `instances auto`,
-    // `at=.top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.*` reads
+    // `at=.top`), slot parameters, `shared.develop`, plugin members, `for _` and `env.get(…)` reads
     // in constants, settings and interpolations.
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/selfdev");
     let installed = [provider(&root, "@test/kanban")];
@@ -46,17 +46,9 @@ fn the_selfdev_fixture_resolves_clean() {
         }
     );
 
-    // Without GH_TOKEN in the daemon's environment, its read is the one error.
-    assert_check(
-        &root,
-        &installed,
-        &SELFDEV_ENV[..3],
-        r#"selfdev/selfdev.afkd:23:13: error: environment variable GH_TOKEN is not set
-GH_TOKEN :: env.GH_TOKEN
-            ^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-"#,
-    );
+    // Without GH_TOKEN in the daemon's environment, its read falls back: a variable is
+    // never required at load.
+    assert_check(&root, &installed, &SELFDEV_ENV[..3], "");
 }
 
 #[test]

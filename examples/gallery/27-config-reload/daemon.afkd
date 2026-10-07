@@ -20,14 +20,18 @@ import "core:daemon"
 import "core:env"
 import "core:fswatch"
 
+// afkd expands no `~`: CONFIG is the daemon's own config directory, read from its
+// environment when the config loads: `$XDG_CONFIG_HOME/afkd` when that is set, and
+// `$HOME/.config/afkd` otherwise.
+HOME   :: env.get("HOME") ?? "/root"
+CONFIG :: "#{env.get("XDG_CONFIG_HOME") ?? "#{HOME}/.config"}/afkd"
+
 config_reload :: service(fswatch) {
-  // afkd expands no `~`: `#{env.HOME}` names your home, read when the config loads.
-  // Watch the config DIRECTORY and narrow to its `.afkd` files with `match`; if you
-  // set `$XDG_CONFIG_HOME`, say `"#{env.XDG_CONFIG_HOME}/afkd"` instead.
-  paths    "#{env.HOME}/.config/afkd" // the daemon's own config directory
-  match    "**/*.afkd"                // ...narrowed to the config files, any depth
-  events   create, modify             // a save may arrive as either (see above)
-  debounce 2s                         // collapse a save's write burst into one run
+  // Watch the config DIRECTORY and narrow to its `.afkd` files with `match`.
+  paths    CONFIG         // the daemon's own config directory
+  match    "**/*.afkd"    // ...narrowed to the config files, any depth
+  events   create, modify // a save may arrive as either (see above)
+  debounce 2s             // collapse a save's write burst into one run
 
   // Config-only reload: re-read and reconcile in place, no drain-and-bounce.
   on_run(run: core.Run, changes: list[string]) {

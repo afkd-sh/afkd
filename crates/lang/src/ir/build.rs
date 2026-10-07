@@ -7,12 +7,12 @@
 //! checker's (§3.5), read off the resolver's finished tables.
 //!
 //! Decisions the spec leaves to the builder:
-//! - **A setting is evaluated at load**, as §19.1 has it: literals, constants, `env.*`,
-//!   operators, interpolation, lists, maps, and a constant map's fields and a list's
-//!   items. What cannot be (an overflow, a division by zero, an
+//! - **A setting is evaluated at load**, as §19.1 has it: literals, constants,
+//!   `env.get(…)`, operators, interpolation, lists, maps, and a constant map's fields and
+//!   a list's items. What cannot be (an overflow, a division by zero, an
 //!   index out of range) is an error here, in the constant evaluator's words: the
 //!   checker skips a value it cannot know, and the evaluator only judges constants. A
-//!   missing key the checker typed `V?`, and an unset `env[name]`, are `nil` (§5.7).
+//!   missing key the checker typed `V?`, and an unset `env.get(name)`, are `nil` (§5.7).
 //! - **A literal key path off a constant is folded**, in code too: `SITES.blog.dir` and
 //!   `SITES["web-ui"]` become the value they read, and a key the constant lacks is an
 //!   error at load, so the checker's plain `V` for such a read holds. The rule is the
@@ -634,7 +634,7 @@ impl<'a> Builder<'a> {
             // The word even when a constant has its name (schema.rs).
             (ValueType::Enum(_), ExprKind::Name(word)) => SettingValue::Word(word.clone()),
             // Only a bare name is the word: a quoted "none", a constant holding it or an
-            // `env.*` reading it is a string (§17.1).
+            // `env.get(…)` reading it is a string (§17.1).
             (ValueType::Or(_, words), ExprKind::Name(word)) if words.contains(word) => {
                 SettingValue::Word(word.clone())
             }
@@ -733,6 +733,11 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Name(_) | ExprKind::Field { .. } | ExprKind::Index { .. } => {
                 let built = self.expr(cx, expr, Pos { nil_ok });
+                self.settle(file, expr.span, built)?
+            }
+            // `env.get(…)` reads when it is evaluated, which in a setting is at load.
+            ExprKind::Call { callee, args } if self.is_env_get(cx, callee) => {
+                let built = self.call(cx, callee, args);
                 self.settle(file, expr.span, built)?
             }
             ExprKind::SelfRef
@@ -883,8 +888,8 @@ impl<'a> Builder<'a> {
                     }
                 }
             }
-            // `env[name]` is a `string?`: unset is `nil`.
-            Expr::EnvIndex(name) => match self.settle(file, span, *name)? {
+            // `env.get(name)` is a `string?`: unset is `nil`.
+            Expr::EnvGet(name) => match self.settle(file, span, *name)? {
                 Value::Str(name) => self.env(&name).map_or(Value::Nil, Value::Str),
                 _ => {
                     self.not_known(file, span);
@@ -1271,9 +1276,9 @@ impl<'a> Builder<'a> {
         self.resolved.files[&file].plugins[name].install.clone()
     }
 
-    /// A field chain, `a.b.c` (§6.5): its static part, a package's member, `env.NAME` or
-    /// a plugin's member, then each field of the value, folded while the chain is a
-    /// literal key path off a constant.
+    /// A field chain, `a.b.c` (§6.5): its static part, a package's member, the staged
+    /// `env.NAME` or a plugin's member, then each field of the value, folded while the
+    /// chain is a literal key path off a constant.
     fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Expr {
         let (root, members) = flatten(expr);
         let (file, span) = (cx.file, expr.span);
@@ -1380,8 +1385,8 @@ impl<'a> Builder<'a> {
             .is_some_and(|(_, name)| name != "_" && !cx.is_local(name))
     }
 
-    /// `base[index]` (§6.5, §14.6): `env[name]`, or a list's, map's or service's item.
-    /// A plain literal key off a constant path is folded.
+    /// `base[index]` (§6.5): a list's, map's or service's item. A plain literal key off a
+    /// constant path is folded.
     fn index(
         &mut self,
         cx: &mut Cx<'_>,
@@ -1389,13 +1394,6 @@ impl<'a> Builder<'a> {
         index: &ast::Expr,
         nil_ok: bool,
     ) -> Expr {
-        if let ExprKind::Name(name) = &base.kind {
-            if cx.is_top(name) {
-                if let Some(Target::Std("env")) = self.lookup(cx.file, name, base.span) {
-                    return Expr::EnvIndex(Box::new(self.expr(cx, index, VALUE)));
-                }
-            }
-        }
         let built = self.expr(cx, base, VALUE);
         let key = match &index.kind {
             ExprKind::Str(lit) if self.constant_path(cx, base) => lit.plain(),
@@ -1420,6 +1418,11 @@ impl<'a> Builder<'a> {
     }
 
     fn call(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr, args: &[ast::Arg]) -> Expr {
+        if self.is_env_get(cx, callee) {
+            if let [arg] = args {
+                return Expr::EnvGet(Box::new(self.expr(cx, &arg.value, VALUE)));
+            }
+        }
         let callee = self.callee(cx, callee);
         let args = args
             .iter()
@@ -1429,6 +1432,24 @@ impl<'a> Builder<'a> {
             })
             .collect();
         Expr::Call { callee, args }
+    }
+
+    /// Whether `callee` is `env.get`, through whatever name the file binds `core:env` as.
+    fn is_env_get(&self, cx: &Cx<'_>, callee: &ast::Expr) -> bool {
+        let ExprKind::Field {
+            base,
+            member: Member::Name(member),
+        } = &callee.kind
+        else {
+            return false;
+        };
+        match &base.kind {
+            ExprKind::Name(name) if cx.is_top(name) && member.name == "get" => matches!(
+                self.lookup(cx.file, name, base.span),
+                Some(Target::Std("env"))
+            ),
+            _ => false,
+        }
     }
 
     /// What a call calls, by the checker's rules (§6.6, §8.2, §14, §16.3).

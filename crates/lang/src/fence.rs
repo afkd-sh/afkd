@@ -44,10 +44,10 @@ pub const TOP_FILE: &str = "top.afkd";
 /// The companion whose config file a `companion` block is: the repo's example plugin.
 pub const COMPANION: &str = "@examples/web_ui";
 
-/// What a `top` block's `env.NAME` reads, every name: a doc never needs a real secret.
+/// What a `top` block's `env.get(name)` reads, every name: a doc never needs a real secret.
 pub const PLACEHOLDER: &str = "REPLACE_ME";
 
-/// What `env.HOME` reads in a check; every other name is unset, as on a reader's machine.
+/// What `env.get("HOME")` reads in a check; every other name is unset, as on a reader's machine.
 pub const DOC_HOME: &str = "/home/you";
 
 /// The text before a `steps` block in its frame: a service whose `on_run(run)` slot the
@@ -346,8 +346,8 @@ impl Found {
 
 /// Checks `input` against `plugins`, as `afkd validate` would with them installed (up to
 /// what this crate holds; see the module doc): every error and warning, in order of file
-/// and then position. `env.HOME` reads [`DOC_HOME`], and a `top` block's every
-/// `env.NAME` reads [`PLACEHOLDER`].
+/// and then position. `env.get("HOME")` reads [`DOC_HOME`], and a `top` block's every
+/// `env.get(name)` reads [`PLACEHOLDER`].
 pub fn check(input: &Input, plugins: &Plugins) -> Vec<Found> {
     let (shape, source) = match input {
         Input::Tree(files) => return check_tree(files, plugins),
@@ -456,7 +456,7 @@ fn run(files: &BTreeMap<String, String>, plugins: &Plugins) -> (Program, Vec<Fil
     (program, diagnostics)
 }
 
-/// Checks a `top` block as `afkd top` reads `top.afkd`, every `env.NAME` reading the
+/// Checks a `top` block as `afkd top` reads `top.afkd`, every `env.get(name)` reading the
 /// [`PLACEHOLDER`]: a `color` that would be set aside is an error too, as a doc's block
 /// must not need the fallback.
 fn check_top_block(source: &str) -> Vec<Found> {

@@ -40,7 +40,7 @@
 //! - **The two spellings.** A parameter default prints `name := value`, its type
 //!   dropped where the value's syntax or a constant of the same file gives exactly it
 //!   (an enum value, an empty list, an int under `float`, or a type only the checker
-//!   knows, from another file or `env.*`, stays `name: T = value`); a quoted map key
+//!   knows, from another file or `env.get(…)`, stays `name: T = value`); a quoted map key
 //!   that is an identifier, not a keyword, prints unquoted.
 //! - **`sh` as `$`.** An `sh("…")` call that is a statement, or the whole right side of
 //!   `:=`, `=` or a one-value `return`, prints as the `$` line or `$` value that runs the

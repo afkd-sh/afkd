@@ -122,7 +122,7 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "core"`          | the runtime's types: `core.Run`, `core.Outcome`, `core.Process_Result`, … |
 | `import "core:fs"`       | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` |
 | `import "core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error`                |
-| `import "core:env"`      | `env.NAME`, `env[name]`, `env.vars`                                      |
+| `import "core:env"`      | `env.get`, `env.vars`                                                    |
 | `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` |
 | `import "core:time"`     | `time.sleep`                                                             |
 | `import "core:strconv"`  | `strconv.parse_int`, `strconv.parse_float`                               |
@@ -154,7 +154,7 @@ file imports each std package it uses the way it imports a package or a plugin:
   `core.Process_Result` and `claude.Reply` the same way. A later release makes both an
   error.
 - The client's `top.afkd` and a plugin's settings file take no imports, and read
-  `env.NAME` as they always have.
+  `env.get(…)` without one.
 
 A two-package tree, as three files; the entry file also holds the `daemon` block
 ([Daemon and client](#daemon-and-client)):
@@ -299,8 +299,9 @@ REPO    :: "/home/user/Projects/widgets"
 TRIES   :: 3
 BIG     :: 1_000
 PAUSE   :: 30s
-POLL    :: env.POLL_EVERY ?? "2m"
-CACHE   :: "#{env.HOME}/.cache/widgets/"
+POLL    :: env.get("POLL_EVERY") ?? "2m"
+HOME    :: env.get("HOME") ?? "/root"
+CACHE   :: "#{HOME}/.cache/widgets/"
 LITERAL :: "##{x} stays text; $HOME is the shell's"
 GREET   :: "héllo, 世界 — try #{TRIES} of #{BIG}, every #{PAUSE}"
 TOOLS   :: [ "Bash", "Edit", "Read" ]
@@ -322,17 +323,18 @@ order-independent within a package, and unique across all of its files.
 
 ### Constants
 
-The right side of a constant is a load-time expression: literals, other constants (from
-any package), `env.NAME`, operators, interpolation, and list, map and struct literals.
-Calls are not allowed, and neither is anything a run knows — run data reaches code only as
-a slot's `run` parameter. Constants referencing each other in a cycle are an error naming
-the cycle. A constant is fully immutable, its list items and map entries included, and
-there is no splice: a list constant is one value, and `list + list` concatenates two.
+The right side of a constant is a load-time expression: literals, other constants (from any
+package), `env.get(…)`, operators, interpolation, and list, map and struct literals. Calls
+are not allowed, but for `env.get(…)`, and neither is anything a run knows — run data
+reaches code only as a slot's `run` parameter. Constants referencing each other in a cycle
+are an error naming the cycle. A constant is fully immutable, its list items and map entries
+included, and there is no splice: a list constant is one value, and `list + list`
+concatenates two.
 
 <!-- validate: decl -->
 ```conf
 REPO       :: "/home/user/Projects/webshop"
-GH_TOKEN   :: env.GH_TOKEN ?? "REPLACE_ME"
+GH_TOKEN   :: env.get("GH_TOKEN") ?? "REPLACE_ME"
 GIT_WRITES :: [ "Bash(git push *)", "Bash(git reset *)" ]
 TRUST      :: [ "/usr/", "/etc/ssl/" ]
 TRUST_NET  :: TRUST + [ "/etc/resolv.conf" ]
@@ -342,8 +344,9 @@ SITES :: {
 }
 ```
 
-`env.NAME` reads the daemon's own environment at load; an unset variable is an error
-unless `??` supplies a value, and an empty one is `""`.
+`env.get("NAME")` reads the daemon's own environment when it is evaluated, which for a
+constant is at load. It is a `string?`: an unset variable is `nil`, which `??` replaces,
+and an empty one is `""`.
 
 ### Definitions
 
@@ -366,12 +369,12 @@ not a definition but a singleton settings block, valid only in `package main` (s
 
 The bodies of `queue`, `sandbox`, `agent`, `service` and a schema's instances are settings: `key value`, one per
 line or separated by `;`. Every key has a schema type and the value is an expression of
-that type — a literal, a constant, `env.NAME`, a list or map literal. A key typed as an
-enum takes a bare word (`effort high`, `network none`), and an unknown one is an error
-listing the valid words. An unknown key is an error with a did-you-mean, and a key written
-twice is an error naming both lines. The keys a schema marks as code slots take a
-parameter list and a block (`on_run(run: core.Run) { … }`), and a map-valued key takes a map literal
-(`env { GH_TOKEN: GH_TOKEN }`).
+that type — a literal, a constant, `env.get(…)` with its `??` fallback, a list or map
+literal. A key typed as an enum takes a bare word (`effort high`, `network none`), and an
+unknown one is an error listing the valid words. An unknown key is an error with a
+did-you-mean, and a key written twice is an error naming both lines. The keys a schema
+marks as code slots take a parameter list and a block (`on_run(run: core.Run) { … }`), and
+a map-valued key takes a map literal (`env { GH_TOKEN: GH_TOKEN }`).
 
 <!-- validate: decl -->
 ```conf
@@ -480,9 +483,9 @@ round. Before a `T?` is used as a `T` — a field read, an argument, an operand,
 interpolation — it is checked: inside `if x != nil { … }`, and after
 `if x == nil { return }`, `x` is a `T`. `left ?? right` gives `right` when `left` is
 `nil`, so `name ?? "unnamed"` is a `string`. A map key read is a `V?` (a missing key is
-`nil`) and so is `env[name]` (an unset variable is `nil`); a constant read with literal
-keys, `SITES.blog.dir`, is checked at load instead and is a plain `V`. `env.NAME` stays a
-`string`, read at load: `env.NAME ?? "fallback"` covers an unset one. An empty variable
+`nil`) and so is `env.get(name)` (an unset variable is `nil`); a constant read with literal
+keys, `SITES.blog.dir`, is checked at load instead and is a plain `V`.
+`env.get("NAME") ?? "fallback"` covers an unset variable. An empty variable
 is `""`, not `nil`. `??` is not a falsy check: a left side that is never `nil` is an
 error.
 
@@ -1622,8 +1625,8 @@ design :: service(manual) {
 A service's `env` map reaches the commands and agents of every one of its slots, hooks
 included. The environment a child sees is built in layers, later ones winning: the daemon's
 own environment, the service's `env`, every enclosing `env.vars(…)` overlay innermost last,
-then afkd's own `AFKD_SCRATCH_DIR`, `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT`. `env.NAME` in
-the language only ever reads the first layer, at load.
+then afkd's own `AFKD_SCRATCH_DIR`, `AFKD_INSTANCE` and `AFKD_INSTANCE_COUNT`. `env.get(…)` in
+the language only ever reads the first layer.
 
 <!-- validate: decl -->
 ```conf
@@ -1826,8 +1829,8 @@ Runs when files change under one or more paths.
 A burst of changes is collapsed into **one run** once the tree has been quiet for
 `debounce`. A relative `paths` entry resolves against `work_dir`, an absolute one is used as
 written, and a leading `~` is an error — afkd expands no tilde, so name a home path
-`"#{env.HOME}/…"`. Depth is the glob's job (`*.md` is top level, `**/*.md` any depth); there
-is no `recursive` key.
+`"#{HOME}/…"`, with `HOME :: env.get("HOME") ?? "/root"`. Depth is the glob's job (`*.md` is
+top level, `**/*.md` any depth); there is no `recursive` key.
 
 An entry may name a single file: a `match` glob beside it matches that file's own name, and
 afkd watches its containing directory under the hood, so an editor's save-and-rename does not
@@ -1874,7 +1877,7 @@ outside, on demand.
 whose secret matches runs the service; the secret is compared in constant time, and anything
 else is a uniform `404` with no side effect. So it must be a long, unguessable random string —
 a **capability URL**: a secret shorter than 32 characters loads but warns. Choose something
-like `openssl rand -hex 32`, and keep it out of the config text with `env.NAME`.
+like `openssl rand -hex 32`, and keep it out of the config text with `env.get(…)`.
 
 **Exposure and TLS.** The default bind is loopback, and `listen` binds the address you name
 as written, so securing exposure is the operator's job. afkd speaks plain HTTP: put a reverse
@@ -1894,7 +1897,7 @@ replaces any still waiting, and a run asked for by hand gets an empty request.
 
 <!-- validate: decl -->
 ```conf
-DEPLOY_HOOK :: env.DEPLOY_HOOK_SECRET ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
+DEPLOY_HOOK :: env.get("DEPLOY_HOOK_SECRET") ?? "3f7c9a1e5b2d8046af1c6e39d75b0a24c8e1"
 
 deploy :: service(webhook) {
   secret DEPLOY_HOOK
@@ -2265,16 +2268,24 @@ if !git.is_merged("HEAD", into="origin/master") {
 
 ### `env`
 
-| Form | Type | Resolved |
-|------|------|----------|
-| `env.NAME` | `string` | at load; unset is an error unless followed by `??`, empty is `""` |
-| `env[name]` | `string?` | when evaluated, for a computed name (`env["HOOK_#{repo}"]`); unset is `nil`, empty is `""` |
+| Function | Type | Resolved |
+|----------|------|----------|
+| `env.get(name: string) -> string?` | `string?` | when evaluated: in a constant, a setting or a parameter default at load, in code when the line runs; unset is `nil`, empty is `""` |
 | `env.vars(vars: map[string]) -> core.Scope` | withable | overlays variables for the commands and agents in its block |
 
-`env.NAME` and `env[…]` read the **daemon's** environment only. They never see a service's
+A variable is never required at load: a config that needs one gives it a default with
+`??`, or checks it for `nil` in code (`hook := env.get("HOOK_#{repo}")`, then
+`if hook == nil { return }`).
+
+`env.get` reads the **daemon's** environment only. It never sees a service's
 `env` map or an `env.vars` overlay, which exist for child processes, which read them as
 `$NAME`. A `$VAR` in a string is never touched by afkd: `work_dir "$HOME/repo"` keeps the
-dollar sign, while `work_dir "#{env.HOME}/repo"` is the path you meant.
+dollar sign, while `work_dir "#{HOME}/repo"`, with `HOME :: env.get("HOME") ?? "/root"`, is
+the path you meant.
+
+`env.NAME` and `env[name]` are the old spellings: `env[…]` is an error, and `env.NAME`
+still loads, read at load as it was, with a warning whose hint writes `env.get("NAME")`.
+A later release makes it an error.
 
 ### `time`
 
@@ -2367,7 +2378,7 @@ log_lines 500
 The two keys are the ones the repo's example companion declares, in
 [`examples/plugins/@examples/web_ui/afkd-plugin.toml`](../examples/plugins/@examples/web_ui/afkd-plugin.toml).
 
-- It holds settings only: no `package` line and no code. `env.NAME` works.
+- It holds settings only: no `package` line and no code. `env.get(…)` works.
 - afkd validates it against the manifest's config schema and hands the plugin the result at
   start and on every reload. An unknown key gets the same did-you-mean a service's typo gets.
 - No file means the manifest's defaults; a missing required key — in the file, or with no
@@ -2600,7 +2611,7 @@ import "core:env"
 daemon {
   runs_dir "/srv/afkd/runs"
   listen   "0.0.0.0:8788"
-  password env.AFKD_PASSWORD ?? "REPLACE_ME"
+  password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
 }
 ```
 
@@ -2633,7 +2644,7 @@ settings only, it is not a file of `main`, and the daemon never reads it:
 ```conf
 // ~/.config/afkd/top.afkd
 endpoint "orion:8788"
-password env.AFKD_PASSWORD
+password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
 color    truecolor
 ```
 
@@ -2705,7 +2716,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
 | names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, shadowing, assigning a constant, a definition or a loop variable |
 | types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
-| constants | a non-load-time expression, a cycle, an unset `env.NAME` without `??`, a missing literal key of a constant map, in a constant or in code |
+| constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, a discarded non-call statement |
 | settings | unknown and duplicate keys, a missing required key, an unknown enum value, a single value where a list is wanted, a relative path, a jitter range where none is allowed or inverted |
 | services | a missing kind or `on_run`, an unknown kind, `priority` without `queue`, `instances` out of range, `description` and `icon` limits, a slot without parentheses or with more parameters than its kind passes, `self` outside a service's slots |

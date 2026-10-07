@@ -14,7 +14,7 @@ use super::{self_ref, Evaluator, Fault};
 use crate::context::RunContext;
 
 impl Evaluator<'_, '_> {
-    /// `expr`'s value. A missing map key and an unset `env[name]` are `nil` (§5.7).
+    /// `expr`'s value. A missing map key and an unset `env.get(name)` are `nil` (§5.7).
     pub(super) fn eval(
         &self,
         frame: &mut Frame,
@@ -217,8 +217,8 @@ impl Evaluator<'_, '_> {
                     .map_err(|m| frame.fault(m))?;
                 Val::from_value(&value)
             }
-            // §14.6: the daemon's own environment, read now; an unset one is `nil`.
-            Expr::EnvIndex(name) => {
+            // §14.6: `env.get(name)` reads the daemon's own environment now; an unset one is `nil`.
+            Expr::EnvGet(name) => {
                 let name = self.text(frame, name, ctx)?;
                 match std::env::var(&name) {
                     Ok(value) => Val::Str(value),

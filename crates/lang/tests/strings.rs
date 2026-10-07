@@ -114,10 +114,15 @@ fn every_escape_and_nothing_else_is_resolved() {
 fn interpolation_nests_strings_and_stops_at_its_own_brace() {
     // A `}` inside a nested string does not close the interpolation; a map literal's
     // braces do not either.
-    let src = r##""#{env.X ?? "}"} and #{len({ a: 1 })}!""##;
+    let src = r##""#{env.get("X") ?? "}"} and #{len({ a: 1 })}!""##;
     assert_eq!(
         segments(src),
-        [r#"#{env.X ?? "}"}"#, " and ", "#{len({ a: 1 })}", "!"]
+        [
+            r#"#{env.get("X") ?? "}"}"#,
+            " and ",
+            "#{len({ a: 1 })}",
+            "!"
+        ]
     );
     let TokenKind::Str(parts) = &lex(src).tokens[0].kind else {
         unreachable!("checked by `segments`")
@@ -126,17 +131,14 @@ fn interpolation_nests_strings_and_stops_at_its_own_brace() {
         unreachable!("checked by `segments`")
     };
     let kinds: Vec<_> = first.tokens.iter().map(|t| &t.kind).collect();
-    assert_eq!(kinds.len(), 5, "env . X ?? \"}}\": {kinds:?}");
-    assert_eq!(support::text(kinds[4]), "}");
+    assert_eq!(kinds.len(), 8, "env . get ( \"X\" ) ?? \"}}\": {kinds:?}");
+    assert_eq!(support::text(kinds[7]), "}");
 }
 
 #[test]
 fn a_literal_hash_brace_and_the_rest_of_the_specs_string_examples() {
     // §2.6's examples, one per line.
-    assert_eq!(
-        segments(r##""#{env.HOME}/.cargo/""##),
-        ["#{env.HOME}", "/.cargo/"]
-    );
+    assert_eq!(segments(r##""#{HOME}/.cargo/""##), ["#{HOME}", "/.cargo/"]);
     assert_eq!(
         segments(r#""try #{attempt + 1} of #{tries}""#),
         ["try ", "#{attempt + 1}", " of ", "#{tries}"]

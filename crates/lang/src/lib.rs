@@ -41,7 +41,7 @@
 //!
 //! So it takes no dependency with C code or a platform API, and reaches the operating system
 //! in two places only: the [`package`] loader's files, through [`Tree::Disk`] (a browser
-//! loads from [`Tree::Memory`]), and the process environment `env.NAME` reads by default
+//! loads from [`Tree::Memory`]), and the process environment `env.get(name)` reads by default
 //! ([`ResolveOptions::new`], [`CheckOptions::new`]), which a browser's caller replaces.
 //!
 //! ```
@@ -98,7 +98,7 @@ pub use ast::{
     Block, Body, Comment, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt,
     StmtKind, Trivia,
 };
-pub use check::{check, CheckOptions, Checked};
+pub use check::{check, reads_env_by_field, CheckOptions, Checked};
 pub use collection::{needs_std_import, std_names, StdBindings};
 pub use consts::Value;
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};

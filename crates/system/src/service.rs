@@ -2847,7 +2847,7 @@ mod tests {
     fn v2_site(body: &str) -> String {
         let mut imports = vec!["core", "core:schedule"];
         for (path, uses) in [
-            ("core:env", ["env.", "env["].as_slice()),
+            ("core:env", ["env."].as_slice()),
             ("core:fs", &["fs."]),
             ("core:git", &["git."]),
         ] {

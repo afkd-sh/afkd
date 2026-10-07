@@ -240,8 +240,8 @@ welcome :: service(interval) {
 // ---- webhook: an authenticated inbound request ------------------------------
 // Runs when a request for its secret URL arrives. Keep the secret long and random.
 // deploy_hook :: service(webhook) {
-//   secret env.DEPLOY_HOOK_SECRET        // embedded in the URL
-//   listen "127.0.0.1:8787"              // default: 127.0.0.1:8787
+//   secret env.get("DEPLOY_HOOK_SECRET") ?? "REPLACE_ME" // embedded in the URL
+//   listen "127.0.0.1:8787"                               // default: 127.0.0.1:8787
 //
 //   work_dir "/REPLACE_ME/project"
 //
@@ -265,9 +265,9 @@ welcome :: service(interval) {
 // DAEMON - where runs are kept and where `afkd top` may attach over TCP.
 // ===========================================================================
 // daemon {
-//   runs_dir "/REPLACE_ME/afkd-runs"     // default: ~/.local/state/afkd/runs
-//   listen   "127.0.0.1:8788"            // default: no TCP endpoint
-//   password env.AFKD_PASSWORD           // required with `listen`
+//   runs_dir "/REPLACE_ME/afkd-runs"                    // default: ~/.local/state/afkd/runs
+//   listen   "127.0.0.1:8788"                           // default: no TCP endpoint
+//   password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"   // required with `listen`
 // }
 //
 // The dashboard client, `afkd top`, reads its own file beside this one:

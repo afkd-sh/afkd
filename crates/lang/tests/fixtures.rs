@@ -96,6 +96,7 @@ fn the_complete_example_parses_clean() {
     assert_eq!(
         outline(&selfdev),
         [
+            "HOME const",
             "PROMPTS const",
             "REPO const",
             "PLUGINS const",

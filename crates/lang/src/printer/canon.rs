@@ -5,7 +5,7 @@
 //!   when the value's own syntax, or a constant declared at the top level of the same
 //!   file, gives exactly `T`. An annotation that says more than the value stays: an
 //!   enum's `.member` or `Name.member` default, an empty list or map, an int under
-//!   `float`, or a type only the checker knows (a constant of another file, `env.*`),
+//!   `float`, or a type only the checker knows (a constant of another file, `env.get(…)`),
 //!   which one file does not have. A `name := value` is never given a type;
 //! - a quoted map key that is a plain identifier prints unquoted. A keyword is not one:
 //!   it lexes as the keyword, which no map key may be;

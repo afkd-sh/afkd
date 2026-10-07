@@ -792,7 +792,12 @@ X :: shared
 daemon.afkd:2:6: error: environment variable HOME_DIR is not set
 X :: env.HOME_DIR
      ^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.HOME_DIR ?? "…"
+  hint: set it in the daemon's environment, or read it with env.get("HOME_DIR") ?? "…"
+daemon.afkd:2:6: warning: env.HOME_DIR is now env.get("HOME_DIR")
+X :: env.HOME_DIR
+     ^^^^^^^^^^^^
+  hint: write env.get("HOME_DIR")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == resolve/field_declared_twice ==
 daemon.afkd:1:31: error: field "url" is declared twice
 Repo :: struct { url: string, url: string }
@@ -926,7 +931,7 @@ daemon.afkd:2:25: error: parameter "name" cannot be read in a local definition
   GREETING :: "hello, #{name}"
                         ^^^^
   note: "GREETING" is evaluated at load, before any run, as a top-level definition is
-  hint: use a literal, a constant or env.NAME
+  hint: use a literal, a constant or env.get(…)
 == resolve/local_proc_captures ==
 daemon.afkd:3:14: error: local proc "helper" cannot capture parameter "diff"
     $ echo #{diff}
@@ -962,7 +967,7 @@ ROOT :: "#{HOME}/リポ"
 daemon.afkd:1:10: error: a constant must be known at load: a call is not
 STAMP :: sh("date")
          ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 == consts/index_out_of_range ==
 daemon.afkd:2:7: error: index 5 is out of range for a list of 3 items
 AT :: PORTS[5]
@@ -1347,7 +1352,18 @@ daemon.afkd:2:20: error: in needs a list or map on the right, found string
 daemon.afkd:2:8: error: the left side of ?? is never nil
   m := n ?? 3
        ^
-  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+== check/env_index ==
+daemon.afkd:3:8: error: env[…] is now env.get(…)
+  h := env["HOOK_#{repo}"] ?? ""
+       ^^^^^^^^^^^^^^^^^^^
+  hint: write env.get("HOOK_#{repo}")
+== check/env_field_staged ==
+daemon.afkd:2:6: warning: env.HOME is now env.get("HOME")
+X :: env.HOME ?? "/root"
+     ^^^^^^^^
+  hint: write env.get("HOME")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == check/nil_has_no_type ==
 daemon.afkd:1:6: error: nil has no type here
 X :: nil
@@ -1357,7 +1373,7 @@ X :: nil
 daemon.afkd:2:11: error: nil has no type of its own
   last := nil
           ^^^
-  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env[name], a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
+  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
 == check/nil_for_a_plain_type ==
 daemon.afkd:6:9: error: expected string, found nil
   greet(nil)
@@ -1682,7 +1698,7 @@ daemon.afkd:3:12: error: work_dir takes an absolute path, not "srv/リポ"
 daemon.afkd:3:9: error: a path in paths cannot start with ~
   paths "~/src/日本"
         ^^^^^^^^^^^^
-  hint: write "#{env.HOME}/…"
+  hint: write "#{HOME}/…", with HOME :: env.get("HOME") ?? "/root"
 == settings/takes_a_bare_word ==
 daemon.afkd:6:12: error: priority takes a bare word
   priority 3
@@ -1835,20 +1851,36 @@ endpoint "#{[ 1 ]}:8788"
             ^^^^^
   hint: #{…} takes a string, int, duration or bool
 == top/env_default ==
-top.afkd:1:31: error: expected string, found int
-password env.AFKD_PASSWORD ?? 3
-                              ^
-  hint: the default of env.AFKD_PASSWORD is a string: write "…"
+top.afkd:1:38: error: expected string, found int
+password env.get("AFKD_PASSWORD") ?? 3
+                                     ^
+  hint: the default of a variable is a string: write "…"
+== top/coalesce_never_nil ==
+top.afkd:1:10: error: the left side of ?? is never nil
+password 5 ?? "x"
+         ^
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
+== top/env_field_staged ==
+top.afkd:1:10: warning: env.AFKD_PASSWORD is now env.get("AFKD_PASSWORD")
+password env.AFKD_PASSWORD ?? "x"
+         ^^^^^^^^^^^^^^^^^
+  hint: write env.get("AFKD_PASSWORD")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == top/env_not_set ==
 top.afkd:2:10: error: environment variable AFKD_PASSWORD is not set
 password env.AFKD_PASSWORD
          ^^^^^^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.AFKD_PASSWORD ?? "…"
+  hint: set it in the daemon's environment, or read it with env.get("AFKD_PASSWORD") ?? "…"
+top.afkd:2:10: warning: env.AFKD_PASSWORD is now env.get("AFKD_PASSWORD")
+password env.AFKD_PASSWORD
+         ^^^^^^^^^^^^^^^^^
+  hint: write env.get("AFKD_PASSWORD")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == top/not_a_literal ==
-top.afkd:2:10: error: a settings file value is a literal or env.NAME
+top.afkd:2:10: error: a settings file value is a literal or env.get(…)
 password sh("pass show afkd")
          ^^^^^^^^^^^^^^^^^^^^
-  hint: write the value itself, or env.NAME to read it from the environment
+  hint: write the value itself, or env.get("NAME") ?? … to read it from the environment
 == warn/queue_paused ==
 daemon.afkd:2:12: warning: queue "heavy" is paused at capacity 0
   capacity 0

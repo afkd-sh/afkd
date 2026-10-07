@@ -33,10 +33,11 @@
 //! - **Shadowing** (§7.2) covers parameters, locals and `for` bindings alike: none may
 //!   reuse a visible local, parameter or loop variable, a top-level name of the package,
 //!   or a name imported in the file.
-//! - **`env.NAME` is read wherever it is written** (§14.6), code included, so an unset
-//!   one is an error there too unless it is the direct left side of `??`, which then
-//!   gives its fallback. `env[name]` is read when evaluated, and is `nil` when unset.
-//!   `env.vars(…)` is the withable, not a read.
+//! - **`env.get(name)` is read when it is evaluated** (§14.6), and is `nil` when unset;
+//!   it and `env.vars(…)` are functions, not reads. The staged `env.NAME` is read
+//!   wherever it is written, code included, so an unset one is an error there too unless
+//!   it is the direct left side of `??`, which then gives its fallback; the checker warns
+//!   on it.
 //! - **There is no `run` namespace** (§14.7). Run data is a run slot's first parameter,
 //!   so `run` is a name like any other, and an unbound one is an unknown name whose hint
 //!   says where run data comes from: a slot's parameter in code, and nowhere in a setting
@@ -150,7 +151,8 @@ const SHADOW_HINT: &str =
 pub struct ResolveOptions<'a> {
     /// The installed plugins, the list [`LoadOptions`](crate::LoadOptions) had.
     pub installed: &'a [InstalledPlugin],
-    /// The daemon's environment, which `env.NAME` reads at load (§14.6).
+    /// The daemon's environment, which `env.get(name)` reads in a constant or a setting,
+    /// and the staged `env.NAME` wherever it is written (§14.6).
     pub env: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -453,14 +455,11 @@ struct Pos {
     enum_word: bool,
     /// The direct left side of `??`, so an unset `env.NAME` is not an error.
     absent_ok: bool,
-    /// The callee of a call.
-    callee: bool,
 }
 
 const VALUE: Pos = Pos {
     enum_word: false,
     absent_ok: false,
-    callee: false,
 };
 
 const ENUM: Pos = Pos {
@@ -1253,7 +1252,7 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
-    /// Reads `env.NAME` from the daemon's environment. `Some(None)` is an unset
+    /// Reads variable `name` from the daemon's environment. `Some(None)` is an unset
     /// variable where `absent_ok` allows one; `None` is one reported.
     pub(crate) fn read_env(
         &mut self,
@@ -1268,13 +1267,12 @@ impl<'p> Resolver<'p, '_> {
         if absent_ok {
             return Some(None);
         }
+        let hint = format!(
+            "set it in the daemon's environment, or read it with env.get(\"{name}\") ?? \"…\""
+        );
         self.push(
             file,
-            Diagnostic::error(span, format!("environment variable {name} is not set")).hint(
-                format!(
-                    "set it in the daemon's environment, or give a default: env.{name} ?? \"…\""
-                ),
-            ),
+            Diagnostic::error(span, format!("environment variable {name} is not set")).hint(hint),
         );
         None
     }
@@ -2073,14 +2071,7 @@ impl<'p> Resolver<'p, '_> {
                     let diag = sleep_moved(callee.span, args, &self.names[&w.file].std);
                     self.push(w.file, diag);
                 } else {
-                    self.walk_expr(
-                        w,
-                        callee,
-                        Pos {
-                            callee: true,
-                            ..VALUE
-                        },
-                    );
+                    self.walk_expr(w, callee, VALUE);
                 }
                 for arg in args {
                     let pos = if enums { ENUM } else { VALUE };
@@ -2166,7 +2157,7 @@ impl<'p> Resolver<'p, '_> {
             .note(format!(
                 "\"{def_name}\" is evaluated at load, before any run, as a top-level definition is"
             ))
-            .hint("use a literal, a constant or env.NAME")
+            .hint("use a literal, a constant or env.get(…)")
         })
     }
 
@@ -2243,8 +2234,8 @@ impl<'p> Resolver<'p, '_> {
             }
             Target::Std("env") => {
                 let Member::Name(var) = member else { return };
-                let vars = var.name == "vars" && pos.callee && members.len() == 1;
-                if !vars {
+                // `env.get` and `env.vars` are functions, which the checker types.
+                if stdlib::lookup(Some("env"), &var.name).is_none() {
                     let span = Span::new(root.span.start, var.span.end);
                     let absent_ok = pos.absent_ok && members.len() == 1;
                     self.read_env(w.file, span, &var.name, absent_ok);

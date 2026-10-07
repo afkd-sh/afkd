@@ -8,7 +8,7 @@ use afkd_lang::{load_settings, parse_settings, SourceFile};
 /// §17.2's example, verbatim.
 const TOP_CONF: &str = r#"// ~/.config/afkd/top.afkd
 endpoint "orion:8788"
-password env.AFKD_PASSWORD
+password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
 color    truecolor
 
 keys {
@@ -67,7 +67,7 @@ fn the_top_conf_example_parses_clean() {
 #[test]
 fn the_plugin_config_example_parses_clean() {
     // §16.4's example.
-    let src = "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.WEB_UI_TOKEN\n";
+    let src = "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n";
     assert_diagnostics(src, "");
     let keys: Vec<String> = parse_settings(src)
         .body

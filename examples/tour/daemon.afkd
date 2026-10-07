@@ -21,7 +21,7 @@ import "agents"
 // daemon {
 //   runs_dir "/var/lib/afkd/runs"
 //   listen   "127.0.0.1:8788"
-//   password env.AFKD_PASSWORD
+//   password env.get("AFKD_PASSWORD") ?? "REPLACE_ME"
 // }
 
 // A constant names a value once, so it is written once: this checkout's path appears

@@ -3,6 +3,8 @@
 // Only the machine running `afkd top` reads this file; the daemon never does. It has
 // no `package` line. Every setting is optional.
 //
+// "REPLACE_ME" // that daemon's `password`
+//
 // THE KEYMAP. This is a full reference: every action is shown bound to its default
 // chords, with a comment saying what it does. `keys` is a PATCH on the stock keymap,
 // so a real file lists only what it changes (usually two lines) and every action it

@@ -1499,6 +1499,17 @@ fn cases() -> Vec<Case> {
             "go :: proc(n: int) {\n  m := n ?? 3\n}\n",
         ),
         main_case(
+            "check/env_index",
+            "env[…] is now env.get(…)",
+            "import \"core:env\"\nhook :: proc(repo: string) {\n  h := env[\"HOOK_#{repo}\"] ?? \"\"\n  $ echo #{h}\n}\n",
+        ),
+        // The staged `env.NAME`; the next release makes it an error.
+        main_case(
+            "check/env_field_staged",
+            "env.HOME is now env.get(\"HOME\")",
+            "import \"core:env\"\nX :: env.HOME ?? \"/root\"\n",
+        ),
+        main_case(
             "check/nil_has_no_type",
             "nil has no type here",
             "X :: nil\n",
@@ -2011,7 +2022,18 @@ fn cases() -> Vec<Case> {
         top_case(
             "top/env_default",
             "expected string, found int",
-            "password env.AFKD_PASSWORD ?? 3\n",
+            "password env.get(\"AFKD_PASSWORD\") ?? 3\n",
+        ),
+        top_case(
+            "top/coalesce_never_nil",
+            "the left side of ?? is never nil",
+            "password 5 ?? \"x\"\n",
+        ),
+        // The staged `env.NAME`; the next release makes it an error.
+        top_case(
+            "top/env_field_staged",
+            "env.AFKD_PASSWORD is now env.get(\"AFKD_PASSWORD\")",
+            "password env.AFKD_PASSWORD ?? \"x\"\n",
         ),
         top_case(
             "top/env_not_set",
@@ -2020,7 +2042,7 @@ fn cases() -> Vec<Case> {
         ),
         top_case(
             "top/not_a_literal",
-            "a settings file value is a literal or env.NAME",
+            "a settings file value is a literal or env.get(…)",
             "endpoint \"orion:8788\"\npassword sh(\"pass show afkd\")\n",
         ),
         // --- Warnings -----------------------------------------------------------------
@@ -2162,10 +2184,10 @@ fn case_names_are_unique() {
 /// Three sites in schema.rs are guards no tree reaches, so they are uncatalogued and
 /// exempt from the hint rule: `FileCx::settings` reads a settings file only once it
 /// checked clean, so its `cannot read this value at load` and its two `a settings file
-/// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
+/// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 304;
+const SITES: usize = 307;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -25,7 +25,7 @@ gate :: proc(phase: string, ~build: string = "b", tries := 3) -> Verdict? {
     }
   }
   r <- builder
-  v := env.HOME ?? "none"
+  v := env.get("HOME") ?? "none"
   m := { key: "v", "web-ui": [1,
      2] }
   with sandbox(net = true) {
@@ -155,11 +155,15 @@ fn every_token_kind_lexes_to_its_golden_with_its_span() {
 17:5 ColonEq ":="
 17:8 Ident(env) "env"
 17:11 Dot "."
-17:12 Ident(HOME) "HOME"
-17:17 QuestionQuestion "??"
-17:20 Str "\"none\""
+17:12 Ident(get) "get"
+17:15 LParen "("
+17:16 Str "\"HOME\""
+  text "HOME"
+17:22 RParen ")"
+17:24 QuestionQuestion "??"
+17:27 Str "\"none\""
   text "none"
-17:26 Newline "\n"
+17:33 Newline "\n"
 18:3 Ident(m) "m"
 18:5 ColonEq ":="
 18:8 LBrace "{"

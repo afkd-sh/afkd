@@ -287,17 +287,23 @@ fn a_leading_tilde_in_fswatch_paths_fails_the_real_validate_binary() {
         "{stderr}"
     );
     assert!(stderr.contains("\"~/.local/bin\""), "{stderr}");
-    assert!(stderr.contains("hint: write \"#{env.HOME}/…\""), "{stderr}");
+    assert!(
+        stderr.contains("hint: write \"#{HOME}/…\", with HOME :: env.get(\"HOME\") ?? \"/root\""),
+        "{stderr}"
+    );
     assert!(stdout.contains(": invalid — 1 error, "), "{stdout}");
 
     // The control: the spelling the message teaches, and an absolute entry, both
     // validate — and so does an interior `~`, which is an ordinary file-name character.
-    let ok = dir_with_config(&main(&service(
-        "selfrestart",
-        "fswatch",
-        "  paths [ \"#{env.HOME}/.local/bin\", \"/srv/data\", \"docs/backup~\" ]\n  \
-         match [ \"afkd\" ]\n",
-        "    $ true\n",
+    let ok = dir_with_config(&main(&format!(
+        "HOME :: env.get(\"HOME\") ?? \"/root\"\n\n{}",
+        service(
+            "selfrestart",
+            "fswatch",
+            "  paths [ \"#{HOME}/.local/bin\", \"/srv/data\", \"docs/backup~\" ]\n  \
+             match [ \"afkd\" ]\n",
+            "    $ true\n",
+        )
     )));
     let (stdout, stderr, code) = validate(ok.path());
     assert_eq!(code, Some(0), "{stdout}{stderr}");
@@ -1173,10 +1179,9 @@ fn validate_is_static_and_creates_no_run_artifacts() {
 
 #[test]
 fn an_empty_environment_variable_validates() {
-    // Only an unset variable is absent: `NAME=""` is the value "", so `env.NAME` without
-    // `??` loads.
+    // Only an unset variable is absent: `NAME=""` is the value "", which `??` keeps.
     let dir = dir_with_config(&main(&format!(
-        "import \"core:env\"\nLABEL :: env.AFKD_E2E_EMPTY_LABEL\n\n{}",
+        "LABEL :: env.get(\"AFKD_E2E_EMPTY_LABEL\") ?? \"未設定\"\n\n{}",
         service("greet", "manual", "", "    $ echo \"[#{LABEL}] 挨拶 ✓\"\n"),
     )));
     let empty = [("AFKD_E2E_EMPTY_LABEL", "")];
@@ -1188,13 +1193,9 @@ fn an_empty_environment_variable_validates() {
     assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
     assert!(!stderr.contains("AFKD_E2E_EMPTY_LABEL"), "{stderr}");
 
-    // The control: unset, the same read is a load error.
+    // Unset, the same read falls back: a variable is never required at load.
     let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(1), "{stdout}{stderr}");
-    assert!(
-        stderr.contains("environment variable AFKD_E2E_EMPTY_LABEL is not set"),
-        "{stderr}"
-    );
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
 
     // A deliberately emptied webhook secret is read as "" and still refused: the
     // trigger's own guard, not the variable's absence, keeps the door shut.
@@ -1202,7 +1203,7 @@ fn an_empty_environment_variable_validates() {
         &service(
             "hook",
             "webhook",
-            "  secret env.AFKD_E2E_EMPTY_LABEL\n",
+            "  secret env.get(\"AFKD_E2E_EMPTY_LABEL\") ?? \"unset — 0123456789abcdef0123456789\"\n",
             "    $ make\n",
         )
         .replace(
@@ -1222,6 +1223,48 @@ fn an_empty_environment_variable_validates() {
     );
     assert!(
         stderr.contains("warning: webhook secret is shorter than 32 characters"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn env_name_validates_with_a_warning_and_env_index_does_not() {
+    // `env.NAME` is staged: it loads as it did and warns with the read it is now.
+    let set = [("AFKD_E2E_STAGED", "/srv/ステージ ✓")];
+    let staged = dir_with_config(&main(&service(
+        "staged",
+        "manual",
+        "  work_dir env.AFKD_E2E_STAGED",
+        "    $ echo \"#{env.AFKD_E2E_STAGED}\"\n",
+    )));
+    let out = run_subcommand_with_env(staged.path(), "validate", &set);
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
+    let warning = "warning: env.AFKD_E2E_STAGED is now env.get(\"AFKD_E2E_STAGED\")";
+    assert_eq!(stderr.matches(warning).count(), 2, "{stderr}");
+    assert!(
+        stderr.contains("hint: write env.get(\"AFKD_E2E_STAGED\")"),
+        "{stderr}"
+    );
+
+    // `env[…]` is gone, its hint the same name as `env.get(…)`.
+    let index = dir_with_config(&main(&service(
+        "indexed",
+        "manual",
+        "",
+        "    hook := env[\"HOOK_#{run.id}\"] ?? \"none\"\n    $ echo #{hook}\n",
+    )));
+    let (stdout, stderr, code) = validate(index.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    assert!(
+        stderr.contains("error: env[…] is now env.get(…)"),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("hint: write env.get(\"HOOK_#{run.id}\")"),
         "{stderr}"
     );
 }

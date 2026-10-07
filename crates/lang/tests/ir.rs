@@ -267,7 +267,10 @@ fn only_a_bare_none_is_the_password_sentinel() {
     for (written, vars) in [
         ("\"none\"", &[][..]),
         ("PW", &[][..]),
-        ("env.AFKD_PASSWORD", &[("AFKD_PASSWORD", "none")][..]),
+        (
+            "env.get(\"AFKD_PASSWORD\") ?? \"x\"",
+            &[("AFKD_PASSWORD", "none")][..],
+        ),
     ] {
         assert_eq!(
             daemon(written, vars).get("password"),
@@ -305,9 +308,9 @@ groom :: service(kanban) {
     kanban.move_to(card, "In Progress", at=.bottom)
   }
   on_run(run: core.Run, card: kanban.Card) {
-    label := env.AFKD_LABEL ?? "ラベル"
-    other := env.AFKD_OTHER ?? "d"
-    empty := env.AFKD_EMPTY ?? "d"
+    label := env.get("AFKD_LABEL") ?? "ラベル"
+    other := env.get("AFKD_OTHER") ?? "d"
+    empty := env.get("AFKD_EMPTY") ?? "d"
     daemon.stop(develop.1)
     $ echo #{label} #{other}
   }
@@ -354,33 +357,25 @@ groom :: service(kanban) {
     assert_eq!(claim[1].kind, move_to(Expr::Value(text("bottom"))));
 
     let body = slot(groom, "on_run");
-    let coalesce = |lhs: Expr, rhs: &str| Expr::Binary {
+    // In code a variable is read when the line runs, not at load.
+    let coalesce = |var: &str, rhs: &str| Expr::Binary {
         op: BinaryOp::Coalesce,
-        lhs: Box::new(lhs),
+        lhs: Box::new(Expr::EnvGet(Box::new(Expr::Value(text(var))))),
         rhs: Box::new(Expr::Value(text(rhs))),
     };
-    assert_eq!(
-        body[0].kind,
-        StmtKind::Let {
-            name: "label".into(),
-            value: coalesce(Expr::Value(Value::Nil), "ラベル"),
-        }
-    );
-    assert_eq!(
-        body[1].kind,
-        StmtKind::Let {
-            name: "other".into(),
-            value: coalesce(Expr::Value(text("set")), "d"),
-        }
-    );
-    // Only an unset variable is absent: an empty one is the value "".
-    assert_eq!(
-        body[2].kind,
-        StmtKind::Let {
-            name: "empty".into(),
-            value: coalesce(Expr::Value(text("")), "d"),
-        }
-    );
+    for (stmt, (name, var, rhs)) in body.iter().zip([
+        ("label", "AFKD_LABEL", "ラベル"),
+        ("other", "AFKD_OTHER", "d"),
+        ("empty", "AFKD_EMPTY", "d"),
+    ]) {
+        assert_eq!(
+            stmt.kind,
+            StmtKind::Let {
+                name: name.into(),
+                value: coalesce(var, rhs),
+            }
+        );
+    }
     assert_eq!(
         body[3].kind,
         StmtKind::Expr(Expr::Call {
@@ -440,7 +435,7 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         develop.get("api_key"),
         Some(&SettingValue::Value(text("key")))
     );
-    // `"#{env.HOME}/.cargo/"` folds at load.
+    // `"#{HOME}/.cargo/"`, `HOME` read with `env.get`, folds at load.
     let jail = &program.sandboxes[0].settings;
     let Some(SettingValue::Value(Value::List(binds))) = jail.get("read_write") else {
         panic!("read_write is a list: {jail:?}");
@@ -500,7 +495,7 @@ fn every_installed_companion_is_an_item() {
         ("daemon.afkd", "\n"),
         (
             "plugins/@examples/web_ui.afkd",
-            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\n\ntheme dark\ntoken env.WEB_UI_TOKEN\n",
+            "// ~/.config/afkd/plugins/@examples/web_ui.afkd\nport  8080\n\ntheme dark\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
         ),
         ("plugins/@local/quiet.afkd", "volume 3\n"),
     ]);
@@ -552,30 +547,82 @@ fn every_installed_companion_is_an_item() {
 }
 
 #[test]
-fn an_empty_variable_in_a_settings_file_is_a_value() {
-    // A companion's file reads `env.NAME` through its own checker: empty is "", not unset.
-    let dir = config_dir(&[
-        ("daemon.afkd", "\n"),
-        (
-            "plugins/@examples/web_ui.afkd",
-            "// 監視 — the token is deliberately emptied\ntoken env.WEB_UI_TOKEN\n",
-        ),
-    ]);
-    let installed = [companion(dir.path(), "@examples/web_ui")];
-    let program = build_ir(dir.path(), &installed, &[("WEB_UI_TOKEN", "")])
-        .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+fn a_settings_file_reads_set_empty_and_unset_variables() {
+    // A companion's file reads `env.get` through its own checker: empty is "", not unset,
+    // and only an unset one falls back.
+    let token = |vars: &[(&str, &str)]| {
+        let dir = config_dir(&[
+            ("daemon.afkd", "\n"),
+            (
+                "plugins/@examples/web_ui.afkd",
+                "// 監視 — the token may be emptied\ntoken env.get(\"WEB_UI_TOKEN\") ?? \"REPLACE_ME\"\n",
+            ),
+        ]);
+        let installed = [companion(dir.path(), "@examples/web_ui")];
+        let program = build_ir(dir.path(), &installed, vars)
+            .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+        assert_eq!(program.companions[0].install, "@examples/web_ui");
+        program.companions[0].settings.clone()
+    };
+    for (vars, read) in [
+        (&[("WEB_UI_TOKEN", "d6f1 — 監視\t✓")][..], "d6f1 — 監視\t✓"),
+        (&[("WEB_UI_TOKEN", "")][..], ""),
+        (&[][..], "REPLACE_ME"),
+    ] {
+        assert_eq!(
+            token(vars).entries,
+            [Setting {
+                key: "token".into(),
+                value: SettingValue::Value(text(read)),
+                line: 2,
+            }],
+            "{vars:?}"
+        );
+    }
+}
+
+#[test]
+fn env_get_folds_in_a_setting_and_stays_a_read_in_code() {
+    // A setting and a parameter default are evaluated at load, so `env.get` reads then;
+    // in code it is read when the line runs.
+    let src = r##"import "core"; import "core:env"
+
+notify :: proc(repo: string, p := env.get("AFKD_U") ?? "x") {
+  h := env.get("HOOK_#{repo}")
+  $ echo #{h ?? p}
+}
+
+site :: service(manual) {
+  env { GREETING: env.get("AFKD_A") ?? "d", EMPTY: env.get("AFKD_E") ?? "d" }
+  on_run(run: core.Run) {
+    notify("ウェブ")
+  }
+}
+"##;
+    let greeting = |program: &Program| match service(program, "site").get("env") {
+        Some(SettingValue::Value(Value::Map(env))) => env.clone(),
+        other => panic!("env is a map: {other:?}"),
+    };
+    let set = ir_of(src, &[("AFKD_A", "ウェブ ✓ 日本"), ("AFKD_E", "")]);
+    let env = greeting(&set);
+    assert_eq!(env["GREETING"], text("ウェブ ✓ 日本"));
+    assert_eq!(env["EMPTY"], text(""));
+    let unset = ir_of(src, &[]);
+    let env = greeting(&unset);
+    assert_eq!(env["GREETING"], text("d"));
+    assert_eq!(env["EMPTY"], text("d"));
+
+    let notify = &unset.procs[0].code;
+    assert_eq!(notify.params[1].default, Some(text("x")));
     assert_eq!(
-        program.companions,
-        [Companion {
-            install: "@examples/web_ui".into(),
-            settings: Settings {
-                entries: vec![Setting {
-                    key: "token".into(),
-                    value: SettingValue::Value(text("")),
-                    line: 2,
-                }],
-            },
-        }]
+        notify.body.stmts[0].kind,
+        StmtKind::Let {
+            name: "h".into(),
+            value: Expr::EnvGet(Box::new(Expr::Str(vec![
+                Part::Text("HOOK_".into()),
+                Part::Interp(Expr::Local("repo".into())),
+            ]))),
+        }
     );
 }
 
@@ -1059,10 +1106,10 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
         program.companions[0].settings.clone()
     };
     let bare = read(
-        "token   env.WEB_UI_TOKEN\norigins \"https://例え.jp\"\npanels  board,\n        log\n",
+        "token   env.get(\"WEB_UI_TOKEN\") ?? \"\"\norigins \"https://例え.jp\"\npanels  board,\n        log\n",
     );
     let bracketed =
-        read("token   env.WEB_UI_TOKEN\norigins [ \"https://例え.jp\" ]\npanels  [ board, log ]\n");
+        read("token   env.get(\"WEB_UI_TOKEN\") ?? \"\"\norigins [ \"https://例え.jp\" ]\npanels  [ board, log ]\n");
     assert_eq!(bare.get("origins"), bracketed.get("origins"));
     assert_eq!(bare.get("panels"), bracketed.get("panels"));
     assert_eq!(
@@ -1079,7 +1126,7 @@ fn a_settings_file_reads_bare_and_lone_lists_as_its_bracketed_ones() {
         ]))
     );
     assert_eq!(
-        read("token env.WEB_UI_TOKEN\npanels runs\n").get("panels"),
+        read("token env.get(\"WEB_UI_TOKEN\") ?? \"\"\npanels runs\n").get("panels"),
         Some(&SettingValue::List(vec![SettingValue::Word("runs".into())]))
     );
 }

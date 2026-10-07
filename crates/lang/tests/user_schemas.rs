@@ -695,7 +695,7 @@ daemon.afkd:30:3: error: schema "Target" is not callable
 fn settings_values_take_every_settings_form() {
     // A value is written as in any settings body: a bare word of an enum field, a lone
     // item of a list field, an instance by name for a field of a schema's type, `nil`
-    // for a `T?`, a struct literal, a constant and `env.*`.
+    // for a `T?`, a struct literal, a constant and `env.get(…)`.
     let src = r##"import "core"; import "core:env"
 
 Stage :: enum { canary, stable }
@@ -715,7 +715,7 @@ Target :: schema {
   notify:  string?,
   repo:    Repo,
   labels:  map[string] = { team: "ops" },
-  home:    string = env.HOME ?? "/home/afkd",
+  home:    string = env.get("HOME") ?? "/home/afkd",
 }
 
 MAIN_BRANCH :: "日本/main"
@@ -823,19 +823,19 @@ fn a_default_is_a_load_time_value_of_its_field_type() {
         &diagnostics(
             "import \"core:time\"\n\nTarget :: schema {\n  retries: int = \"three\",\n  host:    string = run.scratch_dir,\n  stamp:   string = time.now(),\n  notify:  string? = nil,\n}\n",
         ),
-        r##"daemon.afkd:5:21: error: unknown name "run"
+        r#"daemon.afkd:5:21: error: unknown name "run"
   host:    string = run.scratch_dir,
                     ^^^
   hint: settings and constants are read at load, before any run; commands see the run's scratch dir as $AFKD_SCRATCH_DIR
 daemon.afkd:6:21: error: a constant must be known at load: a call is not
   stamp:   string = time.now(),
                     ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:4:18: error: expected int, found string
   retries: int = "three",
                  ^^^^^^^
   note: field retries is declared here (daemon.afkd:4)
-"##,
+"#,
     );
 }
 

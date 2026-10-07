@@ -228,7 +228,7 @@ fn service(body: &str, rest: &str) -> String {
     for (path, uses) in [
         ("core:fs", ["fs."].as_slice()),
         ("core:git", &["git."]),
-        ("core:env", &["env.", "env["]),
+        ("core:env", &["env."]),
         ("core:daemon", &["daemon."]),
         ("core:time", &["time."]),
         ("core:strconv", &["strconv."]),
@@ -2515,7 +2515,7 @@ c := m["web-ui"]
 if a == nil && b == nil && c != nil {
   $ echo #{c} [#{m.blog ?? "-"}]
 }
-unset := env["AFKD_EVAL_UNSET_9C1E_ÜNÏ"]
+unset := env.get("AFKD_EVAL_UNSET_9C1E_ÜNÏ")
 if unset == nil {
   $ echo unset
 }
@@ -4507,23 +4507,23 @@ fn daemon_reset_capacity_restores_the_declared_capacity() {
 }
 
 #[test]
-fn env_index_reads_the_daemons_environment_when_evaluated() {
+fn env_get_reads_the_daemons_environment_when_evaluated() {
     // A name only this test sets, and never removes: an empty variable is a value, and
     // an unset one is `nil` (§5.7, §14.6).
     std::env::set_var("AFKD_EVAL_EMPTY_7F3A", "");
     let h = Harness::new(
         r##"a := "PA"
 name := "#{a}TH"
-$ echo #{env[name] ?? "no PATH"}
+$ echo #{env.get(name) ?? "no PATH"}
 empty := "AFKD_EVAL_EMPTY_7F3A"
-$ echo #{env[empty] ?? "fallback ünï"}
-set := env[empty]
+$ echo #{env.get(empty) ?? "fallback ünï"}
+set := env.get(empty)
 if set != nil {
   $ echo [#{set}]
 }
 missing := "AFKD_EVAL_UNSET_7F3A_ÜNÏ"
-$ echo #{env[missing] ?? "fallback ünï"}
-unset := env[missing]
+$ echo #{env.get(missing) ?? "fallback ünï"}
+unset := env.get(missing)
 if unset == nil {
   $ echo unset
 }"##,

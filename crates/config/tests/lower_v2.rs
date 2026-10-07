@@ -354,7 +354,10 @@ fn password_is_open_only_for_the_bare_word() {
     assert_eq!(open.settings.opt_scalar("listen"), Some("127.0.0.1:8787"));
     for (written, vars) in [
         ("\"none\"", &[][..]),
-        ("env.AFKD_PASSWORD", &[("AFKD_PASSWORD", "none")][..]),
+        (
+            "env.get(\"AFKD_PASSWORD\") ?? \"x\"",
+            &[("AFKD_PASSWORD", "none")][..],
+        ),
         ("PW", &[][..]),
     ] {
         let closed = bind(written, vars);
@@ -689,7 +692,7 @@ fn with_companions(webui: &str) -> Config {
 
 #[test]
 fn every_installed_companion_lowers_with_its_file_by_value() {
-    let file = "port    8771\nrefresh 1m\nallow   [ \"10.0.0.1\", \"::1\" ]\ntitle   env.WEBUI_TITLE\ntheme   light\n";
+    let file = "port    8771\nrefresh 1m\nallow   [ \"10.0.0.1\", \"::1\" ]\ntitle   env.get(\"WEBUI_TITLE\") ?? \"afkd\"\ntheme   light\n";
     let config = with_companions(file);
     let text = |t: &str| afkd_lang::Value::Str(t.into());
     assert_eq!(

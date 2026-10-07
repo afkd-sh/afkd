@@ -97,7 +97,7 @@ fn webui_file(port: u16, refresh: &str) -> String {
          title   \"監視サービス — afkd\\n第二行\"\n\
          theme   light\n\
          verbose true\n\
-         token   env.WEBUI_TOKEN\n"
+         token   env.get(\"WEBUI_TOKEN\") ?? \"REPLACE_ME\"\n"
     )
 }
 

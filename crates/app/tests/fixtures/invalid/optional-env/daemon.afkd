@@ -1,0 +1,21 @@
+// A secret read from a variable no host exports, with no fallback. The read is a
+// `string?`, and a secret needs a `string`: an absent credential must never reach an
+// upstream as an anonymous request (or, here, arm a doorbell anyone can ring), so a
+// config that needs a variable gives it a default or checks it.
+//@ expect: err
+//@ message: expected string, found string?
+//@ span: 14:10-14:45
+
+import "core"
+import "core:env"
+import "core:webhook"
+
+acme :: service(webhook) {
+  secret env.get("AFKD_FIXTURE_UNSET_TOKEN")
+
+  work_dir "/home/user/Projects/acme"
+
+  on_run(run: core.Run, request: webhook.Request) {
+    $ echo hi
+  }
+}

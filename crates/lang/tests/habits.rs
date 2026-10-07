@@ -156,7 +156,7 @@ apps/habits.afkd:6:14: error: unknown name "undefined"
 apps/habits.afkd:5:11: error: nil has no type of its own
   last := nil
           ^^^
-  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env[name], a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
+  hint: last := takes its type from its value: start last from a T? (a T? parameter, a proc that returns T?, env.get(name), a map read m[k]), then check it with if last != nil { … } or read it with last ?? …
 apps/habits.afkd:12:12: error: unknown name "None"
   work_dir None
            ^^^^

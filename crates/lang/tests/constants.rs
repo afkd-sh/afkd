@@ -52,9 +52,9 @@ UI     :: SITES["web-ui"].port
 LAST   :: LIST[2]
 SHARED :: shared.GREETING
 NOTES  :: notes.TRIAGE
-UNSET  :: env.HOOK_UNSET ?? "dev-hook"
-EMPTY  :: (env.HOOK_EMPTY) ?? "dev-hook"
-SET    :: env.HOOK_SET ?? "dev-hook"
+UNSET  :: env.get("HOOK_UNSET") ?? "dev-hook"
+EMPTY  :: (env.get("HOOK_EMPTY")) ?? "dev-hook"
+SET    :: env.get("HOOK_SET") ?? "dev-hook"
 KEY    :: SITES.shop ?? { dir: "/srv/shop", port: 1 }
 "##,
         ),
@@ -192,48 +192,44 @@ CLAIM   :: run.claim ?? "none"
 }
 
 #[test]
-fn env_unset_without_a_default() {
+fn env_get_reads_set_empty_and_unset_in_a_constant() {
+    // `env.get` reads when it is evaluated, which for a constant is at load: a set
+    // variable is its value, an empty one `""`, an unset one `nil`, and the name may be
+    // computed.
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:env"; import "vendor:claude"
+        r##"import "core:env"
 
-TOKEN  :: env.GH_TOKEN
-EMPTY  :: env.EMPTY_VAR
-INSIDE :: "#{env.GH_TOKEN}" ?? "x"
-FINE   :: env.GH_TOKEN ?? env.EMPTY_VAR ?? "x"
-builder :: agent(claude) {
-  model env.MODEL
-  on_stop() {
-    token := env.GH_TOKEN
-    with env.vars({ A: "b" }) {
-      $ echo #{env.HOME}
-    }
-    later := env["GH_#{token}"]
-  }
-}
+PREFIX :: "AFKD_"
+SET    :: env.get("AFKD_A")
+EMPTY  :: env.get("AFKD_E")
+UNSET  :: env.get("AFKD_U")
+DEF    :: env.get("AFKD_U") ?? "d"
+KEEP   :: env.get("AFKD_E") ?? "d"
+NAMED  :: env.get("#{PREFIX}A")
+NESTED :: env.get(env.get("AFKD_WHICH") ?? "AFKD_U") ?? "フォールバック"
+SPLICE :: "[#{env.get("AFKD_A") ?? "-"}]"
 "##,
     )]);
-    assert_check(
-        dir.path(),
-        &[],
-        &[("EMPTY_VAR", ""), ("HOME", "/home/user")],
-        r##"daemon.afkd:3:11: error: environment variable GH_TOKEN is not set
-TOKEN  :: env.GH_TOKEN
-          ^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-daemon.afkd:5:14: error: environment variable GH_TOKEN is not set
-INSIDE :: "#{env.GH_TOKEN}" ?? "x"
-             ^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-daemon.afkd:8:9: error: environment variable MODEL is not set
-  model env.MODEL
-        ^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.MODEL ?? "…"
-daemon.afkd:10:14: error: environment variable GH_TOKEN is not set
-    token := env.GH_TOKEN
-             ^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or give a default: env.GH_TOKEN ?? "…"
-"##,
+    let vars = [
+        ("AFKD_A", "ウェブ ✓ 日本\nline two"),
+        ("AFKD_E", ""),
+        ("AFKD_WHICH", "AFKD_A"),
+    ];
+    assert_check(dir.path(), &[], &vars, "");
+    assert_typecheck(dir.path(), &[], &vars, "");
+    assert_text(
+        &evaluated(dir.path(), &[], &vars, "main"),
+        r#"DEF [DEF] = "d"
+EMPTY [EMPTY] = ""
+KEEP [KEEP] = ""
+NAMED [NAMED] = "ウェブ ✓ 日本\nline two"
+NESTED [NESTED] = "ウェブ ✓ 日本\nline two"
+PREFIX [PREFIX] = "AFKD_"
+SET [SET] = "ウェブ ✓ 日本\nline two"
+SPLICE [SPLICE] = "[ウェブ ✓ 日本\nline two]"
+UNSET [UNSET] = nil
+"#,
     );
 }
 
@@ -282,7 +278,7 @@ A :: shared.B
 fn non_load_time_expressions() {
     let dir = config_dir(&[(
         "daemon.afkd",
-        r##"import "core:fs"; import "vendor:claude"
+        r##"import "core:env"; import "core:fs"; import "vendor:claude"
 import "@test/kanban"
 
 builder :: agent(claude) { }
@@ -296,6 +292,7 @@ FN    :: sh
 FS    :: fs.read_file
 VALUE :: kanban.me
 LIST  :: [ "a", builder ]
+GET   :: env.get
 "##,
     )]);
     let installed = [support::provider(dir.path(), "@test/kanban")];
@@ -306,11 +303,11 @@ LIST  :: [ "a", builder ]
         r#"daemon.afkd:6:10: error: a constant must be known at load: a call is not
 CALL  :: len([ 1 ])
          ^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:7:10: error: a constant must be known at load: an agent send is not
 SEND  :: builder <- "x"
          ^^^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:8:10: error: self is valid only in a service's own slots
 SELF  :: self
          ^^^^
@@ -318,27 +315,31 @@ SELF  :: self
 daemon.afkd:9:10: error: a constant must be known at load: agent "builder" is not
 DEF   :: builder
          ^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:10:10: error: a constant must be known at load: proc "gate" is not
 PROC  :: gate
          ^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:11:10: error: a constant must be known at load: prelude function "sh" is not
 FN    :: sh
          ^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:12:10: error: a constant must be known at load: fs.read_file is not
 FS    :: fs.read_file
          ^^^^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:13:10: error: a constant must be known at load: plugin value kanban.me is not
 VALUE :: kanban.me
          ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:14:17: error: a constant must be known at load: agent "builder" is not
 LIST  :: [ "a", builder ]
                 ^^^^^^^
-  hint: a constant holds literals, other constants, env.*, operators, interpolation, lists, maps and struct literals
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+daemon.afkd:15:10: error: a constant must be known at load: env.get is not
+GET   :: env.get
+         ^^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 "#,
     );
 }
@@ -413,11 +414,11 @@ fn env_empty_is_the_empty_string() {
         "daemon.afkd",
         r##"import "core:env"
 
-EMPTY   :: env.EMPTY_VAR
-FALLS   :: env.EMPTY_VAR ?? "x"
-UNSET   :: env.UNSET_VAR ?? "x"
-CHAINED :: env.UNSET_VAR ?? env.EMPTY_VAR ?? "x"
-WRAPPED :: "[#{env.EMPTY_VAR}] 挨拶 ✓"
+EMPTY   :: env.get("EMPTY_VAR")
+FALLS   :: env.get("EMPTY_VAR") ?? "x"
+UNSET   :: env.get("UNSET_VAR") ?? "x"
+CHAINED :: env.get("UNSET_VAR") ?? env.get("EMPTY_VAR") ?? "x"
+WRAPPED :: "[#{env.get("EMPTY_VAR") ?? "-"}] 挨拶 ✓"
 "##,
     )]);
     let vars = [("EMPTY_VAR", "")];
@@ -453,7 +454,7 @@ KEY   :: SITES.shop ?? "x"
         r#"daemon.afkd:4:10: error: the left side of ?? is never nil
 KEY   :: SITES.shop ?? "x"
          ^^^^^^^^^^
-  hint: ?? gives a fallback for a T? value (env[name], a map read m[k], a T? local or call), or an unset env.NAME
+  hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
 "#,
     );
 

@@ -3,9 +3,10 @@
 //! exercised end-to-end (`with env.vars`'s scoped form is already in `e2e_steps.rs`).
 //!
 //! The first test proves the service-level baseline reaches a spawned `$` line's
-//! environment; the last pins the precedence + scoping contract: a scoped
-//! `with env.vars` shadows the baseline for the wrapped region only, and the baseline is
-//! restored for a `$` line after the block.
+//! environment; `with_env_vars_overrides_service_env_baseline` pins the precedence +
+//! scoping contract: a scoped `with env.vars` shadows the baseline for the wrapped region
+//! only, and the baseline is restored for a `$` line after the block. The last reads the
+//! daemon's own environment with `env.get` (lang-v2 §14.6) at every site it may stand.
 //!
 //! These use the sentinel-guard + `wait_or_kill` idioms from `common`, so
 //! assertions are invariant to how many times the interval runs.
@@ -131,5 +132,53 @@ worker :: service(interval) {
         read_trimmed(dir.path(), "outside.txt"),
         "service",
         "the service baseline is restored for a command after the with env.vars block"
+    );
+}
+
+/// `env.get(name)` reads the daemon's own environment wherever it is written, through the
+/// whole binary: a constant and a setting at load, code when the line runs. A set
+/// variable is its value (wide glyphs included), an unset one `nil`, which `??` replaces,
+/// and an empty one `""`, which `??` keeps.
+#[test]
+fn env_get_reads_the_daemons_environment_in_a_constant_a_setting_and_code() {
+    let dir = dir_with_config(
+        r##"import "core"; import "core:env"; import "core:schedule"
+
+C :: env.get("AFKD_E2E_SET") ?? "-"
+
+worker :: service(interval) {
+  every 100ms
+  env   { GREETING: env.get("AFKD_E2E_UNSET_9D2B") ?? "fallback" }
+
+  on_run(run: core.Run) {
+    if sh("test ! -f done.marker").ok {
+      e := env.get("AFKD_E2E_EMPTY")
+      prefix := "AFKD_E2E_"
+      u := env.get("#{prefix}UNSET_9D2B")
+      label := "set"
+      if u == nil {
+        label = "nil-ok"
+      }
+      rest := "[#{e ?? "nil"}]|#{label}"
+      $ printf '%s|%s|%s' #{C} "$GREETING" #{rest} > env-get.txt
+      $ touch done.marker
+    }
+  }
+}
+"##,
+    );
+
+    let out = run_observing_with_env(
+        dir.path(),
+        &[("AFKD_E2E_SET", "ウェブ ✓"), ("AFKD_E2E_EMPTY", "")],
+        DONE,
+    );
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "env-get.txt"),
+        "ウェブ ✓|fallback|[]|nil-ok",
+        "stderr=\n{}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }

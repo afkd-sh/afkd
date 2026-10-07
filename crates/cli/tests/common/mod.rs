@@ -337,7 +337,7 @@ pub(crate) fn std_imports(src: &str) -> String {
     let packages: [(&str, Vec<String>); 11] = [
         ("core", vec!["core.".into()]),
         ("core:daemon", vec!["daemon.".into()]),
-        ("core:env", vec!["env.".into(), "env[".into()]),
+        ("core:env", vec!["env.".into()]),
         ("core:fs", vec!["fs.".into()]),
         ("core:fswatch", vec!["service(fswatch)".into()]),
         ("core:git", vec!["git.".into()]),
