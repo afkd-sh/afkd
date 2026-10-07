@@ -192,7 +192,8 @@
     },
 
     "duration": {
-      "match": "\\b\\d(?:_?\\d)*(ms|s|m|h)\\b",
+      "comment": "One or more digits-and-unit parts, units d h m s ms largest first and each once, as in 1h30m. 1h 30m paints as two durations and 30m1h as plain text; both are the lexer's error.",
+      "match": "\\b(?=\\d)(?:\\d(?:_?\\d)*d)?(?:\\d(?:_?\\d)*h)?(?:\\d(?:_?\\d)*m)?(?:\\d(?:_?\\d)*s)?(?:\\d(?:_?\\d)*ms)?(?<=[dhms])\\b",
       "name": "constant.numeric.duration.afkd"
     },
 

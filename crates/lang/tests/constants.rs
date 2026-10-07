@@ -481,3 +481,28 @@ SITES [SITES] = { blog: "/srv/日本 blog" }
 "#,
     );
 }
+
+#[test]
+fn compound_durations_are_the_sum_of_their_parts() {
+    // A compound is its parts added up, so it compares, sums and interpolates as the
+    // one-unit literal of the same length does; `#{}` still writes two units, rounded.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"
+
+EQ   :: [ 1h30m == 90m, 7d == 168h, 1s500ms == 1500ms, 2d12h == 60h, 1h90m == 150m ]
+LESS :: 1h30m < 2h
+SUM  :: 1h30m + 30m
+TEXT :: "#{2d12h} #{1h90m} #{1s500ms}"
+"##,
+    )]);
+    assert_check(dir.path(), &[], &[], "");
+    assert_text(
+        &evaluated(dir.path(), &[], &[], "main"),
+        r#"EQ [EQ] = [ true, true, true, true, true ]
+LESS [LESS] = true
+SUM [SUM] = 2h
+TEXT [TEXT] = "2d12h 2h30m 2s"
+"#,
+    );
+}

@@ -9,7 +9,7 @@
 
 mod support;
 
-use afkd_lang::{lex, TokenKind};
+use afkd_lang::{lex, DurationUnit, TokenKind};
 
 #[track_caller]
 fn assert_diagnostics(src: &str, expected: &str) {
@@ -162,7 +162,7 @@ h :: [ 1_000. ]
 kanban/kanban.afkd:9:6: error: invalid number `1.5s`
 i :: 1.5s
      ^^^^
-  hint: a duration is a whole number and one unit, as in `1500ms`
+  hint: a duration's numbers are whole, as in `1500ms` or `1s500ms`
 kanban/kanban.afkd:10:6: error: invalid number `1.0e5`
 j :: 1.0e5
      ^^^^^
@@ -203,29 +203,92 @@ l :: 9223372036854775808
 #[test]
 fn invalid_durations() {
     assert_diagnostics(
-        "a :: 1h30m\nb :: 3d\nc :: 5min\nd :: 99999999999999999999s\ne :: 1m30s500ms\n",
-        "kanban/kanban.afkd:1:6: error: invalid duration `1h30m`
-a :: 1h30m
+        "a :: 30m1h\nb :: 1h2h\nc :: 1h 30m\nd :: 30m \t1h\ne :: 1h30m1h\nf :: 5min\n\
+         g :: 1h30\nh :: 1h30_m\ni :: 99999999999999999999s\nj :: 213503982334d15h\n",
+        "kanban/kanban.afkd:1:6: error: invalid duration `30m1h`
+a :: 30m1h
      ^^^^^
-  hint: a duration has one unit: write `90m`
-kanban/kanban.afkd:2:6: error: invalid duration `3d`
-b :: 3d
-     ^^
-  hint: unknown unit `d`; a duration's unit is `ms`, `s`, `m` or `h`
-kanban/kanban.afkd:3:6: error: invalid duration `5min`
-c :: 5min
+  hint: a duration's units go from largest to smallest, each once: write `1h30m`
+kanban/kanban.afkd:2:6: error: invalid duration `1h2h`
+b :: 1h2h
      ^^^^
-  hint: unknown unit `min`; a duration's unit is `ms`, `s`, `m` or `h`
-kanban/kanban.afkd:4:6: error: invalid duration `99999999999999999999s`
-d :: 99999999999999999999s
+  hint: a duration's units go from largest to smallest, each once: write `3h`
+kanban/kanban.afkd:3:6: error: invalid duration `1h 30m`
+c :: 1h 30m
+     ^^^^^^
+  hint: a duration has no spaces inside: write `1h30m`
+kanban/kanban.afkd:4:6: error: invalid duration `30m \t1h`
+d :: 30m \t1h
+     ^^^^^^^
+  hint: a duration has no spaces inside: write `1h30m`
+kanban/kanban.afkd:5:6: error: invalid duration `1h30m1h`
+e :: 1h30m1h
+     ^^^^^^^
+  hint: a duration's units go from largest to smallest, each once: write `2h30m`
+kanban/kanban.afkd:6:6: error: invalid duration `5min`
+f :: 5min
+     ^^^^
+  hint: unknown unit `min`; a duration's units are `d`, `h`, `m`, `s` and `ms`
+kanban/kanban.afkd:7:6: error: invalid duration `1h30`
+g :: 1h30
+     ^^^^
+  hint: each part of a duration is a number and a unit, as in `1h30m`
+kanban/kanban.afkd:8:6: error: invalid duration `1h30_m`
+h :: 1h30_m
+     ^^^^^^
+  hint: `_` goes between two digits, as in `1_000`
+kanban/kanban.afkd:9:6: error: invalid duration `99999999999999999999s`
+i :: 99999999999999999999s
      ^^^^^^^^^^^^^^^^^^^^^
   hint: the duration is too large
-kanban/kanban.afkd:5:6: error: invalid duration `1m30s500ms`
-e :: 1m30s500ms
-     ^^^^^^^^^^
-  hint: a duration has one unit: write `90500ms`
+kanban/kanban.afkd:10:6: error: invalid duration `213503982334d15h`
+j :: 213503982334d15h
+     ^^^^^^^^^^^^^^^^
+  hint: the duration is too large
 ",
     );
+    // Each part fits; their sum is the first that does not.
+    assert!(lex("213503982334d14h").diagnostics.is_empty());
+}
+
+#[test]
+fn a_split_duration_stands_in_as_one_operand() {
+    // The parts and the blanks between them are one invalid literal.
+    let kinds = support::kinds("1h 30m + 1s");
+    assert_eq!(
+        kinds,
+        [
+            TokenKind::Invalid,
+            TokenKind::Plus,
+            TokenKind::Duration {
+                value: 1,
+                unit: DurationUnit::S
+            },
+            TokenKind::Eof
+        ]
+    );
+    assert_eq!(lex("1h 30m + 1s").diagnostics.len(), 1);
+    assert_eq!(
+        lex("1h\t30m").diagnostics[0].message,
+        "invalid duration `1h\t30m`"
+    );
+    // A number with no unit after a blank is not part of the duration: the parser
+    // reports the missing separator, as it does after any operand.
+    let lexed = lex("1h 30");
+    assert!(lexed.diagnostics.is_empty(), "{:?}", lexed.diagnostics);
+    assert_eq!(
+        support::kinds("1h 30"),
+        [
+            TokenKind::Duration {
+                value: 1,
+                unit: DurationUnit::H
+            },
+            TokenKind::Int(30),
+            TokenKind::Eof
+        ]
+    );
+    // A newline is not a blank: two lines, two durations.
+    assert!(lex("1h\n30m").diagnostics.is_empty());
 }
 
 #[test]
@@ -382,7 +445,7 @@ fn every_error_in_a_file_is_reported_in_source_order() {
     // raised after its string's own in lexing order: all of them come back, sorted.
     let src = "a :: \"#{x ?? 1_} \\q\"\n\
                b :: `one`\n\
-               c :: 3d\n\
+               c :: 1h 30m\n\
                # old comment\n\
                d :: `\n    deep\n  shallow\n    `\n\
                e :: 0..3\n\
@@ -400,7 +463,7 @@ fn every_error_in_a_file_is_reported_in_source_order() {
             "invalid number `1_`",
             "unknown escape `\\q`",
             "a backtick string cannot open and close on one line",
-            "invalid duration `3d`",
+            "invalid duration `1h 30m`",
             "`#` does not start a comment",
             "line indented less than its closing fence",
             "`..` is not an operator",

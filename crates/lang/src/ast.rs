@@ -725,9 +725,9 @@ pub enum ExprKind {
     Float(Float),
     /// A duration literal.
     Duration {
-        /// The number as written.
+        /// The literal's length in `unit`: `1h30m` is 90.
         value: u64,
-        /// Its unit.
+        /// The smallest unit written.
         unit: DurationUnit,
     },
     /// A `"…"` or backtick string.

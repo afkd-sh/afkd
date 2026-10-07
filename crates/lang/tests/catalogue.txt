@@ -103,10 +103,15 @@ X :: 1.0e5
      ^^^^^
   hint: a float is digits, `.` and digits, as in `1.5`; there is no exponent
 == lexer/invalid_duration ==
-daemon.afkd:1:6: error: invalid duration `5d`
-X :: 5d
-     ^^
-  hint: unknown unit `d`; a duration's unit is `ms`, `s`, `m` or `h`
+daemon.afkd:1:6: error: invalid duration `30m1h`
+X :: 30m1h
+     ^^^^^
+  hint: a duration's units go from largest to smallest, each once: write `1h30m`
+== lexer/spaced_duration ==
+daemon.afkd:1:6: error: invalid duration `1h 30m`
+X :: 1h 30m
+     ^^^^^^
+  hint: a duration has no spaces inside: write `1h30m`
 == lexer/invalid_identifier ==
 daemon.afkd:1:1: error: invalid identifier `café`
 café :: 1

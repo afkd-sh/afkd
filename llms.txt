@@ -296,9 +296,11 @@ kinds are bound by a std import in the file that writes one (§3), and are free 
 
 - Integers: `3`, `1_000`, negative with unary `-`. No hex.
 - Floats: digits, `.`, digits — `0.92`, `3.0`, `1_250.50`. `.5` and `1.` are errors; no
-  exponent form, and no float durations (`1500ms`, not `1.5s`).
-- Durations: an integer and one unit, `ms` `s` `m` `h` — `500ms`, `30s`, `15m`, `4h`. No
-  day unit and no compound form: `90m`, never `1h30m`.
+  exponent form, and no float durations (`1500ms` or `1s500ms`, not `1.5s`).
+- Durations: one or more integer-and-unit parts with nothing between them, units `d` (24
+  hours) `h` `m` `s` `ms`, largest first and each once — `500ms`, `4h`, `7d`, `1h30m`,
+  `2d12h`. A part may exceed the next unit (`90m`, `1h90m`); `1h30m == 90m`. Out of
+  order (`30m1h`), repeated (`1h2h`) or spaced (`1h 30m`) is an error.
 - Jitter ranges: `lo~hi`, two durations, `lo < hi`, only where a setting allows one
   (§13): `poll_interval 1m~3m`. Each read picks uniformly in the range.
 - Booleans: `true` and `false`, nothing else.

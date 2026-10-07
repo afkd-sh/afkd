@@ -38,9 +38,11 @@
 //!   surround a closing one.
 //! - **Numbers.** Integers are `i64` and floats a finite [`Float`]: digits, `.`,
 //!   digits. `_` sits between two digits, on either side of a float's `.`. `1.`, `1e5`,
-//!   `1.5s`, `0x1f` and a duration with a unit other than `ms`, `s`, `m`, `h` are
-//!   errors, and a compound duration's hint names its single-unit spelling (`1h30m` →
-//!   `90m`). A `.` then a letter after digits is a field, not a float (`svc.0.name`);
+//!   `1.5s`, `0x1f` and a duration with a unit other than `d`, `h`, `m`, `s`, `ms` are
+//!   errors. A duration joins one or more number-and-unit parts with nothing between
+//!   them, units largest first and each once (`1h30m`); out of order, repeated or with
+//!   blanks inside (`30m1h`, `1h2h`, `1h 30m`) it is an error whose hint writes the
+//!   canonical spelling. A `.` then a letter after digits is a field, not a float (`svc.0.name`);
 //!   `.5` is the parser's to report, since only it knows an operand starts there.
 //! - **v1 habits** that are cheap to spot here get their own error: a `#` comment, a
 //!   `..` range, a `\` continuation off a `$` line.
@@ -68,11 +70,11 @@ pub enum TokenKind {
     Int(i64),
     /// A decimal float, `_` separators removed.
     Float(Float),
-    /// An integer with one unit: `500ms`, `15m`.
+    /// One or more number-and-unit parts: `500ms`, `1h30m`.
     Duration {
-        /// The number as written.
+        /// The literal's length in `unit`: `1h30m` is 90.
         value: u64,
-        /// Its unit.
+        /// The smallest unit written.
         unit: DurationUnit,
     },
     /// A `"…"` string, escapes resolved.
@@ -255,7 +257,7 @@ impl Keyword {
     }
 }
 
-/// A duration's unit (§2.6). There is no day unit.
+/// A duration's unit (§2.6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DurationUnit {
     /// `ms`
@@ -266,15 +268,27 @@ pub enum DurationUnit {
     M,
     /// `h`
     H,
+    /// `d`, 24 hours
+    D,
 }
 
 impl DurationUnit {
+    /// The order a compound literal writes its parts in.
+    const LARGEST_FIRST: [DurationUnit; 5] = [
+        DurationUnit::D,
+        DurationUnit::H,
+        DurationUnit::M,
+        DurationUnit::S,
+        DurationUnit::Ms,
+    ];
+
     /// `ms` before `m`, the order a suffix is matched in.
-    const MATCH_ORDER: [DurationUnit; 4] = [
+    const MATCH_ORDER: [DurationUnit; 5] = [
         DurationUnit::Ms,
         DurationUnit::S,
         DurationUnit::M,
         DurationUnit::H,
+        DurationUnit::D,
     ];
 
     /// The unit's spelling.
@@ -284,6 +298,7 @@ impl DurationUnit {
             DurationUnit::S => "s",
             DurationUnit::M => "m",
             DurationUnit::H => "h",
+            DurationUnit::D => "d",
         }
     }
 
@@ -294,7 +309,15 @@ impl DurationUnit {
             DurationUnit::S => 1_000,
             DurationUnit::M => 60_000,
             DurationUnit::H => 3_600_000,
+            DurationUnit::D => 86_400_000,
         }
+    }
+
+    /// The unit spelled `word`, if it is one.
+    fn from_word(word: &str) -> Option<DurationUnit> {
+        Self::LARGEST_FIRST
+            .into_iter()
+            .find(|unit| unit.as_str() == word)
     }
 
     /// The unit `word` starts with.
@@ -891,11 +914,57 @@ impl<'a> Lexer<'a> {
                 .map(TokenKind::Int)
                 .map_err(|_| invalid(format!("the largest integer is {}", i64::MAX)))
         } else {
-            duration(literal, digits, suffix).map_err(|hint| {
+            duration(literal).map_err(|hint| {
                 Diagnostic::error(span, format!("invalid duration `{literal}`")).hint(hint)
             })
         };
+        let kind = match kind {
+            Ok(TokenKind::Duration { .. }) => self.spaced_duration(start, end).map_or(kind, Err),
+            kind => kind,
+        };
         self.push_number(kind, start);
+    }
+
+    /// The error for a well-formed duration at `start..end` that more durations follow
+    /// across blanks on its line (`1h 30m`), moving past the last of them; `None`, and
+    /// nothing consumed, when none does. A follower that is not a duration (`1h 30`) is
+    /// left to lex on its own.
+    fn spaced_duration(&mut self, start: usize, end: usize) -> Option<Diagnostic> {
+        let src = self.src;
+        let mut all = parts(&src[start..end]).expect("a well-formed duration has parts");
+        let mut joined = end;
+        loop {
+            let next = self.scan(joined, |b| b == b' ' || b == b'\t');
+            if next == joined
+                || !self.bytes[next..self.end]
+                    .first()
+                    .is_some_and(u8::is_ascii_digit)
+            {
+                break;
+            }
+            let follower_end = self.scan(next, is_word_byte);
+            let Ok(more) = parts(&src[next..follower_end]) else {
+                break;
+            };
+            all.extend(more);
+            joined = follower_end;
+        }
+        if joined == end {
+            return None;
+        }
+        self.pos = joined;
+        let literal = &src[start..joined];
+        let hint = match canonical(&all) {
+            Some(canonical) => format!("a duration has no spaces inside: write `{canonical}`"),
+            None => TOO_LARGE_HINT.to_string(),
+        };
+        Some(
+            Diagnostic::error(
+                Span::new(start, joined),
+                format!("invalid duration `{literal}`"),
+            )
+            .hint(hint),
+        )
     }
 
     /// A float, `digits_end` being the `.` after its whole part: digits and `_`, then
@@ -919,7 +988,7 @@ impl<'a> Lexer<'a> {
             Err(invalid(format!("write `{literal}0`")))
         } else if DurationUnit::prefix_of(suffix).is_some() {
             Err(invalid(
-                "a duration is a whole number and one unit, as in `1500ms`".into(),
+                "a duration's numbers are whole, as in `1500ms` or `1s500ms`".into(),
             ))
         } else if !suffix.is_empty() {
             Err(invalid(
@@ -1088,53 +1157,81 @@ fn misplaced_underscore(digits: &str) -> bool {
     digits.starts_with('_') || digits.ends_with('_') || digits.contains("__")
 }
 
-/// Reads a duration whose digits are well-formed and whose suffix is not empty, or
+/// The hint for a duration whose milliseconds do not fit a `u64`.
+const TOO_LARGE_HINT: &str = "the duration is too large";
+
+/// Reads a duration whose first part's digits are well-formed and which has a unit, or
 /// returns the hint for why it is not one.
-fn duration(literal: &str, digits: &str, suffix: &str) -> Result<TokenKind, String> {
-    let unknown = || format!("unknown unit `{suffix}`; a duration's unit is `ms`, `s`, `m` or `h`");
-    let unit = DurationUnit::prefix_of(suffix).ok_or_else(unknown)?;
-    let after = &suffix[unit.as_str().len()..];
-    if after.starts_with(|c: char| c.is_ascii_digit()) {
-        return Err(match compound_millis(literal) {
-            Some(ms) => {
-                // The largest unit the total is a whole number of.
-                let unit = [DurationUnit::H, DurationUnit::M, DurationUnit::S]
-                    .into_iter()
-                    .find(|u| ms % u.millis() == 0)
-                    .unwrap_or(DurationUnit::Ms);
-                format!(
-                    "a duration has one unit: write `{}{}`",
-                    ms / unit.millis(),
-                    unit.as_str()
-                )
-            }
-            None => "a duration has one unit, as in `90m`".to_string(),
-        });
+fn duration(literal: &str) -> Result<TokenKind, String> {
+    let parts = parts(literal)?;
+    let in_order = parts
+        .windows(2)
+        .all(|pair| pair[0].1.millis() > pair[1].1.millis());
+    if !in_order {
+        let canonical = canonical(&parts).ok_or(TOO_LARGE_HINT)?;
+        return Err(format!(
+            "a duration's units go from largest to smallest, each once: write `{canonical}`"
+        ));
     }
-    if !after.is_empty() {
-        return Err(unknown());
-    }
-    let too_large = || "the duration is too large".to_string();
-    let value: u64 = digits.replace('_', "").parse().map_err(|_| too_large())?;
-    value.checked_mul(unit.millis()).ok_or_else(too_large)?;
-    Ok(TokenKind::Duration { value, unit })
+    let total = total_millis(&parts).ok_or(TOO_LARGE_HINT)?;
+    let unit = parts.last().expect("a duration has a part").1;
+    Ok(TokenKind::Duration {
+        value: total / unit.millis(),
+        unit,
+    })
 }
 
-/// The total of a compound duration such as `1h30m`, if every part is a number and a
-/// unit and the sum fits.
-fn compound_millis(mut literal: &str) -> Option<u64> {
-    let mut total = 0u64;
-    while !literal.is_empty() {
-        let digits = literal.len()
-            - literal
-                .trim_start_matches(|c: char| c.is_ascii_digit())
-                .len();
-        let value: u64 = literal[..digits].parse().ok()?;
-        let unit = DurationUnit::prefix_of(&literal[digits..])?;
-        total = total.checked_add(value.checked_mul(unit.millis())?)?;
-        literal = &literal[digits + unit.as_str().len()..];
+/// A duration literal's parts as written, digits and unit (`1h30m` is `1` `h`, `30`
+/// `m`), or the hint for the first that is not a number and a unit.
+fn parts(literal: &str) -> Result<Vec<(&str, DurationUnit)>, String> {
+    let mut parts = Vec::new();
+    let mut rest = literal;
+    while !rest.is_empty() {
+        let digits_len = rest
+            .find(|c: char| !(c.is_ascii_digit() || c == '_'))
+            .unwrap_or(rest.len());
+        let (digits, after) = rest.split_at(digits_len);
+        let word_len = after
+            .find(|c: char| c.is_ascii_digit())
+            .unwrap_or(after.len());
+        let (word, next) = after.split_at(word_len);
+        if misplaced_underscore(digits) {
+            return Err(UNDERSCORE_HINT.into());
+        }
+        if word.is_empty() {
+            return Err("each part of a duration is a number and a unit, as in `1h30m`".into());
+        }
+        let unit = DurationUnit::from_word(word).ok_or_else(|| {
+            format!("unknown unit `{word}`; a duration's units are `d`, `h`, `m`, `s` and `ms`")
+        })?;
+        parts.push((digits, unit));
+        rest = next;
     }
-    Some(total)
+    Ok(parts)
+}
+
+/// The milliseconds `parts` add up to, if every part and the sum fit a `u64`.
+fn total_millis(parts: &[(&str, DurationUnit)]) -> Option<u64> {
+    parts.iter().try_fold(0u64, |total, &(digits, unit)| {
+        let value: u64 = digits.replace('_', "").parse().ok()?;
+        total.checked_add(value.checked_mul(unit.millis())?)
+    })
+}
+
+/// `parts` spelled the one way a duration may be: each unit written once, its numbers
+/// summed, largest first (`30m1h` is `1h30m`, `1h2h` is `3h`). Nothing is carried into
+/// a larger unit, since `90m` is a duration too. `None` if the total does not fit.
+fn canonical(parts: &[(&str, DurationUnit)]) -> Option<String> {
+    total_millis(parts)?;
+    let mut text = String::new();
+    for unit in DurationUnit::LARGEST_FIRST {
+        let written: Vec<_> = parts.iter().filter(|&&(_, u)| u == unit).copied().collect();
+        if !written.is_empty() {
+            let value = total_millis(&written)? / unit.millis();
+            text.push_str(&format!("{value}{}", unit.as_str()));
+        }
+    }
+    Some(text)
 }
 
 /// Appends literal text, merging it into a preceding text segment.

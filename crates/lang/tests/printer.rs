@@ -471,6 +471,30 @@ brownout :: service(interval) {
 }
 
 #[test]
+fn compound_durations_print_as_written() {
+    // §2.6: a part may exceed the next unit up, and fmt leaves each literal as written.
+    let before = "import \"core:schedule\"
+
+X :: 1h90m + 1h30m + 90m
+
+brownout :: service(interval) {
+  every 4m30s ~ 7m
+  timeout 2d12h
+}
+";
+    let after = "import \"core:schedule\"
+
+X :: 1h90m + 1h30m + 90m
+
+brownout :: service(interval) {
+  every   4m30s~7m
+  timeout 2d12h
+}
+";
+    assert_format_keeps_values(before, after);
+}
+
+#[test]
 fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
     let src = "import \"core:schedule\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";

@@ -831,6 +831,55 @@ site :: service(manual) {
 }
 
 #[test]
+fn compound_durations_build_in_settings_calls_and_jitter() {
+    // Wherever a duration goes, a compound builds to the milliseconds its parts add up to.
+    let program = ir_of(
+        r#"import "core"; import "core:schedule"
+
+brownout :: service(interval) {
+  every 4m30s~7m
+  on_run(run: core.Run) {
+    _ = sh("make", timeout=1m30s)
+  }
+}
+
+b :: agent(claude) {
+  timeout 1h30m
+}
+"#,
+        &[],
+    );
+    let brownout = service(&program, "brownout");
+    assert_eq!(
+        brownout.get("every"),
+        Some(&SettingValue::Jitter(
+            Value::Duration(270_000),
+            Value::Duration(420_000)
+        ))
+    );
+    assert_eq!(
+        program.agents[0].settings.get("timeout"),
+        Some(&SettingValue::Value(Value::Duration(5_400_000)))
+    );
+    assert_eq!(
+        slot(brownout, "on_run")[0].kind,
+        StmtKind::Discard(Expr::Call {
+            callee: Callee::Std {
+                ns: None,
+                name: "sh",
+            },
+            args: vec![
+                arg(Expr::Value(text("make"))),
+                Arg {
+                    name: Some("timeout".into()),
+                    value: Expr::Value(Value::Duration(90_000)),
+                },
+            ],
+        })
+    );
+}
+
+#[test]
 fn a_missing_literal_key_of_a_constant_fails_the_build() {
     // The checker types `SITES.shop.dir` a plain `string`, so the key is checked at load,
     // in code too, in the constant evaluator's words.

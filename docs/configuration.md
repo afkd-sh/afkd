@@ -265,9 +265,12 @@ the settings block wherever it stands.
   is unary `-`. No hex.
 - **Floats**: digits, a `.` and digits: `0.92`, `3.0`, `1_250.50`, with `_` between digits
   on either side of the point. `.5` and `1.` are errors (write `0.5`, `1.0`); there is no
-  exponent form, and a duration is never a float (`1500ms`, not `1.5s`).
-- **Durations**: an integer and one unit, `ms`, `s`, `m` or `h`: `500ms`, `30s`, `15m`,
-  `4h`. No day unit and no compound form — write `90m`, not `1h30m`.
+  exponent form, and a duration is never a float (`1500ms` or `1s500ms`, not `1.5s`).
+- **Durations**: one or more parts, each an integer and a unit, with nothing between
+  them. The units are `d` (24 hours), `h`, `m`, `s` and `ms`, largest first and each
+  once: `500ms`, `4h`, `7d`, `1h30m`, `2d12h`. A part may exceed the next unit up
+  (`90m`, `1h90m`), so `1h30m == 90m`. Out of order (`30m1h`), repeated (`1h2h`) or with
+  a blank inside (`1h 30m`) is an error whose hint writes it the one right way.
 - **Jitter ranges**: `lo~hi`, two durations with `lo < hi`, legal only where a setting
   allows one (see [Durations and jitter](#durations-and-jitter)).
 - **Booleans**: `true` and `false`, and nothing else.

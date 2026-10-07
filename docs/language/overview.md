@@ -207,7 +207,7 @@ Full rules: [literals](../lang-v2.md#26-literals).
 
 ### Integers and durations
 
-Integers are decimal, with `_` allowed between digits; negative ones use `-`. A duration is an integer and one unit, `ms`, `s`, `m` or `h`. There is no day unit and no compound form: write `90m`, not `1h30m`. Where a schedule allows it, `lo~hi` is a jitter range, and each wait is picked at random inside it.
+Integers are decimal, with `_` allowed between digits; negative ones use `-`. A duration is one or more parts, each an integer and a unit, with nothing between them: the units are `d` (24 hours), `h`, `m`, `s` and `ms`, largest first and each once, as in `500ms`, `7d` or `1h30m`. A part may exceed the next unit up, so `90m` and `1h30m` are the same length. Out of order (`30m1h`), repeated (`1h2h`) or with a blank inside (`1h 30m`) is an error whose hint writes the right spelling. Where a schedule allows it, `lo~hi` is a jitter range, and each wait is picked at random inside it.
 
 ```afkd
 import "core"

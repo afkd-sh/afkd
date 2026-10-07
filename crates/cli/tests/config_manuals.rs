@@ -605,6 +605,7 @@ const NON_KEY_TOKENS: &[&str] = &[
     "a",
     // Duration units (`crates/lang/src/lexer.rs` `DurationUnit`); `h` and `s` are stock
     // chord letters too.
+    "d",
     "ms",
     "s",
     "m",

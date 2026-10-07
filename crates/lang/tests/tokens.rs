@@ -2,7 +2,7 @@
 
 mod support;
 
-use afkd_lang::{lex, DurationUnit, Float, Keyword, Segment, SourceFile, Token, TokenKind};
+use afkd_lang::{lex, DurationUnit, Float, Keyword, Segment, SourceFile, Span, Token, TokenKind};
 use proptest::prelude::*;
 
 /// A file that holds every token kind the lexer produces for well-formed input: each
@@ -438,12 +438,16 @@ fn a_jitter_range_lexes_even_when_the_checker_will_reject_it() {
 fn every_duration_unit_and_separator_lexes() {
     let d = |value, unit| TokenKind::Duration { value, unit };
     assert_eq!(
-        support::kinds("500ms 30s 15m 4h 1_000ms 0s"),
+        support::kinds("500ms\n30s\n15m\n4h\n7d\n1_000ms\n0s")
+            .into_iter()
+            .filter(|kind| *kind != TokenKind::Newline)
+            .collect::<Vec<_>>(),
         [
             d(500, DurationUnit::Ms),
             d(30, DurationUnit::S),
             d(15, DurationUnit::M),
             d(4, DurationUnit::H),
+            d(7, DurationUnit::D),
             d(1000, DurationUnit::Ms),
             d(0, DurationUnit::S),
             TokenKind::Eof,
@@ -458,6 +462,40 @@ fn every_duration_unit_and_separator_lexes() {
             TokenKind::Int(i64::MAX),
             TokenKind::Eof,
         ]
+    );
+}
+
+#[test]
+fn compound_durations_lex_as_one_token_in_their_smallest_unit() {
+    use DurationUnit::*;
+    for (src, value, unit) in [
+        ("1h30m", 90, M),
+        ("2d12h", 60, H),
+        ("1s500ms", 1500, Ms),
+        ("1h90m", 150, M),
+        ("1d1h1m1s1ms", 90_061_001, Ms),
+        ("1_000h30m", 60_030, M),
+        ("7d", 7, D),
+    ] {
+        let lexed = lex(src);
+        assert!(
+            lexed.diagnostics.is_empty(),
+            "{src}: {:?}",
+            lexed.diagnostics
+        );
+        assert_eq!(
+            lexed.tokens[0].kind,
+            TokenKind::Duration { value, unit },
+            "{src}"
+        );
+        assert_eq!(lexed.tokens[0].span, Span::new(0, src.len()), "{src}");
+        assert_eq!(lexed.tokens[1].kind, TokenKind::Eof, "{src}");
+    }
+    // A jitter range's bounds are compounds too.
+    let d = |value, unit| TokenKind::Duration { value, unit };
+    assert_eq!(
+        support::kinds("4m30s~7m"),
+        [d(270, S), TokenKind::Tilde, d(7, M), TokenKind::Eof]
     );
 }
 

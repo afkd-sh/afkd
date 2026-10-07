@@ -323,3 +323,20 @@ proptest! {
         assert_tiles(&words.concat());
     }
 }
+
+#[test]
+fn a_compound_duration_is_one_literal() {
+    // One piece over the whole literal, as the grammar paints it: not a number then a word.
+    let src = "brownout :: service(interval) {\n  every 4m30s~7m // 日本\n  timeout 2d12h\n}\nX :: 1h30m + 1s500ms\n";
+    let pieces = highlight(src);
+    for literal in ["4m30s", "2d12h", "1h30m", "1s500ms"] {
+        let at = src.find(literal).expect("the literal is in the source");
+        assert!(
+            pieces.iter().any(|(span, role)| {
+                *role == Role::Literal && span.start == at && span.end == at + literal.len()
+            }),
+            "{literal} is not one literal piece: {pieces:?}"
+        );
+    }
+    assert_tiles(src);
+}

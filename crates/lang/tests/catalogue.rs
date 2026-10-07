@@ -253,7 +253,8 @@ fn cases() -> Vec<Case> {
             "X :: 1.\n",
         ),
         main_case("lexer/float_exponent", "invalid number", "X :: 1.0e5\n"),
-        main_case("lexer/invalid_duration", "invalid duration", "X :: 5d\n"),
+        main_case("lexer/invalid_duration", "invalid duration", "X :: 30m1h\n"),
+        main_case("lexer/spaced_duration", "invalid duration", "X :: 1h 30m\n"),
         main_case(
             "lexer/invalid_identifier",
             "invalid identifier",
@@ -2175,7 +2176,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 305;
+const SITES: usize = 306;
 
 #[test]
 fn the_catalogue_covers_every_site() {

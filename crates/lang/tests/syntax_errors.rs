@@ -297,17 +297,17 @@ q :: proc()
 #[test]
 fn a_lexical_error_is_not_reported_again_by_the_parser() {
     assert_diagnostics(
-        "x :: 1_ + 2\ny :: 1h30m 2\n",
+        "x :: 1_ + 2\ny :: 30m1h 2\n",
         r##"kanban/kanban.afkd:1:6: error: invalid number `1_`
 x :: 1_ + 2
      ^^
   hint: `_` goes between two digits, as in `1_000`
-kanban/kanban.afkd:2:6: error: invalid duration `1h30m`
-y :: 1h30m 2
+kanban/kanban.afkd:2:6: error: invalid duration `30m1h`
+y :: 30m1h 2
      ^^^^^
-  hint: a duration has one unit: write `90m`
+  hint: a duration's units go from largest to smallest, each once: write `1h30m`
 kanban/kanban.afkd:2:12: error: missing `;` between two declarations on one line
-y :: 1h30m 2
+y :: 30m1h 2
            ^
   hint: separate them with `;`, or put each on its own line
 "##,
