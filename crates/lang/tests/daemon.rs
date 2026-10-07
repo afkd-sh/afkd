@@ -5,7 +5,7 @@
 mod support;
 
 use afkd_lang::ir::{Callee, Expr, SettingValue, StmtKind};
-use support::{assert_typecheck, build_ir, check_diagnostics, config_dir};
+use support::{assert_typecheck, build_ir, config_dir};
 
 /// A daemon block, a lane, and a service `web` on it that the calls below act on.
 const DECLS: &str = r#"
@@ -197,33 +197,29 @@ widen :: proc() {
 "##;
 
 #[test]
-fn slots_and_set_slots_load_as_capacity_with_a_warning() {
-    // Staged (lang-v2 §11.1, §11.3): the old spellings still load, each
-    // with a warning whose hint is the new name, written as the file binds it.
+fn slots_and_set_slots_are_errors_naming_capacity_and_set_capacity() {
+    // The old spellings are load errors (lang-v2 §11.1, §11.3), each once, with a hint
+    // that is the new name, written as the file binds it.
     let dir = config_dir(&[("daemon.afkd", LANE_SLOTS), ("widen.afkd", WIDEN_SLOTS)]);
     assert_typecheck(
         dir.path(),
         &[],
         &[],
-        r##"daemon.afkd:4:18: warning: slots is now capacity
+        r##"daemon.afkd:4:18: error: slots is now capacity
 heavy :: queue { slots 2 }
                  ^^^^^
   hint: write capacity
-daemon.afkd:9:5: warning: daemon.set_slots is now daemon.set_capacity
+daemon.afkd:9:5: error: daemon.set_slots is now daemon.set_capacity
     daemon.set_slots(heavy, 1)            // 夜間: one at a time while the build runs
     ^^^^^^^^^^^^^^^^
   hint: write daemon.set_capacity
-widen.afkd:4:3: warning: daemon.set_slots is now daemon.set_capacity
+widen.afkd:4:3: error: daemon.set_slots is now daemon.set_capacity
   d.set_slots(heavy, 2)
   ^^^^^^^^^^^
   hint: write d.set_capacity
 "##,
     );
-    // …and they behave as the new names do: the program lowers to the very IR the same
-    // files rewritten with `capacity` and `set_capacity` lower to.
-    let lowered =
-        || build_ir(dir.path(), &[], &[]).unwrap_or_else(|errors| panic!("lowers:\n{errors}"));
-    let staged = lowered();
+    // Writing what the hints say makes the same files load, the lane at its capacity.
     for (file, src) in [("daemon.afkd", LANE_SLOTS), ("widen.afkd", WIDEN_SLOTS)] {
         let renamed = src
             .replace("{ slots 2 }", "{ capacity 2 }")
@@ -231,16 +227,17 @@ widen.afkd:4:3: warning: daemon.set_slots is now daemon.set_capacity
         std::fs::write(dir.path().join(file), renamed).expect("rewrite");
     }
     assert_typecheck(dir.path(), &[], &[], "");
-    assert_eq!(staged, lowered());
+    let program =
+        build_ir(dir.path(), &[], &[]).unwrap_or_else(|errors| panic!("lowers:\n{errors}"));
     assert_eq!(
-        staged.queues[0].settings.get("capacity"),
+        program.queues[0].settings.get("capacity"),
         Some(&SettingValue::Value(afkd_lang::Value::Int(2)))
     );
 }
 
 #[test]
 fn reset_slots_is_an_error_naming_reset_capacity() {
-    // Not staged: nothing calls it, so the old name is a load error at once.
+    // Renamed with `set_slots` (lang-v2 §11.3): the old name is a load error naming the new.
     let src = format!(
         r##"import "core"; import "core:daemon"; import "core:schedule"{DECLS}
 upkeep :: service(manual) {{
@@ -264,15 +261,16 @@ upkeep :: service(manual) {{
 }
 
 #[test]
-fn only_a_queues_slots_is_staged_and_the_gate_reads_both_warnings() {
-    // A paused lane in the old spelling gets both warnings: the rename, then the pause the
-    // key it was renamed to says.
+fn only_a_queues_slots_is_renamed_and_a_paused_one_still_says_so() {
+    // A paused lane in the old spelling gets the rename error and still the pause warning,
+    // since the value reads as the key's new name; nothing else, so no unknown-setting
+    // error piles on. Each key of a multi-line body is reported where it is written.
     let paused = config_dir(&[("daemon.afkd", "hold :: queue { slots 0 } // 一時停止\n")]);
     assert_typecheck(
         paused.path(),
         &[],
         &[],
-        r##"daemon.afkd:1:17: warning: slots is now capacity
+        r##"daemon.afkd:1:17: error: slots is now capacity
 hold :: queue { slots 0 } // 一時停止
                 ^^^^^
   hint: write capacity
@@ -283,22 +281,22 @@ hold :: queue { slots 0 } // 一時停止
   hint: give it capacity, or open it at run time with daemon.set_capacity
 "##,
     );
-    // The repo gate's reader takes the two staging warnings and nothing else: not the pause,
-    // and not a `slots` key of another kind, which is no queue's and stays unknown.
-    let parsed = afkd_lang::parse("hold :: queue { slots 0 }\n");
-    assert!(afkd_lang::writes_lane_slots(&parsed.diagnostics[0]));
-    let checked = check_diagnostics(paused.path());
-    assert!(!checked.iter().any(afkd_lang::writes_lane_slots));
-    let calls = format!(
-        "import \"core\"; import \"core:daemon\"; import \"core:schedule\"{DECLS}\n\
-         upkeep :: service(manual) {{\n  on_run(run: core.Run) {{\n    \
-         daemon.set_slots(heavy, 1)\n  }}\n}}\n"
+    let lanes = config_dir(&[(
+        "daemon.afkd",
+        "// 共有レーン\nheavy :: queue {\n  slots 3            // 三つ\n}\n\
+         light :: queue {\n  capacity 1\n}\n",
+    )]);
+    assert_typecheck(
+        lanes.path(),
+        &[],
+        &[],
+        r##"daemon.afkd:3:3: error: slots is now capacity
+  slots 3            // 三つ
+  ^^^^^
+  hint: write capacity
+"##,
     );
-    let calls = config_dir(&[("daemon.afkd", &calls)]);
-    let [warning] = check_diagnostics(calls.path())
-        .try_into()
-        .expect("one warning");
-    assert!(afkd_lang::writes_lane_slots(&warning));
+    // Another kind's `slots` is no queue's, so it stays an unknown setting.
     let jail = config_dir(&[(
         "daemon.afkd",
         "jail :: sandbox {\n  network none\n  slots 2\n}\n",

@@ -389,20 +389,12 @@ static FUNCTIONS: &[StdFn] = &[
 /// `(namespace, old name, new name)`.
 const RENAMED: &[(&str, &str, &str)] = &[
     ("fs", "read", "read_file"),
+    ("daemon", "set_slots", "set_capacity"),
     ("daemon", "reset_slots", "reset_capacity"),
 ];
 
-/// Old spellings that still load, with a warning, as the function they were renamed to:
-/// `(namespace, old name, new name)`. Gone once `daemon.set_slots` is an error.
-pub(crate) const STAGED: &[(&str, &str, &str)] = &[("daemon", "set_slots", "set_capacity")];
-
-/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`; a staged
-/// old name finds the function it was renamed to.
+/// Function `name` of std namespace `ns`, or of the prelude when `ns` is `None`.
 pub(crate) fn lookup(ns: Option<&str>, name: &str) -> Option<&'static StdFn> {
-    let name = STAGED
-        .iter()
-        .find(|&&(staged_ns, old, _)| ns == Some(staged_ns) && name == old)
-        .map_or(name, |&(_, _, new)| new);
     FUNCTIONS.iter().find(|f| f.ns == ns && f.name == name)
 }
 
@@ -485,10 +477,8 @@ mod tests {
                 "reset_capacity"
             ]
         );
-        assert_eq!(
-            lookup(Some("daemon"), "set_slots").unwrap().name,
-            "set_capacity"
-        );
+        assert!(lookup(Some("daemon"), "set_slots").is_none());
+        assert_eq!(renamed("daemon", "set_slots"), Some("set_capacity"));
         assert!(!members("daemon").contains(&"set_slots"));
         assert_eq!(renamed("daemon", "reset_slots"), Some("reset_capacity"));
         assert!(lookup(Some("daemon"), "reset_slots").is_none());

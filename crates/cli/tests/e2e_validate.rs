@@ -688,11 +688,11 @@ fn ingest_on_heavy(capacity: u32) -> String {
 }
 
 #[test]
-fn a_lane_written_with_slots_validates_with_the_staging_warnings() {
+fn a_lane_written_with_slots_is_invalid_with_errors_naming_capacity() {
     // A config's shape before the rename (lang-v2 §11.1, §11.3), over the real
     // binary: a `shared` package pausing its lanes with `slots 0`, and an entry opening one
-    // at run time with `daemon.set_slots`. It stays valid — each old name a warning whose
-    // hint writes the new one, and the paused lane still says it is paused.
+    // at run time with `daemon.set_slots`. It is refused — each old name an error whose
+    // hint writes the new one — and the paused lanes still say they are paused.
     let dir = dir_with_config(
         "import \"shared\"\nimport \"core\"\nimport \"core:daemon\"\nimport \"core:schedule\"\n\n\
          // 夜間: let the develop lane take one card at a time — 一枚ずつ\n\
@@ -707,9 +707,9 @@ fn a_lane_written_with_slots_validates_with_the_staging_warnings() {
          discuss :: queue {\n  slots 0\n}\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
-    assert_eq!(code, Some(0), "{stderr}");
-    assert!(stdout.contains(": valid"), "{stdout}");
-    for (at, warning) in [
+    assert_eq!(code, Some(1), "{stderr}");
+    assert!(stdout.contains(": invalid — 3 errors"), "{stdout}");
+    for (at, error) in [
         ("shared/queues.afkd:2:20", "slots is now capacity"),
         ("shared/queues.afkd:4:3", "slots is now capacity"),
         (
@@ -718,8 +718,8 @@ fn a_lane_written_with_slots_validates_with_the_staging_warnings() {
         ),
     ] {
         assert!(
-            stderr.contains(&format!("{at}: warning: {warning}")),
-            "no `{warning}` at {at}: {stderr}"
+            stderr.contains(&format!("{at}: error: {error}")),
+            "no `{error}` at {at}: {stderr}"
         );
     }
     assert_eq!(
@@ -737,7 +737,8 @@ fn a_lane_written_with_slots_validates_with_the_staging_warnings() {
         2,
         "{stderr}"
     );
-    assert_eq!(stderr.matches("warning:").count(), 5, "{stderr}");
+    assert_eq!(stderr.matches("error:").count(), 3, "{stderr}");
+    assert_eq!(stderr.matches("warning:").count(), 2, "{stderr}");
 }
 
 #[test]

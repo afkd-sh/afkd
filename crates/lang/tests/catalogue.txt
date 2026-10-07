@@ -326,6 +326,11 @@ daemon.afkd:2:3: error: `fail` is a call, not a keyword
   fail "失敗 ✗ #{n} tests"
   ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: write fail("失敗 ✗ #{n} tests")
+== parser/queue_slots_is_renamed ==
+daemon.afkd:2:18: error: slots is now capacity
+heavy :: queue { slots 2 }
+                 ^^^^^
+  hint: write capacity
 == parser/else_without_if ==
 daemon.afkd:2:3: error: `else` without `if`
   else {
@@ -1405,6 +1410,11 @@ daemon.afkd:3:17: error: fs.read is now fs.read_file
   notes, err := fs.read("/srv/メモ — notes ✓.md")
                 ^^^^^^^
   hint: write fs.read_file
+== check/set_slots_is_renamed ==
+daemon.afkd:6:3: error: daemon.set_slots is now daemon.set_capacity
+  daemon.set_slots(heavy, 1)
+  ^^^^^^^^^^^^^^^^
+  hint: write daemon.set_capacity
 == check/std_function_not_a_value ==
 daemon.afkd:3:11: error: fs.read_file is a function
   read := fs.read_file
@@ -1845,16 +1855,6 @@ daemon.afkd:2:12: warning: queue "heavy" is paused at capacity 0
            ^
   note: every run on it waits until the lane gets capacity
   hint: give it capacity, or open it at run time with daemon.set_capacity
-== warn/queue_slots_is_renamed ==
-daemon.afkd:2:18: warning: slots is now capacity
-heavy :: queue { slots 2 }
-                 ^^^^^
-  hint: write capacity
-== warn/set_slots_is_renamed ==
-daemon.afkd:6:3: warning: daemon.set_slots is now daemon.set_capacity
-  daemon.set_slots(heavy, 1)
-  ^^^^^^^^^^^^^^^^
-  hint: write daemon.set_capacity
 == warn/unresolved_skill ==
 daemon.afkd:3:10: warning: skill "review-日本" is not bundled or provided by an installed plugin
   skills "review-日本"

@@ -4477,30 +4477,6 @@ fn daemon_set_capacity_sets_a_lanes_capacity() {
 }
 
 #[test]
-fn a_staged_set_slots_call_sets_the_lane_as_set_capacity_does() {
-    // `daemon.set_slots` still loads, with a warning, as `daemon.set_capacity` (lang-v2
-    // §11.3): run, it asks the daemon for the very same lane change.
-    let requested = |code: &str| {
-        let h = Harness::new(code, HEAVY);
-        assert_eq!(h.run(), Signal::Proceed);
-        assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Ok);
-        let requested: Vec<String> = h
-            .reporter
-            .snapshot()
-            .into_iter()
-            .filter(|e| e.starts_with("queue_parallelism_requested"))
-            .collect();
-        (requested, h.commands.seen())
-    };
-    let staged = requested("r := daemon.set_slots(heavy, 1)\n$ echo 夜間 #{r == nil}");
-    assert_eq!(
-        staged,
-        requested("r := daemon.set_capacity(heavy, 1)\n$ echo 夜間 #{r == nil}")
-    );
-    assert_eq!(staged.0, ["queue_parallelism_requested:site:heavy:1"]);
-}
-
-#[test]
 fn daemon_reset_capacity_restores_the_declared_capacity() {
     let h = Harness::new(
         "daemon.set_capacity(heavy, 1)\nr := daemon.reset_capacity(heavy)\n$ echo #{r == nil}",

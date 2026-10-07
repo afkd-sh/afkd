@@ -98,7 +98,7 @@ pub use ast::{
     Block, Body, Comment, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt,
     StmtKind, Trivia,
 };
-pub use check::{check, writes_lane_slots, CheckOptions, Checked};
+pub use check::{check, CheckOptions, Checked};
 pub use collection::{needs_std_import, std_names, StdBindings};
 pub use consts::Value;
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};

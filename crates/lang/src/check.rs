@@ -193,18 +193,6 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
     checker.finish()
 }
 
-/// Whether `diagnostic` is the warning a queue's `slots N` or a call of `daemon.set_slots`
-/// gives, each loading as its new name, `capacity` or `daemon.set_capacity`. The repo
-/// gate's reader: the repo's own files and examples must give none; gone once the old
-/// names are errors.
-pub fn writes_lane_slots(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Warning
-        && (diagnostic.message == crate::parser::SLOTS_STAGED
-            || stdlib::STAGED.iter().any(|(ns, old, new)| {
-                diagnostic.message == format!("{ns}.{old} is now {ns}.{new}")
-            }))
-}
-
 mod settings;
 
 pub(crate) use settings::{find_kind, FoundKind};
@@ -4037,19 +4025,6 @@ impl<'a> Checker<'a> {
                     if ns != "env" || member.name == "vars" =>
                 {
                     return match stdlib::lookup(Some(ns), &member.name) {
-                        // A staged old spelling: it calls the function it was renamed to.
-                        Some(f) if f.name != member.name => {
-                            let name = self.text(sc.file, root.span);
-                            self.push(
-                                sc.file,
-                                Diagnostic::warning(
-                                    callee.span,
-                                    format!("{ns}.{} is now {ns}.{}", member.name, f.name),
-                                )
-                                .hint(format!("write {name}.{}", f.name)),
-                            );
-                            Callee::Std(f)
-                        }
                         Some(f) => Callee::Std(f),
                         None => {
                             let name = self.text(sc.file, root.span);

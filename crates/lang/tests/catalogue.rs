@@ -466,6 +466,11 @@ fn cases() -> Vec<Case> {
             "go :: proc(n: int) {\n  fail \"失敗 ✗ #{n} tests\"\n}\n",
         ),
         main_case(
+            "parser/queue_slots_is_renamed",
+            "slots is now capacity",
+            "// ビルド: the build host's lane — two at once ✓\nheavy :: queue { slots 2 }\n",
+        ),
+        main_case(
             "parser/else_without_if",
             "`else` without `if`",
             "go :: proc() {\n  else {\n  }\n}\n",
@@ -1554,6 +1559,11 @@ fn cases() -> Vec<Case> {
             "import \"core:fs\"\ngo :: proc() {\n  notes, err := fs.read(\"/srv/メモ — notes ✓.md\")\n}\n",
         ),
         main_case(
+            "check/set_slots_is_renamed",
+            "daemon.set_slots is now daemon.set_capacity",
+            "import \"core:daemon\"\nheavy :: queue { capacity 3 }\n\n// 夜間: let one run through\nopen_up :: proc() {\n  daemon.set_slots(heavy, 1)\n}\n",
+        ),
+        main_case(
             "check/std_function_not_a_value",
             "fs.read_file is a function",
             "import \"core:fs\"\ngo :: proc() {\n  read := fs.read_file\n}\n",
@@ -2020,16 +2030,6 @@ fn cases() -> Vec<Case> {
             "heavy :: queue {\n  capacity 0\n}\n",
         ),
         main_case(
-            "warn/queue_slots_is_renamed",
-            "slots is now capacity",
-            "// ビルド: the build host's lane — two at once ✓\nheavy :: queue { slots 2 }\n",
-        ),
-        main_case(
-            "warn/set_slots_is_renamed",
-            "daemon.set_slots is now daemon.set_capacity",
-            "import \"core:daemon\"\nheavy :: queue { capacity 3 }\n\n// 夜間: let one run through\nopen_up :: proc() {\n  daemon.set_slots(heavy, 1)\n}\n",
-        ),
-        main_case(
             "warn/unresolved_skill",
             "is not bundled or provided",
             "import \"vendor:claude\"\nreviewer :: agent(claude) {\n  skills \"review-日本\"\n}\n",
@@ -2165,7 +2165,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 305;
+const SITES: usize = 304;
 
 #[test]
 fn the_catalogue_covers_every_site() {

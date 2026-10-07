@@ -1828,27 +1828,23 @@ fn repo_package_files() -> Vec<PathBuf> {
     files
 }
 
-/// The staging warnings `input` loads with: a std name used without its import or a
-/// retired spelling of one (lang-v2 §3.4), or a lane's size written the old way, a queue's
-/// `slots N` or a call of `daemon.set_slots` (§11.1, §11.3), each rendered and named by `at`.
+/// The staging warnings `input` loads with (lang-v2 §3.4): a std name used without its
+/// import, or a retired spelling of one, each rendered and named by `at`.
 fn staged_in_process(at: &str, input: &fence::Input, plugins: &fence::Plugins) -> Vec<String> {
     fence::check(input, plugins)
         .iter()
-        .filter(|found| {
-            afkd_lang::needs_std_import(&found.diagnostic)
-                || afkd_lang::writes_lane_slots(&found.diagnostic)
-        })
+        .filter(|found| afkd_lang::needs_std_import(&found.diagnostic))
         .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
         .collect()
 }
 
 #[test]
 fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
-    // The repo writes the std imports it uses (lang-v2 §3.4) and a lane's size as its
-    // `capacity` (§11.1, §11.3): no fence of a snippet page and no package file it ships
-    // or tests with loads with a staging warning, so nothing a reader copies teaches the
-    // spelling the staging is retiring. A package file is checked alone, since its imports
-    // are its own; errors are other tests' business, as an invalid fixture fails on purpose.
+    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
+    // and no package file it ships or tests with loads with a staging warning, so nothing a
+    // reader copies teaches the spelling the staging is retiring. A package file is checked
+    // alone, since its imports are its own; errors are other tests' business, as an invalid
+    // fixture fails on purpose.
     let plugins = in_process_plugins();
     let mut staged = Vec::new();
     for (page, doc, _) in SNIPPET_PAGES {
@@ -1880,8 +1876,7 @@ fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
     }
     assert!(
         staged.is_empty(),
-        "{} staging warning(s): add the std import each names, or write capacity / \
-         daemon.set_capacity:\n\n{}",
+        "{} staging warning(s): add the std import each names:\n\n{}",
         staged.len(),
         staged.join("\n")
     );

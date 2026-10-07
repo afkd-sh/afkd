@@ -498,8 +498,8 @@ fn a_jitter_range_written_with_to_is_refused() {
 
 #[test]
 fn a_queue_written_with_slots_is_refused_not_rewritten() {
-    // Staged (lang-v2 §11.1): `slots N` loads as `capacity N` with a warning, and `afkd fmt`
-    // leaves the file as written rather than rename the key behind the author's back.
+    // `slots N` is an error naming `capacity` (lang-v2 §11.1), and `afkd fmt` leaves the
+    // file as written rather than rename the key behind the author's back.
     let src = "// 共有 lane ✓\nheavy :: queue {\n  slots 2 // two at once\n}\n";
     let Err(FormatError::Syntax(diagnostics)) = format(src) else {
         panic!("a queue's `slots` formats");
@@ -507,7 +507,7 @@ fn a_queue_written_with_slots_is_refused_not_rewritten() {
     let [diagnostic] = diagnostics.as_slice() else {
         panic!("one diagnostic, not {diagnostics:?}");
     };
-    assert_eq!(diagnostic.severity, Severity::Warning);
+    assert_eq!(diagnostic.severity, Severity::Error);
     assert_eq!(diagnostic.message, "slots is now capacity");
     assert_eq!(&src[diagnostic.span.start..diagnostic.span.end], "slots");
     assert_eq!(
