@@ -788,16 +788,6 @@ daemon.afkd:3:6: error: package shared is not a value
 X :: shared
      ^^^^^^
   hint: name one of its members, as in shared.<name>
-== resolve/env_not_set ==
-daemon.afkd:2:6: error: environment variable HOME_DIR is not set
-X :: env.HOME_DIR
-     ^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or read it with env.get("HOME_DIR") ?? "…"
-daemon.afkd:2:6: warning: env.HOME_DIR is now env.get("HOME_DIR")
-X :: env.HOME_DIR
-     ^^^^^^^^^^^^
-  hint: write env.get("HOME_DIR")
-  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
 == resolve/field_declared_twice ==
 daemon.afkd:1:31: error: field "url" is declared twice
 Repo :: struct { url: string, url: string }
@@ -1358,8 +1348,8 @@ daemon.afkd:3:8: error: env[…] is now env.get(…)
   h := env["HOOK_#{repo}"] ?? ""
        ^^^^^^^^^^^^^^^^^^^
   hint: write env.get("HOOK_#{repo}")
-== check/env_field_staged ==
-daemon.afkd:2:6: warning: env.HOME is now env.get("HOME")
+== check/env_field ==
+daemon.afkd:2:6: error: env.HOME is now env.get("HOME")
 X :: env.HOME ?? "/root"
      ^^^^^^^^
   hint: write env.get("HOME")
@@ -1860,19 +1850,9 @@ top.afkd:1:10: error: the left side of ?? is never nil
 password 5 ?? "x"
          ^
   hint: ?? gives a fallback for a T? value (env.get(name), a map read m[k], a T? local or call)
-== top/env_field_staged ==
-top.afkd:1:10: warning: env.AFKD_PASSWORD is now env.get("AFKD_PASSWORD")
+== top/env_field ==
+top.afkd:1:10: error: env.AFKD_PASSWORD is now env.get("AFKD_PASSWORD")
 password env.AFKD_PASSWORD ?? "x"
-         ^^^^^^^^^^^^^^^^^
-  hint: write env.get("AFKD_PASSWORD")
-  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
-== top/env_not_set ==
-top.afkd:2:10: error: environment variable AFKD_PASSWORD is not set
-password env.AFKD_PASSWORD
-         ^^^^^^^^^^^^^^^^^
-  hint: set it in the daemon's environment, or read it with env.get("AFKD_PASSWORD") ?? "…"
-top.afkd:2:10: warning: env.AFKD_PASSWORD is now env.get("AFKD_PASSWORD")
-password env.AFKD_PASSWORD
          ^^^^^^^^^^^^^^^^^
   hint: write env.get("AFKD_PASSWORD")
   note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset

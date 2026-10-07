@@ -34,10 +34,7 @@
 //!   reuse a visible local, parameter or loop variable, a top-level name of the package,
 //!   or a name imported in the file.
 //! - **`env.get(name)` is read when it is evaluated** (§14.6), and is `nil` when unset;
-//!   it and `env.vars(…)` are functions, not reads. The staged `env.NAME` is read
-//!   wherever it is written, code included, so an unset one is an error there too unless
-//!   it is the direct left side of `??`, which then gives its fallback; the checker warns
-//!   on it.
+//!   it and `env.vars(…)` are functions, not reads. `env.NAME` is the checker's error.
 //! - **There is no `run` namespace** (§14.7). Run data is a run slot's first parameter,
 //!   so `run` is a name like any other, and an unbound one is an unknown name whose hint
 //!   says where run data comes from: a slot's parameter in code, and nowhere in a setting
@@ -151,8 +148,8 @@ const SHADOW_HINT: &str =
 pub struct ResolveOptions<'a> {
     /// The installed plugins, the list [`LoadOptions`](crate::LoadOptions) had.
     pub installed: &'a [InstalledPlugin],
-    /// The daemon's environment, which `env.get(name)` reads in a constant or a setting,
-    /// and the staged `env.NAME` wherever it is written (§14.6).
+    /// The daemon's environment, which `env.get(name)` reads in a constant or a setting
+    /// (§14.6).
     pub env: &'a dyn Fn(&str) -> Option<String>,
 }
 
@@ -453,19 +450,11 @@ struct Pos {
     /// A schema could take a bare enum word here, so an unresolved bare name is not
     /// an error.
     enum_word: bool,
-    /// The direct left side of `??`, so an unset `env.NAME` is not an error.
-    absent_ok: bool,
 }
 
-const VALUE: Pos = Pos {
-    enum_word: false,
-    absent_ok: false,
-};
+const VALUE: Pos = Pos { enum_word: false };
 
-const ENUM: Pos = Pos {
-    enum_word: true,
-    ..VALUE
-};
+const ENUM: Pos = Pos { enum_word: true };
 
 pub(crate) struct Resolver<'p, 'o> {
     pub(crate) program: &'p Program,
@@ -1252,31 +1241,6 @@ impl<'p> Resolver<'p, '_> {
         );
     }
 
-    /// Reads variable `name` from the daemon's environment. `Some(None)` is an unset
-    /// variable where `absent_ok` allows one; `None` is one reported.
-    pub(crate) fn read_env(
-        &mut self,
-        file: FileId,
-        span: Span,
-        name: &str,
-        absent_ok: bool,
-    ) -> Option<Option<String>> {
-        if let Some(value) = (self.opts.env)(name) {
-            return Some(Some(value));
-        }
-        if absent_ok {
-            return Some(None);
-        }
-        let hint = format!(
-            "set it in the daemon's environment, or read it with env.get(\"{name}\") ?? \"…\""
-        );
-        self.push(
-            file,
-            Diagnostic::error(span, format!("environment variable {name} is not set")).hint(hint),
-        );
-        None
-    }
-
     // --- Step 4: the code walk (§3.5, §7.2, §7.3) -------------------------------------
 
     fn walk_all(&mut self) {
@@ -2025,29 +1989,13 @@ impl<'p> Resolver<'p, '_> {
                     self.walk_expr(w, &field.value, VALUE);
                 }
             }
-            ExprKind::Paren(inner) => self.walk_expr(
-                w,
-                inner,
-                Pos {
-                    absent_ok: pos.absent_ok,
-                    ..VALUE
-                },
-            ),
+            ExprKind::Paren(inner) => self.walk_expr(w, inner, VALUE),
             ExprKind::Unary { operand, .. } => self.walk_expr(w, operand, VALUE),
-            ExprKind::Binary { op, lhs, rhs, .. } => {
-                let coalesce = *op == ast::BinaryOp::Coalesce;
-                let lhs_pos = Pos {
-                    absent_ok: coalesce,
-                    ..VALUE
-                };
-                let rhs_pos = Pos {
-                    absent_ok: coalesce && pos.absent_ok,
-                    ..VALUE
-                };
-                self.walk_expr(w, lhs, lhs_pos);
-                self.walk_expr(w, rhs, rhs_pos);
+            ExprKind::Binary { lhs, rhs, .. } => {
+                self.walk_expr(w, lhs, VALUE);
+                self.walk_expr(w, rhs, VALUE);
             }
-            ExprKind::Field { .. } => self.walk_chain(w, expr, pos),
+            ExprKind::Field { .. } => self.walk_chain(w, expr),
             ExprKind::Index { base, index } => {
                 if let ExprKind::Name(name) = &base.kind {
                     if let Some(target @ (Target::Package(_) | Target::Plugin)) =
@@ -2203,7 +2151,7 @@ impl<'p> Resolver<'p, '_> {
     /// A field chain, `a.b.c`: its root is resolved, and the member a package must have
     /// is checked. A std namespace's, a plugin's and a value's members are the type
     /// checker's.
-    fn walk_chain(&mut self, w: &mut Walk<'p>, expr: &'p Expr, pos: Pos) {
+    fn walk_chain(&mut self, w: &mut Walk<'p>, expr: &'p Expr) {
         let (root, members) = flatten(expr);
         let ExprKind::Name(name) = &root.kind else {
             self.walk_expr(w, root, VALUE);
@@ -2225,23 +2173,11 @@ impl<'p> Resolver<'p, '_> {
             self.unbound(w, root.span, name, called);
             return;
         };
-        match target {
-            Target::Package(pkg) => {
-                let key = member_key(member);
-                if !self.tables[pkg].contains_key(key.as_str()) {
-                    self.unknown_member(w.file, member_span(member), pkg, &key);
-                }
+        if let Target::Package(pkg) = target {
+            let key = member_key(member);
+            if !self.tables[pkg].contains_key(key.as_str()) {
+                self.unknown_member(w.file, member_span(member), pkg, &key);
             }
-            Target::Std("env") => {
-                let Member::Name(var) = member else { return };
-                // `env.get` and `env.vars` are functions, which the checker types.
-                if stdlib::lookup(Some("env"), &var.name).is_none() {
-                    let span = Span::new(root.span.start, var.span.end);
-                    let absent_ok = pos.absent_ok && members.len() == 1;
-                    self.read_env(w.file, span, &var.name, absent_ok);
-                }
-            }
-            _ => {}
         }
     }
 

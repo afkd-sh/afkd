@@ -11,9 +11,8 @@
 //!
 //! Decisions the spec leaves to the checker:
 //! - **Load-time values** for value checks are literals, negated literals, interpolated
-//!   strings, constants, `pkg.NAME`, `env.get(…)`, the staged `env.NAME`, and a `??`
-//!   whose left side is known. Anything else is unknown, and its value checks are
-//!   skipped.
+//!   strings, constants, `pkg.NAME`, `env.get(…)`, and a `??` whose left side is known.
+//!   Anything else is unknown, and its value checks are skipped.
 //! - **An agent used by a service** is one named anywhere in code the service's slots
 //!   reach. `session per_claim` on it under a service whose trigger claims nothing is an
 //!   error at the word, once.
@@ -1078,8 +1077,8 @@ impl<'a> Checker<'a> {
     // --- Values -------------------------------------------------------------------------
 
     /// `expr`'s value, when known at load: literals, negated literals, interpolated
-    /// strings, constants, `pkg.NAME`, `env.get(…)`, `nil` when it is unset, the staged
-    /// `env.NAME`, and a `??` whose left side is known.
+    /// strings, constants, `pkg.NAME`, `env.get(…)`, `nil` when it is unset, and a `??`
+    /// whose left side is known.
     pub(super) fn load_value(&self, sc: &Scope<'a>, expr: &Expr) -> Option<Value> {
         let expr = super::strip_parens(expr);
         Some(match &expr.kind {
@@ -1155,7 +1154,6 @@ impl<'a> Checker<'a> {
                     return None;
                 };
                 match self.lookup(sc.file, name, root.span)? {
-                    Target::Std("env") => Value::Str((self.opts.env)(&member_key(member))?),
                     Target::Package(pkg) => {
                         let names = &self.resolved.packages.get(pkg)?.names;
                         names.get(&member_key(member))?.value.clone()?

@@ -90,8 +90,8 @@
 //!   narrows.
 //! - **A map key read is a `V?`**, except along a literal key path off a constant
 //!   ([`Expr::literal_path_root`]), whose keys the IR builder reads at load.
-//!   `env.get(name)` is a `string?` (§14.6). `env.NAME` is staged: it stays a `string`,
-//!   `??` takes it on its left, since an unset one is not an error there, and it warns.
+//!   `env.get(name)` is a `string?` (§14.6). `env.NAME` is an error whose hint writes
+//!   `env.get("NAME")`, typed so nothing else is reported of it.
 //! - **`sh` duplicating a std function** (§14.1) is judged on a string literal whose
 //!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
 //!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$`
@@ -108,7 +108,7 @@ use crate::ast::{
 };
 use crate::collection::{self, StdType};
 use crate::consts::Value;
-use crate::diag::{Diagnostic, LabelKind, Severity, Span};
+use crate::diag::{Diagnostic, Severity, Span};
 use crate::ir;
 use crate::lexer::{self, is_identifier, Keyword, TokenKind};
 use crate::package::{FileDiagnostic, FileId, InstalledPlugin, PluginShape, Program};
@@ -275,9 +275,6 @@ struct Checker<'a> {
     typing: HashSet<DeclKey>,
     /// Each proc's signature, once built.
     sigs: HashMap<DeclKey, Rc<Signature>>,
-    /// `env.NAME` reads, and `??`s whose right side is one, that may be unset at load,
-    /// so `??` takes them on its left though they are a plain `string` (§5.7, §14.6).
-    unset_ok: HashSet<(FileId, usize, usize)>,
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
@@ -548,17 +545,11 @@ struct Head {
     ty: Type,
     /// How many members it took.
     used: usize,
-    /// `env.NAME`, which may be unset at load.
-    unset: bool,
 }
 
 impl Head {
     fn value(ty: Type, used: usize) -> Self {
-        Self {
-            ty,
-            used,
-            unset: false,
-        }
+        Self { ty, used }
     }
 
     /// Nothing more to type: reported, or not typeable here.
@@ -585,7 +576,6 @@ impl<'a> Checker<'a> {
             consts: HashMap::new(),
             typing: HashSet::new(),
             sigs: HashMap::new(),
-            unset_ok: HashSet::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -2974,7 +2964,7 @@ impl<'a> Checker<'a> {
                 sc.narrowed.truncate(before);
                 Type::Bool
             }
-            Coalesce => self.coalesce(sc, expr, lhs, rhs, expected),
+            Coalesce => self.coalesce(sc, lhs, rhs, expected),
             Add | Sub | Mul | Div => {
                 let (l, r) = self.operands(sc, lhs, rhs, expected);
                 let ty = match (op, &l, &r) {
@@ -3206,21 +3196,18 @@ impl<'a> Checker<'a> {
         (l, r)
     }
 
-    /// `left ?? right` (§6.4): the left side is a `T?`, or an `env.NAME` that may be
-    /// unset at load, and the right side gives the `T` when it is `nil`. The result is
-    /// a `T`, or a `T?` when the right side is one too, so `a ?? b ?? c` chains.
+    /// `left ?? right` (§6.4): the left side is a `T?`, and the right side gives the `T`
+    /// when it is `nil`. The result is a `T`, or a `T?` when the right side is one too,
+    /// so `a ?? b ?? c` chains.
     fn coalesce(
         &mut self,
         sc: &mut Scope<'a>,
-        expr: &'a Expr,
         lhs: &'a Expr,
         rhs: &'a Expr,
         expected: Option<&Type>,
     ) -> Type {
         let l = self.expr(sc, lhs, None, VALUE);
-        if !matches!(l, Type::Optional(_) | Type::Unknown)
-            && !self.is_unset_ok(sc, strip_parens(lhs))
-        {
+        if !matches!(l, Type::Optional(_) | Type::Unknown) {
             self.push(
                 sc.file,
                 Diagnostic::error(lhs.span, "the left side of ?? is never nil")
@@ -3228,7 +3215,7 @@ impl<'a> Checker<'a> {
             );
         }
         let base = l.non_nil().clone();
-        let ty = if is_nil(rhs) {
+        if is_nil(rhs) {
             // `x ?? nil` is `x`: the fallback is a `T`.
             self.expect(sc, rhs, &base, VALUE, Why::Plain);
             base
@@ -3241,23 +3228,16 @@ impl<'a> Checker<'a> {
             if !r.fits(&maybe) {
                 self.mismatch(sc, rhs, &base, &r, Why::Plain);
             }
-            if r.fits(&base) {
+            if r == Type::Unknown {
+                // A fallback already reported may be nil or not, so a `??` after it is
+                // not judged either.
+                Type::Unknown
+            } else if r.fits(&base) {
                 base
             } else {
                 maybe
             }
-        };
-        // `a ?? env.B ?? c` reads `(a ?? env.B) ?? c`: unset when `env.B` may be.
-        if self.is_unset_ok(sc, strip_parens(rhs)) {
-            self.unset_ok
-                .insert((sc.file, expr.span.start, expr.span.end));
         }
-        ty
-    }
-
-    fn is_unset_ok(&self, sc: &Scope<'a>, expr: &Expr) -> bool {
-        self.unset_ok
-            .contains(&(sc.file, expr.span.start, expr.span.end))
     }
 
     /// `left == nil` or `left != nil`, either way round (§6.3): the other side must be a
@@ -3477,10 +3457,6 @@ impl<'a> Checker<'a> {
         let slot_call = std::mem::take(&mut self.slot_call);
         let (root, members) = flatten(expr);
         let head = self.chain_head(sc, root, &members);
-        if head.unset && head.used == members.len() {
-            self.unset_ok
-                .insert((sc.file, expr.span.start, expr.span.end));
-        }
         let constant = Self::constant_path(sc, root);
         // The bare local the first member is read off, for a nil check's hint.
         let local = match &root.kind {
@@ -3580,12 +3556,8 @@ impl<'a> Checker<'a> {
             Target::Std("env") if !matches!(member, Member::Name(m) if stdlib::lookup(Some("env"), &m.name).is_some()) => {
                 match member {
                     Member::Name(var) => {
-                        self.push(sc.file, env_field_staged(through(member), name, &var.name));
-                        Head {
-                            ty: Type::String,
-                            used: 1,
-                            unset: true,
-                        }
+                        self.push(sc.file, env_field(through(member), name, &var.name));
+                        Head::done(all)
                     }
                     Member::Copy { span, .. } => {
                         let key = member_key(member);
@@ -5003,28 +4975,12 @@ pub(crate) fn mismatch_hint(
     })
 }
 
-/// What the staging warning on an `env.NAME` read notes, and [`reads_env_by_field`] looks
-/// for.
-const ENV_FIELD_NOTE: &str =
-    "env.get(name) reads a variable when it is evaluated, and is nil when it is unset";
-
-/// The staging warning on `env.NAME`, read at `span` through `env`, the name the file
-/// binds `core:env` as (§14.6). The read still loads as it did: a `string`, read at
-/// load, that `??` takes when it is unset.
-pub(crate) fn env_field_staged(span: Span, env: &str, var: &str) -> Diagnostic {
-    Diagnostic::warning(span, format!("{env}.{var} is now {env}.get(\"{var}\")"))
+/// The error on `env.NAME`, read at `span` through `env`, the name the file binds
+/// `core:env` as (§14.6). The note says why the rewrite may need a `??`.
+pub(crate) fn env_field(span: Span, env: &str, var: &str) -> Diagnostic {
+    Diagnostic::error(span, format!("{env}.{var} is now {env}.get(\"{var}\")"))
         .hint(format!("write {env}.get(\"{var}\")"))
-        .note(ENV_FIELD_NOTE)
-}
-
-/// Whether `diagnostic` is the staging warning on an `env.NAME` read. The repo's own
-/// files and examples must give none.
-pub fn reads_env_by_field(diagnostic: &Diagnostic) -> bool {
-    diagnostic.severity == Severity::Warning
-        && diagnostic
-            .labels
-            .iter()
-            .any(|l| l.kind == LabelKind::Note && l.message == ENV_FIELD_NOTE)
+        .note("env.get(name) reads a variable when it is evaluated, and is nil when it is unset")
 }
 
 /// The hint for a `T?`, written `shown`, used where a `T` is needed (§5.7). Only a bare
@@ -5131,7 +5087,7 @@ fn bind_locals<'a>(head: &'a ForHead, types: Vec<Type>, branch: usize) -> Vec<Lo
         .collect()
 }
 
-pub(crate) fn strip_parens(mut expr: &Expr) -> &Expr {
+fn strip_parens(mut expr: &Expr) -> &Expr {
     while let ExprKind::Paren(inner) = &expr.kind {
         expr = inner;
     }

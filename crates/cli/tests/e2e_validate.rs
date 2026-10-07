@@ -1228,27 +1228,31 @@ fn an_empty_environment_variable_validates() {
 }
 
 #[test]
-fn env_name_validates_with_a_warning_and_env_index_does_not() {
-    // `env.NAME` is staged: it loads as it did and warns with the read it is now.
-    let set = [("AFKD_E2E_STAGED", "/srv/ステージ ✓")];
-    let staged = dir_with_config(&main(&service(
-        "staged",
+fn env_name_and_env_index_are_load_errors() {
+    // `env.NAME` is gone, set or not: one error at each read, its hint the read it is now.
+    let set = [("AFKD_E2E_FIELD", "/srv/フィールド ✓")];
+    let field = dir_with_config(&main(&service(
+        "field",
         "manual",
-        "  work_dir env.AFKD_E2E_STAGED",
-        "    $ echo \"#{env.AFKD_E2E_STAGED}\"\n",
+        "  work_dir env.AFKD_E2E_FIELD",
+        "    $ echo \"#{env.AFKD_E2E_FIELD}\"\n",
     )));
-    let out = run_subcommand_with_env(staged.path(), "validate", &set);
+    let out = run_subcommand_with_env(field.path(), "validate", &set);
     let (stdout, stderr) = (
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr),
     );
-    assert_eq!(out.status.code(), Some(0), "{stdout}{stderr}");
-    let warning = "warning: env.AFKD_E2E_STAGED is now env.get(\"AFKD_E2E_STAGED\")";
-    assert_eq!(stderr.matches(warning).count(), 2, "{stderr}");
-    assert!(
-        stderr.contains("hint: write env.get(\"AFKD_E2E_STAGED\")"),
+    assert_eq!(out.status.code(), Some(1), "{stdout}{stderr}");
+    let error = "error: env.AFKD_E2E_FIELD is now env.get(\"AFKD_E2E_FIELD\")";
+    assert_eq!(stderr.matches(error).count(), 2, "{stderr}");
+    assert_eq!(
+        stderr
+            .matches("hint: write env.get(\"AFKD_E2E_FIELD\")")
+            .count(),
+        2,
         "{stderr}"
     );
+    assert!(!stderr.contains("is not set"), "{stderr}");
 
     // `env[…]` is gone, its hint the same name as `env.get(…)`.
     let index = dir_with_config(&main(&service(

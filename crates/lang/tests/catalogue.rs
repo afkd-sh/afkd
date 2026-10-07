@@ -947,11 +947,6 @@ fn cases() -> Vec<Case> {
             ],
         ),
         main_case(
-            "resolve/env_not_set",
-            "environment variable HOME_DIR is not set",
-            "import \"core:env\"\nX :: env.HOME_DIR\n",
-        ),
-        main_case(
             "resolve/field_declared_twice",
             "field \"url\" is declared twice",
             "Repo :: struct { url: string, url: string }\n",
@@ -1503,9 +1498,8 @@ fn cases() -> Vec<Case> {
             "env[…] is now env.get(…)",
             "import \"core:env\"\nhook :: proc(repo: string) {\n  h := env[\"HOOK_#{repo}\"] ?? \"\"\n  $ echo #{h}\n}\n",
         ),
-        // The staged `env.NAME`; the next release makes it an error.
         main_case(
-            "check/env_field_staged",
+            "check/env_field",
             "env.HOME is now env.get(\"HOME\")",
             "import \"core:env\"\nX :: env.HOME ?? \"/root\"\n",
         ),
@@ -2029,16 +2023,10 @@ fn cases() -> Vec<Case> {
             "the left side of ?? is never nil",
             "password 5 ?? \"x\"\n",
         ),
-        // The staged `env.NAME`; the next release makes it an error.
         top_case(
-            "top/env_field_staged",
+            "top/env_field",
             "env.AFKD_PASSWORD is now env.get(\"AFKD_PASSWORD\")",
             "password env.AFKD_PASSWORD ?? \"x\"\n",
-        ),
-        top_case(
-            "top/env_not_set",
-            "environment variable AFKD_PASSWORD is not set",
-            "endpoint \"orion:8788\"\npassword env.AFKD_PASSWORD\n",
         ),
         top_case(
             "top/not_a_literal",
@@ -2187,7 +2175,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 307;
+const SITES: usize = 305;
 
 #[test]
 fn the_catalogue_covers_every_site() {

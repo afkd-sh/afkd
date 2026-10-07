@@ -616,6 +616,86 @@ apps/keys.afkd:8:12: error: expected string, found int
 }
 
 #[test]
+fn env_name_is_now_env_get() {
+    // `env.NAME` is an error at every site, whose hint writes `env.get("NAME")` under the
+    // name the file binds `core:env` as. The read has no type, so nothing after it is
+    // reported again: not unset, not never nil, not a cascade; and set or not, the
+    // diagnostics are the same.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/reads.afkd",
+            r##"import "core"; import "core:env"; import "core:schedule"
+
+HOME_DIR :: env.HOME
+CARGO    :: "#{env.HOME}/.cargo/ — 日本 ✓"
+FALLBACK :: env.HOME ?? "/root"
+CHAINED  :: env.get("A") ?? env.B ?? "x"
+
+work :: service(manual) {
+  work_dir env.HOME
+  on_run(run: core.Run) {
+    h := env.HOME
+    LOCAL :: env.HOME
+    $ echo #{h} #{LOCAL} #{HOME_DIR} #{CARGO} #{FALLBACK} #{CHAINED}
+  }
+}
+"##,
+        ),
+        (
+            "apps/aliased.afkd",
+            r##"import "core:env" as e
+
+TOKEN :: e.GH_TOKEN ?? "none"
+"##,
+        ),
+    ]);
+    let expected = r##"apps/aliased.afkd:3:10: error: e.GH_TOKEN is now e.get("GH_TOKEN")
+TOKEN :: e.GH_TOKEN ?? "none"
+         ^^^^^^^^^^
+  hint: write e.get("GH_TOKEN")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+apps/reads.afkd:3:13: error: env.HOME is now env.get("HOME")
+HOME_DIR :: env.HOME
+            ^^^^^^^^
+  hint: write env.get("HOME")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+apps/reads.afkd:4:16: error: env.HOME is now env.get("HOME")
+CARGO    :: "#{env.HOME}/.cargo/ — 日本 ✓"
+               ^^^^^^^^
+  hint: write env.get("HOME")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+apps/reads.afkd:5:13: error: env.HOME is now env.get("HOME")
+FALLBACK :: env.HOME ?? "/root"
+            ^^^^^^^^
+  hint: write env.get("HOME")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+apps/reads.afkd:6:29: error: env.B is now env.get("B")
+CHAINED  :: env.get("A") ?? env.B ?? "x"
+                            ^^^^^
+  hint: write env.get("B")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+apps/reads.afkd:9:12: error: env.HOME is now env.get("HOME")
+  work_dir env.HOME
+           ^^^^^^^^
+  hint: write env.get("HOME")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+apps/reads.afkd:11:10: error: env.HOME is now env.get("HOME")
+    h := env.HOME
+         ^^^^^^^^
+  hint: write env.get("HOME")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+apps/reads.afkd:12:14: error: env.HOME is now env.get("HOME")
+    LOCAL :: env.HOME
+             ^^^^^^^^
+  hint: write env.get("HOME")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+"##;
+    assert_typecheck(dir.path(), &[], &[], expected);
+    assert_typecheck(dir.path(), &[], &[("HOME", "/home/ユーザー ✓")], expected);
+}
+
+#[test]
 fn env_get_is_an_optional_string_at_every_site() {
     // A read may be unset, so it is a `string?` wherever it is written: a `string` asks
     // for a fallback or a nil check, and the name it reads is a string.

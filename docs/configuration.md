@@ -2283,9 +2283,8 @@ A variable is never required at load: a config that needs one gives it a default
 dollar sign, while `work_dir "#{HOME}/repo"`, with `HOME :: env.get("HOME") ?? "/root"`, is
 the path you meant.
 
-`env.NAME` and `env[name]` are the old spellings: `env[…]` is an error, and `env.NAME`
-still loads, read at load as it was, with a warning whose hint writes `env.get("NAME")`.
-A later release makes it an error.
+`env.NAME` and `env[name]` are the old spellings, and both are errors whose hint writes
+the `env.get(…)` they are now.
 
 ### `time`
 

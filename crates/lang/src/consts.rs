@@ -11,7 +11,7 @@
 //!   the constant fail without a message here, so one mistake is not reported twice.
 //!   Failures of the value itself are reported: overflow, division by zero, a missing
 //!   literal key of a constant map (`SITES.shop`, `SITES["shop"]`), a list index out of
-//!   range, an unset staged `env.NAME` that is not the left side of `??`.
+//!   range.
 //! - **Every other missing value is `nil`** (§5.7): a key read through a computed key or
 //!   off a value that is not a constant (`SITES[name]`, `(SITES).shop`), and an unset
 //!   variable read with `env.get(name)`, the one call a constant makes (§14.6). The
@@ -482,9 +482,9 @@ impl<'p> Resolver<'p, '_> {
         self.eval_nil_ok(cx, expr, false)
     }
 
-    /// Evaluates `expr`, the direct left side of `??` (§6.4) when `nil_ok`: there an
-    /// unset `env.NAME` is `nil` rather than an error, and so is a missing literal key,
-    /// whose `??` the checker reports as never nil.
+    /// Evaluates `expr`, the direct left side of `??` (§6.4) when `nil_ok`: there a
+    /// missing literal key is `nil` rather than an error, whose `??` the checker reports
+    /// as never nil.
     fn eval_nil_ok(&mut self, cx: Cx, expr: &'p Expr, nil_ok: bool) -> Option<Value> {
         match &expr.kind {
             ExprKind::Paren(inner) => self.eval_nil_ok(cx, inner, nil_ok),
@@ -751,8 +751,7 @@ impl<'p> Resolver<'p, '_> {
         let Value::Str(var) = self.eval(cx, &arg.value)? else {
             return None;
         };
-        let value = self.read_env(cx.file, arg.value.span, &var, true)?;
-        Some(value.map_or(Value::Nil, Value::Str))
+        Some((self.opts.env)(&var).map_or(Value::Nil, Value::Str))
     }
 
     /// Reports `what`, at `span`, as not known at load.
@@ -828,8 +827,7 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// A field chain, `a.b.c` (§6.5): a package's member, the staged `env.NAME`, or a
-    /// constant map's key.
+    /// A field chain, `a.b.c` (§6.5): a package's member or a constant map's key.
     fn eval_chain(&mut self, cx: Cx, expr: &'p Expr, nil_ok: bool) -> Option<Value> {
         let (root, members) = flatten(expr);
         let member = members[0].0;
@@ -856,15 +854,8 @@ impl<'p> Resolver<'p, '_> {
                 // `env.get` and `env.vars` are functions, not load-time values.
                 Some(Target::Std("env")) if !matches!(member, Member::Name(m) if stdlib::lookup(Some("env"), &m.name).is_some()) =>
                 {
-                    let Member::Name(var) = member else {
-                        return None;
-                    };
-                    let nil_ok = nil_ok && members.len() == 1;
-                    match self.read_env(cx.file, through(member), &var.name, nil_ok) {
-                        Some(Some(value)) => (Value::Str(value), 1),
-                        Some(None) => return Some(Value::Nil),
-                        None => return None,
-                    }
+                    // `env.NAME` is the checker's to report (§14.6).
+                    return None;
                 }
                 Some(Target::Std(ns)) => {
                     let key = member_key(member);

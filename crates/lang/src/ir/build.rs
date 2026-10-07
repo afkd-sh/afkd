@@ -194,7 +194,7 @@ impl Cx<'_> {
 /// How an expression is used, for the case that depends on it.
 #[derive(Clone, Copy, Default)]
 struct Pos {
-    /// The direct left side of `??`, where an unset `env.NAME` is `nil`.
+    /// The direct left side of `??`, where a missing literal key is `nil`.
     nil_ok: bool,
 }
 
@@ -674,7 +674,7 @@ impl<'a> Builder<'a> {
     }
 
     /// `expr`'s value at load, the direct left side of `??` (§6.4) when `nil_ok`, where
-    /// an unset `env.NAME` is `nil`. `None` for a fault, which is reported.
+    /// a missing literal key is `nil`. `None` for a fault, which is reported.
     fn fold_nil_ok(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Option<Value> {
         let file = cx.file;
         let value = match &expr.kind {
@@ -917,14 +917,6 @@ impl<'a> Builder<'a> {
     /// The daemon's variable `name`, when set (§14.6).
     fn env(&self, name: &str) -> Option<String> {
         (self.opts.env)(name)
-    }
-
-    fn unset_env(&mut self, file: FileId, span: Span, name: &str) {
-        self.fault(
-            file,
-            span,
-            format!("environment variable {name} is not set"),
-        );
     }
 
     // --- Code (§7) ----------------------------------------------------------------------
@@ -1276,9 +1268,9 @@ impl<'a> Builder<'a> {
         self.resolved.files[&file].plugins[name].install.clone()
     }
 
-    /// A field chain, `a.b.c` (§6.5): its static part, a package's member, the staged
-    /// `env.NAME` or a plugin's member, then each field of the value, folded while the
-    /// chain is a literal key path off a constant.
+    /// A field chain, `a.b.c` (§6.5): its static part, a package's member or a plugin's
+    /// member, then each field of the value, folded while the chain is a literal key path
+    /// off a constant.
     fn chain(&mut self, cx: &mut Cx<'_>, expr: &ast::Expr, nil_ok: bool) -> Expr {
         let (root, members) = flatten(expr);
         let (file, span) = (cx.file, expr.span);
@@ -1297,17 +1289,6 @@ impl<'a> Builder<'a> {
                         }
                         Some(declared) => (self.declared(file, span, declared), 1),
                         None => (self.not_a_value(file, span), members.len()),
-                    }
-                }
-                Some(Target::Std("env")) => {
-                    let var = member_key(first);
-                    match self.env(&var) {
-                        Some(value) => (Expr::Value(Value::Str(value)), 1),
-                        None if nil_ok && members.len() == 1 => (Expr::Value(Value::Nil), 1),
-                        None => {
-                            self.unset_env(file, span, &var);
-                            (Expr::Value(poisoned()), members.len())
-                        }
                     }
                 }
                 Some(Target::Plugin) => {

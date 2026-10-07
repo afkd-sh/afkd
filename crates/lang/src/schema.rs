@@ -44,7 +44,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::ast::{self, Block, Body, Expr, ExprKind, Member, Setting, SettingValue, StrPart};
-use crate::check::{env_field_staged, mismatch_hint, strip_parens, NEVER_NIL_HINT};
+use crate::check::{env_field, mismatch_hint, NEVER_NIL_HINT};
 use crate::consts::Value;
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::float::Float;
@@ -1479,8 +1479,7 @@ pub(crate) fn check_file(
 
 const FILE_VALUE: &str = "a settings file value is a literal or env.get(…)";
 
-/// [`SettingsCx`] for a settings-only file: no names, no code, `env.get(…)` read at load,
-/// as is the staged `env.NAME`.
+/// [`SettingsCx`] for a settings-only file: no names, no code, `env.get(…)` read at load.
 struct FileCx<'f> {
     file: &'f SettingsFile,
     env: &'f dyn Fn(&str) -> Option<String>,
@@ -1488,8 +1487,8 @@ struct FileCx<'f> {
 }
 
 impl FileCx<'_> {
-    /// The staged `env.NAME`'s variable name, if `expr` is that: `env.get` and `env.vars`
-    /// are functions.
+    /// The variable name of `env.NAME`, an error now (§14.6), if `expr` is that: `env.get`
+    /// and `env.vars` are functions.
     fn env_name(expr: &Expr) -> Option<&str> {
         let ExprKind::Field { base, member } = &expr.kind else {
             return None;
@@ -1538,7 +1537,7 @@ impl FileCx<'_> {
         (self.env)(name)
     }
 
-    fn typed(&mut self, expr: &Expr, expected: Option<&Type>, absent_ok: bool) -> Type {
+    fn typed(&mut self, expr: &Expr, expected: Option<&Type>) -> Type {
         match &expr.kind {
             ExprKind::Int(_) => Type::Int,
             ExprKind::Float(_) => Type::Float,
@@ -1547,7 +1546,7 @@ impl FileCx<'_> {
             ExprKind::Str(lit) => {
                 for part in &lit.parts {
                     if let StrPart::Interp(inner) = part {
-                        let ty = self.typed(inner, None, false);
+                        let ty = self.typed(inner, None);
                         if !ty.interpolates() {
                             self.diags.push(
                                 Diagnostic::error(
@@ -1561,7 +1560,7 @@ impl FileCx<'_> {
                 }
                 Type::String
             }
-            ExprKind::Paren(inner) => self.typed(inner, expected, absent_ok),
+            ExprKind::Paren(inner) => self.typed(inner, expected),
             ExprKind::Unary {
                 op: crate::ast::UnaryOp::Neg,
                 operand,
@@ -1570,7 +1569,7 @@ impl FileCx<'_> {
                 ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Duration { .. }
             ) =>
             {
-                self.typed(operand, None, false)
+                self.typed(operand, None)
             }
             ExprKind::List(items) => {
                 let item = match expected {
@@ -1582,7 +1581,7 @@ impl FileCx<'_> {
                 // holding it is reported instead.
                 let mut common: Option<Type> = None;
                 for value in items {
-                    let ty = self.typed(value, item.as_ref(), false);
+                    let ty = self.typed(value, item.as_ref());
                     common = Some(match common {
                         None => ty,
                         Some(c) => c.join(&ty).unwrap_or(c),
@@ -1601,7 +1600,7 @@ impl FileCx<'_> {
                 };
                 let mut common: Option<Type> = None;
                 for entry in entries {
-                    let ty = self.typed(&entry.value, item.as_ref(), false);
+                    let ty = self.typed(&entry.value, item.as_ref());
                     common = Some(match common {
                         None => ty,
                         Some(c) => c.join(&ty).unwrap_or(c),
@@ -1616,7 +1615,7 @@ impl FileCx<'_> {
             // A variable's value is a string, `nil` when it is unset (§14.6).
             ExprKind::Call { .. } if Self::env_get(expr).is_some() => {
                 let name = Self::env_get(expr).expect("an env.get call");
-                let ty = self.typed(name, Some(&Type::String), false);
+                let ty = self.typed(name, Some(&Type::String));
                 if !ty.fits(&Type::String) {
                     let shown = &self.file.source.text()[name.span.start..name.span.end];
                     let hint = mismatch_hint(shown, name, &Type::String, &ty);
@@ -1624,26 +1623,27 @@ impl FileCx<'_> {
                 }
                 Type::optional(Type::String)
             }
-            // `left ?? right` (§6.4): the left side is a `string?`, or a staged `env.NAME`
-            // that may be unset, and the right side the string it falls back to, or a
-            // `string?` that chains on to another `??`.
+            // `left ?? right` (§6.4): the left side is a `string?`, and the right side the
+            // string it falls back to, or a `string?` that chains on to another `??`.
             ExprKind::Binary {
                 op: crate::ast::BinaryOp::Coalesce,
                 lhs,
                 rhs,
                 ..
             } => {
-                let left = self.typed(lhs, None, true);
-                let never_nil = Self::env_name(strip_parens(lhs)).is_none()
-                    && !matches!(left, Type::Optional(_) | Type::Unknown);
-                if never_nil {
+                let left = self.typed(lhs, None);
+                if !matches!(left, Type::Optional(_) | Type::Unknown) {
                     self.diags.push(
                         Diagnostic::error(lhs.span, "the left side of ?? is never nil")
                             .hint(NEVER_NIL_HINT),
                     );
                 }
-                let ty = self.typed(rhs, Some(&Type::String), absent_ok);
-                if ty.fits(&Type::String) {
+                let ty = self.typed(rhs, Some(&Type::String));
+                if ty == Type::Unknown {
+                    // A fallback already reported may be nil or not, so a `??` after it
+                    // is not judged either.
+                    Type::Unknown
+                } else if ty.fits(&Type::String) {
                     Type::String
                 } else if ty.fits(&Type::optional(Type::String)) {
                     ty
@@ -1655,21 +1655,8 @@ impl FileCx<'_> {
             }
             ExprKind::Field { .. } if Self::env_name(expr).is_some() => {
                 let name = Self::env_name(expr).unwrap_or_default();
-                let set = absent_ok || self.read(name).is_some();
-                if !set {
-                    let message = format!("environment variable {name} is not set");
-                    let hint = format!(
-                        "set it in the daemon's environment, or read it with env.get(\"{name}\") ?? \"…\""
-                    );
-                    self.diags
-                        .push(Diagnostic::error(expr.span, message).hint(hint));
-                }
-                self.diags.push(env_field_staged(expr.span, "env", name));
-                if set {
-                    Type::String
-                } else {
-                    Type::Unknown
-                }
+                self.diags.push(env_field(expr.span, "env", name));
+                Type::Unknown
             }
             ExprKind::Error => Type::Unknown,
             _ => {
@@ -1734,17 +1721,10 @@ impl FileCx<'_> {
                 lhs,
                 rhs,
                 ..
-            } => {
-                let left = match Self::env_name(strip_parens(lhs)) {
-                    Some(name) => self.read(name).map_or(Value::Nil, Value::Str),
-                    None => self.evaluate(lhs)?,
-                };
-                match left {
-                    Value::Nil => self.evaluate(rhs)?,
-                    left => left,
-                }
-            }
-            ExprKind::Field { .. } => Value::Str(self.read(Self::env_name(expr)?)?),
+            } => match self.evaluate(lhs)? {
+                Value::Nil => self.evaluate(rhs)?,
+                left => left,
+            },
             _ => return None,
         })
     }
@@ -1837,7 +1817,7 @@ impl FileCx<'_> {
 
 impl<'a> SettingsCx<'a> for FileCx<'a> {
     fn ty(&mut self, expr: &'a Expr, expected: Option<&Type>) -> Type {
-        self.typed(expr, expected, false)
+        self.typed(expr, expected)
     }
 
     fn value(&mut self, expr: &'a Expr) -> Option<Value> {
@@ -1889,12 +1869,12 @@ impl<'a> SettingsCx<'a> for FileCx<'a> {
         match value {
             SettingValue::Expr(expr) => {
                 if !matches!(expr.kind, ExprKind::Name(_)) {
-                    self.typed(expr, None, false);
+                    self.typed(expr, None);
                 }
             }
             SettingValue::Jitter { lo, hi, .. } => {
-                self.typed(lo, None, false);
-                self.typed(hi, None, false);
+                self.typed(lo, None);
+                self.typed(hi, None);
             }
             SettingValue::Block(_) | SettingValue::Slot(_) => {}
             SettingValue::Body(body) => {

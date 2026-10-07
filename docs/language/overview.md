@@ -1430,7 +1430,7 @@ Full rules: [`git`](../lang-v2.md#145-git), [withables](../lang-v2.md#152-withab
 
 ### Env overlays
 
-`with env.vars({ NAME: value })` sets variables for every command and agent in the block, and when overlays nest the inner value wins. The service's `env` setting does the same for every slot. Commands read the variables as `$NAME`, while `env.NAME` in the language still reads only the daemon's own environment.
+`with env.vars({ NAME: value })` sets variables for every command and agent in the block, and when overlays nest the inner value wins. The service's `env` setting does the same for every slot. Commands read the variables as `$NAME`, while `env.get(…)` in the language still reads only the daemon's own environment.
 
 ```afkd
 import "core"

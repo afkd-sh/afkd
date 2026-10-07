@@ -1205,6 +1205,38 @@ color env.get(3) ?? "ansi"
 }
 
 #[test]
+fn top_env_name_is_now_env_get() {
+    // `env.NAME` is an error in a settings file too, one per read whether the variable is
+    // set or not, and nothing after it is reported again: not unset, not never nil.
+    let src = "password env.AFKD_PASSWORD\nendpoint env.get(\"AFKD_HOST\") ?? env.AFKD_ENDPOINT ?? \"orion:8788\"\n";
+    let expected = r#"top.afkd:1:10: error: env.AFKD_PASSWORD is now env.get("AFKD_PASSWORD")
+password env.AFKD_PASSWORD
+         ^^^^^^^^^^^^^^^^^
+  hint: write env.get("AFKD_PASSWORD")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+top.afkd:2:34: error: env.AFKD_ENDPOINT is now env.get("AFKD_ENDPOINT")
+endpoint env.get("AFKD_HOST") ?? env.AFKD_ENDPOINT ?? "orion:8788"
+                                 ^^^^^^^^^^^^^^^^^
+  hint: write env.get("AFKD_ENDPOINT")
+  note: env.get(name) reads a variable when it is evaluated, and is nil when it is unset
+"#;
+    for vars in [
+        &[][..],
+        &[
+            ("AFKD_PASSWORD", "s3cret — 日本 ✓"),
+            ("AFKD_ENDPOINT", "orion:8788"),
+        ][..],
+    ] {
+        assert_text(&top(src, vars), expected);
+        assert_eq!(
+            top_read(src, vars).err().as_deref(),
+            Some(expected),
+            "{vars:?}"
+        );
+    }
+}
+
+#[test]
 fn an_error_outside_color_drops_the_whole_file() {
     // A fault anywhere else is the whole file's, and every diagnostic comes back — the
     // colour fault beside it too, so nothing is hidden.

@@ -1760,8 +1760,8 @@ strconv.parse_float(s: string) -> float?           s as a float, or nil when it 
   it a default with `??` or checks it. It never sees a service's `env` or an `env.vars`
   overlay, which are for child processes. A `$VAR` in a string is the shell's:
   `work_dir "$HOME/repo"` keeps the dollar sign, `work_dir "#{HOME}/repo"`, with
-  `HOME :: env.get("HOME") ?? "/root"`, is the path you meant. `env[…]` is an error, and
-  `env.NAME` still loads with a warning whose hint writes `env.get("NAME")`.
+  `HOME :: env.get("HOME") ?? "/root"`, is the path you meant. `env[…]` and `env.NAME`
+  are errors whose hint writes `env.get(…)`.
 - **`time.sleep`** waits, from `import "core:time"`. There is no prelude `sleep(…)`: a
   bare `sleep(30s)` is an error whose hint writes `time.sleep(30s)`.
 - **`strconv.parse_int`** and **`strconv.parse_float`** turn text into a number, from
