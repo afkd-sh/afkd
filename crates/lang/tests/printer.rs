@@ -495,6 +495,63 @@ brownout :: service(interval) {
 }
 
 #[test]
+fn proc_types_print_in_every_position_and_redundant_parentheses_drop() {
+    // `?` binds to the nearest type, so only an optional proc that returns something
+    // keeps its parentheses (§5.1), even one returning an optional, `(proc() -> bool?)?`;
+    // every other pair changes nothing and is dropped.
+    assert_format_keeps_values(
+        r#"Steps :: struct {
+  run: proc(dir: string) -> bool,
+  hooks: list[(proc(name: string))],
+}
+
+make :: proc() -> proc(x: int) -> bool {
+  return lint
+}
+
+pair :: proc() -> (string, proc(dir: string) -> bool) {
+  return "テスト", lint
+}
+
+maybe :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: (proc())?, e: proc() -> (bool)?, g: (proc() -> bool?)?) -> (proc() -> bool)? {
+  x: (int) = 1
+  names: list[(string)] = [ "日本 🦀" ]
+  by_key: map[proc() -> (int, string)] = { }
+  f: proc(x: int) -> proc() -> bool = make
+  return nil
+}
+"#,
+        r#"Steps :: struct {
+  run: proc(dir: string) -> bool,
+  hooks: list[proc(name: string)],
+}
+
+make :: proc() -> proc(x: int) -> bool {
+  return lint
+}
+
+pair :: proc() -> (string, proc(dir: string) -> bool) {
+  return "テスト", lint
+}
+
+maybe :: proc(
+  a: (proc() -> bool)?,
+  b: proc() -> bool?,
+  c: proc()?,
+  e: proc() -> bool?,
+  g: (proc() -> bool?)?,
+) -> (proc() -> bool)? {
+  x: int = 1
+  names: list[string] = [ "日本 🦀" ]
+  by_key: map[proc() -> (int, string)] = { }
+  f: proc(x: int) -> proc() -> bool = make
+  return nil
+}
+"#,
+    );
+}
+
+#[test]
 fn a_jitter_range_written_with_to_is_refused() {
     // The old spelling is an error on the range itself, whose hint writes it the new way.
     let src = "import \"core:schedule\"\n\nbrownout :: service(interval) {\n  every 4m to 7m\n}\n";

@@ -197,6 +197,21 @@ fn nil_is_a_literal_and_the_optional_mark_binds_like_coalesce() {
 }
 
 #[test]
+fn proc_paints_as_structure_in_every_type_position() {
+    // A proc type goes wherever a type goes (§5.1): `proc` is structure in each, as it
+    // is in a declaration, and the arrow binds as it does there.
+    let src = "Check :: struct { run: proc(dir: string) -> bool }\n\nretry :: proc(step: proc(d: string) -> bool, hooks: list[(proc() -> bool)?]) -> proc() {\n  f: proc(x: int) = noop // 日本\n}\n";
+    for nth in 0..6 {
+        assert_eq!(role_of(src, "proc", nth), Role::Structure, "proc #{nth}");
+    }
+    for nth in 0..4 {
+        assert_eq!(role_of(src, "->", nth), Role::Structure, "-> #{nth}");
+    }
+    assert_eq!(role_of(src, "bool", 0), role_of(src, "string", 0));
+    assert_tiles(src);
+}
+
+#[test]
 fn time_is_a_namespace_only_before_a_dot() {
     // `time` is a common field and local name, so like `daemon` it paints as the std
     // package only when a `.` follows it.

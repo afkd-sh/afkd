@@ -36,8 +36,8 @@
 //!   `for r in repos {` and `if r == Repo{ path: p } {` need no parentheses.
 //! - **Schemas and instances (§5.11).** `Name :: schema { … }` declares a schema, its
 //!   fields read as a struct's are, each with an optional `= default`, and a field
-//!   typed `proc(params) -> T` a code slot. `proc(…)` is read anywhere a type is, but
-//!   reported anywhere but as the whole type of a schema's field. After `name ::`, a
+//!   whose whole type is `proc(params) -> T` a code slot, never optional, so
+//!   `(proc() -> T)?` there is reported as `proc()?` is. After `name ::`, a
 //!   name or dotted name and a `{` on its line that does not open a struct literal by
 //!   the rule above declare an instance, `staging :: Target { host "x" }`, its braces a
 //!   settings body: so `Target{ host: "x" }` stays a literal, for the checker to report,
@@ -58,6 +58,12 @@
 //!   A `?` after a type makes it optional (`T?`); a second one, or `??` right after a
 //!   type, is one error and the type still reads as `T?`. A `?` anywhere else is
 //!   reported with the `??` and `T?` it may have meant.
+//! - **Proc types (§5.1, §8.1)** go wherever a type goes. A return arrow after one
+//!   belongs to it, so `proc() -> proc(x: int) -> bool` returns a proc, and `?` binds to
+//!   the nearest type: `proc() -> bool?` returns a `bool?`, and an optional proc that
+//!   returns something is written `(proc() -> bool)?`. A type in parentheses is the type
+//!   itself, so `-> (T)?` returns a `T?`; a `?` after a list of several return types is
+//!   one error, its marks eaten, so nothing reads it as an optional proc.
 //! - **Comparisons never chain (§6.1).** `a < b < c` is one error spanning the chain;
 //!   the chain still folds left so nothing cascades. Every other level associates
 //!   left to right, `??` included.
@@ -207,6 +213,26 @@ enum Follows {
     Else,
     /// Another language's `elif` or `elsif`, already reported, standing for `else if`.
     Elif,
+}
+
+/// What a `proc(…)` type is read as.
+#[derive(Clone, Copy)]
+enum ProcTypeAt {
+    /// A type like any other (§5.1): a proc value's.
+    Type,
+    /// A schema field's whole type: a code slot's signature (§5.11).
+    Slot,
+}
+
+/// Whose return types are read, which decides how a `?` after several is met.
+#[derive(Clone, Copy)]
+enum RetsAt {
+    /// A proc declaration's.
+    Decl,
+    /// A proc type's, starting at its `proc`.
+    Type(usize),
+    /// A schema slot's, which reports any `?` after it itself.
+    Slot,
 }
 
 /// The bracketed, comma-separated lists, which share the §2.6 comma rules.
@@ -982,7 +1008,7 @@ impl<'s> Parser<'s> {
             return Err(self.expected("`(` and the parameters"));
         };
         let params = self.comma_list(open, Noun::Params, Self::param);
-        let rets = self.rets(name)?;
+        let rets = self.rets(Some(name), RetsAt::Decl)?;
         let body = self.block()?;
         Ok(Proc {
             params,
@@ -992,20 +1018,75 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// The return types after a proc's or a slot type's parameters, of the one named
-    /// `owner`: `-> T`, `-> (A, B)`, or none.
-    fn rets(&mut self, owner: &str) -> PResult<Vec<Type>> {
-        Ok(if self.eat(&TokenKind::Arrow).is_none() {
-            Vec::new()
-        } else if let Some(open) = self.eat(&TokenKind::LParen) {
-            if self.at(&TokenKind::RParen) {
-                let hint = "name the types it returns, or drop `-> ()` to return nothing";
-                return Err(self.expected_hint("a return type", hint.to_string()));
+    /// The return types after the parameters of a proc, a proc type or a slot type, of
+    /// the one named `owner`, at `at`: `-> T`, `-> (A, B)`, or none. One type in
+    /// parentheses is that type, so `-> (T)?` returns a `T?`; a `?` after several is
+    /// reported, every mark eaten, except in a slot field, whose own rule reports it.
+    fn rets(&mut self, owner: Option<&str>, at: RetsAt) -> PResult<Vec<Type>> {
+        if self.eat(&TokenKind::Arrow).is_none() {
+            return Ok(Vec::new());
+        }
+        let start = self.peek().span.start;
+        let Some(open) = self.eat(&TokenKind::LParen) else {
+            return Ok(vec![self.ty(owner)?]);
+        };
+        if self.at(&TokenKind::RParen) {
+            let hint = "name the types it returns, or drop `-> ()` to return nothing";
+            return Err(self.expected_hint("a return type", hint.to_string()));
+        }
+        let rets = self.comma_list(open, Noun::Returns, |p| p.ty(owner));
+        Ok(match <[Type; 1]>::try_from(rets) {
+            Ok([one]) => vec![self.optional_suffix(start, one)],
+            Err(rets) => {
+                if !matches!(at, RetsAt::Slot) && self.at_optional_mark() {
+                    self.optional_return_list(at, &rets);
+                }
+                rets
             }
-            self.comma_list(open, Noun::Returns, |p| p.ty(Some(owner)))
-        } else {
-            vec![self.ty(Some(owner))?]
         })
+    }
+
+    /// Whether a `?` or `??` is next.
+    fn at_optional_mark(&self) -> bool {
+        matches!(
+            self.peek_kind(),
+            TokenKind::Question | TokenKind::QuestionQuestion
+        )
+    }
+
+    /// Reports the `?` after a parenthesized list of several return types `rets`, at
+    /// `at`: several values are not one optional type. Every mark is eaten, so the
+    /// type that holds the list reads no `?` either.
+    fn optional_return_list(&mut self, at: RetsAt, rets: &[Type]) {
+        let mark = self.bump().span;
+        while self.at_optional_mark() {
+            self.bump();
+        }
+        let optional: Vec<String> = rets
+            .iter()
+            .map(|ty| {
+                let text = &self.src[ty.span.start..ty.span.end];
+                match text.ends_with('?') {
+                    true => text.to_string(),
+                    false => format!("{text}?"),
+                }
+            })
+            .collect();
+        let values = format!("`-> ({})` for values that may be nil", optional.join(", "));
+        let hint = match at {
+            RetsAt::Type(start) => {
+                let end = rets.last().map_or(mark.start, |ty| ty.span.end);
+                let close = self.src[end..mark.start]
+                    .find(')')
+                    .map_or(end, |i| end + i + 1);
+                let proc = &self.src[start..close];
+                format!("write `({proc})?` for a proc that may be nil, or {values}")
+            }
+            RetsAt::Decl | RetsAt::Slot => format!("write {values}"),
+        };
+        self.diags.push(
+            Diagnostic::error(mark, "several return values are not optional together").hint(hint),
+        );
     }
 
     /// `[~] name: T`, `[~] name := default` or `[~] name: T = default` (§8.1).
@@ -1156,16 +1237,20 @@ impl<'s> Parser<'s> {
         }
         self.expect(&TokenKind::Colon, "`:` and the field's type")?;
         let ty = if self.at_kw(Keyword::Proc) {
-            let ty = self.proc_type(&name.name)?;
+            let ty = self.proc_type(Some(&name.name), ProcTypeAt::Slot)?;
             if let Some(mark) = self.eat(&TokenKind::Question) {
-                self.diags.push(
-                    Diagnostic::error(mark, "a slot field is never optional")
-                        .hint("a slot that returns nothing may be left out of an instance already"),
-                );
+                self.optional_slot(mark);
             }
             ty
         } else {
-            self.ty(Some(&name.name))?
+            let ty = self.ty(Some(&name.name))?;
+            // `(proc() -> T)?`: a proc value field would be a slot filled by name.
+            if let TypeKind::Optional(inner) = &ty.kind {
+                if matches!(inner.kind, TypeKind::Proc(_)) {
+                    self.optional_slot(Span::new(ty.span.end - 1, ty.span.end));
+                }
+            }
+            ty
         };
         let mut default = match self.eat(&TokenKind::Eq) {
             Some(_) => Some(self.expr()?),
@@ -1195,23 +1280,41 @@ impl<'s> Parser<'s> {
         })
     }
 
-    /// `proc(name: T, …) -> R`, a schema slot's signature (§5.11), at `proc`, of the
-    /// field `owner`. A parameter without a type is reported, and read as untyped.
-    fn proc_type(&mut self, owner: &str) -> PResult<Type> {
+    /// Reports the `?` at `mark` that makes a schema's slot field optional.
+    fn optional_slot(&mut self, mark: Span) {
+        self.diags.push(
+            Diagnostic::error(mark, "a slot field is never optional")
+                .hint("a slot that returns nothing may be left out of an instance already"),
+        );
+    }
+
+    /// `proc(name: T, …) -> R` (§5.1, §8.1), at `proc`, of the parameter, field or proc
+    /// named `owner`, at `at`: a proc value's type, or a schema slot's signature as a
+    /// field's whole type (§5.11). A parameter without a type is reported, and read as
+    /// untyped.
+    fn proc_type(&mut self, owner: Option<&str>, at: ProcTypeAt) -> PResult<Type> {
         let start = self.bump().span.start;
-        let open = self.expect(&TokenKind::LParen, "`(` and the slot's parameters")?;
+        let (noun, expected) = match at {
+            ProcTypeAt::Type => ("proc type", "`(` and the proc type's parameters"),
+            ProcTypeAt::Slot => ("slot type", "`(` and the slot's parameters"),
+        };
+        let open = self.expect(&TokenKind::LParen, expected)?;
         let params = self.comma_list(open, Noun::Params, Self::slot_param);
         for param in params.iter().filter(|p| p.ty.is_none()) {
             let name = &param.name.name;
             self.diags.push(
                 Diagnostic::error(
                     param.span,
-                    format!("parameter `{name}` of a slot type needs a type"),
+                    format!("parameter `{name}` of a {noun} needs a type"),
                 )
                 .hint(format!("write `{name}: T`")),
             );
         }
-        let rets = self.rets(owner)?;
+        let rets_at = match at {
+            ProcTypeAt::Type => RetsAt::Type(start),
+            ProcTypeAt::Slot => RetsAt::Slot,
+        };
+        let rets = self.rets(owner, rets_at)?;
         Ok(Type {
             kind: TypeKind::Proc(Box::new(ProcType { params, rets })),
             span: self.since(start),
@@ -1311,16 +1414,13 @@ impl<'s> Parser<'s> {
             TokenKind::Ident(_) if self.nth(1) == &TokenKind::Dot => {
                 TypeKind::Named(self.qname("a type")?)
             }
-            TokenKind::Kw(Keyword::Proc) => {
-                let ty = self.proc_type(owner.unwrap_or("slot"))?;
-                self.diags.push(
-                    Diagnostic::error(ty.span, "`proc(…)` is a type only of a schema's field")
-                        .hint(
-                            "declare it as a schema field and fill it in an instance: \
-                             `Name :: schema { on_done: proc() }`",
-                        ),
-                );
-                TypeKind::Error
+            TokenKind::Kw(Keyword::Proc) => self.proc_type(owner, ProcTypeAt::Type)?.kind,
+            // A type in parentheses is the type itself (§5.1): `(proc() -> bool)?`.
+            TokenKind::LParen => {
+                self.bump();
+                let inner = self.ty(owner)?;
+                self.expect(&TokenKind::RParen, "`)`")?;
+                inner.kind
             }
             TokenKind::Ident(word) => {
                 let word = word.clone();
@@ -1360,11 +1460,18 @@ impl<'s> Parser<'s> {
             }
             _ => return Err(self.expected("a type")),
         };
-        let mut ty = Type {
+        let ty = Type {
             kind,
             span: self.since(start),
         };
-        if self.eat(&TokenKind::Question).is_some() {
+        Ok(self.optional_suffix(start, ty))
+    }
+
+    /// `ty`, which starts at `start`, with the `?` after it if there is one. A second
+    /// one, or `??`, is reported once, as is any mark after a parenthesized type that is
+    /// optional already, `(int?)?`.
+    fn optional_suffix(&mut self, start: usize, mut ty: Type) -> Type {
+        if !matches!(ty.kind, TypeKind::Optional(_)) && self.eat(&TokenKind::Question).is_some() {
             ty = Type {
                 kind: TypeKind::Optional(Box::new(ty)),
                 span: self.since(start),
@@ -1373,10 +1480,7 @@ impl<'s> Parser<'s> {
         // `T??` lexes as `T` then `??`; either way the extra mark is reported once, and
         // every mark is eaten and the type read as `T?`, so nothing cascades.
         let mut reported = false;
-        while matches!(
-            self.peek_kind(),
-            TokenKind::Question | TokenKind::QuestionQuestion
-        ) {
+        while self.at_optional_mark() {
             let mark = self.bump().span;
             let inner = match ty.kind {
                 TypeKind::Optional(inner) => *inner,
@@ -1396,7 +1500,7 @@ impl<'s> Parser<'s> {
                 span: self.since(start),
             };
         }
-        Ok(ty)
+        ty
     }
 
     /// `for binds in expr` or `for binds in lo..<hi`.

@@ -15,7 +15,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Types](#types): [built-in types](#built-in-types), [enums](#enums), [structs](#structs), [schemas](#schemas), [nil and optional types](#nil-and-optional-types), [handle types](#handle-types), [the core types](#the-core-types)
 2. **Control flow and procs**
    - [Control flow](#control-flow): [`if`](#if), [`for`](#for), [`break`](#break), [`return`](#return)
-   - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values)
+   - [Procs](#procs): [parameters](#parameters), [named arguments](#named-arguments), [return values](#return-values), [missing values](#missing-values), [procs as values](#procs-as-values)
    - [Failures](#failures): [`fail`](#fail), [used and unused failures](#used-and-unused-failures), [reading a file](#reading-a-file)
 3. **Shell, agents and scopes**
    - [Shell](#shell): [shell lines](#shell-lines), [quoted interpolation](#quoted-interpolation), [`sh`](#sh), [command results](#command-results)
@@ -922,6 +922,61 @@ page :: service(manual) {
 ```
 
 Full rules: [`??`](../lang-v2.md#64-), [nil](../lang-v2.md#57-nil).
+
+### Procs as values
+
+A proc's name is also a value, of a type written like its signature: `proc(dir: string) -> bool`. Pass one to another proc, keep it in a struct field or a list, and call it as you call any proc. Only the parameter types count, so `lint` fits wherever a `proc(dir: string) -> bool` goes, whatever the names. An optional `proc(name: string)?` is `nil` until you pass one, and is checked before it is called.
+
+```afkd
+import "core"
+import "core:schedule"
+
+Check :: struct {
+  name: string,
+  run: proc(dir: string) -> bool,
+}
+
+CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
+
+lint :: proc(dir: string) -> bool {
+  return sh("cargo clippy --manifest-path #{dir}/Cargo.toml").ok
+}
+
+run_tests :: proc(dir: string) -> bool {
+  return sh("cargo test --manifest-path #{dir}/Cargo.toml", timeout=20m).ok
+}
+
+retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
+  for _ in 0..<tries {
+    if step(dir) { return true }
+  }
+  return false
+}
+
+run_all :: proc(dir: string, on_fail: proc(name: string)? = nil) {
+  for c in CHECKS {
+    if !retry_with(c.run, dir) {
+      if on_fail != nil { on_fail(c.name) }
+      fail("#{c.name} failed")
+    }
+  }
+}
+
+page :: proc(name: string) {
+  $ ./page ops "#{name} stayed red"
+}
+
+release :: service(manual) {
+  on_run(run: core.Run) {
+    run_all("/srv/app", page)
+    $ ./ship
+  }
+}
+```
+
+A proc with a named-only parameter is not a value, and neither are `sh`, the standard library, plugin actions or agents: call those. Proc values never compare or interpolate. In the run tree, a call through a value shows the proc it ran.
+
+Full rules: [signature](../lang-v2.md#81-signature), [calling](../lang-v2.md#82-calling).
 
 ## Failures
 

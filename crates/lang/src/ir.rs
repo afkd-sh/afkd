@@ -422,7 +422,8 @@ pub enum ParallelBody {
 /// An expression, every name in it resolved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
-    /// A value known at load: a literal, a constant, or an `env.get(…)` read at load.
+    /// A value known at load: a literal, a constant, a proc by identity (§8.1), or an
+    /// `env.get(…)` read at load.
     /// [`Value::Nil`] is `nil`, written, or an unset variable read at load (§5.7).
     Value(Value),
     /// A local, parameter or loop variable.
@@ -540,7 +541,8 @@ pub enum Callee {
         /// The slot's name.
         slot: String,
     },
-    /// A value the checker could not type, called when the run reaches it.
+    /// A value of a proc type (§8.1), called through the proc it holds; or one the
+    /// checker could not type, called when the run reaches it.
     Value(Box<Expr>),
 }
 

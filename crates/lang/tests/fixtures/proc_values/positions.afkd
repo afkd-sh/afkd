@@ -1,0 +1,91 @@
+// A proc type in every position a type goes (lang-v2 §5.1, §8.1), each called once
+// from go with the position's name.
+
+Steps :: struct {
+  before: proc(dir: string),
+  checks: list[proc(dir: string) -> bool],
+}
+
+HOOKS :: { lint: lint, test: run_tests }
+
+lint :: proc(dir: string) -> bool {
+  $ echo lint #{dir}
+  return true
+}
+
+run_tests :: proc(dir: string) -> bool {
+  $ echo test #{dir}
+  return true
+}
+
+announce :: proc(dir: string) {
+  $ echo announce #{dir}
+}
+
+twice :: proc(step: proc(dir: string) -> bool, dir: string) -> bool {
+  return step(dir) && step(dir)
+}
+
+pick :: proc(fast: bool) -> proc(dir: string) -> bool {
+  if fast { return lint }
+  return run_tests
+}
+
+named :: proc() -> (string, proc(dir: string) -> bool) {
+  return "テスト 🦀", run_tests
+}
+
+maybe :: proc(on: bool) -> proc(dir: string)? {
+  if on { return announce }
+  return nil
+}
+
+go :: proc() {
+  // a parameter, and a return
+  _ = twice(lint, "parameter")
+  _ = pick(true)("return")
+  // a return beside another value
+  label, check := named()
+  _ = check(label)
+  // an annotated local, and an inferred one
+  f: proc(dir: string) -> bool = lint
+  _ = f("annotated local")
+  g := run_tests
+  _ = g("inferred local")
+  // a struct field, and a list item
+  steps := Steps{ before: announce, checks: [ lint, run_tests ] }
+  steps.before("struct field")
+  for each in steps.checks {
+    _ = each("list item")
+  }
+  // a map item, along a constant's literal path and through a key
+  _ = HOOKS.lint("map item")
+  m := HOOKS
+  key := "test"
+  t := m[key]
+  if t != nil {
+    _ = t("map key")
+  }
+  // a T?, narrowed before the call
+  later := maybe(true)
+  if later != nil {
+    later("optional")
+  }
+  never := maybe(false)
+  if never != nil {
+    never("never")
+  }
+}
+
+// A local proc as a value: passed, and held in a local constant.
+locals :: proc() {
+  helper :: proc(dir: string) -> bool {
+    $ echo helper #{dir}
+    return true
+  }
+  LOCAL_CHECKS :: [ helper ]
+  _ = twice(helper, "local proc")
+  for each in LOCAL_CHECKS {
+    _ = each("local constant")
+  }
+}

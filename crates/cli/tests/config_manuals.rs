@@ -286,7 +286,7 @@ const SNIPPET_PAGES: &[(&str, &str, usize)] = &[
     ("docs/plugins.md", PLUGINS_MD, 5),
     // One `afkd` fence per section of the tour, the package tree's two files among them;
     // the handle-types, sessions and tracker-plugin fences import the made-up `@acme/kanban`.
-    ("docs/language/overview.md", OVERVIEW_MD, 65),
+    ("docs/language/overview.md", OVERVIEW_MD, 66),
 ];
 
 /// The manifest of the companion the manuals' `companion` fences configure, the repo's own

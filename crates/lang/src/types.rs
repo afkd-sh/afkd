@@ -36,6 +36,11 @@
 //! - **Schemas are nominal** (§5.11). A schema's type is its declaration, by package and
 //!   name, printed bare; its values are its instances, fixed at load. Two never compare
 //!   and one never interpolates: an instance is a named configuration, not data.
+//! - **Procs are structural** (§8.1). A proc type is its parameter and return types, in
+//!   order: the parameter names it writes are kept for messages and never count, so
+//!   `proc(dir: string) -> bool` and `proc(d: string) -> bool` are one type. There is no
+//!   variance between proc types: two fit when each part fits the other's both ways. A
+//!   proc value never compares and never interpolates: it is code, not data.
 //! - **Optionals fit one way** (§5.7). A `T` fits a `T?`, and a `T?` a `U?` when `T`
 //!   fits `U`; a `T?` never fits a plain `T`. `T?` of a `T?` is the same `T?`
 //!   ([`Type::optional`]), so a `map[T?]`'s read is no `T??`. An optional neither orders
@@ -125,6 +130,8 @@ pub enum Type {
     Session(AgentKind),
     /// `core.Scope`: what a withable returns, for `with` only (§15).
     Scope,
+    /// `proc(name: T, …) -> R` (§8.1): what a named proc is as a value.
+    Proc(Arc<ProcSig>),
     /// Already reported, or not typeable here; fits everything.
     Unknown,
 }
@@ -142,8 +149,25 @@ impl Type {
             TypeKind::Map(item) => Type::Map(Box::new(Type::from_ast(item, named))),
             TypeKind::Optional(inner) => Type::optional(Type::from_ast(inner, named)),
             TypeKind::Named(name) => named(name),
-            // A schema slot's signature is no value's type; the checker reads it apart.
-            TypeKind::Proc(_) | TypeKind::Error => Type::Unknown,
+            TypeKind::Proc(sig) => Type::Proc(Arc::new(ProcSig {
+                params: sig
+                    .params
+                    .iter()
+                    .map(|param| {
+                        let ty = param
+                            .ty
+                            .as_ref()
+                            .map_or(Type::Unknown, |ty| Type::from_ast(ty, named));
+                        (param.name.name.clone(), ty)
+                    })
+                    .collect(),
+                rets: sig
+                    .rets
+                    .iter()
+                    .map(|ty| Type::from_ast(ty, named))
+                    .collect(),
+            })),
+            TypeKind::Error => Type::Unknown,
         }
     }
 
@@ -191,6 +215,7 @@ impl Type {
             (Type::Optional(actual), Type::Optional(expected)) => actual.fits(expected),
             (Type::Optional(_), _) => false,
             (actual, Type::Optional(expected)) => actual.fits(expected),
+            (Type::Proc(actual), Type::Proc(expected)) => actual.same(expected),
             (actual, expected) => actual == expected,
         }
     }
@@ -203,6 +228,7 @@ impl Type {
             (a, b) if a == b => a.clone(),
             (Type::List(a), Type::List(b)) => Type::List(Box::new(a.join(b)?)),
             (Type::Map(a), Type::Map(b)) => Type::Map(Box::new(a.join(b)?)),
+            (Type::Proc(a), Type::Proc(b)) if a.same(b) => self.clone(),
             (Type::Optional(_), _) | (_, Type::Optional(_)) => {
                 Type::optional(self.non_nil().join(other.non_nil())?)
             }
@@ -221,7 +247,8 @@ impl Type {
             | Type::Run
             | Type::Outcome
             | Type::WebhookRequest
-            | Type::Schema { .. } => false,
+            | Type::Schema { .. }
+            | Type::Proc(_) => false,
             Type::List(item) | Type::Map(item) | Type::Optional(item) => item.comparable(),
             _ => true,
         }
@@ -252,6 +279,70 @@ impl Type {
     /// Whether this is a string.
     pub fn is_string(&self) -> bool {
         matches!(self, Type::String)
+    }
+
+    /// Whether `?` after this type needs it in parentheses: a proc type that returns
+    /// something, whose `?` would bind to its last return type.
+    fn parenthesized(&self) -> bool {
+        matches!(self, Type::Proc(sig) if !sig.rets.is_empty())
+    }
+}
+
+/// A proc type's signature (§8.1): its parameters, named as written, and its return
+/// types. Two are equal when their types are; the names never count.
+#[derive(Debug, Clone)]
+pub struct ProcSig {
+    /// Each parameter's name, as the type writes it, and type.
+    pub params: Vec<(String, Type)>,
+    /// The return types: empty returns nothing; several for a multi-value return.
+    pub rets: Vec<Type>,
+}
+
+impl ProcSig {
+    /// Whether this and `other` are one proc type: as many parameters and returns, each
+    /// fitting the other's both ways, so there is no variance and an `Unknown` part,
+    /// already reported, adds no mismatch.
+    pub fn same(&self, other: &ProcSig) -> bool {
+        let same = |a: &Type, b: &Type| a.fits(b) && b.fits(a);
+        self.params.len() == other.params.len()
+            && self.rets.len() == other.rets.len()
+            && self
+                .params
+                .iter()
+                .zip(&other.params)
+                .all(|((_, a), (_, b))| same(a, b))
+            && self.rets.iter().zip(&other.rets).all(|(a, b)| same(a, b))
+    }
+}
+
+impl PartialEq for ProcSig {
+    fn eq(&self, other: &Self) -> bool {
+        self.params.len() == other.params.len()
+            && self
+                .params
+                .iter()
+                .zip(&other.params)
+                .all(|((_, a), (_, b))| a == b)
+            && self.rets == other.rets
+    }
+}
+
+impl Eq for ProcSig {}
+
+/// `proc(dir: string) -> bool`, `proc(a: int) -> (int, string)`, as the type is written.
+impl fmt::Display for ProcSig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let params: Vec<String> = self
+            .params
+            .iter()
+            .map(|(name, ty)| format!("{name}: {ty}"))
+            .collect();
+        write!(f, "proc({})", params.join(", "))?;
+        match self.rets.as_slice() {
+            [] => Ok(()),
+            [ret] => write!(f, " -> {ret}"),
+            rets => write!(f, " -> {}", show_types(rets)),
+        }
     }
 }
 
@@ -384,6 +475,9 @@ impl fmt::Display for Type {
             Type::Map(item) if **item == Type::Unknown => f.write_str("map"),
             Type::List(item) => write!(f, "list[{item}]"),
             Type::Map(item) => write!(f, "map[{item}]"),
+            // `?` binds to the nearest type, so a proc that returns something is
+            // parenthesized: `(proc() -> bool)?`, as `afkd fmt` prints it.
+            Type::Optional(inner) if inner.parenthesized() => write!(f, "({inner})?"),
             Type::Optional(inner) => write!(f, "{inner}?"),
             Type::Enum(ty) => match &ty.name {
                 Some((_, name)) => f.write_str(name),
@@ -406,6 +500,7 @@ impl fmt::Display for Type {
             Type::Reply(kind) => f.write_str(&kind.type_name("Reply")),
             Type::Session(kind) => f.write_str(&kind.type_name("Session")),
             Type::Scope => f.write_str("core.Scope"),
+            Type::Proc(sig) => write!(f, "{sig}"),
             // Never shown: a mismatch with it is never reported.
             Type::Unknown => f.write_str("unknown"),
         }
@@ -900,6 +995,78 @@ mod tests {
             builtin_field(&Type::ProcessResult, "code"),
             Some((Some(Type::Int), &PROCESS_RESULT_FIELDS[..]))
         );
+    }
+
+    fn proc_type(params: &[(&str, Type)], rets: Vec<Type>) -> Type {
+        Type::Proc(Arc::new(ProcSig {
+            params: params
+                .iter()
+                .map(|(n, t)| (n.to_string(), t.clone()))
+                .collect(),
+            rets,
+        }))
+    }
+
+    #[test]
+    fn proc_types_are_their_types_whatever_their_names() {
+        let by_a = proc_type(&[("a", Type::Int)], vec![Type::Bool]);
+        let by_b = proc_type(&[("b", Type::Int)], vec![Type::Bool]);
+        assert_eq!(by_a, by_b);
+        assert!(by_a.fits(&by_b) && by_b.fits(&by_a));
+        assert_eq!(by_a.join(&by_b), Some(by_a.clone()));
+        for other in [
+            proc_type(&[("a", Type::String)], vec![Type::Bool]),
+            proc_type(&[("a", Type::Int), ("b", Type::Int)], vec![Type::Bool]),
+            proc_type(&[("a", Type::Int)], vec![]),
+            proc_type(&[("a", Type::Int)], vec![Type::Bool, Type::Int]),
+            // No variance: an `int` parameter is no `int?` one, either way round.
+            proc_type(&[("a", Type::optional(Type::Int))], vec![Type::Bool]),
+            proc_type(&[("a", Type::Int)], vec![Type::optional(Type::Bool)]),
+        ] {
+            assert!(!by_a.fits(&other) && !other.fits(&by_a), "{other}");
+            assert_eq!(by_a.join(&other), None, "{other}");
+        }
+        // An already reported part adds no mismatch.
+        assert!(proc_type(&[("a", Type::Unknown)], vec![Type::Bool]).fits(&by_a));
+        assert!(by_a.fits(&Type::optional(by_b.clone())));
+        assert!(!Type::optional(by_a.clone()).fits(&by_b));
+        assert!(!by_a.comparable() && !by_a.interpolates() && !by_a.ordered());
+        assert!(!Type::optional(by_a.clone()).comparable());
+        assert!(!list(by_a.clone()).comparable());
+    }
+
+    #[test]
+    fn proc_types_display_as_fmt_prints_them() {
+        // One spelling of each shape, which `afkd fmt` keeps and the checker's messages
+        // write the same: `?` binds to the nearest type.
+        for written in [
+            "proc()",
+            "proc(dir: string) -> bool",
+            "proc(a: int, names: list[string]) -> (int, string)",
+            "proc() -> proc(x: int) -> bool",
+            "proc()?",
+            "proc() -> bool?",
+            "(proc() -> bool)?",
+            "proc() -> (proc() -> bool)?",
+            "list[(proc(dir: string) -> bool)?]",
+            "map[proc() -> (proc()?, duration)]",
+        ] {
+            let src = format!("p :: proc(t: {written}) {{ }}\n");
+            assert_eq!(
+                crate::format(&src).as_deref(),
+                Ok(src.as_str()),
+                "fmt keeps {written}"
+            );
+            let parsed = crate::parse(&src);
+            let ast::Item::Decl(decl) = &parsed.file.items[0] else {
+                panic!("a declaration");
+            };
+            let ast::DeclValue::Proc(proc) = &decl.value else {
+                panic!("a proc");
+            };
+            let ty = proc.params[0].ty.as_ref().expect("typed");
+            assert_eq!(Type::from_ast(ty, &|_| Type::Unknown).to_string(), written);
+        }
     }
 
     #[test]

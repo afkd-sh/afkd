@@ -34,6 +34,10 @@
 //!   (`staging::on_done`, `deploy.staging::on_done`). A call through an instance,
 //!   static or not, is a [`Callee::Slot`], which the run resolves by the instance it
 //!   reaches; a field read off an instance known at load is folded.
+//! - **A proc is a value** (§8.1), by identity: a local one by its hidden identity, which
+//!   a local constant holding it is given here. A call through a value of a proc type is
+//!   a [`Callee::Value`], told from a schema slot's call by the checker's
+//!   [`Checked::value_calls`], since the builder has no types.
 //! - **Every installed companion is an item** (§16.1), whether or not a file configures
 //!   it: installing one is what runs it, so one with no file is there with no settings.
 //! - **Local definitions are hoisted** (§4.4): a local agent, sandbox or proc is an
@@ -61,7 +65,7 @@ use crate::ast::{
     StrPart,
 };
 use crate::check::{find_kind, CheckOptions, Checked, FoundKind};
-use crate::consts::{self, apply_binary, apply_unary, OpFault, Value};
+use crate::consts::{self, apply_binary, apply_unary, OpFault, ProcRef, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::lexer::DurationUnit;
 use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
@@ -101,6 +105,7 @@ pub fn build<'p>(
         program,
         resolved,
         opts,
+        value_calls: &checked.value_calls,
         diags: Vec::new(),
         out: Program::default(),
         taken,
@@ -127,6 +132,8 @@ struct Builder<'a> {
     program: &'a package::Program,
     resolved: &'a Resolved<'a>,
     opts: &'a CheckOptions<'a>,
+    /// The callee of each call through a value of a proc type, by file and span.
+    value_calls: &'a HashSet<(FileId, Span)>,
     diags: Vec<FileDiagnostic>,
     out: Program,
     /// Every identity given out: the top level's, and each hoisted one's (§4.4).
@@ -216,6 +223,38 @@ fn enum_member(decl: &ast::Decl, member: &Member) -> Option<Expr> {
         .iter()
         .any(|m| m.name.name == key)
         .then_some(Expr::Value(Value::Str(key)))
+}
+
+/// `value`, a local constant's (§4.4), with each local proc it holds by place named by
+/// its hidden identity; `None` when one is not hoisted in `cx`, which the checker
+/// should have kept from happening.
+fn name_local_procs(cx: &Cx<'_>, value: Value) -> Option<Value> {
+    Some(match value {
+        Value::Proc(ProcRef::Local(_, at)) => {
+            let (_, identity) = cx.hoisted.iter().rev().find(|(start, _)| *start == at)?;
+            Value::Proc(ProcRef::Named(identity.clone()))
+        }
+        Value::List(items) => Value::List(
+            items
+                .into_iter()
+                .map(|item| name_local_procs(cx, item))
+                .collect::<Option<_>>()?,
+        ),
+        Value::Map(entries) => Value::Map(name_entries(cx, entries)?),
+        Value::Struct { name, fields } => Value::Struct {
+            name,
+            fields: name_entries(cx, fields)?,
+        },
+        value => value,
+    })
+}
+
+/// [`name_local_procs`] over a map's or a struct's entries.
+fn name_entries(cx: &Cx<'_>, entries: BTreeMap<String, Value>) -> Option<BTreeMap<String, Value>> {
+    entries
+        .into_iter()
+        .map(|(key, value)| Some((key, name_local_procs(cx, value)?)))
+        .collect()
 }
 
 impl<'a> Builder<'a> {
@@ -1199,7 +1238,7 @@ impl<'a> Builder<'a> {
     }
 
     /// What `declared`, read as the text at `span`, is as a value: a constant's or an
-    /// instance's value, or a definition by identity.
+    /// instance's value, or a definition or proc by identity.
     fn declared(&mut self, file: FileId, span: Span, declared: &Declared) -> Expr {
         match &declared.decl.value {
             DeclValue::Const(_) | DeclValue::Instance(_) => match &declared.value {
@@ -1214,13 +1253,7 @@ impl<'a> Builder<'a> {
                 identity: declared.identity.clone(),
             }),
             DeclValue::Proc(_) => {
-                let text = self.text(file, span);
-                self.fault(
-                    file,
-                    span,
-                    format!("proc \"{text}\" is not a value: call it"),
-                );
-                Expr::Value(poisoned())
+                Expr::Value(Value::Proc(ProcRef::Named(declared.identity.clone())))
             }
             DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
                 self.not_a_value(file, span)
@@ -1229,12 +1262,18 @@ impl<'a> Builder<'a> {
     }
 
     /// What local definition `local` (§4.4), read as the text at `span`, is as a value:
-    /// a constant's value, or a hoisted definition.
+    /// a constant's value, its local procs named, or a hoisted definition or proc.
     fn local(&mut self, cx: &Cx<'_>, span: Span, local: &LocalDef) -> Expr {
         let decl = local.decl;
         match &decl.value {
-            DeclValue::Const(_) => match &local.value {
-                Some(value) => Expr::Value(value.clone()),
+            DeclValue::Const(_) => match local.value.clone() {
+                Some(value) => match name_local_procs(cx, value) {
+                    Some(value) => Expr::Value(value),
+                    None => {
+                        self.not_known(cx.file, span);
+                        Expr::Value(poisoned())
+                    }
+                },
                 None => {
                     self.not_known(cx.file, span);
                     Expr::Value(poisoned())
@@ -1247,15 +1286,10 @@ impl<'a> Builder<'a> {
                 }),
                 None => self.not_a_value(cx.file, span),
             },
-            DeclValue::Proc(_) => {
-                let text = self.text(cx.file, span);
-                self.fault(
-                    cx.file,
-                    span,
-                    format!("proc \"{text}\" is not a value: call it"),
-                );
-                Expr::Value(poisoned())
-            }
+            DeclValue::Proc(_) => match cx.hoisted(decl) {
+                Some(identity) => Expr::Value(Value::Proc(ProcRef::Named(identity.to_string()))),
+                None => self.not_a_value(cx.file, span),
+            },
             DeclValue::Struct(_)
             | DeclValue::Enum(_)
             | DeclValue::Schema(_)
@@ -1435,6 +1469,9 @@ impl<'a> Builder<'a> {
 
     /// What a call calls, by the checker's rules (§6.6, §8.2, §14, §16.3).
     fn callee(&mut self, cx: &mut Cx<'_>, callee: &ast::Expr) -> Callee {
+        if self.value_calls.contains(&(cx.file, callee.span)) {
+            return Callee::Value(Box::new(self.expr(cx, callee, VALUE)));
+        }
         let (root, members) = flatten(callee);
         if let ExprKind::Name(name) = &root.kind {
             if cx.is_top(name) {
@@ -1443,7 +1480,7 @@ impl<'a> Builder<'a> {
                 }
             }
         }
-        // The checker admits a field called only when it is a schema's slot.
+        // The checker admits any other field called only when it is a schema's slot.
         if let ExprKind::Field {
             base,
             member: Member::Name(slot),
@@ -1504,6 +1541,66 @@ impl<'a> Builder<'a> {
                 })
             }
             _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::schema::PluginSchema;
+    use crate::{check, load, resolve, CheckOptions, LoadOptions, ResolveOptions, Schemas};
+
+    /// No plugin is installed.
+    struct NoPlugins;
+
+    impl Schemas for NoPlugins {
+        fn plugin(&self, _: &str) -> Option<&PluginSchema> {
+            None
+        }
+
+        fn has_skill(&self, _: &str) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn value_calls_are_exactly_the_value_callees() {
+        // The checker marks each call through a value of a proc type; the builder, which
+        // has no types, lowers exactly those to `Callee::Value`, and never one to a
+        // schema slot's call, which these programs have none of.
+        for src in [
+            include_str!("../../tests/fixtures/proc_values/checks.afkd"),
+            include_str!("../../tests/fixtures/proc_values/positions.afkd"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("daemon.afkd"), src).unwrap();
+            let program = load(
+                &dir.path().join("daemon.afkd"),
+                &LoadOptions { installed: &[] },
+            );
+            let env = |_: &str| None;
+            let resolved = resolve(
+                &program,
+                &ResolveOptions {
+                    installed: &[],
+                    env: &env,
+                },
+            );
+            let opts = CheckOptions {
+                installed: &[],
+                schemas: &NoPlugins,
+                env: &env,
+            };
+            let checked = check(&program, &resolved, &opts);
+            let built = super::build(&program, &resolved, &checked, &opts).expect("it builds");
+            // The IR keeps no spans, so its callees are counted through its debug form.
+            let lowered = format!("{built:?}");
+            assert!(!checked.value_calls.is_empty());
+            assert_eq!(
+                lowered.matches("callee: Value(").count(),
+                checked.value_calls.len()
+            );
+            assert_eq!(lowered.matches("callee: Slot").count(), 0);
         }
     }
 }

@@ -456,7 +456,11 @@ fn ty(ty: &Type) -> String {
         TypeKind::Duration => "duration".into(),
         TypeKind::List(item) => format!("list[{}]", self::ty(item)),
         TypeKind::Map(item) => format!("map[{}]", self::ty(item)),
-        TypeKind::Optional(item) => format!("{}?", self::ty(item)),
+        // As `afkd fmt` prints it: `?` binds to the nearest type.
+        TypeKind::Optional(item) => match &item.kind {
+            TypeKind::Proc(slot) if !slot.rets.is_empty() => format!("({})?", self::ty(item)),
+            _ => format!("{}?", self::ty(item)),
+        },
         TypeKind::Named(name) => qname(name),
         TypeKind::Proc(slot) => {
             let params: Vec<String> = slot.params.iter().map(slot_param).collect();

@@ -546,8 +546,10 @@ nightly :: proc(repo: Repo) {
 service is filled in: the same `key value` lines, the same did-you-mean for an unknown
 key, the same error for one written twice. A field may carry a default,
 `retries: int = 3`, a load-time value of its type. A `T?` field left out is `nil`. A
-field typed `proc(…)` is a code slot, written in the instance with the schema's whole
-signature; one that returns nothing may be left out, and calling it then does nothing.
+field whose whole type is `proc(…)` is a code slot, written in the instance with the
+schema's whole signature; one that returns nothing may be left out, and calling it then
+does nothing. A value field may hold procs inside a list, `checks: list[proc() -> bool]`,
+filled by name: `checks lint, run_tests`.
 A field with no default that is not a `T?`, and a slot that returns a value, must be
 written.
 
@@ -868,8 +870,13 @@ ship :: proc(run: core.Run) {
 - Arguments bind positionally, in order, and a named-only parameter is always passed by
   name: `sh("x", timeout=5m)` is the one spelling. A positional argument after a named
   one, an unknown name, a missing required parameter and a type mismatch are errors.
-- A call is an expression, `pkg.proc(…)` from another package. There are no proc values:
-  a proc cannot be passed, stored or returned.
+- A call is an expression, `pkg.proc(…)` from another package.
+- A proc is also a value of its signature's type, `proc(dir: string) -> bool`, which goes
+  wherever a type goes: pass it, return it, keep it in a local, a struct field, a list or
+  a map, and call it as `step(dir)`. Only the parameter types count, and arguments through
+  a value are positional. A proc with a named-only parameter is not a value, nor are `sh`,
+  std functions, plugin actions and slots; proc values never compare or interpolate, and
+  a `proc(…)?` is checked against `nil` before it is called.
 - Recursion, direct or through other procs, is an error — the call graph is acyclic,
   which keeps every run bounded.
 - A proc has no context of its own. It runs in whatever its caller set up: the service's

@@ -34,6 +34,10 @@
 //!   its default, evaluated once in the schema's file, or `nil` for a `T?`. Its written
 //!   slots are procs, by identity. What the settings check reports leaves it with no
 //!   value, silently.
+//! - **A proc is a value** (§8.1), by identity: a top-level or imported one's
+//!   ([`ProcRef::Named`]). A local proc's hidden identity is the IR builder's to give, so
+//!   a local constant holds one by place ([`ProcRef::Local`]), which the builder names.
+//!   One with a `~` parameter has no value, silently: the checker reports it.
 //! - **A local constant** (§4.4) is evaluated once, in its own block's scope, whichever
 //!   constant forces it; a top-level constant never sees a local definition. An unknown
 //!   name in one is the code walk's to report, which says what it cannot read.
@@ -83,8 +87,21 @@ pub enum Value {
     },
     /// An instance of a schema (§5.11), known whole at load.
     Instance(Box<Instance>),
+    /// A proc (§8.1): code, not data.
+    Proc(ProcRef),
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,
+}
+
+/// The proc a [`Value::Proc`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcRef {
+    /// By its qualified identity (§3.6): `lint`, `deploy.ship`, or a local proc's hidden
+    /// one, `go::helper` (§4.4).
+    Named(String),
+    /// A local proc a local constant holds, by its file and where its name starts. The
+    /// IR builder names it, so a built program never holds one.
+    Local(FileId, usize),
 }
 
 /// An instance of a schema (§5.11): every value field of its schema, and the procs its
@@ -118,6 +135,7 @@ impl Value {
             | Value::Map(_)
             | Value::Struct { .. }
             | Value::Instance(_)
+            | Value::Proc(_)
             | Value::Nil => None,
         }
     }
@@ -187,7 +205,8 @@ fn escape(text: &str, out: &mut fmt::Formatter<'_>) -> fmt::Result {
 }
 
 /// The v2 source form: `"a\"b"`, `0.92`, `90m`, `[ 1, 2 ]`, `{ blog: 1, "web-ui": 2 }`,
-/// `Repo{ branch: "main", path: "/srv" }`, and an instance by its name, `staging`.
+/// `Repo{ branch: "main", path: "/srv" }`, an instance by its name, `staging`, and a proc
+/// by its identity, `lint`.
 impl fmt::Display for Value {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -218,6 +237,8 @@ impl fmt::Display for Value {
                 entries_text(fields, f)
             }
             Value::Instance(instance) => f.write_str(&instance.identity),
+            Value::Proc(ProcRef::Named(identity)) => f.write_str(identity),
+            Value::Proc(ProcRef::Local(..)) => f.write_str("<local proc>"),
             Value::Nil => f.write_str("nil"),
         }
     }
@@ -795,8 +816,8 @@ impl<'p> Resolver<'p, '_> {
         }
     }
 
-    /// The value of `decl` of `pkg`, read as the text at `span`: a constant's value;
-    /// anything else is not known at load.
+    /// The value of `decl` of `pkg`, read as the text at `span`: a constant's, an
+    /// instance's or a proc's value; anything else is not known at load.
     fn decl_value(
         &mut self,
         cx: Cx,
@@ -818,7 +839,12 @@ impl<'p> Resolver<'p, '_> {
             DeclValue::Def(def) => {
                 self.not_load_time(cx, span, &format!("{} \"{written}\"", def.kind.as_str()))
             }
-            DeclValue::Proc(_) => self.not_load_time(cx, span, &format!("proc \"{written}\"")),
+            // A `~` parameter makes it no value, which the checker reports.
+            DeclValue::Proc(proc) if proc.params.iter().any(|p| p.named_only.is_some()) => None,
+            DeclValue::Proc(_) => Some(Value::Proc(match local {
+                Some(_) => ProcRef::Local(cx.file, decl.name.span.start),
+                None => ProcRef::Named(identity(pkg, &decl.name.name)),
+            })),
             DeclValue::Instance(_) => self.force_const(pkg, &decl.name.name),
             DeclValue::Struct(_) | DeclValue::Enum(_) | DeclValue::Schema(_) => {
                 self.push(cx.file, type_not_value(span, written, &decl.value));

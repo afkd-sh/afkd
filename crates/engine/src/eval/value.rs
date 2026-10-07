@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use afkd_lang::ast::{BinaryOp, UnaryOp};
-use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault};
+use afkd_lang::consts::{apply_binary, apply_unary, Instance, OpFault, ProcRef};
 use afkd_lang::ir::DefRef;
 use afkd_lang::{Float, Value};
 
@@ -36,6 +36,8 @@ pub(crate) enum Val {
     Instance(Box<Instance>),
     /// A conversation with an agent (§9.5): copies name the same one.
     Session(Box<Session>),
+    /// A proc (§8.1), by identity: code, not data.
+    Proc(String),
     /// What a proc with no `-> T` and `delete_key` return.
     Unit,
     /// `nil`: a `T?` that holds nothing (§5.7).
@@ -157,11 +159,15 @@ impl Val {
                     .collect(),
             ),
             Value::Instance(instance) => Val::Instance(instance.clone()),
+            Value::Proc(ProcRef::Named(identity)) => Val::Proc(identity.clone()),
+            // The IR builder names every local proc, so this never runs; a call through
+            // it is an unknown proc.
+            Value::Proc(ProcRef::Local(..)) => Val::Proc(String::new()),
         }
     }
 
     /// The load-time form of a value that holds only data, for the operators lang
-    /// shares; `None` for a result, a reply, a definition, a session or nothing. A handle is the
+    /// shares; `None` for a result, a reply, a definition, a session, a proc or nothing. A handle is the
     /// map of its `id`, its `key` and the fields its plugin sent.
     pub(crate) fn to_data(&self) -> Option<Value> {
         Some(match self {
@@ -196,6 +202,7 @@ impl Val {
             | Val::Reply(_)
             | Val::Def(_)
             | Val::Session(_)
+            | Val::Proc(_)
             | Val::Unit
             | Val::Values(_) => return None,
         })
@@ -233,6 +240,7 @@ impl Val {
             Val::Def(_) => "a definition",
             Val::Instance(_) => "an instance",
             Val::Session(_) => "a session",
+            Val::Proc(_) => "a proc",
             Val::Unit => "nothing",
             Val::Nil => "nil",
             Val::Values(_) => "several values",

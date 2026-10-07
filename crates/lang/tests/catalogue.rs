@@ -412,9 +412,14 @@ fn cases() -> Vec<Case> {
             "Target :: schema { pick: proc(xs) -> string }\n",
         ),
         main_case(
-            "parser/slot_type_outside_a_schema",
-            "is a type only of a schema's field",
-            "ship :: proc(on_done: proc()) {\n}\n",
+            "parser/proc_type_parameter_without_type",
+            "parameter `dir` of a proc type needs a type",
+            "ship :: proc(on_done: proc(dir) -> bool) {\n}\n",
+        ),
+        main_case(
+            "parser/optional_return_list",
+            "several return values are not optional together",
+            "ship :: proc(pick: proc(repo: string) -> (int, string)?) {\n}\n",
         ),
         main_case(
             "parser/set_of_strings_as_a_type",
@@ -1212,9 +1217,19 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:schedule\"\njail :: sandbox { network none }\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    with sandbox(jail) {\n      $ make\n    }\n  }\n}\n",
         ),
         main_case(
-            "check/proc_not_a_value",
-            "proc \"notify\" is not a value",
-            "notify :: proc() {\n}\n\ngo :: proc() {\n  f := notify\n}\n",
+            "check/named_only_proc_not_a_value",
+            "its parameter ~via is named-only",
+            "notify :: proc(text: string, ~via := \"slack — 通知\") {\n}\n\ngo :: proc() {\n  f := notify\n}\n",
+        ),
+        main_case(
+            "check/named_argument_through_a_proc_value",
+            "a call through a proc value takes no named arguments",
+            "retry :: proc(step: proc(dir: string, tries: int) -> bool) -> bool {\n  return step(\"/srv/リポ\", tries=3)\n}\n",
+        ),
+        main_case(
+            "check/optional_proc_called",
+            "which may be nil",
+            "run_all :: proc(on_fail: proc(name: string)? = nil) {\n  on_fail(\"lint\")\n}\n",
         ),
         main_case(
             "check/prelude_not_a_value",
@@ -2176,7 +2191,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 306;
+const SITES: usize = 308;
 
 #[test]
 fn the_catalogue_covers_every_site() {

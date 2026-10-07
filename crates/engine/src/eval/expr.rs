@@ -206,9 +206,14 @@ impl Evaluator<'_, '_> {
                         return Err(frame.fault(format!("{} has no slot {slot}", other.describe())))
                     }
                 },
-                Callee::Value(_) => {
-                    return Err(frame.fault("only a proc or a function can be called"))
-                }
+                // A value of a proc type (§8.1): the proc it holds runs as a static call
+                // of it would, its node under its own identity (§8.5).
+                Callee::Value(value) => match self.eval(frame, value, ctx)? {
+                    Val::Proc(identity) => self.call_proc(frame, &identity, args, ctx)?,
+                    other => {
+                        return Err(frame.fault(format!("{} is not callable", other.describe())))
+                    }
+                },
             },
             Expr::PluginValue { install, name } => {
                 let value = ctx

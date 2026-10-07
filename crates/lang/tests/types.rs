@@ -882,10 +882,6 @@ daemon.afkd:10:8: error: a constant must be known at load: service "develop" is 
 Y :: [ develop ]
        ^^^^^^^
   hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:11:6: error: a constant must be known at load: proc "some_proc" is not
-Z :: some_proc
-     ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:14:8: error: package shared is not a value
   x := shared
        ^^^^^^
@@ -921,10 +917,6 @@ daemon.afkd:21:8: error: env.get is a function
   a := env.get
        ^^^^^^^
   hint: call it: env.get(…)
-daemon.afkd:23:8: error: proc "some_proc" is not a value
-  p := some_proc
-       ^^^^^^^^^
-  hint: call it: some_proc(…)
 daemon.afkd:24:8: error: prelude function "sh" is not a value
   q := sh
        ^^

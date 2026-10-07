@@ -750,20 +750,14 @@ staging :: Target { backup = pager, home = "/home/ünï", host = "staging.exampl
 // --- Declaring one ----------------------------------------------------------------------
 
 #[test]
-fn slot_types_belong_to_schema_fields_only() {
+fn slot_fields_keep_their_rules() {
+    // A proc type goes wherever a type goes (§5.1); only a field whose whole type it is
+    // is a slot, with a slot's rules.
     assert_text(
         &diagnostics(
             "\nship :: proc(on_done: proc()) {\n}\n\nHooks :: struct { done: proc() }\n\nTarget :: schema {\n  on_done: proc(note: string) = \"./notify.sh\",\n  on_fail: proc()?,\n  retries := 3,\n  pick:    proc(xs) -> string,\n  hooks:   list[proc()],\n}\n\nEmpty :: schema { }\n",
         ),
-        r##"daemon.afkd:2:23: error: `proc(…)` is a type only of a schema's field
-ship :: proc(on_done: proc()) {
-                      ^^^^^^
-  hint: declare it as a schema field and fill it in an instance: `Name :: schema { on_done: proc() }`
-daemon.afkd:5:25: error: `proc(…)` is a type only of a schema's field
-Hooks :: struct { done: proc() }
-                        ^^^^^^
-  hint: declare it as a schema field and fill it in an instance: `Name :: schema { on_done: proc() }`
-daemon.afkd:8:33: error: a slot field has no default
+        r##"daemon.afkd:8:33: error: a slot field has no default
   on_done: proc(note: string) = "./notify.sh",
                                 ^^^^^^^^^^^^^
   hint: leave it out of an instance to do nothing, or write it there: `on_done(note: string) { … }`
@@ -779,10 +773,6 @@ daemon.afkd:11:17: error: parameter `xs` of a slot type needs a type
   pick:    proc(xs) -> string,
                 ^^
   hint: write `xs: T`
-daemon.afkd:12:17: error: `proc(…)` is a type only of a schema's field
-  hooks:   list[proc()],
-                ^^^^^^
-  hint: declare it as a schema field and fill it in an instance: `Name :: schema { on_done: proc() }`
 daemon.afkd:15:10: error: a schema declares at least one field
 Empty :: schema { }
          ^^^^^^^^^^

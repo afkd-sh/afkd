@@ -904,3 +904,124 @@ fn a_line_ending_in_a_comma_carries_a_settings_list_on() {
 "#,
     );
 }
+
+#[test]
+fn proc_types_and_their_optional_marks() {
+    // A proc type goes wherever a type goes (§5.1). A return arrow after one belongs to
+    // it, `?` binds to the nearest type, and a type in parentheses is the type itself.
+    let src = r#"Steps :: struct {
+  run:    proc(dir: string) -> bool,
+  hooks:  list[proc(name: string)],
+  by_key: map[proc() -> (int, string)],
+}
+
+make :: proc() -> proc(x: int) -> bool {
+  return lint
+}
+
+p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> (bool)?, e: (int)) -> (proc() -> bool)? {
+  f: proc(x: int) -> proc() -> bool = make
+}
+"#;
+    assert_tree(
+        src,
+        r#"Steps :: struct { run: proc(dir: string) -> bool, hooks: list[proc(name: string)], by_key: map[proc() -> (int, string)] }
+make :: proc() -> proc(x: int) -> bool
+  return lint
+p :: proc(a: (proc() -> bool)?, b: proc() -> bool?, c: proc()?, d: proc() -> bool?, e: int) -> (proc() -> bool)?
+  f: proc(x: int) -> proc() -> bool = make
+"#,
+    );
+    // What the dump shows, by structure: which type each `?` makes optional.
+    let parsed = parse(src);
+    let Item::Decl(decl) = &parsed.file.items[2] else {
+        panic!("a declaration");
+    };
+    let DeclValue::Proc(proc) = &decl.value else {
+        panic!("a proc");
+    };
+    let kinds: Vec<&TypeKind> = proc
+        .params
+        .iter()
+        .map(|p| &p.ty.as_ref().expect("typed").kind)
+        .collect();
+    let optional_proc = |kind: &TypeKind| matches!(kind, TypeKind::Optional(inner) if matches!(inner.kind, TypeKind::Proc(_)));
+    let returns_optional = |kind: &TypeKind| {
+        matches!(kind, TypeKind::Proc(sig)
+            if matches!(sig.rets.as_slice(), [ret] if matches!(ret.kind, TypeKind::Optional(_))))
+    };
+    assert!(
+        optional_proc(kinds[0]),
+        "(proc() -> bool)? is an optional proc"
+    );
+    assert!(
+        returns_optional(kinds[1]),
+        "proc() -> bool? returns a bool?"
+    );
+    assert!(optional_proc(kinds[2]), "proc()? is an optional proc");
+    assert!(
+        returns_optional(kinds[3]),
+        "proc() -> (bool)? returns a bool?"
+    );
+    assert_eq!(kinds[4], &TypeKind::Int, "(int) is int");
+    assert!(matches!(proc.rets.as_slice(), [ret] if optional_proc(&ret.kind)));
+}
+
+#[test]
+fn a_mark_after_a_parenthesized_optional_is_one_error() {
+    // `(T?)?` is `T??` (§5.1, §5.7): the extra mark is reported once, every mark eaten,
+    // and the type read as `T?`, so the printer never meets a double optional.
+    let src =
+        "go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {\n  w: (int?)? = 1\n}\n";
+    assert_eq!(
+        support::parse_diagnostics(src),
+        r#"kanban/kanban.afkd:1:24: error: a type is optional once
+go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {
+                       ^
+  hint: write `proc()?`
+kanban/kanban.afkd:1:49: error: a type is optional once
+go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {
+                                                ^^
+  hint: write `(proc() -> bool)?`
+kanban/kanban.afkd:1:62: error: a type is optional once
+go :: proc(a: (proc()?)?, b: ((proc() -> bool)?)??) -> (int?)? {
+                                                             ^
+  hint: write `int?`
+kanban/kanban.afkd:2:12: error: a type is optional once
+  w: (int?)? = 1
+           ^
+  hint: write `int?`
+"#
+    );
+    assert_eq!(
+        support::tree(src),
+        "go :: proc(a: proc()?, b: (proc() -> bool)?) -> int?\n  w: int? = 1\n"
+    );
+}
+
+#[test]
+fn a_mark_after_several_return_types_is_one_error() {
+    // Several values are not one optional type: the `?` is reported, every mark eaten,
+    // and the list read unwrapped, so nothing after it cascades.
+    let src = "ship :: proc(pick: proc(repo: string) -> (int, string?)??) {\n}\n\nf :: proc() -> (int, list[string])? {\n  return 1, [ \"日本\" ]\n}\n\nTarget :: schema {\n  on_done: proc() -> (int, string)?,\n}\n";
+    assert_eq!(
+        support::parse_diagnostics(src),
+        r#"kanban/kanban.afkd:1:56: error: several return values are not optional together
+ship :: proc(pick: proc(repo: string) -> (int, string?)??) {
+                                                       ^^
+  hint: write `(proc(repo: string) -> (int, string?))?` for a proc that may be nil, or `-> (int?, string?)` for values that may be nil
+kanban/kanban.afkd:4:35: error: several return values are not optional together
+f :: proc() -> (int, list[string])? {
+                                  ^
+  hint: write `-> (int?, list[string]?)` for values that may be nil
+kanban/kanban.afkd:9:35: error: a slot field is never optional
+  on_done: proc() -> (int, string)?,
+                                  ^
+  hint: a slot that returns nothing may be left out of an instance already
+"#
+    );
+    assert_eq!(
+        support::tree(src),
+        "ship :: proc(pick: proc(repo: string) -> (int, string?))\nf :: proc() -> (int, list[string])\n  return 1, [\"日本\"]\nTarget :: schema { on_done: proc() -> (int, string) }\n"
+    );
+}

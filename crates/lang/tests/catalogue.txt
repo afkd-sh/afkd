@@ -276,11 +276,16 @@ daemon.afkd:1:31: error: parameter `xs` of a slot type needs a type
 Target :: schema { pick: proc(xs) -> string }
                               ^^
   hint: write `xs: T`
-== parser/slot_type_outside_a_schema ==
-daemon.afkd:1:23: error: `proc(…)` is a type only of a schema's field
-ship :: proc(on_done: proc()) {
-                      ^^^^^^
-  hint: declare it as a schema field and fill it in an instance: `Name :: schema { on_done: proc() }`
+== parser/proc_type_parameter_without_type ==
+daemon.afkd:1:28: error: parameter `dir` of a proc type needs a type
+ship :: proc(on_done: proc(dir) -> bool) {
+                           ^^^
+  hint: write `dir: T`
+== parser/optional_return_list ==
+daemon.afkd:1:55: error: several return values are not optional together
+ship :: proc(pick: proc(repo: string) -> (int, string)?) {
+                                                      ^
+  hint: write `(proc(repo: string) -> (int, string))?` for a proc that may be nil, or `-> (int?, string?)` for values that may be nil
 == parser/set_of_strings_as_a_type ==
 daemon.afkd:1:22: error: a type is not a set of strings
 ship :: proc(target: "staging" | "Production — 本番") {
@@ -1062,11 +1067,21 @@ daemon.afkd:4:1: error: every slot of service "site" runs inside the same sandbo
 site :: service(manual) {
 ^^^^
   hint: use the service's sandbox setting, which applies the sandbox to every slot
-== check/proc_not_a_value ==
-daemon.afkd:5:8: error: proc "notify" is not a value
+== check/named_only_proc_not_a_value ==
+daemon.afkd:5:8: error: proc "notify" is not a value: its parameter ~via is named-only
   f := notify
        ^^^^^^
-  hint: call it: notify(…)
+  hint: a proc value takes its arguments in order: drop the ~ from via, or call it: notify(…)
+== check/named_argument_through_a_proc_value ==
+daemon.afkd:2:26: error: a call through a proc value takes no named arguments
+  return step("/srv/リポ", tries=3)
+                           ^^^^^
+  hint: drop "tries=" and pass it in its place
+== check/optional_proc_called ==
+daemon.afkd:2:3: error: cannot call on_fail, a proc(name: string)?, which may be nil
+  on_fail("lint")
+  ^^^^^^^
+  hint: on_fail may be nil: check it first with if on_fail != nil { … }, or give a fallback: on_fail ?? …
 == check/prelude_not_a_value ==
 daemon.afkd:2:13: error: prelude function "sh" is not a value
   run_it := sh

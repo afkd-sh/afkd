@@ -123,8 +123,8 @@ use crate::stdlib::{self, StdFn};
 use crate::suggest::{habit_hint, nearest, snippet};
 use crate::types::{
     builtin_field, kind_text, reply_field, show_types, with_article as a, worker_type, AgentKind,
-    EnumType, ErrorOf, ParamTy, Presence, ReplyField, SigParam, Signature, Type, AGENT_TYPES,
-    REPLY_FIELDS,
+    EnumType, ErrorOf, ParamTy, Presence, ProcSig, ReplyField, SigParam, Signature, Type,
+    AGENT_TYPES, REPLY_FIELDS,
 };
 
 /// What [`check`] returns: the type errors of the program.
@@ -132,6 +132,9 @@ use crate::types::{
 pub struct Checked {
     /// Every error, ordered by file, then by where it starts.
     pub diagnostics: Vec<FileDiagnostic>,
+    /// The callee of each call through a value of a proc type (§8.1), by file and span:
+    /// what tells the IR builder, which has no types, `c.run()` from a schema slot's call.
+    pub(crate) value_calls: HashSet<(FileId, Span)>,
 }
 
 impl Checked {
@@ -229,8 +232,9 @@ enum Owner {
     Code(Node),
 }
 
-/// What a call reaches: one node, or, through a value of a schema's type, the slot of
-/// that name of every instance of the schema that writes it (§5.11).
+/// What a call reaches: one node; through a value of a schema's type, the slot of that
+/// name of every instance of the schema that writes it (§5.11); or, through a value of a
+/// proc type, every proc of the type the program uses as a value (§8.2).
 #[derive(Clone, PartialEq, Eq)]
 enum To {
     Node(Node),
@@ -239,6 +243,7 @@ enum To {
         schema: (String, String),
         slot: String,
     },
+    AnyProc(Arc<ProcSig>),
 }
 
 /// A service's code slot, for the agents it reaches (§9.4).
@@ -275,6 +280,14 @@ struct Checker<'a> {
     typing: HashSet<DeclKey>,
     /// Each proc's signature, once built.
     sigs: HashMap<DeclKey, Rc<Signature>>,
+    /// The procs whose signatures are being built, so a default that names its own proc
+    /// as a value ends.
+    sig_building: HashSet<DeclKey>,
+    /// Each proc used as a value anywhere (§8.1), with its type, in walk order: what a
+    /// call through a value of a proc type reaches.
+    proc_values: Vec<(DeclKey, Arc<ProcSig>)>,
+    /// The callee of each call through a value of a proc type, by file and span.
+    value_calls: HashSet<(FileId, Span)>,
     edges: Vec<Edge>,
     /// Every service code slot walked.
     slots: Vec<Slot<'a>>,
@@ -535,6 +548,9 @@ enum Callee<'a> {
         sig: Rc<Signature>,
         to: Option<To>,
     },
+    /// A value of a proc type (§8.1): every argument positional, as the type has no names
+    /// that count.
+    Value(Arc<ProcSig>),
     /// A plugin's withable, a member of a plugin with no schema, or a callee already
     /// reported: its arguments are only typed.
     Open,
@@ -576,6 +592,9 @@ impl<'a> Checker<'a> {
             consts: HashMap::new(),
             typing: HashSet::new(),
             sigs: HashMap::new(),
+            sig_building: HashSet::new(),
+            proc_values: Vec::new(),
+            value_calls: HashSet::new(),
             edges: Vec::new(),
             slots: Vec::new(),
             calls: Vec::new(),
@@ -1068,10 +1087,17 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// The nodes `to` reaches: itself, or each instance's written slot of the name.
+    /// The nodes `to` reaches: itself, each instance's written slot of the name, or each
+    /// proc of the type used as a value.
     fn targets(&self, to: &To) -> Vec<Node> {
         match to {
             To::Node(node) => vec![*node],
+            To::AnyProc(sig) => self
+                .proc_values
+                .iter()
+                .filter(|(_, of)| of.same(sig))
+                .map(|&(decl, _)| Node::Proc(decl))
+                .collect(),
             To::AnySlot { schema, slot } => self
                 .instances
                 .get(schema)
@@ -1095,17 +1121,10 @@ impl<'a> Checker<'a> {
         match &decl.value {
             DeclValue::Const(_) => self.const_type(decl),
             // Not known at load, which the evaluator reports.
-            DeclValue::Def(_) | DeclValue::Proc(_) if sc.site == Site::LoadTime => Type::Unknown,
+            DeclValue::Def(_) if sc.site == Site::LoadTime => Type::Unknown,
             DeclValue::Def(def) => self.def_type(decl, def),
-            DeclValue::Proc(_) => {
-                let shown = self.text(sc.file, span);
-                self.push(
-                    sc.file,
-                    Diagnostic::error(span, format!("proc \"{shown}\" is not a value"))
-                        .hint(format!("call it: {shown}(…)")),
-                );
-                Type::Unknown
-            }
+            // A proc is known at load, as a definition in scope is (§4.4, §8.1).
+            DeclValue::Proc(proc) => self.proc_value(sc, decl, proc, span),
             // An instance is known at load (§5.11).
             DeclValue::Instance(instance) => self.instance_type(decl, instance),
             // Reported by the evaluator.
@@ -1120,6 +1139,48 @@ impl<'a> Checker<'a> {
                 Type::Unknown
             }
         }
+    }
+
+    /// Proc `decl` as a value, read at `span` (§8.1): of its signature's type, and
+    /// recorded as a target of a call through a value of that type. One with a `~`
+    /// parameter is no value, and one read in its own defaults is `Unknown`.
+    fn proc_value(&mut self, sc: &Scope<'a>, decl: &'a ast::Decl, proc: &Proc, span: Span) -> Type {
+        if let Some(param) = proc.params.iter().find(|p| p.named_only.is_some()) {
+            let (shown, name) = (self.text(sc.file, span), &param.name.name);
+            self.push(
+                sc.file,
+                Diagnostic::error(
+                    span,
+                    format!("proc \"{shown}\" is not a value: its parameter ~{name} is named-only"),
+                )
+                .hint(format!(
+                    "a proc value takes its arguments in order: drop the ~ from {name}, or call it: {shown}(…)"
+                )),
+            );
+            return Type::Unknown;
+        }
+        if self.sig_building.contains(&key(decl)) {
+            return Type::Unknown;
+        }
+        let built = self.proc_sig(decl);
+        let sig = Arc::new(ProcSig {
+            params: built
+                .params
+                .iter()
+                .map(|p| {
+                    let ty = match &p.ty {
+                        ParamTy::Is(ty) => ty.clone(),
+                        ParamTy::Sized | ParamTy::AnyMap | ParamTy::Key => Type::Unknown,
+                    };
+                    (p.name.clone(), ty)
+                })
+                .collect(),
+            rets: built.rets.clone(),
+        });
+        if !self.proc_values.iter().any(|(k, _)| *k == key(decl)) {
+            self.proc_values.push((key(decl), Arc::clone(&sig)));
+        }
+        Type::Proc(sig)
     }
 
     /// The type of instance `instance`, declared as `decl`: its schema's, read in its
@@ -1323,6 +1384,7 @@ impl<'a> Checker<'a> {
         let DeclValue::Proc(proc) = &decl.value else {
             unreachable!("only a proc has a signature");
         };
+        self.sig_building.insert(key(decl));
         let mut sc = self.site_scope(decl, Site::Default);
         let params = proc
             .params
@@ -1365,6 +1427,7 @@ impl<'a> Checker<'a> {
                 .collect(),
             at: Some((sc.file, decl.name.span)),
         });
+        self.sig_building.remove(&key(decl));
         self.sigs.insert(key(decl), Rc::clone(&sig));
         sig
     }
@@ -2829,6 +2892,10 @@ impl<'a> Checker<'a> {
                                 "{x} is nil when the call worked: check it first, then read a field: if {x} != nil {{ … #{{{x}.message}} … }}"
                             )
                         }
+                        Type::Proc(_) => {
+                            "a proc value is code, not text: interpolate a name kept beside it"
+                                .to_string()
+                        }
                         Type::Optional(_) => {
                             let x = snippet(self.text(sc.file, value.span));
                             format!(
@@ -3108,6 +3175,10 @@ impl<'a> Checker<'a> {
                 let x = snippet(self.text(sc.file, lhs.span));
                 format!("an error compares only with nil: {x} != nil")
             }
+            Type::Proc(_) => {
+                "a proc value is code, not data, so it never compares; a proc(…)? compares only with nil"
+                    .to_string()
+            }
             _ => "compare their fields one by one".to_string(),
         };
         self.push(
@@ -3359,20 +3430,26 @@ impl<'a> Checker<'a> {
         if let Some(note) = self.why_note(sc, expected, &why) {
             diag = diag.note(note);
         }
+        // Shown through `Type::optional`, so a proc type that returns something reads
+        // `(proc() -> bool)?`, not the `proc() -> bool?` that returns an optional (§5.1).
+        let optional = Type::optional(expected.clone());
         let hint = match why {
             Why::Param { param, .. } if param.at.is_some() => {
                 let p = &param.name;
                 format!(
-                    "declare {p}: {expected}? to take nil, then check it with if {p} != nil {{ … }}"
+                    "declare {p}: {optional} to take nil, then check it with if {p} != nil {{ … }}"
                 )
             }
-            Why::Return { ty, .. } => format!("declare the return type {ty}? to return nil"),
+            Why::Return { ty, .. } => format!(
+                "declare the return type {} to return nil",
+                Type::optional(ty.clone())
+            ),
             Why::Declared { what, .. } if is_identifier(&what) => format!(
-                "{what} is {}: a local that may be nil starts from a {expected}? value",
+                "{what} is {}: a local that may be nil starts from a {optional} value",
                 a(expected)
             ),
-            Why::Declared { what, .. } => format!("make {what} {}? to hold nil", a(expected)),
-            _ => format!("only a {expected}? holds nil; {} never does", a(expected)),
+            Why::Declared { what, .. } => format!("make {what} {} to hold nil", a(&optional)),
+            _ => format!("only a {optional} holds nil; {} never does", a(expected)),
         };
         self.push(sc.file, diag.hint(hint));
     }
@@ -3934,6 +4011,28 @@ impl<'a> Checker<'a> {
                 }
                 (sig, None, Words::Resolver)
             }
+            Callee::Value(sig) => {
+                self.called(sc, expr.span, To::AnyProc(Arc::clone(&sig)));
+                let named: Vec<&Ident> = args.iter().filter_map(|arg| arg.name.as_ref()).collect();
+                if named.is_empty() {
+                    (Rc::new(value_sig(&sig)), None, Words::Resolver)
+                } else {
+                    for name in named {
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(
+                                name.span,
+                                "a call through a proc value takes no named arguments",
+                            )
+                            .hint(format!("drop \"{}=\" and pass it in its place", name.name)),
+                        );
+                    }
+                    for arg in args {
+                        self.expr(sc, &arg.value, None, VALUE);
+                    }
+                    return sig.rets.clone();
+                }
+            }
             Callee::Open => {
                 for arg in args {
                     // An open call's `.word` is its plugin's to judge.
@@ -4072,6 +4171,21 @@ impl<'a> Checker<'a> {
         match ty {
             Type::Unknown => Callee::Open,
             Type::Agent(_) => self.agent_called(sc, callee.span, shown),
+            Type::Proc(sig) => {
+                self.value_calls.insert((sc.file, callee.span));
+                Callee::Value(sig)
+            }
+            Type::Optional(ref inner) if matches!(**inner, Type::Proc(_)) => {
+                self.push(
+                    sc.file,
+                    Diagnostic::error(
+                        callee.span,
+                        format!("cannot call {shown}, {}, which may be nil", a(&ty)),
+                    )
+                    .hint(nil_hint(shown)),
+                );
+                Callee::Open
+            }
             ty => {
                 let what = match &callee.kind {
                     ExprKind::Name(name) if sc.local(name).is_some() => format!("local \"{name}\""),
@@ -4260,6 +4374,12 @@ impl<'a> Checker<'a> {
             ast::TypeKind::List(item)
             | ast::TypeKind::Map(item)
             | ast::TypeKind::Optional(item) => self.plugin_types(file, item),
+            ast::TypeKind::Proc(sig) => {
+                let params = sig.params.iter().filter_map(|p| p.ty.as_ref());
+                for ty in params.chain(&sig.rets) {
+                    self.plugin_types(file, ty);
+                }
+            }
             ast::TypeKind::Named(name) => {
                 let [plugin, handle] = name.segments.as_slice() else {
                     return;
@@ -4351,12 +4471,19 @@ impl<'a> Checker<'a> {
                 format!("{} \"{shown}\"", def.kind.as_str()),
                 format!("remove the ( ) to read it: {shown}"),
             ),
-            DeclValue::Const(_) => self.not_callable(
-                sc,
-                callee.span,
-                format!("constant \"{shown}\""),
-                format!("remove the ( ) to read it: {shown}"),
-            ),
+            DeclValue::Const(_) => match self.const_type(decl) {
+                // A constant that holds a proc (§8.1).
+                Type::Proc(sig) => {
+                    self.value_calls.insert((sc.file, callee.span));
+                    Callee::Value(sig)
+                }
+                _ => self.not_callable(
+                    sc,
+                    callee.span,
+                    format!("constant \"{shown}\""),
+                    format!("remove the ( ) to read it: {shown}"),
+                ),
+            },
             DeclValue::Struct(_) => self.not_callable(
                 sc,
                 callee.span,
@@ -4883,6 +5010,7 @@ impl<'a> Checker<'a> {
             .sort_by_key(|d| (d.file, d.diagnostic.span.start));
         Checked {
             diagnostics: self.diags,
+            value_calls: self.value_calls,
         }
     }
 }
@@ -5116,6 +5244,26 @@ fn is_literal(expr: &Expr) -> bool {
             | ExprKind::Map(_)
             | ExprKind::StructLit { .. }
     )
+}
+
+/// The signature a call through a value of proc type `sig` binds against (§8.1): every
+/// parameter positional and required, declared nowhere.
+fn value_sig(sig: &ProcSig) -> Signature {
+    Signature {
+        params: sig
+            .params
+            .iter()
+            .map(|(name, ty)| SigParam {
+                name: name.clone(),
+                ty: ParamTy::Is(ty.clone()),
+                named_only: false,
+                presence: Presence::Required,
+                at: None,
+            })
+            .collect(),
+        rets: sig.rets.clone(),
+        at: None,
+    }
 }
 
 /// What a call of the plugin action the manifest declares as `call` binds against

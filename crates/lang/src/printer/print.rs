@@ -892,7 +892,12 @@ impl<'s> Printer<'s> {
             TypeKind::Duration => "duration".into(),
             TypeKind::List(item) => format!("list[{}]", self.ty(item)),
             TypeKind::Map(item) => format!("map[{}]", self.ty(item)),
-            TypeKind::Optional(inner) => format!("{}?", self.ty(inner)),
+            // `?` binds to the nearest type, so an optional proc that returns something
+            // keeps its parentheses; every other pair is dropped.
+            TypeKind::Optional(inner) => match &inner.kind {
+                TypeKind::Proc(sig) if !sig.rets.is_empty() => format!("({})?", self.ty(inner)),
+                _ => format!("{}?", self.ty(inner)),
+            },
             TypeKind::Named(name) => qname(name),
             TypeKind::Proc(slot) => {
                 let params: Vec<String> = slot

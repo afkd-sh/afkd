@@ -802,6 +802,147 @@ local_target :: deploy.Target {
     );
 }
 
+// --- §8.1: procs as values ------------------------------------------------------------
+
+/// lang-v2 §8.1's example as `afkd fmt` keeps it: checks held in a constant as proc
+/// values, run through `retry_with`, and `report`, a proc told of a failure.
+const PROC_CHECKS: &str = include_str!("../../../lang/tests/fixtures/proc_values/checks.afkd");
+
+/// A proc type in every position a type goes, each called from `go` with the position's
+/// name, and a local proc passed and held in a local constant, from `locals`.
+const PROC_POSITIONS: &str =
+    include_str!("../../../lang/tests/fixtures/proc_values/positions.afkd");
+
+impl Harness {
+    /// The label of every proc call node, in the order the calls opened.
+    fn calls(&self) -> Vec<String> {
+        self.opened()
+            .into_iter()
+            .filter(|(_, _, kind, _)| *kind == NodeKind::Workflow)
+            .map(|(.., label)| label)
+            .collect()
+    }
+
+    /// The command line of every `sh` call, in order.
+    fn shell_lines(&self) -> Vec<String> {
+        self.commands
+            .shells()
+            .into_iter()
+            .map(|call| call.req.cmd)
+            .collect()
+    }
+}
+
+#[test]
+fn the_examples_proc_values_run_as_their_own_calls() {
+    // `run_all` runs each check through `retry_with`, which calls the proc its value
+    // holds: in the run tree, each is its own proc's call node (§8.5).
+    let h = Harness::new(r#"run_all("/srv/リポ")"#, PROC_CHECKS);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.shell_lines(),
+        ["cd /srv/リポ && make lint", "cd /srv/リポ && cargo test"]
+    );
+    assert_eq!(
+        h.calls(),
+        ["run_all", "retry_with", "lint", "retry_with", "run_tests"]
+    );
+
+    // The tests fail every try: `retry_with` calls through its value three times, then
+    // the optional proc, narrowed, is told, and the run fails.
+    let h = Harness::new(r#"run_all("/srv/リポ", report)"#, PROC_CHECKS);
+    h.commands.push_shell(ShellOutcome::ok());
+    for _ in 0..3 {
+        h.commands.push_shell(exited(1));
+    }
+    assert_eq!(
+        h.run(),
+        h.fault("fail(\"#{c.name} failed\")", "test failed")
+    );
+    assert_eq!(h.shell_lines().len(), 4);
+    assert_eq!(h.commands.seen(), ["echo 'test' failed in チェック"]);
+    assert_eq!(
+        h.calls(),
+        [
+            "run_all",
+            "retry_with",
+            "lint",
+            "retry_with",
+            "run_tests",
+            "run_tests",
+            "run_tests",
+            "report",
+        ]
+    );
+}
+
+#[test]
+fn proc_values_run_from_every_position() {
+    let h = Harness::new("go()\nlocals()", PROC_POSITIONS);
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            // a parameter, called twice by `twice`
+            "echo lint 'parameter'",
+            "echo lint 'parameter'",
+            "echo lint 'return'",
+            "echo test 'テスト 🦀'",
+            "echo lint 'annotated local'",
+            "echo test 'inferred local'",
+            "echo announce 'struct field'",
+            "echo lint 'list item'",
+            "echo test 'list item'",
+            "echo lint 'map item'",
+            "echo test 'map key'",
+            // `maybe(false)` is nil, so `never` is not called
+            "echo announce 'optional'",
+            "echo helper 'local proc'",
+            "echo helper 'local proc'",
+            "echo helper 'local constant'",
+        ]
+    );
+    // A local proc's node carries its hidden identity, as a call by name would.
+    let calls = h.calls();
+    assert_eq!(
+        calls.iter().filter(|c| *c == "locals::helper").count(),
+        3,
+        "{calls:?}"
+    );
+}
+
+#[test]
+fn a_call_through_a_value_faults_on_what_is_not_a_proc() {
+    // The checker refuses this; built by hand, the run fails rather than panicking.
+    let h = Harness::new("$ echo before", "");
+    let interp = h.interp(&h.commands);
+    let seams = Seams {
+        interp: &interp,
+        commands: &h.commands,
+        process: &h.process,
+        clock: &h.clock,
+        fs: &h.fs,
+        procs: &h.config.workflows,
+        queues: &h.queues,
+        plugin_calls: &crate::action::NoPluginCalls,
+    };
+    let evaluator = Evaluator {
+        seams: &seams,
+        usage: Mutex::default(),
+        deferred: Mutex::default(),
+        sessions: Mutex::default(),
+    };
+    let mut frame = Frame::new(PathBuf::from("daemon.afkd"), 3);
+    let call = ir::Expr::Call {
+        callee: Callee::Value(Box::new(ir::Expr::Value(Value::Int(3)))),
+        args: Vec::new(),
+    };
+    assert_eq!(
+        evaluator.eval(&mut frame, &call, &h.ctx()),
+        Err(Fault("daemon.afkd:3: an int is not callable".into()))
+    );
+}
+
 #[test]
 fn schema_slot_discards_bind_nothing() {
     // `_` skips a parameter of a schema's slot (§12.6): the arguments after it keep

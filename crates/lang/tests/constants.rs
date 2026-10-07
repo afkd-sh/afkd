@@ -316,10 +316,6 @@ daemon.afkd:9:10: error: a constant must be known at load: agent "builder" is no
 DEF   :: builder
          ^^^^^^^
   hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:10:10: error: a constant must be known at load: proc "gate" is not
-PROC  :: gate
-         ^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
 daemon.afkd:11:10: error: a constant must be known at load: prelude function "sh" is not
 FN    :: sh
          ^^
