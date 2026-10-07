@@ -51,7 +51,7 @@ fn every_declaration_form() {
     let src = r#"REPO   :: "/srv/名前 🦀"
 TRIES  :: 3
 HOOK   :: env.HOOK_API ?? "dev-hook"
-heavy  :: queue { slots 2 }
+heavy  :: queue { capacity 2 }
 light  :: queue                 // 1 slot
 jail   :: sandbox {
   network none
@@ -86,7 +86,7 @@ daemon {
 TRIES :: 3
 HOOK :: (env.HOOK_API ?? "dev-hook")
 heavy :: queue
-  slots 2
+  capacity 2
 light :: queue
 jail :: sandbox
   network none

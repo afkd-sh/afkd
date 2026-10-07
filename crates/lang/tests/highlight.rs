@@ -67,7 +67,7 @@ nightly :: service(kanban.board) {
     $ cargo build --release #{run.id} ##{literal} \
       && echo done
     if !reply.ok { fail("build failed: #{reply.error}") }
-    daemon.set_slots(heavy, 2)
+    daemon.set_capacity(heavy, 2)
     with sandbox(repo_only) { sh("ls") }
     for i in 0..<len(hooks) { time.sleep(1s) }
     x := self.name ?? "1.5"
@@ -136,7 +136,7 @@ fn every_construct_paints_in_the_grammar_s_role() {
         ("\"build failed: ", 0, String),
         ("#{reply.error}", 0, Deferred),
         ("daemon", 0, Identity),
-        ("set_slots", 0, Plain),
+        ("set_capacity", 0, Plain),
         ("heavy", 1, Plain),
         ("2", 0, Literal),
         ("with", 0, Structure),

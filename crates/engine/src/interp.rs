@@ -123,8 +123,8 @@ pub struct Interpreter<'a> {
     /// skills (read-only carve-outs). Defaults to empty (no roots, no kinds) ⇒ skill
     /// staging is a no-op, so a run with no skills configured behaves exactly as before.
     skill_prep: &'a SkillPrep,
-    /// The declared queue lanes, for v2's `daemon.reset_slots` (lang-v2 §11.3), which
-    /// restores a lane's declared slots. Empty unless the wiring passed them through
+    /// The declared queue lanes, for v2's `daemon.reset_capacity` (lang-v2 §11.3), which
+    /// restores a lane's declared capacity. Empty unless the wiring passed them through
     /// [`Self::with_queues`].
     queues: &'a [Queue],
     /// The per-call seam a plugin action outside its service's own trigger child goes
@@ -811,7 +811,7 @@ impl<'a> Interpreter<'a> {
     }
 
     /// This interpreter over the declared queue lanes `queues`, which v2's
-    /// `daemon.reset_slots` reads a lane's declared slots from (lang-v2 §11.3).
+    /// `daemon.reset_capacity` reads a lane's declared capacity from (lang-v2 §11.3).
     pub fn with_queues(mut self, queues: &'a [Queue]) -> Self {
         self.queues = queues;
         self

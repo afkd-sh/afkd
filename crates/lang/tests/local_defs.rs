@@ -303,7 +303,7 @@ deploy :: proc() {
 site :: service(interval) {
   every 30m
   on_run(run: core.Run) {
-    jobs :: queue { slots 2 }
+    jobs :: queue { capacity 2 }
     watcher :: service(interval) {
       every 5m
     }
@@ -337,7 +337,7 @@ apps/kinds.afkd:5:3: error: a service is declared at the top level, not inside a
   ^^^^^^^
   hint: move "nightly" to the top level of the file: the daemon finds services, queues and the daemon block only there
 apps/kinds.afkd:13:5: error: a queue is declared at the top level, not inside a proc or slot
-    jobs :: queue { slots 2 }
+    jobs :: queue { capacity 2 }
     ^^^^
   hint: move "jobs" to the top level of the file: the daemon finds services, queues and the daemon block only there
 apps/kinds.afkd:14:5: error: a service is declared at the top level, not inside a proc or slot

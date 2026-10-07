@@ -141,7 +141,7 @@ fn a_tree_without_package_lines_loads() {
         ("extra.afkd", "REPO :: \"/srv/afkd\"\n"),
         (
             "shared/queues.afkd",
-            "develop :: queue { slots 1 }\n\ngreet :: proc(who: string) {\n  $ echo hello #{who}\n}\n",
+            "develop :: queue { capacity 1 }\n\ngreet :: proc(who: string) {\n  $ echo hello #{who}\n}\n",
         ),
         // A subdirectory is a package of its own, and nothing imports this one.
         ("shared/drafts/wip.afkd", BROKEN),
@@ -213,7 +213,7 @@ fn a_package_line_is_an_error() {
         ),
         (
             "shared/queues.afkd",
-            "package shared\n\n\ndevelop :: queue { slots 2 } // 名前 🦀: the lane every card of the board waits in\n",
+            "package shared\n\n\ndevelop :: queue { capacity 2 } // 名前 🦀: the lane every card of the board waits in\n",
         ),
         // Mid-file, with nothing after it.
         ("shared/procs.afkd", "greet :: proc() { }\npackage shared\n"),
@@ -241,7 +241,7 @@ package shared
 shared/queues.afkd:1:1: error: a file's package is its directory; delete this line
 package shared
 ^^^^^^^^^^^^^^
-  hint: without it, the file goes on with `develop :: queue { slots 2 } // 名前 🦀: the lane every card of…` (shared/queues.afkd:4)
+  hint: without it, the file goes on with `develop :: queue { capacity 2 } // 名前 🦀: the lane every card…` (shared/queues.afkd:4)
 plugins/@local/notes/agents.afkd:1:13: error: a file's package is its directory; delete this line
 /* notes */ package notes
             ^^^^^^^^^^^^^

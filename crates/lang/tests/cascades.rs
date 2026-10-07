@@ -21,15 +21,15 @@ fn a_constant_of_the_wrong_type_used_three_times_is_one_error() {
 LIMIT :: "3"
 
 heavy :: queue {
-  slots LIMIT
+  capacity LIMIT
 }
 
 light :: queue {
-  slots LIMIT
+  capacity LIMIT
 }
 
 widen :: proc() {
-  daemon.set_slots(heavy, LIMIT)
+  daemon.set_capacity(heavy, LIMIT)
 }
 "#,
         ),
@@ -38,10 +38,10 @@ widen :: proc() {
         dir.path(),
         &[],
         &[],
-        r#"apps/lanes.afkd:5:9: error: expected int, found string
-  slots LIMIT
-        ^^^^^
-  note: setting "slots" takes an int
+        r#"apps/lanes.afkd:5:12: error: expected int, found string
+  capacity LIMIT
+           ^^^^^
+  note: setting "capacity" takes an int
   note: "LIMIT" is a string, declared here (apps/lanes.afkd:2)
 "#,
     );
@@ -292,7 +292,7 @@ greet :: proc(name: string) {
 
 go :: proc() {
   greet(xyz="x")
-  daemon.set_slots(heavy, LIMIT)
+  daemon.set_capacity(heavy, LIMIT)
   time.sleep(LIMIT)
 }
 "#,
@@ -301,7 +301,7 @@ go :: proc() {
             "apps/b.afkd",
             r#"
 heavy :: queue {
-  slots LIMIT
+  capacity LIMIT
 }
 
 STAMP :: LIMIT + 1
@@ -320,10 +320,10 @@ apps/a.afkd:9:9: error: greet has no parameter "xyz"
   greet(xyz="x")
         ^^^
   hint: its parameters are name
-apps/a.afkd:10:27: error: expected int, found string
-  daemon.set_slots(heavy, LIMIT)
-                          ^^^^^
-  note: parameter slots of daemon.set_slots takes an int
+apps/a.afkd:10:30: error: expected int, found string
+  daemon.set_capacity(heavy, LIMIT)
+                             ^^^^^
+  note: parameter capacity of daemon.set_capacity takes an int
   note: "LIMIT" is a string, declared here (apps/a.afkd:2)
 apps/a.afkd:11:14: error: expected duration, found string
   time.sleep(LIMIT)

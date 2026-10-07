@@ -61,7 +61,7 @@ in any order); it is house style for the material we ship, and a test enforces i
 | [`20-self-update`](gallery/20-self-update/) | `daemon.quit()` — pull, re-install, and quit the whole daemon; the process manager relaunches it into the freshly built binary. |
 | [`21-webhook-doorbell`](gallery/21-webhook-doorbell/) | `service(webhook)` + `secret` / `listen` — run on an authenticated inbound HTTP request (a capability-URL doorbell). |
 | [`22-on-demand`](gallery/22-on-demand/) | `service(manual)` — a service with no schedule that runs only when you run it. |
-| [`23-service-control`](gallery/23-service-control/) | `daemon.stop` / `daemon.start` / `daemon.restart` / `daemon.run` — one service orchestrating others by name; plus `daemon.set_slots` and `daemon.reset_slots`, which hold a shared lane down for the length of a swap. |
+| [`23-service-control`](gallery/23-service-control/) | `daemon.stop` / `daemon.start` / `daemon.restart` / `daemon.run` — one service orchestrating others by name; plus `daemon.set_capacity` and `daemon.reset_capacity`, which hold a shared lane down for the length of a swap. |
 | [`24-constants`](gallery/24-constants/) | `NAME :: value` + `#{NAME}` and list `+` — name a value once and use, interpolate or extend it everywhere. |
 | [`25-service-instances`](gallery/25-service-instances/) | `instances N` + `AFKD_INSTANCE` — N independent copies of one service definition; `instances auto` (explained, not loaded — its pool needs a tracker plugin's claim-bearing trigger) grows on demand and retires an idle spare. |
 | [`26-file-guards`](gallery/26-file-guards/) | `fs.exists` / `fs.is_dir` / `fs.make_dir(…, parents=true)` — branch on on-disk state and make directories idempotently. |

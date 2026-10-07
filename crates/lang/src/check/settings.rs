@@ -404,16 +404,19 @@ impl<'a> Checker<'a> {
             other: None,
         };
         let set = self.body(sc, body, &schema::queue(), &site, None);
-        let Some(slots) = expr_of(&set, "slots") else {
+        let Some(capacity) = expr_of(&set, "capacity") else {
             return;
         };
-        if self.load_value(sc, slots) == Some(Value::Int(0)) {
+        if self.load_value(sc, capacity) == Some(Value::Int(0)) {
             let name = &decl.name.name;
             self.push(
                 sc.file,
-                Diagnostic::warning(slots.span, format!("queue \"{name}\" is paused at slots 0"))
-                    .note("every run on it waits until the lane gets a slot")
-                    .hint("give it a slot, or open it at run time with daemon.set_slots"),
+                Diagnostic::warning(
+                    capacity.span,
+                    format!("queue \"{name}\" is paused at capacity 0"),
+                )
+                .note("every run on it waits until the lane gets capacity")
+                .hint("give it capacity, or open it at run time with daemon.set_capacity"),
             );
         }
     }
@@ -708,8 +711,8 @@ impl<'a> Checker<'a> {
         let Some(lane) = queue.and_then(|q| self.def_ref(sc, q)) else {
             return;
         };
-        let (lane_file, lane_slots) = self.lane_slots(lane);
-        if lane_slots == Some(1) {
+        let (lane_file, lane_capacity) = self.lane_capacity(lane);
+        if lane_capacity == Some(1) {
             let note = format!(
                 "queue \"{}\" {} admits one run at a time",
                 lane.name.name,
@@ -719,29 +722,29 @@ impl<'a> Checker<'a> {
                 sc.file,
                 Diagnostic::warning(
                     instances.span,
-                    "instances auto on a 1-slot lane never grows",
+                    "instances auto on a lane of capacity 1 never grows",
                 )
                 .note(note)
-                .hint("give the lane more slots, or drop instances auto"),
+                .hint("give the lane more capacity, or drop instances auto"),
             );
         }
     }
 
-    /// Lane `lane`'s file and declared slots, when known.
-    fn lane_slots(&self, lane: &'a ast::Decl) -> (FileId, Option<i64>) {
+    /// Lane `lane`'s file and declared capacity, when known.
+    fn lane_capacity(&self, lane: &'a ast::Decl) -> (FileId, Option<i64>) {
         let file = self.sites[&key(lane)].file;
         let ast::DeclValue::Def(def) = &lane.value else {
             return (file, None);
         };
-        let slots = def
+        let capacity = def
             .body
             .iter()
             .flat_map(|b| &b.settings)
-            .find(|s| s.key.name == "slots");
-        let Some(slots) = slots else {
+            .find(|s| s.key.name == "capacity");
+        let Some(capacity) = capacity else {
             return (file, Some(1));
         };
-        let SettingValue::Expr(value) = &slots.value else {
+        let SettingValue::Expr(value) = &capacity.value else {
             return (file, None);
         };
         let sc = Scope::new(file, Site::Setting);

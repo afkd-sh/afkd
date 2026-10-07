@@ -1,4 +1,4 @@
 // shared/queues.afkd
 
-develop :: queue { slots 1 }
-discuss :: queue { slots 2 }
+develop :: queue { capacity 1 }
+discuss :: queue { capacity 2 }

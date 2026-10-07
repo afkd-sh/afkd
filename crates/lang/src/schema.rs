@@ -61,8 +61,8 @@ pub const MAX_ICON_WIDTH: usize = 8;
 pub const MAX_DESCRIPTION_LEN: usize = 200;
 /// A webhook `secret` shorter than this warns (§13.6, v1's `is_weak_id`, ADR-0055).
 pub const MIN_SECRET_LEN: usize = 32;
-/// The most slots a lane has (§11.1).
-pub const MAX_SLOTS: i64 = 32;
+/// A lane's largest capacity (§11.1).
+pub const MAX_CAPACITY: i64 = 32;
 
 /// The keys one settings body may hold.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -453,10 +453,10 @@ const WEEKDAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 /// `queue { … }` (§11.1).
 pub fn queue() -> Schema {
     Schema::new(vec![Key::new(
-        "slots",
+        "capacity",
         ValueType::Int {
             min: 0,
-            max: MAX_SLOTS,
+            max: MAX_CAPACITY,
         },
     )
     .default(Value::Int(1))])

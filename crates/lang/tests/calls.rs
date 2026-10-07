@@ -39,7 +39,7 @@ fn callees_are_procs_and_functions() {
 
 LIMIT :: 3
 critic :: agent(claude) { model "opus" }
-heavy :: queue { slots 1 }
+heavy :: queue { capacity 1 }
 
 calls :: proc() {
   text := fs.reed_file("plan.md")
@@ -182,7 +182,7 @@ import "@test/kanban"
 MAX  :: 40
 NONE :: 0
 
-heavy :: queue { slots 1 }
+heavy :: queue { capacity 1 }
 
 other :: service(manual) {
   on_run(run: core.Run) {
@@ -200,11 +200,11 @@ develop :: service(manual) {
     daemon.stop(other, wait=false, timeout=1m)
     daemon.stop(other, timeout=5m)
     daemon.stop(self)
-    daemon.set_slots(heavy, 33)
-    daemon.set_slots(heavy, -1)
-    daemon.set_slots(heavy, MAX)
-    daemon.set_slots(heavy, 0)
-    daemon.set_slots(heavy, 32)
+    daemon.set_capacity(heavy, 33)
+    daemon.set_capacity(heavy, -1)
+    daemon.set_capacity(heavy, MAX)
+    daemon.set_capacity(heavy, 0)
+    daemon.set_capacity(heavy, 32)
     parallel(max=0) {
       $ make a
     }
@@ -250,15 +250,15 @@ apps/std.afkd:22:36: error: timeout bounds a wait, and this call does not wait
     daemon.stop(other, wait=false, timeout=1m)
                                    ^^^^^^^^^^
   hint: drop the timeout, or wait=true
-apps/std.afkd:25:29: error: slots must be 0 to 32, not 33
-    daemon.set_slots(heavy, 33)
-                            ^^
-apps/std.afkd:26:29: error: slots must be 0 to 32, not -1
-    daemon.set_slots(heavy, -1)
-                            ^^
-apps/std.afkd:27:29: error: slots must be 0 to 32, not 40
-    daemon.set_slots(heavy, MAX)
-                            ^^^
+apps/std.afkd:25:32: error: capacity must be 0 to 32, not 33
+    daemon.set_capacity(heavy, 33)
+                               ^^
+apps/std.afkd:26:32: error: capacity must be 0 to 32, not -1
+    daemon.set_capacity(heavy, -1)
+                               ^^
+apps/std.afkd:27:32: error: capacity must be 0 to 32, not 40
+    daemon.set_capacity(heavy, MAX)
+                               ^^^
 apps/std.afkd:30:18: error: max must be at least 1, not 0
     parallel(max=0) {
                  ^

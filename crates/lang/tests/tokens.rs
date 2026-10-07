@@ -372,7 +372,7 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         );
     }
     // Definition kinds, std namespaces and prelude names are names in expressions
-    // (`daemon.set_slots`, `sandbox(...)`); reserving them is the resolver's job.
+    // (`daemon.set_capacity`, `sandbox(...)`); reserving them is the resolver's job.
     for word in [
         "agent",
         "sandbox",

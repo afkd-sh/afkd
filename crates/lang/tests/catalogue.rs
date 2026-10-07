@@ -1667,9 +1667,9 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:daemon\"; import \"core:schedule\"\nother :: service(manual) {\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    daemon.stop(other, wait=false, timeout=1m)\n  }\n}\n",
         ),
         main_case(
-            "check/set_slots_range",
-            "slots must be 0 to 32",
-            "import \"core:daemon\"\nheavy :: queue { slots 1 }\n\ngo :: proc() {\n  daemon.set_slots(heavy, 33)\n}\n",
+            "check/set_capacity_range",
+            "capacity must be 0 to 32",
+            "import \"core:daemon\"\nheavy :: queue { capacity 1 }\n\ngo :: proc() {\n  daemon.set_capacity(heavy, 33)\n}\n",
         )
         .bare("the message names the range"),
         main_case(
@@ -1711,8 +1711,8 @@ fn cases() -> Vec<Case> {
         // --- Settings -----------------------------------------------------------------
         main_case(
             "settings/set_twice",
-            "setting \"slots\" is set twice",
-            "heavy :: queue {\n  slots 1\n  slots 2\n}\n",
+            "setting \"capacity\" is set twice",
+            "heavy :: queue {\n  capacity 1\n  capacity 2\n}\n",
         ),
         main_case(
             "settings/missing_required",
@@ -1777,17 +1777,17 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/enum_has_no_value",
             "priority has no value \"urgent\"",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority urgent\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/dotted_enum_word",
             ".high is written bare in a setting",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority .high\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority .high\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_enum_word",
             "high is a bare word here",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority \"high\"\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/quoted_word_of_a_value",
@@ -1802,7 +1802,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/mismatch",
             "expected int, found string",
-            "heavy :: queue {\n  slots \"4\"\n}\n",
+            "heavy :: queue {\n  capacity \"4\"\n}\n",
         ),
         main_case(
             "settings/list_mismatch",
@@ -1812,8 +1812,8 @@ fn cases() -> Vec<Case> {
         .bare("the message names both types; no one change turns one into the other"),
         main_case(
             "settings/int_out_of_range",
-            "slots must be 0 to 32, not 33",
-            "heavy :: queue {\n  slots 33\n}\n",
+            "capacity must be 0 to 32, not 33",
+            "heavy :: queue {\n  capacity 33\n}\n",
         )
         .bare("the message names the range"),
         main_case(
@@ -1829,22 +1829,22 @@ fn cases() -> Vec<Case> {
         main_case(
             "settings/takes_a_bare_word",
             "priority takes a bare word",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue    heavy\n  priority 3\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_bare_word",
             "unknown name \"hevy\"",
-            "import \"core\"; import \"core:schedule\"\nheavy :: queue { slots 1 }\n\nsite :: service(manual) {\n  queue hevy\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
+            "import \"core\"; import \"core:schedule\"\nheavy :: queue { capacity 1 }\n\nsite :: service(manual) {\n  queue hevy\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
             "settings/unknown_word_near_a_constant",
             "unknown name \"LIMTI\"",
-            "LIMIT :: 4\n\nheavy :: queue {\n  slots LIMTI\n}\n",
+            "LIMIT :: 4\n\nheavy :: queue {\n  capacity LIMTI\n}\n",
         ),
         main_case(
             "settings/unknown_word_differing_in_case",
             "unknown name \"limit\"",
-            "LIMIT :: 4\n\nheavy :: queue {\n  slots limit\n}\n",
+            "LIMIT :: 4\n\nheavy :: queue {\n  capacity limit\n}\n",
         ),
         // --- Services, agents and the daemon block ------------------------------------
         main_case(
@@ -2016,8 +2016,18 @@ fn cases() -> Vec<Case> {
         // --- Warnings -----------------------------------------------------------------
         main_case(
             "warn/queue_paused",
-            "is paused at slots 0",
-            "heavy :: queue {\n  slots 0\n}\n",
+            "is paused at capacity 0",
+            "heavy :: queue {\n  capacity 0\n}\n",
+        ),
+        main_case(
+            "warn/queue_slots_is_renamed",
+            "slots is now capacity",
+            "// ビルド: the build host's lane — two at once ✓\nheavy :: queue { slots 2 }\n",
+        ),
+        main_case(
+            "warn/set_slots_is_renamed",
+            "daemon.set_slots is now daemon.set_capacity",
+            "import \"core:daemon\"\nheavy :: queue { capacity 3 }\n\n// 夜間: let one run through\nopen_up :: proc() {\n  daemon.set_slots(heavy, 1)\n}\n",
         ),
         main_case(
             "warn/unresolved_skill",
@@ -2035,9 +2045,9 @@ fn cases() -> Vec<Case> {
             "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  instances auto\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n",
         ),
         main_case(
-            "warn/auto_instances_on_one_slot",
-            "on a 1-slot lane never grows",
-            "import \"@test/kanban\"; import \"core\"\n\nlane :: queue { slots 1 }\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  queue     lane\n  instances auto\n  on_run(run: core.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+            "warn/auto_instances_on_a_lane_of_capacity_one",
+            "on a lane of capacity 1 never grows",
+            "import \"@test/kanban\"; import \"core\"\n\nlane :: queue { capacity 1 }\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  queue     lane\n  instances auto\n  on_run(run: core.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -2155,7 +2165,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.NAME` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 303;
+const SITES: usize = 305;
 
 #[test]
 fn the_catalogue_covers_every_site() {

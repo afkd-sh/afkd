@@ -45,7 +45,7 @@ keys {
     filter             "/"              // start filtering the list
     filter_clear       "esc"            // clear the filter
     filter_busy        "b"              // show only the services that are busy or crashed
-    queue_widen        "+"              // give the selected service's lane one more slot
+    queue_widen        "+"              // one more run at once on the selected service's lane
     queue_narrow       "-"              // ...and one fewer
   }
 
@@ -53,7 +53,7 @@ keys {
   // the cursor sits on one, and consulted before `overview`, so these `h`/`l` shadow
   // the group fold above rather than colliding with it.
   queues {
-    narrow "h", "left"  // give the lane at the cursor one slot fewer
+    narrow "h", "left"  // one fewer run at once on the lane at the cursor
     widen  "l", "right" // ...and one more
   }
 

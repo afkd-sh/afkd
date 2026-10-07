@@ -1828,23 +1828,27 @@ fn repo_package_files() -> Vec<PathBuf> {
     files
 }
 
-/// The staging warnings `input` loads with (lang-v2 §3.4): a std name used without its
-/// import, or a retired spelling of one, each rendered and named by `at`.
+/// The staging warnings `input` loads with: a std name used without its import or a
+/// retired spelling of one (lang-v2 §3.4), or a lane's size written the old way, a queue's
+/// `slots N` or a call of `daemon.set_slots` (§11.1, §11.3), each rendered and named by `at`.
 fn staged_in_process(at: &str, input: &fence::Input, plugins: &fence::Plugins) -> Vec<String> {
     fence::check(input, plugins)
         .iter()
-        .filter(|found| afkd_lang::needs_std_import(&found.diagnostic))
+        .filter(|found| {
+            afkd_lang::needs_std_import(&found.diagnostic)
+                || afkd_lang::writes_lane_slots(&found.diagnostic)
+        })
         .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
         .collect()
 }
 
 #[test]
 fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
-    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
-    // and no package file it ships or tests with loads with a staging warning, so nothing a
-    // reader copies teaches the spelling the staging is retiring. A package file is checked
-    // alone, since its imports are its own; errors are other tests' business, as an invalid
-    // fixture fails on purpose.
+    // The repo writes the std imports it uses (lang-v2 §3.4) and a lane's size as its
+    // `capacity` (§11.1, §11.3): no fence of a snippet page and no package file it ships
+    // or tests with loads with a staging warning, so nothing a reader copies teaches the
+    // spelling the staging is retiring. A package file is checked alone, since its imports
+    // are its own; errors are other tests' business, as an invalid fixture fails on purpose.
     let plugins = in_process_plugins();
     let mut staged = Vec::new();
     for (page, doc, _) in SNIPPET_PAGES {
@@ -1876,7 +1880,8 @@ fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
     }
     assert!(
         staged.is_empty(),
-        "{} staging warning(s): add the std import each names:\n\n{}",
+        "{} staging warning(s): add the std import each names, or write capacity / \
+         daemon.set_capacity:\n\n{}",
         staged.len(),
         staged.join("\n")
     );
@@ -2240,8 +2245,8 @@ import "core:daemon"
 import "core:fs"
 import "core:schedule"
 
-REPO  :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
-SLOTS :: { heavy: 2 }                // a map key spelled like the lane below
+REPO     :: "/srv/données/#cache//x"   // `//` and `#` inside the string, then a comment
+CAPACITY :: { heavy: 2 }                // a map key spelled like the lane below
 
 Target :: struct {
   heavy: string,                     // …and a struct field spelled like it
@@ -2257,7 +2262,7 @@ repo_only :: sandbox {
   read_write [ REPO ]
 }
 
-heavy :: queue { slots 2 }
+heavy :: queue { capacity 2 }
 
 ship_task :: proc(run: core.Run) {
   with sandbox(repo_only) {
@@ -2387,7 +2392,7 @@ fn a_partial_fence_gets_frame_definitions_but_a_complete_one_does_not() {
                    sandbox(nothing): this is prose.\n  `\n\
                    // daemon.run(ghost) in a comment frames nothing\n\
                    with sandbox(repo_only) {\n  $ cargo test -- sandbox(nothing)\n}\n\
-                   daemon.set_slots(heavy, 1)\n\
+                   daemon.set_capacity(heavy, 1)\n\
                    daemon.run(cleanup_pass)\n\
                    daemon.stop(self)\n\
                    daemon.run(shared.nightly)\n\
@@ -2485,7 +2490,7 @@ sweep :: service(hourly) { at [ ":15" ]; catch_up true; on_run(run: core.Run) { 
 /// A one-fence page carrying `directive` immediately above the fence — the fixture the
 /// directive-grammar cases vary.
 fn page_with_directive(directive: &str) -> String {
-    format!("Prose.\n\n{directive}\n```conf\nheavy :: queue {{ slots 2 }}\n```\n")
+    format!("Prose.\n\n{directive}\n```conf\nheavy :: queue {{ capacity 2 }}\n```\n")
 }
 
 #[test]
@@ -2639,12 +2644,12 @@ fn a_validate_directive_not_above_a_conf_fence_is_a_hard_failure() {
     // A mistyped fence must not leave a directive silently governing
     // nothing. Anything but a ```conf fence on the very next line is an orphan — prose, a
     // blank line, a differently-fenced block, a second directive, or end of file.
-    let fence = "```conf\nheavy :: queue { slots 2 }\n```\n";
+    let fence = "```conf\nheavy :: queue { capacity 2 }\n```\n";
     for (tail, case) in [
         ("Prose in between.\n<FENCE>", "prose"),
         ("\n<FENCE>", "a blank line"),
         (
-            "```text\nname :: queue { slots <n> }\n```\n<FENCE>",
+            "```text\nname :: queue { capacity <n> }\n```\n<FENCE>",
             "a text fence",
         ),
         ("<!-- validate: steps -->\n<FENCE>", "a second directive"),
@@ -2777,7 +2782,7 @@ fn an_unknown_afkd_fence_info_string_is_a_hard_failure() {
         "```afkd conf",
         "```afkdx",
     ] {
-        let page = format!("Prose.\n\n{info}\nheavy :: queue {{ slots 2 }}\n```\n");
+        let page = format!("Prose.\n\n{info}\nheavy :: queue {{ capacity 2 }}\n```\n");
         let Err(err) = conf_snippets("synthetic.md", &page) else {
             panic!("{info} must be rejected, not skipped");
         };
@@ -3157,7 +3162,7 @@ fn every_parser_key_is_documented() {
     // single run reports every gap in both.
     let rows = inventory_rows();
     let all: BTreeSet<&String> = rows.iter().flat_map(|(_, keys)| keys).collect();
-    for live in ["slots", "keep_runs", "secret", "on_run", "poll_interval"] {
+    for live in ["capacity", "keep_runs", "secret", "on_run", "poll_interval"] {
         assert!(
             all.contains(&live.to_string()),
             "the inventory lost `{live}` — it is no longer reading the v2 schemas"

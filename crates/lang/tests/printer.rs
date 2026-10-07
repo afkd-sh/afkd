@@ -189,7 +189,7 @@ nightly :: proc() {
 }
 heavy :: queue {
 
-  slots 2
+  capacity 2
 
   // a spare for hotfixes
 
@@ -208,7 +208,7 @@ nightly :: proc() {
 }
 
 heavy :: queue {
-  slots 2
+  capacity 2
 
   // a spare for hotfixes
 }
@@ -493,6 +493,34 @@ fn a_jitter_range_written_with_to_is_refused() {
             message: "write 4m~7m".into(),
             at: None,
         }]
+    );
+}
+
+#[test]
+fn a_queue_written_with_slots_is_refused_not_rewritten() {
+    // Staged (lang-v2 §11.1): `slots N` loads as `capacity N` with a warning, and `afkd fmt`
+    // leaves the file as written rather than rename the key behind the author's back.
+    let src = "// 共有 lane ✓\nheavy :: queue {\n  slots 2 // two at once\n}\n";
+    let Err(FormatError::Syntax(diagnostics)) = format(src) else {
+        panic!("a queue's `slots` formats");
+    };
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("one diagnostic, not {diagnostics:?}");
+    };
+    assert_eq!(diagnostic.severity, Severity::Warning);
+    assert_eq!(diagnostic.message, "slots is now capacity");
+    assert_eq!(&src[diagnostic.span.start..diagnostic.span.end], "slots");
+    assert_eq!(
+        diagnostic.labels,
+        [Label {
+            kind: LabelKind::Hint,
+            message: "write capacity".into(),
+            at: None,
+        }]
+    );
+    assert_format(
+        "// 共有 lane ✓\nheavy :: queue {\n  capacity 2 // two at once\n}\n",
+        "// 共有 lane ✓\nheavy :: queue {\n  capacity 2 // two at once\n}\n",
     );
 }
 
@@ -923,7 +951,7 @@ retry :: proc(ok: bool) {
   }
 }
 
-heavy :: queue {slots 2}
+heavy :: queue {capacity 2}
 "##;
     let after = r##"watch :: service(webhook) {
   on_run(run: core.Run) { task(run) }
@@ -935,7 +963,7 @@ retry :: proc(ok: bool) {
   }
 }
 
-heavy :: queue { slots 2 }
+heavy :: queue { capacity 2 }
 "##;
     assert_format_keeps_values(before, after);
 }

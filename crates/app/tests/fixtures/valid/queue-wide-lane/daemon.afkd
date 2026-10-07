@@ -1,7 +1,7 @@
 // A lane two runs wide: the build host takes two jobs at once, not one. Three services
 // name `heavy`, so two of them build while the third waits at its run boundary — the
 // bodyless lane beside it (`docs`) stays one run wide, which is what a declaration with
-// no `slots` means.
+// no `capacity` means.
 //@ family: structural
 //@ expect: ok
 //@ services: 3
@@ -11,7 +11,7 @@ import "core"
 import "core:fswatch"
 import "core:schedule"
 
-heavy :: queue { slots 2 }
+heavy :: queue { capacity 2 }
 docs :: queue
 
 builder :: service(fswatch) {

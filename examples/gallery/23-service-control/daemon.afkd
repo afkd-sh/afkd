@@ -16,16 +16,16 @@
 // `wait` defaults to `true` when the call names ANOTHER service (as here) and to
 // `false` for `self`; an action on `self` is deferred until the current slot returns.
 //
-// `daemon.set_slots(NAME, n)` drives a shared QUEUE LANE rather than a service: it
-// sets how many runs the lane admits at once. The release holds `build` down to one
-// slot while the release is swapped, and `daemon.reset_slots(build)` puts back the
-// declared number, so nothing else on that lane starts mid-swap. The change is
-// immediate and in memory only: a restart, or any reload, restores the declared
-// slots. Removing a slot never interrupts a run already holding it; the lane simply
-// admits nobody new until it is back under the new number.
+// `daemon.set_capacity(NAME, n)` drives a shared QUEUE LANE rather than a service: it
+// sets the lane's capacity, how many runs it admits at once. The release holds `build`
+// down to capacity 1 while the release is swapped, and `daemon.reset_capacity(build)`
+// puts back the declared capacity, so nothing else on that lane starts mid-swap. The
+// change is immediate and in memory only: a restart, or any reload, restores the
+// declared capacity. Lowering it never interrupts a run already in the lane; the lane
+// simply admits nobody new until it is back under the new capacity.
 //
 // Pairing the two calls is YOURS; there is no scope for it. A slot that sets a lane's
-// slots and then ends leaves them set (that is the point), and a run that fails
+// capacity and then ends leaves it set (that is the point), and a run that fails
 // between the two leaves the narrow lane behind until the next reload.
 
 import "core"
@@ -34,7 +34,7 @@ import "core:schedule"
 
 // The shared lane, declared before the services that join it: up to two runs from
 // this lane's members may go at once.
-build :: queue { slots 2 }
+build :: queue { capacity 2 }
 
 // The managed services, defined before the controller that drives them by name. Each
 // runs on its own schedule; the `release` service below only steps in to coordinate
@@ -66,9 +66,9 @@ release :: service(manual) {
 
   on_run(run: core.Run) {
     daemon.stop(background_worker, wait=true) // drain in-flight jobs first
-    daemon.set_slots(build, 1)                // hold the shared lane down for the swap
+    daemon.set_capacity(build, 1)             // hold the shared lane down for the swap
     $ ./scripts/swap-release.sh
-    daemon.reset_slots(build)                 // and put its declared slots back
+    daemon.reset_capacity(build)              // and put its declared capacity back
     daemon.restart(api_server)                // bounce onto the new release
     daemon.start(background_worker)           // resume background jobs
     daemon.run(api_server)                    // an immediate post-deploy run

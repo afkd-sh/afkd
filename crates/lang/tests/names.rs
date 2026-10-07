@@ -465,7 +465,7 @@ fn duplicates_across_files_and_case_only_duplicates() {
         (
             "apps/b.afkd",
             r#"
-develop :: queue { slots 2 }
+develop :: queue { capacity 2 }
 repo    :: queue
 hooks   :: queue
 Hooks   :: struct { n: int }
@@ -484,7 +484,7 @@ gate :: proc(phase: string, phase: string, Phase: string) {
         &[],
         &[],
         r#"apps/b.afkd:2:1: error: "develop" is declared twice in package apps
-develop :: queue { slots 2 }
+develop :: queue { capacity 2 }
 ^^^^^^^
   note: first declared here (apps/a.afkd:3)
   hint: rename one of them, or delete one

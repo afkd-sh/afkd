@@ -670,7 +670,7 @@ fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
         r#"
 
-big :: queue { slots 9223372036854775807 + 1 }
+big :: queue { capacity 9223372036854775807 + 1 }
 
 b :: agent(claude) {
   timeout 2562047788015h + 2562047788015h
@@ -683,7 +683,7 @@ b :: agent(claude) {
             .filter(|l| l.contains(": error: "))
             .collect::<Vec<_>>(),
         [
-            "daemon.afkd:3:22: error: integer overflow",
+            "daemon.afkd:3:25: error: integer overflow",
             "daemon.afkd:6:11: error: duration overflow",
         ],
         "{errors}"

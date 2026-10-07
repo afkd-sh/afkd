@@ -1619,14 +1619,14 @@ mod tests {
 
     #[test]
     fn a_wide_lane_is_still_granted_by_priority_then_arrival_order() {
-        // AC C: with both slots of a parallelism-2 lane held, a `high` that arrived LAST
+        // AC C: with a parallelism-2 lane held by two runs, a `high` that arrived LAST
         // takes the next free slot, and the two `low`s then go in arrival order. Each
         // waiter is demonstrably behind the previous one, each holder is released one at
         // a time, and every granted waiter keeps its guard until the end — so each
         // assertion below observes a single grant rather than a cascade.
         let slot = QueueSlot::with_parallelism("heavy", 2);
         let order = Arc::new(Mutex::new(Vec::new()));
-        // 0 → both slots held; 1 → the first holder leaves; 2 → the second; 3 → the
+        // 0 → both holders in; 1 → the first holder leaves; 2 → the second; 3 → the
         // granted waiters let go.
         let stage = Arc::new(AtomicUsize::new(0));
         let stop = StopToken::new();

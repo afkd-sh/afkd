@@ -2110,7 +2110,7 @@ mod tests {
         // thread that is itself holding a guard on that lane**, which is the self-deadlock
         // the step would hit if it took the lane's own lock rather than its state lock.
         let queues = QueueRegistry::new();
-        queues.apply_parallelism(&load_src(&lane_src("heavy :: queue { slots 2 }")).queues);
+        queues.apply_parallelism(&load_src(&lane_src("heavy :: queue { capacity 2 }")).queues);
         let reporter = Arc::new(lane_reporter(&queues, Arc::new(DaemonLog::disabled())));
         let slot = queues.slot("heavy");
 
@@ -2119,9 +2119,9 @@ mod tests {
         assert_eq!(
             granted_rx.recv_timeout(Duration::from_secs(2)),
             Ok("ci"),
-            "the lane-mate took the first of the two slots"
+            "the lane-mate took the first of the lane's two runs"
         );
-        // The narrowing body: it takes the second of the two slots, narrows the lane from
+        // The narrowing body: it fills the lane as its second run, narrows the lane from
         // inside, and only then finishes. `narrowed` arriving is the "no self-deadlock"
         // assertion — a wedge fails on the timeout instead of hanging the suite.
         let (narrowed_tx, narrowed_rx) = std::sync::mpsc::channel();
@@ -2881,7 +2881,7 @@ mod tests {
         // equal, so this reds the moment the attribute changes.
         let narrow = load_src(&lane_src("heavy :: queue"));
         let empty_block = load_src(&lane_src("heavy :: queue { }"));
-        let wide = load_src(&lane_src("heavy :: queue { slots 3 }"));
+        let wide = load_src(&lane_src("heavy :: queue { capacity 3 }"));
         assert!(
             !behaves_the_same(&wide, &narrow, &BuiltinSchema),
             "a widened lane must reach the applied arm, not the no-op fast path"
@@ -4104,7 +4104,11 @@ mod tests {
         assert_eq!(width(), 1, "a lane starts one run wide");
 
         // Applied: the only edit is the declaration's body, and the live lane moves.
-        reload_over(&queues, &mut cor, &lane_src("heavy :: queue { slots 3 }"));
+        reload_over(
+            &queues,
+            &mut cor,
+            &lane_src("heavy :: queue { capacity 3 }"),
+        );
         assert_eq!(width(), 3, "an applied reload never reached the live lane");
 
         // Fails to load: last-good is kept, so is the lane — even though the file it
@@ -4114,7 +4118,7 @@ mod tests {
             &mut cor,
             &format!(
                 "import \"core:schedule\"\n{}\nbroken :: service(interval) {{",
-                lane_src("heavy :: queue { slots 5 }")
+                lane_src("heavy :: queue { capacity 5 }")
             ),
         );
         assert_eq!(width(), 3, "a reload that failed to load moved the lane");
@@ -4123,7 +4127,7 @@ mod tests {
         reload_over(
             &queues,
             &mut cor,
-            &confined_lane_src("heavy :: queue { slots 9 }"),
+            &confined_lane_src("heavy :: queue { capacity 9 }"),
         );
         assert_eq!(width(), 3, "a refused reload moved the lane");
 
@@ -4165,7 +4169,7 @@ mod tests {
             LogFormat::Console,
             Arc::new(SystemLogClock::new()),
         ));
-        let src = lane_src("heavy :: queue { slots 2 }");
+        let src = lane_src("heavy :: queue { capacity 2 }");
         let (dir, path) = write_tree(&main_file(&src));
         let reporter = Arc::new(HeadlessReporter::new(
             Arc::new(InterruptInbox::new()),
@@ -4361,11 +4365,11 @@ mod tests {
             &after[before..]
         );
 
-        // …and the reverse: a lane *declared* paused (`slots 0`) puts the pause back. The
+        // …and the reverse: a lane *declared* paused (`capacity 0`) puts the pause back. The
         // lane frame the reload broadcasts is the same one a `-` to zero earns, so a client
         // folding it reads the pause by name, not as a width of nothing — one arm
         // (`Notice::Lane`) for both paths.
-        std::fs::write(&path, lane_src("heavy :: queue { slots 0 }")).expect("rewrite");
+        std::fs::write(&path, lane_src("heavy :: queue { capacity 0 }")).expect("rewrite");
         reload(&queues, &mut cor);
         assert_eq!(queues.slot("heavy").parallelism(), 0, "the declared pause");
         let lane_frame = next();
@@ -4421,7 +4425,7 @@ mod tests {
             LogFormat::Console,
             Arc::new(SystemLogClock::new()),
         ));
-        let src = lane_src("heavy :: queue { slots 2 }");
+        let src = lane_src("heavy :: queue { capacity 2 }");
         let (dir, path) = write_tree(&main_file(&src));
         let queues = QueueRegistry::new();
         queues.apply_parallelism(&load_src(&src).queues);

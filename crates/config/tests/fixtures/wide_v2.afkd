@@ -10,7 +10,7 @@ import "vendor:codex"
 
 NIGHTLY_LABEL :: "nightly · 夜"
 
-heavy :: queue { slots 2 }
+heavy :: queue { capacity 2 }
 light :: queue
 
 jail :: sandbox {

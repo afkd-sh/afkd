@@ -469,9 +469,9 @@ impl Lowering {
                 line: setting.line,
             };
             match (&*setting.key, &setting.value) {
-                ("slots", ir::SettingValue::Value(Value::Int(n))) => match usize::try_from(*n) {
+                ("capacity", ir::SettingValue::Value(Value::Int(n))) => match usize::try_from(*n) {
                     Ok(n) => parallelism = n,
-                    Err(_) => self.error(at, format!("slots: {n} is not a lane width")),
+                    Err(_) => self.error(at, format!("capacity: {n} is not a lane capacity")),
                 },
                 (key, _) => self.error(at, format!("queue setting `{key}` is not lowered")),
             }

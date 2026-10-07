@@ -1334,7 +1334,7 @@ mod tests {
     /// lane admits nothing, so every run parks at its door.
     const HELD: &str = r#"import "core"; import "core:schedule"
 
-        hold :: queue { slots 0 }
+        hold :: queue { capacity 0 }
 
         bosse :: service(interval) {
           every     1h
@@ -4009,7 +4009,7 @@ mod tests {
                   runs_dir "{work}/runs"
                 }}
 
-                hold :: queue {{ slots 0 }}
+                hold :: queue {{ capacity 0 }}
 
                 bosse :: service(interval) {{
                   every     1h

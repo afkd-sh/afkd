@@ -59,7 +59,7 @@
 //!     Some("kanban/kanban.afkd:1:10: error: invalid number `1_`"),
 //! );
 //!
-//! let parsed = parse("heavy :: queue { slots 2 }\n");
+//! let parsed = parse("heavy :: queue { capacity 2 }\n");
 //! assert!(parsed.diagnostics.is_empty());
 //! assert!(matches!(&parsed.file.items[0], Item::Decl(d) if d.name.name == "heavy"));
 //!
@@ -98,7 +98,7 @@ pub use ast::{
     Block, Body, Comment, Decl, DeclValue, Expr, ExprKind, File, Item, Setting, SettingValue, Stmt,
     StmtKind, Trivia,
 };
-pub use check::{check, CheckOptions, Checked};
+pub use check::{check, writes_lane_slots, CheckOptions, Checked};
 pub use collection::{needs_std_import, std_names, StdBindings};
 pub use consts::Value;
 pub use diag::{Diagnostic, Label, LabelKind, Position, Severity, SourceFile, Span};

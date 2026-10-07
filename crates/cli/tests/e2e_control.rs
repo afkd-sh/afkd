@@ -1237,7 +1237,7 @@ fn reload_reads_the_same_either_side_of_the_wire() {
 }
 
 /// A file of `main` that loads with a **warning** and changes nothing for it: `stray.afkd`,
-/// written beside the stock tree, declares the lane `stray_lane` at zero slots, which warns
+/// written beside the stock tree, declares the lane `stray_lane` at capacity 0, which warns
 /// that the lane is paused (lang-v2 §18.3). Its `daemon.afkd`-relative path is where the
 /// warning lands.
 const STRAY: &str = "stray.afkd";
@@ -1247,7 +1247,7 @@ fn plant_stray(dir: &std::path::Path) {
     write_sibling(
         dir,
         STRAY,
-        "// 監視: a lane nothing runs on yet\nstray_lane :: queue { slots 0 }\n",
+        "// 監視: a lane nothing runs on yet\nstray_lane :: queue { capacity 0 }\n",
     );
 }
 

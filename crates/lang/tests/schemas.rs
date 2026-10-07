@@ -83,7 +83,7 @@ jail :: sandbox {
   read_only  "/usr/"
 }
 
-lane :: queue { slots 33 }
+lane :: queue { capacity 33 }
 
 open :: sandbox { }
 
@@ -167,9 +167,9 @@ apps/settings.afkd:9:48: error: read_write takes an absolute path, not "srv/rela
   read_write [ REPO, run.scratch_dir, SCRATCH, "srv/relative", CLAIMED ]
                                                ^^^^^^^^^^^^^^
   hint: start it with /; a relative path, "." included, is an error here
-apps/settings.afkd:13:23: error: slots must be 0 to 32, not 33
-lane :: queue { slots 33 }
-                      ^^
+apps/settings.afkd:13:26: error: capacity must be 0 to 32, not 33
+lane :: queue { capacity 33 }
+                         ^^
 apps/settings.afkd:15:1: error: sandbox "open" sets none of network, read_only and read_write
 open :: sandbox { }
 ^^^^
@@ -719,9 +719,9 @@ fn warnings_are_reported() {
 
 import "@test/kanban"
 
-paused :: queue { slots 0 }
+paused :: queue { capacity 0 }
 single :: queue
-wide   :: queue { slots 3 }
+wide   :: queue { capacity 3 }
 
 short_hook :: service(webhook) {
   secret "deploy-hook"
@@ -821,11 +821,11 @@ reviewer :: agent(claude) {
   read_write [ run.scratch_dir, "#{env.HOME}/src/", "/srv/data" ]
                ^^^^^^^^^^^^^^^
   hint: remove it: every sandbox binds the run's scratch dir read-write
-daemon.afkd:5:25: warning: queue "paused" is paused at slots 0
-paused :: queue { slots 0 }
-                        ^
-  note: every run on it waits until the lane gets a slot
-  hint: give it a slot, or open it at run time with daemon.set_slots
+daemon.afkd:5:28: warning: queue "paused" is paused at capacity 0
+paused :: queue { capacity 0 }
+                           ^
+  note: every run on it waits until the lane gets capacity
+  hint: give it capacity, or open it at run time with daemon.set_capacity
 daemon.afkd:10:10: warning: webhook secret is shorter than 32 characters
   secret "deploy-hook"
          ^^^^^^^^^^^^^
@@ -834,11 +834,11 @@ daemon.afkd:25:13: warning: instances auto behind service(interval) adds runs, n
   instances auto
             ^^^^
   note: an auto pool grows with claimed work, and service(interval) claims nothing
-daemon.afkd:34:13: warning: instances auto on a 1-slot lane never grows
+daemon.afkd:34:13: warning: instances auto on a lane of capacity 1 never grows
   instances auto
             ^^^^
   note: queue "single" (daemon.afkd:6) admits one run at a time
-  hint: give the lane more slots, or drop instances auto
+  hint: give the lane more capacity, or drop instances auto
 daemon.afkd:59:16: warning: day 29 never runs in a month shorter than 29 days
   day [ 1, 28, 29, 31, fifth_mon, fifth_weekday, last, last_fri ]
                ^^

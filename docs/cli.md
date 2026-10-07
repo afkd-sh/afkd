@@ -38,7 +38,7 @@ run; this page is the reference.
 | `afkd run SERVICE` | one service name | Runs an armed service now, once. |
 | `afkd stop --abandon SERVICE` | one service name | Abandons a service wedged in a stop. |
 | `afkd reload` | nothing | Asks a daemon to re-read *its own* config and apply it, then reports whether it went live. |
-| `afkd queue [NAME] [WIDTH]` | an optional lane, an optional number of slots | Lists a daemon's queue lanes, reads one lane's slots, or sets them for as long as the daemon lives. |
+| `afkd queue [NAME] [WIDTH]` | an optional lane, an optional capacity | Lists a daemon's queue lanes, reads one lane's capacity, or sets it for as long as the daemon lives. |
 | `afkd fmt [PATH...]` | files, directories, or `-` | Rewrites `.afkd` files in the one canonical style, in place; with `--check`, only lists the ones that would change. |
 
 Where a command takes an optional `PATH` and none is given, afkd uses the default
@@ -54,7 +54,7 @@ package other than `main`) — and omitting it is a usage error.
 `reload` is the odd one out: it acts on the config the daemon already holds, so it
 names neither a service nor a file.
 `queue` takes **two** positionals, both optional — a lane
-and the number of slots to set it to — and a third value there is a usage error like
+and the capacity to set it to — and a third value there is a usage error like
 any other surplus. `fmt` is the other exception: it takes **any number** of paths, and
 none at all means the current directory.
 The three plugin verbs take the one positional too, and are the only commands whose
@@ -531,16 +531,16 @@ and a removed running service becomes an orphan. The one thing a reload cannot
 apply is the `daemon` block's `listen` and `password` — the daemon holds the endpoint
 it bound at startup, and says so in its log rather than changing nothing silently.
 
-### `afkd queue [NAME] [WIDTH]` — read or set a lane's slots
+### `afkd queue [NAME] [WIDTH]` — read or set a lane's capacity
 
 The seventh verb, and the scripted twin of the dashboard's `+` / `-`: it reads how
-many runs a [queue](configuration.md#queues) lane admits at once — its slots — and
-sets them. Three forms, chosen by how much you type:
+many runs a [queue](configuration.md#queues) lane admits at once — its capacity — and
+sets it. Three forms, chosen by how much you type:
 
 ```sh
-afkd queue                  # every lane this daemon's services name, and its slots
-afkd queue ops.heavy        # one lane's current slots, the number alone
-afkd queue ops.heavy 3      # set them, and print what the lane ended up at
+afkd queue                  # every lane this daemon's services name, and its capacity
+afkd queue ops.heavy        # one lane's current capacity, the number alone
+afkd queue ops.heavy 3      # set it, and print what the lane ended up at
 afkd @orion queue ops.heavy 3
 ```
 
@@ -556,9 +556,9 @@ ops.heavy  parallelism 3
 3
 ```
 
-The set form is **absolute**, never a delta: the daemon is told the slots to hold,
+The set form is **absolute**, never a delta: the daemon is told the capacity to hold,
 so two callers in the same second cannot stack. A script that wants one more reads
-first and sets the number it computed. It prints the lane and the slots the lane
+first and sets the number it computed. It prints the lane and the capacity the lane
 ended up at, which is the daemon's own answer rather than the request echoed back
 (the word it prints, `parallelism`, is the daemon's own):
 
@@ -567,8 +567,8 @@ ops.heavy: parallelism 3
 ```
 
 The change lives in the daemon's **memory**. Nothing is written to the config, so a
-restart — or any reload — puts the declared slots back. That is what makes it the
-right instrument for a temporary decision, and what `daemon.set_slots(...)` does from
+restart — or any reload — puts the declared capacity back. That is what makes it the
+right instrument for a temporary decision, and what `daemon.set_capacity(...)` does from
 a service's own code:
 
 ```sh
@@ -577,9 +577,9 @@ trap 'afkd queue build 3' EXIT           # and put the lane back, whatever happe
 ./scripts/deploy.sh
 ```
 
-Adding a slot admits a waiting run at once; removing one never interrupts a run
+Raising the capacity admits a waiting run at once; lowering it never interrupts a run
 already going — the runs holding the lane finish, and nothing new is admitted until
-the lane is back under the new number. `0` slots is that taken to its limit: the lane
+the lane is back under the new capacity. Capacity `0` is that taken to its limit: the lane
 is **paused**, admitting nothing new at all while the runs already holding it still
 finish, and a later number releases every waiter at once.
 
@@ -593,7 +593,7 @@ on, a daemon whose services name no lane at all, a lane the daemon does not have
 (which is refused, never created), a daemon that is draining, and one that could not
 be reached. A number that is not a whole number from 0 to 32 is a usage error at exit
 `2`, refused before anything dials — the daemon would otherwise clamp it and hand
-back slots nobody asked for:
+back a capacity nobody asked for:
 
 ```text
 afkd: queue parallelism must be a whole number from 0 to 32: afkd queue NAME [0-32]
@@ -1170,7 +1170,7 @@ prints that transcript where you can see it.
 |---|---|
 | `0` | Success — a clean validate, a ready host, a reachable daemon, a control verb the daemon did (or had already done), a reload that went live, a queue lane read or set, every file `fmt` was given formatted, or a run that drained gracefully. |
 | `1` | Failure — the config did not load or construct, a daemon could not be reached, a trace could not be read, a run corpus could not be listed, a readiness pass was refused, a control verb was declined or named a service the daemon does not have, a reload did not go live, a queue lane could not be read or does not exist, a plugin could not be fetched, believed, built, placed or removed — including one already installed, one nobody has installed, one whose kind your config still names, a name the index does not list, an index that could not be reached or read, and a listed name whose own source could not be fetched — a file `fmt` could not parse, read or write, one `fmt --check` would change, or an unexpected fault escaped. |
-| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, a queue's slots outside the accepted range, `--check` behind any command but `fmt`, or `fmt -` beside a path. |
+| `2` | Usage error — an unknown switch, a surplus positional, a run-only option behind a command word, a `trace` with nothing to render, a control verb with no service, an `install` with no source or an `uninstall` with no plugin, a config path beside a remote `doctor`'s target, a queue's capacity outside the accepted range, `--check` behind any command but `fmt`, or `fmt -` beside a path. |
 | `3` | Host not ready — `doctor` only: the config is valid, but a readiness probe failed or could not be determined. Never for a daemon that could not be asked, which is a `1`. |
 | `130` | Forced quit — a second interrupt during the drain. |
 

@@ -1517,10 +1517,10 @@ daemon.afkd:10:36: error: timeout bounds a wait, and this call does not wait
     daemon.stop(other, wait=false, timeout=1m)
                                    ^^^^^^^^^^
   hint: drop the timeout, or wait=true
-== check/set_slots_range ==
-daemon.afkd:5:27: error: slots must be 0 to 32, not 33
-  daemon.set_slots(heavy, 33)
-                          ^^
+== check/set_capacity_range ==
+daemon.afkd:5:30: error: capacity must be 0 to 32, not 33
+  daemon.set_capacity(heavy, 33)
+                             ^^
 == check/send_to_a_non_agent ==
 daemon.afkd:2:12: error: only an agent or a session can be sent to, found string
   reply := name <- "review — 査読"
@@ -1553,9 +1553,9 @@ go :: proc(card: kanban.Crad) {
                  ^^^^^^^^^^^
   hint: did you mean "kanban.Card"?
 == settings/set_twice ==
-daemon.afkd:3:3: error: setting "slots" is set twice
-  slots 2
-  ^^^^^
+daemon.afkd:3:3: error: setting "capacity" is set twice
+  capacity 2
+  ^^^^^^^^
   note: the first is here (daemon.afkd:2)
   hint: remove one of them
 == settings/missing_required ==
@@ -1572,7 +1572,7 @@ heartbeat :: service(interval) {
 daemon.afkd:2:3: error: unknown setting "lanes" for queue
   lanes 2
   ^^^^^
-  hint: its settings are slots
+  hint: its settings are capacity
 == settings/setting_of_the_other_kind ==
 daemon.afkd:3:3: error: unknown setting "tools" for agent(codex)
   tools "Read"
@@ -1648,10 +1648,10 @@ daemon.afkd:4:5: error: "GH-TOKEN" is not an environment variable name
   note: a name is letters, digits and _, not starting with a digit
   hint: write GH_TOKEN
 == settings/mismatch ==
-daemon.afkd:2:9: error: expected int, found string
-  slots "4"
-        ^^^
-  note: setting "slots" takes an int
+daemon.afkd:2:12: error: expected int, found string
+  capacity "4"
+           ^^^
+  note: setting "capacity" takes an int
   hint: write 4 without quotes
 == settings/list_mismatch ==
 daemon.afkd:5:6: error: expected list[string], found int
@@ -1660,9 +1660,9 @@ daemon.afkd:5:6: error: expected list[string], found int
   note: setting "at" takes a list[string]
   note: "PORT" is an int, declared here (daemon.afkd:2)
 == settings/int_out_of_range ==
-daemon.afkd:2:9: error: slots must be 0 to 32, not 33
-  slots 33
-        ^^
+daemon.afkd:2:12: error: capacity must be 0 to 32, not 33
+  capacity 33
+           ^^
 == settings/relative_path ==
 daemon.afkd:3:12: error: work_dir takes an absolute path, not "srv/リポ"
   work_dir "srv/リポ"
@@ -1684,14 +1684,14 @@ daemon.afkd:5:9: error: unknown name "hevy"
         ^^^^
   hint: did you mean "heavy" (daemon.afkd:2)?
 == settings/unknown_word_near_a_constant ==
-daemon.afkd:4:9: error: unknown name "LIMTI"
-  slots LIMTI
-        ^^^^^
+daemon.afkd:4:12: error: unknown name "LIMTI"
+  capacity LIMTI
+           ^^^^^
   hint: did you mean "LIMIT" (daemon.afkd:1)?
 == settings/unknown_word_differing_in_case ==
-daemon.afkd:4:9: error: unknown name "limit"
-  slots limit
-        ^^^^^
+daemon.afkd:4:12: error: unknown name "limit"
+  capacity limit
+           ^^^^^
   hint: did you mean "LIMIT" (daemon.afkd:1)?
 == settings/sandbox_sets_nothing ==
 daemon.afkd:1:1: error: sandbox "jail" sets none of network, read_only and read_write
@@ -1840,11 +1840,21 @@ password sh("pass show afkd")
          ^^^^^^^^^^^^^^^^^^^^
   hint: write the value itself, or env.NAME to read it from the environment
 == warn/queue_paused ==
-daemon.afkd:2:9: warning: queue "heavy" is paused at slots 0
-  slots 0
-        ^
-  note: every run on it waits until the lane gets a slot
-  hint: give it a slot, or open it at run time with daemon.set_slots
+daemon.afkd:2:12: warning: queue "heavy" is paused at capacity 0
+  capacity 0
+           ^
+  note: every run on it waits until the lane gets capacity
+  hint: give it capacity, or open it at run time with daemon.set_capacity
+== warn/queue_slots_is_renamed ==
+daemon.afkd:2:18: warning: slots is now capacity
+heavy :: queue { slots 2 }
+                 ^^^^^
+  hint: write capacity
+== warn/set_slots_is_renamed ==
+daemon.afkd:6:3: warning: daemon.set_slots is now daemon.set_capacity
+  daemon.set_slots(heavy, 1)
+  ^^^^^^^^^^^^^^^^
+  hint: write daemon.set_capacity
 == warn/unresolved_skill ==
 daemon.afkd:3:10: warning: skill "review-日本" is not bundled or provided by an installed plugin
   skills "review-日本"
@@ -1860,12 +1870,12 @@ daemon.afkd:3:13: warning: instances auto behind service(manual) adds runs, not 
   instances auto
             ^^^^
   note: an auto pool grows with claimed work, and service(manual) claims nothing
-== warn/auto_instances_on_one_slot ==
-daemon.afkd:11:13: warning: instances auto on a 1-slot lane never grows
+== warn/auto_instances_on_a_lane_of_capacity_one ==
+daemon.afkd:11:13: warning: instances auto on a lane of capacity 1 never grows
   instances auto
             ^^^^
   note: queue "lane" (daemon.afkd:3) admits one run at a time
-  hint: give the lane more slots, or drop instances auto
+  hint: give the lane more capacity, or drop instances auto
 == warn/monthly_day ==
 daemon.afkd:3:7: warning: day 31 never runs in a month shorter than 31 days
   day 31

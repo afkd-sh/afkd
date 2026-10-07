@@ -77,7 +77,7 @@
 //!   graph (§8.2); a call through a value of the schema's type reaches every instance's
 //!   slot of the name, so the recursion check and the agents a service reaches count
 //!   every slot such a call could run. An instance's fields are never assigned.
-//! - **Load-time ints** (`daemon.set_slots`, `parallel(max=N)`) are judged when written
+//! - **Load-time ints** (`daemon.set_capacity`, `parallel(max=N)`) are judged when written
 //!   as a literal, a negated literal or an int constant.
 //! - **Optionals (§5.7).** `nil` takes its type from what is expected, never from the
 //!   items around it, and gives a local none (`x := nil` is an error). A `T?` local or
@@ -191,6 +191,18 @@ pub fn check<'p>(program: &'p Program, resolved: &Resolved<'p>, opts: &CheckOpti
     checker.plugin_imports();
     checker.plugin_configs();
     checker.finish()
+}
+
+/// Whether `diagnostic` is the warning a queue's `slots N` or a call of `daemon.set_slots`
+/// gives, each loading as its new name, `capacity` or `daemon.set_capacity`. The repo
+/// gate's reader: the repo's own files and examples must give none; gone once the old
+/// names are errors.
+pub fn writes_lane_slots(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Warning
+        && (diagnostic.message == crate::parser::SLOTS_STAGED
+            || stdlib::STAGED.iter().any(|(ns, old, new)| {
+                diagnostic.message == format!("{ns}.{old} is now {ns}.{new}")
+            }))
 }
 
 mod settings;
@@ -4025,6 +4037,19 @@ impl<'a> Checker<'a> {
                     if ns != "env" || member.name == "vars" =>
                 {
                     return match stdlib::lookup(Some(ns), &member.name) {
+                        // A staged old spelling: it calls the function it was renamed to.
+                        Some(f) if f.name != member.name => {
+                            let name = self.text(sc.file, root.span);
+                            self.push(
+                                sc.file,
+                                Diagnostic::warning(
+                                    callee.span,
+                                    format!("{ns}.{} is now {ns}.{}", member.name, f.name),
+                                )
+                                .hint(format!("write {name}.{}", f.name)),
+                            );
+                            Callee::Std(f)
+                        }
                         Some(f) => Callee::Std(f),
                         None => {
                             let name = self.text(sc.file, root.span);
@@ -4703,17 +4728,17 @@ impl<'a> Checker<'a> {
                     );
                 }
             }
-            (Some("daemon"), "set_slots") => {
-                if let Some(slots) = arg("slots") {
+            (Some("daemon"), "set_capacity") => {
+                if let Some(capacity) = arg("capacity") {
                     if let Some(n) = self
-                        .load_int(sc, &slots.value)
+                        .load_int(sc, &capacity.value)
                         .filter(|n| !(0..=32).contains(n))
                     {
                         self.push(
                             sc.file,
                             Diagnostic::error(
-                                slots.value.span,
-                                format!("slots must be 0 to 32, not {n}"),
+                                capacity.value.span,
+                                format!("capacity must be 0 to 32, not {n}"),
                             ),
                         );
                     }

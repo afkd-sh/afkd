@@ -29,9 +29,9 @@ const BUDGET: Duration = Duration::from_secs(10);
 /// piece.
 const LANE: &str = "ops.heavy";
 
-/// The `ops` package declaring [`LANE`] at `slots` — the file the runtime-read test reads back.
-fn ops(slots: u32) -> String {
-    format!("heavy :: queue {{\n  slots {slots}\n}}\n")
+/// The `ops` package declaring [`LANE`] at `capacity` — the file the runtime-read test reads back.
+fn ops(capacity: u32) -> String {
+    format!("heavy :: queue {{\n  capacity {capacity}\n}}\n")
 }
 
 /// The `lun` package's member `holder` on [`LANE`], a manual service whose `on_run` is `body`
@@ -315,7 +315,7 @@ fn queue_narrow_lets_the_holders_finish_and_admits_nobody_new() {
 
 /// The read is off the **runtime** lane, not the config file. Proved by moving the lane and
 /// reading it back while the file on disk still declares the old width — which is the whole
-/// difference between this verb and `grep slots ops/ops.afkd`.
+/// difference between this verb and `grep capacity ops/ops.afkd`.
 ///
 /// The bare read prints the number **alone**: it is what `$(afkd queue ops.heavy)` captures,
 /// so a decoration here would break every arithmetic caller.
@@ -348,7 +348,7 @@ fn queue_read_prints_the_bare_number_off_the_runtime_lane() {
     let on_disk = std::fs::read_to_string(config_dir(dir.path()).join("ops").join("ops.afkd"))
         .expect("read the lane's package");
     assert!(
-        on_disk.contains("slots 1"),
+        on_disk.contains("capacity 1"),
         "the config was rewritten — the verb must touch no file; config=\n{on_disk}"
     );
 
@@ -949,7 +949,7 @@ fn queue_refuses_the_run_only_flags_and_keeps_the_escape_hatch() {
 
 // --- The pause: `parallelism 0` holds a lane ---------------------------------------------
 
-/// A daemon **booted** on a lane declared `slots 0` never grants the first run.
+/// A daemon **booted** on a lane declared `capacity 0` never grants the first run.
 ///
 /// The ordering it pins is `QueueRegistry::slot`'s mint-at-1 versus `apply_parallelism`'s
 /// write of the declared width — both inside `build_first`, which returns `Ready` only after

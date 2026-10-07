@@ -209,7 +209,7 @@ pub(crate) struct Seams<'a> {
     /// Every proc, as the workflow it lowered to: named by identity, its one step
     /// its [`Step::Code`].
     pub(crate) procs: &'a [Workflow],
-    /// The declared queue lanes, whose slots `daemon.reset_slots` restores.
+    /// The declared queue lanes, whose capacity `daemon.reset_capacity` restores.
     pub(crate) queues: &'a [Queue],
     /// Runs a plugin action no trigger child in the context serves, in a child of its own.
     pub(crate) plugin_calls: &'a (dyn PluginCalls + Sync),

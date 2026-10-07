@@ -7414,8 +7414,8 @@ from . import helper
         // alone" half of the contract, proved structurally: the only two appliers are
         // `build_first` and the reload's applied arm.
         // The shared lane declared three runs wide: the same three services, the same
-        // levels, so the only difference is the declaration's `slots`.
-        let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue { slots 3 }", false));
+        // levels, so the only difference is the declaration's `capacity`.
+        let (_dir, path) = write_tree(&shared_lane_config("heavy :: queue { capacity 3 }", false));
         let config = load(&path, &ProviderRegistry::builtin()).expect("loads");
 
         let retained = QueueRegistry::new();
@@ -7540,12 +7540,12 @@ from . import helper
     #[test]
     fn build_reload_hands_out_the_configs_warnings() {
         // The daemon side of `afkd reload`'s warnings: a config that loads with one — a
-        // queue paused at zero slots, in a file of main beside the entry file — builds
+        // queue paused at capacity 0, in a file of main beside the entry file — builds
         // Ready and hands the warning out for the reload frame, located in the file it is
         // about.
         let (dir, path) = write_tree(&[
             ("daemon.afkd", service_src("interval", "every 1s")),
-            ("queues.afkd", "hold :: queue { slots 0 }\n".to_string()),
+            ("queues.afkd", "hold :: queue { capacity 0 }\n".to_string()),
         ]);
         match build_reload(
             &ProviderRegistry::builtin(),
@@ -7580,7 +7580,7 @@ from . import helper
                     vec![(
                         dir.path().join("queues.afkd").as_path(),
                         1,
-                        "queue \"hold\" is paused at slots 0"
+                        "queue \"hold\" is paused at capacity 0"
                     )]
                 );
             }

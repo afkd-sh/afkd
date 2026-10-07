@@ -376,7 +376,10 @@ fn package_identities_name_the_model() {
         fs::write(path, text).expect("write");
     };
     write("daemon.afkd", "\n\nimport \"apps\"\n");
-    write("shared/queues.afkd", "\n\ndevelop :: queue { slots 3 }\n");
+    write(
+        "shared/queues.afkd",
+        "\n\ndevelop :: queue { capacity 3 }\n",
+    );
     write(
         "apps/develop.afkd",
         "import \"core\"; import \"core:schedule\"\n\nimport \"shared\"\n\ndevelop :: service(manual) {\n  queue shared.develop\n  on_run(run: core.Run) {\n    $ make\n  }\n}\n\nbuild :: proc() {\n  $ make\n}\n",

@@ -644,7 +644,7 @@ everything below is done for you, and doing it yourself is either impossible or 
 |---|---|
 | the cadence | `poll_interval` (default 30s) is jittered and the first beat is immediate. Do not sleep in `poll`; return promptly |
 | the operator's `[t]` fire | a forced fire from the dashboard polls you off-cadence. A `poll` may arrive at any time |
-| the queue lane | a fire's `queue` slot is taken **before** you are asked, so a lane at capacity means you are not polled |
+| the queue lane | a fire's `queue` lane is entered **before** you are asked, so a lane at capacity means you are not polled |
 | the claim journal and the run name | afkd mints the run directory and records the claim. `finish` tells you the name it minted |
 | the attempt bound | `max_attempts` (default 1) bounds how many attempts one unit gets |
 | the per-call deadline | 60 seconds per call. A call that does not answer in time counts as a failed fire; afkd restarts your child on the next beat, backing off to 10 minutes while you keep missing |

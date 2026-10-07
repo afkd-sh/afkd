@@ -27,7 +27,7 @@ This page tours the language by example, a feature per section. Every example is
    - [Triggers](#triggers): [`interval`](#interval), [`daily`](#daily), [`hourly`](#hourly), [`monthly`](#monthly), [`fswatch`](#fswatch), [`webhook`](#webhook), [`manual`](#manual)
    - [Tracker plugins](#tracker-plugins): [importing a plugin](#importing-a-plugin), [claims](#claims), [hooks](#hooks), [actions](#actions)
    - [Queues](#queues): [lanes](#lanes), [priority](#priority)
-   - [The daemon](#the-daemon): [controlling services](#controlling-services), [queue slots at run time](#queue-slots-at-run-time), [reload and quit](#reload-and-quit)
+   - [The daemon](#the-daemon): [controlling services](#controlling-services), [queue capacity at run time](#queue-capacity-at-run-time), [reload and quit](#reload-and-quit)
    - [Where to go next](#where-to-go-next)
 
 ## A first program
@@ -106,7 +106,7 @@ nightly :: service(daily) {
 // shared/lanes.afkd
 REPO :: "/srv/app"
 
-heavy :: queue { slots 1 }
+heavy :: queue { capacity 1 }
 ```
 
 Full rules: [packages](../lang-v2.md#31-packages), [`import`](../lang-v2.md#34-import).
@@ -2049,14 +2049,14 @@ A queue is a named lane that services take turns on, so heavy work never runs mo
 
 ### Lanes
 
-`name :: queue` declares a lane with one slot, and `name :: queue { slots N }` one with `N`, from 0 to 32. A service joins one lane with the setting `queue name`. Every run takes a slot while it runs; `on_start` and `on_stop` never do. A service has at most one pending run, however many beats it misses while it waits.
+`name :: queue` declares a lane of capacity 1, and `name :: queue { capacity N }` one of capacity `N`, from 0 to 32. A service joins one lane with the setting `queue name`. Every run counts against the lane's capacity while it runs; `on_start` and `on_stop` never do. A service has at most one pending run, however many beats it misses while it waits.
 
 ```afkd
 import "core"
 import "core:fswatch"
 import "core:schedule"
 
-heavy :: queue { slots 2 }
+heavy :: queue { capacity 2 }
 light :: queue
 
 build_api :: service(fswatch) {
@@ -2097,7 +2097,7 @@ Full rules: [queues](../lang-v2.md#11-queues), [declaration](../lang-v2.md#111-d
 
 ### Priority
 
-`priority` is `low`, `normal` or `high`, `normal` by default, and needs `queue`. When a slot frees, the waiting run with the highest priority goes next, ties by arrival. Nothing is preempted, so a `low` service can wait as long as higher ones keep coming.
+`priority` is `low`, `normal` or `high`, `normal` by default, and needs `queue`. When a run leaves the lane, the waiting run with the highest priority goes next, ties by arrival. Nothing is preempted, so a `low` service can wait as long as higher ones keep coming.
 
 ```afkd
 import "core"
@@ -2198,16 +2198,16 @@ watchdog :: service(interval) {
 
 Full rules: [`daemon`: services](../lang-v2.md#143-daemon-services), [deferred actions on `self`](../lang-v2.md#196-deferred-actions-on-self).
 
-### Queue slots at run time
+### Queue capacity at run time
 
-`daemon.set_slots(lane, N)` changes a lane's slots. The change is in memory only, so a reload or a restart restores the declared number. Adding a slot admits a waiter at once, and removing one never interrupts a run in progress.
+`daemon.set_capacity(lane, N)` changes a lane's capacity. The change is in memory only, so a reload or a restart restores the declared capacity. Raising the capacity admits a waiter at once, and lowering it never interrupts a run in progress.
 
 ```afkd
 import "core"
 import "core:daemon"
 import "core:schedule"
 
-heavy :: queue { slots 4 }
+heavy :: queue { capacity 4 }
 
 builds :: service(interval) {
   every 15m
@@ -2225,7 +2225,7 @@ business_hours :: service(daily) {
   days mon, tue, wed, thu, fri
 
   on_run(run: core.Run) {
-    daemon.set_slots(heavy, 1)
+    daemon.set_capacity(heavy, 1)
   }
 }
 
@@ -2234,12 +2234,12 @@ after_hours :: service(daily) {
   days mon, tue, wed, thu, fri
 
   on_run(run: core.Run) {
-    daemon.set_slots(heavy, 4)
+    daemon.set_capacity(heavy, 4)
   }
 }
 ```
 
-Full rules: [runtime slots](../lang-v2.md#113-runtime-slots), [`daemon`: reload, quit and queue slots](../lang-v2.md#144-daemon-reload-quit-and-queue-slots).
+Full rules: [runtime capacity](../lang-v2.md#113-runtime-capacity), [`daemon`: reload, quit and queue capacity](../lang-v2.md#144-daemon-reload-quit-and-queue-capacity).
 
 ### Reload and quit
 
@@ -2277,7 +2277,7 @@ upgrade :: service(manual) {
 }
 ```
 
-Full rules: [`daemon`: reload, quit and queue slots](../lang-v2.md#144-daemon-reload-quit-and-queue-slots).
+Full rules: [`daemon`: reload, quit and queue capacity](../lang-v2.md#144-daemon-reload-quit-and-queue-capacity).
 
 ## Where to go next
 

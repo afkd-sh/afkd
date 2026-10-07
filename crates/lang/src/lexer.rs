@@ -21,7 +21,7 @@
 //!   tree as [`Trivia`](crate::ast::Trivia).
 //! - **Keywords.** Only §2.5's Keywords row lexes as [`TokenKind::Kw`]. Definition
 //!   kinds, std namespaces and prelude names stay [`TokenKind::Ident`], since they
-//!   are also expression names (`daemon.set_slots`, `sandbox(...)`); reserving them
+//!   are also expression names (`daemon.set_capacity`, `sandbox(...)`); reserving them
 //!   is the resolver's job.
 //! - **`$` commands (§7.11).** A `$` that is the first thing on its line, or the
 //!   first thing after a `:=`, `=` or `return` that starts its own line (outside any

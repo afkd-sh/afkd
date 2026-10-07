@@ -122,7 +122,7 @@ fn a_warning_is_carried_rendered_at_its_file() {
     let (dir, outcome) = load(&[
         ("daemon.afkd", MAIN),
         ("tools/tools.afkd", TOOLS),
-        ("媒体.afkd", "hold :: queue { slots 0 }\n"),
+        ("媒体.afkd", "hold :: queue { capacity 0 }\n"),
     ]);
     assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
     assert!(outcome.config.is_some());
@@ -139,7 +139,7 @@ fn a_warning_is_carried_rendered_at_its_file() {
     assert_eq!(*file, dir.path().join("媒体.afkd"));
     assert_eq!(*line, 1);
     assert!(
-        rendered.starts_with("媒体.afkd:1:23: warning: queue \"hold\" is paused at slots 0\n"),
+        rendered.starts_with("媒体.afkd:1:26: warning: queue \"hold\" is paused at capacity 0\n"),
         "{rendered}"
     );
     assert!(json.contains("\"severity\":\"warning\""), "{json}");

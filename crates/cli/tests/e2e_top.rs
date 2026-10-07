@@ -2279,7 +2279,7 @@ fn queue_cell(header: &str, line: &str, label: &str, cells: usize) -> String {
 /// construction, so no read changes and the last literal goes.
 fn queue_col_cells(header: &str, label: &str) -> usize {
     use unicode_width::UnicodeWidthStr;
-    const LABELS: [&str; 5] = ["Queue", "Slots", "Parallelism", "Held", "Waiting"];
+    const LABELS: [&str; 5] = ["Queue", "Capacity", "Parallelism", "Held", "Waiting"];
     let x = |l: &str| {
         let at = header
             .find(l)
@@ -2325,22 +2325,22 @@ fn lane_numbers(screen: &str) -> Vec<(String, String, String, String)> {
 
 /// **The `Queues` section, end to end against a real daemon.**
 ///
-/// Driven over a declared `heavy :: queue { slots 2 }` with two services on it, one of them
+/// Driven over a declared `heavy :: queue { capacity 2 }` with two services on it, one of them
 /// deliberately **stopped**: `s` on a lane row must reach no wire, and a still-`Stopped` row is
 /// the observable that proves it (the same key one row up would have started it).
 ///
 /// The run: the section appears under the services with its bar and its counts; `G` lands the
 /// cursor on the lane row; `h` narrows it and the footer flashes the daemon's effective value;
 /// a second `h` **pauses** the lane — there is no floor left, so `h` at 1 writes `0`, the width
-/// cell reads `0` and the slot bar empties; `l` widens it and the member service's own info
+/// cell reads `0` and the capacity bar empties; `l` widens it and the member service's own info
 /// view reads the same number back.
 #[test]
 fn top_lists_the_queue_lanes_and_moves_the_one_under_the_cursor() {
     let dir = dir_with_config(
         r#"import "core"; import "core:schedule"
 
-heavy :: queue { slots 2 }
-bulk :: queue { slots 32 }
+heavy :: queue { capacity 2 }
+bulk :: queue { capacity 32 }
 
 render :: service(interval) {
   every 1h
@@ -2384,7 +2384,7 @@ archive :: service(interval) {
     let tui = attach_and_wait_for_board(dir.path());
     // The section: its own column-header row under the last service row, then one row per lane
     // — the whole composed line, escaping the grid from column 0. Nothing is running, so both
-    // slots read free and both counts read zero.
+    // bars read free and both counts read zero.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let lines: Vec<&str> = s.lines().collect();
@@ -2437,15 +2437,15 @@ archive :: service(interval) {
          screen:\n{}",
         tui.screen()
     );
-    // Counted inside the header's own `Slots` column, whose width is read off the header rather
-    // than typed, so nothing here rots the next time the floor moves. The lane is idle, so
-    // every cell is free and no mark is needed at this width.
+    // Counted inside the header's own `Capacity` column, whose width is read off the header rather
+    // than typed, so nothing here rots the next time the floor moves. The lane is idle, so every
+    // cell is free and no mark is needed at this width.
     assert!(
         tui.wait_until(BUDGET, |s| {
             let lanes: Vec<&str> = s.lines().filter(|l| l.contains("🧵")).collect();
             let bar = queue_header_line(s).and_then(|h| {
                 lane_line(s, "bulk")
-                    .map(|l| queue_cell(&h, &l, "Slots", queue_col_cells(&h, "Slots")))
+                    .map(|l| queue_cell(&h, &l, "Capacity", queue_col_cells(&h, "Capacity")))
             });
             lanes.len() == 2
                 && lanes[0].contains("🧵 bulk")
@@ -2457,7 +2457,7 @@ archive :: service(interval) {
                         && !b.contains('╎')
                 })
         }),
-        "the wide lane never drew its whole 32-cell bar inside the `Slots` column; last line \
+        "the wide lane never drew its whole 32-cell bar inside the `Capacity` column; last line \
          {:?}; screen:\n{}",
         lane_line(&tui.screen(), "bulk"),
         tui.screen()
@@ -2548,7 +2548,7 @@ archive :: service(interval) {
         "the paused lane's width cell never reached 0; last screen:\n{}",
         tui.screen()
     );
-    // …and this lane's `Slots` field is bar-less, because it is paused **and holding nothing**
+    // …and this lane's `Capacity` field is bar-less, because it is paused **and holding nothing**
     // — its `Held` cell reads `0`, asserted one screen above. `queue_bar_cells` targets
     // `max(capacity, held)`, so with neither there is no bar and neither an empty nor a filled
     // cell is drawn, where the width-1 arm above asserted exactly one `▯`. (A pause with a run
@@ -2557,7 +2557,7 @@ archive :: service(interval) {
     assert!(
         tui.wait_until(BUDGET, |s| lane_line(s, "heavy")
             .is_some_and(|l| !l.contains('▯') && !l.contains('▮'))),
-        "the paused lane still paints a slot bar; last screen:\n{}",
+        "the paused lane still paints a capacity bar; last screen:\n{}",
         tui.screen()
     );
 
@@ -2795,11 +2795,11 @@ waiter :: service(interval) {
          screen:\n{}",
         tui.screen()
     );
-    // The `Queues` section, in the same frame and on the same live board: the lane's one slot
-    // is **held** and the wait behind it is **one pip**, both inside the same `Slots` cell —
+    // The `Queues` section, in the same frame and on the same live board: the lane's capacity of
+    // one is **held** and the wait behind it is **one pip**, both inside the same `Capacity` cell —
     // the picture the row's prose has always spelled in words. This is the only place a real
     // daemon puts a waiter on a lane, so it is the only place the pip can be observed rather
-    // than composed. Read out of the header's own `Slots` column, so the observation is of the
+    // than composed. Read out of the header's own `Capacity` column, so the observation is of the
     // *cell*, not of a line's tail.
     assert!(
         tui.wait_until(BUDGET, |s| queue_header_line(s).is_some_and(|h| lane_line(
@@ -2808,8 +2808,8 @@ waiter :: service(interval) {
         .is_some_and(|l| queue_cell(
             &h,
             &l,
-            "Slots",
-            queue_col_cells(&h, "Slots")
+            "Capacity",
+            queue_col_cells(&h, "Capacity")
         ) == "▮ ╎ ∙"))
             && lane_numbers(s).contains(&(
                 "heavy".to_string(),
@@ -2817,7 +2817,7 @@ waiter :: service(interval) {
                 "1".to_string(),
                 "1".to_string(),
             ))),
-        "the lane row never drew its held slot and its waiting pip; last line {:?}; \
+        "the lane row never drew its held cell and its waiting pip; last line {:?}; \
          screen:\n{}",
         lane_line(&tui.screen(), "heavy"),
         tui.screen()
@@ -2851,7 +2851,7 @@ waiter :: service(interval) {
         "the waiter row never re-anchored to a freshly-started `▶ Busy`; last screen:\n{}",
         tui.screen()
     );
-    // …and the pip goes with the wait — the slot stays held by the service that took it, the
+    // …and the pip goes with the wait — the lane stays held by the service that took it, the
     // prose still says so, and every column after the fields is exactly where it was while the
     // pip was drawn. The **door** goes with the pip: a fence with nobody behind it would be the
     // fitted field's own way of leaving a waiter on screen after it left the queue.

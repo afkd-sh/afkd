@@ -185,27 +185,27 @@ impl Evaluator<'_, '_> {
                 let fault = self.stepped(&Step::AfkdQuit { line: frame.line }, ctx);
                 Ok(fault.map_or(Val::Nil, |fault| daemon_error("", fault.clone(), fault)))
             }
-            (Some("daemon"), "set_slots") => {
-                let [queue, slots] = self.bind(frame, args, ["q", "slots"], ctx)?;
+            (Some("daemon"), "set_capacity") => {
+                let [queue, capacity] = self.bind(frame, args, ["q", "capacity"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
-                let slots = match slots {
-                    Some(Val::Int(slots)) => slots,
-                    other => return Err(frame.fault(expected_opt("slots", "an int", other))),
+                let capacity = match capacity {
+                    Some(Val::Int(capacity)) => capacity,
+                    other => return Err(frame.fault(expected_opt("capacity", "an int", other))),
                 };
-                Ok(self.set_slots("daemon.set_slots", queue, slots, frame, ctx))
+                Ok(self.set_capacity("daemon.set_capacity", queue, capacity, frame, ctx))
             }
-            (Some("daemon"), "reset_slots") => {
+            (Some("daemon"), "reset_capacity") => {
                 let [queue] = self.bind(frame, args, ["q"], ctx)?;
                 let queue = def(frame, queue, DefKind::Queue)?;
                 let declared = self.seams.queues.iter().find(|q| q.name == queue);
                 Ok(match declared {
                     Some(declared) => {
-                        let slots = i64::try_from(declared.parallelism).unwrap_or(i64::MAX);
-                        self.set_slots("daemon.reset_slots", queue, slots, frame, ctx)
+                        let capacity = i64::try_from(declared.parallelism).unwrap_or(i64::MAX);
+                        self.set_capacity("daemon.reset_capacity", queue, capacity, frame, ctx)
                     }
                     None => {
                         let error = format!("no queue {queue} is declared");
-                        daemon_error("", format!("daemon.reset_slots: {error}"), error)
+                        daemon_error("", format!("daemon.reset_capacity: {error}"), error)
                     }
                 })
             }
@@ -362,21 +362,21 @@ impl Evaluator<'_, '_> {
         Ok(daemon_error(&name, failure, error))
     }
 
-    /// Sets `queue`'s slots to `slots` through v1's `afkd_queue`, or fails `function`
+    /// Sets `queue`'s capacity to `capacity` through v1's `afkd_queue`, or fails `function`
     /// outside `0..=MAX_QUEUE_PARALLELISM` (§14.4).
-    fn set_slots(
+    fn set_capacity(
         &self,
         function: &str,
         queue: String,
-        slots: i64,
+        capacity: i64,
         frame: &Frame,
         ctx: &RunContext,
     ) -> Val {
-        let parallelism = usize::try_from(slots)
+        let parallelism = usize::try_from(capacity)
             .ok()
-            .filter(|&slots| slots <= MAX_QUEUE_PARALLELISM);
+            .filter(|&capacity| capacity <= MAX_QUEUE_PARALLELISM);
         let Some(parallelism) = parallelism else {
-            let error = format!("slots must be 0 to {MAX_QUEUE_PARALLELISM}, not {slots}");
+            let error = format!("capacity must be 0 to {MAX_QUEUE_PARALLELISM}, not {capacity}");
             return daemon_error("", format!("{function}: {error}"), error);
         };
         let step = Step::AfkdQueue {

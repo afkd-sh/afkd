@@ -123,7 +123,7 @@ file imports each std package it uses the way it imports a package or a plugin:
 | `import "core:fs"`       | `fs.read_file`, `fs.write_file`, `fs.is_file`, `fs.is_dir`, `fs.exists`, `fs.make_dir`, `fs.remove_file`, `fs.remove_dir`, `fs.Error` |
 | `import "core:git"`      | `git.fetch`, `git.is_merged`, `git.worktree`, `git.Error`                |
 | `import "core:env"`      | `env.NAME`, `env[name]`, `env.vars`                                      |
-| `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_slots`, `daemon.reset_slots`, `daemon.Error` |
+| `import "core:daemon"`   | `daemon.start`, `daemon.stop`, `daemon.restart`, `daemon.run`, `daemon.reload`, `daemon.quit`, `daemon.set_capacity`, `daemon.reset_capacity`, `daemon.Error` |
 | `import "core:time"`     | `time.sleep`                                                             |
 | `import "core:strconv"`  | `strconv.parse_int`, `strconv.parse_float`                               |
 | `import "core:schedule"` | the service kinds `interval`, `daily`, `hourly`, `monthly`, `manual`     |
@@ -171,7 +171,7 @@ daemon {
 <!-- validate: file shared/queues.afkd -->
 ```conf
 // One expensive build host, shared by every package that imports this one.
-heavy :: queue { slots 2 }
+heavy :: queue { capacity 2 }
 ```
 
 <!-- validate: file reports/nightly.afkd -->
@@ -451,7 +451,7 @@ none, as after a timeout); `stdout` and `stderr` are the process's own output; `
 why the call failed (`timed out after 10m`), empty when it did not; `duration` is its wall
 time. An error's `message` says why its call failed; an `fs.Error`'s `path` is the path as
 the call was given it, and a `daemon.Error`'s `service` the service the call named (empty
-for `reload`, `quit` and the slot calls). afkd provides `<leaf>.Error` for every provider
+for `reload`, `quit` and the capacity calls). afkd provides `<leaf>.Error` for every provider
 plugin. An error has no `ok`: test `err != nil`, and read `err.message` there.
 
 ```
@@ -1182,21 +1182,21 @@ reindexer :: service(interval) {
 }
 ```
 
-`name :: queue` is a lane of one **slot**: at most one run holds it at a time, and it
+`name :: queue` is a lane of **capacity** 1: at most one run holds it at a time, and it
 covers **every run**. A run that comes due on a full lane **waits** and runs when a holder
 finishes; nothing is ever dropped. When the shared thing takes more than one job at once — a
 build host with cores to spare, an agent budget of three — say so on the declaration:
 
 <!-- validate: decl -->
 ```conf
-heavy :: queue { slots 2 }
-light :: queue // 1 slot
+heavy :: queue { capacity 2 }
+light :: queue // capacity 1
 ```
 
-`slots` is a whole number from 0 to 32. Changing it and reloading moves the live lane:
+`capacity` is a whole number from 0 to 32. Changing it and reloading moves the live lane:
 **widening** lets a waiting run straight in, and **narrowing** never cuts a running one —
 the runs already in the lane run to their own end, and the lane admits nobody new until it
-has drained to the new number.
+has drained to the new capacity.
 
 A service joins **at most one** lane, and the name must be declared — an undeclared name is
 an error with a did-you-mean, so a typo can never buy a service a private lane of one. The
@@ -1219,19 +1219,19 @@ Three consequences to plan for:
 
 ### Pausing a lane
 
-`slots 0` is narrowing taken to its limit: the lane admits nothing, so it is **paused**.
+`capacity 0` is narrowing taken to its limit: the lane admits nothing, so it is **paused**.
 
 <!-- validate: decl -->
 ```conf
-heavy :: queue { slots 0 }
+heavy :: queue { capacity 0 }
 ```
 
 Every member's run that comes due now waits, announced exactly as a wait on a full lane is —
 the `▷ Queued` badge in `afkd top`, `queued (heavy)` in the daemon log. Nothing is lost and
-nothing is cut: runs already holding the lane run to their own end, and putting the number
+nothing is cut: runs already holding the lane run to their own end, and putting the capacity
 back to 1 or more releases the waiters at once, in priority-then-arrival order. Pausing is an
 edit plus a reload, `afkd queue heavy 0` for a hold that lasts until the next reload, or
-`daemon.set_slots(heavy, 0)` from code. `afkd validate` warns naming a paused lane, so a hold
+`daemon.set_capacity(heavy, 0)` from code. `afkd validate` warns naming a paused lane, so a hold
 is never a silent one; the warning does not change the exit code. That is the move for the
 hour the build host is down or the month the agent budget is spent: the work piles up
 against the lane and goes when the lane comes back, without touching a single member.
@@ -1302,7 +1302,7 @@ lane `heavy` is held by `builder`; three runs arrive while it is held
   is always ready at a higher level — a busy board poller re-joins the line after every
   beat. There is no ageing rule that eventually lets a long wait win.
 
-The level belongs to the member and the number of slots to the lane, so no member can talk
+The level belongs to the member and the capacity to the lane, so no member can talk
 the lane up. An `instances` copy inherits its base's lane and level. Changing a service's
 lane or level marks the running service stale on reload, and the new one takes effect when
 it restarts.
@@ -1322,12 +1322,12 @@ for work, then to `▶ Busy` if it claimed something or back to `● Idle` if it
 `Queued` service can be stopped (`x`), which abandons the wait; it cannot be run now (`t`),
 since its turn is already pending. The info view (`i`) names the lane on a `Queue` row under
 `Group`, reading `shared.heavy (high) · parallelism 2` — the resolved name, the level
-(always shown, `normal` included) and the lane's **live** number of slots, read off the
+(always shown, `normal` included) and the lane's **live** capacity, read off the
 running daemon, which the dashboard still words as parallelism.
 
 ### Widening a lane from the dashboard
 
-The number of slots is also a **runtime** lever, for the 2am case where you want to let one
+The capacity is also a **runtime** lever, for the 2am case where you want to let one
 more through for the next hour while you watch. Every lane the board knows is listed in its
 own small **queue table** one blank line under the last service row, a header row and then
 one row per lane:
@@ -1337,7 +1337,7 @@ Service       State                 Trigger
 
 🔹 render     ▶ Busy 12s            Every 1h
 
-Queue         Slots              Parallelism   Held   Waiting
+Queue         Capacity           Parallelism   Held   Waiting
 🧵 ops::gpu   ▮▮▯ ╎ ∙            3             2      1
 🧵 ops::cpu   ▮▮ ╎ ∙∙∙∙∙         1             2      5
 🧵 ops::io    ▮ ╎ ∙∙∙∙∙∙∙∙∙      1             1      9
@@ -1345,11 +1345,11 @@ Queue         Slots              Parallelism   Held   Waiting
 🧵 bulk       ▯▯▯▯ +28           32            0      0
 ```
 
-Under `Slots`, a tall solid cell is a **held** slot and a tall hollow one a free slot; past
-the `╎` fence — the lane's door, drawn only when somebody is standing at it — each round `∙`
-is one service **waiting**. There is one solid cell per run holding the lane, so the bar can
-run past the lane's own number while a narrowed lane drains — the second row above is one
-slot wide and holding two — and the solid run always matches the `Held` count beside it. Both
+Under `Capacity`, a tall solid cell is a run **holding** the lane and a tall hollow one free
+capacity; past the `╎` fence — the lane's door, drawn only when somebody is standing at it —
+each round `∙` is one service **waiting**. There is one solid cell per run holding the lane, so the bar can
+run past the lane's own number while a narrowed lane drains — the second row above is of
+capacity 1 and holding two — and the solid run always matches the `Held` count beside it. Both
 runs are fitted to the column, and a run the field cannot hold whole ends in ` +N` naming
 exactly how many it could not draw (the last row). The numbers to the right are never fitted
 and always exact. A **paused** lane holding nothing, or one whose number the daemon has not
@@ -1357,7 +1357,7 @@ sent (`?`), draws no bar but still opens the field with its door and stacks its 
 behind it, as the fourth row does; the field is blank only when there is no bar **and**
 nobody waiting.
 
-The table is laid out on its own: its `Slots` column takes whatever the terminal's width
+The table is laid out on its own: its `Capacity` column takes whatever the terminal's width
 leaves past the other four, a lane name sizes only its first column, and nothing in it moves
 a cell of the service list above. The section ignores the `/` filter and the busy lens, so a
 lane stays reachable when its services are hidden, and a board with no lane draws none.
@@ -1373,7 +1373,7 @@ never stops a running one — and lives **only in the daemon's memory**: nothing
 the config, to `status.json` or to any state file, and a restart or **any** reload puts the
 declared number back and tells every attached dashboard. The number is the lane's, not the
 card's, so every card on it reads the same on every attached dashboard. `afkd queue` is the
-scripted twin, and `daemon.set_slots(lane, n)` / `daemon.reset_slots(lane)` the in-code one
+scripted twin, and `daemon.set_capacity(lane, n)` / `daemon.reset_capacity(lane)` the in-code one
 (see [Standard library](#standard-library)).
 
 ---
@@ -1398,7 +1398,7 @@ repo_jail :: sandbox {
   read_only  "/usr/", "/etc/ssl/", "/etc/resolv.conf"
 }
 
-heavy :: queue { slots 2 }
+heavy :: queue { capacity 2 }
 
 Target :: enum { staging, production }
 
@@ -1559,8 +1559,8 @@ copy retires on its own 10-minute clock. `auto` injects `AFKD_INSTANCE` only —
 
 A pool only adds **capacity** behind a claim-bearing trigger, where an extra copy claims the
 next item; on a clock, watch or webhook trigger each copy runs its own schedule, which is a
-validate warning, as is `auto` on a lane of one slot (the lane serializes the copies). A copy
-waiting at a lane's door is never counted as capacity, so on a lane of `N` slots a pool
+validate warning, as is `auto` on a lane of capacity 1 (the lane serializes the copies). A copy
+waiting at a lane's door is never counted as capacity, so on a lane of capacity `N` a pool
 settles at `N` running copies plus one waiting, and on a paused lane it grows nothing at all.
 
 The plain name addresses every copy — `daemon.stop(develop)` stops them all, and
@@ -2175,8 +2175,8 @@ lanes.
 | `daemon.run(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | the run is delivered, not finished |
 | `daemon.reload() -> daemon.Error?` | the reload is queued: config is re-read and reconciled in place, between runs |
 | `daemon.quit() -> daemon.Error?` | the daemon drains and exits 0 for its process manager to relaunch it |
-| `daemon.set_slots(q: core.Queue, slots: int) -> daemon.Error?` | the lane admits `slots` (0 to 32) at once, in memory only |
-| `daemon.reset_slots(q: core.Queue) -> daemon.Error?` | the lane is back at its declared number |
+| `daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?` | the lane admits `capacity` (0 to 32) at once, in memory only |
+| `daemon.reset_capacity(q: core.Queue) -> daemon.Error?` | the lane is back at its declared capacity |
 
 - `s` is a service's name or `self`. A name addresses the service
   **and every live copy of it**; `self` never fans out.
@@ -2192,8 +2192,8 @@ lanes.
 - `daemon.reload()` keeps the process and every other service's run alive; the run in
   flight finishes against the config it started with. Reach for it after a run edits its own
   config, and for `daemon.quit()` only when the binary itself changed.
-- `daemon.set_slots` is exactly the change `afkd top`'s `+`/`-` makes, and a restart or any
-  reload puts the declared number back. There is no scope guard: a slot that narrows a lane
+- `daemon.set_capacity` is exactly the change `afkd top`'s `+`/`-` makes, and a restart or any
+  reload puts the declared capacity back. There is no scope guard: a slot that narrows a lane
   and then fails leaves it narrow until the next reload.
 
 <!-- validate: decl -->
@@ -2233,9 +2233,9 @@ self_update :: service(monthly) {
 
 release :: service(manual) {
   on_run(run: core.Run) {
-    daemon.set_slots(build, 1) // hold the lane down for the swap
+    daemon.set_capacity(build, 1) // hold the lane down for the swap
     $ ./scripts/swap-release.sh
-    daemon.reset_slots(build)  // and put it back
+    daemon.reset_capacity(build)  // and put it back
   }
 }
 ```
@@ -2715,7 +2715,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, a missing required plugin config key, an uninstalled or unimported plugin, `as` without a leaf clash |
 
 Warnings never change the exit code: a paused lane, a short webhook `secret`,
-`instances auto` behind a trigger that claims nothing or on a lane of one slot, a `monthly` day
+`instances auto` behind a trigger that claims nothing or on a lane of capacity 1, a `monthly` day
 above 28 or a `fifth_<weekday>`, an unresolved skill, `password none`, a sandboxed service whose
 `work_dir` is not bound, a config file for a plugin that is not
 installed or takes no config, and an `sh` command a std function covers.

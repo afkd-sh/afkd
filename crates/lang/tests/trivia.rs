@@ -187,9 +187,9 @@ fn a_comment_after_code_trails_its_node() {
 import \"shared\" // the entry é
 
 X :: 1 // one
-heavy :: queue { slots 2; } // two slots
+heavy :: queue { capacity 2; } // capacity two
 lanes :: queue {
-  slots 2; // parallel lanes
+  capacity 2; // parallel lanes
 }
 
 p :: proc() {
@@ -208,8 +208,8 @@ p :: proc() {
         r#"trailing "import \"shared\"" <- "// the entry é" blank=0
 blank=1 "X :: 1"
 trailing "X :: 1" <- "// one" blank=0
-trailing "heavy :: queue { slots 2; }" <- "// two slots" blank=0
-trailing "slots 2" <- "// parallel lanes" blank=0
+trailing "heavy :: queue { capacity 2; }" <- "// capacity two" blank=0
+trailing "capacity 2" <- "// parallel lanes" blank=0
 blank=1 "p :: proc() {"
 trailing "a: 1" <- "// the a" blank=0
 trailing "if m.a > 0 {" <- "// after the if" blank=0

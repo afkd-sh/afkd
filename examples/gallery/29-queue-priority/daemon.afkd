@@ -2,12 +2,12 @@
 //
 // A `queue` is a named lane spanning services: the way to say "these share one
 // expensive thing". Declare it at the top level, and a service joins it with its
-// `queue` setting. A bare declaration is a lane of ONE slot, and the lane covers every
-// run: a run that comes due on a full lane WAITS and goes when a holder finishes.
+// `queue` setting. A bare declaration is a lane of capacity ONE, and the lane covers
+// every run: a run that comes due on a full lane WAITS and goes when a holder finishes.
 // Nothing is ever dropped. When the shared thing takes more than one job at a time,
 // the declaration says so:
 //
-//     heavy :: queue { slots 2 }     a whole number, 0 to 32; 1 by default, 0 pauses the lane
+//     heavy :: queue { capacity 2 }     a whole number, 0 to 32; 1 by default, 0 pauses the lane
 //
 // By default a lane is granted in plain arrival order, which is fine while it carries
 // one kind of job. When it carries two, the service's own `priority` setting says
@@ -30,17 +30,17 @@
 //     higher level can wait indefinitely. There is no ageing rule. Do not put work that
 //     must eventually run behind an always-ready `high` service.
 //
-// `on_start` and `on_stop` never take a slot (the lane serializes the jobs, not the
-// brackets around them), so a service on a busy lane still starts at once and `r`
+// `on_start` and `on_stop` never count against the capacity (the lane serializes the
+// jobs, not the brackets around them), so a service on a busy lane still starts at once and `r`
 // restarts it without waiting for a lane-mate.
 
 import "core"
 import "core:fswatch"
 import "core:schedule"
 
-// The lane, one slot: the default, and what these three want. A per-lane default
+// The lane, capacity 1: the default, and what these three want. A per-lane default
 // LEVEL would only say "everyone here is important", so the level belongs to each
-// service; the slots are the shared thing's own, so they belong here.
+// service; the capacity is the shared thing's own, so it belongs here.
 heavy :: queue
 
 // The lowest of the three: a long rebuild that may always give way. It still holds

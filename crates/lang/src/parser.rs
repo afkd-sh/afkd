@@ -73,6 +73,9 @@
 //! - **Nesting** deeper than [`MAX_DEPTH`] levels of brackets, blocks, bodies,
 //!   `else if`s and operator chains is one error, so neither the
 //!   parser's recursion nor the tree's recursive `Drop` can run a thread's stack out.
+//! - **A queue's `slots N`** still reads, with a warning, as `capacity N`, the key it was
+//!   renamed to (§11.1): the setting's key is rewritten, so nothing past the parser
+//!   sees the old one, and `afkd fmt` refuses the file rather than rewrite it.
 //! - **Settings files** (`top.afkd`, `plugins/@scope/name.afkd`; §16.4, §17.2) go
 //!   through [`parse_settings`], which reads top-level `key value` lines as a body
 //!   does and reports a `package` line, an import, a declaration or a code block with
@@ -112,6 +115,10 @@ pub struct Parsed {
     /// Every error in the file, ordered by where it starts.
     pub diagnostics: Vec<Diagnostic>,
 }
+
+/// The warning on a queue's `slots N`, which still loads, as `capacity N`, until the old
+/// key becomes an error.
+pub(crate) const SLOTS_STAGED: &str = "slots is now capacity";
 
 /// Parses one package file's text.
 pub fn parse(src: &str) -> Parsed {
@@ -937,11 +944,19 @@ impl<'s> Parser<'s> {
         } else {
             None
         };
-        let body = if self.at(&TokenKind::LBrace) {
+        let mut body = if self.at(&TokenKind::LBrace) {
             Some(self.body()?)
         } else {
             None
         };
+        if let (DefKind::Queue, Some(body)) = (kind, &mut body) {
+            for setting in body.settings.iter_mut().filter(|s| s.key.name == "slots") {
+                self.diags.push(
+                    Diagnostic::warning(setting.key.span, SLOTS_STAGED).hint("write capacity"),
+                );
+                setting.key.name = "capacity".to_string();
+            }
+        }
         Ok(Definition {
             kind,
             kind_span,

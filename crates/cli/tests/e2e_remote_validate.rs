@@ -47,7 +47,7 @@ const FRAGMENT: &str = "lunchbox/サービス-deployed-by-configuration-manageme
 /// *warning*, not an error — so the `✓ valid` arm carries findings of its own rather than
 /// comparing two empty stderrs.
 const CLEAN_ROOT: &str = r#"idle :: queue {
-  slots 0
+  capacity 0
 }
 
 noop :: service(manual) {
@@ -220,7 +220,7 @@ fn a_remote_validate_matches_a_local_validate_of_the_same_config() {
         // whatever the daemon did.
         assert!(
             local_err.contains("daemon.afkd:")
-                && local_err.contains("warning: queue \"idle\" is paused at slots 0"),
+                && local_err.contains("warning: queue \"idle\" is paused at capacity 0"),
             "[{arm}] the warning must be on the compared findings; stderr=\n{local_err}"
         );
         if clean {

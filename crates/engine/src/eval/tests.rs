@@ -2556,8 +2556,8 @@ fn floats_compute_and_interpolate() {
         format!(
             "done := {done}\ntotal := {total}\nratio := float(done) / float(total)\n\
              if ratio >= PARK_AT {{ fail(\"over budget: #{{ratio}}\") }}\n\
-             slots := int(ratio * 7.0)\n\
-             $ echo #{{0.92}} #{{2.0}} #{{ratio}} #{{slots}} #{{BUDGET}} #{{-REARM_AT}}"
+             capacity := int(ratio * 7.0)\n\
+             $ echo #{{0.92}} #{{2.0}} #{{ratio}} #{{capacity}} #{{BUDGET}} #{{-REARM_AT}}"
         )
     };
     let h = Harness::new(&body(3, 4), consts);
@@ -4440,25 +4440,25 @@ fn daemon_quit_asks_to_quit() {
     assert_eq!(h.commands.seen(), ["echo 'true'"]);
 }
 
-/// A lane declared with 3 slots.
-const HEAVY: &str = "\nheavy :: queue {\n  slots 3\n}\n";
+/// A lane declared at capacity 3.
+const HEAVY: &str = "\nheavy :: queue {\n  capacity 3\n}\n";
 
 #[test]
-fn daemon_set_slots_sets_a_lanes_slots() {
+fn daemon_set_capacity_sets_a_lanes_capacity() {
     let h = Harness::new(
-        "daemon.set_slots(heavy, 1)\ndaemon.set_slots(heavy, 0)\nn := 40\nr := daemon.set_slots(heavy, n)\nm := -1\nq := daemon.set_slots(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\ndaemon.set_slots(heavy, n)\n$ echo never",
+        "daemon.set_capacity(heavy, 1)\ndaemon.set_capacity(heavy, 0)\nn := 40\nr := daemon.set_capacity(heavy, n)\nm := -1\nq := daemon.set_capacity(heavy, m)\nif r != nil && q != nil {\n    $ echo [#{r.service}] #{r.message} #{q.message}\n}\ndaemon.set_capacity(heavy, n)\n$ echo never",
         HEAVY,
     );
     assert_eq!(
         h.run(),
         h.fault(
-            "    daemon.set_slots(heavy, n)",
-            "daemon.set_slots: slots must be 0 to 32, not 40"
+            "    daemon.set_capacity(heavy, n)",
+            "daemon.set_capacity: capacity must be 0 to 32, not 40"
         )
     );
     assert_eq!(
         h.commands.seen(),
-        ["echo [''] 'slots must be 0 to 32, not 40' 'slots must be 0 to 32, not -1'"]
+        ["echo [''] 'capacity must be 0 to 32, not 40' 'capacity must be 0 to 32, not -1'"]
     );
     let requested: Vec<String> = h
         .reporter
@@ -4477,9 +4477,33 @@ fn daemon_set_slots_sets_a_lanes_slots() {
 }
 
 #[test]
-fn daemon_reset_slots_restores_the_declared_slots() {
+fn a_staged_set_slots_call_sets_the_lane_as_set_capacity_does() {
+    // `daemon.set_slots` still loads, with a warning, as `daemon.set_capacity` (lang-v2
+    // §11.3): run, it asks the daemon for the very same lane change.
+    let requested = |code: &str| {
+        let h = Harness::new(code, HEAVY);
+        assert_eq!(h.run(), Signal::Proceed);
+        assert_eq!(h.closed("afkd_queue heavy").0, NodeStatus::Ok);
+        let requested: Vec<String> = h
+            .reporter
+            .snapshot()
+            .into_iter()
+            .filter(|e| e.starts_with("queue_parallelism_requested"))
+            .collect();
+        (requested, h.commands.seen())
+    };
+    let staged = requested("r := daemon.set_slots(heavy, 1)\n$ echo 夜間 #{r == nil}");
+    assert_eq!(
+        staged,
+        requested("r := daemon.set_capacity(heavy, 1)\n$ echo 夜間 #{r == nil}")
+    );
+    assert_eq!(staged.0, ["queue_parallelism_requested:site:heavy:1"]);
+}
+
+#[test]
+fn daemon_reset_capacity_restores_the_declared_capacity() {
     let h = Harness::new(
-        "daemon.set_slots(heavy, 1)\nr := daemon.reset_slots(heavy)\n$ echo #{r == nil}",
+        "daemon.set_capacity(heavy, 1)\nr := daemon.reset_capacity(heavy)\n$ echo #{r == nil}",
         HEAVY,
     );
     assert_eq!(h.run(), Signal::Proceed);
@@ -4488,15 +4512,15 @@ fn daemon_reset_slots_restores_the_declared_slots() {
 
     // An interpreter given no lanes cannot restore one.
     let mut h = Harness::new(
-        "r := daemon.reset_slots(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\ndaemon.reset_slots(heavy)",
+        "r := daemon.reset_capacity(heavy)\nif r != nil {\n    $ echo [#{r.service}] #{r.message}\n}\ndaemon.reset_capacity(heavy)",
         HEAVY,
     );
     h.queues.clear();
     assert_eq!(
         h.run(),
         h.fault(
-            "    daemon.reset_slots",
-            "daemon.reset_slots: no queue heavy is declared"
+            "    daemon.reset_capacity",
+            "daemon.reset_capacity: no queue heavy is declared"
         )
     );
     assert_eq!(
@@ -5108,7 +5132,7 @@ import "@test/kanban"
 NOTES :: "notes/今日 — draft.md"
 
 heavy :: queue {
-  slots 3
+  capacity 3
 }
 
 Tried :: struct {
@@ -5134,10 +5158,10 @@ site :: service(manual) {
     if move_err != nil {
       $ echo cannot move: #{move_err.message}
     }
-    slots := 40
-    slots_err := daemon.set_slots(heavy, slots)
-    if slots_err != nil {
-      $ echo [#{slots_err.service}] #{slots_err.message}
+    capacity := 40
+    capacity_err := daemon.set_capacity(heavy, capacity)
+    if capacity_err != nil {
+      $ echo [#{capacity_err.service}] #{capacity_err.message}
     }
     tried := Tried{ moved: move_err, made: make("out/日本 ✓") }
     reload_err := daemon.reload()
@@ -5157,7 +5181,7 @@ site :: service(manual) {
         [
             "echo no notes: 'no such file' 'notes/今日 — draft.md'",
             "echo cannot move: 'board is read-only — 読み取り専用'",
-            "echo [''] 'slots must be 0 to 32, not 40'",
+            "echo [''] 'capacity must be 0 to 32, not 40'",
             "echo 'true' [''] 'false' 'true' 'true'",
         ]
     );

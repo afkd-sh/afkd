@@ -366,7 +366,7 @@ a :: sandbox {
 }
 
 held :: queue {
-  slots 0
+  capacity 0
 }
 
 b :: sandbox {
@@ -376,7 +376,7 @@ b :: sandbox {
     write_sibling(
         dir.path(),
         "extra/extra.afkd",
-        "\n\nlane :: queue {\n  slots 0\n}\n",
+        "\n\nlane :: queue {\n  capacity 0\n}\n",
     );
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(1));
@@ -386,7 +386,7 @@ b :: sandbox {
     );
     let held = at(
         &stderr,
-        "daemon.afkd:9:9: warning: queue \"held\" is paused at slots 0",
+        "daemon.afkd:9:12: warning: queue \"held\" is paused at capacity 0",
     );
     let b = at(
         &stderr,
@@ -394,7 +394,7 @@ b :: sandbox {
     );
     let lane = at(
         &stderr,
-        "extra/extra.afkd:4:9: warning: queue \"lane\" is paused at slots 0",
+        "extra/extra.afkd:4:12: warning: queue \"lane\" is paused at capacity 0",
     );
     assert!(
         a < held && held < b && b < lane,
@@ -607,11 +607,11 @@ fn plant_linear_plugin(home: &Path) {
     std::fs::write(&path, manifest()).expect("write the manifest");
 }
 
-/// A home whose `ops` package holds a `lane` queue at `slots` and an `instances auto`
+/// A home whose `ops` package holds a `lane` queue at `capacity` and an `instances auto`
 /// `linear` pool `bosse` on it, with the plugin placed.
-fn auto_pool_on_lane(slots: u32) -> tempfile::TempDir {
+fn auto_pool_on_lane(capacity: u32) -> tempfile::TempDir {
     let ops = format!(
-        "import \"@local/linear\"\n\nlane :: queue {{\n  slots {slots}\n}}\n\n{}",
+        "import \"@local/linear\"\n\nlane :: queue {{\n  capacity {capacity}\n}}\n\n{}",
         service(
             "bosse",
             "linear",
@@ -635,7 +635,9 @@ fn instances_auto_on_a_queue_is_a_warning_and_stays_valid() {
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a pool warning never changes the exit code");
     assert!(
-        stderr.contains("ops/ops.afkd:10:13: warning: instances auto on a 1-slot lane never grows"),
+        stderr.contains(
+            "ops/ops.afkd:10:13: warning: instances auto on a lane of capacity 1 never grows"
+        ),
         "{stderr}"
     );
     assert!(
@@ -653,8 +655,8 @@ fn instances_auto_on_a_queue_is_a_warning_and_stays_valid() {
 
 #[test]
 fn instances_auto_on_a_paused_queue_earns_only_the_pause_nudge() {
-    // A lane declared `slots 0` is a hold the operator opens at run time (a
-    // `daemon.set_slots` call), not a narrow lane: the pool waits at its base until then,
+    // A lane declared `capacity 0` is a hold the operator opens at run time (a
+    // `daemon.set_capacity` call), not a narrow lane: the pool waits at its base until then,
     // so "the pool never grows" would be false. Only the lane's own pause nudge speaks, and
     // the config stays valid.
     let dir = auto_pool_on_lane(0);
@@ -665,17 +667,17 @@ fn instances_auto_on_a_paused_queue_earns_only_the_pause_nudge() {
         "a paused lane is a hold, not a narrow lane: {stderr}"
     );
     assert!(
-        stderr.contains("ops/ops.afkd:6:9: warning: queue \"lane\" is paused at slots 0"),
+        stderr.contains("ops/ops.afkd:6:12: warning: queue \"lane\" is paused at capacity 0"),
         "{stderr}"
     );
     assert_eq!(stderr.matches("warning:").count(), 1, "{stderr}");
     assert!(stdout.contains(": valid"), "{stdout}");
 }
 
-/// A `heavy` queue at `slots`, and a wide-described interval service on it.
-fn ingest_on_heavy(slots: u32) -> String {
+/// A `heavy` queue at `capacity`, and a wide-described interval service on it.
+fn ingest_on_heavy(capacity: u32) -> String {
     main(&format!(
-        "heavy :: queue {{\n  slots {slots}\n}}\n\n{}",
+        "heavy :: queue {{\n  capacity {capacity}\n}}\n\n{}",
         service(
             "media_ingest",
             "interval",
@@ -686,8 +688,61 @@ fn ingest_on_heavy(slots: u32) -> String {
 }
 
 #[test]
+fn a_lane_written_with_slots_validates_with_the_staging_warnings() {
+    // A config's shape before the rename (lang-v2 §11.1, §11.3), over the real
+    // binary: a `shared` package pausing its lanes with `slots 0`, and an entry opening one
+    // at run time with `daemon.set_slots`. It stays valid — each old name a warning whose
+    // hint writes the new one, and the paused lane still says it is paused.
+    let dir = dir_with_config(
+        "import \"shared\"\nimport \"core\"\nimport \"core:daemon\"\nimport \"core:schedule\"\n\n\
+         // 夜間: let the develop lane take one card at a time — 一枚ずつ\n\
+         open_develop :: service(manual) {\n  on_run(run: core.Run) {\n    \
+         daemon.set_slots(shared.develop, 1)\n  }\n}\n",
+    );
+    write_sibling(
+        dir.path(),
+        "shared/queues.afkd",
+        "// The lanes every card's run takes ✓\n\
+         develop :: queue { slots 0 } // paused until a human opens it\n\
+         discuss :: queue {\n  slots 0\n}\n",
+    );
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(code, Some(0), "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+    for (at, warning) in [
+        ("shared/queues.afkd:2:20", "slots is now capacity"),
+        ("shared/queues.afkd:4:3", "slots is now capacity"),
+        (
+            "daemon.afkd:9:5",
+            "daemon.set_slots is now daemon.set_capacity",
+        ),
+    ] {
+        assert!(
+            stderr.contains(&format!("{at}: warning: {warning}")),
+            "no `{warning}` at {at}: {stderr}"
+        );
+    }
+    assert_eq!(
+        stderr.matches("hint: write capacity").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("hint: write daemon.set_capacity").count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(
+        stderr.matches("is paused at capacity 0").count(),
+        2,
+        "{stderr}"
+    );
+    assert_eq!(stderr.matches("warning:").count(), 5, "{stderr}");
+}
+
+#[test]
 fn a_paused_queue_is_a_warning_and_stays_valid() {
-    // `slots 0` is a **pause**, not a fault. The config loads,
+    // `capacity 0` is a **pause**, not a fault. The config loads,
     // `afkd validate` exits 0 and prints `: valid`, and one warning names the lane and says
     // its runs will wait — a deliberate hold reported, never refused. The member on the
     // lane is there so the pause has something to hold.
@@ -695,13 +750,14 @@ fn a_paused_queue_is_a_warning_and_stays_valid() {
     let (stdout, stderr, code) = validate(dir.path());
     assert_eq!(code, Some(0), "a pause warning never changes the exit code");
     assert!(
-        stderr.contains("daemon.afkd:4:9: warning: queue \"heavy\" is paused at slots 0"),
+        stderr.contains("daemon.afkd:4:12: warning: queue \"heavy\" is paused at capacity 0"),
         "{stderr}"
     );
     assert!(
-        stderr.contains("note: every run on it waits until the lane gets a slot")
-            && stderr
-                .contains("hint: give it a slot, or open it at run time with daemon.set_slots"),
+        stderr.contains("note: every run on it waits until the lane gets capacity")
+            && stderr.contains(
+                "hint: give it capacity, or open it at run time with daemon.set_capacity"
+            ),
         "{stderr}"
     );
     assert!(stdout.contains(": valid"), "{stdout}");
