@@ -1,7 +1,8 @@
 //! Multiple return values, `_` discards and `fail(…)` through the type checker
 //! (lang-v2 §2.4, §7.2, §7.3, §7.6, §7.9, §7.10): `-> (A, B)`, `return a, b`, the
-//! destructurings `a, b := f()` and `a, b = f()`, `_ = expr`, and `fail(…)` ending a
-//! path. Each load error is the full §18.1 text a user reads, the parser's and
+//! destructurings `a, b := f()` and `a, b = f()`, `_ = expr`, `fail(…)` ending a path
+//! and standing for a value of any type, and the §18.3 warning for code after a path
+//! ends. Each load error is the full §18.1 text a user reads, the parser's and
 //! resolver's diagnostics first.
 
 mod support;
@@ -494,32 +495,289 @@ wrapped :: proc() -> int {
 }
 
 #[test]
-fn fail_has_no_value() {
+fn fail_stands_where_any_value_is_expected() {
+    // `fail(…)` is `never` (lang-v2 §7.10): it fits every expected type, and where it
+    // meets another type the result is that type, so `?? fail(…)` gives a plain `T`.
+    assert_main(
+        r##"
+greet :: proc(name: string) { }
+names :: proc(xs: list[string]) { }
+count :: proc(m: map[string]) -> int {
+  return fail("no count — 日本 ✓")
+}
+
+go :: proc(state: map[string], ok: bool, n: int) {
+  branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
+  greet(branch)
+  greet(fail())
+  ys := [ fail("a"), "b" ]
+  names(ys)
+  names([ "x", fail("no second — 決して") ])
+  m := { a: fail(), b: "x" }
+  greet(m.a ?? "")
+  if ok && fail() { }
+  if ok || fail("short — ✓") { }
+  if fail() { }
+  if n == fail() { }
+  if fail("first") < n { }
+  total := n + fail()
+  $ echo #{fail("in a command")} #{total}
+  y: int = fail()
+  z := 1
+  z = fail()
+  w := len(fail())
+  $ echo "#{fail()} #{y} #{z} #{w}"
+  if contains(ys, fail()) || has_key(state, fail()) { }
+}
+"##,
+        "",
+    );
+}
+
+#[test]
+fn a_fail_fallback_leaves_a_plain_value() {
+    // The `??` gives the left side's `T`, never a `T?`: a `string` is no `bool`, and
+    // `len` takes it without a nil check.
     assert_main(
         r#"
-go :: proc(reason: string) {
-  x := fail()
-  $ echo #{fail(reason)}
-  if fail() { }
-  y := [ fail("a"), "b" ]
+go :: proc(state: map[string]) {
+  flag: bool = state["web-ui"] ?? fail("missing")
+  n := len(state["web-ui"] ?? fail())
 }
 "#,
-        r#"daemon.afkd:3:8: error: fail returns nothing, so it is a statement only
+        r##"daemon.afkd:3:16: error: expected bool, found string
+  flag: bool = state["web-ui"] ?? fail("missing")
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  note: local flag is declared here (daemon.afkd:3)
+"##,
+    );
+}
+
+#[test]
+fn fail_has_no_value_to_bind() {
+    // Nothing gives `fail(…)` a type on the right of `:=`, a destructuring or `_ =`, so
+    // it is an error, whose hint writes the call when it is the whole value; a call that
+    // returns nothing keeps its own.
+    assert_main(
+        r#"
+import "core:time"
+
+go :: proc(m: map[string], reason: string) {
+  x := fail()
+  x2 := (fail("日本 — no value ✓"))
+  a, b := fail()
+  a2 := ""
+  b2 := ""
+  a2, b2 = fail(reason)
+  _ = fail("r")
+  n := -fail("negated — ✓")
+  d := delete_key(m, "k")
+  t := time.sleep(1s)
+}
+"#,
+        r##"daemon.afkd:5:8: error: fail never returns, so it has no value to bind
   x := fail()
        ^^^^^^
-  hint: call it on a line of its own
-daemon.afkd:4:12: error: fail returns nothing, so it is a statement only
-  $ echo #{fail(reason)}
+  hint: call it on a line of its own: fail()
+daemon.afkd:6:10: error: fail never returns, so it has no value to bind
+  x2 := (fail("日本 — no value ✓"))
+         ^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: call it on a line of its own: fail("日本 — no value ✓")
+daemon.afkd:7:11: error: fail never returns, so it has no value to bind
+  a, b := fail()
+          ^^^^^^
+  hint: call it on a line of its own: fail()
+daemon.afkd:10:12: error: fail never returns, so it has no value to bind
+  a2, b2 = fail(reason)
            ^^^^^^^^^^^^
+  hint: call it on a line of its own: fail(reason)
+daemon.afkd:11:7: error: fail never returns, so it has no value to bind
+  _ = fail("r")
+      ^^^^^^^^^
+  hint: call it on a line of its own: fail("r")
+daemon.afkd:12:8: error: fail never returns, so it has no value to bind
+  n := -fail("negated — ✓")
+       ^^^^^^^^^^^^^^^^^^^^
+  hint: call fail(…) on a line of its own
+daemon.afkd:13:8: error: delete_key returns nothing, so it is a statement only
+  d := delete_key(m, "k")
+       ^^^^^^^^^^^^^^^^^^
   hint: call it on a line of its own
-daemon.afkd:5:6: error: fail returns nothing, so it is a statement only
-  if fail() { }
-     ^^^^^^
+daemon.afkd:14:8: error: time.sleep returns nothing, so it is a statement only
+  t := time.sleep(1s)
+       ^^^^^^^^^^^^^^
   hint: call it on a line of its own
-daemon.afkd:6:10: error: fail returns nothing, so it is a statement only
-  y := [ fail("a"), "b" ]
-         ^^^^^^^^^
-  hint: call it on a line of its own
+"##,
+    );
+}
+
+#[test]
+fn only_a_fail_statement_ends_a_path() {
+    // §7.6: a `fail(…)` inside an expression ends no path, and narrows nothing but the
+    // local it gives a value to.
+    assert_main(
+        r#"
+first :: proc(m: map[string]) -> int {
+  y: int = fail()
+}
+
+second :: proc(x: string?) -> int {
+  y := x ?? fail()
+  n := len(y)
+  return len(x)
+}
 "#,
+        r##"daemon.afkd:4:1: error: proc "first" can reach its end without returning int
+}
+^
+  hint: end every path with return or fail(…)
+daemon.afkd:9:14: error: expected a list, map or string, found string?
+  return len(x)
+             ^
+  hint: x may be nil: check it first with if x != nil { … }, or give a fallback: x ?? …
+"##,
+    );
+}
+
+#[test]
+fn code_after_a_path_ends_warns_once_per_block() {
+    // §18.3: one warning per block, on its first statement that never runs, with a note
+    // at what ended every path. Validation still passes.
+    assert_main(
+        r##"
+import "core"; import "core:git"; import "core:schedule"
+
+after_return :: proc() -> int {
+  return 1
+  $ echo "never — 日本"
+  $ echo twice
+}
+
+after_fail :: proc(reason: string) {
+  fail(reason)
+  $ echo never
+  return
+}
+
+after_parens :: proc() {
+  (fail())
+  $ echo never
+}
+
+after_if :: proc(ok: bool) -> int {
+  if ok {
+    return 1
+  } else if !ok {
+    fail("both — ✓")
+  } else {
+    return 2
+  }
+  $ echo never
+}
+
+after_with :: proc(rev: string) -> int {
+  with git.worktree(rev) {
+    return 1
+  }
+  $ echo never
+}
+
+after_block :: proc() {
+  {
+    fail()
+  }
+  $ echo never
+}
+
+in_a_loop :: proc(xs: list[string]) {
+  for x in xs {
+    break
+    $ echo "#{x}"
+  }
+}
+
+plain :: service(manual) {
+  on_run(run: core.Run) {
+    if run.id == "" {
+      return
+      $ echo never
+    }
+  }
+}
+
+fine :: proc(ok: bool, x: string?) -> int {
+  if ok {
+    return 1
+  }
+  y := x ?? fail()
+  z: int = fail()
+  parallel {
+    fail("a")
+    $ echo b
+  }
+  return len(y) + z
+}
+"##,
+        r##"daemon.afkd:6:3: warning: code after return never runs
+  $ echo "never — 日本"
+  ^^^^^^^^^^^^^^^^^^^^^
+  note: return ends the proc here (daemon.afkd:5)
+daemon.afkd:12:3: warning: code after fail(…) never runs
+  $ echo never
+  ^^^^^^^^^^^^
+  note: fail(…) ends the run here (daemon.afkd:11)
+daemon.afkd:18:3: warning: code after fail(…) never runs
+  $ echo never
+  ^^^^^^^^^^^^
+  note: fail(…) ends the run here (daemon.afkd:17)
+daemon.afkd:29:3: warning: code after if/else never runs
+  $ echo never
+  ^^^^^^^^^^^^
+  note: each branch of this if/else returns, breaks or fails (daemon.afkd:22)
+daemon.afkd:36:3: warning: code after return never runs
+  $ echo never
+  ^^^^^^^^^^^^
+  note: return ends the proc here (daemon.afkd:34)
+daemon.afkd:43:3: warning: code after fail(…) never runs
+  $ echo never
+  ^^^^^^^^^^^^
+  note: fail(…) ends the run here (daemon.afkd:41)
+daemon.afkd:49:5: warning: code after break never runs
+    $ echo "#{x}"
+    ^^^^^^^^^^^^^
+  note: break leaves the loop here (daemon.afkd:48)
+daemon.afkd:57:7: warning: code after return never runs
+      $ echo never
+      ^^^^^^^^^^^^
+  note: return ends the slot here (daemon.afkd:56)
+"##,
+    );
+}
+
+#[test]
+fn never_is_no_type_a_program_writes() {
+    // `never` is fail's alone: no proc declares it, no local is typed with it, and it is
+    // not reserved.
+    assert_main(
+        r##"
+p :: proc() -> never {
+  fail()
+}
+
+go :: proc() {
+  x: never = fail()
+  never := 1
+  $ echo #{never}
+}
+"##,
+        r##"daemon.afkd:2:16: error: unknown type "never"
+p :: proc() -> never {
+               ^^^^^
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+daemon.afkd:7:6: error: unknown type "never"
+  x: never = fail()
+     ^^^^^
+  hint: the types are int, float, bool, string, duration, list[T], map[T], an enum or struct of this package or an imported one, and qualified types: a std package's types such as claude.Agent and fs.Error, and a plugin's handle types such as kanban.Card
+"##,
     );
 }

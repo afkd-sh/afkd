@@ -493,7 +493,9 @@ interpolation — it is checked: inside `if x != nil { … }`, and after
 `nil`, so `name ?? "unnamed"` is a `string`. A map key read is a `V?` (a missing key is
 `nil`) and so is `env.get(name)` (an unset variable is `nil`); a constant read with literal
 keys, `SITES.blog.dir`, is checked at load instead and is a plain `V`.
-`env.get("NAME") ?? "fallback"` covers an unset variable. An empty variable
+`env.get("NAME") ?? "fallback"` covers an unset variable, and
+`env.get("NAME") ?? fail("NAME is unset")` refuses one: `fail(…)` never gives a value, so
+the result is a plain `string`, and the `fail` runs only on `nil`. An empty variable
 is `""`, not `nil`. `??` is not a falsy check: a left side that is never `nil` is an
 error. A `T?` means absence, never a failure: a call that can fail says so with an error
 value, so `??` and `== nil` on `strconv.parse_int(s)` or `fs.read_file(p)` are errors
@@ -2180,6 +2182,7 @@ a default is optional where its notes say so.
 | `contains(xs: list[T], x: T) -> bool` | whether an item of the list equals `x` by `==`; there is no `in` operator, and `!contains(xs, x)` negates it |
 | `float(x: int) -> float` | the nearest double to `x`, which is `x` exactly up to 2^53 |
 | `int(x: float) -> int` | drops the fraction, rounding toward zero; outside the 64-bit integer range it fails the run |
+| `fail(reason: string = "failed") -> never` | ends the run with a fault carrying the reason. It never returns, so it also stands where a value is expected, as in `x ?? fail("…")`; `x := fail()` alone binds nothing and is an error |
 
 Validate warns when an `sh` command duplicates a std function: a string with no shell
 features (`$`, `*`, `?`, `|`, `&&`, `||`, `;`, `<`, `>`, backticks) that starts with a
@@ -2783,7 +2786,8 @@ Warnings never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a trigger that claims nothing or on a lane of capacity 1, a `monthly` day
 above 28 or a `fifth_<weekday>`, an unresolved skill, `password none`, a sandboxed service whose
 `work_dir` is not bound, a config file for a plugin that is not
-installed or takes no config, and an `sh` command a std function covers.
+installed or takes no config, an `sh` command a std function covers, and code after
+`return`, `break` or `fail(…)` that never runs.
 
 ---
 

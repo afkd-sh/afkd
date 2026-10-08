@@ -12,7 +12,8 @@
 //! Decisions the spec leaves to the evaluator:
 //! - **A fault names where it happened**: `<file>:<line>: <message>`, the line of the
 //!   statement running in the frame's own file, so a fault inside a proc names the
-//!   proc's line and reaches the caller unchanged. `fail()` with no reason reads `failed`.
+//!   proc's line and reaches the caller unchanged. `fail()` with no reason reads `failed`,
+//!   in a statement or an expression.
 //! - **A proc's trace node is labelled with its identity** (§3.6): `lib.tidy`, or bare
 //!   `tidy` in `package main`, of kind [`NodeKind::Workflow`] as v1's `run_workflow`.
 //! - **A `$` line's failure names its exit status**, `exit status N`, or `killed by a
@@ -404,13 +405,7 @@ impl Evaluator<'_, '_> {
                 return Ok(Ctl::Return(value));
             }
             StmtKind::Break => return Ok(Ctl::Break),
-            StmtKind::Fail(reason) => {
-                let reason = match reason {
-                    Some(reason) => self.text(frame, reason, ctx)?,
-                    None => "failed".to_string(),
-                };
-                return Err(frame.fault(reason));
-            }
+            StmtKind::Fail(reason) => return Err(self.fail(frame, reason.as_ref(), ctx)),
             StmtKind::Block(block) => return self.block(frame, block, ctx),
             // §7.9: a failed result or reply, or an error, nothing uses fails the run.
             StmtKind::Expr(value) => match self.eval(frame, value, ctx)? {
@@ -849,6 +844,16 @@ impl Evaluator<'_, '_> {
         match self.eval(frame, expr, ctx)? {
             Val::Int(value) => Ok(value),
             other => Err(frame.fault(expected("a range bound", "an int", &other))),
+        }
+    }
+
+    /// The fault `fail(reason)` ends the run with (§7.10), on its own line or inside an
+    /// expression: the reason's text, `failed` without one, or the reason's own fault.
+    fn fail(&self, frame: &mut Frame, reason: Option<&ir::Expr>, ctx: &RunContext) -> Fault {
+        match reason.map(|reason| self.text(frame, reason, ctx)) {
+            Some(Ok(reason)) => frame.fault(reason),
+            Some(Err(fault)) => fault,
+            None => frame.fault("failed"),
         }
     }
 

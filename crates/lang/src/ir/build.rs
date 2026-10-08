@@ -1184,7 +1184,12 @@ impl<'a> Builder<'a> {
             }
             ExprKind::Field { .. } => self.chain(cx, expr, pos.nil_ok),
             ExprKind::Index { base, index } => self.index(cx, base, index, pos.nil_ok),
-            ExprKind::Call { callee, args } => self.call(cx, callee, args),
+            ExprKind::Call { callee, args } => match expr.fail_call() {
+                Some(reason) => {
+                    Expr::Fail(reason.map(|reason| Box::new(self.expr(cx, reason, VALUE))))
+                }
+                None => self.call(cx, callee, args),
+            },
             ExprKind::Send { agent, prompt } => Expr::Send {
                 agent: Box::new(self.expr(cx, agent, VALUE)),
                 prompt: Box::new(self.expr(cx, prompt, VALUE)),

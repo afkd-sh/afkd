@@ -1243,6 +1243,11 @@ daemon.afkd:6:8: error: notify returns nothing, so it is a statement only
   x := notify("日本 ✓")
        ^^^^^^^^^^^^^^^^
   hint: call it on a line of its own
+== check/fail_has_no_value_to_bind ==
+daemon.afkd:2:8: error: fail never returns, so it has no value to bind
+  x := fail("no branch — 日本 ✓")
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: call it on a line of its own: fail("no branch — 日本 ✓")
 == check/handle_from_a_literal ==
 daemon.afkd:4:18: error: a kanban.Card cannot be built from a literal
   kanban.comment("card-1", "landed ✓")
@@ -1961,6 +1966,11 @@ daemon.afkd:2:6: warning: this sh command duplicates fs.make_dir
   sh("mkdir -p /srv/キャッシュ")
      ^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: call fs.make_dir(…), which needs no shell
+== warn/code_after_fail ==
+daemon.afkd:3:3: warning: code after fail(…) never runs
+  $ echo #{card}
+  ^^^^^^^^^^^^^^
+  note: fail(…) ends the run here (daemon.afkd:2)
 == warn/config_file_without_a_schema ==
 plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
 volume 3

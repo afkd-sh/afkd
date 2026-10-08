@@ -1392,6 +1392,11 @@ fn cases() -> Vec<Case> {
             "notify :: proc(msg: string) {\n  $ echo #{msg}\n}\n\ngo :: proc() {\n  x := notify(\"日本 ✓\")\n}\n",
         ),
         main_case(
+            "check/fail_has_no_value_to_bind",
+            "fail never returns, so it has no value to bind",
+            "go :: proc() {\n  x := fail(\"no branch — 日本 ✓\")\n}\n",
+        ),
+        main_case(
             "check/handle_from_a_literal",
             "a kanban.Card cannot be built from a literal",
             "import \"@test/kanban\"\n\ngo :: proc() {\n  kanban.comment(\"card-1\", \"landed ✓\")\n}\n",
@@ -2128,6 +2133,11 @@ fn cases() -> Vec<Case> {
             "this sh command duplicates fs.make_dir",
             "go :: proc() {\n  sh(\"mkdir -p /srv/キャッシュ\")\n}\n",
         ),
+        main_case(
+            "warn/code_after_fail",
+            "code after fail(…) never runs",
+            "go :: proc(card: string) {\n  fail(\"blocked — 日本 ✓\")\n  $ echo #{card}\n}\n",
+        ),
         case(
             "warn/config_file_without_a_schema",
             "has no config schema",
@@ -2223,7 +2233,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 312;
+const SITES: usize = 314;
 
 #[test]
 fn the_catalogue_covers_every_site() {

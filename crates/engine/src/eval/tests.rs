@@ -1197,6 +1197,25 @@ fn fail_ends_the_run_with_its_reason() {
 }
 
 #[test]
+fn a_fail_in_an_expression_faults_only_when_reached() {
+    // `fail(…)` inside an expression (§7.10) ends the run with the statement's fault, and
+    // only once it is evaluated: `??` on nil, `&&` and `||` past their short circuit.
+    let h = Harness::new(
+        "m := { \"web-ui\": \"日本 ✓\" }\nx := m[\"web-ui\"] ?? fail(\"missing\")\n$ echo #{x}\nif false && fail(\"no\") {\n  $ echo and\n}\nif true || fail() {\n  $ echo or\n}\ny := m[\"api-v2\"] ?? fail(\"no api — 決して\")\n$ echo never",
+        "",
+    );
+    assert_eq!(h.run(), h.fault("y :=", "no api — 決して"));
+    assert_eq!(h.commands.seen(), ["echo '日本 ✓'", "echo or"]);
+
+    let bare = Harness::new(
+        "m := { \"web-ui\": \"日本 ✓\" }\n$ echo before\nz := len(m[\"api-v2\"] ?? fail())\n$ echo never #{z}",
+        "",
+    );
+    assert_eq!(bare.run(), bare.fault("z :=", "failed"));
+    assert_eq!(bare.commands.seen(), ["echo before"]);
+}
+
+#[test]
 fn a_dollar_line_quotes_each_interpolation() {
     let h = Harness::new(
         "path := \"x/a b;c'd\"\nnote := \"line one\\nline two 日本\"\nempty := \"\"\n$ touch #{path} $AFKD_SCRATCH_DIR/*.ok\n$ printf %s #{note} #{empty}",
@@ -1427,6 +1446,14 @@ fn with_tears_down_on_every_exit() {
             script: |_| {},
             stops: false,
             signal: |h| h.fault("fail(\"no\")", "no"),
+            status: NodeStatus::Failed,
+        },
+        Exit {
+            body: "m := { \"web-ui\": \"日本\" }\nwith git.worktree(\"origin/master\") {\n  branch := m[\"api-v2\"] ?? fail(\"no api\")\n  $ echo #{branch}\n}",
+            rest: "",
+            script: |_| {},
+            stops: false,
+            signal: |h| h.fault("branch :=", "no api"),
             status: NodeStatus::Failed,
         },
         Exit {
@@ -1979,6 +2006,36 @@ fn the_first_failing_branch_cancels_the_rest() {
     let ran: Vec<String> = commands.seen().into_iter().map(|(cmd, _)| cmd).collect();
     assert_eq!(ran.len(), 2, "{ran:?}");
     // Only the sibling still running is terminated, by its own token, with §7.7's grace.
+    assert_eq!(
+        groups.terminated(),
+        [(commands.token_of("slow"), Duration::from_secs(10))]
+    );
+    assert_eq!(h.closed("branch 1").0, NodeStatus::Killed);
+    assert_eq!(h.closed("branch 2").0, NodeStatus::Failed);
+    assert!(h
+        .opened()
+        .iter()
+        .all(|(_, _, _, label)| label != "branch 3"));
+    assert_eq!(h.closed("parallel(max=2)").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_fail_in_an_expression_cancels_the_other_branches() {
+    // A branch ended by a `fail(…)` inside an expression cancels its siblings as the
+    // statement does (§7.7, §7.10).
+    let h = Harness::new(
+        "m := { \"web-ui\": \"日本\" }\nparallel(max=2) {\n  $ slow\n  $ echo #{m[\"api-v2\"] ?? fail(\"boom — 決して\")}\n  $ echo never\n}\n$ echo after",
+        "",
+    );
+    let gate = Arc::default();
+    let commands = GatedCommands::new(&gate);
+    let groups = GatedGroups::new(&gate);
+    assert_eq!(
+        h.run_gated(&commands, &groups, &h.ctx()),
+        h.fault("boom", "boom — 決して")
+    );
+    let ran: Vec<String> = commands.seen().into_iter().map(|(cmd, _)| cmd).collect();
+    assert_eq!(ran, ["slow"]);
     assert_eq!(
         groups.terminated(),
         [(commands.token_of("slow"), Duration::from_secs(10))]

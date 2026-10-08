@@ -368,6 +368,41 @@ GET   :: env.get
 }
 
 #[test]
+fn a_fail_in_a_constant_is_not_load_time() {
+    // A constant is computed at load, before any run exists to fail (lang-v2 §7.10), and
+    // both sides of `??` are evaluated, so a `fail(…)` fallback is the call error even
+    // when the variable is set. The code reading them adds nothing.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core:env"
+
+CHANNEL :: env.get("RELEASE_CHANNEL") ?? fail("RELEASE_CHANNEL is unset — 日本 ✓")
+NOTHING :: fail()
+
+go :: proc() {
+  channel := CHANNEL
+  nothing := NOTHING
+  $ echo #{channel} #{nothing}
+}
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[("RELEASE_CHANNEL", "stable")],
+        r##"daemon.afkd:3:42: error: a constant must be known at load: a call is not
+CHANNEL :: env.get("RELEASE_CHANNEL") ?? fail("RELEASE_CHANNEL is unset — 日本 ✓")
+                                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+daemon.afkd:4:12: error: a constant must be known at load: a call is not
+NOTHING :: fail()
+           ^^^^^^
+  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+"##,
+    );
+}
+
+#[test]
 fn value_errors() {
     let dir = config_dir(&[(
         "daemon.afkd",

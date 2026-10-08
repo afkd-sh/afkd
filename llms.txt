@@ -554,7 +554,11 @@ is a `T` (a local or parameter, not reassigned in between). `left ?? right` give
 when `left` is `nil` (a left side that is never `nil` is an error). A map key read is a
 `V?` (a missing key is `nil`) and so is `env.get(name)`; a constant read with written keys
 (`SITES.blog.dir`) is checked at load and is a plain `V`. `env.get("NAME") ?? "x"`
-covers an unset variable, and an empty variable is `""`. A `T?` means absence, never a
+covers an unset variable, and an empty variable is `""`. `env.get("NAME") ?? fail("NAME is
+unset")` refuses one: `fail(reason: string = "failed") -> never` never returns, so it
+stands wherever a value of any type is expected, the result is a plain `string`, and the
+`fail` runs only on `nil`. Only `x := fail()`, `a, b := fail()` and `_ = fail()` are
+errors, since there is nothing to bind. A `T?` means absence, never a
 failure: `??` and `== nil` on a call that hands its failure back as a value
 (`strconv.parse_int(s) ?? 0`, `fs.read_file(p) == nil`) are errors whose hint destructures
 the call.
@@ -2099,7 +2103,8 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 `instances auto` behind a non-claiming trigger or a lane of capacity 1, a `monthly` day above
 28 or a `fifth_mon` token, an unresolved skill, `password none`, a sandboxed service whose
 `work_dir` is not bound, a companion file for a plugin not
-installed, and an `sh` command a std function covers.
+installed, an `sh` command a std function covers, and code after `return`, `break` or
+`fail(…)` that never runs (`code after fail(…) never runs`, once per block).
 
 ---
 

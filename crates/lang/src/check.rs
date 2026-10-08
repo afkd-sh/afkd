@@ -98,6 +98,16 @@
 //!   text holds no shell feature, by its first words: `git fetch`, `git merge-base
 //!   --is-ancestor`, `mkdir`, `rmdir`, and `rm` (with `-r`, `fs.remove_dir`). A `$`
 //!   command is not judged.
+//! - **`fail(…)` is `never`** (§7.10): it fits whatever is expected and takes the other
+//!   side's type where it meets one, so `m[k] ?? fail()` is a plain `T`. Where nothing
+//!   expects a type, as an operand of arithmetic, it is the other operand's, and read
+//!   through (a field, an index, a call, a send, a `for`) it is `Unknown`: that never
+//!   runs. Bound by `:=`, a destructuring or `_ =` it has no value to bind, an error
+//!   whose hint writes it on its own line.
+//! - **Code that never runs** (§18.3): the first statement of a block after one that ends
+//!   every path (`return`, `break`, a `fail(…)` statement, or an `if`/`else`, `with` or
+//!   block whose every path ends, by the §7.6 rule) is a warning, once per block, its note
+//!   at what ended the path.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -1772,8 +1782,16 @@ impl<'a> Checker<'a> {
     fn block(&mut self, sc: &mut Scope<'a>, block: &'a Block) {
         sc.frames.push(Vec::new());
         let narrowed = sc.narrowed.len();
+        // What ended every path, until the first statement after it is reported.
+        let mut ended: Option<End> = None;
+        let mut warned = false;
         for stmt in &block.stmts {
+            if let Some(end) = ended.filter(|_| !warned) {
+                self.never_runs(sc, stmt, end);
+                warned = true;
+            }
             self.stmt(sc, stmt);
+            ended = ended.or_else(|| ends(stmt));
         }
         sc.narrowed.truncate(narrowed);
         sc.frames.pop();
@@ -1800,7 +1818,11 @@ impl<'a> Checker<'a> {
                 self.declare(sc, name, Type::Unknown);
             }
             StmtKind::Let { name, value, .. } => {
-                let ty = self.expr(sc, value, None, VALUE);
+                let mut ty = self.expr(sc, value, None, VALUE);
+                if ty == Type::Never {
+                    self.never_bound(sc, value);
+                    ty = Type::Unknown;
+                }
                 self.declare(sc, name, ty);
             }
             StmtKind::LetMany { names, value } => {
@@ -1815,7 +1837,9 @@ impl<'a> Checker<'a> {
                 op: ast::AssignOp::Set,
                 value,
             } if target.is_discard() => {
-                self.values(sc, value);
+                if self.values(sc, value) == [Type::Never] {
+                    self.never_bound(sc, value);
+                }
             }
             StmtKind::Assign { target, op, value } => self.assign(sc, target, *op, value),
             StmtKind::AssignMany { targets, value } => {
@@ -1931,7 +1955,8 @@ impl<'a> Checker<'a> {
                 let rets = self.call(sc, inner, callee, args, VALUE);
                 let shown = self.text(sc.file, callee.span);
                 let (message, hint) = match rets.as_slice() {
-                    [] => return,
+                    // `fail(…)` on its own line.
+                    [] | [Type::Never] => return,
                     [ty] => {
                         let fallible = match ty {
                             Type::Optional(inner) => matches!(**inner, Type::Error(_)),
@@ -2120,7 +2145,9 @@ impl<'a> Checker<'a> {
         if types.len() == n {
             return types;
         }
-        if types != [Type::Unknown] {
+        if types == [Type::Never] {
+            self.never_bound(sc, value);
+        } else if types != [Type::Unknown] {
             let shown = snippet(self.text(sc.file, value.span));
             let k = types.len();
             self.push(
@@ -2434,6 +2461,8 @@ impl<'a> Checker<'a> {
             ExprKind::Bool(_) => Type::Bool,
             ExprKind::Nil => match expected {
                 Some(ty @ (Type::Optional(_) | Type::Unknown)) => ty.clone(),
+                // Beside a `fail(…)`, which gives no type.
+                Some(Type::Never) => Type::Unknown,
                 Some(ty) => {
                     self.nil_mismatch(sc, expr, ty, Why::Plain);
                     Type::Unknown
@@ -2496,7 +2525,10 @@ impl<'a> Checker<'a> {
                 }
                 UnaryOp::Neg => {
                     let ty = self.expr(sc, operand, None, VALUE);
-                    if matches!(ty, Type::Int | Type::Float | Type::Duration | Type::Unknown) {
+                    if matches!(
+                        ty,
+                        Type::Int | Type::Float | Type::Duration | Type::Never | Type::Unknown
+                    ) {
                         return ty;
                     }
                     let hint = match ty {
@@ -2554,6 +2586,50 @@ impl<'a> Checker<'a> {
                 format!("{shown} returns nothing, so it is a statement only"),
             )
             .hint("call it on a line of its own"),
+        );
+    }
+
+    /// Reports `value`, which is `never` (§7.10), bound by `:=`, a destructuring or
+    /// `_ =`: it never gives a value to bind.
+    fn never_bound(&mut self, sc: &Scope<'a>, value: &Expr) {
+        let inner = strip_parens(value);
+        let hint = match inner.fail_call() {
+            Some(_) => format!(
+                "call it on a line of its own: {}",
+                snippet(self.text(sc.file, inner.span))
+            ),
+            None => "call fail(…) on a line of its own".to_string(),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(inner.span, "fail never returns, so it has no value to bind")
+                .hint(hint),
+        );
+    }
+
+    /// Reports `stmt`, the first in its block after `end` ended every path (§18.3).
+    fn never_runs(&mut self, sc: &Scope<'a>, stmt: &Stmt, end: End) {
+        let after = match end.kind {
+            EndKind::Return => "return",
+            EndKind::Break => "break",
+            EndKind::Fail => "fail(…)",
+            EndKind::If => "if/else",
+        };
+        let note = match end.kind {
+            EndKind::Return if matches!(sc.code, Code::Proc { .. }) => "return ends the proc here",
+            EndKind::Return => "return ends the slot here",
+            EndKind::Break => "break leaves the loop here",
+            EndKind::Fail => "fail(…) ends the run here",
+            EndKind::If => "each branch of this if/else returns, breaks or fails",
+        };
+        let note = format!("{note} {}", self.at(sc.file, end.span));
+        self.push(
+            sc.file,
+            Diagnostic::warning(
+                stmt.span,
+                format!("{NEVER_RUNS_HEAD}{after}{NEVER_RUNS_TAIL}"),
+            )
+            .note(note),
         );
     }
 
@@ -2803,8 +2879,8 @@ impl<'a> Checker<'a> {
     ) -> Type {
         let name = member.name.as_str();
         match expected {
-            // Already reported, or open.
-            Some(Type::Unknown) => Type::Unknown,
+            // Already reported, or open, or beside a `fail(…)`.
+            Some(Type::Unknown | Type::Never) => Type::Unknown,
             Some(ty @ Type::Enum(e)) => {
                 if e.has(name) {
                     return ty.clone();
@@ -2935,6 +3011,8 @@ impl<'a> Checker<'a> {
     /// An empty `[ ]` or `{ }`, which takes its type from `expected` (§5.3).
     fn empty(&mut self, sc: &Scope<'a>, span: Span, expected: Option<&Type>, list: bool) -> Type {
         match expected {
+            // Beside a `fail(…)`, which gives no type.
+            Some(Type::Never) => Type::Unknown,
             Some(ty @ (Type::List(_) | Type::Unknown)) if list => ty.clone(),
             Some(ty @ (Type::Map(_) | Type::Unknown)) if !list => ty.clone(),
             // Not a collection: the mismatch is the caller's.
@@ -3023,6 +3101,10 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        // Only `fail(…)`s: nothing gives the items a type.
+        if common == Type::Never {
+            return Type::Unknown;
+        }
         common
     }
 
@@ -3052,6 +3134,7 @@ impl<'a> Checker<'a> {
                 let (l, r) = self.operands(sc, lhs, rhs, expected);
                 let ty = match (op, &l, &r) {
                     (_, Type::Unknown, _) | (_, _, Type::Unknown) => Some(Type::Unknown),
+                    (_, Type::Never, ty) | (_, ty, Type::Never) => Some(ty.clone()),
                     (_, Type::Int, Type::Int) => Some(Type::Int),
                     (_, Type::Float, Type::Float) => Some(Type::Float),
                     (Add | Sub, Type::Duration, Type::Duration) => Some(Type::Duration),
@@ -3315,7 +3398,7 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         }
         let l = self.expr(sc, lhs, None, VALUE);
-        if !matches!(l, Type::Optional(_) | Type::Unknown) {
+        if !matches!(l, Type::Optional(_) | Type::Never | Type::Unknown) {
             self.push(
                 sc.file,
                 Diagnostic::error(lhs.span, "the left side of ?? is never nil")
@@ -3328,6 +3411,12 @@ impl<'a> Checker<'a> {
             self.expect(sc, rhs, &base, VALUE, Why::Plain);
             base
         } else if base == Type::Unknown {
+            // A `fail(…)` fallback still gives nothing to type what is already reported.
+            match self.expr(sc, rhs, expected, VALUE) {
+                Type::Never => Type::Unknown,
+                r => r,
+            }
+        } else if base == Type::Never {
             self.expr(sc, rhs, expected, VALUE)
         } else {
             // A `T` is the fallback; a `T?` chains on to another `??`.
@@ -3388,7 +3477,7 @@ impl<'a> Checker<'a> {
             return;
         }
         let ty = self.expr(sc, other, None, VALUE);
-        if matches!(ty, Type::Optional(_) | Type::Unknown) {
+        if matches!(ty, Type::Optional(_) | Type::Never | Type::Unknown) {
             return;
         }
         let shown = snippet(self.text(sc.file, other.span));
@@ -3783,6 +3872,7 @@ impl<'a> Checker<'a> {
             Member::Copy { .. } if matches!(ty, Type::Service | Type::Unknown) => {
                 return (ty.clone(), false);
             }
+            Member::Copy { .. } if *ty == Type::Never => return (Type::Unknown, false),
             Member::Copy { index, span } => {
                 self.push(
                     sc.file,
@@ -3795,7 +3885,7 @@ impl<'a> Checker<'a> {
         };
         let field = name.name.as_str();
         let (found, fields): (Option<Type>, &[&str]) = match ty {
-            Type::Unknown => return (Type::Unknown, false),
+            Type::Unknown | Type::Never => return (Type::Unknown, false),
             Type::Handle {
                 install,
                 name: handle,
@@ -3946,7 +4036,7 @@ impl<'a> Checker<'a> {
         index: &'a Expr,
     ) -> Type {
         match ty {
-            Type::Unknown => {
+            Type::Unknown | Type::Never => {
                 self.expr(sc, index, None, VALUE);
                 Type::Unknown
             }
@@ -3991,7 +4081,10 @@ impl<'a> Checker<'a> {
     /// A map's key: a string or an enum value, whose member names the key (§5.2).
     fn map_key(&mut self, sc: &mut Scope<'a>, key: &'a Expr) {
         let ty = self.expr(sc, key, None, VALUE);
-        if !matches!(ty, Type::String | Type::Enum(_) | Type::Unknown) {
+        if !matches!(
+            ty,
+            Type::String | Type::Enum(_) | Type::Never | Type::Unknown
+        ) {
             self.mismatch(sc, key, &Type::String, &ty, Why::Plain);
         }
     }
@@ -4260,7 +4353,7 @@ impl<'a> Checker<'a> {
         }
         let shown = self.text(sc.file, callee.span);
         match ty {
-            Type::Unknown => Callee::Open,
+            Type::Unknown | Type::Never => Callee::Open,
             Type::Agent(_) => self.agent_called(sc, callee.span, shown),
             Type::Proc(sig) => {
                 self.value_calls.insert((sc.file, callee.span));
@@ -4882,8 +4975,10 @@ impl<'a> Checker<'a> {
                     let ty = self.expr(sc, &arg.value, None, pos);
                     let (fits, wanted) = match param.ty {
                         ParamTy::Sized => (
-                            matches!(ty, Type::List(_) | Type::Map(_) | Type::Unknown)
-                                || ty.is_string(),
+                            matches!(
+                                ty,
+                                Type::List(_) | Type::Map(_) | Type::Never | Type::Unknown
+                            ) || ty.is_string(),
                             "a list, map or string",
                         ),
                         ParamTy::AnyList => {
@@ -4891,9 +4986,13 @@ impl<'a> Checker<'a> {
                                 Type::List(item) => (**item).clone(),
                                 _ => Type::Unknown,
                             });
-                            (matches!(ty, Type::List(_) | Type::Unknown), "a list")
+                            let fits = matches!(ty, Type::List(_) | Type::Never | Type::Unknown);
+                            (fits, "a list")
                         }
-                        _ => (matches!(ty, Type::Map(_) | Type::Unknown), "a map"),
+                        _ => (
+                            matches!(ty, Type::Map(_) | Type::Never | Type::Unknown),
+                            "a map",
+                        ),
                     };
                     if !fits {
                         let mut diag = Diagnostic::error(
@@ -5169,7 +5268,7 @@ impl<'a> Checker<'a> {
         self.expect(sc, prompt, &Type::String, VALUE, Why::Plain);
         match ty {
             Type::Agent(kind) | Type::Session(kind) => Type::Reply(kind),
-            Type::Unknown => Type::Unknown,
+            Type::Unknown | Type::Never => Type::Unknown,
             other => {
                 let hint = match other {
                     Type::Optional(_) => nil_hint(self.text(sc.file, agent.span)),
@@ -5368,7 +5467,7 @@ fn bind_types(ty: &Type, n: usize) -> Option<Vec<Type>> {
     let (key, value) = match ty {
         Type::List(item) => (Type::Int, (**item).clone()),
         Type::Map(item) => (Type::String, (**item).clone()),
-        Type::Unknown => (Type::Unknown, Type::Unknown),
+        Type::Unknown | Type::Never => (Type::Unknown, Type::Unknown),
         _ => return None,
     };
     Some(if n == 1 {
@@ -5718,6 +5817,65 @@ fn if_terminates(stmt: &IfStmt) -> bool {
             Some(Else::Block(block)) => terminates(block),
             None => false,
         }
+}
+
+/// What ended every path through a block, so the code after it never runs (§18.3).
+#[derive(Debug, Clone, Copy)]
+struct End {
+    kind: EndKind,
+    /// The statement that ended them: the `return`, `break` or `fail(…)`, or the `if`.
+    span: Span,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum EndKind {
+    Return,
+    Break,
+    Fail,
+    /// An `if`/`else` each of whose branches ends.
+    If,
+}
+
+/// How [`Checker::never_runs`]'s warning starts and ends, which
+/// [`is_code_that_never_runs`] reads.
+const NEVER_RUNS_HEAD: &str = "code after ";
+const NEVER_RUNS_TAIL: &str = " never runs";
+
+/// What `stmt` ends every path with, if it does: [`terminates`]'s rule, plus `break`.
+fn ends(stmt: &Stmt) -> Option<End> {
+    let kind = match &stmt.kind {
+        StmtKind::Return(_) => EndKind::Return,
+        StmtKind::Break => EndKind::Break,
+        StmtKind::Expr(value) if value.fail_call().is_some() => EndKind::Fail,
+        StmtKind::If(first) if if_ends(first) => EndKind::If,
+        StmtKind::With { body, .. } | StmtKind::Block(body) => return block_ends(body),
+        _ => return None,
+    };
+    Some(End {
+        kind,
+        span: stmt.span,
+    })
+}
+
+fn block_ends(block: &Block) -> Option<End> {
+    block.stmts.iter().find_map(ends)
+}
+
+fn if_ends(stmt: &IfStmt) -> bool {
+    block_ends(&stmt.then).is_some()
+        && match &stmt.else_ {
+            Some(Else::If(next)) => if_ends(next),
+            Some(Else::Block(block)) => block_ends(block).is_some(),
+            None => false,
+        }
+}
+
+/// Whether `diagnostic` is the warning for code that never runs (§18.3). The repo's own
+/// files and examples must give none.
+pub fn is_code_that_never_runs(diagnostic: &Diagnostic) -> bool {
+    diagnostic.severity == Severity::Warning
+        && diagnostic.message.starts_with(NEVER_RUNS_HEAD)
+        && diagnostic.message.ends_with(NEVER_RUNS_TAIL)
 }
 
 fn call_args(call: &Expr) -> &[Arg] {

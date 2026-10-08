@@ -1839,30 +1839,31 @@ fn repo_package_files() -> Vec<PathBuf> {
     files
 }
 
-/// The staging warnings `input` loads with (lang-v2 §3.4): a std name used without its
-/// import, or a retired spelling of one, each rendered and named by `at`.
-fn staged_in_process(at: &str, input: &fence::Input, plugins: &fence::Plugins) -> Vec<String> {
+/// The diagnostics `input` loads with that `kept` picks, each rendered and named by `at`.
+fn found_in_process(
+    at: &str,
+    input: &fence::Input,
+    plugins: &fence::Plugins,
+    kept: fn(&afkd_lang::Diagnostic) -> bool,
+) -> Vec<String> {
     fence::check(input, plugins)
         .iter()
-        .filter(|found| afkd_lang::needs_std_import(&found.diagnostic))
+        .filter(|found| kept(&found.diagnostic))
         .map(|found| format!("{at}:\n{}", found.diagnostic.render(&found.file)))
         .collect()
 }
 
-#[test]
-fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
-    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
-    // and no package file it ships or tests with loads with a staging warning, so nothing a
-    // reader copies teaches the spelling the staging is retiring. A package file is checked
-    // alone, since its imports are its own; errors are other tests' business, as an invalid
-    // fixture fails on purpose.
+/// The diagnostics `kept` picks over every fence of a snippet page and every package file
+/// the repo ships or tests with ([`repo_package_files`]), each checked alone, since its
+/// imports are its own.
+fn found_in_repo(kept: fn(&afkd_lang::Diagnostic) -> bool) -> Vec<String> {
     let plugins = in_process_plugins();
-    let mut staged = Vec::new();
+    let mut found = Vec::new();
     for (page, doc, _) in SNIPPET_PAGES {
         let snippets = conf_snippets(page, doc).unwrap_or_else(|err| panic!("{err}"));
         for unit in validation_units(page, snippets).unwrap_or_else(|err| panic!("{err}")) {
             for (at, input) in unit_inputs(page, &unit).unwrap_or_else(|err| panic!("{err}")) {
-                staged.extend(staged_in_process(&at, &input, &plugins));
+                found.extend(found_in_process(&at, &input, &plugins, kept));
             }
         }
     }
@@ -1883,13 +1884,37 @@ fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
             shape: Shape::Complete,
             source,
         };
-        staged.extend(staged_in_process(&at, &input, &plugins));
+        found.extend(found_in_process(&at, &input, &plugins, kept));
     }
+    found
+}
+
+#[test]
+fn no_repo_afkd_file_or_fence_loads_with_a_staging_warning() {
+    // The repo writes the std imports it uses (lang-v2 §3.4): no fence of a snippet page
+    // and no package file it ships or tests with loads with a staging warning, so nothing a
+    // reader copies teaches the spelling the staging is retiring. Errors are other tests'
+    // business, as an invalid fixture fails on purpose.
+    let staged = found_in_repo(afkd_lang::needs_std_import);
     assert!(
         staged.is_empty(),
         "{} staging warning(s): add the std import each names:\n\n{}",
         staged.len(),
         staged.join("\n")
+    );
+}
+
+#[test]
+fn no_repo_afkd_file_or_fence_has_code_that_never_runs() {
+    // No fence, example, gallery lesson or fixture holds a statement after a `return`,
+    // `break` or `fail(…)` that ends its block (lang-v2 §18.3): what a reader copies runs
+    // every line it shows.
+    let dead = found_in_repo(afkd_lang::is_code_that_never_runs);
+    assert!(
+        dead.is_empty(),
+        "{} block(s) hold code that never runs: remove it:\n\n{}",
+        dead.len(),
+        dead.join("\n")
     );
 }
 

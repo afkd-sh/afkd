@@ -348,7 +348,8 @@ pub enum StmtKind {
     Return(Vec<Expr>),
     /// `break`
     Break,
-    /// `fail(…)`, the prelude call that ends the run (§7.10); `None` for `fail()`.
+    /// `fail(…)` on a line of its own, the prelude call that ends the run (§7.10);
+    /// `None` for `fail()`.
     Fail(Option<Expr>),
     /// A bare `{ }`.
     Block(Block),
@@ -491,6 +492,9 @@ pub enum Expr {
     /// A `$` command as a value (§7.11): each `#{…}` quoted as one shell word, its
     /// outcome a `core.Process_Result`.
     Shell(Vec<Part>),
+    /// `fail(…)` reached inside an expression (§7.10): it never gives a value, and ends
+    /// the run as the statement does; `None` for `fail()`.
+    Fail(Option<Box<Expr>>),
 }
 
 /// A piece of a string or a `$` command.

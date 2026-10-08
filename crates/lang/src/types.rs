@@ -5,6 +5,7 @@
 //! may name, and [`Type::Unknown`], the type of whatever is already reported or not
 //! typeable in this checker (a plugin's members, a setting's bare enum word). `Unknown`
 //! fits everywhere, so it only ever silences a report, never adds one.
+//! [`Type::Never`] is what `fail(…)` gives (§7.10).
 //!
 //! The runtime's own types live in `import "core"` (§5.1): [`Type::core`] maps the
 //! names, `Process_Result` among them. An agent kind owns its agent and reply types,
@@ -45,6 +46,10 @@
 //!   fits `U`; a `T?` never fits a plain `T`. `T?` of a `T?` is the same `T?`
 //!   ([`Type::optional`]), so a `map[T?]`'s read is no `T??`. An optional neither orders
 //!   nor interpolates: a check or `??` makes it a `T` first.
+//! - **`never` fits every type** (§7.10). A `fail(…)` never gives a value, so there is
+//!   none to get wrong: it fits whatever is expected, and where it meets another type
+//!   (two items, the sides of `??` or a comparison) the join is that type, so
+//!   `m[k] ?? fail()` is a plain `T`. Only `never` fits `never`, and no source writes it.
 
 use std::fmt;
 use std::sync::Arc;
@@ -132,6 +137,9 @@ pub enum Type {
     Scope,
     /// `proc(name: T, …) -> R` (§8.1): what a named proc is as a value.
     Proc(Arc<ProcSig>),
+    /// `never`: what `fail(…)` gives (§7.10); fits every type, and joins to the other
+    /// side. A name for the docs and diagnostics only: no source writes it.
+    Never,
     /// Already reported, or not typeable here; fits everything.
     Unknown,
 }
@@ -174,7 +182,7 @@ impl Type {
     /// `T?`: `ty` or `nil`. An optional or `Unknown` is returned as it is.
     pub fn optional(ty: Type) -> Type {
         match ty {
-            Type::Optional(_) | Type::Unknown => ty,
+            Type::Optional(_) | Type::Never | Type::Unknown => ty,
             ty => Type::Optional(Box::new(ty)),
         }
     }
@@ -210,6 +218,7 @@ impl Type {
     pub fn fits(&self, expected: &Type) -> bool {
         match (self, expected) {
             (Type::Unknown, _) | (_, Type::Unknown) => true,
+            (Type::Never, _) => true,
             (Type::List(actual), Type::List(expected))
             | (Type::Map(actual), Type::Map(expected)) => actual.fits(expected),
             (Type::Optional(actual), Type::Optional(expected)) => actual.fits(expected),
@@ -224,6 +233,7 @@ impl Type {
     /// the two sides of a comparison; `None` when they have none.
     pub fn join(&self, other: &Type) -> Option<Type> {
         Some(match (self, other) {
+            (Type::Never, other) | (other, Type::Never) => other.clone(),
             (Type::Unknown, other) | (other, Type::Unknown) => other.clone(),
             (a, b) if a == b => a.clone(),
             (Type::List(a), Type::List(b)) => Type::List(Box::new(a.join(b)?)),
@@ -258,7 +268,7 @@ impl Type {
     pub fn ordered(&self) -> bool {
         matches!(
             self,
-            Type::Int | Type::Float | Type::Duration | Type::String | Type::Unknown
+            Type::Int | Type::Float | Type::Duration | Type::String | Type::Never | Type::Unknown
         )
     }
 
@@ -272,6 +282,7 @@ impl Type {
                 | Type::String
                 | Type::Enum(_)
                 | Type::Duration
+                | Type::Never
                 | Type::Unknown
         )
     }
@@ -505,6 +516,7 @@ impl fmt::Display for Type {
             Type::Session(kind) => f.write_str(&kind.type_name("Session")),
             Type::Scope => f.write_str("core.Scope"),
             Type::Proc(sig) => write!(f, "{sig}"),
+            Type::Never => f.write_str("never"),
             // Never shown: a mismatch with it is never reported.
             Type::Unknown => f.write_str("unknown"),
         }
@@ -969,6 +981,34 @@ mod tests {
         assert_eq!(with_article(&maybe(Type::Int)), "an int?");
         assert!(maybe(repo.clone()).comparable() && !maybe(Type::Run).comparable());
         assert!(!maybe(Type::Int).ordered() && !maybe(Type::String).interpolates());
+    }
+
+    #[test]
+    fn never_fits_every_type_and_joins_to_the_other_side() {
+        let repo = Type::Struct {
+            pkg: "main".into(),
+            name: "Repo".into(),
+            local: None,
+        };
+        let check = proc_type(&[("dir", Type::String)], vec![Type::Bool]);
+        for ty in [
+            Type::Int,
+            Type::optional(Type::String),
+            list(repo),
+            check,
+            Type::Scope,
+            Type::Unknown,
+        ] {
+            assert!(Type::Never.fits(&ty), "{ty}");
+            assert_eq!(Type::Never.join(&ty), Some(ty.clone()), "{ty}");
+            assert_eq!(ty.join(&Type::Never), Some(ty.clone()), "{ty}");
+        }
+        assert!(!Type::Int.fits(&Type::Never) && !Type::optional(Type::Int).fits(&Type::Never));
+        assert!(Type::Never.fits(&Type::Never));
+        assert_eq!(Type::optional(Type::Never), Type::Never);
+        assert!(Type::Never.ordered() && Type::Never.interpolates() && Type::Never.comparable());
+        assert_eq!(Type::Never.to_string(), "never");
+        assert_eq!(with_article(&Type::Never), "a never");
     }
 
     #[test]

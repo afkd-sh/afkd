@@ -1316,6 +1316,33 @@ poll :: proc(cmd: string, limit := shared.TRIES, home := env.get("HOME"), tries 
 }
 
 #[test]
+fn the_fail_expression_form_round_trips() {
+    // `fail(…)` inside an expression (lang-v2 §7.10) prints as written.
+    let src = r##"import "core:env"
+
+greet :: proc(name: string) { }
+
+count :: proc(state: map[string]) -> int {
+  branch := state["web-ui"] ?? fail("no branch for 日本 ✓")
+  greet(fail())
+  names := [ fail("a"), "b" ]
+  channel := env.get("RELEASE_CHANNEL") ?? fail(
+    "RELEASE_CHANNEL is unset; set it to stable or beta",
+  )
+  $ echo "#{fail()} #{branch} #{channel}"
+  return fail("no count — 決して")
+}
+"##;
+    assert_format(src, src);
+    // Among list items a `fail(…)` takes the others' type, so a default's annotation
+    // drops as the checker would type it; alone it gives no type, so its own stays.
+    assert_format(
+        "retry :: proc(tries: list[int] = [ 1, fail() ], limit: int = fail()) {\n  return\n}\n",
+        "retry :: proc(tries := [ 1, fail() ], limit: int = fail()) {\n  return\n}\n",
+    );
+}
+
+#[test]
 fn a_comment_beside_a_dropped_annotation_survives() {
     let before = r##"retry :: proc(
   command_line: string,

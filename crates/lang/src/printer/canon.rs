@@ -6,7 +6,9 @@
 //!   file, gives exactly `T`. An annotation that says more than the value stays: an
 //!   enum's `.member` or `Name.member` default, an empty list or map, an int under
 //!   `float`, or a type only the checker knows (a constant of another file, `env.get(…)`),
-//!   which one file does not have. A `name := value` is never given a type;
+//!   which one file does not have. A `fail(…)` among list items or operands takes the
+//!   others' type, as the checker gives it (§7.10), and alone infers nothing. A
+//!   `name := value` is never given a type;
 //! - a quoted map key that is a plain identifier prints unquoted. A keyword is not one:
 //!   it lexes as the keyword, which no map key may be;
 //! - an `sh("…")` call becomes the `$` line or `$` value that runs the same command
@@ -316,12 +318,14 @@ impl Canon {
         })
     }
 
-    /// The one type every expression infers to; none for no expressions, or two types.
+    /// The one type every expression infers to; none for no expressions, two types, or
+    /// only `fail(…)`s, which take the others' type.
     fn one_type<'e>(
         &self,
-        mut exprs: impl Iterator<Item = &'e Expr>,
+        exprs: impl Iterator<Item = &'e Expr>,
         seen: &mut Vec<String>,
     ) -> Option<TypeKind> {
+        let mut exprs = exprs.filter(|expr| expr.fail_call().is_none());
         let first = self.infer(exprs.next()?, seen)?;
         for expr in exprs {
             if self.infer(expr, seen)? != first {

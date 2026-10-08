@@ -7,11 +7,15 @@
 //   !<cond>                 inverts it.
 //   ( ... )                 grouping. Precedence: ! > && > ||.
 //   } else { ... }          the else block runs when the if block was skipped.
-//   fail() / fail(reason)   end the run with an explicit fault.
+//   fail() / fail(reason)   end the run with an explicit fault. Its type is `never`:
+//                           it never returns, so it also stands where a value is
+//                           wanted, as in `x ?? fail(reason)`.
 //
-// Here: refuse to proceed on a dirty tree, then run the suite and branch on it.
+// Here: refuse to proceed on a dirty tree, then run the suite, branch on it, and refuse
+// a release with no channel set.
 
 import "core"
+import "core:env"
 import "core:fs"
 import "core:schedule"
 
@@ -32,7 +36,12 @@ gated_release :: service(interval) {
       // `&&` short-circuits too: the suite runs, and only a green suite on a repo
       // without the opt-out marker reaches the release script.
       if sh("cargo test").ok && !fs.is_file(".skip-release") {
-        $ ./scripts/release.sh
+        // `??` falls back only on nil, so the `fail` runs only when the variable is
+        // unset, and `channel` is a plain `string`, never a `string?`.
+        channel := env.get("RELEASE_CHANNEL") ?? fail(
+          "RELEASE_CHANNEL is unset; set it to stable or beta",
+        )
+        $ ./scripts/release.sh #{channel}
       } else {
         // `fail()` with no reason ends the run when the cause is obvious.
         fail()

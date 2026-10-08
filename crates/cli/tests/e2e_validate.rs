@@ -489,6 +489,37 @@ fn an_open_bind_is_a_warning_and_the_config_stays_valid() {
 }
 
 #[test]
+fn code_that_never_runs_is_a_warning_and_the_config_stays_valid() {
+    // lang-v2 §18.3: a statement after a `fail(…)` that ends its block never runs. It is a
+    // warning, once per block with a note at the `fail`, and the config stays valid.
+    let dir = dir_with_config(&main(&service(
+        "triage",
+        "manual",
+        "",
+        "    branch := env.get(\"BRANCH\") ?? fail(\"no branch — 日本 ✓\")\n    \
+         fail(\"blocked on #{branch} — 日本\")\n    $ echo never\n    $ echo twice\n",
+    )));
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(0),
+        "a warning never changes the exit code: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("warning:").count(),
+        1,
+        "exactly one warning for the block: {stderr}"
+    );
+    let warning = at(
+        &stderr,
+        "warning: code after fail(…) never runs\n    $ echo never",
+    );
+    let note = at(&stderr, "note: fail(…) ends the run here (daemon.afkd:");
+    assert!(warning < note, "{stderr}");
+    assert!(stdout.contains(": valid"), "{stdout}");
+}
+
+#[test]
 fn a_gated_bind_validates_silently() {
     // The mirror: a password-ful endpoint — and a quoted `password "none"`, which is a
     // literal four-letter secret, not the sentinel — validate with NO warning, so a gated

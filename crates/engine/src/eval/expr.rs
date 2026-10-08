@@ -230,6 +230,7 @@ impl Evaluator<'_, '_> {
             }
             Expr::Send { agent, prompt } => self.send(frame, agent, prompt, ctx)?,
             Expr::Shell(parts) => Val::Result(Box::new(self.dollar_value(frame, parts, ctx)?)),
+            Expr::Fail(reason) => return Err(self.fail(frame, reason.as_deref(), ctx)),
         };
         Ok(value)
     }

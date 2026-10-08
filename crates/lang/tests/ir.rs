@@ -728,12 +728,17 @@ t :: proc() {
 #[test]
 fn a_setting_that_cannot_be_evaluated_is_an_error() {
     let errors = errors_of(
-        r#"
+        r#"import "core"; import "core:env"; import "core:schedule"
 
 big :: queue { capacity 9223372036854775807 + 1 }
 
 b :: agent(claude) {
   timeout 2562047788015h + 2562047788015h
+}
+
+site :: service(manual) {
+  work_dir env.get("SITE_DIR") ?? fail("SITE_DIR is unset — 日本")
+  on_run(run: core.Run) { }
 }
 "#,
     );
@@ -745,6 +750,7 @@ b :: agent(claude) {
         [
             "daemon.afkd:3:25: error: integer overflow",
             "daemon.afkd:6:11: error: duration overflow",
+            "daemon.afkd:10:35: error: fail(\"SITE_DIR is unset — 日本\") cannot be evaluated at load",
         ],
         "{errors}"
     );
@@ -1020,6 +1026,44 @@ site :: service(manual) {
         body[2].kind,
         StmtKind::Discard(Expr::Shell(vec![Part::Text("false".into())]))
     );
+}
+
+#[test]
+fn a_fail_in_an_expression_lowers_to_a_fail_expression() {
+    // Inside an expression `fail(…)` is its own form (lang-v2 §7.10); on a line of its
+    // own, parenthesized or not, it stays the statement.
+    let program = ir_of(
+        r#"import "core"; import "core:schedule"
+
+site :: service(manual) {
+  on_run(run: core.Run) {
+    m := { "web-ui": "日本 ✓" }
+    x := m["web-ui"] ?? fail("missing — 決して")
+    (fail())
+    $ echo #{x}
+  }
+}
+"#,
+        &[],
+    );
+    let body = slot(service(&program, "site"), "on_run");
+    assert_eq!(
+        body[1].kind,
+        StmtKind::Let {
+            name: "x".into(),
+            value: Expr::Binary {
+                op: BinaryOp::Coalesce,
+                lhs: Box::new(Expr::Index {
+                    base: Box::new(Expr::Local("m".into())),
+                    index: Box::new(Expr::Value(text("web-ui"))),
+                }),
+                rhs: Box::new(Expr::Fail(Some(Box::new(Expr::Value(text(
+                    "missing — 決して"
+                )))))),
+            },
+        }
+    );
+    assert_eq!(body[2].kind, StmtKind::Fail(None));
 }
 
 #[test]

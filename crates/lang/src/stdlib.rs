@@ -5,7 +5,8 @@
 //! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
 //! type rather than kept here. A call that can fail returns its package's error last, `nil`
 //! when it worked; `fs.read_file`, `git.is_merged` and the strconv parses hand it back beside
-//! a value (`error_value`), and none has a one-value form.
+//! a value (`error_value`), and none has a one-value form. `fail` returns `never` (§7.10):
+//! it never returns, so its call fits wherever a value is expected.
 //!
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
@@ -51,6 +52,8 @@ enum StdTy {
     AnyList,
     /// One item of the list the call's `AnyList` parameter takes.
     Item,
+    /// `never`: `fail`'s, which never returns.
+    Never,
 }
 
 impl StdTy {
@@ -85,6 +88,7 @@ impl StdTy {
             StdTy::Scope => Type::Scope,
             StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
             StdTy::Session(kind) => Type::Session(AgentKind::Vendor(kind)),
+            StdTy::Never => Type::Never,
             StdTy::Sized | StdTy::AnyMap | StdTy::Key | StdTy::AnyList | StdTy::Item => {
                 Type::Unknown
             }
@@ -258,7 +262,7 @@ static FUNCTIONS: &[StdFn] = &[
             presence: Presence::Default,
             ..pos("reason", StdTy::Str)
         }],
-        None,
+        Some(StdTy::Never),
     ),
     // §14.2
     StdFn {
@@ -509,13 +513,13 @@ mod tests {
     }
 
     #[test]
-    fn fail_takes_one_positional_reason_with_a_default_and_returns_nothing() {
+    fn fail_takes_one_positional_reason_with_a_default_and_never_returns() {
         let fail = lookup(None, "fail").unwrap().signature();
         assert_eq!(fail.params.len(), 1);
         assert_eq!(fail.params[0].name, "reason");
         assert!(!fail.params[0].named_only);
         assert_eq!(fail.params[0].presence, Presence::Default);
-        assert!(fail.rets.is_empty());
+        assert_eq!(fail.rets, [Type::Never]);
         assert!(namespaces_of("fail").is_empty());
     }
 
