@@ -5095,7 +5095,8 @@ impl<'a> Checker<'a> {
             (Some("daemon"), name @ ("start" | "stop" | "restart" | "run")) => {
                 let service = arg("s");
                 let running = service.is_some_and(|s| self.is_running(sc, &s.value));
-                let wait = arg("wait");
+                // A written `nil` is the omitted `wait` (§14.3).
+                let wait = arg("wait").filter(|w| !is_nil(&w.value));
                 if let (true, "start", Some(service)) = (running, name, service) {
                     self.push(
                         sc.file,

@@ -1379,7 +1379,7 @@ chat :: service(manual) {
 }
 ```
 
-The setting governs every plain send. Code that picks which sends share a conversation opens one as a value: `claude.session_open(agent)` starts a conversation that lasts the run, and `claude.session_open(agent, key)` resumes the one kept under `key` for this service and agent, across runs. Sending to it continues the conversation, with the same reply as a plain send. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Sends on one conversation take turns, even from two `parallel` branches.
+The setting governs every plain send. Code that picks which sends share a conversation opens one as a value: `claude.session_open(agent)`, with no key or a `nil` one, starts a conversation that lasts the run, and `claude.session_open(agent, key)` resumes the one kept under `key` for this service and agent, across runs. Sending to it continues the conversation, with the same reply as a plain send. A `claude.Session` is a handle: pass it to a proc, store it, compare it with `==`. Sends on one conversation take turns, even from two `parallel` branches.
 
 ```afkd
 import "core"
@@ -2248,7 +2248,7 @@ Full rules: [membership and priority](../lang-v2.md#112-membership-and-priority)
 
 ### Controlling services
 
-`daemon.start`, `daemon.stop`, `daemon.restart` and `daemon.run` take a service, by name or `self`, and the named arguments `wait` and `timeout`. `wait` defaults to `true` for another service and to `false` for `self`, and `timeout` bounds the wait. `daemon.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
+`daemon.start`, `daemon.stop`, `daemon.restart` and `daemon.run` take a service, by name or `self`, and the named arguments `wait` and `timeout`. `wait` is `nil` unless written: it waits on another service and not on `self`. `timeout` bounds the wait, 10m unless written; on expiry the call returns a `daemon.Error` and the action still goes ahead. `daemon.run` completes when the run is delivered, not when it finishes. An action on `self` is deferred until the slot returns.
 
 ```afkd
 import "core"

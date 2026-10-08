@@ -470,7 +470,7 @@ if err != nil { fail("cannot make cache: #{err.message}") }
 text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
 n, parse_err := strconv.parse_int(text)        // parse_err: strconv.Error?
 merged, git_err := git.is_merged("HEAD", into="origin/master")   // git_err: git.Error?
-stop_err := daemon.stop(develop)               // daemon.Error?
+stop_err := daemon.stop(develop, timeout=2h)   // daemon.Error?
 move_err := trello.move_to(card, "Review")     // trello.Error?
 ```
 
@@ -1123,8 +1123,9 @@ review :: proc(chat: claude.Session) {
 
 `claude.session_open(agent, key)` resumes the conversation kept under `key` for this
 service and agent, or starts it: the same key space as the setting, so a key of `shared`
-is the conversation `session shared` keeps, and an empty key fails the run. Without a key
-the conversation is the run's own. A send on a session is a send to its agent — same
+is the conversation `session shared` keeps, and an empty key fails the run. Its signature is
+`claude.session_open(agent: claude.Agent, key: string? = nil) -> claude.Session`: without a
+key, or with `nil`, the conversation is the run's own. A send on a session is a send to its agent — same
 reply type, timeout and failure rules — that continues the conversation, whatever the
 agent's setting. A `claude.Session` (or `codex.Session`) is a handle: copies are one
 conversation, it can be passed, returned and stored, `==` is true for the same agent and
@@ -2195,8 +2196,8 @@ The prelude is unqualified and needs no import; everything else lives in a std p
 `fs`, `daemon`, `git`, `env`, `time` and `strconv` — that a file imports where it uses it,
 `import "core:fs"` ([Std imports](#std-imports)). Paths are relative to the current
 directory: the service's `work_dir`, or the worktree inside `with git.worktree(…)`. In the
-signatures below, `~` marks a named-only parameter; a named-only std parameter shown without
-a default is optional where its notes say so.
+signatures below, `~` marks a named-only parameter; an optional parameter shows its default,
+except `sh`'s `timeout`, which has none.
 
 ### The prelude
 
@@ -2241,10 +2242,10 @@ lanes.
 
 | Signature | Completes when |
 |-----------|----------------|
-| `daemon.start(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | the service is started — before its `on_start()` has finished |
-| `daemon.stop(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | it is stopped: drained and `on_stop()` done |
-| `daemon.restart(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | it is started again |
-| `daemon.run(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?` | the run is delivered, not finished |
+| `daemon.start(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?` | the service is started — before its `on_start()` has finished |
+| `daemon.stop(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?` | it is stopped: drained and `on_stop()` done |
+| `daemon.restart(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?` | it is started again |
+| `daemon.run(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?` | the run is delivered, not finished |
 | `daemon.reload() -> daemon.Error?` | the reload is queued: config is re-read and reconciled in place, between runs; during a quit nothing is queued and it returns a `daemon.Error` (the daemon is shutting down) |
 | `daemon.quit() -> daemon.Error?` | the daemon quits, stopping its services slowest first, and exits 0 for its process manager to relaunch it; during a quit it changes nothing |
 | `daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?` | the lane admits `capacity` (0 to 32) at once, in memory only |
@@ -2252,14 +2253,19 @@ lanes.
 
 - `s` is a service's name or `self`. A name addresses the service
   **and every live copy of it**; `self` never fans out.
-- `wait` is optional. Omitted, it is `true` for another service and `false` for `self`, for
-  the running service named explicitly, and for the base of the family the running copy
-  belongs to — a wait there could only ever block on itself, so `wait=true` on the running
-  service is an error. `timeout` is optional too, and without a wait to bound it is an error.
-  A wait never blocks the daemon, only the waiting service; on expiry the call fails with a
-  `daemon.Error` whose `service` is `s`. During a quit, starting, running or restarting a
-  service the quit has already stopped, or is stopping, fails the same way with the message
-  "the daemon is shutting down".
+- `wait` is `nil` unless written, and `nil`, written or left out, waits on another service
+  but not on `self`, the running service named explicitly, or the base of the family the
+  running copy belongs to — a wait there could only ever block on itself, so `wait=true` on
+  the running service is an error. `wait=true` and `wait=false` say so outright.
+- `timeout` bounds the wait and nothing else, 10m unless written: the action is sent first,
+  and only the waiting gives up. On expiry the call returns a `daemon.Error` whose `service`
+  is `s` and whose `message` is `timed out after 10m` (or the written bound); the action still
+  goes ahead. A call that does not wait never uses it, and a written `timeout` on one is an
+  error. There is no wait without a limit: a stop that waits on a long agent run writes its
+  bound, `daemon.stop(develop, timeout=2h)`. A wait never blocks the daemon, only the waiting
+  service. During a quit, starting, running or restarting a service the quit has already
+  stopped, or is stopping, returns a `daemon.Error` the same way, with the message "the
+  daemon is shutting down".
 - An action on `self` is **deferred** until the current slot returns: `daemon.stop(self)`
   finishes the run, `on_stop()` included, and then stops the service, which stays stopped
   across a reload until it is started. `daemon.start(self)` is an error.

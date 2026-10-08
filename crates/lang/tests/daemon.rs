@@ -95,6 +95,47 @@ upkeep :: service(manual) {{
 }
 
 #[test]
+fn a_written_nil_wait_is_an_omitted_one() {
+    // `~wait: bool? = nil, ~timeout: duration = 10m` (§14.3): the load errors key on what
+    // is written, and a written `nil` is no `wait` at all.
+    let src = format!(
+        r##"import "core"; import "core:daemon"; import "core:schedule"{DECLS}
+upkeep :: service(manual) {{
+  on_run(run: core.Run) {{
+    _ = daemon.stop(web, wait=nil)
+    _ = daemon.stop(self, wait=nil)
+    _ = daemon.stop(self, wait=nil, timeout=5m)
+    _ = daemon.stop(self, timeout=5m)
+    _ = daemon.stop(web, wait="yes")
+    _ = daemon.restart(web, wait=false)
+    _ = daemon.run(self)
+    _ = daemon.stop(web, timeout=2h)     // 長い: a drain that outlasts 10m
+  }}
+}}
+"##
+    );
+    let dir = config_dir(&[("daemon.afkd", &src)]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"daemon.afkd:22:37: error: timeout bounds a wait, and this call does not wait
+    _ = daemon.stop(self, wait=nil, timeout=5m)
+                                    ^^^^^^^^^^
+  hint: a call on the running service never waits: drop the timeout
+daemon.afkd:23:27: error: timeout bounds a wait, and this call does not wait
+    _ = daemon.stop(self, timeout=5m)
+                          ^^^^^^^^^^
+  hint: a call on the running service never waits: drop the timeout
+daemon.afkd:24:31: error: expected bool?, found string
+    _ = daemon.stop(web, wait="yes")
+                              ^^^^^
+  note: parameter wait of daemon.stop takes a bool?
+"##,
+    );
+}
+
+#[test]
 fn old_spellings_are_unknown_and_name_daemon() {
     // `heavy` and `web`'s `queue heavy` load clean: `queue` is still a kind and a setting.
     let src = format!(

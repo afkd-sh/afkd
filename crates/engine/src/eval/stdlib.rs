@@ -25,6 +25,9 @@ use crate::signal::Signal;
 use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
+/// `daemon.*`'s default `timeout` (§14.3): it bounds a wait only.
+const WAIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
 impl Evaluator<'_, '_> {
     /// `fs.read_file(path)`'s two values (§14.2): the file's text and `nil`, or `""` and the
     /// `fs.Error` of why it could not be read, whose `message` is the bare reason. A fault is
@@ -242,7 +245,9 @@ impl Evaluator<'_, '_> {
                 let [agent, key] = self.bind(frame, args, ["agent", "key"], ctx)?;
                 let agent = def(frame, agent, DefKind::Agent)?;
                 let key = match key {
-                    None => format!("{}/session-{}", ctx.run_token.as_str(), ctx.next_session()),
+                    None | Some(Val::Nil) => {
+                        format!("{}/session-{}", ctx.run_token.as_str(), ctx.next_session())
+                    }
                     Some(Val::Str(key)) if key.is_empty() => {
                         return Err(frame.fault(format!("{kind}.session_open: the key is empty")))
                     }
@@ -281,8 +286,8 @@ impl Evaluator<'_, '_> {
         Ok(Val::Unit)
     }
 
-    /// `daemon.<verb>(s, ~wait, ~timeout)` (§14.3): v1's lifecycle send as a `Lifecycle`
-    /// node, or, on the running service, the action deferred until the code ends.
+    /// `daemon.<verb>(s, ~wait = nil, ~timeout = 10m)` (§14.3): v1's lifecycle send as a
+    /// `Lifecycle` node, or, on the running service, the action deferred until the code ends.
     fn service_action(
         &self,
         frame: &mut Frame,
@@ -294,16 +299,16 @@ impl Evaluator<'_, '_> {
         let [service, wait, timeout] = self.bind(frame, args, ["s", "wait", "timeout"], ctx)?;
         let name = def(frame, service, DefKind::Service)?;
         let wait = match wait {
-            None => None,
+            None | Some(Val::Nil) => None,
             Some(Val::Bool(wait)) => Some(wait),
-            Some(other) => return Err(frame.fault(expected("wait", "a bool", &other))),
+            Some(other) => return Err(frame.fault(expected("wait", "a bool or nil", &other))),
         };
         let timeout = match timeout {
-            None => None,
+            None => WAIT_TIMEOUT,
             Some(Val::Duration(ms)) => {
-                Some(Duration::from_millis(u64::try_from(ms).map_err(|_| {
+                Duration::from_millis(u64::try_from(ms).map_err(|_| {
                     frame.fault(format!("daemon.{verb}'s timeout cannot be negative"))
-                })?))
+                })?)
             }
             Some(other) => return Err(frame.fault(expected("timeout", "a duration", &other))),
         };
@@ -340,17 +345,16 @@ impl Evaluator<'_, '_> {
             name.clone(),
             true,
             wait,
-            timeout,
+            Some(timeout),
             &ctx.with_node(id),
         );
         let elapsed = self.seams.clock.now().saturating_duration_since(started);
         // A bounded wait that ran out, or a quitting daemon refusing to start work
         // (ADR-0026's 2026-10-07 amendment), is the caller's `daemon.Error`.
         let error = match outcome {
-            Some(LifecycleOutcome::TimedOut) => Some(format!(
-                "timed out after {}",
-                spelled(timeout.unwrap_or_default())
-            )),
+            Some(LifecycleOutcome::TimedOut) => {
+                Some(format!("timed out after {}", spelled(timeout)))
+            }
             Some(LifecycleOutcome::Refused) => Some(QUIT_REFUSAL.to_string()),
             _ => None,
         };

@@ -3720,11 +3720,11 @@ review :: proc(chat: claude.Session) {
 #[test]
 fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
     let h = Harness::new(
-        "chat := claude.session_open(coder)\nagain := claude.session_open(coder)\nmemory := claude.session_open(coder, \"notes — メモ ✓\")\nchat <- \"one\"\nagain <- \"two\"\nmemory <- \"three\"",
-        CODERS,
+        "chat := claude.session_open(coder)\nagain := claude.session_open(coder)\nmemory := claude.session_open(coder, \"notes — メモ ✓\")\nnone := claude.session_open(coder, nil)\npassed := open_with()\nchat <- \"one\"\nagain <- \"two\"\nmemory <- \"three\"\nnone <- \"four\"\npassed <- \"five\"",
+        &format!("{CODERS}\nopen_with :: proc(key: string? = nil) -> claude.Session {{\n  return claude.session_open(coder, key)\n}}\n"),
     );
     for run in ["run1", "run2"] {
-        for _ in 0..3 {
+        for _ in 0..5 {
             h.worker.push(RunOutcome::finished());
         }
         assert_eq!(
@@ -3740,9 +3740,13 @@ fn a_keyed_session_resumes_across_runs_and_an_open_one_does_not() {
             key("run1/session-1"),
             key("run1/session-2"),
             key("notes — メモ ✓"),
+            key("run1/session-3"),
+            key("run1/session-4"),
             key("run2/session-1"),
             key("run2/session-2"),
             key("notes — メモ ✓"),
+            key("run2/session-3"),
+            key("run2/session-4"),
         ]
     );
 }
@@ -4701,6 +4705,94 @@ fn daemon_stop_that_times_out_is_a_failed_result() {
     assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
     assert!(requests[0].ack.is_some());
     assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Failed);
+}
+
+#[test]
+fn daemon_stop_bounds_its_wait_at_ten_minutes_by_default() {
+    // `~timeout: duration = 10m` (§14.3): the stop is sent first, and only the waiting
+    // on `web`'s drain gives up.
+    let mut h = Harness::new(
+        "r := daemon.stop(web)\nif r != nil {\n    $ echo #{r.service} #{r.message}\n}\n$ echo after",
+        WEB,
+    );
+    h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
+    let (ctx, rx) = h.controlled();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'web' 'timed out after 10m'", "echo after"]
+    );
+    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(10 * 60)]);
+    let requests: Vec<ControlRequest> = rx.try_iter().collect();
+    assert_eq!(requests.len(), 1);
+    assert!(matches!(&requests[0].command, ServiceControl::Stop(name) if name == "web"));
+    assert!(requests[0].ack.is_some());
+    assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Failed);
+}
+
+#[test]
+fn a_written_timeout_replaces_the_default() {
+    let h = Harness::new("r := daemon.stop(web, timeout=1h)\n$ echo #{r == nil}", WEB);
+    let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
+    assert_eq!(signal, Signal::Proceed);
+    assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
+    assert_eq!(h.commands.seen(), ["echo 'true'"]);
+    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(60 * 60)]);
+    assert_eq!(h.closed("daemon.stop web").0, NodeStatus::Ok);
+}
+
+#[test]
+fn calls_that_do_not_wait_never_use_the_default() {
+    let mut h = Harness::new(
+        "a := daemon.stop(self)\nb := daemon.run(self)\nc := daemon.restart(web, wait=false)\n$ echo #{a == nil} #{b == nil} #{c == nil}",
+        WEB,
+    );
+    // A wait would time out at once.
+    h.clock = SteppingClock::new([Tick::Elapsed], Duration::ZERO);
+    let (ctx, rx) = h.controlled();
+    let commands = WatchesControl {
+        rx: Mutex::new(rx),
+        early: Mutex::default(),
+        inner: MockCommands::new(),
+    };
+    assert_eq!(h.run_over(&commands, &ctx), Signal::Proceed);
+    assert_eq!(commands.inner.seen(), ["echo 'true' 'true' 'true'"]);
+    assert!(h.clock.inner.waits().is_empty());
+    // Only the restart of `web` went before the slot ended, and none carries an ack.
+    let early = commands.early.lock().unwrap();
+    assert_eq!(early.len(), 1);
+    assert!(matches!(&early[0].command, ServiceControl::Restart { name } if name == "web"));
+    let deferred: Vec<ControlRequest> = commands.rx.lock().unwrap().try_iter().collect();
+    assert!(matches!(&deferred[..], [
+        ControlRequest { command: ServiceControl::Stop(stop), .. },
+        ControlRequest { command: ServiceControl::Run { name: run }, .. },
+    ] if stop == "site" && run == "site"));
+    assert!(early.iter().chain(&deferred).all(|r| r.ack.is_none()));
+}
+
+#[test]
+fn a_nil_wait_takes_the_automatic_choice() {
+    // Another service is waited on…
+    let h = Harness::new("r := daemon.stop(web, wait=nil)\n$ echo #{r == nil}", WEB);
+    let (signal, command, _) = answered(&h, LifecycleOutcome::Completed);
+    assert_eq!(signal, Signal::Proceed);
+    assert!(matches!(command, ServiceControl::Stop(name) if name == "web"));
+    assert_eq!(h.clock.inner.waits(), [Duration::from_secs(10 * 60)]);
+
+    // …and the running one, passed through a `bool?` the checker cannot see through, is
+    // deferred.
+    let h = Harness::new(
+        "halt(self)",
+        "halt :: proc(s: core.Service, wait: bool? = nil) {\n  daemon.stop(s, wait=wait)\n}\n",
+    );
+    let (ctx, rx) = h.controlled();
+    assert_eq!(h.run_over(&h.commands, &ctx), Signal::Proceed);
+    let sent: Vec<ControlRequest> = rx.try_iter().collect();
+    assert_eq!(sent.len(), 1);
+    assert!(matches!(&sent[0].command, ServiceControl::Stop(name) if name == "site"));
+    assert!(sent[0].ack.is_none());
+    assert_eq!(sent[0].scope, ControlScope::One);
+    assert!(h.clock.inner.waits().is_empty());
 }
 
 #[test]

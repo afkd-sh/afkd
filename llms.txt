@@ -535,7 +535,7 @@ if err != nil { fail("cannot make cache: #{err.message}") }
 text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
 n, parse_err := strconv.parse_int(text)        // parse_err: strconv.Error?
 merged, git_err := git.is_merged("HEAD", into="origin/master")   // git_err: git.Error?
-stop_err := daemon.stop(develop)               // daemon.Error?
+stop_err := daemon.stop(develop, timeout=2h)   // daemon.Error?
 move_err := trello.move_to(card, "Review")     // trello.Error?
 ```
 
@@ -995,7 +995,8 @@ ids, which afkd remembers in `~/.local/state/afkd/codex-sessions.json`; a conver
 the CLI has pruned is not an error, that send just starts cold.
 
 The setting governs every plain send. Code that picks which sends share a conversation
-opens one as a value: `chat := claude.session_open(coder)` starts a conversation that
+opens one as a value: `chat := claude.session_open(coder)`, or
+`claude.session_open(coder, nil)` (`key: string? = nil`), starts a conversation that
 lives as long as the run, and `claude.session_open(coder, card.key)` resumes the one kept
 under that key for this service and agent, across runs, the key space of the setting.
 `chat <- prompt` is a send like `coder <- prompt`, same reply and failure rules, that
@@ -1756,10 +1757,10 @@ fs.make_dir(path: string, ~parents: bool = false) -> fs.Error?
 fs.remove_file(path: string, ~force: bool = false) -> fs.Error?
 fs.remove_dir(path: string, ~recursive: bool = false, ~force: bool = false) -> fs.Error?
 
-daemon.start(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?
-daemon.stop(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?
-daemon.restart(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?
-daemon.run(s: core.Service, ~wait: bool, ~timeout: duration) -> daemon.Error?
+daemon.start(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
+daemon.stop(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
+daemon.restart(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
+daemon.run(s: core.Service, ~wait: bool? = nil, ~timeout: duration = 10m) -> daemon.Error?
 daemon.reload() -> daemon.Error?
 daemon.quit() -> daemon.Error?
 daemon.set_capacity(q: core.Queue, capacity: int) -> daemon.Error?
@@ -1796,9 +1797,13 @@ strconv.parse_float(s: string) -> (float, strconv.Error?)   s as a float and nil
   a failed write keeps the old content; a missing parent is `no such directory`.
 - **`daemon.start/stop/restart/run`** take a service's name or `self`; a name addresses
   the service and every live copy, `self` never fans out.
-  `wait` defaults to `true` for another service and `false` for `self`, the running
-  service named explicitly and its family's base, where `wait=true` is an error. A
-  `timeout` with nothing to wait on is an error. An action on `self` is **deferred**
+  `wait` is `nil` unless written, and `nil` waits on another service but not on `self`,
+  the running service named explicitly or its family's base, where `wait=true` is an
+  error. `timeout` bounds only the wait, 10m unless written: on expiry the call returns a
+  `daemon.Error` with `service` `s` and `message` `timed out after 10m`, and the action
+  still goes ahead. There is no wait without a limit, so a stop that waits on a long
+  agent run writes its bound, `daemon.stop(develop, timeout=2h)`. A written `timeout` with
+  nothing to wait on is an error. An action on `self` is **deferred**
   until the current slot returns, so `daemon.stop(self)` finishes the run, `on_stop()`
   included, then stops the service; `daemon.start(self)` is an error. A start completes
   when the service is started, not when its `on_start()` finished; a run completes when

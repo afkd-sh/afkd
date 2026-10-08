@@ -730,7 +730,8 @@ pub(crate) enum Presence {
     Required,
     /// It has a default.
     Default,
-    /// A std or plugin action parameter that is absent when left out (§14.1, §16.3).
+    /// `sh`'s `timeout` (§14.1) or a plugin action parameter without a default (§16.3): absent
+    /// when left out.
     Optional,
 }
 

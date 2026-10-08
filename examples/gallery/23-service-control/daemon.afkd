@@ -13,8 +13,11 @@
 // return only once the daemon confirms the action, so the ordering is observed: the
 // worker is fully stopped before the swap, and back up before the smoke run.
 //
-// `wait` defaults to `true` when the call names ANOTHER service (as here) and to
-// `false` for `self`; an action on `self` is deferred until the current slot returns.
+// `wait` is `nil` unless written: the call waits when it names ANOTHER service (as
+// here) and not for `self`; an action on `self` is deferred until the current slot
+// returns. A wait is bounded by `timeout`, 10m unless written, so a drain that can take
+// longer writes its own: past it the call returns a `daemon.Error`, and the stop still
+// goes ahead once the in-flight jobs end.
 //
 // `daemon.set_capacity(NAME, n)` drives a shared QUEUE LANE rather than a service: it
 // sets the lane's capacity, how many runs it admits at once. The release holds `build`
@@ -67,18 +70,19 @@ release :: service(manual) {
   on_run(run: core.Run) {
     // Each call returns a `daemon.Error?`; a refused one is checked, so it stops the
     // release there.
-    err := daemon.stop(background_worker, wait=true) // drain in-flight jobs first
+    // Drain in-flight jobs first: one can outlast the 10m default, so wait up to an hour.
+    err := daemon.stop(background_worker, wait=true, timeout=1h)
     if err != nil { fail("daemon.stop: #{err.message}") }
-    err = daemon.set_capacity(build, 1)              // hold the shared lane down for the swap
+    err = daemon.set_capacity(build, 1)   // hold the shared lane down for the swap
     if err != nil { fail("daemon.set_capacity: #{err.message}") }
     $ ./scripts/swap-release.sh
-    err = daemon.reset_capacity(build)               // and put its declared capacity back
+    err = daemon.reset_capacity(build)    // and put its declared capacity back
     if err != nil { fail("daemon.reset_capacity: #{err.message}") }
-    err = daemon.restart(api_server)                 // bounce onto the new release
+    err = daemon.restart(api_server)      // bounce onto the new release
     if err != nil { fail("daemon.restart: #{err.message}") }
-    err = daemon.start(background_worker)            // resume background jobs
+    err = daemon.start(background_worker) // resume background jobs
     if err != nil { fail("daemon.start: #{err.message}") }
-    err = daemon.run(api_server)                     // an immediate post-deploy run
+    err = daemon.run(api_server)          // an immediate post-deploy run
     if err != nil { fail("daemon.run: #{err.message}") }
   }
 }

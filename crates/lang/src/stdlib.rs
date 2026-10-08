@@ -10,6 +10,9 @@
 //!
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
+//!
+//! Every optional std parameter writes its default in its signature, as a proc's does (§14.1),
+//! except `sh`'s `timeout` until it writes its own.
 
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
 
@@ -36,6 +39,8 @@ enum StdTy {
     GitError,
     /// `string?`
     OptStr,
+    /// `bool?`
+    OptBool,
     ProcessResult,
     Scope,
     /// The vendor kind's `<kind>.Agent`.
@@ -84,6 +89,7 @@ impl StdTy {
             StdTy::StrconvError => Type::optional(Type::Error(ErrorOf::Strconv)),
             StdTy::GitError => Type::optional(Type::Error(ErrorOf::Git)),
             StdTy::OptStr => Type::optional(Type::String),
+            StdTy::OptBool => Type::optional(Type::Bool),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
             StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
@@ -160,13 +166,13 @@ const fn pos(name: &'static str, ty: StdTy) -> StdParam {
     }
 }
 
-/// A positional parameter a call may leave out, absent when it does.
-const fn opt(name: &'static str, ty: StdTy) -> StdParam {
+/// A positional parameter whose default its signature writes.
+const fn default(name: &'static str, ty: StdTy) -> StdParam {
     StdParam {
         name,
         ty,
         named_only: false,
-        presence: Presence::Optional,
+        presence: Presence::Default,
     }
 }
 
@@ -179,12 +185,12 @@ const fn named(name: &'static str, ty: StdTy, presence: Presence) -> StdParam {
     }
 }
 
-/// `daemon.start/stop/restart/run`'s parameters: the service, then `wait` and `timeout`,
-/// both absent when left out (§14.3).
+/// `daemon.start/stop/restart/run`'s parameters: the service, then `wait`, which defaults to
+/// `nil` (the automatic choice), and `timeout`, which defaults to 10m (§14.3).
 const SERVICE_ACTION: &[StdParam] = &[
     pos("s", StdTy::Service),
-    named("wait", StdTy::Bool, Presence::Optional),
-    named("timeout", StdTy::Duration, Presence::Optional),
+    named("wait", StdTy::OptBool, Presence::Default),
+    named("timeout", StdTy::Duration, Presence::Default),
 ];
 
 const fn fun(
@@ -258,10 +264,7 @@ static FUNCTIONS: &[StdFn] = &[
     fun(
         None,
         "fail",
-        &[StdParam {
-            presence: Presence::Default,
-            ..pos("reason", StdTy::Str)
-        }],
+        &[default("reason", StdTy::Str)],
         Some(StdTy::Never),
     ),
     // §14.2
@@ -435,13 +438,19 @@ static FUNCTIONS: &[StdFn] = &[
     fun(
         Some("claude"),
         SESSION_OPEN,
-        &[pos("agent", StdTy::Agent("claude")), opt("key", StdTy::Str)],
+        &[
+            pos("agent", StdTy::Agent("claude")),
+            default("key", StdTy::OptStr),
+        ],
         Some(StdTy::Session("claude")),
     ),
     fun(
         Some("codex"),
         SESSION_OPEN,
-        &[pos("agent", StdTy::Agent("codex")), opt("key", StdTy::Str)],
+        &[
+            pos("agent", StdTy::Agent("codex")),
+            default("key", StdTy::OptStr),
+        ],
         Some(StdTy::Session("codex")),
     ),
 ];
@@ -510,6 +519,61 @@ mod tests {
         assert_eq!(timeout.presence, Presence::Optional);
         assert_eq!(sh.rets, [Type::ProcessResult]);
         assert!(!sh.params[0].named_only);
+    }
+
+    #[test]
+    fn only_shs_timeout_is_optional_without_a_default() {
+        let optional: Vec<_> = FUNCTIONS
+            .iter()
+            .flat_map(|f| f.params.iter().map(move |p| (f, p)))
+            .filter(|(_, p)| p.presence == Presence::Optional)
+            .map(|(f, p)| (f.ns, f.name, p.name))
+            .collect();
+        assert_eq!(optional, [(None, "sh", "timeout")]);
+    }
+
+    /// A parameter as `(name, type, named-only, presence)`.
+    fn shape(p: &SigParam) -> (&str, Option<&Type>, bool, Presence) {
+        let ty = match &p.ty {
+            ParamTy::Is(ty) => Some(ty),
+            _ => None,
+        };
+        (p.name.as_str(), ty, p.named_only, p.presence)
+    }
+
+    #[test]
+    fn service_actions_and_session_open_write_their_defaults() {
+        for verb in ["start", "stop", "restart", "run"] {
+            let sig = lookup(Some("daemon"), verb).unwrap().signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes[1..],
+                [
+                    (
+                        "wait",
+                        Some(&Type::optional(Type::Bool)),
+                        true,
+                        Presence::Default
+                    ),
+                    ("timeout", Some(&Type::Duration), true, Presence::Default),
+                ],
+                "daemon.{verb}"
+            );
+        }
+        for kind in ["claude", "codex"] {
+            let sig = lookup(Some(kind), SESSION_OPEN).unwrap().signature();
+            let shapes: Vec<_> = sig.params.iter().map(shape).collect();
+            assert_eq!(
+                shapes[1..],
+                [(
+                    "key",
+                    Some(&Type::optional(Type::String)),
+                    false,
+                    Presence::Default
+                )],
+                "{kind}.session_open"
+            );
+        }
     }
 
     #[test]

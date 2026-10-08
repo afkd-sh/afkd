@@ -211,6 +211,25 @@ daemon.afkd:11:5: warning: the claude.Session that claude.session_open returns i
 }
 
 #[test]
+fn a_nil_key_is_a_left_out_one() {
+    // `key: string? = nil` (§9.5): `nil`, written or passed on from a `string?`, loads as
+    // a left-out key does.
+    assert_slot(
+        r##"
+open_with :: proc(key: string? = nil) -> claude.Session {
+  return claude.session_open(coder, key)
+}
+"##,
+        r##"    fresh := claude.session_open(coder)
+    none := claude.session_open(coder, nil)
+    passed := open_with()
+    keyed := open_with("card — カード #{run.id}")
+    $ echo "#{fresh == none} #{passed == keyed}""##,
+        "",
+    );
+}
+
+#[test]
 fn the_first_argument_is_an_agent_of_the_packages_kind() {
     assert_slot(
         "",
@@ -232,11 +251,10 @@ daemon.afkd:10:30: error: expected claude.Agent, found string
     c := claude.session_open("coder")
                              ^^^^^^^
   note: parameter agent of claude.session_open takes a claude.Agent
-daemon.afkd:11:37: error: expected string, found int
+daemon.afkd:11:37: error: expected string?, found int
     d := claude.session_open(coder, 3)
                                     ^
-  note: parameter key of claude.session_open takes a string
-  hint: write "3"
+  note: parameter key of claude.session_open takes a string?
 daemon.afkd:12:10: error: missing argument agent of claude.session_open
     e := claude.session_open()
          ^^^^^^^^^^^^^^^^^^^^^
