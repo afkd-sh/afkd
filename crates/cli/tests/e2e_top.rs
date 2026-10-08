@@ -2896,6 +2896,81 @@ waiter :: service(interval) {
     );
 }
 
+/// A lane-mate **stopped mid-run** still holds its slot until the run settles (ADR-0025,
+/// 2026-10-08 amendment). Here `worker`'s run blocks on a `RELEASE` sentinel, so `x` opens a
+/// real drain window: the row reads `Stopping` while the run still holds `heavy`'s one slot,
+/// and the lane must read `Held` 1 in that same frame — not the 0 a badge-only census gives.
+/// Once `RELEASE` lets the run finish, the row settles `Stopped` and the lane reads 0.
+#[test]
+fn top_counts_a_lane_mate_stopped_mid_run_as_held_until_its_run_settles() {
+    let dir = dir_with_config(
+        r#"import "core"; import "core:schedule"
+
+heavy :: queue
+
+worker :: service(interval) {
+  every 1h
+
+  queue heavy
+
+  on_run(run: core.Run) {
+    $ until [ -f RELEASE ]; do sleep 0.05; done
+  }
+}
+"#,
+    );
+
+    let daemon = spawn_headless(dir.path(), &[]);
+    assert!(
+        wait_for(&socket_path(dir.path()), BUDGET),
+        "the daemon never bound its control socket"
+    );
+
+    let tui = attach_and_wait_for_board(dir.path());
+    let lane = |held: &str| {
+        (
+            "heavy".to_string(),
+            "1".to_string(),
+            held.to_string(),
+            "0".to_string(),
+        )
+    };
+    let row = |s: &str, badge: &str| s.lines().any(|l| l.contains("worker") && l.contains(badge));
+
+    // Force a run (the flat board boots with the cursor on the one service): it takes the lane.
+    tui.send(b"t");
+    assert!(
+        tui.wait_until(BUDGET, |s| row(s, "▶ Busy")
+            && lane_numbers(s).contains(&lane("1"))),
+        "worker never went ▶ Busy holding the lane; last screen:\n{}",
+        tui.screen()
+    );
+
+    // Stop it mid-run: the run keeps the slot through the drain, so the `Stopping` row and a
+    // held lane share one frame.
+    tui.send(b"x");
+    assert!(
+        tui.wait_until(BUDGET, |s| row(s, "Stopping")
+            && lane_numbers(s).contains(&lane("1"))),
+        "the lane never read Held 1 while worker drained its run under Stopping; lanes {:?}; \
+         screen:\n{}",
+        lane_numbers(&tui.screen()),
+        tui.screen()
+    );
+
+    // The run settles: the slot is free the moment the card reads `Stopped`.
+    std::fs::write(dir.path().join("RELEASE"), b"").expect("create RELEASE sentinel");
+    assert!(
+        tui.wait_until(BUDGET, |s| row(s, "Stopped")
+            && lane_numbers(s).contains(&lane("0"))),
+        "the lane never read Held 0 once worker's run settled; lanes {:?}; screen:\n{}",
+        lane_numbers(&tui.screen()),
+        tui.screen()
+    );
+
+    detach_and_drain(tui, daemon);
+}
+
 /// A **claim-bearing** poller's whole pre-run window on a real screen — the leg the sibling
 /// above cannot reach, because every other lane test drives keyless triggers.
 ///

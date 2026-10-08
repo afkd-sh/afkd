@@ -737,7 +737,8 @@ impl CardModel {
     /// `RunStarted`, cleared by `RunOk`/`RunFailed`); a card being stopped **mid-run**
     /// keeps that stamp while it wears `Badge::Stopping`, so it still counts. An
     /// idle/armed card stopped without ever running has `in_flight_since == None` and is
-    /// excluded, as are `Crashed`/`Idle`/`Stopped` cards.
+    /// excluded, as are `Crashed`/`Idle`/`Stopped` cards. Its second reader is
+    /// [`queue_lanes`](DashboardModel::queue_lanes): a run in flight still holds its lane slot.
     fn is_in_flight(&self) -> bool {
         self.in_flight_since.is_some() && matches!(self.badge, Badge::Busy | Badge::Stopping)
     }
@@ -1044,7 +1045,8 @@ pub enum VisibleRow<'a> {
         parallelism: Option<u32>,
         /// How many lane-mates hold a slot right now: those badged `Busy` **or**
         /// `Checking` (a claim-bearing forge trigger acquires the lane before it polls and
-        /// holds it across its own run).
+        /// holds it across its own run), **or** with a run in flight under `Stopping` (a stop
+        /// that lands mid-run keeps the slot until the run settles).
         held: usize,
         /// How many lane-mates are badged `Queued` — waiting at the lane's door.
         waiting: usize,
@@ -1061,7 +1063,7 @@ pub(crate) struct QueueLane<'a> {
     /// The lane's live parallelism (the `max` over its members), `None` when no member
     /// reported one.
     pub(crate) parallelism: Option<u32>,
-    /// Lane-mates holding a slot (`Busy` or `Checking`).
+    /// Lane-mates holding a slot (`Busy` or `Checking`, or with a run in flight).
     pub(crate) held: usize,
     /// Lane-mates waiting at the door (`Queued`).
     pub(crate) waiting: usize,
@@ -2515,11 +2517,15 @@ impl DashboardModel {
     /// event) cannot blank the row — `Option`'s own `Ord` ranks `None` below every width,
     /// including `Some(0)`. `held` counts the members badged `Busy` **or**
     /// `Checking` — a claim-bearing forge trigger acquires the lane *before* it polls and
-    /// holds it across its own run — and `waiting` the members badged `Queued`. Both are
-    /// the **board's** counts, folded from the same cards the rows above describe, never the
-    /// daemon-side [`QueueSlot`](afkd_engine::queue::QueueSlot) totals: the section and the
-    /// services above it can then never disagree. A lane declared in config but joined by no
-    /// service never appears — it has no card to hang off.
+    /// holds it across its own run — **or** with a run in flight
+    /// ([`is_in_flight`](CardModel::is_in_flight), the quitting header's drain predicate): a
+    /// stop that lands mid-run keeps its lane slot through the drain, so the `Stopping` member
+    /// still holds it until the run settles. An idle or armed member being stopped, or one
+    /// running its cleanup after its run settled, holds nothing. `waiting` counts the members
+    /// badged `Queued`. Both are the **board's** counts, folded from the same cards the rows
+    /// above describe, never the daemon-side [`QueueSlot`](afkd_engine::queue::QueueSlot)
+    /// totals: the section and the services above it can then never disagree. A lane declared
+    /// in config but joined by no service never appears — it has no card to hang off.
     ///
     /// Recomputed per call, matching [`visible_cards`]'s recompute pattern (N is small).
     ///
@@ -2527,7 +2533,8 @@ impl DashboardModel {
     pub(crate) fn queue_lanes(&self) -> Vec<QueueLane<'_>> {
         let mut lanes: Vec<QueueLane<'_>> = Vec::new();
         for card in self.cards.iter().filter(|c| !c.queue.is_empty()) {
-            let held = matches!(card.badge, Badge::Busy | Badge::Checking) as usize;
+            let held = (matches!(card.badge, Badge::Busy | Badge::Checking) || card.is_in_flight())
+                as usize;
             let waiting = matches!(card.badge, Badge::Queued) as usize;
             match lanes.iter_mut().find(|l| l.lane == card.queue) {
                 Some(lane) => {
@@ -13186,6 +13193,101 @@ mod tests {
                 !rows.iter().any(|r| matches!(r, VisibleRow::Spacer)),
                 "and no blank separator either — the section is the only thing that emits one"
             );
+        }
+    }
+
+    #[test]
+    fn a_lane_mate_stopped_mid_run_holds_its_slot_until_the_run_settles() {
+        // `held` counts a `Stopping` member whose run is still in flight, drops it the moment
+        // the run settles (ok or failed), and never counts a stop that had no run at all.
+        // Both stop paths land the same `Stopping`: the operator's optimistic `x` and the
+        // engine's quit drain.
+        let lane = "shared.develop";
+        let svc = |name: &str| name.to_string();
+        let stops: [fn(String) -> ServiceEvent; 2] = [
+            |service| ServiceEvent::Stopping { service },
+            |service| ServiceEvent::Draining { service },
+        ];
+        let settles: [fn(String) -> ServiceEvent; 2] = [
+            |service| ServiceEvent::RunOk {
+                service,
+                elapsed: Duration::from_secs(461),
+            },
+            |service| ServiceEvent::RunFailed {
+                service,
+                reason: "attempt 2/3: claude exited 143 (SIGTERM) mid-tool-call".into(),
+                elapsed: Duration::from_secs(461),
+            },
+        ];
+        for stop in stops {
+            for settle in settles {
+                let at = Instant::now();
+                let cards = ["website.develop", "webshop.develop", "selfdev.develop"]
+                    .into_iter()
+                    .map(|name| {
+                        let mut card = CardModel::seed(name, "Every 5m", false);
+                        card.queue = lane.to_string();
+                        card.queue_parallelism = Some(4);
+                        card
+                    })
+                    .collect();
+                let mut m = DashboardModel::seed("afkd.conf", at, cards);
+                m.apply(
+                    ServiceEvent::RunStarted {
+                        service: svc("website.develop"),
+                    },
+                    at,
+                );
+                m.apply(
+                    ServiceEvent::RunStarted {
+                        service: svc("webshop.develop"),
+                    },
+                    at,
+                );
+                m.apply(
+                    ServiceEvent::Armed {
+                        service: svc("selfdev.develop"),
+                    },
+                    at,
+                );
+                assert_eq!(lane_rows(&m), [format!("{lane} p4 h2 w0")]);
+
+                // Stopped mid-run: the run still holds the slot while the card drains.
+                m.apply(stop(svc("webshop.develop")), at + Duration::from_secs(1));
+                let webshop = card(&m, "webshop.develop");
+                assert_eq!(webshop.badge, Badge::Stopping);
+                assert!(
+                    webshop.in_flight_since.is_some(),
+                    "its run is still in flight"
+                );
+                assert_eq!(
+                    lane_rows(&m),
+                    [format!("{lane} p4 h2 w0")],
+                    "the draining run still holds its slot"
+                );
+
+                // The run settles: the card keeps draining (its cleanup), the slot is free.
+                m.apply(settle(svc("webshop.develop")), at + Duration::from_secs(5));
+                let webshop = card(&m, "webshop.develop");
+                assert_eq!(webshop.badge, Badge::Stopping);
+                assert_eq!(webshop.in_flight_since, None);
+                assert_eq!(
+                    lane_rows(&m),
+                    [format!("{lane} p4 h1 w0")],
+                    "a settled run holds nothing, Stopping or not"
+                );
+
+                // An armed mate stopped without ever running holds nothing either.
+                m.apply(stop(svc("selfdev.develop")), at + Duration::from_secs(6));
+                let selfdev = card(&m, "selfdev.develop");
+                assert_eq!(selfdev.badge, Badge::Stopping);
+                assert_eq!(selfdev.in_flight_since, None);
+                assert_eq!(
+                    lane_rows(&m),
+                    [format!("{lane} p4 h1 w0")],
+                    "a stop with no run in flight holds no slot"
+                );
+            }
         }
     }
 

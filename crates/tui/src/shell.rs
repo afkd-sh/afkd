@@ -2811,8 +2811,8 @@ fn styled_partition(cell: &str, runs: &[(Range<usize>, Style)]) -> Vec<Span<'sta
 /// single source, the way [`header_accent_style`] asks [`badge_style`] for the header's quit
 /// dot — so re-hueing a badge moves the bar with it and no `Color` decision leaves
 /// [`crate::palette`]. A held cell is deliberately **undifferentiated**: `held` counts the
-/// lane's `Busy` *and* `Checking` members and the bar is a count, not a census, so there is no
-/// cell *i* to match against member *i* (ADR-0025).
+/// lane's `Busy`/`Checking` members and any still draining a run, and the bar is a count, not
+/// a census, so there is no cell *i* to match against member *i* (ADR-0025).
 ///
 /// The [`CapacityRanges`] come down from the layout that composed them — the shell never scans the
 /// rendered line for `▮`/`▯`/`╎`/`∙`, because a lane name is user-supplied and could spell one. A
