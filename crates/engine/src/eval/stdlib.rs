@@ -234,20 +234,7 @@ impl Evaluator<'_, '_> {
                     shell_quote(&string(frame, commit, "the commit")?),
                     shell_quote(&string(frame, into, "into")?),
                 );
-                let result = self.git(line, ctx);
-                match result.code {
-                    _ if result.ok => Ok(Val::Bool(true)),
-                    1 => Ok(Val::Bool(false)),
-                    _ => {
-                        let stderr = result.stderr.trim();
-                        let mut message = format!("git.is_merged: {}", result.error);
-                        if !stderr.is_empty() {
-                            message.push_str(": ");
-                            message.push_str(stderr);
-                        }
-                        Err(frame.fault(message))
-                    }
-                }
+                Ok(is_merged(&self.git(line, ctx)))
             }
             (Some(kind @ ("claude" | "codex")), "session_open") => {
                 let [agent, key] = self.bind(frame, args, ["agent", "key"], ctx)?;
@@ -490,6 +477,26 @@ fn write_reason(err: &io::Error) -> String {
         io::ErrorKind::IsADirectory => "is a directory".to_string(),
         _ => err.to_string(),
     }
+}
+
+/// `git.is_merged`'s two values (§14.5) from its `merge-base --is-ancestor`: `true` or
+/// `false` and `nil` for exit 0 or 1, else `false` and a `git.Error` whose `message` is the
+/// exit status and git's stderr.
+fn is_merged(result: &CallResult) -> Val {
+    Val::Values(match result.code {
+        _ if result.ok => vec![Val::Bool(true), Val::Nil],
+        1 => vec![Val::Bool(false), Val::Nil],
+        _ => {
+            let mut message = result.error.clone();
+            let stderr = result.stderr.trim();
+            if !stderr.is_empty() {
+                message.push_str(": ");
+                message.push_str(stderr);
+            }
+            let error = CallError::new(format!("git.is_merged: {message}"), message);
+            vec![Val::Bool(false), Val::Error(Box::new(error))]
+        }
+    })
 }
 
 /// A strconv parse's `message` for text that is not a number (§14.9).

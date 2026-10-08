@@ -43,8 +43,8 @@ pub(crate) enum Val {
     /// `nil`: a `T?` that holds nothing (§5.7).
     Nil,
     /// A multi-value proc's return (§7.6), or a std call's value and error (§7.9): a
-    /// strconv parse's, or an `fs.read_file`'s (§14.2); only a destructuring or `_ =` takes
-    /// one, and it is never stored.
+    /// strconv parse's, an `fs.read_file`'s (§14.2) or a `git.is_merged`'s (§14.5); only a
+    /// destructuring or `_ =` takes one, and it is never stored.
     Values(Vec<Val>),
 }
 
@@ -61,8 +61,8 @@ pub(crate) struct CallResult {
     pub(crate) duration_ms: i64,
 }
 
-/// A package's error (§5.4): `fs.Error`, `daemon.Error` or a plugin's `<leaf>.Error`,
-/// which the checker tells apart, plus the message it fails the run with when nothing
+/// A package's error (§5.4): `fs.Error`, `daemon.Error`, `git.Error`, `strconv.Error` or a
+/// plugin's `<leaf>.Error`, which the checker tells apart, plus the message it fails the run with when nothing
 /// uses it (§7.9).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CallError {

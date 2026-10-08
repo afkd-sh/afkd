@@ -79,8 +79,8 @@
 //!   sent when the slot's code ends, ok or failed, to the one copy, or the whole family
 //!   for a family base; a proc has no service of its own, so it is never sent at proc
 //!   return. `wait=true` on one fails the run.
-//! - **`git.is_merged`** is exit 0 `true`, exit 1 `false`, and any other end a failure
-//!   naming git's stderr.
+//! - **`git.is_merged`** is exit 0 `true` and exit 1 `false`, each beside `nil`; any
+//!   other end is `false` beside a `git.Error` naming the exit status and git's stderr.
 //! - **`env.get(name)`** reads the daemon's environment when evaluated; unset is `nil`,
 //!   empty is the empty string, and a value that is not unicode fails the run.
 //! - **A `with` scope tears down on every way out** (§15, §19.7): `with sandbox(s)`
@@ -148,10 +148,12 @@
 //! - **A package's error** (§5.4) is a `Val::Error`, and `nil` when the call worked. Its
 //!   `path` is the path as the call was given it, not as the work dir resolves it, and its
 //!   `message` is what the run fails with when it is unused, but for `fs.read_file`,
-//!   `fs.write_file` and the strconv parses, whose message is the bare reason (`no such
-//!   file`, `no such directory`, `not a number`, `out of range`).
+//!   `fs.write_file`, `git.is_merged` and the strconv parses, whose message is the bare
+//!   reason (`no such file`, `no such directory`, `exit status 128: fatal: …`, `not a
+//!   number`, `out of range`).
 //! - **A value-and-error std call is a `Val::Values`** (§7.9): `fs.read_file`'s text, `""` on
-//!   failure, and `nil` or its `fs.Error` (§14.2); a strconv parse's number, `0` on failure,
+//!   failure, and `nil` or its `fs.Error` (§14.2); `git.is_merged`'s answer, `false` on
+//!   failure, and `nil` or its `git.Error` (§14.5); a strconv parse's number, `0` on failure,
 //!   and `nil` or its `strconv.Error` (§14.9). The checker lets it stand only where several
 //!   values do, so nothing about it fails the run by itself.
 //! - **What a later change builds fails the run** with a located message naming the

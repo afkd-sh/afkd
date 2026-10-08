@@ -4444,8 +4444,10 @@ fn git_fetch_runs_git_fetch() {
 
 #[test]
 fn git_is_merged_asks_merge_base() {
+    // Each end of `merge-base --is-ancestor` is two values, never a fault: the answer and
+    // `nil` for exit 0 or 1, else `false` and a `git.Error` naming the exit and git's stderr.
     let h = Harness::new(
-        "$ echo #{git.is_merged(\"feat/ünï\", into=\"master\")} #{git.is_merged(\"abc123\", into=\"master\")}\n$ echo #{git.is_merged(\"nope\", into=\"master\")}",
+        "m1, e1 := git.is_merged(\"feat/ünï\", into=\"master\")\nm2, e2 := git.is_merged(\"abc123\", into=\"master\")\nm3, e3 := git.is_merged(\"nope\", into=\"master\")\n$ echo #{m1} #{e1 == nil} #{m2} #{e2 == nil} #{m3}\nif e3 != nil {\n    $ printf %s #{e3.message}\n}\n_, e4 := git.is_merged(\"feat/日本 it's\", into=\"main\")\n$ printf %s #{e4 == nil}\nm5, _ := git.is_merged(\"main\", into=\"feat/日本 it's\")\n_ = git.is_merged(\"nope\", into=\"main\")\n$ echo #{m5} next",
         "",
     );
     h.commands.push_shell(ShellOutcome::ok());
@@ -4455,14 +4457,25 @@ fn git_is_merged_asks_merge_base() {
         stderr: "fatal: Not a valid object name nope\n".into(),
         ..ShellOutcome::ok()
     });
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Signalled(15),
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::HostFailure("could not launch /bin/sh: No such file or directory".into()),
+        ..ShellOutcome::ok()
+    });
+    h.commands.push_shell(exited(128));
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
-        h.run(),
-        h.fault(
-            "\"nope\"",
-            "git.is_merged: exit status 128: fatal: Not a valid object name nope"
-        )
+        h.commands.seen(),
+        [
+            "echo 'true' 'true' 'false' 'true' 'false'",
+            "printf %s 'exit status 128: fatal: Not a valid object name nope'",
+            "printf %s 'false'",
+            "echo 'false' next",
+        ]
     );
-    assert_eq!(h.commands.seen(), ["echo 'true' 'false'"]);
     let cmds: Vec<String> = h.commands.shells().into_iter().map(|c| c.req.cmd).collect();
     assert_eq!(
         cmds,
@@ -4470,8 +4483,65 @@ fn git_is_merged_asks_merge_base() {
             "git merge-base --is-ancestor 'feat/ünï' 'master'",
             "git merge-base --is-ancestor 'abc123' 'master'",
             "git merge-base --is-ancestor 'nope' 'master'",
+            "git merge-base --is-ancestor 'feat/日本 it'\\''s' 'main'",
+            "git merge-base --is-ancestor 'main' 'feat/日本 it'\\''s'",
+            "git merge-base --is-ancestor 'nope' 'main'",
         ]
     );
+}
+
+#[test]
+fn git_is_merged_names_a_killed_git() {
+    // With no stderr, the message is the end alone.
+    let h = Harness::new(
+        "m, err := git.is_merged(\"HEAD\", into=\"origin/master\")\nif err != nil {\n    $ printf %s #{m} #{err.message}\n}",
+        "",
+    );
+    h.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Signalled(15),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(h.commands.seen(), ["printf %s 'false' 'killed by SIGTERM'"]);
+}
+
+/// The develop pipeline's push check after its commit step: a commit that never reached
+/// `origin/master`, and git failing to answer, each stop the run with their own reason.
+const PUSH_CHECK: &str = "merged, err := git.is_merged(\"HEAD\", into=\"origin/master\")\nif err != nil { fail(\"cannot tell whether HEAD reached origin/master: #{err.message}\") }\nif !merged { fail(\"the commit never reached origin/master - the push did not land\") }\n$ echo pushed";
+
+#[test]
+fn a_push_check_fails_the_run_with_its_reason() {
+    let unmerged = Harness::new(PUSH_CHECK, "");
+    unmerged.commands.push_shell(exited(1));
+    assert_eq!(
+        unmerged.run(),
+        unmerged.fault(
+            "if !merged",
+            "the commit never reached origin/master - the push did not land"
+        )
+    );
+
+    let broken = Harness::new(PUSH_CHECK, "");
+    broken.commands.push_shell(ShellOutcome {
+        end: ShellEnd::Exited(128),
+        stderr: "fatal: not a git repository (or any of the parent directories): .git\n".into(),
+        ..ShellOutcome::ok()
+    });
+    assert_eq!(
+        broken.run(),
+        broken.fault(
+            "if err != nil",
+            "cannot tell whether HEAD reached origin/master: exit status 128: fatal: not a git repository (or any of the parent directories): .git"
+        )
+    );
+
+    let pushed = Harness::new(PUSH_CHECK, "");
+    pushed.commands.push_shell(ShellOutcome::ok());
+    assert_eq!(pushed.run(), Signal::Proceed);
+    for h in [&unmerged, &broken] {
+        assert!(h.commands.seen().is_empty());
+    }
+    assert_eq!(pushed.commands.seen(), ["echo pushed"]);
 }
 
 /// `web`, another manual service beside `site`.

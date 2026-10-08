@@ -103,7 +103,7 @@ calls :: proc() {
   sh("cargo test", timout=5m)
   deploy()
   deploy("staging")
-  ok = git.is_merged("HEAD")
+  ok, _ = git.is_merged("HEAD")
   sh("ls", cwd=".", cwd="/tmp")
   ok = retry("cargo test", cmd="cargo build")
   ok = retry(cmd="cargo test")
@@ -132,9 +132,9 @@ apps/args.afkd:7:3: error: missing argument version of deploy
   deploy("staging")
   ^^^^^^^^^^^^^^^^^
   note: deploy is declared here (apps/procs.afkd:11)
-apps/args.afkd:8:8: error: missing argument into of git.is_merged
-  ok = git.is_merged("HEAD")
-       ^^^^^^^^^^^^^^^^^^^^^
+apps/args.afkd:8:11: error: missing argument into of git.is_merged
+  ok, _ = git.is_merged("HEAD")
+          ^^^^^^^^^^^^^^^^^^^^^
 apps/args.afkd:9:21: error: cwd is passed twice
   sh("ls", cwd=".", cwd="/tmp")
                     ^^^

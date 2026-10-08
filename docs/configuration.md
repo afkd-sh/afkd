@@ -451,6 +451,7 @@ after its value if it has one:
 | `core.Process_Result` | `ok`, `code`, `stdout`, `stderr`, `error`, `duration` | `sh(…)`, `git.fetch(…)`, a `$` value                                                             |
 | `fs.Error?`           | `message`, `path`                                     | `fs.make_dir`, `fs.write_file`, `fs.remove_file`, `fs.remove_dir`, `fs.read_file`'s second value |
 | `daemon.Error?`       | `message`, `service`                                  | every `daemon.*` call                                                                            |
+| `git.Error?`          | `message`                                             | `git.is_merged`'s second value                                                                   |
 | `strconv.Error?`      | `message`                                             | `strconv.parse_int`'s and `strconv.parse_float`'s second value                                   |
 | `trello.Error?`       | `message`                                             | a plugin's actions, `trello.move_to` here                                                        |
 
@@ -468,6 +469,7 @@ if err != nil { fail("cannot make cache: #{err.message}") }
 
 text, read_err := fs.read_file(NOTES)          // read_err: fs.Error?
 n, parse_err := strconv.parse_int(text)        // parse_err: strconv.Error?
+merged, git_err := git.is_merged("HEAD", into="origin/master")   // git_err: git.Error?
 stop_err := daemon.stop(develop)               // daemon.Error?
 move_err := trello.move_to(card, "Review")     // trello.Error?
 ```
@@ -704,14 +706,14 @@ fails the run, a used one does not**:
 | discarded: `_ = sh(…)`, `_ = $ make lint`   | nothing; the value and its failure are dropped  |
 | passed, returned or stored: `check(sh(…))`  | nothing; the receiver decides                   |
 
-`fs.read_file` and the `strconv` parses hand their failure back as a second value, the
-package's error: `text, err := fs.read_file(p)` uses it, so the run carries on with the
-reason in `err.message`, and `n, _ := strconv.parse_int(s)` ignores it. Neither has a
+`fs.read_file`, `git.is_merged` and the `strconv` parses hand their failure back as a second
+value, the package's error: `text, err := fs.read_file(p)` uses it, so the run carries on
+with the reason in `err.message`, and `n, _ := strconv.parse_int(s)` ignores it. None has a
 one-value form: `fs.read_file` always returns two values, so destructure it, or drop the
-error with `_`. Where one value is expected, as in `builder <- fs.read_file(p)` or
-`x := strconv.parse_int(s)`, it is a load error whose hint writes the destructuring,
-`text, err := fs.read_file(…)` or `n, err := strconv.parse_int(…)`, and nothing about the
-call fails the run by itself.
+error with `_`. Where one value is expected, as in `builder <- fs.read_file(p)`,
+`if !git.is_merged(c, into=b)` or `x := strconv.parse_int(s)`, it is a load error whose hint
+writes the destructuring, `text, err := fs.read_file(…)`, `merged, err := git.is_merged(…)`
+or `n, err := strconv.parse_int(…)`, and nothing about the call fails the run by itself.
 
 Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, adding to a missing
@@ -2283,7 +2285,7 @@ release :: service(manual) {
 | Signature | Notes |
 |-----------|-------|
 | `git.fetch(remote: string, ref: string) -> core.Process_Result` | `git fetch <remote> <ref>` |
-| `git.is_merged(commit: string, ~into: string) -> bool` | whether `commit` is reachable from `into`; `false` when not, and any other failure (not a repo, an unknown ref) fails the run |
+| `git.is_merged(commit: string, ~into: string) -> (bool, git.Error?)` | whether `commit` is reachable from `into`, beside `nil`; when git cannot answer (not a repo, an unknown ref, git missing), `false` beside a `git.Error` whose `message` is the exit status and git's stderr |
 | `git.worktree(rev: string) -> core.Scope` | the withable that cuts a throwaway worktree from `rev`, moves the current directory into it, and removes it and its branch `afkd/run/<identity>/<token>` afterwards |
 
 Everything else stays `sh("git …")` or a `$` line.
@@ -2296,7 +2298,10 @@ with git.worktree("origin/master") {
   $ git commit -am 'automated change'
   $ git push origin HEAD:afkd/fix
 }
-if !git.is_merged("HEAD", into="origin/master") {
+merged, err := git.is_merged("HEAD", into="origin/master")
+if err != nil {
+  fail("cannot tell whether HEAD reached origin/master: #{err.message}")
+} else if !merged {
   $ echo "not merged yet — まだ"
 }
 ```

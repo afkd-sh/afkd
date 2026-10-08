@@ -4,8 +4,8 @@
 //! A std function is *fallible* (§7.9) when it returns a `core.Process_Result` or a package's
 //! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
 //! type rather than kept here. A call that can fail returns its package's error last, `nil`
-//! when it worked; `fs.read_file` and the strconv parses hand it back beside a value
-//! (`error_value`), and none has a one-value form.
+//! when it worked; `fs.read_file`, `git.is_merged` and the strconv parses hand it back beside
+//! a value (`error_value`), and none has a one-value form.
 //!
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
@@ -31,6 +31,8 @@ enum StdTy {
     DaemonError,
     /// `strconv.Error?`
     StrconvError,
+    /// `git.Error?`
+    GitError,
     /// `string?`
     OptStr,
     ProcessResult,
@@ -71,6 +73,7 @@ impl StdTy {
             StdTy::FsError => Type::optional(Type::Error(ErrorOf::Fs)),
             StdTy::DaemonError => Type::optional(Type::Error(ErrorOf::Daemon)),
             StdTy::StrconvError => Type::optional(Type::Error(ErrorOf::Strconv)),
+            StdTy::GitError => Type::optional(Type::Error(ErrorOf::Git)),
             StdTy::OptStr => Type::optional(Type::String),
             StdTy::ProcessResult => Type::ProcessResult,
             StdTy::Scope => Type::Scope,
@@ -106,9 +109,10 @@ pub(crate) struct StdFn {
 /// A failure handed back as a last value beside the first (§5.4, §7.9).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ErrorValue {
-    /// Its package's error type, `nil` when the call worked: `fs.Error?`, `strconv.Error?`.
+    /// Its package's error type, `nil` when the call worked: `fs.Error?`, `git.Error?`,
+    /// `strconv.Error?`.
     error: StdTy,
-    /// What a hint names the first value in a destructuring: `text`, `n`.
+    /// What a hint names the first value in a destructuring: `text`, `merged`, `n`.
     pub(crate) name: &'static str,
 }
 
@@ -348,15 +352,21 @@ static FUNCTIONS: &[StdFn] = &[
         &[pos("remote", StdTy::Str), pos("ref", StdTy::Str)],
         Some(StdTy::ProcessResult),
     ),
-    fun(
-        Some("git"),
-        "is_merged",
-        &[
-            pos("commit", StdTy::Str),
-            named("into", StdTy::Str, Presence::Required),
-        ],
-        Some(StdTy::Bool),
-    ),
+    StdFn {
+        error_value: Some(ErrorValue {
+            error: StdTy::GitError,
+            name: "merged",
+        }),
+        ..fun(
+            Some("git"),
+            "is_merged",
+            &[
+                pos("commit", StdTy::Str),
+                named("into", StdTy::Str, Presence::Required),
+            ],
+            Some(StdTy::Bool),
+        )
+    },
     fun(
         Some("git"),
         "worktree",
@@ -528,6 +538,10 @@ mod tests {
         let is_merged = lookup(Some("git"), "is_merged").unwrap().signature();
         assert_eq!(is_merged.params[1].presence, Presence::Required);
         assert!(is_merged.params[1].named_only);
+        assert_eq!(
+            is_merged.rets,
+            [Type::Bool, Type::optional(Type::Error(ErrorOf::Git))]
+        );
     }
 
     #[test]
@@ -556,6 +570,7 @@ mod tests {
             erring,
             [
                 (Some("fs"), "read_file", "text"),
+                (Some("git"), "is_merged", "merged"),
                 (Some("strconv"), "parse_int", "n"),
                 (Some("strconv"), "parse_float", "n")
             ]

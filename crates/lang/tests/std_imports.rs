@@ -1206,6 +1206,102 @@ alias.afkd:4:10: error: ?? cannot read the error conv.parse_int returns
 }
 
 #[test]
+fn git_is_merged_has_no_one_value_form() {
+    // `git.is_merged` answers and hands back a `git.Error?` beside the answer (§14.5): used
+    // where one value is expected it is the multi-value error, whose hint names the answer
+    // `merged`; `??` and `== nil` read absence, not its failure.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core:git"
+
+landed :: proc(branch: string) -> bool {
+  if !git.is_merged("HEAD", into="origin/master") { fail("the push did not land") }
+  x := git.is_merged(branch, into="master")
+  takes(git.is_merged(branch, into="master"))
+  $ echo #{git.is_merged("feat/ünï — 日本", into="master")}
+  git.is_merged(branch, into="main")
+  y := git.is_merged(branch, into="master") ?? false
+  if git.is_merged(branch, into="master") == nil { return false }
+  merged, err := git.is_merged(branch, into="master")
+  $ echo #{err.message}
+  return git.is_merged(branch, into="master")
+}
+
+takes :: proc(merged: bool) { }
+"##,
+    )]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r#"daemon.afkd:4:7: error: git.is_merged returns 2 values, where one value is expected
+  if !git.is_merged("HEAD", into="origin/master") { fail("the push did not land") }
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+daemon.afkd:5:8: error: git.is_merged returns 2 values, where one value is expected
+  x := git.is_merged(branch, into="master")
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+daemon.afkd:6:9: error: git.is_merged returns 2 values, where one value is expected
+  takes(git.is_merged(branch, into="master"))
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+daemon.afkd:7:12: error: git.is_merged returns 2 values, where one value is expected
+  $ echo #{git.is_merged("feat/ünï — 日本", into="master")}
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+daemon.afkd:8:3: error: the 2 values that git.is_merged returns are discarded
+  git.is_merged(branch, into="main")
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)
+daemon.afkd:9:8: error: ?? cannot read the error git.is_merged returns
+  y := git.is_merged(branch, into="master") ?? false
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and check the error: merged, err := git.is_merged(…), then if err != nil { merged = false }
+daemon.afkd:10:6: error: == nil cannot read the error git.is_merged returns
+  if git.is_merged(branch, into="master") == nil { return false }
+     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure it and test the error, nil when the call worked: _, err := git.is_merged(…), then if err != nil { … }
+daemon.afkd:12:12: error: cannot read .message of a git.Error?, which may be nil
+  $ echo #{err.message}
+           ^^^^^^^^^^^
+  hint: check it first: if err != nil { … err.message … }
+daemon.afkd:13:10: error: git.is_merged returns 2 values, where one value is expected
+  return git.is_merged(branch, into="master")
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: merged, err := git.is_merged(…)
+"#,
+    );
+}
+
+#[test]
+fn git_is_merged_destructured_loads() {
+    // Destructured, half-dropped with `_`, or dropped whole with `_ =`, both values are
+    // taken, and the error is a `git.Error?` like any package's (§5.4).
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core:git"
+
+pushed :: proc(branch: string, e: git.Error?) -> bool {
+  merged, err := git.is_merged("HEAD", into="origin/master")
+  if err != nil { fail("cannot tell whether HEAD reached origin/master: #{err.message}") }
+  if !merged { fail("the commit never reached origin/master - the push did not land") }
+  answer, _ := git.is_merged(branch, into="feat/ünï — 日本 it's")
+  _, broken := git.is_merged(branch, into="master")
+  _ = git.is_merged(branch, into="main")
+  m: bool = false
+  m, _ = git.is_merged(branch, into="master")
+  last: git.Error? = broken
+  if last != nil { return false }
+  if e != nil { fail(e.message) }
+  return answer && m
+}
+"##,
+    )]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
 fn settings_files_read_env_without_an_import() {
     // `top.afkd` takes no imports, so its `env.get(…)` raises no staging warning.
     let src = "endpoint \"orion:8788\"\npassword env.get(\"AFKD_PASSWORD\") ?? \"REPLACE_ME\"\n";

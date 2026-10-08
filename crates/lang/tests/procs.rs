@@ -306,10 +306,10 @@ apps/stmts.afkd:16:3: error: the bool that is_ready returns is discarded
   is_ready()
   ^^^^^^^^^^
   hint: use it, as in a condition or an assignment, or drop the call
-apps/stmts.afkd:17:3: error: the bool that git.is_merged returns is discarded
+apps/stmts.afkd:17:3: error: the 2 values that git.is_merged returns are discarded
   (git.is_merged("HEAD", into="origin/master"))
   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
+  hint: use them: merged, err := git.is_merged(…), or drop them with _ = git.is_merged(…)
 apps/stmts.afkd:18:3: error: an expression statement must be a call or a send
   "literal"
   ^^^^^^^^^

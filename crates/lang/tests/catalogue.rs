@@ -1367,6 +1367,11 @@ fn cases() -> Vec<Case> {
             "import \"core:fs\"; import \"vendor:claude\"\nbuilder :: agent(claude)\n\ngo :: proc() {\n  builder <- fs.read_file(\"プロンプト — 40-commit ✓.md\")\n}\n",
         ),
         main_case(
+            "check/is_merged_in_single_position",
+            "git.is_merged returns 2 values, where one value is expected",
+            "import \"core:git\"\ngo :: proc() {\n  if !git.is_merged(\"feat/ünï — 日本\", into=\"origin/master\") {\n    fail(\"not merged\")\n  }\n}\n",
+        ),
+        main_case(
             "check/slot_returns_no_value",
             "a slot returns no value",
             "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    return 1\n  }\n}\n",

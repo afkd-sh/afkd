@@ -1218,6 +1218,11 @@ daemon.afkd:5:14: error: fs.read_file returns 2 values, where one value is expec
   builder <- fs.read_file("プロンプト — 40-commit ✓.md")
              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: destructure them first, one name per value: text, err := fs.read_file(…)
+== check/is_merged_in_single_position ==
+daemon.afkd:3:7: error: git.is_merged returns 2 values, where one value is expected
+  if !git.is_merged("feat/ünï — 日本", into="origin/master") {
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: merged, err := git.is_merged(…)
 == check/slot_returns_no_value ==
 daemon.afkd:4:12: error: a slot returns no value
     return 1
