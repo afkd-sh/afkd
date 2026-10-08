@@ -1995,7 +1995,12 @@ impl<'a> Checker<'a> {
             ast::AssignOp::Set => true,
             ast::AssignOp::Add => matches!(
                 ty,
-                Type::Int | Type::Float | Type::Duration | Type::List(_) | Type::Unknown
+                Type::Int
+                    | Type::Float
+                    | Type::Duration
+                    | Type::String
+                    | Type::List(_)
+                    | Type::Unknown
             ),
             ast::AssignOp::Sub => {
                 matches!(ty, Type::Int | Type::Float | Type::Duration | Type::Unknown)
@@ -2006,15 +2011,8 @@ impl<'a> Checker<'a> {
             return;
         }
         let needs = match op {
-            ast::AssignOp::Add => "an int, float, duration or list",
+            ast::AssignOp::Add => "an int, float, duration, string or list",
             _ => "an int, float or duration",
-        };
-        let shown = self.text(sc.file, target.span);
-        let hint = match (op, &ty) {
-            (ast::AssignOp::Add, ty) if ty.is_string() => {
-                format!("build it with interpolation: {shown} = \"#{{{shown}}}…\"")
-            }
-            _ => "use = to replace the value".to_string(),
         };
         self.push(
             sc.file,
@@ -2022,7 +2020,7 @@ impl<'a> Checker<'a> {
                 target.span,
                 format!("{} needs {needs}, found {ty}", op.as_str()),
             )
-            .hint(hint),
+            .hint("use = to replace the value"),
         );
         self.expr(sc, value, None, VALUE);
     }
@@ -3039,6 +3037,7 @@ impl<'a> Checker<'a> {
                     (_, Type::Int, Type::Int) => Some(Type::Int),
                     (_, Type::Float, Type::Float) => Some(Type::Float),
                     (Add | Sub, Type::Duration, Type::Duration) => Some(Type::Duration),
+                    (Add, Type::String, Type::String) => Some(Type::String),
                     (Add, Type::List(a), Type::List(b)) => {
                         a.join(b).map(|item| Type::List(Box::new(item)))
                     }
@@ -3050,13 +3049,17 @@ impl<'a> Checker<'a> {
                         .find(|(_, ty)| ty.is_optional());
                     let hint = if let Some((side, _)) = maybe {
                         nil_hint(self.text(sc.file, side.span))
-                    } else if op == Add && (l.is_string() || r.is_string()) {
+                    } else if op == Add
+                        && (l.is_string() || r.is_string())
+                        && l.interpolates()
+                        && r.interpolates()
+                    {
                         self.concat_hint(sc.file, lhs, rhs)
                     } else if let Some(hint) = self.mixing_hint(sc.file, expr, lhs, rhs, &l, &r) {
                         hint
                     } else {
                         let takes = match op {
-                            Add => "two ints, two floats, two durations or two lists",
+                            Add => "two ints, two floats, two durations, two strings or two lists",
                             Sub => "two ints, two floats or two durations",
                             _ => "two ints or two floats",
                         };
@@ -3219,7 +3222,8 @@ impl<'a> Checker<'a> {
         ))
     }
 
-    /// The hint for `+` on a string (§2.6): `lhs` and `rhs` spliced into one
+    /// The hint for `+` joining a string with an int, float, duration, bool or enum
+    /// (§2.6, §6.2), which never converts: `lhs` and `rhs` spliced into one
     /// interpolated string, a quoted literal's text and a number's or bool's as they
     /// are, and any other side as `#{…}`. An unterminated literal, which the lexer
     /// reports, has no text to splice, so it gets the plain hint.

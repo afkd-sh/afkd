@@ -1319,7 +1319,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/compound_assignment",
             "+= needs",
-            "go :: proc() {\n  label := \"ビルド\"\n  label += \" ✓\"\n}\n",
+            "go :: proc() {\n  done := false\n  done += true\n}\n",
         ),
         main_case(
             "check/read_only_fields",
@@ -1470,9 +1470,9 @@ fn cases() -> Vec<Case> {
             "ALLOW :: [ \"Bash(git push *)\", 3 ]\n",
         ),
         main_case(
-            "check/cannot_add_strings",
-            "cannot apply + to string and string",
-            "go :: proc(name: string) {\n  label := name + \"-日本\"\n}\n",
+            "check/cannot_add_string_and_int",
+            "cannot apply + to string and int",
+            "go :: proc(count: int) {\n  label := \"日本-\" + count\n}\n",
         ),
         main_case(
             "check/cannot_apply",

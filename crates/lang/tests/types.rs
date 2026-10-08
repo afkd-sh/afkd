@@ -64,14 +64,10 @@ sums :: proc(n: int, d: duration, xs: list[string], name: string) {
         dir.path(),
         &[],
         &[],
-        r##"apps/exprs.afkd:7:8: error: cannot apply + to string and string
-  e := name + "-suffix"
-       ^^^^^^^^^^^^^^^^
-  hint: write "#{name}-suffix"
-apps/exprs.afkd:8:8: error: cannot apply + to int and duration
+        r##"apps/exprs.afkd:8:8: error: cannot apply + to int and duration
   f := n + d
        ^^^^^
-  hint: + takes two ints, two floats, two durations or two lists
+  hint: + takes two ints, two floats, two durations, two strings or two lists
 apps/exprs.afkd:10:8: error: cannot apply - to string
   h := -name
        ^^^^^
@@ -79,7 +75,7 @@ apps/exprs.afkd:10:8: error: cannot apply - to string
 apps/exprs.afkd:11:8: error: cannot apply + to list[string] and list[int]
   i := xs + [ 1 ]
        ^^^^^^^^^^
-  hint: + takes two ints, two floats, two durations or two lists
+  hint: + takes two ints, two floats, two durations, two strings or two lists
 apps/exprs.afkd:13:8: error: cannot compare int with string
   k := n == name
        ^^^^^^^^^
@@ -100,6 +96,136 @@ apps/exprs.afkd:17:8: error: cannot apply * to duration and int
   p := d * 2
        ^^^^^
   hint: * takes two ints or two floats
+"##,
+    );
+}
+
+#[test]
+fn strings_join_with_plus() {
+    // `+` joins two strings and `+=` appends to any string place (§6.2, §7.3); `+`
+    // binds tighter than `==`, and `+=` keeps a narrowed local a `string`.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/joins.afkd",
+            r##"import "core:env"
+
+BASE :: "/srv/日本"
+URL  :: BASE + "/api"
+
+join :: proc(a: string, b: string) -> string {
+  return a + b
+}
+
+joins :: proc(first: string, last: string, name: string, n: int, key: string) {
+  full: string = first + " " + last
+  same: bool = "a" + first == last
+  label := name + "-日本 🦀"
+  label += " (#{n})"
+  name += "\n"
+  m: map[string] = { k: "v" }
+  m.k += "x"
+  m[key] += "y"
+  xs: list[string] = [ "a", "b" ]
+  xs[0] += "z"
+  t := env.get("T")
+  if t != nil {
+    t += "/x"
+    $ echo #{t + ""}
+  }
+  $ echo #{full} #{same} #{label} #{name} #{join(URL, label)} #{xs[0]}
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn joining_takes_two_strings() {
+    // Nothing converts: a mixed `+` hints one interpolated string, a `string?` side
+    // its nil check, and a list side what `+` takes (§6.2).
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/mixed.afkd",
+            r##"import "core:env"
+
+mixed :: proc(count: int, n: int, ok: bool, xs: list[string]) {
+  a := "n=" + 3
+  b := "n=" + count
+  c := count + "x"
+  d := ok + "!"
+  s := "日本"
+  s += 3
+  s += n
+  s -= "x"
+  t := env.get("T")
+  u := t + "x"
+  v := "a" - "b"
+  w := "a" * 2
+  y := [ "a" ] + "b"
+  z := xs + "b"
+  $ echo #{a} #{b} #{c} #{d} #{s} #{u} #{v} #{w} #{y} #{z}
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"apps/mixed.afkd:4:8: error: cannot apply + to string and int
+  a := "n=" + 3
+       ^^^^^^^^
+  hint: write "n=3"
+apps/mixed.afkd:5:8: error: cannot apply + to string and int
+  b := "n=" + count
+       ^^^^^^^^^^^^
+  hint: write "n=#{count}"
+apps/mixed.afkd:6:8: error: cannot apply + to int and string
+  c := count + "x"
+       ^^^^^^^^^^^
+  hint: write "#{count}x"
+apps/mixed.afkd:7:8: error: cannot apply + to bool and string
+  d := ok + "!"
+       ^^^^^^^^
+  hint: write "#{ok}!"
+apps/mixed.afkd:9:8: error: expected string, found int
+  s += 3
+       ^
+  note: s is declared here (apps/mixed.afkd:8)
+  hint: write "3"
+apps/mixed.afkd:10:8: error: expected string, found int
+  s += n
+       ^
+  note: s is declared here (apps/mixed.afkd:8)
+  note: "n" is an int, declared here (apps/mixed.afkd:3)
+  hint: interpolate it: "#{n}"
+apps/mixed.afkd:11:3: error: -= needs an int, float or duration, found string
+  s -= "x"
+  ^
+  hint: use = to replace the value
+apps/mixed.afkd:13:8: error: cannot apply + to string? and string
+  u := t + "x"
+       ^^^^^^^
+  hint: t may be nil: check it first with if t != nil { … }, or give a fallback: t ?? …
+apps/mixed.afkd:14:8: error: cannot apply - to string and string
+  v := "a" - "b"
+       ^^^^^^^^^
+  hint: - takes two ints, two floats or two durations
+apps/mixed.afkd:15:8: error: cannot apply * to string and int
+  w := "a" * 2
+       ^^^^^^^
+  hint: * takes two ints or two floats
+apps/mixed.afkd:16:8: error: cannot apply + to list[string] and string
+  y := [ "a" ] + "b"
+       ^^^^^^^^^^^^^
+  hint: + takes two ints, two floats, two durations, two strings or two lists
+apps/mixed.afkd:17:8: error: cannot apply + to list[string] and string
+  z := xs + "b"
+       ^^^^^^^^
+  hint: + takes two ints, two floats, two durations, two strings or two lists
 "##,
     );
 }

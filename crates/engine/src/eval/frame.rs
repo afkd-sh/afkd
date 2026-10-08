@@ -109,8 +109,8 @@ impl Frame {
     }
 
     /// Applies `op value` to the place `root` then `path` (§7.3): `=` replaces, and
-    /// sets a missing map key; `+=` adds an int or duration or appends a list; `-=`
-    /// subtracts.
+    /// sets a missing map key; `+=` adds an int, float or duration, or appends a list
+    /// or a string; `-=` subtracts.
     pub(crate) fn assign(
         &mut self,
         root: &str,

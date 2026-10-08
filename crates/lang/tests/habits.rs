@@ -360,21 +360,23 @@ apps/habits.afkd:6:6: error: unknown name "yes"
 }
 
 #[test]
-fn adding_strings_says_to_interpolate() {
+fn adding_a_number_to_a_string_says_to_interpolate() {
+    // Two strings join; a number never converts, so the hint writes one string.
     let out = report(
         r##"
-greet :: proc(first: string, last: string) {
-  full := first + last
-  $ echo #{full}
+greet :: proc(first: string, last: string, tries: int) {
+  full := first + " " + last
+  label := "try " + tries
+  $ echo #{full} #{label}
 }
 "##,
     );
     assert_text(
         &out,
-        r##"apps/habits.afkd:3:11: error: cannot apply + to string and string
-  full := first + last
-          ^^^^^^^^^^^^
-  hint: write "#{first}#{last}"
+        r##"apps/habits.afkd:4:12: error: cannot apply + to string and int
+  label := "try " + tries
+           ^^^^^^^^^^^^^^
+  hint: write "try #{tries}"
 "##,
     );
 }

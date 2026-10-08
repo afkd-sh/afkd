@@ -1169,10 +1169,10 @@ daemon.afkd:4:5: error: a parallel branch cannot assign total, declared outside 
   note: total is declared here (daemon.afkd:2)
   hint: declare a local in the branch with :=, or assign after the parallel
 == check/compound_assignment ==
-daemon.afkd:3:3: error: += needs an int, float, duration or list, found string
-  label += " ✓"
-  ^^^^^
-  hint: build it with interpolation: label = "#{label}…"
+daemon.afkd:3:3: error: += needs an int, float, duration, string or list, found bool
+  done += true
+  ^^^^
+  hint: use = to replace the value
 == check/read_only_fields ==
 daemon.afkd:3:3: error: fields of core.Run are read-only
   r.id = "x"
@@ -1323,16 +1323,16 @@ daemon.afkd:1:32: error: list items share one type: expected string, found int
 ALLOW :: [ "Bash(git push *)", 3 ]
                                ^
   hint: write "3"
-== check/cannot_add_strings ==
-daemon.afkd:2:12: error: cannot apply + to string and string
-  label := name + "-日本"
-           ^^^^^^^^^^^^^^
-  hint: write "#{name}-日本"
+== check/cannot_add_string_and_int ==
+daemon.afkd:2:12: error: cannot apply + to string and int
+  label := "日本-" + count
+           ^^^^^^^^^^^^^^^
+  hint: write "日本-#{count}"
 == check/cannot_apply ==
 daemon.afkd:2:8: error: cannot apply + to int and duration
   t := n + d
        ^^^^^
-  hint: + takes two ints, two floats, two durations or two lists
+  hint: + takes two ints, two floats, two durations, two strings or two lists
 == check/cannot_compare ==
 daemon.afkd:2:11: error: cannot compare int with string
   same := n == name

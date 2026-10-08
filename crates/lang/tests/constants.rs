@@ -154,6 +154,35 @@ TEXT [TEXT] = "2.0 0.92 1250.5 0.30000000000000004"
 }
 
 #[test]
+fn strings_join_in_a_constant() {
+    // `+` on two strings folds at load like any other constant operator (§6.2).
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core:env"
+
+BASE  :: "/srv/日本"
+URL   :: BASE + "/api"
+CHAIN :: "a" + BASE + "" + "🦀\n"
+EMPTY :: "" + ""
+CMP   :: "a" + "b" == "ab"
+HOST  :: (env.get("HOOK_SET") ?? "x") + ":8080"
+"##,
+    )]);
+    let vars = [("HOOK_SET", "s3cret")];
+    assert_check(dir.path(), &[], &vars, "");
+    assert_text(
+        &evaluated(dir.path(), &[], &vars, "main"),
+        r#"BASE [BASE] = "/srv/日本"
+CHAIN [CHAIN] = "a/srv/日本🦀\n"
+CMP [CMP] = true
+EMPTY [EMPTY] = ""
+HOST [HOST] = "s3cret:8080"
+URL [URL] = "/srv/日本/api"
+"#,
+    );
+}
+
+#[test]
 fn a_constant_holds_no_run_data() {
     // Run data is a slot's parameter; a constant is read at load, before any run.
     let dir = config_dir(&[(

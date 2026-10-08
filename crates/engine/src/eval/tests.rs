@@ -599,6 +599,54 @@ $ echo #{m.keep ?? "?"} #{m[name] ?? "?"} #{len(m)} #{xs[0]} #{(grid.row ?? [ ])
 }
 
 #[test]
+fn strings_join_and_append() {
+    // `+` joins two strings and `+=` appends on a local, a parameter and a map or list
+    // item (§6.2, §7.3). `URL` is folded at load and `BASE + "/api"` at run time, through
+    // the one operator, so they agree; a `+` in a `$` line is shell text.
+    let h = Harness::new(
+        r##"first := "Zoë"
+last := "日本 🦀"
+full := first + " " + last
+full += ""
+label := tag(full, 2)
+m := { k: "a" }
+key := "web-ui"
+m[key] = "b"
+m.k += "1"
+m[key] += "2"
+xs := [ "x", "y" ]
+xs[1] += "🦀"
+$ echo #{full} #{label} #{m.k ?? "?"} #{m[key] ?? "?"} #{xs[1]} #{URL} #{BASE + "/api"} #{"a" + first == "aZoë"}
+$ echo #{first} + #{last}"##,
+        r#"
+BASE :: "/srv/日本"
+URL  :: BASE + "/api"
+
+tag :: proc(name: string, n: int) -> string {
+  name += " (#{n})"
+  return name + "\n✓"
+}
+"#,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'Zoë 日本 🦀' 'Zoë 日本 🦀 (2)\n✓' 'a1' 'b2' 'y🦀' '/srv/日本/api' '/srv/日本/api' 'true'",
+            "echo 'Zoë' + '日本 🦀'",
+        ]
+    );
+
+    // A missing key fails the run, as for every other `+=`.
+    let h = Harness::new(
+        "m := { a: \"x\" }\nk := \"gone\"\nm[k] += \"y\"\n$ echo after",
+        "",
+    );
+    assert_eq!(h.run(), h.fault("m[k]", "no key \"gone\""));
+    assert!(h.commands.seen().is_empty());
+}
+
+#[test]
 fn structs_are_values() {
     // A struct is copied on assignment, call and return (§5.8), compares by its
     // fields, and reads and writes its fields like a map's keys.

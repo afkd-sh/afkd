@@ -636,7 +636,7 @@ several steps one `parallel` branch.
 |---------------------------------------|------------------------------------------------------------------------|
 | `name := expr`                        | declares a local, typed by its value, visible to the end of its block  |
 | `name: T = expr`                      | declares a local of type `T`; its value must fit `T`                   |
-| `name = expr`, `+=`, `-=`             | assigns a local or parameter; `+=` also appends a list to a list       |
+| `name = expr`, `+=`, `-=`             | assigns a local or parameter; `+=` also appends to a list or a string  |
 | `if cond { … } else if … { … } else { … }` | branches; braces required, parentheses not, `else` on the `}` line |
 | `for v in xs { … }`                   | loops; see the forms below                                             |
 | `break`                               | leaves the innermost `for`                                             |

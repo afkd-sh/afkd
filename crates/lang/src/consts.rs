@@ -1139,6 +1139,10 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
             a.extend(b);
             List(a)
         }
+        (BinaryOp::Add, Str(mut a), Str(b)) => {
+            a.push_str(&b);
+            Str(a)
+        }
         // `nil` equals only `nil` (§6.3); no other operator takes it.
         (BinaryOp::Eq | BinaryOp::Ne, a, b) if a == Value::Nil || b == Value::Nil => {
             Bool((a == b) == (op == BinaryOp::Eq))
@@ -1344,5 +1348,30 @@ mod tests {
         assert_eq!(Value::Bool(false).interp_text().as_deref(), Some("false"));
         assert_eq!(text("a\"b").interp_text().as_deref(), Some("a\"b"));
         assert_eq!(Value::List(vec![]).interp_text(), None);
+    }
+
+    #[test]
+    fn strings_join_and_nothing_else_takes_them() {
+        assert_eq!(
+            apply_binary(BinaryOp::Add, text("/srv/日本"), text("/api 🦀\n")),
+            Ok(Some(text("/srv/日本/api 🦀\n")))
+        );
+        assert_eq!(
+            apply_binary(BinaryOp::Add, text(""), text("")),
+            Ok(Some(text("")))
+        );
+        let refused = [
+            (BinaryOp::Sub, text("ab"), text("b")),
+            (BinaryOp::Mul, text("ab"), text("b")),
+            (BinaryOp::Div, text("ab"), text("b")),
+            (BinaryOp::Add, text("n="), Value::Int(3)),
+            (BinaryOp::Add, Value::Int(3), text("x")),
+            (BinaryOp::Add, Value::List(vec![text("a")]), text("b")),
+            (BinaryOp::Add, text("a"), Value::Nil),
+        ];
+        for (op, lhs, rhs) in refused {
+            let shown = format!("{lhs} {} {rhs}", op.as_str());
+            assert_eq!(apply_binary(op, lhs, rhs), Ok(None), "{shown}");
+        }
     }
 }

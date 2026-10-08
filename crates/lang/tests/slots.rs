@@ -634,7 +634,7 @@ cards :: service(kanban) {
 daemon.afkd:33:10: error: cannot apply + to core.Outcome and int
     n := outcome + 1
          ^^^^^^^^^^^
-  hint: + takes two ints, two floats, two durations or two lists
+  hint: + takes two ints, two floats, two durations, two strings or two lists
 daemon.afkd:34:17: error: core.Run has no field "cost"
     cost := run.cost
                 ^^^^
