@@ -209,6 +209,61 @@ Branch :: struct { branchName: string }
 }
 
 #[test]
+fn every_import_s_as_name_is_lower_snake_and_not_reserved() {
+    // A package's `as` name is checked as a plugin's and a std package's are: in its
+    // case, and never a reserved word.
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r##"import "shared" as SharedLib
+import "@test/kanban" as Board
+import "core:fs" as StdFs
+import "apps"
+"##,
+        ),
+        (
+            "apps/reserved.afkd",
+            r##"import "shared" as len
+import "@test/kanban" as len
+import "core:fs" as len
+"##,
+        ),
+        ("shared/q.afkd", "QUOTA :: 3\n"),
+    ]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    assert_check(
+        dir.path(),
+        &installed,
+        &[],
+        r##"daemon.afkd:1:20: error: package name "SharedLib" is not lower_snake
+import "shared" as SharedLib
+                   ^^^^^^^^^
+  hint: rename it to "shared_lib"
+daemon.afkd:2:26: error: plugin name "Board" is not lower_snake
+import "@test/kanban" as Board
+                         ^^^^^
+  hint: rename it to "board"
+daemon.afkd:3:21: error: std package name "StdFs" is not lower_snake
+import "core:fs" as StdFs
+                    ^^^^^
+  hint: rename it to "std_fs"
+apps/reserved.afkd:1:20: error: "len" is a reserved word and cannot be a name
+import "shared" as len
+                   ^^^
+  hint: pick another name
+apps/reserved.afkd:2:26: error: "len" is a reserved word and cannot be a name
+import "@test/kanban" as len
+                         ^^^
+  hint: pick another name
+apps/reserved.afkd:3:21: error: "len" is a reserved word and cannot be a name
+import "core:fs" as len
+                    ^^^
+  hint: pick another name
+"##,
+    );
+}
+
+#[test]
 fn data_and_vocabulary_are_not_checked() {
     // Map keys, enum words, kinds, a plugin's handle types, named arguments and struct
     // literal fields are data or someone else's vocabulary.

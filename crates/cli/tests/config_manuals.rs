@@ -590,8 +590,8 @@ const NON_KEY_TOKENS: &[&str] = &[
     "on_claim",
     "on_done",
     "on_park",
-    // `main`, the entry file's package (lang-v2 §3.2), and `as`, the contextual word of a
-    // plugin or std import's rename (§3.4, §16.2), which the lexer does not reserve.
+    // `main`, the entry file's package (lang-v2 §3.2), and `as`, the contextual word of an
+    // import's rename (§3.4, §16.2), which the lexer does not reserve.
     "main",
     "as",
     // The binary itself, `afkd`, which the prose names bare; it names nothing in the

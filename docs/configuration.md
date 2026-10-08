@@ -106,8 +106,12 @@ import "@afkd/trello"    an installed plugin (see Plugins)
 - Imports come before any other declaration. Each file lists its own: an import in one
   file does not make a package visible in its siblings.
 - Importing a package loads it, services included, even when no name from it is used.
-- Package imports have no aliasing: a package's name is its directory's. An import cycle
-  is an error naming the chain.
+- `as` renames any import, clash or not: with `import "clients/acme" as acme_client` the
+  file writes `acme_client.<name>`, and the path's last segment names nothing there. The
+  rename is that file's own, and the package's identity stays `acme.<name>` wherever afkd
+  shows it. An `as` equal to the default, `import "shared" as shared`, renames nothing and
+  warns.
+- An import cycle is an error naming the chain.
 - Every top-level name of a package is visible to every file of that package and to every
   file that imports it, as `package.name`. There is no private visibility.
 
@@ -137,9 +141,10 @@ file imports each std package it uses the way it imports a package or a plugin:
   name: its kinds are written bare, `service(daily)`.
 - `as` renames a std import: `import "core:fs" as std_fs` gives `std_fs.read_file` and
   `std_fs.Error`, and `import "core:webhook" as hook` gives `service(hook)`. A file that
-  imports two things with one name renames the std import, so a config package named `fs`
-  sits beside `import "core:fs" as std_fs`, and one named `claude` beside
-  `import "vendor:claude" as claude_agent`, whose agents are `agent(claude_agent)`.
+  imports two things with one name renames either one, so a config package named `fs`
+  sits beside `import "core:fs" as std_fs`, or comes in as `import "fs" as fs_pkg`; one
+  named `claude` sits beside `import "vendor:claude" as claude_agent`, whose agents are
+  `agent(claude_agent)`.
 - None of these names is reserved: without its import, `fs` is a name like any other, free
   for a package, a constant or a local.
 - The prelude — `sh`, `len`, `delete_key`, `has_key`, `contains`, `int`, `float` and
@@ -2427,16 +2432,20 @@ $ echo "#{count + 1} #{ratio}"
 
 A plugin is installed under the config directory's `plugins/` by its scoped name —
 `@afkd/trello`, `@examples/web_ui`, and `@local/inbox` for an unscoped install — and imported
-**per file** by that name. A file uses it under its **leaf**, the name's last segment:
+**per file** by that name. A file uses it under its **leaf**, the name's last segment, or
+under the name it imports it `as`:
 
 - `import "@scope/name"` makes the plugin's kinds, actions and withables available in that
   file, under its leaf name. Using a plugin a file does not import is an error with an
   import hint; importing one that is not installed is an error with an install hint.
 - A leaf is an identifier and never a reserved word (`afkd install` refuses otherwise).
   Several installed plugins may share a leaf; a file importing two of them renames all but one
-  with `as` — `import "@acme/trello" as acme_trello` — and `as` is allowed for that clash only.
-- In one file, a plugin's name may not equal an imported package. A std import of that
-  name takes the `as`: `import "core:git" as std_git` beside `import "@acme/git"`.
+  with `as` — `import "@acme/trello" as acme_trello`. `as` renames any plugin import, clash
+  or not: beside `import "@afkd/trello" as board` the file writes `service(board)` and
+  `board.move_to(…)`, and the leaf names nothing there.
+- In one file, a plugin's name may not equal an imported package's or a std import's.
+  Rename either import with `as`: `import "core:git" as std_git` or
+  `import "@acme/git" as acme_git`.
 
 | A plugin provides                 | Written as                           | Example                                |
 |-----------------------------------|--------------------------------------|----------------------------------------|
@@ -2815,7 +2824,7 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 |------|--------|
 | lexical | unknown escapes, unterminated strings, a backtick string on one line, a line indented less than its closing fence, invalid numbers and durations, a missing `;` between same-line statements, missing commas, a trailing comma missing on a multi-line list or present on a single-line one |
 | packages | a malformed import path (absolute, `..`, `.` or empty segments, a trailing `/`, empty, or into `plugins/`), an import of a directory that does not exist or holds no `.afkd` file, a package directory whose name is not a `lower_snake` identifier or is a reserved word, two loaded packages with one name, an import cycle, an import of `main` |
-| names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, shadowing, assigning a constant, a definition or a loop variable |
+| names | an undefined name, duplicates across a package's files, case-only duplicates, a name not in its case, a reserved word used as a name, two imports of a file binding one name, shadowing, assigning a constant, a definition or a loop variable |
 | types | every expression, argument, return and setting value; a member outside its enum, a `.member` with no enum expected, a string where an enum is expected; a condition that is not a `bool`; a `T?` used as a `T` before a `nil` check, `nil` where no `T?` is wanted, `x := nil`; `??` on a left side that is never `nil`, and `??` or `== nil` on a call that hands its failure back as a value; mixed lists and maps; untyped empty literals; interpolating what cannot be; a struct literal missing or inventing a field |
 | constants | a non-load-time expression, a cycle, a missing literal key of a constant map, in a constant or in code |
 | procs | a path missing its `return`, a value returned without `-> T`, a parameter with no type and no default, a required parameter after an optional one, recursion, an expression statement that is not a call or a send |
@@ -2824,14 +2833,15 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 | agents | a key invalid for the kind, `session per_claim` under a trigger that claims nothing, a reply field the kind lacks |
 | calls | unknown functions and named arguments, missing or repeated arguments, a named-only parameter passed positionally, `sh` with `detached=true` and a `timeout`, `daemon.start(self)`, `wait=true` on the running service, a `timeout` with nothing to wait on, a handle of the wrong type, a proc taking a `core.Run` called from `on_start()` or `on_stop()` |
 | scopes | a non-scope after `with`, a scope value anywhere else, assigning an outer local in a `parallel` branch, `return` or `break` in a branch, every slot of a service wrapped in the same sandbox or `env.vars` |
-| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, a missing required plugin config key, an uninstalled or unimported plugin, `as` without a leaf clash |
+| daemon and plugins | `daemon` outside `main` or repeated, `listen` without `password`, a missing required plugin config key, an uninstalled or unimported plugin |
 
 Warnings never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a trigger that claims nothing or on a lane of capacity 1, a `monthly` day
 above 28 or a `fifth_<weekday>`, an unresolved skill, `password none`, a sandboxed service whose
 `work_dir` is not bound, a config file for a plugin that is not
 installed or takes no config, an `sh` command a std function covers, code after
-`return`, `break` or `fail(…)` that never runs, and a call or send whose value is never used.
+`return`, `break` or `fail(…)` that never runs, a call or send whose value is never used, and
+an `as` that renames nothing.
 
 ---
 

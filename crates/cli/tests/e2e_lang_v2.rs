@@ -162,6 +162,54 @@ fn a_v2_package_tree_runs_procs_dollar_lines_sh_branches_and_env_vars() {
 }
 
 #[test]
+fn a_package_imported_under_as_runs_under_its_identity() {
+    // `import "tools" as kit` renames the package in `daemon.afkd` only: main's service
+    // calls `kit.say`, and every run directory and trace still names `tools.<name>`
+    // (§3.6). The relay marks the run once `tools.beat` has left its marker, so both
+    // services have run when the daemon drains.
+    let home = home_with_tree();
+    edit(home.path(), "daemon.afkd", |s| {
+        let s = s.replacen("import \"tools\"\n", "import \"tools\" as kit\n", 1);
+        format!(
+            "{s}\nrelay :: service(interval) {{\n  every 100ms\n\n  on_run(run: core.Run) {{\n    kit.say(\"main 日本 — relay ✓\")\n    seen := $ test -f {DONE}\n    if seen.ok {{\n      $ touch relay.marker\n    }}\n  }}\n}}\n"
+        )
+    });
+    let validate = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert_eq!(validate.status.code(), Some(0), "stderr=\n{stderr}");
+    assert_eq!(stderr, "", "the alias loads clean");
+
+    let out = run_observing(home.path(), "relay.marker");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr=\n{stderr}");
+    let runs = runs_root(home.path());
+    assert!(runs.join("tools.beat").is_dir());
+    assert!(runs.join("relay").is_dir());
+    assert!(!runs.join("kit.beat").exists());
+    let logs: String = run_logs(home.path(), "relay")
+        .iter()
+        .map(|log| std::fs::read_to_string(log).expect("read a run.log"))
+        .collect();
+    assert!(
+        logs.contains("say: main 日本 — relay ✓"),
+        "no `say:` line in the relay's run logs:\n{logs}"
+    );
+    // The call through the alias is traced under the proc's identity.
+    let traces: String = run_traces(home.path(), "relay")
+        .iter()
+        .map(|t| std::fs::read_to_string(t).expect("read a trace"))
+        .collect();
+    let labels: Vec<String> = traces
+        .lines()
+        .map(|l| serde_json::from_str::<serde_json::Value>(l).expect("a trace line is JSON"))
+        .filter(|e| e["ev"] == "opened" && e["kind"] == "workflow")
+        .filter_map(|e| e["label"].as_str().map(str::to_string))
+        .collect();
+    assert!(labels.iter().any(|l| l == "tools.say"), "{labels:?}");
+    assert!(!traces.contains("kit.say"), "{traces}");
+}
+
+#[test]
 fn validate_prints_every_v2_error_in_the_18_1_shape() {
     let home = home_with_tree();
     break_tree(home.path());

@@ -460,6 +460,64 @@ fn an_unused_call_value_warns_and_validate_still_passes() {
     assert_eq!(stderr, "", "a used value warns nothing:\n{checked}");
 }
 
+#[test]
+fn an_as_equal_to_the_default_name_warns_and_validate_and_fmt_pass() {
+    // §3.4, §18.3: `as` on any import, and one that names the import's default renames
+    // nothing: a warning at the `as` name, once per import, from name resolution, so
+    // validate passes and `afkd fmt` formats the file, keeping each `as`. (A plugin's is
+    // pinned beside these in the lang crate's names.rs, with a test plugin installed.)
+    let src = r#"import "shared" as shared
+import "core:fs" as fs
+import "core"; import "core:schedule"
+
+NOTE :: "上限 #{shared.QUOTA} — ✓"
+
+tidy :: service(manual) {
+  on_run(run: core.Run) {
+    _ = fs.make_dir("/srv/キャッシュ/#{run.id}")
+    $ echo #{NOTE}
+  }
+}
+"#;
+    let dir = dir_with_config(src);
+    write_sibling(dir.path(), "shared/quota.afkd", "QUOTA :: 3\n");
+    let (stdout, stderr, code) = validate(dir.path());
+    assert_eq!(
+        code,
+        Some(0),
+        "a warning never changes the exit code:\n{stderr}"
+    );
+    assert!(stdout.contains(": valid"), "{stdout}");
+    assert_eq!(
+        stderr,
+        "daemon.afkd:1:20: warning: \"as shared\" renames nothing: the import binds shared without it\n\
+         import \"shared\" as shared\n                   \
+         ^^^^^^\n  \
+         hint: drop `as shared`\n\
+         daemon.afkd:2:21: warning: \"as fs\" renames nothing: the import binds fs without it\n\
+         import \"core:fs\" as fs\n                    \
+         ^^\n  \
+         hint: drop `as fs`\n"
+    );
+
+    let entry = daemon_afkd(dir.path());
+    let out = run_subcommand_args(dir.path(), &["fmt", entry.to_str().expect("a UTF-8 path")]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "fmt formats a file that only warns:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let formatted = std::fs::read_to_string(&entry).expect("read the formatted file");
+    assert!(
+        formatted.starts_with(
+            "import \"core\"\nimport \"core:fs\" as fs\nimport \"core:schedule\"\nimport \"shared\" as shared\n\n"
+        ),
+        "the imports sort and keep their `as`:\n{formatted}"
+    );
+    assert_ne!(formatted, src, "fmt rewrote the file");
+}
+
 /// An agent `bot` on `model`, and a manual service sending to it.
 fn agent_on_model(model: &str) -> String {
     main(&format!(

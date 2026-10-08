@@ -4,8 +4,8 @@
 //!
 //! [`resolve`] runs over a loaded [`Program`] in four steps:
 //! 1. **File scopes.** Each file's imports bind names in that file only: a package
-//!    under its name, its path's last segment, a plugin under its leaf or `as` name, a
-//!    std package under its default or `as` name (§3.4, §16.2).
+//!    under its path's last segment or `as` name, a plugin under its leaf or `as` name,
+//!    a std package under its default or `as` name (§3.4, §16.2).
 //! 2. **Top-level tables.** Every package's declarations across its files, and every
 //!    file's declared names in their case (§2.4, [`naming`](crate::naming)).
 //! 3. **Evaluation.** Every constant, lazily and memoized, so a constant may read
@@ -78,7 +78,7 @@ use crate::ast::{
     ForStmt, Ident, Item, Member, ParallelBody, QName, SettingValue, Stmt, StmtKind, StrLit,
     StrPart, TypeKind,
 };
-use crate::collection::{self, Staged, StagedKey, StdBindings, StdType};
+use crate::collection::{self, Staged, StagedKey, StdBindings, StdPackage, StdType};
 use crate::consts::{Memo, Value};
 use crate::diag::{Diagnostic, Severity, Span};
 use crate::naming;
@@ -264,8 +264,9 @@ pub struct Declared<'p> {
 /// The names one file imports (§3.4, §16.2).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileScope {
-    /// The packages, each under its own name: package imports have no `as`.
-    pub packages: BTreeSet<String>,
+    /// The packages, by the name the file uses: the path's last segment, or the `as`
+    /// name, each to the package it names.
+    pub packages: BTreeMap<String, String>,
     /// The package names among them whose import loaded nothing, which the loader
     /// reported.
     pub unloaded: BTreeSet<String>,
@@ -310,6 +311,16 @@ pub(crate) struct Top<'p> {
     pub(crate) decl: &'p ast::Decl,
 }
 
+/// A package as a file imports it.
+struct PackageName<'p> {
+    /// The loaded package's name, the path's last segment.
+    pkg: &'p str,
+    /// The path as written.
+    path: &'p str,
+    /// The name as bound: the `as` name, or the path.
+    span: Span,
+}
+
 /// A plugin as a file imports it.
 struct PluginName<'p> {
     /// The install name.
@@ -323,8 +334,8 @@ struct PluginName<'p> {
 /// The names one file imports.
 #[derive(Default)]
 struct FileNames<'p> {
-    /// Each package name, and its import's path.
-    packages: HashMap<&'p str, Span>,
+    /// Each package, by the name the file uses.
+    packages: HashMap<&'p str, PackageName<'p>>,
     /// The package names among them whose import loaded nothing, which the loader
     /// reported.
     unloaded: HashSet<&'p str>,
@@ -332,6 +343,35 @@ struct FileNames<'p> {
     plugins: HashMap<&'p str, PluginName<'p>>,
     /// The std packages.
     std: StdBindings,
+}
+
+impl FileNames<'_> {
+    /// The path and bound name of the import that binds `name` by default, when the file
+    /// imports it under another name: `acme` beside `import "clients/acme" as
+    /// acme_client`, `kanban` beside `import "@test/kanban" as board`, `fs` beside
+    /// `import "core:fs" as std_fs`. Of two such imports, the earlier in the file.
+    fn renamed(&self, name: &str) -> Option<(&str, &str)> {
+        let package = self
+            .packages
+            .iter()
+            .filter(|(bound, p)| p.pkg == name && **bound != name)
+            .min_by_key(|(_, p)| p.span.start);
+        if let Some((bound, p)) = package {
+            return Some((p.path, bound));
+        }
+        self.renamed_plugin(name)
+            .or_else(|| self.std.imported_as(name))
+    }
+
+    /// The install and bound name of the plugin whose leaf is `name`, when the file
+    /// imports it under another name. Of two such plugins, the earlier in the file.
+    fn renamed_plugin(&self, name: &str) -> Option<(&str, &str)> {
+        self.plugins
+            .iter()
+            .filter(|(bound, p)| leaf(p.install) == name && **bound != name)
+            .min_by_key(|(_, p)| p.span.start)
+            .map(|(bound, p)| (p.install, *bound))
+    }
 }
 
 /// What a name resolves to, beyond locals (§3.5).
@@ -603,28 +643,60 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 continue;
             }
             paths.insert(path, import.path_span);
-            // A second path with the name of one bound already loaded nothing, which the
-            // loader reported; a reserved name is the loader's to report too.
-            let bound_loaded = names.packages.contains_key(name) && !names.unloaded.contains(name);
-            if bound_loaded || is_reserved_word(name) {
-                continue;
+            let (bound, span) = match &import.alias {
+                Some(alias) => {
+                    if is_reserved_word(&alias.name) {
+                        self.reserved(id, alias.span, &alias.name);
+                        continue;
+                    }
+                    if alias.name == name {
+                        self.push(id, renames_nothing(alias.span, name));
+                    }
+                    (alias.name.as_str(), alias.span)
+                }
+                // A reserved name is the loader's to report.
+                None if is_reserved_word(name) => continue,
+                None => (name, import.path_span),
+            };
+            if let Some(first) = names.packages.get(bound) {
+                // The loader reported an import that loaded nothing; one that loaded
+                // replaces a first that did not.
+                if !import.loaded {
+                    continue;
+                }
+                if !names.unloaded.contains(bound) {
+                    let note = format!("the first is here {}", self.at(id, first.span));
+                    let hint = format!(
+                        "import one of them under another name: {} or {}",
+                        package_rename(path),
+                        package_rename(first.path)
+                    );
+                    self.push(
+                        id,
+                        Diagnostic::error(
+                            span,
+                            format!("two packages imported in this file are both named {bound}"),
+                        )
+                        .note(note)
+                        .hint(hint),
+                    );
+                    continue;
+                }
             }
             if import.loaded {
-                names.unloaded.remove(name);
+                names.unloaded.remove(bound);
             } else {
-                names.unloaded.insert(name);
+                names.unloaded.insert(bound);
             }
-            names.packages.insert(name, import.path_span);
+            let package = PackageName {
+                pkg: name,
+                path,
+                span,
+            };
+            names.packages.insert(bound, package);
         }
 
         let installed = self.opts.installed;
-        let mut leaves: HashMap<&str, BTreeSet<&str>> = HashMap::new();
-        for import in &file.imports.plugins {
-            leaves
-                .entry(leaf(&import.name))
-                .or_default()
-                .insert(&import.name);
-        }
         let mut seen: HashMap<&str, Span> = HashMap::new();
         for import in &file.imports.plugins {
             let install = import.name.as_str();
@@ -645,21 +717,12 @@ impl<'p, 'o> Resolver<'p, 'o> {
             let leaf = leaf(install);
             let (used, used_span) = match &import.alias {
                 Some(alias) => {
-                    if leaves[leaf].len() < 2 {
-                        self.push(
-                            id,
-                            Diagnostic::error(
-                                alias.span,
-                                format!(
-                                    "\"as\" is only for a leaf clash: no other plugin imported in this file has the leaf {leaf}"
-                                ),
-                            )
-                            .hint(format!("drop \"as {}\" and use it as {leaf}", alias.name)),
-                        );
-                    }
                     if is_reserved_word(&alias.name) {
                         self.reserved(id, alias.span, &alias.name);
                         continue;
+                    }
+                    if alias.name == leaf {
+                        self.push(id, renames_nothing(alias.span, leaf));
                     }
                     (alias.name.as_str(), alias.span)
                 }
@@ -671,8 +734,18 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     (leaf, import.path_span)
                 }
             };
-            if let Some(&package) = names.packages.get(used) {
-                let note = format!("the package import is here {}", self.at(id, package));
+            let index = installed.iter().position(|p| p.name == install);
+            if let Some(package) = names.packages.get(used) {
+                // A conf pack whose package is the imported one's name was not loaded,
+                // which the loader reported (§3.3): no `as` makes room for it.
+                if index.is_some_and(|i| installed[i].shape == PluginShape::ConfPack)
+                    && !self.program.packages.values().any(|p| {
+                        matches!(&p.origin, PackageOrigin::ConfPack { plugin } if plugin == install)
+                    })
+                {
+                    continue;
+                }
+                let note = format!("the package import is here {}", self.at(id, package.span));
                 self.push(
                     id,
                     Diagnostic::error(
@@ -681,8 +754,9 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     )
                     .note(note)
                     .hint(format!(
-                        "import it under another name: import \"{install}\" as {}",
-                        alias_for(install)
+                        "import one of them under another name: {} or {}",
+                        plugin_rename(install),
+                        package_rename(package.path)
                     )),
                 );
                 continue;
@@ -703,7 +777,6 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 );
                 continue;
             }
-            let index = installed.iter().position(|p| p.name == install);
             names.plugins.insert(
                 used,
                 PluginName {
@@ -764,16 +837,21 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 self.reserved(id, span, name);
                 continue;
             }
-            let other = if let Some(&at) = names.packages.get(name) {
-                Some(("package", at))
+            if import.alias.is_some() && package.binds == Some(name) {
+                self.push(id, renames_nothing(span, name));
+            }
+            // The other import, with its own rename.
+            let other = if let Some(other) = names.packages.get(name) {
+                Some(("package", other.span, package_rename(other.path)))
             } else if let Some(plugin) = names.plugins.get(name) {
-                Some(("plugin", plugin.span))
+                Some(("plugin", plugin.span, plugin_rename(plugin.install)))
             } else {
-                names.std.span_of(name).map(|at| ("std package", at))
+                let at = names.std.span_of(name);
+                at.zip(names.std.bound(name))
+                    .map(|(at, other)| ("std package", at, std_rename(other)))
             };
-            if let Some((what, at)) = other {
+            if let Some((what, at, rename)) = other {
                 let note = format!("the {what} import is here {}", self.at(id, at));
-                let alias = collection::alias_for(package);
                 self.push(
                     id,
                     Diagnostic::error(
@@ -782,8 +860,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
                     )
                     .note(note)
                     .hint(format!(
-                        "import it under another name: import \"{}\" as {alias}",
-                        package.path
+                        "import one of them under another name: {} or {rename}",
+                        std_rename(package)
                     )),
                 );
                 continue;
@@ -819,15 +897,17 @@ impl<'p, 'o> Resolver<'p, 'o> {
                 let mut clashes: Vec<(String, Span, String)> = names
                     .packages
                     .iter()
-                    .map(|(name, span)| {
-                        let hint = "rename the declaration; a package import cannot be renamed";
-                        (name.to_string(), *span, hint.to_string())
+                    .map(|(name, p)| {
+                        let hint = format!(
+                            "rename the declaration, or import the package under another name: {}",
+                            package_rename(p.path)
+                        );
+                        (name.to_string(), p.span, hint)
                     })
                     .chain(names.plugins.iter().map(|(name, p)| {
                         let hint = format!(
-                            "rename the declaration, or import the plugin under another name: import \"{}\" as {}",
-                            p.install,
-                            alias_for(p.install)
+                            "rename the declaration, or import the plugin under another name: {}",
+                            plugin_rename(p.install)
                         );
                         (name.to_string(), p.span, hint)
                     }))
@@ -835,9 +915,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
                         let package = names.std.bound(name)?;
                         let span = names.std.span_of(name)?;
                         let hint = format!(
-                            "rename the declaration, or import the std package under another name: import \"{}\" as {}",
-                            package.path,
-                            collection::alias_for(package)
+                            "rename the declaration, or import the std package under another name: {}",
+                            std_rename(package)
                         );
                         Some((name.to_string(), span, hint))
                     }))
@@ -925,8 +1004,8 @@ impl<'p, 'o> Resolver<'p, 'o> {
             });
         }
         let names = &self.names[&file];
-        if names.packages.contains_key(name) {
-            return Some(match self.program.packages.get_key_value(name) {
+        if let Some(package) = names.packages.get(name) {
+            return Some(match self.program.packages.get_key_value(package.pkg) {
                 _ if names.unloaded.contains(name) => Target::Unknown,
                 Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
                 _ => Target::Unknown,
@@ -1032,8 +1111,8 @@ impl<'p> Resolved<'p> {
             });
         }
         let scope = self.files.get(&file)?;
-        if scope.packages.contains(name) {
-            return Some(match program.packages.get_key_value(name) {
+        if let Some(package) = scope.packages.get(name) {
+            return Some(match program.packages.get_key_value(package) {
                 _ if scope.unloaded.contains(name) => Target::Unknown,
                 Some((pkg, _)) if pkg != MAIN => Target::Package(pkg),
                 _ => Target::Unknown,
@@ -1152,6 +1231,13 @@ impl<'p> Resolver<'p, '_> {
         }
         let mut diag = Diagnostic::error(span, format!("unknown name \"{name}\""));
         let pkg = self.file_pkg[&file];
+        if let Some((path, bound)) = names.renamed(name) {
+            let read = member.map_or(bound.to_string(), |m| format!("{bound}.{m}"));
+            diag = diag.hint(format!(
+                "this file imports \"{path}\" as {bound}: write {read}"
+            ));
+            return self.push(file, diag);
+        }
         let installed_imports: HashSet<&str> = names.plugins.values().map(|p| p.install).collect();
         let installs: Vec<&str> = self
             .opts
@@ -1173,11 +1259,6 @@ impl<'p> Resolver<'p, '_> {
                 let path = package.path.as_deref().unwrap_or(name);
                 format!("package {name} is not imported in this file: add import \"{path}\"")
             });
-        } else if let Some((path, bound)) = names.std.imported_as(name) {
-            let read = member.map_or(bound.to_string(), |m| format!("{bound}.{m}"));
-            diag = diag.hint(format!(
-                "this file imports \"{path}\" as {bound}: write {read}"
-            ));
         } else if let Some(hint) = member.and_then(|m| std_member_hint(m, &names.std)) {
             diag = diag.hint(hint);
         } else if let Some(hint) = habit_hint(name) {
@@ -2428,8 +2509,8 @@ impl<'p> Resolver<'p, '_> {
             return Some(format!("the top-level {name} is here {at}"));
         }
         let names = &self.names[&w.file];
-        if let Some(&span) = names.packages.get(name) {
-            let at = self.at(w.file, span);
+        if let Some(package) = names.packages.get(name) {
+            let at = self.at(w.file, package.span);
             return Some(format!("the imported package {name} is here {at}"));
         }
         if let Some(plugin) = names.plugins.get(name) {
@@ -2511,10 +2592,14 @@ impl<'p> Resolver<'p, '_> {
             .map(|(name, _)| *name)
             .collect();
         providers.sort_unstable();
-        let candidates: Vec<&str> = compiled.iter().copied().chain(providers).collect();
+        let candidates: Vec<&str> = compiled.iter().chain(&providers).copied().collect();
+        let renamed = names
+            .renamed_plugin(first)
+            .filter(|(_, bound)| providers.contains(bound))
+            .or_else(|| names.std.renamed_kind(first));
         if !is_compiled && !installs.is_empty() {
             diag = diag.hint(import_hint(first, &installs));
-        } else if let Some((path, bound)) = names.std.renamed_kind(first) {
+        } else if let Some((path, bound)) = renamed {
             diag = diag.hint(format!(
                 "this file imports \"{path}\" as {bound}: write {what}({bound})"
             ));
@@ -2555,7 +2640,11 @@ impl<'p> Resolver<'p, '_> {
             .iter()
             .map(|(&id, names)| {
                 let scope = FileScope {
-                    packages: names.packages.keys().map(|n| n.to_string()).collect(),
+                    packages: names
+                        .packages
+                        .iter()
+                        .map(|(name, p)| (name.to_string(), p.pkg.to_string()))
+                        .collect(),
                     unloaded: names.unloaded.iter().map(|n| n.to_string()).collect(),
                     std: names.std.clone(),
                     plugins: names
@@ -2677,6 +2766,37 @@ fn alias_for(install: &str) -> String {
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
         .collect()
+}
+
+/// The package import of `path` under another name than its last segment:
+/// `import "clients/acme" as acme_pkg`.
+fn package_rename(path: &str) -> String {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    format!("import \"{path}\" as {name}_pkg")
+}
+
+/// The plugin import of `install` under [`alias_for`]'s name.
+fn plugin_rename(install: &str) -> String {
+    format!("import \"{install}\" as {}", alias_for(install))
+}
+
+/// The std import of `package` under [`collection::alias_for`]'s name.
+fn std_rename(package: &StdPackage) -> String {
+    format!(
+        "import \"{}\" as {}",
+        package.path,
+        collection::alias_for(package)
+    )
+}
+
+/// The warning for an `as` name at `span` that is `name`, the name its import binds
+/// without it (§18.3).
+fn renames_nothing(span: Span, name: &str) -> Diagnostic {
+    Diagnostic::warning(
+        span,
+        format!("\"as {name}\" renames nothing: the import binds {name} without it"),
+    )
+    .hint(format!("drop `as {name}`"))
 }
 
 /// Where a did-you-mean candidate for an unknown name comes from, which its hint says.

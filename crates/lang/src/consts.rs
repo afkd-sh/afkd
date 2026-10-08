@@ -903,6 +903,15 @@ impl<'p> Resolver<'p, '_> {
                     return None;
                 }
                 Some(Target::Unknown) => return None,
+                // As the code walk reports it, with the member read off it.
+                None if !cx.local && name != "run" => {
+                    let called = match member {
+                        Member::Name(called) => Some(called.name.as_str()),
+                        _ => None,
+                    };
+                    self.undefined(cx.file, root.span, name, called, &[]);
+                    return None;
+                }
                 Some(Target::Decl {
                     decl:
                         decl @ ast::Decl {

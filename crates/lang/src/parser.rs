@@ -804,8 +804,7 @@ impl<'s> Parser<'s> {
         }
     }
 
-    /// `import "name"`, `import "core:fs" [as alias]` or `import "@scope/name" [as alias]`
-    /// (§3.4).
+    /// `import "path" [as alias]`: a package, `core:fs` or `@scope/name` (§3.4).
     fn import(&mut self) -> PResult<Import> {
         let start = self.bump().span.start;
         if !matches!(self.peek_kind(), TokenKind::Str(_)) {
@@ -837,15 +836,8 @@ impl<'s> Parser<'s> {
             ImportKind::Package
         };
         let alias = if matches!(self.peek_kind(), TokenKind::Ident(word) if word == "as") {
-            let as_span = self.bump().span;
-            let alias = self.ident("the name to import it as")?;
-            if kind == ImportKind::Package {
-                self.diags.push(
-                    Diagnostic::error(Span::new(as_span.start, alias.span.end), "a package import cannot be renamed")
-                        .hint("a package's name is its directory's; `as` renames a plugin or std import, `import \"core:fs\" as std_fs`"),
-                );
-            }
-            Some(alias)
+            self.bump();
+            Some(self.ident("the name to import it as")?)
         } else {
             None
         };

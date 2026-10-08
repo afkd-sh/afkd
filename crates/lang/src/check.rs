@@ -785,7 +785,7 @@ impl<'a> Checker<'a> {
             }
         }
         if let Some(scope) = resolved.files.get(&sc.file) {
-            let imported = scope.packages.iter().chain(scope.plugins.keys());
+            let imported = scope.packages.keys().chain(scope.plugins.keys());
             candidates.extend(imported.map(|n| (n.as_str(), Origin::Visible)));
             candidates.extend(
                 scope
@@ -1489,7 +1489,7 @@ impl<'a> Checker<'a> {
             return Type::Unknown;
         };
         if let [first, ty] = name.segments.as_slice() {
-            if scope.packages.contains(&first.name) {
+            if scope.packages.contains_key(&first.name) {
                 return Type::Unknown;
             }
             if let Some(p) = scope.plugins.get(&first.name) {
@@ -2923,7 +2923,7 @@ impl<'a> Checker<'a> {
                 scope
                     .packages
                     .iter()
-                    .map(|pkg| (pkg.as_str(), format!("{pkg}."))),
+                    .map(|(bound, pkg)| (pkg.as_str(), format!("{bound}."))),
             );
         }
         let mut found = Vec::new();

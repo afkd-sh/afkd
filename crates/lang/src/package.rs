@@ -207,7 +207,7 @@ pub struct LoadedFile {
 /// visible in that file only.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FileImports {
-    /// `import "path"`, in source order.
+    /// `import "path" [as alias]`, in source order.
     pub packages: Vec<PackageImport>,
     /// `import "@scope/name" [as alias]`, in source order.
     pub plugins: Vec<PluginImport>,
@@ -225,6 +225,7 @@ impl FileImports {
                 ImportKind::Package => imports.packages.push(PackageImport {
                     name: leaf(&import.path).to_string(),
                     path: import.path.clone(),
+                    alias: import.alias.clone(),
                     path_span: import.path_span,
                     span: import.span,
                     loaded: !import.path.is_empty() && !refused.contains(&(id, import.span)),
@@ -249,7 +250,7 @@ impl FileImports {
     }
 }
 
-/// `import "path"`.
+/// `import "path" [as alias]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageImport {
     /// The package's name, the path's last segment; empty when the path is, which the
@@ -257,6 +258,8 @@ pub struct PackageImport {
     pub name: String,
     /// The path as written, from the config root.
     pub path: String,
+    /// The `as` name.
+    pub alias: Option<ast::Ident>,
     /// The path string's span, quotes included.
     pub path_span: Span,
     /// The `import` line.

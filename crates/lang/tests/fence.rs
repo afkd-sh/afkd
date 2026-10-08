@@ -168,7 +168,8 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
     assert!(found.is_empty(), "{}", rendered(&found));
 
     let decl = "git :: proc(repo: string) {\n  $ git -C #{repo} fetch\n}\n\n\
-                env := 1\ncodex := 2\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n";
+                env := 1\ncodex := 2\nimport \"@acme/fs\"\nimport \"core:webhook\" as hook\n\
+                import \"shared\" as time\n";
     let imports = frame_imports(decl);
     for kept in [
         "\"core\"",
@@ -183,6 +184,7 @@ fn a_partial_block_s_frame_brings_the_std_imports_it_does_not_clash_with() {
         "core:env",
         "core:fs\"",
         "core:webhook",
+        "core:time",
         "vendor:codex",
     ] {
         assert!(!imports.contains(dropped), "{dropped} in {imports}");

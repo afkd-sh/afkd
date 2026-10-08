@@ -386,7 +386,7 @@ fn imports_sort_packages_then_plugins_then_one_blank() {
 
 import "@acme/kanban" as kanban
 // shared helpers: git and the toolchain
-import "shared"
+import "shared" as common
 import "@acme/chat"
 import "lib" // vendored
 RELEASE :: "v1.2.0"
@@ -395,7 +395,7 @@ RELEASE :: "v1.2.0"
 
 import "lib" // vendored
 // shared helpers: git and the toolchain
-import "shared"
+import "shared" as common
 import "@acme/chat"
 import "@acme/kanban" as kanban
 

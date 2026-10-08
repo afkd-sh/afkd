@@ -7,8 +7,8 @@
 //! - **Constants are `UPPER_SNAKE`:** `REPO`, `GIT_WRITES`.
 //! - **Everything else declared is `lower_snake`:** procs, definitions (local ones
 //!   too), schema instances, parameters, locals, loop variables, struct and schema
-//!   fields, enum members and plugin `as` names. A package's name is its directory's, which the loader checks with
-//!   [`is_package_name`].
+//!   fields, enum members and every import's `as` name. A package's name is its
+//!   directory's, which the loader checks with [`is_package_name`].
 //!
 //! A [`Case`] is the fixed point of its own converter: a name fits it exactly when
 //! [`Case::spell`] leaves it as it is, so the hint an error gives always passes the check.
@@ -114,6 +114,9 @@ pub fn check(file: &File) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     for import in &file.imports {
         match (import.kind, &import.alias) {
+            (ImportKind::Package, Some(alias)) => {
+                misnamed(&mut diags, alias, "package name", Case::Lower);
+            }
             (ImportKind::Plugin, Some(alias)) => {
                 misnamed(&mut diags, alias, "plugin name", Case::Lower);
             }

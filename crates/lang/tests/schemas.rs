@@ -6,8 +6,8 @@
 //!
 //! The rest of those §18.2 rows is reported before the checker runs, and pinned where
 //! it is: a missing kind by the parser (`syntax_errors.rs`); an unknown compiled-in kind,
-//! a plugin not imported in the file, `as` without a leaf clash, and a plugin name equal
-//! to an imported package or a std namespace by the resolver (`names.rs`); reply fields
+//! a plugin not imported in the file, and a plugin name equal to an imported package or a
+//! std namespace by the resolver (`names.rs`); reply fields
 //! a kind lacks by the type checker (`types.rs`); `daemon` outside main or repeated, a
 //! plugin that is not installed, and the §18.3 warning for a package the scan found but
 //! nothing imports by the loader (`packages.rs`).

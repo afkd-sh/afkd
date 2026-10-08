@@ -7,7 +7,7 @@ mod support;
 use std::path::Path;
 
 use afkd_lang::{resolve, ImportedPlugin, PluginShape};
-use support::{assert_check, config_dir, env_of, load_dir, provider, with_env};
+use support::{assert_check, assert_typecheck, config_dir, env_of, load_dir, provider, with_env};
 
 /// The main file of a tree whose package `apps` holds the files under test.
 const MAIN: (&str, &str) = ("daemon.afkd", "\nimport \"apps\"\n");
@@ -37,7 +37,7 @@ fn the_selfdev_fixture_resolves_clean() {
     assert_eq!(identity("shared", "develop"), "shared.develop");
     let selfdev = program.packages["selfdev"].files[0].id;
     let scope = &resolved.files[&selfdev];
-    assert_eq!(scope.packages.iter().collect::<Vec<_>>(), ["shared"]);
+    assert_eq!(scope.packages.keys().collect::<Vec<_>>(), ["shared"]);
     assert_eq!(
         scope.plugins["kanban"],
         ImportedPlugin {
@@ -208,9 +208,26 @@ apps/procs.afkd:13:21: error: unknown name "palin"
 #[test]
 fn import_clashes_point_at_the_name_as_bound() {
     // With `as`, the caret is on the alias, the name the file binds; without, on the path.
+    // A package import's clash, like any other's, is fixed by renaming either side.
     let dir = config_dir(&[
         MAIN,
         ("shared/queues.afkd", "\n"),
+        ("tools/tools.afkd", "\n"),
+        (
+            "apps/aliased.afkd",
+            r#"
+import "shared" as relay
+
+relay :: queue
+"#,
+        ),
+        (
+            "apps/both.afkd",
+            r#"
+import "shared" as util
+import "tools" as util
+"#,
+        ),
         (
             "apps/aliases.afkd",
             r#"
@@ -243,7 +260,12 @@ gate :: proc() {
         dir.path(),
         &installed,
         &[],
-        r##"apps/aliases.afkd:2:26: error: "board" is both a top-level name of package apps and a name imported in this file
+        r##"apps/aliased.afkd:2:20: error: "relay" is both a top-level name of package apps and a name imported in this file
+import "shared" as relay
+                   ^^^^^
+  note: the declaration is here (apps/aliased.afkd:4)
+  hint: rename the declaration, or import the package under another name: import "shared" as shared_pkg
+apps/aliases.afkd:2:26: error: "board" is both a top-level name of package apps and a name imported in this file
 import "@test/kanban" as board
                          ^^^^^
   note: the declaration is here (apps/aliases.afkd:5)
@@ -253,11 +275,16 @@ import "@acme/kanban" as board
                          ^^^^^
   note: the first is here (apps/aliases.afkd:2)
   hint: rename all but one with as, as in import "@acme/kanban" as acme_kanban
+apps/both.afkd:3:19: error: two packages imported in this file are both named util
+import "tools" as util
+                  ^^^^
+  note: the first is here (apps/both.afkd:2)
+  hint: import one of them under another name: import "tools" as tools_pkg or import "shared" as shared_pkg
 apps/package.afkd:2:8: error: "shared" is both a top-level name of package apps and a name imported in this file
 import "shared"
        ^^^^^^^^
   note: the declaration is here (apps/package.afkd:4)
-  hint: rename the declaration; a package import cannot be renamed
+  hint: rename the declaration, or import the package under another name: import "shared" as shared_pkg
 apps/package.afkd:8:12: error: "key" is already declared
   for key, key in REPOS {
            ^^^
@@ -309,13 +336,14 @@ apps/hooks.afkd:7:42: error: package shared has no name "REPO"
 fn a_package_path_binds_its_last_segment() {
     // `import "clients/acme"` binds `acme`. Of two paths with one name, the one that
     // loaded binds it; one the loader refused binds nothing, and is not "imported twice".
+    // `as` does not let the second load: the two identities would collide (§3.3).
     let dir = config_dir(&[
         (
             "daemon.afkd",
             r#"import "clients/acme"
 import "x/util"
 import "a/util"
-import "b/util"
+import "b/util" as b_util
 import "clients/acme"
 
 LIMIT :: acme.QUOTA + util.MAX
@@ -353,7 +381,7 @@ import "x/util"
   hint: create the directory, or import one the note lists
   note: the config root has no package directories
 daemon.afkd:4:8: error: two packages named "util": a/util/ and b/util/
-import "b/util"
+import "b/util" as b_util
        ^^^^^^^^
   note: a/util/ is loaded first (daemon.afkd:3)
   hint: identities are package.name, so no two loaded packages may share a name: rename one directory
@@ -375,6 +403,260 @@ QUOTA_TOO :: acme.QUOTA
     assert_eq!(
         limit.value.as_ref().map(ToString::to_string),
         Some("5".into())
+    );
+}
+
+#[test]
+fn a_package_imported_with_as_binds_only_its_as_name() {
+    // `as` renames a package import in its file only: there `acme` names nothing, and a
+    // sibling file importing it without `as` reaches it as `acme`. The identity stays
+    // `acme.QUOTA` (§3.6), its types and enum members read through the `as` name, and a
+    // renamed import that failed reports nothing more.
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r#"import "clients/acme" as acme_client
+import "missing" as gone
+
+LIMIT :: acme_client.QUOTA + 1
+OTHER :: acme.QUOTA
+GONE  :: gone.Y
+
+charge :: proc(tier: acme_client.Tier) -> acme_client.Invoice {
+  return acme_client.Invoice{ amount: LIMIT, note: "請求 — #{tier}" }
+}
+
+bill :: proc() -> acme_client.Invoice {
+  tier := .gold
+  $ echo #{acme.QUOTA}
+  return charge(tier)
+}
+"#,
+        ),
+        (
+            "other.afkd",
+            "import \"clients/acme\"\n\nQUOTA_TOO :: acme.QUOTA\n",
+        ),
+        (
+            "clients/acme/請求.afkd",
+            r#"QUOTA :: 3
+
+Tier :: enum { silver, gold }
+
+Invoice :: struct { amount: int, note: string }
+"#,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"daemon.afkd:2:8: error: no package directory "missing" under the config root
+import "missing" as gone
+       ^^^^^^^^^
+  hint: create the directory, or import one the note lists
+  note: the config root has no package directories
+daemon.afkd:5:10: error: unknown name "acme"
+OTHER :: acme.QUOTA
+         ^^^^
+  hint: this file imports "clients/acme" as acme_client: write acme_client.QUOTA
+daemon.afkd:14:12: error: unknown name "acme"
+  $ echo #{acme.QUOTA}
+           ^^^^
+  hint: this file imports "clients/acme" as acme_client: write acme_client.QUOTA
+daemon.afkd:13:11: error: cannot tell which enum .gold belongs to
+  tier := .gold
+          ^^^^^
+  hint: write it in full: acme_client.Tier.gold
+"##,
+    );
+    let program = load_dir(dir.path(), &[]);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&[], &env));
+    let value = |name: &str| {
+        let declared = &resolved.packages["main"].names[name];
+        declared.value.as_ref().map(ToString::to_string)
+    };
+    assert_eq!(value("LIMIT"), Some("4".into()));
+    assert_eq!(value("QUOTA_TOO"), Some("3".into()));
+    assert_eq!(
+        resolved.packages["acme"].names["QUOTA"].identity,
+        "acme.QUOTA"
+    );
+    let main = &program.packages["main"].files;
+    let scope = |path: &str| {
+        let file = main.iter().find(|f| f.path.ends_with(path)).unwrap();
+        resolved.files[&file.id].packages.clone()
+    };
+    assert_eq!(
+        scope("daemon.afkd").into_iter().collect::<Vec<_>>(),
+        [
+            ("acme_client".to_string(), "acme".to_string()),
+            ("gone".to_string(), "missing".to_string()),
+        ]
+    );
+    assert_eq!(
+        scope("other.afkd").into_iter().collect::<Vec<_>>(),
+        [("acme".to_string(), "acme".to_string())]
+    );
+}
+
+#[test]
+fn a_plugin_imported_with_as_needs_no_clash() {
+    // `as` on a plugin import is a rename, clash or not: `board` names the plugin in its
+    // kind, its handle type and its actions, and its leaf names nothing in that file.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/develop.afkd",
+            r#"import "core"
+import "@test/kanban" as board
+
+develop :: service(board) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from "Up for Grabs — 募集中"
+  on_run(run: core.Run, card: board.Card) {
+    _ = board.move_to(card, "Review — レビュー", at=.top)
+  }
+}
+
+review :: service(kanban) {
+  on_run(run: core.Run, card: board.Card) {
+    _ = kanban.move_to(card, "Done", at=.bottom)
+  }
+}
+"#,
+        ),
+    ]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r##"apps/develop.afkd:14:19: error: unknown service kind "kanban"
+review :: service(kanban) {
+                  ^^^^^^
+  hint: this file imports "@test/kanban" as board: write service(board)
+apps/develop.afkd:16:9: error: unknown name "kanban"
+    _ = kanban.move_to(card, "Done", at=.bottom)
+        ^^^^^^
+  hint: this file imports "@test/kanban" as board: write board.move_to
+"##,
+    );
+    let program = load_dir(dir.path(), &installed);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&installed, &env));
+    let file = program.packages["apps"].files[0].id;
+    assert_eq!(
+        resolved.files[&file].plugins.keys().collect::<Vec<_>>(),
+        ["board"]
+    );
+    assert_eq!(
+        resolved.files[&file].plugins["board"].install,
+        "@test/kanban"
+    );
+}
+
+#[test]
+fn two_renamed_plugins_sharing_a_leaf_hint_the_earlier_import() {
+    // Both kanban plugins are imported under other names, so a read of `kanban` could
+    // hint either: it names the earlier import, whatever order the file's names are kept
+    // in. Resolved a few times over, so a hint that followed that order would differ.
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/develop.afkd",
+            r#"import "core"
+import "@test/kanban" as board
+import "@acme/kanban" as acme_board
+
+DONE :: kanban.done_list
+
+review :: service(kanban) {
+  on_run(run: core.Run, card: board.Card) {
+    _ = kanban.move_to(card, "Done — 完了", at=.bottom)
+  }
+}
+"#,
+        ),
+    ]);
+    let installed = [
+        provider(dir.path(), "@test/kanban"),
+        provider(dir.path(), "@acme/kanban"),
+    ];
+    for _ in 0..8 {
+        assert_typecheck(
+            dir.path(),
+            &installed,
+            &[],
+            r##"apps/develop.afkd:5:9: error: unknown name "kanban"
+DONE :: kanban.done_list
+        ^^^^^^
+  hint: this file imports "@test/kanban" as board: write board.done_list
+apps/develop.afkd:7:19: error: unknown service kind "kanban"
+review :: service(kanban) {
+                  ^^^^^^
+  hint: this file imports "@test/kanban" as board: write service(board)
+apps/develop.afkd:9:9: error: unknown name "kanban"
+    _ = kanban.move_to(card, "Done — 完了", at=.bottom)
+        ^^^^^^
+  hint: this file imports "@test/kanban" as board: write board.move_to
+"##,
+        );
+    }
+}
+
+#[test]
+fn an_as_equal_to_the_default_name_warns_once_at_the_as_name() {
+    // An `as` that names the import's default renames nothing: one warning each, at the
+    // `as` name, and the import binds as it would without it.
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r#"import "shared" as shared
+import "@test/kanban" as kanban
+import "core:fs" as fs
+
+LIMIT :: shared.QUOTA
+
+tidy :: proc(card: kanban.Card) {
+  _ = fs.make_dir("/srv/キャッシュ/#{card.id}")
+}
+"#,
+        ),
+        ("shared/q.afkd", "QUOTA :: 3\n"),
+    ]);
+    let installed = [provider(dir.path(), "@test/kanban")];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r##"daemon.afkd:1:20: warning: "as shared" renames nothing: the import binds shared without it
+import "shared" as shared
+                   ^^^^^^
+  hint: drop `as shared`
+daemon.afkd:2:26: warning: "as kanban" renames nothing: the import binds kanban without it
+import "@test/kanban" as kanban
+                         ^^^^^^
+  hint: drop `as kanban`
+daemon.afkd:3:21: warning: "as fs" renames nothing: the import binds fs without it
+import "core:fs" as fs
+                    ^^
+  hint: drop `as fs`
+"##,
+    );
+    let program = load_dir(dir.path(), &installed);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&installed, &env));
+    assert!(!resolved.has_errors());
+    assert_eq!(
+        resolved.packages["main"].names["LIMIT"]
+            .value
+            .as_ref()
+            .map(ToString::to_string),
+        Some("3".into())
     );
 }
 
@@ -570,10 +852,6 @@ daemon.afkd:6:1: error: expected a declaration, found `if`
 if :: 3
 ^^
   hint: `if` is a reserved word; pick another name
-daemon.afkd:3:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
-import "@test/kanban" as sh
-                         ^^
-  hint: drop "as sh" and use it as kanban
 daemon.afkd:3:26: error: "sh" is a reserved word and cannot be a name
 import "@test/kanban" as sh
                          ^^
@@ -888,15 +1166,11 @@ review :: service(acme_kanban.pr) {
         dir.path(),
         &installed,
         &[],
-        r#"daemon.afkd:4:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
-import "@test/kanban" as k2
-                         ^^
-  hint: drop "as k2" and use it as kanban
-daemon.afkd:5:8: error: plugin name "shared" is also a package imported in this file
+        r#"daemon.afkd:5:8: error: plugin name "shared" is also a package imported in this file
 import "@test/shared"
        ^^^^^^^^^^^^^^
   note: the package import is here (daemon.afkd:3)
-  hint: import it under another name: import "@test/shared" as test_shared
+  hint: import one of them under another name: import "@test/shared" as test_shared or import "shared" as shared_pkg
 daemon.afkd:7:8: error: "@test/kanban" is imported twice in this file
 import "@test/kanban"
        ^^^^^^^^^^^^^^

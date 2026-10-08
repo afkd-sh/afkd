@@ -376,8 +376,13 @@ directory; delete this line`. Every file ends in `.afkd`, and a `#!` line may op
   package loads it, services included. Nothing else is read: a directory nothing imports
   never affects a load. Within a directory read, names starting with `.` are skipped and
   symlinks are followed. Two loaded packages may not share a name (`a/util/` and
-  `b/util/`), since identities are `pkg.name`. `main` cannot be imported, cycles are an
-  error, and package imports have no aliasing.
+  `b/util/`), since identities are `pkg.name`. `main` cannot be imported, and cycles are
+  an error.
+- `as` renames any import, package, plugin or std, clash or not:
+  `import "clients/acme" as acme_client` reaches `acme_client.<name>`, and the path's last
+  segment names nothing in that file. The rename is the file's own; identities stay
+  `acme.<name>`. An `as` equal to the default, `import "shared" as shared`, renames
+  nothing and warns.
 - A package's top-level names are visible to every file of it and, as `pkg.name`, to
   every file importing it. There is no private visibility.
 
@@ -1862,9 +1867,11 @@ withables available in that file under its **leaf**, the name's last segment.
 Using a plugin the file does not import is an error with an import hint; importing one
 that is not installed is an error with an install hint. A leaf is an identifier and never
 a reserved word. A file importing two plugins that share a leaf renames all but one with
-`as` — `import "@acme/trello" as acme_trello` — which is allowed for that clash only, and
-a plugin's name may not equal a package the file imports. A std import the file also makes
-under that name takes the `as`: `import "core:git" as std_git` beside `@acme/git`.
+`as` — `import "@acme/trello" as acme_trello` — and any plugin import may take `as`, clash
+or not: beside `import "@afkd/trello" as board`, the file writes `service(board)` and
+`board.move_to(…)`. A plugin's name may not equal a package or std import the file makes
+under that name; either import may be renamed with `as`: `import "core:git" as std_git`
+or `import "@acme/git" as acme_git`.
 
 | Provides              | Written as                     | Example                      |
 |-----------------------|--------------------------------|------------------------------|
@@ -2133,15 +2140,15 @@ selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
 - **agents, scopes, daemon and plugins**: a key invalid for the kind, `session per_claim`
   under a trigger that claims nothing, a non-scope after `with`, every slot wrapped in
   one sandbox, a `daemon` block outside `main`, `listen` without `password`, a plugin not
-  installed or not imported, `as` without a leaf clash.
+  installed or not imported.
 
 **Warnings** never change the exit code: a paused lane, a short webhook `secret`,
 `instances auto` behind a non-claiming trigger or a lane of capacity 1, a `monthly` day above
 28 or a `fifth_mon` token, an unresolved skill, `password none`, a sandboxed service whose
 `work_dir` is not bound, a companion file for a plugin not
 installed, an `sh` command a std function covers, code after `return`, `break` or
-`fail(…)` that never runs (`code after fail(…) never runs`, once per block), and a call or
-send whose value is never used.
+`fail(…)` that never runs (`code after fail(…) never runs`, once per block), a call or
+send whose value is never used, and an `as` that renames nothing.
 
 ---
 

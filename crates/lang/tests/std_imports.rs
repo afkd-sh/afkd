@@ -232,10 +232,10 @@ tidy :: service(daily) {
 }
 
 #[test]
-fn two_imports_with_one_name_need_as_on_the_std_one() {
+fn two_imports_with_one_name_are_an_error_at_the_std_one() {
     // A package, a plugin and another std import each already bind the name: the error is
-    // at the std import, whose `as` is the fix. A top-level name is the §3.5 clash, and a
-    // local the shadowing error.
+    // at the std import, and either import's `as` is the fix. A top-level name is the §3.5
+    // clash, and a local the shadowing error.
     let dir = config_dir(&[
         (
             "daemon.afkd",
@@ -272,17 +272,17 @@ go :: proc() {
 import "core:fs"
        ^^^^^^^^^
   note: the std package import is here (daemon.afkd:1)
-  hint: import it under another name: import "core:fs" as std_fs
+  hint: import one of them under another name: import "core:fs" as std_fs or import "core" as std_core
 daemon.afkd:3:22: error: "kanban" is also a plugin imported in this file
 import "core:git" as kanban
                      ^^^^^^
   note: the plugin import is here (daemon.afkd:7)
-  hint: import it under another name: import "core:git" as std_git
+  hint: import one of them under another name: import "core:git" as std_git or import "@test/kanban" as test_kanban
 daemon.afkd:4:22: error: "tools" is also a package imported in this file
 import "core:env" as tools
                      ^^^^^
   note: the package import is here (daemon.afkd:6)
-  hint: import it under another name: import "core:env" as std_env
+  hint: import one of them under another name: import "core:env" as std_env or import "tools" as tools_pkg
 apps/apps.afkd:1:8: error: "git" is both a top-level name of package apps and a name imported in this file
 import "core:git"
        ^^^^^^^^^^

@@ -231,11 +231,6 @@ daemon.afkd:1:8: error: an import path is a plain string
 import "#{X}"
        ^^^^^^
   hint: an import names a package or plugin; it cannot interpolate
-== parser/renamed_package_import ==
-daemon.afkd:1:17: error: a package import cannot be renamed
-import "shared" as s
-                ^^^^
-  hint: a package's name is its directory's; `as` renames a plugin or std import, `import "core:fs" as std_fs`
 == parser/parameter_without_type ==
 daemon.afkd:1:12: error: parameter `path` needs a type or a default
 go :: proc(path) {
@@ -504,11 +499,6 @@ import "@local/tools"
   note: tools/ is loaded first (daemon.afkd:1)
   note: "@local/tools" is a conf pack, and its package is its leaf
   hint: identities are package.name, so no two loaded packages may share a name: rename the directory
-daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this file
-import "@local/tools"
-       ^^^^^^^^^^^^^^
-  note: the package import is here (daemon.afkd:1)
-  hint: import it under another name: import "@local/tools" as local_tools
 == package/two_conf_packs_one_leaf ==
 daemon.afkd:2:8: error: two packages named "tools": plugins/@local/tools/ and plugins/@acme/tools/
 import "@acme/tools"
@@ -643,17 +633,18 @@ import "@test/kanban"
        ^^^^^^^^^^^^^^
   note: the first is here (daemon.afkd:1)
   hint: delete this import
-== resolve/as_without_a_clash ==
-daemon.afkd:1:26: error: "as" is only for a leaf clash: no other plugin imported in this file has the leaf kanban
-import "@test/kanban" as board
-                         ^^^^^
-  hint: drop "as board" and use it as kanban
+== resolve/two_packages_bound_alike ==
+daemon.afkd:2:19: error: two packages imported in this file are both named util
+import "tools" as util
+                  ^^^^
+  note: the first is here (daemon.afkd:1)
+  hint: import one of them under another name: import "tools" as tools_pkg or import "shared" as shared_pkg
 == resolve/std_named_like_a_plugin ==
 daemon.afkd:2:8: error: "git" is also a plugin imported in this file
 import "core:git"
        ^^^^^^^^^^
   note: the plugin import is here (daemon.afkd:1)
-  hint: import it under another name: import "core:git" as std_git
+  hint: import one of them under another name: import "core:git" as std_git or import "@test/git" as test_git
 daemon.afkd:1:1: error: plugin "@test/git" has no proto 2 manifest
 import "@test/git"
 ^^^^^^^^^^^^^^^^^^
@@ -703,7 +694,7 @@ daemon.afkd:2:8: error: plugin name "tools" is also a package imported in this f
 import "@test/tools"
        ^^^^^^^^^^^^^
   note: the package import is here (daemon.afkd:1)
-  hint: import it under another name: import "@test/tools" as test_tools
+  hint: import one of them under another name: import "@test/tools" as test_tools or import "tools" as tools_pkg
 == resolve/two_plugins_one_name ==
 daemon.afkd:2:8: error: two plugins imported in this file are both named kanban
 import "@acme/kanban"
@@ -715,7 +706,7 @@ daemon.afkd:1:8: error: "shared" is both a top-level name of package main and a 
 import "shared"
        ^^^^^^^^
   note: the declaration is here (daemon.afkd:3)
-  hint: rename the declaration; a package import cannot be renamed
+  hint: rename the declaration, or import the package under another name: import "shared" as shared_pkg
 == resolve/top_level_named_like_a_plugin ==
 daemon.afkd:1:26: error: "board" is both a top-level name of package main and a name imported in this file
 import "@test/kanban" as board
@@ -1980,6 +1971,11 @@ daemon.afkd:3:3: warning: code after fail(…) never runs
   $ echo #{card}
   ^^^^^^^^^^^^^^
   note: fail(…) ends the run here (daemon.afkd:2)
+== warn/as_names_the_default ==
+daemon.afkd:1:20: warning: "as shared" renames nothing: the import binds shared without it
+import "shared" as shared
+                   ^^^^^^
+  hint: drop `as shared`
 == warn/config_file_without_a_schema ==
 plugins/@local/quiet.afkd:1:1: warning: plugin @local/quiet has no config schema, so this file is ignored
 volume 3

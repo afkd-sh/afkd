@@ -509,6 +509,61 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
 }
 
 #[test]
+fn a_package_imported_under_as_keeps_its_identity() {
+    // The checker and the IR builder read `acme_client` as the resolver does: package
+    // `acme`, whose identities are `acme.<name>` whatever the file imports it as.
+    let dir = config_dir(&[
+        (
+            "daemon.afkd",
+            r#"import "core"; import "core:schedule"
+import "clients/acme" as acme_client
+
+hello :: service(manual) {
+  queue acme_client.lane
+  on_run(run: core.Run) {
+    acme_client.deploy("main 日本 — #{acme_client.REGION}")
+  }
+}
+"#,
+        ),
+        (
+            "clients/acme/acme.afkd",
+            r#"import "core"; import "core:schedule"
+
+REGION :: "東京"
+
+lane :: queue
+
+deploy :: proc(target: string) {
+  $ echo deploying #{target}
+}
+
+beat :: service(manual) {
+  queue lane
+  on_run(run: core.Run) {
+    deploy("beat")
+  }
+}
+"#,
+        ),
+    ]);
+    let program = build_ir(dir.path(), &[], &[])
+        .unwrap_or_else(|errors| panic!("expected a clean build, got:\n{errors}"));
+    let beat = service(&program, "acme.beat");
+    let hello = service(&program, "hello");
+    let lane = Some(&SettingValue::Ref(DefRef {
+        kind: DefKind::Queue,
+        identity: "acme.lane".into(),
+    }));
+    assert_eq!(hello.get("queue"), lane);
+    assert_eq!(beat.get("queue"), lane);
+    let on_run = format!("{:?}", slot(hello, "on_run"));
+    assert!(on_run.contains("\"acme.deploy\""), "{on_run}");
+    assert!(on_run.contains("東京"), "{on_run}");
+    assert!(!on_run.contains("acme_client"), "{on_run}");
+}
+
+#[test]
 fn every_installed_companion_is_an_item() {
     // One companion with a schema and a file, one with a file but no schema, one with
     // neither, and a provider, installed out of name order.

@@ -455,13 +455,10 @@ package main; x :: 1
 "##,
     );
     assert_eq!(decl_names("package main; x :: 1\n"), ["x"]);
+    // `as` renames any import, a package's as a plugin's (§3.4).
     assert_diagnostics(
         "import \"shared\" as s\nimport \"@test/kanban\" as board\n",
-        r##"kanban/kanban.afkd:1:17: error: a package import cannot be renamed
-import "shared" as s
-                ^^^^
-  hint: a package's name is its directory's; `as` renames a plugin or std import, `import "core:fs" as std_fs`
-"##,
+        "",
     );
     assert_diagnostics(
         "x :: 1\nimport \"shared\"\n",

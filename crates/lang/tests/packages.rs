@@ -864,6 +864,39 @@ fn a_conf_pack_loads_through_its_import() {
 }
 
 #[test]
+fn a_conf_pack_imported_under_as_keeps_its_identity() {
+    // `as` renames a pack in its file with no clash to settle; the package is still its
+    // leaf, so its identities are `notes.<name>` (§16.6).
+    let dir = tree(&[
+        (
+            "daemon.afkd",
+            "import \"@local/notes\" as other\n\nX     :: other.LIMIT\nLABEL :: \"#{other.TITLE} — 監視\"\n",
+        ),
+        (
+            "plugins/@local/notes/limits.afkd",
+            "LIMIT :: 3\nTITLE :: \"ノート\"\n",
+        ),
+    ]);
+    let installed = [plugin(&dir, "@local/notes", PluginShape::ConfPack)];
+    let program = load_tree(&dir, &installed);
+    let env = env_of(&[]);
+    let resolved = resolve(&program, &with_env(&installed, &env));
+    assert_eq!(
+        program.render_diagnostics() + &resolved.render_diagnostics(&program),
+        ""
+    );
+    assert_eq!(packages(&program), ["main", "notes"]);
+    assert_eq!(
+        values(&resolved, "main"),
+        "LABEL [LABEL] = \"ノート — 監視\"\nX [X] = 3\n"
+    );
+    assert_eq!(
+        values(&resolved, "notes"),
+        "LIMIT [notes.LIMIT] = 3\nTITLE [notes.TITLE] = \"ノート\"\n"
+    );
+}
+
+#[test]
 fn a_conf_pack_import_can_close_a_cycle() {
     let dir = tree(&[
         ("daemon.afkd", "import \"apps\"\n"),

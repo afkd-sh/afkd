@@ -366,11 +366,6 @@ fn cases() -> Vec<Case> {
             "import path is a plain string",
             "import \"#{X}\"\n",
         ),
-        case(
-            "parser/renamed_package_import",
-            "cannot be renamed",
-            &[(D, "import \"shared\" as s\n"), ("shared/q.afkd", "\n")],
-        ),
         main_case(
             "parser/parameter_without_type",
             "needs a type or a default",
@@ -781,12 +776,15 @@ fn cases() -> Vec<Case> {
             "import \"@test/kanban\"\nimport \"@test/kanban\"\n",
         )
         .installed(&[("@test/kanban", Provider)]),
-        main_case(
-            "resolve/as_without_a_clash",
-            "is only for a leaf clash",
-            "import \"@test/kanban\" as board\n",
-        )
-        .installed(&[("@test/kanban", Provider)]),
+        case(
+            "resolve/two_packages_bound_alike",
+            "are both named",
+            &[
+                (D, "import \"shared\" as util\nimport \"tools\" as util\n"),
+                ("shared/q.afkd", "\n"),
+                ("tools/t.afkd", "\n"),
+            ],
+        ),
         main_case(
             "resolve/std_named_like_a_plugin",
             "is also a plugin imported",
@@ -2148,6 +2146,14 @@ fn cases() -> Vec<Case> {
             "warn/code_after_fail",
             "code after fail(…) never runs",
             "go :: proc(card: string) {\n  fail(\"blocked — 日本 ✓\")\n  $ echo #{card}\n}\n",
+        ),
+        case(
+            "warn/as_names_the_default",
+            "renames nothing",
+            &[
+                (D, "import \"shared\" as shared\nNOTE :: \"上限 #{shared.QUOTA}\"\n"),
+                ("shared/q.afkd", "QUOTA :: 3\n"),
+            ],
         ),
         case(
             "warn/config_file_without_a_schema",

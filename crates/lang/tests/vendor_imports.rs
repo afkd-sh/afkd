@@ -230,7 +230,7 @@ fn a_config_package_named_claude_is_fine_and_as_resolves_a_clash() {
     );
     assert!(!out.contains("error"), "{out}");
 
-    // Importing both clashes at the std import, and `as` resolves it.
+    // Importing both clashes at the std import, and `as` on either resolves it.
     let dir = config_dir(&[
         (
             "daemon.afkd",
@@ -246,7 +246,7 @@ fn a_config_package_named_claude_is_fine_and_as_resolves_a_clash() {
 import "vendor:claude"
        ^^^^^^^^^^^^^^^
   note: the package import is here (daemon.afkd:2)
-  hint: import it under another name: import "vendor:claude" as claude_agent
+  hint: import one of them under another name: import "vendor:claude" as claude_agent or import "claude" as claude_pkg
 "##,
     );
     let renamed = r##"import "vendor:claude" as claude_agent
