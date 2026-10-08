@@ -1505,14 +1505,14 @@ fn cases() -> Vec<Case> {
             "go :: proc(xs: list[string]) {\n  less := xs < xs\n}\n",
         ),
         main_case(
-            "check/in_item_type",
+            "check/contains_item_type",
             "cannot compare int with string",
-            "go :: proc() {\n  found := 3 in [ \"a\", \"日本\" ]\n}\n",
+            "go :: proc() {\n  found := contains([ \"a\", \"日本\" ], 3)\n}\n",
         ),
         main_case(
-            "check/in_needs_a_container",
-            "in needs a list or map",
-            "go :: proc(name: string) {\n  found := name in \"abc\"\n}\n",
+            "check/in_is_not_an_operator",
+            "in is not an operator",
+            "OWNERS :: { blog: \"ada\", \"web-ui\": \"グレース\" }\ngo :: proc(name: string) {\n  found := name in OWNERS\n}\n",
         ),
         main_case(
             "check/never_nil_coalesce",

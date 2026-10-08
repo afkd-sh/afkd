@@ -142,9 +142,9 @@ file imports each std package it uses the way it imports a package or a plugin:
   `import "vendor:claude" as claude_agent`, whose agents are `agent(claude_agent)`.
 - None of these names is reserved: without its import, `fs` is a name like any other, free
   for a package, a constant or a local.
-- The prelude — `sh`, `len`, `delete_key`, `int`, `float` and `sandbox(…)` — needs
-  no import. A value of a `core` type that arrives without the import (a slot's `run`, what
-  `sh` returns) is usable; only naming the type needs `import "core"`.
+- The prelude — `sh`, `len`, `delete_key`, `has_key`, `contains`, `int`, `float` and
+  `sandbox(…)` — needs no import. A value of a `core` type that arrives without the import
+  (a slot's `run`, what `sh` returns) is usable; only naming the type needs `import "core"`.
 - An unknown package (`import "core:filesystem"`, `import "vendor:gemini"`) or collection
   (`import "acme:x"`) is an error at the import, and so is a std package imported twice in
   one file.
@@ -251,7 +251,7 @@ data and are not checked. `_` alone is the discard name, legal only as a `for` b
 |------------------|----------------------------------------------------------------------------------------------------|
 | keywords         | `package` `import` `proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum` `schema` `true` `false` `nil` `self` |
 | definition kinds | `agent` `sandbox` `queue` `service`                                                                |
-| prelude          | `sh` `sandbox` `len` `delete_key` `int` `float` `fail`                                             |
+| prelude          | `sh` `sandbox` `len` `delete_key` `has_key` `contains` `int` `float` `fail`                        |
 
 `sandbox` and `queue` deliberately serve several roles (a definition kind, a service
 setting, and for `sandbox` a prelude function). Nothing else is reserved: `core`, `fs`,
@@ -2176,6 +2176,8 @@ a default is optional where its notes say so.
 | `sandbox(s: core.Sandbox) -> core.Scope` | the withable that confines a block ([Sandboxes](#sandboxes)) |
 | `len(x) -> int` | the items in a list, entries in a map, or characters in a string |
 | `delete_key(m, key: string)` | removes a key from a local map; a missing key is a no-op. A statement only. |
+| `has_key(m, key: string) -> bool` | whether map `m` holds `key`, a string or an enum value |
+| `contains(xs: list[T], x: T) -> bool` | whether an item of the list equals `x` by `==`; there is no `in` operator, and `!contains(xs, x)` negates it |
 | `float(x: int) -> float` | the nearest double to `x`, which is `x` exactly up to 2^53 |
 | `int(x: float) -> int` | drops the fraction, rounding toward zero; outside the 64-bit integer range it fails the run |
 

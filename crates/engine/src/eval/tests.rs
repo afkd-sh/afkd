@@ -655,7 +655,7 @@ local.branch = "日本/next"
 rename(local)
 $ echo #{AFKD_REPO.branch} #{local.branch}
 same := Repo{ path: "/srv/afkd", branch: "master", checks: [ "cargo test" ] }
-$ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{AFKD_REPO in [ same ]}
+$ echo #{same == AFKD_REPO} #{local != AFKD_REPO} #{contains([ same ], AFKD_REPO)}
 grown := grow(AFKD_REPO)
 $ echo #{len(grown.checks)} #{len(AFKD_REPO.checks)} #{grown == AFKD_REPO}
 built := Repo{ path: "#{AFKD_REPO.path}/sub dir", branch: local.branch, checks: grown.checks }
@@ -2774,7 +2774,7 @@ fn floats_compute_and_interpolate() {
 
 /// Expressions the constant evaluator folds at load and the evaluator computes at
 /// run time, from one fixture: the two must read the same.
-const PARITY: [&str; 26] = [
+const PARITY: [&str; 24] = [
     "7 / -2",
     "-7 / 2",
     "9223372036854775806 + 1",
@@ -2788,8 +2788,6 @@ const PARITY: [&str; 26] = [
     "[ 1 ] + [ 2 ] == [ 1, 2 ]",
     "[ 1, 2 ] != [ 2, 1 ]",
     "{ a: [ 1, 2 ] } == { a: [ 1, 2 ] }",
-    "\"x\" in { x: 1 }",
-    "3 in [ 1, 2, 3 ]",
     "!(2 * 3 == 6) || 2 <= 2 && 3 > 4",
     "7.0 / 2.0",
     "0.1 + 0.2",
@@ -2824,9 +2822,9 @@ fn runtime_arithmetic_matches_the_constant_folder() {
     }
     assert_eq!(seen[0], "echo '-3'");
     assert_eq!(seen[10], "echo '1h31m'");
-    assert_eq!(seen[2 * 17], "echo '0.30000000000000004'");
-    assert_eq!(seen[2 * 21], "echo '-0.0'");
-    assert_eq!(seen[2 * 22], "echo '1000000000000000000000.0'");
+    assert_eq!(seen[2 * 15], "echo '0.30000000000000004'");
+    assert_eq!(seen[2 * 19], "echo '-0.0'");
+    assert_eq!(seen[2 * 20], "echo '1000000000000000000000.0'");
 
     // The faults read the same at load and at run time.
     let huge = format!("1{}.0", "0".repeat(308));
@@ -3775,13 +3773,45 @@ fn a_failed_send_on_a_session_follows_7_9() {
 #[test]
 fn session_equality_is_the_conversation() {
     let h = Harness::new(
-        "a := claude.session_open(coder)\ncopy := a\nb := claude.session_open(coder)\nk1 := claude.session_open(coder, \"notes\")\nk2 := claude.session_open(coder, \"notes\")\nother := claude.session_open(critic, \"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{b in both} #{k2 in both}",
+        "a := claude.session_open(coder)\ncopy := a\nb := claude.session_open(coder)\nk1 := claude.session_open(coder, \"notes\")\nk2 := claude.session_open(coder, \"notes\")\nother := claude.session_open(critic, \"notes\")\nboth := [a, k1]\n$ echo #{a == copy} #{a == b} #{k1 == k2} #{k1 == other} #{contains(both, b)} #{contains(both, k2)}",
         &format!("{CODERS}\ncritic :: agent(claude) {{\n  timeout 5m\n}}\n"),
     );
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
         ["echo 'true' 'false' 'true' 'false' 'false' 'true'"]
+    );
+}
+
+#[test]
+fn has_key_and_contains_answer_at_run_time() {
+    // `has_key` reads a map's keys, string or enum, after a `delete_key` too; `contains`
+    // finds an item by `==` (§6.3), `-0.0` equal to `0.0`, and an empty list holds
+    // nothing. `!` negates either.
+    let h = Harness::new(
+        r##"m := { keep: 1, "日本": 2 }
+delete_key(m, "keep")
+$ echo #{has_key(m, "keep")} #{has_key(m, "日本")} #{!has_key(m, "keep")} #{has_key(SITES, "web-ui")} #{has_key({ a: 1 }, "b")}
+names := [ "naïve — 素朴", "日本 🦀" ]
+$ echo #{contains(names, "日本 🦀")} #{contains(names, "日本")} #{!contains(names, "x")} #{contains([ 1, 2, 3 ], 3)} #{contains([ -0.0 ], 0.0)} #{contains([ ], "x")}
+t := Target.production
+$ echo #{contains(TARGETS, .staging)} #{contains(TARGETS, t)} #{has_key(COUNTS, t)} #{has_key(COUNTS, Target.staging)}"##,
+        r#"
+Target :: enum { staging, production }
+
+TARGETS :: [ Target.staging ]
+SITES   :: { blog: "ada", "web-ui": "グレース" }
+COUNTS  :: { production: 2 }
+"#,
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        [
+            "echo 'false' 'true' 'true' 'true' 'false'",
+            "echo 'true' 'false' 'true' 'true' 'true' 'false'",
+            "echo 'true' 'false' 'true' 'false'",
+        ]
     );
 }
 
@@ -5151,11 +5181,11 @@ pick :: proc(urgent: bool) -> Target {
     ship(t)
     $ echo shipped to #{t} — 出荷
     counts := { staging: 1, production: 2 }
-    if t in counts {
+    if has_key(counts, t) {
       $ echo count #{counts[t] ?? 0}
     }
     delete_key(counts, t)
-    if !(t in counts) && t != .staging {
+    if !has_key(counts, t) && t != .staging {
       $ echo gone
     }
     kanban.move_to("Review — 着地", at=.bottom)

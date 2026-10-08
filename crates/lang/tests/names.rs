@@ -627,6 +627,39 @@ daemon.afkd:20:3: error: "fail" is a reserved word and cannot be a name
 }
 
 #[test]
+fn membership_calls_are_reserved() {
+    // `has_key` and `contains` are prelude functions (§6.7), so no declaration,
+    // parameter or local takes either name.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r#"
+has_key :: 1
+check :: proc(contains: list[string]) {
+  has_key := "鍵 ✓"
+}
+"#,
+    )]);
+    assert_check(
+        dir.path(),
+        &[],
+        &[],
+        r##"daemon.afkd:2:1: error: "has_key" is a reserved word and cannot be a name
+has_key :: 1
+^^^^^^^
+  hint: pick another name
+daemon.afkd:3:15: error: "contains" is a reserved word and cannot be a name
+check :: proc(contains: list[string]) {
+              ^^^^^^^^
+  hint: pick another name
+daemon.afkd:4:3: error: "has_key" is a reserved word and cannot be a name
+  has_key := "鍵 ✓"
+  ^^^^^^^
+  hint: pick another name
+"##,
+    );
+}
+
+#[test]
 fn no_shadowing() {
     let dir = config_dir(&[
         (

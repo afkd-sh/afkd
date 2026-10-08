@@ -393,6 +393,8 @@ fn every_keyword_lexes_as_itself_and_nothing_else_is_one() {
         "sleep",
         "len",
         "delete_key",
+        "has_key",
+        "contains",
         "int",
         "float",
         "fail",

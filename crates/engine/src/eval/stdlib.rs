@@ -1,7 +1,7 @@
-//! The std namespaces (lang-v2 §14.2-§14.5, §14.8, §14.9) and `float` and `int` (§14.1):
-//! each over the seam or the v1 step that already does the same, its outcome a value, `nil`
-//! or a package's error, or a `core.Process_Result`; and the vendor packages'
-//! `session_open` (§9.5), which only makes a value.
+//! The std namespaces (lang-v2 §14.2-§14.5, §14.8, §14.9) and `float`, `int`, `has_key`
+//! and `contains` (§14.1): each over the seam or the v1 step that already does the same,
+//! its outcome a value, `nil` or a package's error, or a `core.Process_Result`; and the
+//! vendor packages' `session_open` (§9.5), which only makes a value.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,7 +15,7 @@ use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::Float;
 
 use super::frame::Frame;
-use super::value::{shell_quote, CallError, CallResult, Session, Val};
+use super::value::{self, shell_quote, CallError, CallResult, Session, Val};
 use super::{expected, spelled, Evaluator, Fault, SelfAction};
 use crate::command::ShellRequest;
 use crate::context::RunContext;
@@ -128,6 +128,17 @@ impl Evaluator<'_, '_> {
                     frame.fault(format!("int: {f} is outside the 64-bit integer range"))
                 }),
                 [other] => Err(frame.fault(expected_opt("int's argument", "a float", other))),
+            },
+            // An enum key is its member's name at run time, as `delete_key`'s.
+            (None, "has_key") => match self.bind(frame, args, ["m", "key"], ctx)? {
+                [Some(Val::Map(entries)), Some(Val::Str(key))] => {
+                    Ok(Val::Bool(entries.contains_key(&key)))
+                }
+                _ => Err(frame.fault("has_key takes a map and a key")),
+            },
+            (None, "contains") => match self.bind(frame, args, ["xs", "x"], ctx)? {
+                [Some(Val::List(items)), Some(x)] => Ok(Val::Bool(value::contains(&items, &x))),
+                _ => Err(frame.fault("contains takes a list and a value")),
             },
             (Some("fs"), "read_file") => self.fs_read_file(frame, args, ctx),
             (Some("fs"), "write_file") => self.fs_write_file(frame, args, ctx),

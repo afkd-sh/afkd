@@ -288,7 +288,7 @@ discard name, legal only as a `for` binding.
 **Reserved words** may not be declared as any name: the keywords `package` `import`
 `proc` `if` `else` `for` `in` `return` `break` `with` `parallel` `struct` `enum`
 `schema` `true` `false` `nil` `self`; the definition kinds `agent` `sandbox` `queue` `service`;
-and the prelude `sh` `sandbox` `len` `delete_key` `int` `float` `fail`.
+and the prelude `sh` `sandbox` `len` `delete_key` `has_key` `contains` `int` `float` `fail`.
 Nothing else is reserved: `core`, `fs`, `git`, `env`, `daemon`, `time`, `strconv` and the service
 kinds are bound by a std import in the file that writes one (§3), and are free names anywhere else.
 
@@ -1711,6 +1711,9 @@ sandbox(s: core.Sandbox) -> core.Scope             the withable that confines a 
 len(x) -> int                                      items of a list, entries of a map,
                                                    characters of a string
 delete_key(m, key: string)                         remove a local map's key; a statement
+has_key(m, key: string) -> bool                    whether a map holds the key
+contains(xs: list[T], x: T) -> bool                whether an item of xs == x; there is
+                                                   no in operator
 float(x: int) -> float                             the nearest double to x
 int(x: float) -> int                               drop the fraction, toward zero; outside
                                                    the 64-bit range fails the run

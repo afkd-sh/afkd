@@ -12,8 +12,8 @@
 //!   argument of `service(…)`/`agent(…)`, the schema an instance fills in
 //!   (`staging :: deploy.Target {`), the std package names `core`, `fs`, `git`,
 //!   `env`, `daemon.`, `time.` and `strconv.`, the prelude's `sh`, `len`, `delete_key`,
-//!   `int`, `float` and `sandbox(`, a plugin import's path, and every `UPPER_SNAKE` and
-//!   `Ada_Case` word;
+//!   `has_key`, `contains`, `int`, `float` and `sandbox(`, a plugin import's path, and
+//!   every `UPPER_SNAKE` and `Ada_Case` word;
 //! - everything else is plain: the theme's ink.
 //!
 //! Like the grammar, a word is painted by its spelling and the character after it, not by
@@ -142,7 +142,9 @@ fn word_role(name: &str, next: impl Fn(TokenKind) -> bool) -> Role {
     match name {
         "core" | "fs" | "git" | "env" => Role::Identity,
         "daemon" | "time" | "strconv" if next(TokenKind::Dot) => Role::Identity,
-        "sh" | "len" | "delete_key" | "int" | "float" | "fail" => Role::Identity,
+        "sh" | "len" | "delete_key" | "has_key" | "contains" | "int" | "float" | "fail" => {
+            Role::Identity
+        }
         "sandbox" if next(TokenKind::LParen) => Role::Identity,
         "agent" | "sandbox" | "queue" | "service" | "daemon" => Role::Structure,
         name if is_constant_name(name) || is_type_name(name) => Role::Identity,

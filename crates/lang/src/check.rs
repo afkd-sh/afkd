@@ -1175,7 +1175,11 @@ impl<'a> Checker<'a> {
                 .map(|p| {
                     let ty = match &p.ty {
                         ParamTy::Is(ty) => ty.clone(),
-                        ParamTy::Sized | ParamTy::AnyMap | ParamTy::Key => Type::Unknown,
+                        ParamTy::Sized
+                        | ParamTy::AnyMap
+                        | ParamTy::Key
+                        | ParamTy::AnyList
+                        | ParamTy::Item => Type::Unknown,
                     };
                     (p.name.clone(), ty)
                 })
@@ -1350,7 +1354,11 @@ impl<'a> Checker<'a> {
                     name: &param.name.name,
                     ty: match &sig.ty {
                         ParamTy::Is(ty) => ty.clone(),
-                        ParamTy::Sized | ParamTy::AnyMap | ParamTy::Key => Type::Unknown,
+                        ParamTy::Sized
+                        | ParamTy::AnyMap
+                        | ParamTy::Key
+                        | ParamTy::AnyList
+                        | ParamTy::Item => Type::Unknown,
                     },
                     branch: 0,
                     span: param.name.span,
@@ -2469,6 +2477,20 @@ impl<'a> Checker<'a> {
             ),
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::Not => {
+                    // `!(x in xs)`: one error over the whole negation, whose hint negates
+                    // the call.
+                    if let ExprKind::Binary {
+                        op: BinaryOp::In,
+                        lhs,
+                        rhs,
+                        ..
+                    } = &strip_parens(operand).kind
+                    {
+                        if !is_comparison(lhs) {
+                            self.membership(sc, expr, lhs, rhs, true);
+                            return Type::Bool;
+                        }
+                    }
                     self.condition(sc, operand);
                     Type::Bool
                 }
@@ -3073,7 +3095,7 @@ impl<'a> Checker<'a> {
                 })
             }
             // `a < b < c`, which the parser reports.
-            Eq | Ne | Lt | Le | Gt | Ge if is_comparison(lhs) => {
+            Eq | Ne | Lt | Le | Gt | Ge | In if is_comparison(lhs) => {
                 self.expr(sc, lhs, None, VALUE);
                 self.expr(sc, rhs, None, VALUE);
                 Type::Bool
@@ -3097,7 +3119,7 @@ impl<'a> Checker<'a> {
                         );
                     }
                     Some(ty) if matches!(op, Eq | Ne) && !self.comparable(&ty) => {
-                        self.not_comparable(sc, expr, lhs, &ty);
+                        self.not_comparable(sc, expr.span, lhs, &ty);
                     }
                     Some(ty) if !matches!(op, Eq | Ne) && !ty.ordered() => {
                         let side = if l.is_optional() { lhs } else { rhs };
@@ -3120,55 +3142,49 @@ impl<'a> Checker<'a> {
                 Type::Bool
             }
             In => {
-                if is_empty_literal(rhs) {
-                    let item = self.expr(sc, lhs, None, VALUE);
-                    self.expr(sc, rhs, Some(&Type::List(Box::new(item))), VALUE);
-                    return Type::Bool;
-                }
-                let container = self.expr(sc, rhs, None, VALUE);
-                match &container {
-                    Type::List(item) => {
-                        let ty = self.expr(sc, lhs, Some(item), VALUE);
-                        match ty.join(item) {
-                            None => self.push(
-                                sc.file,
-                                Diagnostic::error(
-                                    expr.span,
-                                    format!("cannot compare {ty} with {item}"),
-                                )
-                                .hint("the left side of in is one item of the list"),
-                            ),
-                            // An item is found by `==` (§6.3).
-                            Some(ty) if !self.comparable(&ty) => {
-                                self.not_comparable(sc, expr, lhs, &ty);
-                            }
-                            Some(_) => {}
-                        }
-                    }
-                    Type::Map(_) => self.map_key(sc, lhs),
-                    Type::Unknown => {
-                        self.expr(sc, lhs, None, VALUE);
-                    }
-                    other => {
-                        self.expr(sc, lhs, None, VALUE);
-                        self.push(
-                            sc.file,
-                            Diagnostic::error(
-                                rhs.span,
-                                format!("in needs a list or map on the right, found {other}"),
-                            )
-                            .hint("put the list or map to look in on the right"),
-                        );
-                    }
-                }
+                self.membership(sc, expr, lhs, rhs, false);
                 Type::Bool
             }
         }
     }
 
-    /// Reports `expr`, which compares `lhs` with a value of type `ty` by `==`, `!=` or
-    /// `in`, as comparing values `ty` does not compare (§6.3).
-    fn not_comparable(&mut self, sc: &Scope<'a>, expr: &Expr, lhs: &Expr, ty: &Type) {
+    /// Reports `at`, which is `lhs in rhs`, or `!(lhs in rhs)` when `negated`: `in` is no
+    /// operator (§6.3), so the hint writes the prelude call that tests membership with
+    /// the operands as written. They are still checked, with nothing expected of them, so
+    /// a `.member` or an empty literal among them adds no second error.
+    fn membership(
+        &mut self,
+        sc: &mut Scope<'a>,
+        at: &Expr,
+        lhs: &'a Expr,
+        rhs: &'a Expr,
+        negated: bool,
+    ) {
+        let container = self.expr(sc, rhs, Some(&Type::Unknown), VALUE);
+        self.expr(sc, lhs, Some(&Type::Unknown), VALUE);
+        let (x, xs) = (self.text(sc.file, lhs.span), self.text(sc.file, rhs.span));
+        let not = if negated { "!" } else { "" };
+        let has_key = format!("{not}has_key({xs}, {x})");
+        let contains = format!("{not}contains({xs}, {x})");
+        let hint = match (&strip_parens(rhs).kind, &container) {
+            (ExprKind::Map(_), _) | (_, Type::Map(_)) => format!("write {has_key}"),
+            (ExprKind::List(_), _) | (_, Type::List(_)) => format!("write {contains}"),
+            _ => format!("write {has_key} over a map, or {contains} over a list"),
+        };
+        self.push(
+            sc.file,
+            Diagnostic::error(
+                at.span,
+                "in is not an operator; test membership with a call",
+            )
+            .hint(hint),
+        );
+    }
+
+    /// Reports the comparison at `span`, which compares `lhs` with a value of type `ty` by
+    /// `==` or `!=` or looks for it with `contains`, as comparing values `ty` does not
+    /// compare (§6.3).
+    fn not_comparable(&mut self, sc: &Scope<'a>, span: Span, lhs: &Expr, ty: &Type) {
         let hint = match ty.non_nil() {
             Type::Error(_) => {
                 let x = snippet(self.text(sc.file, lhs.span));
@@ -3182,7 +3198,7 @@ impl<'a> Checker<'a> {
         };
         self.push(
             sc.file,
-            Diagnostic::error(expr.span, format!("{ty} values cannot be compared")).hint(hint),
+            Diagnostic::error(span, format!("{ty} values cannot be compared")).hint(hint),
         );
     }
 
@@ -4694,6 +4710,10 @@ impl<'a> Checker<'a> {
         let (mut next, mut named) = (0, false);
         // The parameters a misspelt name is nearest to, which it stands for.
         let mut misspelt: HashSet<usize> = HashSet::new();
+        // `contains`'s list (§6.7): its item type, which the item is typed against, or the
+        // empty `[ ]` that takes its item type from the item.
+        let mut item: Option<Type> = None;
+        let mut deferred: Option<&'a Arg> = None;
         for arg in args {
             let slot = match &arg.name {
                 None => {
@@ -4831,7 +4851,34 @@ impl<'a> Checker<'a> {
                     );
                 }
                 ParamTy::Key => self.map_key(sc, &arg.value),
-                ParamTy::Sized | ParamTy::AnyMap => {
+                ParamTy::AnyList if is_empty_literal(&arg.value) => deferred = Some(arg),
+                ParamTy::Item => {
+                    // A deferred `[ ]` is typed after the item, as nothing gives it context.
+                    let context = match deferred {
+                        Some(_) => None,
+                        None => Some(item.as_ref().unwrap_or(&Type::Unknown)),
+                    };
+                    let ty = self.expr(sc, &arg.value, context, pos);
+                    if let Some(list) = deferred.take() {
+                        self.expr(sc, &list.value, Some(&Type::List(Box::new(ty))), VALUE);
+                    } else if let Some(item) = item.as_ref().filter(|t| **t != Type::Unknown) {
+                        match ty.join(item) {
+                            None => self.push(
+                                sc.file,
+                                Diagnostic::error(span, format!("cannot compare {ty} with {item}"))
+                                    .hint(format!(
+                                        "the second argument of {shown} is one item of the list"
+                                    )),
+                            ),
+                            // An item is found by `==` (§6.3).
+                            Some(ty) if !self.comparable(&ty) => {
+                                self.not_comparable(sc, span, &arg.value, &ty);
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                ParamTy::Sized | ParamTy::AnyMap | ParamTy::AnyList => {
                     let ty = self.expr(sc, &arg.value, None, pos);
                     let (fits, wanted) = match param.ty {
                         ParamTy::Sized => (
@@ -4839,6 +4886,13 @@ impl<'a> Checker<'a> {
                                 || ty.is_string(),
                             "a list, map or string",
                         ),
+                        ParamTy::AnyList => {
+                            item = Some(match &ty {
+                                Type::List(item) => (**item).clone(),
+                                _ => Type::Unknown,
+                            });
+                            (matches!(ty, Type::List(_) | Type::Unknown), "a list")
+                        }
                         _ => (matches!(ty, Type::Map(_) | Type::Unknown), "a map"),
                     };
                     if !fits {
@@ -4853,6 +4907,10 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
+        }
+        // No item to type it from, which is reported missing.
+        if let Some(list) = deferred {
+            self.expr(sc, &list.value, Some(&Type::Unknown), VALUE);
         }
         let missing: Vec<&str> = params
             .iter()
@@ -5485,7 +5543,7 @@ fn is_comparison(expr: &Expr) -> bool {
     matches!(
         expr.kind,
         ExprKind::Binary {
-            op: Eq | Ne | Lt | Le | Gt | Ge,
+            op: Eq | Ne | Lt | Le | Gt | Ge | In,
             ..
         }
     )

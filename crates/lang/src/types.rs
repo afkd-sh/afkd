@@ -700,10 +700,15 @@ pub(crate) enum ParamTy {
     Is(Type),
     /// A list, map or string: `len`'s argument.
     Sized,
-    /// A map of any value type: `delete_key`'s.
+    /// A map of any value type: `delete_key`'s and `has_key`'s.
     AnyMap,
-    /// A map's key, a string or an enum value: `delete_key`'s.
+    /// A map's key, a string or an enum value: `delete_key`'s and `has_key`'s.
     Key,
+    /// A list of any item type: `contains`'s.
+    AnyList,
+    /// One item of the list an `AnyList` parameter of the same call takes: `contains`'s
+    /// `x`.
+    Item,
 }
 
 /// Whether a call may leave a parameter out.

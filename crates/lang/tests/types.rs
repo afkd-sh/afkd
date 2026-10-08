@@ -53,7 +53,7 @@ sums :: proc(n: int, d: duration, xs: list[string], name: string) {
   j := n < 3 && d >= 1m && name < "m"
   k := n == name
   l := sh("true") == sh("false")
-  m := name in "abc"
+  m := contains("abc", name)
   o := xs < xs
   p := d * 2
 }
@@ -84,10 +84,9 @@ apps/exprs.afkd:14:8: error: core.Process_Result values cannot be compared
   l := sh("true") == sh("false")
        ^^^^^^^^^^^^^^^^^^^^^^^^^
   hint: compare their fields one by one
-apps/exprs.afkd:15:16: error: in needs a list or map on the right, found string
-  m := name in "abc"
-               ^^^^^
-  hint: put the list or map to look in on the right
+apps/exprs.afkd:15:17: error: expected a list, found string
+  m := contains("abc", name)
+                ^^^^^
 apps/exprs.afkd:16:8: error: cannot order list[string]
   o := xs < xs
        ^^^^^^^
@@ -249,7 +248,7 @@ scale :: proc(x: float, ~by: float = 2.0) -> float {
 floats :: proc(n: int, x: float, xs: list[float], m: map[float]) {
   a := x + 0.5 - x * 2.0 / 1_000.25
   b := -x
-  c := x < 1.5 && x >= 0.0 && x == 2.0 && x != -0.5 && 0.5 in xs
+  c := x < 1.5 && x >= 0.0 && x == 2.0 && x != -0.5 && contains(xs, 0.5)
   d := scale(x, by = 0.5)
   e := float(n) + x
   f := int(x) + n

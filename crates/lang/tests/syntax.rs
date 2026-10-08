@@ -564,6 +564,8 @@ fn precedence_follows_the_table() {
     assert_expr("a + b * c - d / e", "((a + (b * c)) - (d / e))");
     assert_expr("a - -b", "(a - (-b))");
     assert_expr("-a.b", "(-a.b)");
+    // `in` still parses at comparison level, only so the checker can refuse it with
+    // the call to write (§6.3).
     assert_expr("x in xs && !(y in ys)", "((x in xs) && (!((y in ys))))");
     assert_expr("env.get(\"X\") ?? \"d\"", "(env.get(\"X\") ?? \"d\")");
     assert_expr("(a + b) * c", "(((a + b)) * c)");

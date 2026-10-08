@@ -47,6 +47,10 @@ enum StdTy {
     AnyMap,
     /// A map's key: a string or an enum value.
     Key,
+    /// A list of any item type.
+    AnyList,
+    /// One item of the list the call's `AnyList` parameter takes.
+    Item,
 }
 
 impl StdTy {
@@ -55,6 +59,8 @@ impl StdTy {
             StdTy::Sized => ParamTy::Sized,
             StdTy::AnyMap => ParamTy::AnyMap,
             StdTy::Key => ParamTy::Key,
+            StdTy::AnyList => ParamTy::AnyList,
+            StdTy::Item => ParamTy::Item,
             ty => ParamTy::Is(ty.ty()),
         }
     }
@@ -79,7 +85,9 @@ impl StdTy {
             StdTy::Scope => Type::Scope,
             StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
             StdTy::Session(kind) => Type::Session(AgentKind::Vendor(kind)),
-            StdTy::Sized | StdTy::AnyMap | StdTy::Key => Type::Unknown,
+            StdTy::Sized | StdTy::AnyMap | StdTy::Key | StdTy::AnyList | StdTy::Item => {
+                Type::Unknown
+            }
         }
     }
 }
@@ -228,6 +236,18 @@ static FUNCTIONS: &[StdFn] = &[
         "delete_key",
         &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
         None,
+    ),
+    fun(
+        None,
+        "has_key",
+        &[pos("m", StdTy::AnyMap), pos("key", StdTy::Key)],
+        Some(StdTy::Bool),
+    ),
+    fun(
+        None,
+        "contains",
+        &[pos("xs", StdTy::AnyList), pos("x", StdTy::Item)],
+        Some(StdTy::Bool),
     ),
     fun(None, "int", &[pos("x", StdTy::Float)], Some(StdTy::Int)),
     fun(None, "float", &[pos("x", StdTy::Int)], Some(StdTy::Float)),

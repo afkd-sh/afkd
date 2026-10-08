@@ -1358,16 +1358,16 @@ daemon.afkd:2:11: error: cannot order list[string]
   less := xs < xs
           ^^^^^^^
   hint: <, <=, > and >= take ints, floats, durations and strings
-== check/in_item_type ==
+== check/contains_item_type ==
 daemon.afkd:2:12: error: cannot compare int with string
-  found := 3 in [ "a", "日本" ]
-           ^^^^^^^^^^^^^^^^^^^^
-  hint: the left side of in is one item of the list
-== check/in_needs_a_container ==
-daemon.afkd:2:20: error: in needs a list or map on the right, found string
-  found := name in "abc"
-                   ^^^^^
-  hint: put the list or map to look in on the right
+  found := contains([ "a", "日本" ], 3)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: the second argument of contains is one item of the list
+== check/in_is_not_an_operator ==
+daemon.afkd:3:12: error: in is not an operator; test membership with a call
+  found := name in OWNERS
+           ^^^^^^^^^^^^^^
+  hint: write has_key(OWNERS, name)
 == check/never_nil_coalesce ==
 daemon.afkd:2:8: error: the left side of ?? is never nil
   m := n ?? 3

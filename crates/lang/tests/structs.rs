@@ -401,7 +401,7 @@ fn structs_compare_by_fields() {
 Nested :: struct { repo: Repo, tags: map[string] }
 
 same :: proc(a: Repo, b: Repo, repos: list[Repo], n: Nested, m: Nested, x: Node, y: Node) -> bool {
-  return a == b && a != Repo{ path: "/srv", branch: "main", checks: [ ] } && a in repos && n == m && x != y
+  return a == b && a != Repo{ path: "/srv", branch: "main", checks: [ ] } && contains(repos, a) && n == m && x != y
 }
 "#,
         "",

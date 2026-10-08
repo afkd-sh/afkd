@@ -388,7 +388,17 @@ fn inventory_rows() -> Vec<(String, BTreeSet<String>)> {
         ),
         (
             "lang-v2 §2.5: prelude",
-            &["sh", "sandbox", "len", "delete_key", "int", "float", "fail"],
+            &[
+                "sh",
+                "sandbox",
+                "len",
+                "delete_key",
+                "has_key",
+                "contains",
+                "int",
+                "float",
+                "fail",
+            ],
         ),
     ] {
         for word in reserved {

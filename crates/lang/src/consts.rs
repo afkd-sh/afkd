@@ -1123,7 +1123,7 @@ pub fn apply_unary(op: UnaryOp, value: Value) -> Result<Option<Value>, OpFault> 
 /// which is the checker's. The engine's evaluator applies the same function at run
 /// time, so the two cannot disagree.
 pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value>, OpFault> {
-    use Value::{Bool, Duration, Float, Int, List, Map, Str};
+    use Value::{Bool, Duration, Float, Int, List, Str};
     let value = match (op, lhs, rhs) {
         (BinaryOp::Add, Int(a), Int(b)) => return checked(a.checked_add(b), Int),
         (BinaryOp::Sub, Int(a), Int(b)) => return checked(a.checked_sub(b), Int),
@@ -1169,8 +1169,6 @@ pub fn apply_binary(op: BinaryOp, lhs: Value, rhs: Value) -> Result<Option<Value
                 _ => ordering.is_ge(),
             })
         }
-        (BinaryOp::In, item, List(items)) => Bool(items.contains(&item)),
-        (BinaryOp::In, Str(key), Map(entries)) => Bool(entries.contains_key(&key)),
         (BinaryOp::And, Bool(a), Bool(b)) => Bool(a && b),
         (BinaryOp::Or, Bool(a), Bool(b)) => Bool(a || b),
         // Another pairing is the checker's.

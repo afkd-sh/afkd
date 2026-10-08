@@ -263,15 +263,14 @@ pub(crate) fn unary(op: UnaryOp, operand: &Val) -> Result<Val, String> {
 }
 
 /// `lhs op rhs` at run time, `&&`, `||` and `??` aside: through the operator the
-/// constant evaluator applies when both sides are data, and by value for `==`, `!=`
-/// and `in` over anything else (a definition, a result).
+/// constant evaluator applies when both sides are data, and by value for `==` and `!=`
+/// over anything else (a definition, a result).
 pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> {
     let applied = match (lhs.to_data(), rhs.to_data()) {
         (Some(l), Some(r)) => Some(apply_binary(op, l, r)),
         _ => match (op, rhs) {
             (BinaryOp::Eq, _) => return Ok(Val::Bool(lhs == rhs)),
             (BinaryOp::Ne, _) => return Ok(Val::Bool(lhs != rhs)),
-            (BinaryOp::In, Val::List(items)) => return Ok(Val::Bool(items.contains(lhs))),
             _ => None,
         },
     };
@@ -283,6 +282,14 @@ pub(crate) fn binary(op: BinaryOp, lhs: &Val, rhs: &Val) -> Result<Val, String> 
             rhs.describe()
         )
     })
+}
+
+/// Whether an item of `items` equals `x` by `==` (§6.3), as `binary` applies it to data
+/// and non-data values alike: `contains`'s answer (§6.7).
+pub(crate) fn contains(items: &[Val], x: &Val) -> bool {
+    items
+        .iter()
+        .any(|item| binary(BinaryOp::Eq, x, item) == Ok(Val::Bool(true)))
 }
 
 /// An operator's outcome as a value: its fault's own message, or `mismatch` for

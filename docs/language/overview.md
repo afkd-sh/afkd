@@ -901,7 +901,7 @@ Full rules: [`return`](../lang-v2.md#76-return), [calling](../lang-v2.md#82-call
 
 ### Missing values
 
-A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `key in map` asks whether a key is there before you read it.
+A proc that may find nothing returns a `T?` and lets its caller check it. One that always has an answer gives a fallback with `??` instead, as in [nil and optional types](#nil-and-optional-types). `has_key(map, key)` asks whether a key is there before you read it, and `contains(list, item)` whether a list holds an item.
 
 ```afkd
 import "core"
@@ -916,7 +916,7 @@ owner_of :: proc(owners: map[string], site: string) -> string {
 page :: service(manual) {
   on_run(run: core.Run) {
     for site in [ "blog", "docs" ] {
-      if !(site in OWNERS) {
+      if !has_key(OWNERS, site) {
         $ echo #{site} has no owner, paging ops
       }
       $ ./page #{owner_of(OWNERS, site)} #{site}

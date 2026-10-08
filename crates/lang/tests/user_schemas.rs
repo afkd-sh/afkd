@@ -646,7 +646,7 @@ daemon.afkd:22:3: error: cannot assign to a field of local, an instance of Targe
 fn instances_neither_compare_nor_interpolate_and_slots_are_called() {
     assert_text(
         &with_schema(
-            "staging :: Target {\n  host \"staging.example.com\"\n  pick(xs: list[string]) {\n    return xs[0]\n  }\n}\n\nship :: proc(t: Target) {\n  if t == staging {\n    $ echo #{t}\n  }\n  if t in [ staging ] {\n    $ echo listed\n  }\n  hook := t.on_done\n  $ echo #{t.hots}\n  t.host()\n  first := t.pick([ \"a\", \"b\" ], 2)\n  staging()\n  Target()\n}\n",
+            "staging :: Target {\n  host \"staging.example.com\"\n  pick(xs: list[string]) {\n    return xs[0]\n  }\n}\n\nship :: proc(t: Target) {\n  if t == staging {\n    $ echo #{t}\n  }\n  if contains([ staging ], t) {\n    $ echo listed\n  }\n  hook := t.on_done\n  $ echo #{t.hots}\n  t.host()\n  first := t.pick([ \"a\", \"b\" ], 2)\n  staging()\n  Target()\n}\n",
         ),
         r##"daemon.afkd:19:6: error: Target values cannot be compared
   if t == staging {
@@ -657,8 +657,8 @@ daemon.afkd:20:14: error: cannot interpolate a Target
              ^
   hint: #{…} takes a string, int, duration or bool
 daemon.afkd:22:6: error: Target values cannot be compared
-  if t in [ staging ] {
-     ^^^^^^^^^^^^^^^^
+  if contains([ staging ], t) {
+     ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: compare their fields one by one
 daemon.afkd:25:13: error: "on_done" is a slot of Target, called rather than read
   hook := t.on_done

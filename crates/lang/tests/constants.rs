@@ -36,7 +36,6 @@ LONG   :: 90m
 BACK   :: -5m
 TEXTS  :: "#{LONG} #{1500ms} #{N} #{true} #{0s}"
 CHECKS :: !(1 < 2) || 3 >= 3 && "a" < "b"
-IN     :: [ 2 in [ 1, 2 ], "blog" in SITES, "x" in SITES ]
 EQ     :: [ LIST == [ 1, 2, 3 ], SITES != { }, 30s == 30000ms ]
 PROMPT :: `
   日本語 🦀 #{N}
@@ -78,7 +77,6 @@ BLOG [BLOG] = "/srv/blog"
 CHECKS [CHECKS] = true
 EMPTY [EMPTY] = ""
 EQ [EQ] = [ true, true, true ]
-IN [IN] = [ true, true, false ]
 KEY [KEY] = { dir: "/srv/shop", port: 1 }
 LAST [LAST] = 3
 LIST [LIST] = [ 1, 2, 3 ]
@@ -113,7 +111,7 @@ BUDGET  :: 1_250.50
 SUM     :: 0.1 + 0.2
 NEG     :: -0.5 * 3.0
 HALVES  :: [ 7.0 / 2.0, 1.0 / 3.0 ]
-ORDER   :: [ PARK_AT >= 0.92, 0.5 in [ 0.25, 0.5 ], -0.0 == 0.0 ]
+ORDER   :: [ PARK_AT >= 0.92, -0.0 == 0.0 ]
 TEXT    :: "#{2.0} #{PARK_AT} #{BUDGET} #{SUM}"
 E50     :: 100_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000_000.0
 FDIV    :: 1.0 / 0.0
@@ -144,7 +142,7 @@ FDIV [FDIV] = -
 HALVES [HALVES] = [ 3.5, 0.3333333333333333 ]
 NAN [NAN] = -
 NEG [NEG] = -1.5
-ORDER [ORDER] = [ true, true, true ]
+ORDER [ORDER] = [ true, true ]
 OVER [OVER] = -
 PARK_AT [PARK_AT] = 0.92
 SUM [SUM] = 0.30000000000000004

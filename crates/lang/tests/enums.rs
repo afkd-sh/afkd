@@ -94,8 +94,11 @@ develop :: service(kanban) {
       $ echo same
     }
     counts := { staging: 1, production: 2 }
-    if t in counts {
+    if has_key(counts, t) {
       $ echo #{counts[t] ?? 0} on #{PORTS[t] ?? 0}
+    }
+    if contains(mixed, .staging) && !contains(mixed, x) {
+      $ echo listed
     }
     counts[t] = 3
     delete_key(counts, t)

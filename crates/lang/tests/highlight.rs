@@ -70,6 +70,7 @@ nightly :: service(kanban.board) {
     daemon.set_capacity(heavy, 2)
     with sandbox(repo_only) { sh("ls") }
     for i in 0..<len(hooks) { time.sleep(1s) }
+    seen := has_key({ k: 1 }, "日本") && !contains(hooks, "lint")
     x := self.name ?? "1.5"
     ratio := 0.92
     return true
@@ -146,6 +147,8 @@ fn every_construct_paints_in_the_grammar_s_role() {
         (" in ", 0, Structure),
         ("..<", 0, Plain),
         ("len", 0, Identity),
+        ("has_key", 0, Identity),
+        ("contains", 0, Identity),
         ("time", 0, Identity),
         ("sleep", 0, Plain),
         ("1s", 0, Literal),

@@ -301,7 +301,7 @@ go :: proc(f: proc(dir: string) -> bool, g: proc(dir: string) -> bool, on_fail: 
   b := sh
   c := kanban.comment
   same := f == g
-  found := f in [ g, lint ]
+  found := contains([ g, lint ], f)
   $ echo #{f} — ✓
   set := on_fail == nil
   one := Check{ name: "lint", run: lint }
@@ -326,8 +326,8 @@ daemon.afkd:20:11: error: proc(dir: string) -> bool values cannot be compared
           ^^^^^^
   hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
 daemon.afkd:21:12: error: proc(dir: string) -> bool values cannot be compared
-  found := f in [ g, lint ]
-           ^^^^^^^^^^^^^^^^
+  found := contains([ g, lint ], f)
+           ^^^^^^^^^^^^^^^^^^^^^^^^
   hint: a proc value is code, not data, so it never compares; a proc(…)? compares only with nil
 daemon.afkd:22:12: error: cannot interpolate a proc(dir: string) -> bool
   $ echo #{f} — ✓
