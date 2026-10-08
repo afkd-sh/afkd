@@ -1213,6 +1213,11 @@ daemon.afkd:6:12: error: split returns 2 values, where one value is expected
   $ echo #{split("a b")}
            ^^^^^^^^^^^^
   hint: destructure them first, one name per value: a, b := split(…)
+== check/value_and_error_in_single_position ==
+daemon.afkd:5:14: error: fs.read_file returns 2 values, where one value is expected
+  builder <- fs.read_file("プロンプト — 40-commit ✓.md")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: text, err := fs.read_file(…)
 == check/slot_returns_no_value ==
 daemon.afkd:4:12: error: a slot returns no value
     return 1
@@ -1514,9 +1519,9 @@ daemon.afkd:2:20: error: timeout is named-only
                    ^^
   hint: pass it by name: timeout=5m
 == check/too_many_positional ==
-daemon.afkd:3:32: error: fs.read_file takes 1 positional argument
-  text := fs.read_file("a.md", "b.md")
-                               ^^^^^^
+daemon.afkd:3:35: error: fs.read_file takes 1 positional argument
+  text, _ := fs.read_file("a.md", "b.md")
+                                  ^^^^^^
   hint: remove the extra argument
 == check/no_parameter ==
 daemon.afkd:5:18: error: deploy has no parameter "versoin"

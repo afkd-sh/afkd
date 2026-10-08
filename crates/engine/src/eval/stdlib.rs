@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::path::PathBuf;
 use std::time::Duration;
 
 use afkd_config::{
@@ -27,21 +26,26 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 impl Evaluator<'_, '_> {
-    /// `fs.read_file(path)`: the file's text, or why it could not be read (§14.2). A fault
-    /// is an argument the checker rules out.
-    pub(super) fn fs_read_file(
+    /// `fs.read_file(path)`'s two values (§14.2): the file's text and `nil`, or `""` and the
+    /// `fs.Error` of why it could not be read, whose `message` is the bare reason. A fault is
+    /// an argument the checker rules out.
+    fn fs_read_file(
         &self,
         frame: &mut Frame,
         args: &[Arg],
         ctx: &RunContext,
-    ) -> Result<Result<String, Unread>, Fault> {
+    ) -> Result<Val, Fault> {
         let [path] = self.bind(frame, args, ["path"], ctx)?;
         let given = string(frame, path, "fs.read_file's path")?;
         let path = ctx.resolve_path(&given);
-        Ok(self.seams.fs.read(&path).map_err(|err| Unread {
-            reason: read_reason(&err),
-            path,
-            given,
+        Ok(Val::Values(match self.seams.fs.read(&path) {
+            Ok(text) => vec![Val::Str(text), Val::Nil],
+            Err(err) => {
+                let reason = read_reason(&err);
+                let failure = format!("fs.read_file: cannot read {}: {reason}", path.display());
+                let error = CallError::new(failure, reason).with("path", given);
+                vec![Val::Str(String::new()), Val::Error(Box::new(error))]
+            }
         }))
     }
 
@@ -125,10 +129,7 @@ impl Evaluator<'_, '_> {
                 }),
                 [other] => Err(frame.fault(expected_opt("int's argument", "a float", other))),
             },
-            (Some("fs"), "read_file") => self
-                .fs_read_file(frame, args, ctx)?
-                .map(Val::Str)
-                .map_err(|unread| frame.fault(unread.failure())),
+            (Some("fs"), "read_file") => self.fs_read_file(frame, args, ctx),
             (Some("fs"), "write_file") => self.fs_write_file(frame, args, ctx),
             (Some("fs"), "is_file" | "is_dir" | "exists") => {
                 let [path] = self.bind(frame, args, ["path"], ctx)?;
@@ -465,26 +466,6 @@ fn props(flags: &[(&str, bool)]) -> SettingsTree {
             })
             .collect(),
     )
-}
-
-/// A file `fs.read_file` could not read, and why.
-pub(super) struct Unread {
-    pub(super) path: PathBuf,
-    /// The `message` of `fs.read_file`'s second value (§14.2).
-    pub(super) reason: String,
-    /// The path as the call gave it: the error's `path`.
-    pub(super) given: String,
-}
-
-impl Unread {
-    /// What the run fails with when the read's error is not taken.
-    pub(super) fn failure(&self) -> String {
-        format!(
-            "fs.read_file: cannot read {}: {}",
-            self.path.display(),
-            self.reason
-        )
-    }
 }
 
 /// Why a file could not be read, in the language's words: `no such file`, `permission

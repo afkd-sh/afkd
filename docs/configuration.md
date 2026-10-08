@@ -706,10 +706,12 @@ fails the run, a used one does not**:
 
 `fs.read_file` and the `strconv` parses hand their failure back as a second value, the
 package's error: `text, err := fs.read_file(p)` uses it, so the run carries on with the
-reason in `err.message`, and `n, _ := strconv.parse_int(s)` ignores it. Where one value is
-expected, as in `builder <- fs.read_file(p)`, `fs.read_file` gives its text and a failure
-fails the run; a `strconv` parse has no such form, so `x := strconv.parse_int(s)` is a load
-error whose hint writes `n, err := strconv.parse_int(…)`.
+reason in `err.message`, and `n, _ := strconv.parse_int(s)` ignores it. Neither has a
+one-value form: `fs.read_file` always returns two values, so destructure it, or drop the
+error with `_`. Where one value is expected, as in `builder <- fs.read_file(p)` or
+`x := strconv.parse_int(s)`, it is a load error whose hint writes the destructuring,
+`text, err := fs.read_file(…)` or `n, err := strconv.parse_int(…)`, and nothing about the
+call fails the run by itself.
 
 Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's failure
 propagates to its caller and cannot be caught), an index out of range, adding to a missing
@@ -844,11 +846,18 @@ PROMPTS :: "docs/agents"
 
 Verdict :: enum { blocked, approved, rejected }
 
+// A prompt file's text; a missing or unreadable one fails the run.
+prompt :: proc(name: string) -> string {
+  text, err := fs.read_file("#{PROMPTS}/#{name}")
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  return text
+}
+
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
-    builder <- fs.read_file("#{PROMPTS}/#{build}")
+    builder <- prompt(build)
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
-    critic <- fs.read_file("#{PROMPTS}/#{critique}")
+    critic <- prompt(critique)
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -1006,7 +1015,9 @@ overrides afkd's choice.
 ### Sends and replies
 
 `agent <- prompt` runs the agent once with the prompt, a `string`, and binds loosest of all,
-so the right side is a whole expression. `fs.read_file(path)` loads a prompt file at run time.
+so the right side is a whole expression. `fs.read_file(path)` reads a prompt file at run time,
+handing back its text and an error; checking the error and calling `fail` stops the run on a
+missing file.
 A send is fallible like any call: as a statement a failed or timed-out agent fails the
 run; assigned, or read through `.ok`, it does not. There are no call-site overrides — a
 different timeout or model for one send means declaring a second agent.
@@ -1014,7 +1025,9 @@ different timeout or model for one send means declaring a second agent.
 <!-- validate: steps -->
 ```conf
 coder <- "Implement task.md in $AFKD_SCRATCH_DIR; try #{run.id}."
-builder <- fs.read_file("docs/agents/40-commit.md")
+prompt, err := fs.read_file("docs/agents/40-commit.md")
+if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+builder <- prompt
 reply := critic <- `
   Is this diff safe to ship? Answer yes or no, then one line why.
   Quote nothing longer than a line — 引用は一行まで.
@@ -2172,7 +2185,7 @@ command `git.fetch`, `git.is_merged` or an `fs` action covers —
 
 | Signature | Notes |
 |-----------|-------|
-| `fs.read_file(path: string) -> (string, fs.Error?)` | reads a text file at run time; the second value is `nil`, or an `fs.Error` whose `message` is why it could not be read (`no such file`, `permission denied`, …) with the text `""`. Where one value is expected it gives the text, and a failure fails the run |
+| `fs.read_file(path: string) -> (string, fs.Error?)` | reads a text file at run time; the second value is `nil`, or an `fs.Error` whose `message` is why it could not be read (`no such file`, `permission denied`, …) with the text `""`. It always returns two values: destructure it, or drop the error with `_` |
 | `fs.write_file(path: string, text: string) -> fs.Error?` | writes `text` to `path`, creating the file or replacing its whole content through a temporary file renamed over it, so a reader never sees half a file and a failed write keeps the old content. A missing parent is never created: the error's `message` is `no such directory` |
 | `fs.is_file(path: string) -> bool` | a regular file exists |
 | `fs.is_dir(path: string) -> bool` | a directory exists |
@@ -2348,7 +2361,8 @@ fallback after checking the error.
 ```conf
 ratio, err := strconv.parse_float(" 0.75\n")
 if err != nil { ratio = 0.5 }
-count, _ := strconv.parse_int(fs.read_file("count.txt")) // 0 when it does not parse
+text, _ := fs.read_file("count.txt")
+count, _ := strconv.parse_int(text) // 0 when it does not parse
 $ echo "#{count + 1} #{ratio}"
 ```
 
@@ -2731,7 +2745,7 @@ never does.
 
 ```text
 selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
-    buidler <- fs.read_file("#{PROMPTS}/#{build}")
+    buidler <- prompt(build)
     ^^^^^^^
   hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
 ```

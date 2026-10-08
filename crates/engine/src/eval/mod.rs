@@ -150,11 +150,10 @@
 //!   `message` is what the run fails with when it is unused, but for `fs.read_file`,
 //!   `fs.write_file` and the strconv parses, whose message is the bare reason (`no such
 //!   file`, `no such directory`, `not a number`, `out of range`).
-//! - **A strconv parse is a `Val::Values`** of the number, `0` on failure, and `nil` or its
-//!   `strconv.Error` (§14.9); the checker lets it stand only where several values do.
-//! - **`fs.read_file` gives its error only where it is destructured or under `_ =`** (§14.2):
-//!   there it is a `Val::Values` of the text, `""` on failure, and `nil` or its `fs.Error`;
-//!   anywhere else it is the text, and a failure fails the run.
+//! - **A value-and-error std call is a `Val::Values`** (§7.9): `fs.read_file`'s text, `""` on
+//!   failure, and `nil` or its `fs.Error` (§14.2); a strconv parse's number, `0` on failure,
+//!   and `nil` or its `strconv.Error` (§14.9). The checker lets it stand only where several
+//!   values do, so nothing about it fails the run by itself.
 //! - **What a later change builds fails the run** with a located message naming the
 //!   construct and its section: plugin withables.
 
@@ -194,7 +193,7 @@ use crate::trace::{NodeKind, NodeStatus};
 
 use frame::{located, Frame, PathStep};
 use stdlib::captured;
-use value::{shell_quote, CallError, CallResult, Val};
+use value::{shell_quote, CallResult, Val};
 
 /// The seams and registries the evaluator borrows from its interpreter.
 pub(crate) struct Seams<'a> {
@@ -344,32 +343,6 @@ impl Evaluator<'_, '_> {
         Ok(Ctl::Next)
     }
 
-    /// `value` on the right of a destructuring or `_ =`, where a call gives all its
-    /// values: `fs.read_file` its text and its error (§14.2), anything else its value.
-    fn values(&self, frame: &mut Frame, value: &ir::Expr, ctx: &RunContext) -> Result<Val, Fault> {
-        let ir::Expr::Call {
-            callee:
-                ir::Callee::Std {
-                    ns: Some("fs"),
-                    name: "read_file",
-                },
-            args,
-        } = value
-        else {
-            return self.eval(frame, value, ctx);
-        };
-        Ok(Val::Values(match self.fs_read_file(frame, args, ctx)? {
-            Ok(text) => vec![Val::Str(text), Val::Nil],
-            Err(unread) => {
-                let error = CallError::new(unread.failure(), unread.reason);
-                vec![
-                    Val::Str(String::new()),
-                    Val::Error(Box::new(error.with("path", unread.given))),
-                ]
-            }
-        }))
-    }
-
     fn stmt(&self, frame: &mut Frame, stmt: &ir::Stmt, ctx: &RunContext) -> Result<Ctl, Fault> {
         frame.line = stmt.line;
         if ctx.stop.is_cancelled() {
@@ -381,7 +354,7 @@ impl Evaluator<'_, '_> {
                 frame.declare(name, value);
             }
             StmtKind::LetMany { names, value } => {
-                let values = self.values(frame, value, ctx)?;
+                let values = self.eval(frame, value, ctx)?;
                 for (name, value) in names.iter().zip(unpack(frame, values, names.len())?) {
                     if let Some(name) = name {
                         frame.declare(name, value);
@@ -402,7 +375,7 @@ impl Evaluator<'_, '_> {
                         None => Ok(None),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                let values = self.values(frame, value, ctx)?;
+                let values = self.eval(frame, value, ctx)?;
                 for (place, value) in places
                     .into_iter()
                     .zip(unpack(frame, values, targets.len())?)
@@ -414,7 +387,7 @@ impl Evaluator<'_, '_> {
             }
             // §7.9: assigned to `_` is used, so a failure does not fail the run.
             StmtKind::Discard(value) => {
-                self.values(frame, value, ctx)?;
+                self.eval(frame, value, ctx)?;
             }
             StmtKind::If(stmt) => return self.if_(frame, stmt, ctx),
             StmtKind::For(stmt) => return self.for_(frame, stmt, ctx),

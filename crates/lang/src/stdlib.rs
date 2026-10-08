@@ -5,8 +5,7 @@
 //! error type (`fs.Error?`), and a reply is only ever a send's; that is read off the return
 //! type rather than kept here. A call that can fail returns its package's error last, `nil`
 //! when it worked; `fs.read_file` and the strconv parses hand it back beside a value
-//! (`error_value`). Only `fs.read_file` gives its first alone where one value is expected, a
-//! failure then failing the run.
+//! (`error_value`), and none has a one-value form.
 //!
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
@@ -111,9 +110,6 @@ pub(crate) struct ErrorValue {
     error: StdTy,
     /// What a hint names the first value in a destructuring: `text`, `n`.
     pub(crate) name: &'static str,
-    /// Where one value is expected the call gives its first, and a failure fails the run
-    /// (§7.9): `fs.read_file`'s alone.
-    pub(crate) alone: bool,
 }
 
 impl StdFn {
@@ -195,7 +191,6 @@ const fn fun(
 const PARSE_ERROR: ErrorValue = ErrorValue {
     error: StdTy::StrconvError,
     name: "n",
-    alone: false,
 };
 
 /// The proc a vendor package opens a conversation with (§9.5).
@@ -246,7 +241,6 @@ static FUNCTIONS: &[StdFn] = &[
         error_value: Some(ErrorValue {
             error: StdTy::FsError,
             name: "text",
-            alone: true,
         }),
         ..fun(
             Some("fs"),
@@ -537,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn fs_read_file_alone_hands_back_its_error() {
+    fn fs_read_file_hands_back_its_error() {
         let read = lookup(Some("fs"), "read_file").unwrap().signature();
         let fs_error = Type::optional(Type::Error(ErrorOf::Fs));
         assert_eq!(read.rets, [Type::String, fs_error.clone()]);
@@ -556,14 +550,14 @@ mod tests {
         assert_eq!(reload.rets, [Type::optional(Type::Error(ErrorOf::Daemon))]);
         let erring: Vec<_> = FUNCTIONS
             .iter()
-            .filter_map(|f| Some((f.ns, f.name, f.error_value?.alone)))
+            .filter_map(|f| Some((f.ns, f.name, f.error_value?.name)))
             .collect();
         assert_eq!(
             erring,
             [
-                (Some("fs"), "read_file", true),
-                (Some("strconv"), "parse_int", false),
-                (Some("strconv"), "parse_float", false)
+                (Some("fs"), "read_file", "text"),
+                (Some("strconv"), "parse_int", "n"),
+                (Some("strconv"), "parse_float", "n")
             ]
         );
         assert!(lookup(Some("fs"), "read").is_none());

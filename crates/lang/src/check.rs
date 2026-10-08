@@ -455,15 +455,11 @@ struct Pos {
     /// For a whole argument of a call whose unresolved bare words the resolver left to
     /// this check, the note reporting one; `None` where a bare word is not reported.
     bare_word: Option<&'static str>,
-    /// The right of a destructuring or `_ =` (§7.2, §7.3), where a call gives all its
-    /// values, a value-and-error call's error included (§7.9).
-    several: bool,
 }
 
 const VALUE: Pos = Pos {
     with_operand: false,
     bare_word: None,
-    several: false,
 };
 
 /// Whose rules an unresolved bare word passed as a whole argument falls under.
@@ -2092,16 +2088,7 @@ impl<'a> Checker<'a> {
         let ExprKind::Call { callee, args } = &inner.kind else {
             return vec![self.expr(sc, value, None, VALUE)];
         };
-        let rets = self.call(
-            sc,
-            inner,
-            callee,
-            args,
-            Pos {
-                several: true,
-                ..VALUE
-            },
-        );
+        let rets = self.call(sc, inner, callee, args, VALUE);
         if rets.is_empty() {
             self.returns_nothing(sc, inner, callee);
             return vec![Type::Unknown];
@@ -4105,11 +4092,6 @@ impl<'a> Checker<'a> {
                         self.text(sc.file, expr.span)
                     )),
             );
-        }
-        // Where one value is expected, a call whose error value stands alone gives its
-        // first value (`fs.read_file`'s text, §7.9).
-        if !pos.several && std.and_then(|f| f.error_value).is_some_and(|e| e.alone) {
-            return sig.rets[..1].to_vec();
         }
         sig.rets.clone()
     }

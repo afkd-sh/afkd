@@ -736,10 +736,11 @@ actions, `git.fetch`, `daemon.*`, plugin actions, `<-` and a `$` command used as
 
 `fs.read_file` and the `strconv` parses hand their failure back as a second value instead,
 the package's error: `text, err := fs.read_file(p)` uses it, so the run carries on with
-the reason in `err.message`; `n, _ := strconv.parse_int(s)` ignores it. Where one value is
-expected, as in `builder <- fs.read_file(p)`, `fs.read_file` gives its text and a failure
-fails the run; a `strconv` parse has no one-value form, so `x := strconv.parse_int(s)` is a
-load error whose hint writes `n, err := strconv.parse_int(…)`.
+the reason in `err.message`; `n, _ := strconv.parse_int(s)` ignores it. Neither has a
+one-value form: `fs.read_file` always returns two values, so destructure it, or drop the
+error with `_`. Where one value is expected, as in `builder <- fs.read_file(p)` or
+`x := strconv.parse_int(s)`, it is a load error whose hint writes the destructuring, and
+nothing about the call fails the run by itself.
 
 Everything else fails the run outright: `fail(…)`, a proc whose body failed (a proc's
 failure reaches its caller and cannot be caught), an index out of range, adding to a
@@ -878,11 +879,18 @@ critic :: agent(claude) {
 
 Verdict :: enum { blocked, approved, rejected }
 
+// A prompt file's text; a missing or unreadable one fails the run.
+prompt :: proc(name: string) -> string {
+  text, err := fs.read_file("#{PROMPTS}/#{name}")
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  return text
+}
+
 gate :: proc(run: core.Run, phase: string) -> Verdict {
   for _ in 0..<3 {
-    builder <- fs.read_file("#{PROMPTS}/#{phase}-build.md")
+    builder <- prompt("#{phase}-build.md")
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
-    critic <- fs.read_file("#{PROMPTS}/#{phase}-critique.md")
+    critic <- prompt("#{phase}-critique.md")
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -948,14 +956,14 @@ unrecognized claude model earns a warning and is forwarded anyway, so a brand-ne
 works before afkd learns its name, and codex models are never warned about.
 
 **Sends.** `agent <- prompt` runs the agent once with a `string` prompt; it binds loosest,
-so the right side is a whole expression, and `fs.read_file("p.md")` loads a prompt file
-at run time. A send is fallible like any call (§7). There are no call-site overrides: a
-different timeout or model for one send is a second agent. Its value is the kind's reply:
-`ok`, `text` (the final message), `duration` and `error` for every kind, plus `turns` and
-`session` (the conversation id) for claude and codex and `cost` (formatted, `$0.42`) for
-claude — `claude.Reply` or `codex.Reply`, through a `claude.Agent` parameter as much as
-straight to the definition. Reading a field the type lacks is a load error, and passing a
-codex agent where a `claude.Agent` is wanted is one naming both kinds.
+so the right side is a whole expression, and `fs.read_file("p.md")` reads a prompt file,
+with its error, at run time. A send is fallible like any call (§7). There are no call-site
+overrides: a different timeout or model for one send is a second agent. Its value is the
+kind's reply: `ok`, `text` (the final message), `duration` and `error` for every kind, plus
+`turns` and `session` (the conversation id) for claude and codex and `cost` (formatted,
+`$0.42`) for claude — `claude.Reply` or `codex.Reply`, through a `claude.Agent` parameter
+as much as straight to the definition. Reading a field the type lacks is a load error, and
+passing a codex agent where a `claude.Agent` is wanted is one naming both kinds.
 
 **Sessions.** `session none`, the default, makes every send a cold start. `per_claim`
 gives each claimed card, issue or merge request its own conversation, resumed whenever
@@ -1704,8 +1712,7 @@ int(x: float) -> int                               drop the fraction, toward zer
 
 fs.read_file(path: string) -> (string, fs.Error?)  read a text file at run time; the second
                                                    value is nil, or an fs.Error saying why it
-                                                   could not be read, with the text ""; as one
-                                                   value, a failure fails the run
+                                                   could not be read, with the text ""
 fs.write_file(path: string, text: string) -> fs.Error?
                                                    write a text file whole, through a temp
                                                    file renamed over it; never makes a
@@ -2032,7 +2039,7 @@ into one `... and N more in <file>` line:
 
 ```text
 selfdev/selfdev.afkd:112:5: error: unknown name "buidler"
-    buidler <- fs.read_file("#{PROMPTS}/#{build}")
+    buidler <- prompt(build)
     ^^^^^^^
   hint: did you mean "builder" (selfdev/selfdev.afkd:41)?
 ```

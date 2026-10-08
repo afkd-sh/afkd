@@ -1282,7 +1282,7 @@ nightly :: service(daily) {
   at [ "02:00" ]
 
   on_run(run: core.Run) {
-    notes := fs.read_file("#{run.scratch_dir}/notes.md")
+    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
 }

@@ -1362,6 +1362,11 @@ fn cases() -> Vec<Case> {
             "split :: proc(s: string) -> (string, string) {\n  return s, \"日本\"\n}\n\ngo :: proc() {\n  $ echo #{split(\"a b\")}\n}\n",
         ),
         main_case(
+            "check/value_and_error_in_single_position",
+            "fs.read_file returns 2 values, where one value is expected",
+            "import \"core:fs\"; import \"vendor:claude\"\nbuilder :: agent(claude)\n\ngo :: proc() {\n  builder <- fs.read_file(\"プロンプト — 40-commit ✓.md\")\n}\n",
+        ),
+        main_case(
             "check/slot_returns_no_value",
             "a slot returns no value",
             "import \"core\"; import \"core:schedule\"\nsite :: service(manual) {\n  on_run(run: core.Run) {\n    return 1\n  }\n}\n",
@@ -1658,7 +1663,7 @@ fn cases() -> Vec<Case> {
         main_case(
             "check/too_many_positional",
             "takes 1 positional argument",
-            "import \"core:fs\"\ngo :: proc() {\n  text := fs.read_file(\"a.md\", \"b.md\")\n}\n",
+            "import \"core:fs\"\ngo :: proc() {\n  text, _ := fs.read_file(\"a.md\", \"b.md\")\n}\n",
         ),
         main_case(
             "check/no_parameter",

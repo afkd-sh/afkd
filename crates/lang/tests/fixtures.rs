@@ -111,6 +111,7 @@ fn the_complete_example_parses_clean() {
             "repo_jail sandbox",
             "prep proc",
             "Verdict enum",
+            "prompt proc",
             "gate proc",
             "plan proc",
             "implement proc",
@@ -241,10 +242,10 @@ fn the_complete_example_reads_as_written() {
         excerpt(SELFDEV, "gate"),
         r##"gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict
   for _ in 0..<3
-    (builder <- fs.read_file("#{PROMPTS}/#{build}"))
+    (builder <- prompt(build))
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked")
       return .blocked
-    (critic <- fs.read_file("#{PROMPTS}/#{critique}"))
+    (critic <- prompt(critique))
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok")
       return .approved
   return .rejected

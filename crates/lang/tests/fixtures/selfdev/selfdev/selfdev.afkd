@@ -95,13 +95,20 @@ prep :: proc() {
 // How a gated phase ended.
 Verdict :: enum { blocked, approved, rejected }
 
+// A prompt file's text; a missing or unreadable one fails the run.
+prompt :: proc(name: string) -> string {
+  text, err := fs.read_file("#{PROMPTS}/#{name}")
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  return text
+}
+
 // Build, then critique, up to three times.
 gate :: proc(run: core.Run, phase: string, build: string, critique: string) -> Verdict {
   for _ in 0..<3 {
-    builder <- fs.read_file("#{PROMPTS}/#{build}")
+    builder <- prompt(build)
     if fs.is_file("#{run.scratch_dir}/#{phase}.blocked") { return .blocked }
 
-    critic <- fs.read_file("#{PROMPTS}/#{critique}")
+    critic <- prompt(critique)
     if fs.is_file("#{run.scratch_dir}/#{phase}.ok") { return .approved }
   }
   return .rejected
@@ -127,7 +134,7 @@ implement :: proc(run: core.Run) {
 
 // Commit the approved work, then check the fact rather than the agent's word.
 commit :: proc(run: core.Run) {
-  builder <- fs.read_file("#{PROMPTS}/40-commit.md")
+  builder <- prompt("40-commit.md")
   if fs.is_file("#{run.scratch_dir}/commit.blocked") {
     fail("commit blocked: approval stale, real change needed - see card comment")
   }

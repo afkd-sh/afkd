@@ -31,7 +31,7 @@ fn the_specs_example_renders_byte_for_byte() {
     for line in 1..=120 {
         text.push_str(match line {
             41 => "builder :: agent(claude) { model \"opus\" }\n",
-            112 => "    buidler <- fs.read_file(\"#{PROMPTS}/#{build}\")\n",
+            112 => "    buidler <- prompt(build)\n",
             _ => "// filler\n",
         });
     }

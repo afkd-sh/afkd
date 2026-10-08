@@ -452,7 +452,8 @@ worker :: service(interval) {
   on_run(run: core.Run) {
     if sh("test ! -f done.marker").ok {
       fs.write_file("out/notes.md", NOTES)
-      if fs.read_file("out/notes.md") == NOTES {
+      back, read_err := fs.read_file("out/notes.md")
+      if read_err == nil && back == NOTES {
         $ touch same.marker
       }
       err := fs.write_file("missing/notes.md", "x")

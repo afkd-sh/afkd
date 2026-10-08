@@ -109,7 +109,7 @@ calls :: proc() {
   ok = retry(cmd="cargo test")
   sh("cargo test", 5m)
   sh(cwd="/tmp", "ls")
-  text := fs.read_file("a.md", "b.md")
+  text, _ := fs.read_file("a.md", "b.md")
   ok = retry(5)
   ok = retry("cargo test", 5, pause=1s)
 }
@@ -157,9 +157,9 @@ apps/args.afkd:13:18: error: a positional argument cannot follow a named one
   sh(cwd="/tmp", "ls")
                  ^^^^
   hint: pass positional arguments first
-apps/args.afkd:14:32: error: fs.read_file takes 1 positional argument
-  text := fs.read_file("a.md", "b.md")
-                               ^^^^^^
+apps/args.afkd:14:35: error: fs.read_file takes 1 positional argument
+  text, _ := fs.read_file("a.md", "b.md")
+                                  ^^^^^^
   hint: remove the extra argument
 apps/args.afkd:15:14: error: expected string, found int
   ok = retry(5)

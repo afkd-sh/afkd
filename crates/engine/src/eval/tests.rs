@@ -1635,7 +1635,7 @@ $ echo four"#,
 #[test]
 fn a_worktree_scope_moves_the_current_directory_in() {
     let h = Harness::new(
-        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p := fs.read_file(\"notes.md\")\n  $ printf %s #{p}\n}\nsh(\"after\")",
+        "with git.worktree(\"origin/master\") {\n  sh(\"make\")\n  p, _ := fs.read_file(\"notes.md\")\n  $ printf %s #{p}\n}\nsh(\"after\")",
         "",
     );
     h.fs.put("/wt/run1/notes.md", "wt ✓ notes\n日本");
@@ -4089,7 +4089,7 @@ site :: service(daily) {
   at [ "02:00" ]
 
   on_run(run: core.Run) {
-    notes := fs.read_file("#{run.scratch_dir}/notes.md")
+    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
 }
@@ -4122,22 +4122,16 @@ fn the_std_imports_example_runs() {
 #[test]
 fn fs_read_file_reads_a_file_against_the_current_directory() {
     let h = Harness::new(
-        "p := fs.read_file(\"prompts/40 commit ✓.md\")\n$ printf %s #{p}\nbuilder <- fs.read_file(\"/etc/afkd/prompt.md\")\n$ echo #{fs.read_file(\"gone.md\")}",
+        "p, _ := fs.read_file(\"prompts/40 commit ✓.md\")\n$ printf %s #{p}\nprompt, _ := fs.read_file(\"/etc/afkd/prompt.md\")\nbuilder <- prompt\ngone, _ := fs.read_file(\"gone.md\")\n$ echo [#{gone}]",
         AGENTS,
     );
     h.fs.put("/work/prompts/40 commit ✓.md", "line one\nünï 日本 it's\n");
     h.fs.put("/etc/afkd/prompt.md", "commit the work\n\nthen stop");
     h.worker.push(RunOutcome::finished());
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "gone.md",
-            "fs.read_file: cannot read /work/gone.md: no such file"
-        )
-    );
+    assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(
         h.commands.seen(),
-        ["printf %s 'line one\nünï 日本 it'\\''s\n'"]
+        ["printf %s 'line one\nünï 日本 it'\\''s\n'", "echo ['']"]
     );
     assert_eq!(h.worker.tasks()[0].prompt, "commit the work\n\nthen stop");
 }
@@ -4161,42 +4155,61 @@ fn fs_read_file_destructured_hands_back_its_error() {
     );
 }
 
-/// A missing file whose path is unicode and spaced, read alone and destructured.
+/// A missing file whose path is unicode and spaced.
 const GONE: &str = "notes ünï/gone ✓.md";
 
 #[test]
-fn fs_read_file_alone_still_fails_the_run() {
+fn fs_read_file_never_fails_the_run_by_itself() {
+    // Dropped, half-taken, or taken with its error read only in passing: a missing file
+    // is a value, and the run carries on.
     let h = Harness::new(
-        &format!("builder <- fs.read_file(\"{GONE}\")\n$ echo next"),
-        AGENTS,
-    );
-    assert_eq!(
-        h.run(),
-        h.fault(
-            "builder",
-            "fs.read_file: cannot read /work/notes ünï/gone ✓.md: no such file"
-        )
-    );
-    assert!(h.worker.tasks().is_empty());
-    assert!(h.commands.seen().is_empty());
-
-    // The reason a destructuring hands back is the one the single form fails with.
-    let destructured = Harness::new(
         &format!(
-            "_, err := fs.read_file(\"{GONE}\")\nif err != nil {{\n    $ printf %s #{{err.message}}\n}}"
+            "_ = fs.read_file(\"{GONE}\")\ntext, _ := fs.read_file(\"{GONE}\")\nt, e := fs.read_file(\"{GONE}\")\n$ printf %s [#{{text}}] [#{{t}}] #{{e != nil}}\n$ echo next"
         ),
         "",
     );
-    assert_eq!(destructured.run(), Signal::Proceed);
-    let seen = destructured.commands.seen();
-    let reason = seen[0]
-        .strip_prefix("printf %s '")
-        .and_then(|rest| rest.strip_suffix('\''))
-        .unwrap();
-    let Signal::Fault(fault) = h.run() else {
-        panic!("the single form ran on");
-    };
-    assert!(fault.ends_with(&format!(": {reason}")), "{fault}");
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["printf %s [''] [''] 'true'", "echo next"]
+    );
+}
+
+/// A pipeline's prompt reader: a missing or unreadable prompt fails the run through
+/// `fail`, naming the path and the reason, as a develop pipeline does.
+const PROMPT_PROC: &str = r##"
+PROMPTS :: "prompts ünï"
+
+// A prompt file's text; a missing or unreadable one fails the run.
+prompt :: proc(name: string) -> string {
+  text, err := fs.read_file("#{PROMPTS}/#{name}")
+  if err != nil { fail("cannot read #{err.path}: #{err.message}") }
+  return text
+}
+"##;
+
+#[test]
+fn a_prompt_proc_fails_the_run_on_a_missing_file() {
+    let body = "builder <- prompt(\"40 commit ✓.md\")\n$ echo next";
+    let rest = format!("{AGENTS}{PROMPT_PROC}");
+    let missing = Harness::new(body, &rest);
+    assert_eq!(
+        missing.run(),
+        missing.fault(
+            "fail(\"cannot read",
+            "cannot read prompts ünï/40 commit ✓.md: no such file"
+        )
+    );
+    assert!(missing.worker.tasks().is_empty());
+    assert!(missing.commands.seen().is_empty());
+
+    let present = Harness::new(body, &rest);
+    let text = "# Commit — 日本 ✓\n\nit's `git add`, then stop\n";
+    present.fs.put("/work/prompts ünï/40 commit ✓.md", text);
+    present.worker.push(RunOutcome::finished());
+    assert_eq!(present.run(), Signal::Proceed);
+    assert_eq!(present.worker.tasks()[0].prompt, text);
+    assert_eq!(present.commands.seen(), ["echo next"]);
 }
 
 /// A tree under `/work`: `web/` holding `index.html`, and `notes ünï.txt`.
@@ -4317,10 +4330,11 @@ fn fs_write_file_writes_text_fs_read_file_reads_back() {
     let h = Harness::new(
         r##"text := "# 計画 — \"plan\" ✓\nit's $HOME and `ls` \\ tail\n"
 err := fs.write_file("notes ünï/plan ✓.md", text)
-back := fs.read_file("notes ünï/plan ✓.md")
+back, _ := fs.read_file("notes ünï/plan ✓.md")
 $ printf %s #{err == nil} #{back == text} #{back}
 fs.write_file("notes ünï/plan ✓.md", "second")
-$ printf %s #{fs.read_file("notes ünï/plan ✓.md")}"##,
+again, _ := fs.read_file("notes ünï/plan ✓.md")
+$ printf %s #{again}"##,
         "",
     );
     h.fs.mkdir("/work");

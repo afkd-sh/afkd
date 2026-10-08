@@ -1058,7 +1058,7 @@ Full rules: [failure semantics](../lang-v2.md#79-failure-semantics), [results an
 
 ### Reading a file
 
-`fs.read_file` returns a file's text and, as a second value, why it could not be read: `nil` when it could, else a reason such as `no such file`. Taken as one value, `builder <- fs.read_file(path)`, a missing or unreadable file fails the run. To handle a missing file yourself, destructure it and check the error.
+`fs.read_file` returns a file's text and, as a second value, why it could not be read: `nil` when it could, else a reason such as `no such file`. It always returns both, and a missing file never fails the run by itself: to stop on one, check the error and call `fail`; to ignore it, write `text, _ :=`, which leaves the text empty.
 
 ```afkd
 import "core"
@@ -1265,7 +1265,11 @@ develop :: service(manual) {
       Write a commit message for the staged diff.
       Keep the subject under 72 characters.
       `
-    coder <- fs.read_file("#{PROMPTS}/review.md")
+    review, err := fs.read_file("#{PROMPTS}/review.md")
+    if err != nil {
+      fail("cannot read #{err.path}: #{err.message}")
+    }
+    coder <- review
   }
 }
 ```
@@ -1995,7 +1999,11 @@ coder :: agent(claude) {
 }
 
 work :: proc(run: core.Run, card: kanban.Card) {
-  coder <- fs.read_file("#{run.scratch_dir}/task.md")
+  task, err := fs.read_file("#{run.scratch_dir}/task.md")
+  if err != nil {
+    fail("cannot read #{err.path}: #{err.message}")
+  }
+  coder <- task
   $ cargo test --workspace
   $ echo #{card.id} #{card.key} >> #{run.scratch_dir}/claimed.txt
 }

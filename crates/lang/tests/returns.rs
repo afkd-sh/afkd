@@ -352,26 +352,22 @@ NOTES :: "/srv/notes ünï"
 
 builder :: agent(claude)
 
-whole :: proc(p: string) -> string {
-  return fs.read_file(p)
-}
-
 go :: proc(p: string) {
   notes, err := fs.read_file("#{NOTES}/40 commit ✓.md")
   if err != nil {
     notes = "no notes"
     $ echo "#{err.message} — #{err.path}"
   }
-  builder <- fs.read_file("#{NOTES}/prompt.md")
+  prompt, _ := fs.read_file("#{NOTES}/prompt.md")
+  builder <- prompt
   text, _ := (fs.read_file(p))
   a, e := fs.read_file(p)
   a, e = fs.read_file("#{NOTES}/日本.md")
   _ = fs.read_file(p)
-  x := fs.read_file(p)
   if e != nil {
     $ echo #{e.message}
   }
-  $ echo #{notes} #{text} #{a} #{e == nil} #{len(x)} #{whole(p)}
+  $ echo #{notes} #{text} #{a} #{e == nil}
 }
 "##,
         "",
@@ -380,10 +376,25 @@ go :: proc(p: string) {
 
 #[test]
 fn fs_read_file_errors_are_the_usual_ones() {
+    // `fs.read_file` has no one-value form (§7.9): a `:=`, a send, an argument, an
+    // interpolation and a one-value `return` are each the multi-value error every call
+    // gets, and a bare statement the multi-value statement error.
     assert_main(
-        r#"import "core:fs"
+        r##"import "core:fs"; import "vendor:claude"
+NOTES :: "/srv/notes ünï"
+
+builder :: agent(claude)
+
 both :: proc(p: string) -> (string, fs.Error?) {
   return fs.read_file(p)
+}
+
+whole :: proc(p: string) -> string {
+  return fs.read_file(p)
+}
+
+wc :: proc(text: string) -> int {
+  return len(text)
 }
 
 go :: proc(p: string) {
@@ -394,29 +405,53 @@ go :: proc(p: string) {
   _, s = fs.read_file(p)
   fs.read_file(p)
   $ echo #{a} #{b} #{c} #{s}
+  x := fs.read_file(p)
+  builder <- fs.read_file("#{NOTES}/プロンプト ✓.md")
+  n := wc(fs.read_file(p))
+  $ echo #{fs.read_file(p)} #{x} #{n}
 }
-"#,
-        r#"daemon.afkd:3:10: error: return gives 1 value, but proc "both" returns 2
+"##,
+        r##"daemon.afkd:7:10: error: return gives 1 value, but proc "both" returns 2
   return fs.read_file(p)
          ^^^^^^^^^^^^^^^
   hint: give one value per return type, comma-separated: (string, fs.Error?)
-daemon.afkd:8:20: error: cannot interpolate an fs.Error?
+daemon.afkd:11:10: error: fs.read_file returns 2 values, where one value is expected
+  return fs.read_file(p)
+         ^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: text, err := fs.read_file(…)
+daemon.afkd:20:20: error: cannot interpolate an fs.Error?
   $ echo #{text} #{err}
                    ^^^
   hint: err is nil when the call worked: check it first, then read a field: if err != nil { … #{err.message} … }
-daemon.afkd:9:14: error: 3 names, but fs.read_file(p) gives 2 values
+daemon.afkd:21:14: error: 3 names, but fs.read_file(p) gives 2 values
   a, b, c := fs.read_file(p)
              ^^^^^^^^^^^^^^^
   hint: give one name per value; _ drops one
-daemon.afkd:11:10: error: expected string, found fs.Error?
+daemon.afkd:23:10: error: expected string, found fs.Error?
   _, s = fs.read_file(p)
          ^^^^^^^^^^^^^^^
-  note: s is declared here (daemon.afkd:10)
-daemon.afkd:12:3: error: the string that fs.read_file returns is discarded
+  note: s is declared here (daemon.afkd:22)
+daemon.afkd:24:3: error: the 2 values that fs.read_file returns are discarded
   fs.read_file(p)
   ^^^^^^^^^^^^^^^
-  hint: use it, as in a condition or an assignment, or drop the call
-"#,
+  hint: use them: text, err := fs.read_file(…), or drop them with _ = fs.read_file(…)
+daemon.afkd:26:8: error: fs.read_file returns 2 values, where one value is expected
+  x := fs.read_file(p)
+       ^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: text, err := fs.read_file(…)
+daemon.afkd:27:14: error: fs.read_file returns 2 values, where one value is expected
+  builder <- fs.read_file("#{NOTES}/プロンプト ✓.md")
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: text, err := fs.read_file(…)
+daemon.afkd:28:11: error: fs.read_file returns 2 values, where one value is expected
+  n := wc(fs.read_file(p))
+          ^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: text, err := fs.read_file(…)
+daemon.afkd:29:12: error: fs.read_file returns 2 values, where one value is expected
+  $ echo #{fs.read_file(p)} #{x} #{n}
+           ^^^^^^^^^^^^^^^
+  hint: destructure them first, one name per value: text, err := fs.read_file(…)
+"##,
     );
 }
 

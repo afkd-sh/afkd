@@ -20,7 +20,7 @@ nightly :: service(daily) {
   at [ "02:00" ]
 
   on_run(run: core.Run) {
-    notes := fs.read_file("#{run.scratch_dir}/notes.md")
+    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
     $ echo #{notes}
   }
 }
@@ -60,9 +60,9 @@ daemon.afkd:4:15: warning: core is not imported in this file
               ^^^^
   hint: add import "core" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
-daemon.afkd:5:14: warning: fs is not imported in this file
-    notes := fs.read_file("#{run.scratch_dir}/notes.md")
-             ^^
+daemon.afkd:5:17: warning: fs is not imported in this file
+    notes, _ := fs.read_file("#{run.scratch_dir}/notes.md")
+                ^^
   hint: add import "core:fs" at the top of the file
   note: a name from a std collection needs its import in each file that uses it
 "##,
