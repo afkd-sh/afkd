@@ -144,21 +144,58 @@ fn process_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
-/// The v2 load of `path` against the plugins `providers` carries.
+/// The v2 load of `path` against the plugins `providers` carries, warning about each
+/// installed manifest's ignored `[[value]]`s.
 fn load_v2(path: &Path, providers: &ProviderRegistry) -> LoadOutcome {
     let installed = providers.lang_plugins();
     let schemas = LangSchemas {
         plugins: providers.lang_schemas(),
         plugin_skills: providers.plugin_skill_names(),
     };
-    afkd_config::load_v2(
+    let mut outcome = afkd_config::load_v2(
         path,
         &afkd_config::V2Options {
             installed: &installed,
             schemas: &schemas,
             env: &process_env,
         },
+    );
+    let dir = path.parent().unwrap_or(Path::new(""));
+    for (manifest, install, names) in providers.ignored_value_manifests() {
+        outcome
+            .warnings
+            .push(ignored_values(dir, &manifest, &install, &names));
+    }
+    outcome
+}
+
+/// The warning that the manifest at `manifest`, of plugin `install`, declares the
+/// `[[value]]`s `names`, which are not read: a plugin exposes no values (lang-v2 §16.3).
+/// Install refuses such a manifest, so only one installed before values went has them,
+/// and it still loads. The manifest is shown relative to `dir`, the entry file's, when it
+/// is under it.
+fn ignored_values(dir: &Path, manifest: &Path, install: &str, names: &[String]) -> ConfigWarning {
+    let diagnostic = afkd_lang::Diagnostic::warning(
+        afkd_lang::Span::default(),
+        format!(
+            "plugins expose no values, so `[[value]]` {} is ignored",
+            crate::plugins::value_names(names)
+        ),
     )
+    .hint(format!(
+        "update {install} to a release without [[value]]; afkd install and afkd update \
+         refuse one"
+    ));
+    let shown = manifest.strip_prefix(dir).unwrap_or(manifest);
+    // Not read: the warning is about the file, not its text.
+    let source = afkd_lang::SourceFile::new(shown.display().to_string(), "");
+    ConfigWarning::Lang {
+        file: manifest.to_path_buf(),
+        line: 1,
+        message: diagnostic.message.clone(),
+        rendered: diagnostic.render(&source),
+        json: diagnostic.to_json(&source),
+    }
 }
 
 /// The app's answer to config language v2's plugin and skill questions (§16.3, §9.1).
@@ -560,7 +597,7 @@ import "@acme/absent"
 board/elsewhere.afkd:4:1: error: plugin "@local/legacy" has no proto 2 manifest
 import "@local/legacy"
 ^^^^^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
   hint: `afkd update @local/legacy` once its author ships one
 board/elsewhere.afkd:6:18: error: unknown service kind "kanban.pr"
 stray :: service(kanban.pr) {
@@ -723,6 +760,80 @@ develop :: service(kanban) {
             jail.policy.list("read_write"),
             ["@{run:scratch_dir}"],
             "the run's scratch dir, which the sandbox never listed"
+        );
+    }
+
+    #[test]
+    fn a_manifest_still_declaring_a_value_loads_with_a_warning() {
+        // A plugin installed before values went keeps its `[[value]]`s: the config still
+        // loads, and each such manifest is warned about once, imported or not.
+        let value = |name: &str| format!("\n[[value]]\nname = \"{name}\"\ntype = \"string\"\n");
+        let tracker = crate::manifest_v2::kanban_fixture("@acme/tracker") + &value("me");
+        let spare =
+            crate::manifest_v2::kanban_fixture("@acme/spare") + &value("me") + &value("自分");
+        let (dir, entry, providers) = installed_tree(&[
+            ("plugins/@acme/tracker/afkd-plugin.toml", &tracker),
+            ("plugins/@acme/spare/afkd-plugin.toml", &spare),
+            ("plugins/@examples/web_ui.afkd", "token \"s3cret\"\n"),
+            (
+                "daemon.afkd",
+                r##"import "core"
+
+import "@acme/tracker"
+
+develop :: service(tracker) {
+  board "Board — ボード ✓"
+  on_run(run: core.Run, card: tracker.Card) {
+    tracker.move_to(card, "In Progress — 進行中\nline two")
+  }
+}
+"##,
+            ),
+        ]);
+        let (outcome, lang) = collecting(&entry, &providers);
+        assert_eq!(lang, Language::V2);
+        assert!(outcome.errors.is_empty(), "{:?}", outcome.errors);
+        let warnings: Vec<(PathBuf, usize, String, String)> = outcome
+            .warnings
+            .iter()
+            .map(|w| match w {
+                ConfigWarning::Lang {
+                    file,
+                    line,
+                    message,
+                    rendered,
+                    ..
+                } => (file.clone(), *line, message.clone(), rendered.clone()),
+                other => panic!("not a lang warning: {other}"),
+            })
+            .collect();
+        let manifest = |install: &str| {
+            dir.path()
+                .join(format!("plugins/{install}/afkd-plugin.toml"))
+        };
+        assert_eq!(
+            warnings,
+            [
+                (
+                    manifest("@acme/spare"),
+                    1,
+                    "plugins expose no values, so `[[value]]` `me`, `自分` is ignored".to_string(),
+                    "plugins/@acme/spare/afkd-plugin.toml:1:1: warning: plugins expose no \
+                     values, so `[[value]]` `me`, `自分` is ignored\n\n^\n  hint: update \
+                     @acme/spare to a release without [[value]]; afkd install and afkd update \
+                     refuse one\n"
+                        .to_string(),
+                ),
+                (
+                    manifest("@acme/tracker"),
+                    1,
+                    "plugins expose no values, so `[[value]]` `me` is ignored".to_string(),
+                    "plugins/@acme/tracker/afkd-plugin.toml:1:1: warning: plugins expose no \
+                     values, so `[[value]]` `me` is ignored\n\n^\n  hint: update @acme/tracker to \
+                     a release without [[value]]; afkd install and afkd update refuse one\n"
+                        .to_string(),
+                ),
+            ]
         );
     }
 

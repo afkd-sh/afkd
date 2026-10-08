@@ -374,10 +374,6 @@ name = "move_to"
   type = "string"
   required = true
 
-[[value]]
-name = "me"
-type = "string"
-
 [[withable]]
 name = "lock"
 "#;
@@ -421,7 +417,7 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
     assert!(
         row.contains(
             "service kanban, service kanban.pr, agent kanban.fast, action kanban.move_to, \
-             value kanban.me, withable kanban.lock"
+             withable kanban.lock"
         ),
         "{row}"
     );

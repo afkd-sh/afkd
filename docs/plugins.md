@@ -109,7 +109,6 @@ Thirteen top-level keys:
 | `[[handle]]` | table array | no | one [handle type](#the-tables): an item your plugin hands over |
 | `[[kind]]` | table array | no | one [trigger or worker kind](#the-tables) this plugin provides |
 | `[[action]]` | table array | no | one [action](#plugin-actions) a service's code may call |
-| `[[value]]` | table array | no | one [value](#the-tables) your `hello` reply supplies |
 | `[[withable]]` | table array | no | one [withable](#the-tables) a `with` block may open |
 | `[config]` | table | shape-conditional | a companion's own [settings](#the-tables), as `[[config.setting]]`s |
 
@@ -375,10 +374,6 @@ name = "move_to"
   named_only = true
   default = "top"
 
-[[value]]
-name = "me"
-type = "string"
-
 [[withable]]
 name = "lock"
 
@@ -398,13 +393,12 @@ develop :: service(kanban) { … }         the main kind, card
 reviews :: service(kanban.pr) { … }      every other kind is leaf.kind
 fast    :: agent(kanban.fast) { … }
 kanban.move_to(card, "Review", at=.top)   an action, returning a result
-kanban.me                                a value
 with kanban.lock(card) { … }             a withable
 kanban.Card                              a handle type
 ```
 
 `afkd plugins` lists them the same way: `service kanban, service kanban.pr, agent
-kanban.fast, action kanban.move_to, value kanban.me, withable kanban.lock`.
+kanban.fast, action kanban.move_to, withable kanban.lock`.
 
 ### The tables
 
@@ -417,7 +411,6 @@ kanban.fast, action kanban.move_to, value kanban.me, withable kanban.lock`.
 | `[[kind.slot]]` | a trigger's run slot: `name`, starting `on_`; `when`, `"pre"` or `"post"` the run, on every slot but `on_run`; and its `param` list, each a `name` and a `type` |
 | `[[kind.reply]]` | a worker's reply field beyond `ok`, `text`, `duration` and `error`: `name` and `type` |
 | `[[action]]` | `name`, and its `[[action.param]]`s: a setting's keys but `jitter`, plus `named_only = true` |
-| `[[value]]` | `name` and `type` |
 | `[[withable]]` | `name`, and its `[[withable.param]]`s, as an action's |
 | `[config]` | a companion's config file: its `[[config.setting]]`s, a kind setting's keys |
 
@@ -432,7 +425,7 @@ A `type` is one of:
 | `map[T]` | `{ key: v }` of `T`, a scalar |
 | a handle type's name, `Card` | a handle of it, `card`: a parameter's only, never a setting's |
 
-A value's, a reply field's and a handle field's `type` takes the same grammar without
+A reply field's and a handle field's `type` takes the same grammar without
 `enum` or a handle type. A slot param's `type` is `afkd.Run`, `afkd.Outcome` or a handle
 type's name: the manifest's own spelling of what a config writes `core.Run` and
 `core.Outcome`. A `default` must be a value of its type, and a key with one is never
@@ -473,7 +466,7 @@ anything is placed, and names the rule.
   (`[A-Za-z_][A-Za-z0-9_]*`, so `@acme/kan-ban` is refused), `_`, or a reserved word such
   as `queue` or `for`.
 - **A name a config cannot write**: a handle type, field, kind, setting, slot, reply
-  field, action, parameter, value or withable that is not an identifier, is `_`, or is a
+  field, action, parameter or withable that is not an identifier, is `_`, or is a
   keyword such as `for`, `in` or `return`. A parameter may not be any reserved word at all,
   `env` and `sandbox` included.
 - **More than one main kind.**
@@ -491,8 +484,14 @@ anything is placed, and names the rule.
 - **A handle type named as a worker kind's agent or reply type**: afkd provides `Agent`
   and `Reply` for the main worker kind and `<Kind>_Agent` and `<Kind>_Reply` for any other
   (`Deep_Reply` for a kind `deep`), so a config always reads `echoer.Reply` as the reply.
-- **Two of the plugin's kinds, actions, values, withables and handle types sharing a
-  name**: they share one namespace, so `move_to` cannot be both an action and a value.
+- **Two of the plugin's kinds, actions, withables and handle types sharing a name**: they
+  share one namespace, so `move_to` cannot be both an action and a withable.
+- **A `[[value]]`**: a plugin exposes no values, so the table is refused with `give
+  "myself" as an action parameter's default, or as an action that takes no argument`.
+  `@afkd/trello`'s `add_member(card)` is the first: its `member` defaults to `"me"`,
+  Trello's own name for the token's member. Anything else a config needs from you, it
+  writes as a constant of its own or reads with `env.get`. A plugin installed before
+  values went still loads, with a warning that its `[[value]]` is ignored.
 - A slot not starting `on_`, a `when` on `on_run` or a missing or other `when` elsewhere, a
   setting starting `on_`, `claims` or a slot on a worker, a reply field on a trigger or
   naming a core field, a type outside the grammar, `values` on a non-enum, `jitter` on a
@@ -601,8 +600,7 @@ The last two are the service's `on_done` hook calling the plugin's two actions, 
 - **`hello`** is sent once, when the service arms. It carries the protocol version you
   must agree with and every setting the operator's service gave your kind, a scalar as a
   string (`"poll_interval":"5s"`). Answer `{"ok":true,"proto":2}`; anything else ends the
-  service. The reply may also list the optional calls you answer, as `"calls":[…]`, and
-  supply your [`[[value]]`s](#the-tables) by name, as `"values":{…}`.
+  service. The reply may also list the optional calls you answer, as `"calls":[…]`.
 
   It also says who is asking, for a plugin that parks or claims work others can see.
   `service` is the configured service, and the name to mark a parked item with: a pool
@@ -976,7 +974,8 @@ nightly :: service(interval) {
 A trigger notices work and a worker answers it. An **action** is the third thing a
 provider can supply: a verb a service's own code calls — archive an item, post a note,
 move a card — declared as an [`[[action]]`](#the-tables) and called under the leaf a file
-imports your plugin as: `inbox.archive(item)`.
+imports your plugin as: `inbox.archive(item)`. A plugin exposes no values: for "myself",
+give the parameter a `default` or offer an action that takes no argument.
 
 An action returns your plugin's error type, `<leaf>.Error?` (`inbox.Error?`), which afkd
 provides without your manifest declaring it: `nil` when the action was done, else an error
@@ -997,8 +996,9 @@ The afkd language's shape does not depend on what is installed. An action call i
 ordinary call, so a file naming a plugin this host has not installed **parses** here
 exactly as it does where it is installed, and is refused at *load*, as is an action of a
 plugin the file does not import. A declared action's arguments are checked against its
-`[[action.param]]`s at load too, and an action, value or handle type your manifest does
-not declare is refused at load, naming the plugin and the names it does declare.
+`[[action.param]]`s at load too, and an action or handle type your manifest does not
+declare is refused at load, naming the plugin and the names it does declare. So is any
+member read as a value, `inbox.me`: a plugin exposes no values.
 
 ### Calling one from a hook
 

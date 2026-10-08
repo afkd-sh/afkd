@@ -1,20 +1,19 @@
 //! The plugin-action seam (lang-v2 §13.8, §16.3): how code reaches the plugin whose
 //! action it calls.
 //!
-//! A `kanban.move_to(card, "In Progress", at=.top)` is one request to that plugin, and
-//! `kanban.me` a value its trigger child's handshake supplied. The engine knows neither the
-//! wire nor the manifest, and an action goes one of two ways:
+//! A `kanban.move_to(card, "In Progress", at=.top)` is one request to that plugin. The
+//! engine knows neither the wire nor the manifest, and an action goes one of two ways:
 //!
 //! - **Over the service's trigger child.** A plugin trigger stamps a [`PluginActions`] onto
 //!   the [`RunContext`](crate::context::RunContext) of every attempt and hook it runs, and
 //!   an action of the plugin it [`serves`](PluginActions::serves) is sent over its running
-//!   child. Its values are read there too.
+//!   child.
 //! - **To a child for that one call.** Every other action goes through the interpreter's
 //!   [`PluginCalls`], which starts the plugin for the call under the calling context's
 //!   sandbox, env and working dir, and ends it after the reply.
 //!
 //! Everywhere a trigger stamps nothing, the context carries [`ActionHandle::noop`], which
-//! serves no plugin and refuses every value with a sentence naming the rule.
+//! serves no plugin.
 //!
 //! It also defines [`PostRun`], the facts of the attempt that decided a run's outcome,
 //! which a post-run hook's context carries for its `outcome` parameter (§12.6, §13.8).
@@ -39,8 +38,8 @@ pub struct ActionEnd {
 
 /// The plugin a trigger's attempts and hooks reach over its running child (lang-v2 §16.3).
 ///
-/// `Err` is a fault of the config the checker could not see — an action or value the
-/// plugin does not declare, an argument that binds to no parameter or has the wrong type
+/// `Err` is a fault of the config the checker could not see — an action the plugin does
+/// not declare, an argument that binds to no parameter or has the wrong type
 /// — and fails the call site. A refusal or a broken wire is an [`ActionEnd`] that is not
 /// ok: the call's `<leaf>.Error`, which the code may use; an ok one is `nil`.
 pub trait PluginActions: Send + Sync {
@@ -56,21 +55,10 @@ pub trait PluginActions: Send + Sync {
         action: &str,
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String>;
-
-    /// Value `name` of plugin `install`.
-    fn value(&self, install: &str, name: &str) -> Result<Value, String>;
 }
 
 /// The [`PluginActions`] wherever no plugin trigger runs the code: it serves no plugin.
 struct NoActions;
-
-/// Why value `install.name` cannot be read where no trigger of its plugin runs. Shared
-/// with the app's trigger, which refuses another plugin's value with the same sentence.
-pub fn value_outside(install: &str, name: &str) -> String {
-    format!(
-        "{install}.{name}: a plugin's values are read only in a service its trigger kind runs, from its child's hello (lang-v2 §16.3)"
-    )
-}
 
 impl PluginActions for NoActions {
     fn serves(&self, _install: &str) -> bool {
@@ -88,10 +76,6 @@ impl PluginActions for NoActions {
         Err(format!(
             "{install}.{action}: no plugin trigger serves this context"
         ))
-    }
-
-    fn value(&self, install: &str, name: &str) -> Result<Value, String> {
-        Err(value_outside(install, name))
     }
 }
 
@@ -132,11 +116,6 @@ impl ActionHandle {
         args: Vec<(Option<String>, Value)>,
     ) -> Result<ActionEnd, String> {
         self.0.call(install, action, args)
-    }
-
-    /// Forward [`PluginActions::value`].
-    pub fn value(&self, install: &str, name: &str) -> Result<Value, String> {
-        self.0.value(install, name)
     }
 }
 
@@ -200,7 +179,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_noop_handle_serves_no_plugin_and_refuses_values_naming_the_rule() {
+    fn the_noop_handle_serves_no_plugin() {
         let noop = ActionHandle::noop();
         assert!(!noop.serves("@acme/kanban"));
         let args = vec![(None, Value::Str("In Progress — 進行中".into()))];
@@ -210,11 +189,6 @@ mod tests {
         assert_eq!(
             err,
             "@acme/kanban.move_to: no plugin trigger serves this context"
-        );
-        let err = noop.value("@acme/kanban", "me").expect_err("no value");
-        assert_eq!(
-            err,
-            "@acme/kanban.me: a plugin's values are read only in a service its trigger kind runs, from its child's hello (lang-v2 §16.3)"
         );
     }
 

@@ -215,13 +215,6 @@ impl Evaluator<'_, '_> {
                     }
                 },
             },
-            Expr::PluginValue { install, name } => {
-                let value = ctx
-                    .actions
-                    .value(install, name)
-                    .map_err(|m| frame.fault(m))?;
-                Val::from_value(&value)
-            }
             // §14.6: `env.get(name)` reads the daemon's own environment now; an unset one is `nil`.
             Expr::EnvGet(name) => {
                 let name = self.text(frame, name, ctx)?;

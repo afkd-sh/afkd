@@ -162,7 +162,7 @@ develop :: service(kanban) {
   poll_interval 1m~3m
 
   on_claim(card: kanban.Card) {
-    kanban.add_member(card, kanban.me)
+    kanban.add_member(card, "me")
     kanban.move_to(card, "In Progress", at=.top)
   }
 

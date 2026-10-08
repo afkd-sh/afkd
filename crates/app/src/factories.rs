@@ -470,6 +470,12 @@ impl ProviderRegistry {
         self.plugins.lang_schemas()
     }
 
+    /// Each installed plugin whose manifest still declares `[[value]]`s, which are not
+    /// read: what a v2 config load warns about ([`Plugins::ignored_value_manifests`]).
+    pub(crate) fn ignored_value_manifests(&self) -> Vec<(PathBuf, String, Vec<String>)> {
+        self.plugins.ignored_value_manifests()
+    }
+
     /// The [`SettingsSchema`] for **this** registry: the built-in tables, plus the
     /// duration keys every installed plugin kind declares.
     pub(crate) fn schema(&self) -> RegistrySchema<'_> {

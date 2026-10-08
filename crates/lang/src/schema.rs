@@ -381,8 +381,6 @@ pub struct PluginSchema {
     /// Its actions, by name: each returns the plugin's `<leaf>.Error?`, and one that acts on an item
     /// takes its handle first (§16.3).
     pub actions: BTreeMap<String, CallSchema>,
-    /// Its values, by name.
-    pub values: BTreeMap<String, ValueType>,
     /// What it offers to `with`, by name: each returns a `core.Scope` (§15.2).
     pub withables: BTreeMap<String, CallSchema>,
     /// Its handle types, by name (§5.9).

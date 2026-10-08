@@ -386,3 +386,99 @@ daemon.afkd:31:20: error: expected kanban.Card, found kanban.Pull_Request
 "##,
     );
 }
+
+#[test]
+fn plugins_expose_no_values() {
+    // §16.3: a plugin's member read as a value is an error wherever it is read, in a
+    // service of the plugin's own kind or not. Passed for an action parameter with a
+    // manifest default, it names the default to fall back on; anywhere else it says to
+    // pass the data in. A plugin with no schema has no values either.
+    let dir = config_dir(&[(
+        "daemon.afkd",
+        r##"import "core"; import "core:schedule"
+import "@test/kanban"
+import "@acme/ghost"
+
+develop :: service(kanban) {
+  board     "https://kanban.example/b/1"
+  api_key   "k"
+  token     "t"
+  pick_from kanban.me
+  on_claim(card: kanban.Card) {
+    kanban.add_member(card, kanban.me)
+    kanban.add_member(card, (kanban.me))
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=(kanban.bottom))
+    kanban.move_to(card, kanban.me)
+    kanban.add_member(card)
+    kanban.add_member(card, "me")
+  }
+  on_run(run: core.Run, card: kanban.Card) {
+    $ make
+  }
+}
+
+nightly :: service(interval) {
+  every 1h
+  on_run(run: core.Run) {
+    $ echo #{kanban.me} #{ghost.me}
+    kanban.comment(card_of(run), "by #{kanban.me}\nsecond line ✓")
+  }
+}
+
+card_of :: proc(run: core.Run) -> kanban.Card {
+  return kanban.me
+}
+"##,
+    )]);
+    let installed = [
+        provider(dir.path(), "@test/kanban"),
+        provider(dir.path(), "@acme/ghost"),
+    ];
+    assert_typecheck(
+        dir.path(),
+        &installed,
+        &[],
+        r##"daemon.afkd:3:1: error: plugin "@acme/ghost" has no proto 2 manifest
+import "@acme/ghost"
+^^^^^^^^^^^^^^^^^^^^
+  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
+  hint: `afkd update @acme/ghost` once its author ships one
+daemon.afkd:9:13: error: plugin kanban has no value "me": plugins expose no values
+  pick_from kanban.me
+            ^^^^^^^^^
+  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+daemon.afkd:11:29: error: plugin kanban has no value "me": plugins expose no values
+    kanban.add_member(card, kanban.me)
+                            ^^^^^^^^^
+  hint: leave the argument out: member defaults to "me"
+daemon.afkd:12:30: error: plugin kanban has no value "me": plugins expose no values
+    kanban.add_member(card, (kanban.me))
+                             ^^^^^^^^^
+  hint: leave the argument out: member defaults to "me"
+daemon.afkd:13:53: error: plugin kanban has no value "bottom": plugins expose no values
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=(kanban.bottom))
+                                                       ^^^^^^^^^^^^^
+  hint: leave the argument out: at defaults to .top
+daemon.afkd:14:26: error: plugin kanban has no value "me": plugins expose no values
+    kanban.move_to(card, kanban.me)
+                         ^^^^^^^^^
+  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+daemon.afkd:26:14: error: plugin kanban has no value "me": plugins expose no values
+    $ echo #{kanban.me} #{ghost.me}
+             ^^^^^^^^^
+  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+daemon.afkd:26:27: error: plugin ghost has no value "me": plugins expose no values
+    $ echo #{kanban.me} #{ghost.me}
+                          ^^^^^^^^
+  hint: pass it in yourself: a constant of your own, or env.get("GHOST_ME")
+daemon.afkd:27:40: error: plugin kanban has no value "me": plugins expose no values
+    kanban.comment(card_of(run), "by #{kanban.me}\nsecond line ✓")
+                                       ^^^^^^^^^
+  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+daemon.afkd:32:10: error: plugin kanban has no value "me": plugins expose no values
+  return kanban.me
+         ^^^^^^^^^
+  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+"##,
+    );
+}

@@ -657,7 +657,7 @@ import "core:git"
 daemon.afkd:1:1: error: plugin "@test/git" has no proto 2 manifest
 import "@test/git"
 ^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
   hint: `afkd update @test/git` once its author ships one
 == resolve/std_imported_twice ==
 daemon.afkd:2:8: error: "core:fs" is imported twice in this file
@@ -1598,11 +1598,16 @@ daemon.afkd:4:11: error: kanban.comment is an action of plugin kanban, not a val
   post := kanban.comment
           ^^^^^^^^^^^^^^
   hint: call it: kanban.comment(…)
-== check/plugin_has_no_value ==
-daemon.afkd:4:19: error: plugin kanban has no value "mee"
-  $ echo #{kanban.mee}
-                  ^^^
-  hint: did you mean "me"?
+== check/plugin_exposes_no_values ==
+daemon.afkd:4:12: error: plugin kanban has no value "me": plugins expose no values
+  $ echo #{kanban.me}
+           ^^^^^^^^^
+  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
+== check/plugin_value_fills_a_defaulted_parameter ==
+daemon.afkd:4:27: error: plugin kanban has no value "me": plugins expose no values
+  kanban.add_member(card, kanban.me)
+                          ^^^^^^^^^
+  hint: leave the argument out: member defaults to "me"
 == check/plugin_has_no_handle_type ==
 daemon.afkd:3:18: error: plugin kanban has no handle type "Crad"
 go :: proc(card: kanban.Crad) {
@@ -1857,7 +1862,7 @@ daemon.afkd:3:11: error: session per_claim needs a trigger that claims work
 daemon.afkd:1:1: error: plugin "@acme/legacy" has no proto 2 manifest
 import "@acme/legacy"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
   hint: `afkd update @acme/legacy` once its author ships one
 == settings/plugin_setting_without_a_file ==
 daemon.afkd:1:1: error: missing required setting "token" for plugin @examples/web_ui, which has no config file

@@ -1328,13 +1328,6 @@ impl<'a> Builder<'a> {
                         None => (self.not_a_value(file, span), members.len()),
                     }
                 }
-                Some(Target::Plugin) => {
-                    let value = Expr::PluginValue {
-                        install: self.install(file, name),
-                        name: member_key(first),
-                    };
-                    (value, 1)
-                }
                 Some(Target::Decl { decl, .. }) if matches!(decl.value, DeclValue::Enum(_)) => {
                     match enum_member(decl, first) {
                         Some(member) => (member, 1),

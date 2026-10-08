@@ -27,9 +27,10 @@
 //!   parameter is an enum of its words, written `.word` (§5.2). A bare word there is
 //!   reported with its `.word` spelling, and one for any other parameter as an unknown
 //!   name.
-//!   A withable and a plugin's values are known but stay open (`Unknown`), and a plugin
-//!   agent's reply has typed core fields only. A member or handle type the schema does
-//!   not declare is an error; a plugin with no schema stays open, its import reported.
+//!   A withable is known but stays open (`Unknown`), and a plugin agent's reply has typed
+//!   core fields only. A member or handle type the schema does not declare is an error; a
+//!   plugin with no schema stays open, its import reported. A plugin exposes no values, so
+//!   a member read as one is an error, with or without a schema.
 //! - **An agent's type is its kind's** (§9.3): an agent definition, and every local,
 //!   parameter or item that holds it, is its kind's `<kind>.Agent`, and a send to it is
 //!   its kind's reply, so agents of two kinds share no type.
@@ -300,6 +301,10 @@ struct Checker<'a> {
     slot_call: bool,
     /// The schema and signature of the slot such a callee named (§5.11).
     slot_called: Option<((String, String), Rc<Signature>)>,
+    /// Each plugin member read passed for an action parameter with a manifest
+    /// `default`, by file and span: the parameter's name and its default as a config
+    /// writes it, for the hint that a plugin exposes no values.
+    defaulted_reads: HashMap<(FileId, Span), (String, String)>,
     /// Each agent a slot or proc names.
     agent_refs: Vec<(Owner, DeclKey)>,
     /// Each agent whose `session` is `per_claim`, and where that word is.
@@ -527,7 +532,8 @@ struct PluginOf<'a> {
     schema: &'a PluginSchema,
 }
 
-/// How a plugin's member is used, for what it must be.
+/// How a plugin's member is used, for what it must be: a plugin exposes no values, so
+/// read as one it is a role's, or reported.
 #[derive(Clone, Copy)]
 enum Use {
     Call,
@@ -538,8 +544,8 @@ enum Use {
 enum Callee<'a> {
     Proc(&'a ast::Decl),
     Std(&'static StdFn),
-    /// A plugin action its manifest declares.
-    Action(Rc<Signature>),
+    /// A plugin action its manifest declares, and its manifest's parameters.
+    Action(Rc<Signature>, &'a CallSchema),
     /// A schema's slot (§5.11), with what the call reaches: the slot of one instance, or
     /// of every instance through a value; `None` for a slot the instance leaves out.
     Slot {
@@ -599,6 +605,7 @@ impl<'a> Checker<'a> {
             instances: HashMap::new(),
             slot_call: false,
             slot_called: None,
+            defaulted_reads: HashMap::new(),
             agent_refs: Vec::new(),
             agent_per_claim: HashMap::new(),
             mistyped: HashSet::new(),
@@ -4042,7 +4049,10 @@ impl<'a> Checker<'a> {
                 };
                 (Rc::new(f.signature()), Some(f), words)
             }
-            Callee::Action(sig) => (sig, None, Words::Action),
+            Callee::Action(sig, schema) => {
+                self.defaulted_reads(sc, schema, args);
+                (sig, None, Words::Action)
+            }
             Callee::Slot { sig, to } => {
                 if let Some(to) = to {
                     self.called(sc, expr.span, to);
@@ -4316,7 +4326,7 @@ impl<'a> Checker<'a> {
             return Callee::Open;
         };
         if let Some(call) = plugin.schema.actions.get(&member.name) {
-            return Callee::Action(Rc::new(action_sig(call, plugin.install)));
+            return Callee::Action(Rc::new(action_sig(call, plugin.install)), call);
         }
         if member.name == stdlib::SESSION_OPEN && !plugin.schema.workers.is_empty() {
             self.no_sessions(sc, root, plugin, member);
@@ -4346,18 +4356,76 @@ impl<'a> Checker<'a> {
         );
     }
 
-    /// Member `member` of the plugin `root`, read as a value: one of the values its
-    /// manifest declares, or reported. A plugin with no schema is open.
+    /// Notes each argument of a call of the action `schema` that reads a plugin's member
+    /// and fills a parameter with a manifest `default`, so its report can say to leave
+    /// the argument out (§16.3). A positional argument fills the next parameter that is
+    /// not named-only, a named one the parameter it names.
+    fn defaulted_reads(&mut self, sc: &Scope<'a>, schema: &CallSchema, args: &[Arg]) {
+        let mut positional = schema.params.iter().filter(|param| !param.named_only);
+        for arg in args {
+            let param = match &arg.name {
+                Some(name) => schema.params.iter().find(|param| param.name == name.name),
+                None => positional.next(),
+            };
+            let Some(param) = param else {
+                continue;
+            };
+            let value = strip_parens(&arg.value);
+            let ExprKind::Field {
+                base,
+                member: Member::Name(_),
+            } = &value.kind
+            else {
+                continue;
+            };
+            let (ExprKind::Name(name), Some(default)) = (&base.kind, &param.default) else {
+                continue;
+            };
+            if sc.local(name).is_some() {
+                continue;
+            }
+            let shown = match (&param.ty, default) {
+                (ParamType::Value(ValueType::Enum(_)), Value::Str(word)) => format!(".{word}"),
+                (_, default) => default.to_string(),
+            };
+            self.defaulted_reads
+                .insert((sc.file, value.span), (param.name.clone(), shown));
+        }
+    }
+
+    /// Member `member` of the provider plugin `root`, read as a value: a plugin exposes
+    /// no values (§16.3), so it is reported, with its role when the manifest declares the
+    /// name otherwise.
     fn plugin_value(&mut self, sc: &Scope<'a>, root: &'a Expr, member: &'a Ident) {
         let ExprKind::Name(name) = &root.kind else {
             return;
         };
-        let Some(plugin) = self.plugin_of(sc.file, name) else {
+        let resolved = self.resolved;
+        let Some((name, plugin)) = resolved
+            .files
+            .get(&sc.file)
+            .and_then(|file| file.plugins.get_key_value(name))
+        else {
             return;
         };
-        if !plugin.schema.values.contains_key(&member.name) {
-            self.no_plugin_member(sc, root, plugin, member, Use::Value);
+        if plugin.shape != Some(PluginShape::Provider) {
+            return;
         }
+        match self.plugin_of(sc.file, name) {
+            Some(plugin) => self.no_plugin_member(sc, root, plugin, member, Use::Value),
+            None => self.no_value(sc, root, name, member),
+        }
+    }
+
+    /// Reports `<name>.<member>`, read off `root`: no value, as a plugin exposes none.
+    fn no_value(&mut self, sc: &Scope<'a>, root: &Expr, name: &str, member: &Ident) {
+        let span = Span::new(root.span.start, member.span.end);
+        let defaulted = self
+            .defaulted_reads
+            .get(&(sc.file, span))
+            .map(|(param, default)| (param.as_str(), default.as_str()));
+        let diag = no_plugin_value(span, name, &member.name, defaulted);
+        self.push(sc.file, diag);
     }
 
     /// Reports member `member` of `plugin`, read off `root` and used as `used`, which its
@@ -4376,9 +4444,9 @@ impl<'a> Checker<'a> {
             schema,
         } = plugin;
         let m = member.name.as_str();
-        let (noun, wanted) = match used {
-            Use::Call => ("action", "an action"),
-            Use::Value => ("value", "a value"),
+        let wanted = match used {
+            Use::Call => "an action",
+            Use::Value => "a value",
         };
         let main = schema.main.as_deref() == Some(m);
         let kind = |role: &str| {
@@ -4392,8 +4460,6 @@ impl<'a> Checker<'a> {
             Some(("an action", format!("call it: {name}.{m}(…)")))
         } else if schema.withables.contains_key(m) {
             Some(("a withable", format!("call it: {name}.{m}(…)")))
-        } else if schema.values.contains_key(m) {
-            Some(("a value", format!("read it without calling it: {name}.{m}")))
         } else if schema.triggers.contains_key(m) {
             Some(("a trigger kind", kind("service")))
         } else if schema.workers.contains_key(m) {
@@ -4409,23 +4475,21 @@ impl<'a> Checker<'a> {
                 format!("{name}.{m} is {role} of plugin {name}, not {wanted}"),
             )
             .hint(hint),
+            None if matches!(used, Use::Value) => return self.no_value(sc, root, name, member),
             None => {
-                let names: Vec<String> = match used {
-                    Use::Call => schema
-                        .actions
-                        .keys()
-                        .chain(schema.withables.keys())
-                        .cloned()
-                        .collect(),
-                    Use::Value => schema.values.keys().cloned().collect(),
-                };
+                let names: Vec<String> = schema
+                    .actions
+                    .keys()
+                    .chain(schema.withables.keys())
+                    .cloned()
+                    .collect();
                 let spellings: Vec<&str> = names.iter().map(String::as_str).collect();
                 let hint = match nearest(m, &spellings) {
                     Some(near) => format!("did you mean \"{near}\"?"),
-                    None if names.is_empty() => format!("plugin {install} declares no {noun}s"),
-                    None => format!("its {noun}s are {}", or_list(&names)),
+                    None if names.is_empty() => format!("plugin {install} declares no actions"),
+                    None => format!("its actions are {}", or_list(&names)),
                 };
-                Diagnostic::error(member.span, format!("plugin {name} has no {noun} \"{m}\""))
+                Diagnostic::error(member.span, format!("plugin {name} has no action \"{m}\""))
                     .hint(hint)
             }
         };
@@ -5331,6 +5395,33 @@ fn value_sig(sig: &ProcSig) -> Signature {
             .collect(),
         rets: sig.rets.clone(),
         at: None,
+    }
+}
+
+/// The report of `<leaf>.<member>`, read as a value over `span`: a plugin exposes no values
+/// (§16.3). `defaulted` is the action parameter the read is passed for and its default, as
+/// a config writes it, when the manifest gives it one: the argument can be left out.
+/// Otherwise the config passes the data in itself. Both the checker and the constant
+/// evaluator report the read through this.
+pub(crate) fn no_plugin_value(
+    span: Span,
+    leaf: &str,
+    member: &str,
+    defaulted: Option<(&str, &str)>,
+) -> Diagnostic {
+    let diag = Diagnostic::error(
+        span,
+        format!("plugin {leaf} has no value \"{member}\": plugins expose no values"),
+    );
+    match defaulted {
+        Some((param, default)) => diag.hint(format!(
+            "leave the argument out: {param} defaults to {default}"
+        )),
+        None => diag.hint(format!(
+            "pass it in yourself: a constant of your own, or env.get(\"{}_{}\")",
+            leaf.to_uppercase(),
+            member.to_uppercase()
+        )),
     }
 }
 

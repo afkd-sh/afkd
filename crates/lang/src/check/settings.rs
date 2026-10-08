@@ -1291,7 +1291,9 @@ impl<'a> Checker<'a> {
                         import.span,
                         format!("plugin \"{name}\" has no proto 2 manifest"),
                     )
-                    .note("a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest")
+                    .note(
+                        "a v2 config reads a plugin's kinds and actions from its proto 2 manifest",
+                    )
                     .hint(format!("`afkd update {name}` once its author ships one")),
                 );
             }

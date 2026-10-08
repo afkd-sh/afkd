@@ -328,9 +328,9 @@ pub trait ForgeUnits: Send + Sync {
         None
     }
 
-    /// The running trigger child its own plugin's actions and values go to (lang-v2
-    /// §16.3), stamped on every attempt's and hook's context. The default serves no
-    /// plugin, so every action an attempt or hook calls gets a child of its own.
+    /// The running trigger child its own plugin's actions go to (lang-v2 §16.3), stamped
+    /// on every attempt's and hook's context. The default serves no plugin, so every
+    /// action an attempt or hook calls gets a child of its own.
     fn unit_actions(&self) -> ActionHandle {
         ActionHandle::noop()
     }
@@ -2476,10 +2476,6 @@ mod tests {
             _args: Vec<(Option<String>, afkd_lang::Value)>,
         ) -> Result<afkd_engine::action::ActionEnd, String> {
             Err(format!("{install}.{action}: not called here"))
-        }
-
-        fn value(&self, install: &str, name: &str) -> Result<afkd_lang::Value, String> {
-            Err(format!("{install}.{name}: not read here"))
         }
     }
 

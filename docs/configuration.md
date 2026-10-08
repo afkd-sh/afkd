@@ -2092,7 +2092,7 @@ develop :: service(trello) {
   work_dir "/path/to/widgets"
 
   on_claim(card: trello.Card) {
-    trello.add_member(card, trello.me)
+    trello.add_member(card)
     trello.move_to(card, "In Progress", at=.top)
   }
 
@@ -2148,7 +2148,7 @@ directory per plugin, each holding a manifest:
 
 The manifest declares, with types, every kind's settings (which are required, which take a
 jitter range, their defaults), which settings are code slots and what each is passed, the
-plugin's actions, values and handle types, and what the kind needs on the host. afkd reads
+plugin's actions and handle types, and what the kind needs on the host. afkd reads
 all of that as data, so a plugin kind's block is checked exactly as a compiled-in one is — a
 misspelled setting gets the same did-you-mean, a missing required one points at the block,
 an action called with the wrong handle is a load error, and `afkd doctor` probes the tools
@@ -2380,8 +2380,8 @@ A plugin is installed under the config directory's `plugins/` by its scoped name
 `@afkd/trello`, `@examples/web_ui`, and `@local/inbox` for an unscoped install — and imported
 **per file** by that name. A file uses it under its **leaf**, the name's last segment:
 
-- `import "@scope/name"` makes the plugin's kinds, actions, values and withables available in
-  that file, under its leaf name. Using a plugin a file does not import is an error with an
+- `import "@scope/name"` makes the plugin's kinds, actions and withables available in that
+  file, under its leaf name. Using a plugin a file does not import is an error with an
   import hint; importing one that is not installed is an error with an install hint.
 - A leaf is an identifier and never a reserved word (`afkd install` refuses otherwise).
   Several installed plugins may share a leaf; a file importing two of them renames all but one
@@ -2394,15 +2394,21 @@ A plugin is installed under the config directory's `plugins/` by its scoped name
 | its main kind, if it marks one    | `service(leaf)`, `agent(leaf)`       | `service(gitea)`                       |
 | any other kind                    | `service(leaf.kind)`, `agent(leaf.kind)` | `service(gitea.pr)`, `agent(acme.fast)` |
 | actions, each a `leaf.Error?`     | `leaf.action(args)`                  | `trello.move_to(card, "Review", at=.top)` |
-| values                            | `leaf.value`                         | `trello.me`                            |
 | withables                         | `with leaf.name(args) { … }`         |                                        |
 | handle types                      | `leaf.Type`                          | `trello.Card`                          |
 | hooks, which are code slots       | settings of a service of its kind    | `on_claim`, `on_done`                  |
 | skills                            | a name under its install name        | `@afkd/trello/trello`                  |
 
 A manifest marks at most one kind main; every other kind is `leaf.kind`, with no platform
-prefix because the leaf supplies it. Kinds, actions and values share the plugin's namespace.
-A manifest declaring a key every service owns ([Services](#services)) is refused at install.
+prefix because the leaf supplies it. Kinds, actions, withables and handle types share the
+plugin's namespace. A manifest declaring a key every service owns ([Services](#services)) is
+refused at install.
+
+A plugin exposes no values: `leaf.name` read as a value is a load error. For "myself" a
+plugin gives an action parameter a default, as `trello.add_member(card)` defaults the
+member to `"me"`, the token's own, or offers an action that takes no argument;
+anything else, such as a bot's login, the config writes as a constant of its own or reads
+with `env.get`.
 The manifest side is [Writing an afkd plugin](plugins.md).
 
 ### Companions: plugin config files

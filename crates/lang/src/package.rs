@@ -51,7 +51,7 @@ use crate::suggest::nearest;
 /// What an installed plugin is, by its manifest's `shape` (§16).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginShape {
-    /// Provides kinds, actions, values or withables to the files that import it.
+    /// Provides kinds, actions or withables to the files that import it.
     Provider,
     /// Runs whenever it is installed and is never imported (§16.1).
     Companion,

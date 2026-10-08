@@ -7,7 +7,9 @@
 //! it saw. So the record shows which calls went to a child started for that one call —
 //! a pid that received nothing else, no `hello` — and which went to the trigger child,
 //! whose pid also received `hello` and `poll`, and that a per-call child ran in the calling
-//! service's `work_dir` with its `env`.
+//! service's `work_dir` with its `env`. No call passes `note`'s `by`, so each shows its
+//! manifest default crossing either wire: how a plugin gives "myself" now that it exposes
+//! no values.
 
 mod common;
 
@@ -18,8 +20,9 @@ use std::time::{Duration, Instant};
 use common::*;
 
 /// `@test/kanban`'s proto 2 manifest: the handle type `Card`, a claiming main trigger kind
-/// `card` whose `on_run` is passed one, and one action, `note`, taking a string and a
-/// named-only `list[string]` defaulted to empty.
+/// `card` whose `on_run` is passed one, and one action, `note`, taking a string, a
+/// positional string `by` defaulted to [`BY_DEFAULT`], and a named-only `list[string]`
+/// defaulted to empty.
 const MANIFEST: &str = r#"name = "@test/kanban"
 version = "0.1.0"
 proto = 2
@@ -55,11 +58,20 @@ name = "note"
   required = true
 
   [[action.param]]
+  name = "by"
+  type = "string"
+  default = "afkd-bot — 自分 ✓"
+
+  [[action.param]]
   name = "labels"
   type = "list[string]"
   named_only = true
   default = []
 "#;
+
+/// `note`'s `by` default, as the manifest declares it: who a call is by when it says no one,
+/// the way a tracker's member action defaults to its token's own member.
+const BY_DEFAULT: &str = "afkd-bot — 自分 ✓";
 
 /// The env value the interval service passes, which its per-call children must see: wide
 /// glyphs and spaces.
@@ -245,6 +257,7 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
         assert_eq!(request["proto"], 2, "{request}");
         assert_eq!(request["action"], "note");
         assert_eq!(request["args"]["labels"], serde_json::json!([want]));
+        assert_eq!(request["args"]["by"], BY_DEFAULT, "{request}");
         assert!(
             request["args"]["text"]
                 .as_str()
@@ -275,7 +288,11 @@ fn an_action_runs_from_any_slot_over_a_child_of_its_own_or_its_trigger_child() {
     assert!(request.get("proto").is_none(), "{request}");
     assert_eq!(
         request["args"],
-        serde_json::json!({"text": "from the trigger — kanban:1", "labels": ["trigger"]})
+        serde_json::json!({
+            "text": "from the trigger — kanban:1",
+            "by": BY_DEFAULT,
+            "labels": ["trigger"],
+        })
     );
 
     // The negative control: with the plugin gone the same config cannot even validate, so

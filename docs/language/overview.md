@@ -1961,7 +1961,7 @@ A tracker's trigger kinds come from a plugin, not from the binary: the plugin po
 
 ### Importing a plugin
 
-`import "@scope/name"` makes a plugin's kinds, actions and values available in that file, under its leaf, here `kanban`. Imports are per file, and using a plugin the file does not import is a load error with an import hint. `service(kanban)` is the plugin's main kind, and its settings sit flat beside the service's.
+`import "@scope/name"` makes a plugin's kinds and actions available in that file, under its leaf, here `kanban`. Imports are per file, and using a plugin the file does not import is a load error with an import hint. `service(kanban)` is the plugin's main kind, and its settings sit flat beside the service's.
 
 ```afkd
 import "core"
@@ -2047,7 +2047,7 @@ develop :: service(kanban) {
   work_dir "/srv/app"
 
   on_claim(card: kanban.Card) {
-    kanban.add_member(card, kanban.me)
+    kanban.add_member(card)
     kanban.move_to(card, "In Progress", at=.top)
   }
 
@@ -2075,7 +2075,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins), [slots and pay
 
 ### Actions
 
-`kanban.action(card, ...)` sends one request to the plugin and returns a `kanban.Error?`: `nil` when the plugin did it, else the error, whose `message` is the plugin's reason. An action on an item takes its handle first. As a statement a failed action fails the slot; assigning the error handles the failure instead. Actions can be called from any slot or proc of a file that imports the plugin, while a value such as `kanban.me` is read only in a service of the plugin's own kind.
+`kanban.action(card, ...)` sends one request to the plugin and returns a `kanban.Error?`: `nil` when the plugin did it, else the error, whose `message` is the plugin's reason. An action on an item takes its handle first. As a statement a failed action fails the slot; assigning the error handles the failure instead. Actions can be called from any slot or proc of a file that imports the plugin. A plugin exposes no values: "myself" is a parameter's default, as `kanban.add_member(card)` adds the token's own member, or an action that takes no argument, and anything else the config writes as a constant of its own or reads with `env.get`.
 
 ```afkd
 import "core"

@@ -344,7 +344,7 @@ fn the_documented_manifest_v2_installs_and_lists_what_it_provides() {
         .find(|line| line.starts_with("@acme/kanban "))
         .unwrap_or_else(|| panic!("no @acme/kanban row:\n{list}"));
     let documented = "service kanban, service kanban.pr, agent kanban.fast, action \
-                      kanban.move_to, value kanban.me, withable kanban.lock";
+                      kanban.move_to, withable kanban.lock";
     assert!(row.contains(documented), "{row}");
     // …and the section quotes that listing verbatim, reflowed.
     let section = doc_section(PLUGINS_MD, "## Manifest v2")

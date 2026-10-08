@@ -123,7 +123,7 @@ mod plugintrigger;
 // unit-drive spine. Reached only by `factories`, exactly as the worker half is.
 
 mod pluginaction;
-// Plugin actions and values typed against the manifest (lang-v2 §16.3): the binding half
+// Plugin actions typed against the manifest (lang-v2 §16.3): the binding half
 // of the `call` request. Reached by `plugintrigger` and `plugincall`, its two wires.
 
 mod plugincall;

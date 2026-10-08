@@ -1748,9 +1748,15 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
-            "check/plugin_has_no_value",
-            "plugin kanban has no value \"mee\"",
-            "import \"@test/kanban\"\n\ngo :: proc() {\n  $ echo #{kanban.mee}\n}\n",
+            "check/plugin_exposes_no_values",
+            "plugin kanban has no value \"me\": plugins expose no values",
+            "import \"@test/kanban\"\n\ngo :: proc() {\n  $ echo #{kanban.me}\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
+            "check/plugin_value_fills_a_defaulted_parameter",
+            "plugin kanban has no value \"me\"",
+            "import \"@test/kanban\"\n\ngo :: proc(card: kanban.Card) {\n  kanban.add_member(card, kanban.me)\n}\n",
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
@@ -2217,7 +2223,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 311;
+const SITES: usize = 312;
 
 #[test]
 fn the_catalogue_covers_every_site() {

@@ -1331,12 +1331,12 @@ inbox :: service(legacy) {
         r##"apps/agents.afkd:2:1: error: plugin "@test/legacy" has no proto 2 manifest
 import "@test/legacy"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
   hint: `afkd update @test/legacy` once its author ships one
 apps/services.afkd:3:1: error: plugin "@test/legacy" has no proto 2 manifest
 import "@test/legacy"
 ^^^^^^^^^^^^^^^^^^^^^
-  note: a v2 config reads a plugin's kinds, actions and values from its proto 2 manifest
+  note: a v2 config reads a plugin's kinds and actions from its proto 2 manifest
   hint: `afkd update @test/legacy` once its author ships one
 "##,
     );

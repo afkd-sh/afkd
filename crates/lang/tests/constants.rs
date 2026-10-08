@@ -353,10 +353,10 @@ daemon.afkd:12:10: error: a constant must be known at load: fs.read_file is not
 FS    :: fs.read_file
          ^^^^^^^^^^^^
   hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
-daemon.afkd:13:10: error: a constant must be known at load: plugin value kanban.me is not
+daemon.afkd:13:10: error: plugin kanban has no value "me": plugins expose no values
 VALUE :: kanban.me
          ^^^^^^^^^
-  hint: a constant holds literals, other constants, env.get(…), operators, interpolation, lists, maps and struct literals
+  hint: pass it in yourself: a constant of your own, or env.get("KANBAN_ME")
 daemon.afkd:14:17: error: a constant must be known at load: agent "builder" is not
 LIST  :: [ "a", builder ]
                 ^^^^^^^

@@ -276,7 +276,7 @@ fn the_complete_example_reads_as_written() {
     assert_eq!(
         hooks,
         r##"  on_claim(card: kanban.Card)
-    kanban.add_member(card, kanban.me)
+    kanban.add_member(card, "me")
     kanban.move_to(card, "In Progress", at=.top)
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome)
     kanban.move_to(card, "Review", at=.top)

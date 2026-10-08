@@ -1051,9 +1051,10 @@ pub(crate) fn assert_check(
 ///   a `kanban.Pull_Request` (`number`), a worker kind `fast`, and the skill
 ///   `@test/kanban/kanban`. Each run slot takes the run and the item, and each post-run
 ///   hook the outcome too, written out as a manifest would. Its actions each take a
-///   `kanban.Card` first: `add_label(card, label)`, `add_member(card, member)`,
+///   `kanban.Card` first: `add_label(card, label)`, `add_member(card, member)` with
+///   `member` defaulting to `"me"`, as the real tracker's,
 ///   `move_to(card, list, ~at)` with `at` `top` or `bottom`, defaulting to `top`, and
-///   `comment(card, text)`; its one value is `me`, a string, as the real tracker's;
+///   `comment(card, text)`;
 /// - `@test/plain`, a provider that marks no main kind, whose `check` passes the run;
 /// - `@test/scribe`, a provider of workers only: its main kind `scribe` (a `model`
 ///   string), written `agent(scribe)`, and `deep` (a `tier`, `small` or `large`), written
@@ -1140,6 +1141,11 @@ impl TestSchemas {
             default: Some(afkd_lang::Value::Str("top".into())),
             ..action_param("at", ParamType::Value(ValueType::words(&["top", "bottom"])))
         };
+        let member = ParamSchema {
+            required: false,
+            default: Some(afkd_lang::Value::Str("me".into())),
+            ..text_param("member")
+        };
         let action = |params: Vec<ParamSchema>| CallSchema { params };
         let fields = |fields: &[(&str, ValueType)]| HandleSchema {
             fields: fields
@@ -1160,10 +1166,7 @@ impl TestSchemas {
                     "add_label".into(),
                     action(vec![card_param(), text_param("label")]),
                 ),
-                (
-                    "add_member".into(),
-                    action(vec![card_param(), text_param("member")]),
-                ),
+                ("add_member".into(), action(vec![card_param(), member])),
                 (
                     "move_to".into(),
                     action(vec![card_param(), text_param("list"), at]),
@@ -1180,7 +1183,6 @@ impl TestSchemas {
                 ),
                 ("Pull_Request".into(), fields(&[("number", int)])),
             ]),
-            values: BTreeMap::from([("me".into(), string())]),
             ..PluginSchema::default()
         };
         let plain = PluginSchema {

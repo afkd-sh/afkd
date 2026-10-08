@@ -436,13 +436,6 @@ pub enum Expr {
     SelfRef,
     /// A definition, by identity: a service's instance copy `develop.1` included.
     Def(DefRef),
-    /// A plugin's member read as a value: `kanban.me`.
-    PluginValue {
-        /// The plugin's install name.
-        install: String,
-        /// The member.
-        name: String,
-    },
     /// `env.get(name)`, read when evaluated (§14.6): `nil` when the variable is unset.
     EnvGet(Box<Expr>),
     /// `[ a, b ]`.

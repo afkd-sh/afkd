@@ -11,7 +11,7 @@
 //!      "roster":["triage","review"],"owner":"afkd-4242",
 //!      "settings":{"api_key":"…","team":"ENG"}}
 //! ← {"ok":true,"proto":1,"calls":["release","renew","comments"]}   (`calls` optional)
-//! ← {"ok":true,"proto":2,"calls":[…],"values":{"me":"afkd-bot"}}   (`values`, proto 2)
+//! ← {"ok":true,"proto":2,"calls":[…]}
 //!
 //! → {"call":"poll"}                                   (once a beat, on afkd's cadence)
 //! ← {"fire":false}                                                     … nothing to do
@@ -76,8 +76,7 @@
 //! an action acts on the handle the code passed, and never on an implied claim. The unit's
 //! `fields` are what the item's handle reads beyond `id` and `key`, each typed against the
 //! handle type its manifest declares when the unit is decoded, and fixed for every slot the
-//! unit reaches. `hello`'s `values` are what its plugin values read. A failing `on_claim`
-//! fails the run — no attempt, no `finish` — and gives the claim back with `release`; a
+//! unit reaches. A failing `on_claim` fails the run — no attempt, no `finish` — and gives the claim back with `release`; a
 //! failing post-run hook is diagnosed and changes nothing. afkd retries no action.
 //!
 //! **Every protocol failure but a missed reply is terminal.** A child that will not spawn,
@@ -209,7 +208,7 @@ pub(crate) struct PluginSpine {
     /// an operator knows which directory to open.
     plugin: String,
     /// Its install name as config language v2 spells it (`@acme/kanban`, or `@local/x` for
-    /// a flat plugin): what a hook's plugin actions and values name it by.
+    /// a flat plugin): what a hook's plugin actions name it by.
     install: String,
     /// The trigger kind as its manifest names it.
     kind: String,
@@ -252,8 +251,7 @@ pub(crate) struct PluginSpine {
     respawn_base: Duration,
     /// The longest restart wait ([`RESPAWN_CEILING`] in production).
     respawn_ceiling: Duration,
-    /// The plugin's typed schema — the actions and values a hook reaches — for a proto 2
-    /// kind; `None` for a proto 1 one, which has no hooks.
+    /// The plugin's typed schema — the actions a hook reaches — for a proto 2 kind; `None` for a proto 1 one, which has no hooks.
     schema: Option<Arc<PluginSchema>>,
     /// Whether the kind's schema says it claims work, so its slots are passed the claimed
     /// item (lang-v2 §12.6); `false` for a proto 1 kind, which has no schema.
@@ -656,9 +654,6 @@ pub(crate) enum ReplyLine {
 struct LiveChild {
     /// The optional calls it listed at `hello`.
     calls: Calls,
-    /// The values it supplied at `hello`, by name, as JSON: read by a hook's plugin
-    /// values, each typed against the manifest only when one is read.
-    values: BTreeMap<String, serde_json::Value>,
     stdin: std::process::ChildStdin,
     /// The reader thread's framed lines, over a **bounded** channel: a child that writes
     /// with no call outstanding parks its reader on the second line instead of growing a
@@ -795,8 +790,7 @@ struct Wire {
     /// rather than interleave; it is also what makes the `&self` trait methods able to
     /// write.
     child: Mutex<ChildState>,
-    /// The plugin's typed schema, for a proto 2 kind: the actions and values a hook's
-    /// code reaches.
+    /// The plugin's typed schema, for a proto 2 kind: the actions a hook's code reaches.
     schema: Option<Arc<PluginSchema>>,
 }
 
@@ -929,7 +923,6 @@ impl Wire {
         Ok(LiveChild {
             // Learned at `hello`, which has not happened yet.
             calls: Calls::default(),
-            values: BTreeMap::new(),
             stdin,
             replies,
             pgid,
@@ -941,8 +934,7 @@ impl Wire {
     /// The `hello` call: the protocol version, the kind the plugin is being asked to
     /// provide, who is asking — the park owner, the daemon's roster and the claim owner —
     /// and the operator's whole settings block. The reply's `calls` is recorded on the
-    /// child: it is what every optional call is gated on. So are its `values`, which a
-    /// hook's plugin values read.
+    /// child: it is what every optional call is gated on.
     fn greet(&self, live: &mut LiveChild) -> Result<(), CallFailure> {
         let request = crate::proto::to_line(&HelloRequest {
             call: HELLO,
@@ -969,7 +961,6 @@ impl Wire {
             ));
         }
         live.calls = Calls::listed(&hello.calls);
-        live.values = hello.values;
         Ok(())
     }
 
@@ -1124,7 +1115,6 @@ impl Wire {
     fn end(&self, live: LiveChild) {
         let LiveChild {
             calls: _,
-            values: _,
             stdin,
             replies,
             pgid,
@@ -1180,34 +1170,6 @@ impl Wire {
             ok,
             error,
             duration: started.elapsed(),
-        })
-    }
-
-    /// Plugin value `name`: what the child's `hello` supplied for it, typed against the
-    /// manifest. A value the manifest does not declare, the `hello` did not supply or
-    /// supplied as another type, and a wire that is down, are each a fault — a value has
-    /// no `<leaf>.Error` to carry a failure in.
-    fn value(&self, name: &str) -> Result<Value, String> {
-        let fault = |problem: String| format!("{}.{name}: {problem}", self.install);
-        let declared = self
-            .schema
-            .as_ref()
-            .and_then(|schema| schema.values.get(name))
-            .ok_or_else(|| fault(format!("plugin `{}` declares no value {name}", self.plugin)))?;
-        let supplied = {
-            let mut state = lock(&self.child);
-            let live = self
-                .ensure_child(&mut state)
-                .map_err(|problem| fault(self.fault(problem)))?;
-            live.values.get(name).cloned()
-        };
-        let supplied =
-            supplied.ok_or_else(|| fault("the plugin's `hello` supplied no value".to_string()))?;
-        crate::pluginaction::from_json(&supplied, declared).ok_or_else(|| {
-            fault(format!(
-                "the plugin's `hello` supplied {supplied}, which is not a {}",
-                crate::pluginaction::spelled(declared)
-            ))
         })
     }
 
@@ -1397,7 +1359,7 @@ impl PluginUnits {
     }
 }
 
-/// The plugin an attempt's and a hook's actions and values go to over the running child:
+/// The plugin an attempt's and a hook's actions go to over the running child:
 /// this trigger's own. Every other plugin's action is not [`served`](PluginActions::serves)
 /// here, so it gets a child of its own. What an action acts on is its handle argument, not
 /// the unit the code runs for.
@@ -1425,14 +1387,6 @@ impl PluginActions for TriggerActions {
             ));
         }
         self.wire.action(action, args)
-    }
-
-    /// Another plugin's value has no `hello` here to come from.
-    fn value(&self, install: &str, name: &str) -> Result<Value, String> {
-        if !self.serves(install) {
-            return Err(afkd_engine::action::value_outside(install, name));
-        }
-        self.wire.value(name)
     }
 }
 
@@ -1655,8 +1609,8 @@ impl ForgeUnits for PluginUnits {
         })
     }
 
-    /// This trigger's child, for its own plugin's actions and values from every attempt
-    /// and hook (lang-v2 §16.3).
+    /// This trigger's child, for its own plugin's actions from every attempt and hook
+    /// (lang-v2 §16.3).
     fn unit_actions(&self) -> ActionHandle {
         ActionHandle::new(Arc::new(TriggerActions {
             wire: Arc::clone(&self.wire),
@@ -2053,10 +2007,6 @@ struct HelloReply {
     /// written against the first cut is asked exactly what it always was.
     #[serde(default)]
     calls: Vec<String>,
-    /// A proto 2 plugin's values, by name (`"me":"afkd-bot"`), for a hook's plugin values
-    /// to read. Absent is none; one the manifest does not declare is never read.
-    #[serde(default)]
-    values: BTreeMap<String, serde_json::Value>,
 }
 
 /// The `call` request (proto 2): a trigger hook's plugin action by its own name, and its
@@ -2351,26 +2301,19 @@ durations = ["poll_interval", "follow_comments"]
 
         /// The proto 2 `@acme/kanban` of the manifest fixture, answering by call as
         /// [`by_call`](Self::by_call)'s plugin does, but greeting in proto 2: its `hello`
-        /// lists `calls` and supplies `values`. Its [`decl`](Self::decl) is its main
-        /// trigger kind, registered as `@acme/kanban.card`.
-        fn kanban(calls: &[&str], values: serde_json::Value, replies: &[(&str, &[&str])]) -> Self {
-            Self::kanban_named("@acme/kanban", calls, values, replies)
+        /// lists `calls`. Its [`decl`](Self::decl) is its main trigger kind, registered as
+        /// `@acme/kanban.card`.
+        fn kanban(calls: &[&str], replies: &[(&str, &[&str])]) -> Self {
+            Self::kanban_named("@acme/kanban", calls, replies)
         }
 
         /// [`kanban`](Self::kanban)'s plugin, its manifest naming it `name`: a flat
         /// `kanban` is installed as `@local/kanban`, and its main kind registered as
         /// `@local/kanban.card`.
-        fn kanban_named(
-            name: &str,
-            calls: &[&str],
-            values: serde_json::Value,
-            replies: &[(&str, &[&str])],
-        ) -> Self {
+        fn kanban_named(name: &str, calls: &[&str], replies: &[(&str, &[&str])]) -> Self {
             let tmp = tempfile::tempdir().expect("tempdir");
             let log = tmp.path().join("calls.jsonl");
-            let hello =
-                serde_json::json!({"ok": true, "proto": 2, "calls": calls, "values": values})
-                    .to_string();
+            let hello = serde_json::json!({"ok": true, "proto": 2, "calls": calls}).to_string();
             let hello_row = [hello.as_str()];
             let mut rows: Vec<(&str, &[&str])> = vec![("hello", &hello_row)];
             rows.extend_from_slice(replies);
@@ -5354,7 +5297,6 @@ durations = ["poll_interval", "follow_comments"]
         );
         let plugin = Plugin::kanban(
             &[],
-            serde_json::json!({}),
             &[
                 ("hello", &[&reply("hello")]),
                 ("poll", &[&poll, IDLE]),
@@ -5399,7 +5341,6 @@ durations = ["poll_interval", "follow_comments"]
         let marked = request("attempt_failed");
         let b = Plugin::kanban(
             &["attempt_failed"],
-            serde_json::json!({}),
             &[
                 ("poll", &[&poll, IDLE]),
                 ("attempt_failed", &[&reply("attempt_failed")]),
@@ -5455,8 +5396,6 @@ durations = ["poll_interval", "follow_comments"]
     enum Act {
         /// Call an action of `@acme/kanban` with these arguments.
         Call(&'static str, Vec<(Option<String>, Value)>),
-        /// Read a value of `@acme/kanban`.
-        Read(&'static str),
     }
 
     /// A runner standing in for the interpreter: an attempt and a hook each run their
@@ -5472,8 +5411,6 @@ durations = ["poll_interval", "follow_comments"]
         contexts: Mutex<Vec<RunContext>>,
         /// Each attempt's context, in order.
         attempts: Mutex<Vec<RunContext>>,
-        /// Each value a hook read, in order.
-        read: Mutex<Vec<Value>>,
     }
 
     impl HookRunner {
@@ -5507,10 +5444,6 @@ durations = ["poll_interval", "follow_comments"]
                             Ok(_) => {}
                         }
                     }
-                    Act::Read(name) => match base.actions.value("@acme/kanban", name) {
-                        Ok(value) => lock(&self.read).push(value),
-                        Err(fault) => return Signal::Fault(fault),
-                    },
                 }
             }
             Signal::Proceed
@@ -5586,27 +5519,32 @@ durations = ["poll_interval", "follow_comments"]
 
     #[test]
     fn a_hooks_action_is_one_call_by_its_own_name_with_its_arguments_bound() {
+        // A `values` key in the `hello` reply, which a plugin written before values went
+        // still sends, is ignored like any other unknown key: the reply arms.
+        let hello = serde_json::json!({
+            "ok": true,
+            "proto": 2,
+            "calls": [],
+            "values": {"me": "afkd-bot ✓", "unused": [1, 2]},
+        })
+        .to_string();
         let plugin = Plugin::kanban(
             &[],
-            serde_json::json!({"me": "afkd-bot ✓", "unused": [1, 2]}),
-            &[("poll", &[&card("kanban:7"), IDLE])],
+            &[("hello", &[&hello]), ("poll", &[&card("kanban:7"), IDLE])],
         );
         let journal = Arc::new(RecordingJournal::default());
         let armed = Armed::hooked(&plugin, &[hook("on_claim"), hook("on_done")], &journal);
         let runner = HookRunner::new(&[
             (
                 "on_claim",
-                vec![
-                    Act::Call(
-                        "move_to",
-                        vec![
-                            (None, card_of("kanban:7")),
-                            (None, text("In Progress — 進行中 ✓\nline two")),
-                            (Some("note".into()), text("`$(id)` \"q\" ; rm")),
-                        ],
-                    ),
-                    Act::Read("me"),
-                ],
+                vec![Act::Call(
+                    "move_to",
+                    vec![
+                        (None, card_of("kanban:7")),
+                        (None, text("In Progress — 進行中 ✓\nline two")),
+                        (Some("note".into()), text("`$(id)` \"q\" ; rm")),
+                    ],
+                )],
             ),
             (
                 "on_done",
@@ -5627,7 +5565,7 @@ durations = ["poll_interval", "follow_comments"]
         assert_eq!(
             plugin.call_names(),
             ["hello", "poll", "call", "finish", "call"],
-            "on_claim's call before the run, on_done's after `finish`; a value is no call"
+            "on_claim's call before the run, on_done's after `finish`"
         );
         assert_eq!(
             plugin.calls_named("call"),
@@ -5653,7 +5591,6 @@ durations = ["poll_interval", "follow_comments"]
                 }),
             ]
         );
-        assert_eq!(lock(&runner.read).clone(), [text("afkd-bot ✓")]);
         let contexts = lock(&runner.contexts).clone();
         assert_eq!(contexts[0].claim.as_deref(), Some("kanban:7"));
         assert_eq!(contexts[0].post_run, None, "on_claim is pre-run");
@@ -5686,12 +5623,7 @@ durations = ["poll_interval", "follow_comments"]
             "unit": {"id": "7", "key": "kanban:7", "fields": {"title": title, "url": null}},
         })
         .to_string();
-        let plugin = Plugin::kanban_named(
-            "kanban",
-            &[],
-            serde_json::json!({}),
-            &[("poll", &[&reply, IDLE])],
-        );
+        let plugin = Plugin::kanban_named("kanban", &[], &[("poll", &[&reply, IDLE])]);
         let journal = Arc::new(RecordingJournal::default());
         let armed = Armed::hooked(&plugin, &[hook("on_claim"), hook("on_done")], &journal);
         let runner = HookRunner::new(&[]);
@@ -5751,7 +5683,7 @@ durations = ["poll_interval", "follow_comments"]
                 "unit": {"id": "7", "key": "kanban:7", "fields": fields},
             })
             .to_string();
-            let plugin = Plugin::kanban(&[], serde_json::json!({}), &[("poll", &[&reply])]);
+            let plugin = Plugin::kanban(&[], &[("poll", &[&reply])]);
             let journal = Arc::new(RecordingJournal::default());
             let armed = Armed::hooked(&plugin, &[], &journal);
             let runner = Arc::new(ScriptRunner::proceeding());
@@ -5797,31 +5729,24 @@ durations = ["poll_interval", "follow_comments"]
         // lang-v2 §16.3: `on_run` reaches its trigger's plugin over the same child its
         // hooks do — one `call`, after the `poll` that handed the unit over and before
         // its `finish`, with no second `hello`.
-        let plugin = Plugin::kanban(
-            &[],
-            serde_json::json!({"me": "afkd-bot ✓"}),
-            &[("poll", &[&card("kanban:7"), IDLE])],
-        );
+        let plugin = Plugin::kanban(&[], &[("poll", &[&card("kanban:7"), IDLE])]);
         let journal = Arc::new(RecordingJournal::default());
         let armed = Armed::hooked(&plugin, &[], &journal);
         let runner = HookRunner::new(&[(
             "attempt",
-            vec![
-                Act::Call(
-                    "move_to",
-                    vec![
-                        (None, card_of("kanban:7")),
-                        (
-                            None,
-                            text(
-                                "Review — レビュー ✓
+            vec![Act::Call(
+                "move_to",
+                vec![
+                    (None, card_of("kanban:7")),
+                    (
+                        None,
+                        text(
+                            "Review — レビュー ✓
 line two",
-                            ),
                         ),
-                    ],
-                ),
-                Act::Read("me"),
-            ],
+                    ),
+                ],
+            )],
         )]);
 
         assert!(run_next(&armed, &runner), "a clean run did work");
@@ -5839,7 +5764,6 @@ line two",
                 },
             })
         );
-        assert_eq!(lock(&runner.read).clone(), [text("afkd-bot ✓")]);
         let attempt = lock(&runner.attempts)[0].clone();
         assert!(attempt.actions.serves("@acme/kanban"));
         assert!(!attempt.actions.serves("@other/kanban"));
@@ -5849,11 +5773,7 @@ line two",
     fn a_call_request_names_no_unit() {
         // A bare run's hook names the item its code passes, not the run's synthesised unit:
         // the request is the action, its arguments and nothing else.
-        let plugin = Plugin::kanban(
-            &["release"],
-            serde_json::json!({}),
-            &[("poll", &[r#"{"fire":true}"#, IDLE])],
-        );
+        let plugin = Plugin::kanban(&["release"], &[("poll", &[r#"{"fire":true}"#, IDLE])]);
         let journal = Arc::new(RecordingJournal::default());
         let armed = Armed::hooked(&plugin, &[hook("on_done")], &journal);
         let runner = HookRunner::new(&[(
@@ -5887,7 +5807,6 @@ line two",
     fn a_refused_action_is_a_failed_end_and_a_malformed_reply_latches_the_wire() {
         let plugin = Plugin::kanban(
             &[],
-            serde_json::json!({}),
             &[(
                 "call",
                 &[
@@ -5940,20 +5859,12 @@ line two",
     }
 
     #[test]
-    fn what_the_manifest_or_hello_does_not_back_is_a_fault_and_sends_nothing() {
-        let plugin = Plugin::kanban(&[], serde_json::json!({"me": 42}), &[]);
+    fn what_the_manifest_does_not_back_is_a_fault_and_sends_nothing() {
+        let plugin = Plugin::kanban(&[], &[]);
         let armed = Armed::new(&plugin, Vec::new());
         armed.idle_beat();
         let wire = &armed.trigger.inner.units().wire;
 
-        assert_eq!(
-            wire.value("me"),
-            Err("@acme/kanban.me: the plugin's `hello` supplied 42, which is not a string".into())
-        );
-        assert_eq!(
-            wire.value("board_id"),
-            Err("@acme/kanban.board_id: plugin `@acme/kanban` declares no value board_id".into())
-        );
         assert_eq!(
             wire.action("frobnicate", Vec::new()),
             Err(
@@ -5976,21 +5887,9 @@ line two",
                     .into()
             )
         );
-        assert_eq!(
-            own.value("@other/kanban", "me"),
-            Err(afkd_engine::action::value_outside("@other/kanban", "me"))
-        );
         assert!(
             plugin.calls_named("call").is_empty(),
             "no fault reached the wire"
-        );
-
-        let silent = Plugin::kanban(&[], serde_json::json!({}), &[]);
-        let armed = Armed::new(&silent, Vec::new());
-        armed.idle_beat();
-        assert_eq!(
-            armed.trigger.inner.units().wire.value("me"),
-            Err("@acme/kanban.me: the plugin's `hello` supplied no value".into())
         );
     }
 
@@ -6007,7 +5906,6 @@ line two",
             let classify = format!(r#"{{"outcome":"{verdict}"}}"#);
             let plugin = Plugin::kanban(
                 &["classify"],
-                serde_json::json!({}),
                 &[
                     ("poll", &[&card("kanban:7"), IDLE]),
                     ("classify", &[&classify]),
@@ -6047,7 +5945,6 @@ line two",
         ] {
             let plugin = Plugin::kanban(
                 &["release"],
-                serde_json::json!({}),
                 &[
                     ("poll", &[&card("kanban:7"), IDLE]),
                     ("call", &[READ_ONLY]),
@@ -6092,7 +5989,6 @@ line two",
     fn a_failing_on_claim_asks_no_release_of_a_bare_run() {
         let plugin = Plugin::kanban(
             &["release"],
-            serde_json::json!({}),
             &[
                 ("poll", &[r#"{"fire":true}"#, IDLE]),
                 ("call", &[READ_ONLY]),
@@ -6124,7 +6020,6 @@ line two",
     fn a_failing_on_claim_under_a_plugin_with_no_release_says_it_stays_claimed() {
         let plugin = Plugin::kanban(
             &[],
-            serde_json::json!({}),
             &[("poll", &[&card("kanban:7"), IDLE]), ("call", &[READ_ONLY])],
         );
         let journal = Arc::new(RecordingJournal::default());

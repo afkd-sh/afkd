@@ -219,10 +219,10 @@ pub struct RunContext {
     /// which resolves an `@{run:thread}` session key against it; the interpreter carries
     /// it onto the worker task with `.with_claim(ctx.claim.clone())`.
     pub claim: Option<String>,
-    /// The running trigger child its own plugin's actions and values go to (lang-v2
-    /// §16.3), beside `claim` as the other thing a plugin trigger stamps on its attempts
-    /// and hooks. Defaults to [`ActionHandle::noop`], which serves no plugin: an action
-    /// it does not serve goes to a child of its own instead.
+    /// The running trigger child its own plugin's actions go to (lang-v2 §16.3), beside
+    /// `claim` as the other thing a plugin trigger stamps on its attempts and hooks.
+    /// Defaults to [`ActionHandle::noop`], which serves no plugin: an action it does not
+    /// serve goes to a child of its own instead.
     pub actions: ActionHandle,
     /// The deciding attempt's facts a **post-run** hook's `outcome` parameter is made
     /// of (§12.6, §13.8). `None` everywhere else, where no slot is passed an outcome.
@@ -391,7 +391,7 @@ impl RunContext {
     }
 
     /// A copy of this context carrying `actions` as the trigger child its plugin's
-    /// actions and values go to (lang-v2 §16.3). Left [`ActionHandle::noop`] unless a
+    /// actions go to (lang-v2 §16.3). Left [`ActionHandle::noop`] unless a
     /// plugin trigger running one of its attempts or hooks stamps it.
     pub fn with_actions(mut self, actions: ActionHandle) -> Self {
         self.actions = actions;

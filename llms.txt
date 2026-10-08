@@ -1677,7 +1677,7 @@ develop :: service(trello) {
   work_dir "/srv/widgets"
 
   on_claim(card: trello.Card) {
-    trello.add_member(card, trello.me)
+    trello.add_member(card)
     trello.move_to(card, "In Progress", at=.top)
   }
 
@@ -1814,8 +1814,8 @@ strconv.parse_float(s: string) -> (float, strconv.Error?)   s as a float and nil
 
 A plugin is installed under the config directory's `plugins/` by its scoped name —
 `@afkd/trello`, `@examples/web_ui`, and `@local/inbox` for an unscoped install — and
-imported **per file** by that name: `import "@afkd/trello"` makes its kinds, actions,
-values and withables available in that file under its **leaf**, the name's last segment.
+imported **per file** by that name: `import "@afkd/trello"` makes its kinds, actions and
+withables available in that file under its **leaf**, the name's last segment.
 Using a plugin the file does not import is an error with an import hint; importing one
 that is not installed is an error with an install hint. A leaf is an identifier and never
 a reserved word. A file importing two plugins that share a leaf renames all but one with
@@ -1828,7 +1828,6 @@ under that name takes the `as`: `import "core:git" as std_git` beside `@acme/git
 | its main kind, if any | `service(leaf)`, `agent(leaf)` | `service(gitea)`             |
 | any other kind        | `service(leaf.kind)`           | `service(gitea.pr)`          |
 | actions               | `leaf.action(args)`            | `trello.comment(card, "hi")` |
-| values                | `leaf.value`                   | `trello.me`                  |
 | withables             | `with leaf.name(args) { … }`   |                              |
 | handle types          | `leaf.Type`                    | `trello.Card`                |
 | hooks                 | slots of a service of its kind | `on_claim`, `on_done`        |
@@ -1837,6 +1836,12 @@ under that name takes the `as`: `import "core:git" as std_git` beside `@acme/git
 Every action returns the plugin's `<leaf>.Error?`, `nil` when it was done, and one that
 acts on an item takes its handle first: `trello.move_to(card, "Review", at=.top)`. afkd
 provides `<leaf>.Error` for every provider; no manifest declares a handle type `Error`.
+
+A plugin exposes no values: `leaf.name` read as a value is a load error. For "myself" a
+plugin gives an action parameter a default, as `trello.add_member(card)` defaults the
+member to `"me"`, the token's own, or offers an action that takes no argument;
+anything else, such as a bot's login, the config writes as a constant of its own or reads
+with `env.get`.
 
 The manifest declares all of it with types, and afkd **reads** it without running the
 plugin, so `validate` and `doctor` stay offline. How to write one — the manifest, the

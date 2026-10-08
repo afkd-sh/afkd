@@ -149,7 +149,6 @@ impl Kanban {
             triggers: BTreeMap::from([("card".into(), card)]),
             workers: BTreeMap::from([("scorer".into(), scorer)]),
             actions,
-            values: BTreeMap::from([("me".into(), ValueType::string())]),
             withables: BTreeMap::from([("lock".into(), call(Vec::new()))]),
             handles: BTreeMap::from([(
                 "Card".into(),
@@ -4989,9 +4988,8 @@ fn self_passed_to_a_proc_is_the_running_service() {
 type ActionCall = (String, String, Vec<(Option<String>, Value)>);
 
 /// A trigger child that records each action call and answers it: `refused` actions fail
-/// with their text, `frobnicate` is a fault, the rest are ok; its one value `me` is
-/// `afkd-bot ✓`. It serves `@test/kanban` unless built [`serving`](Self::serving)
-/// another plugin.
+/// with their text, `frobnicate` is a fault, the rest are ok. It serves `@test/kanban`
+/// unless built [`serving`](Self::serving) another plugin.
 #[derive(Default)]
 struct RecordingActions {
     calls: Mutex<Vec<ActionCall>>,
@@ -5045,13 +5043,6 @@ impl PluginActions for RecordingActions {
             duration: Duration::from_millis(1_500),
         })
     }
-
-    fn value(&self, install: &str, name: &str) -> Result<Value, String> {
-        match name {
-            "me" => Ok(Value::Str("afkd-bot ✓".into())),
-            _ => Err(format!("{install} supplied no value {name}")),
-        }
-    }
 }
 
 /// `daemon.afkd` importing `@test/kanban` as `import` spells it, with service `site` of
@@ -5082,7 +5073,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
             "import \"@test/kanban\"",
             r#"  on_claim(card: kanban.Card) {
     kanban.move_to("In Progress — 進行中 ✓", at=.top)
-    kanban.add_member(kanban.me)
+    kanban.add_member("afkd-bot ✓")
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
     if r != nil {
       $ echo #{r.message}
@@ -5244,25 +5235,6 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
     );
     let calls: Vec<String> = plugin.calls().into_iter().map(|c| c.1).collect();
     assert_eq!(calls, ["lock"]);
-}
-
-#[test]
-fn values_outside_a_triggers_service_fail_naming_the_rule() {
-    // A context no plugin trigger stamped has no child whose `hello` supplied a value,
-    // and a trigger child of another plugin holds none of this one's.
-    let h = Harness::files(&[(
-        "daemon.afkd",
-        &kanban(
-            "import \"@test/kanban\"",
-            "  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    $ echo #{kanban.me}\n  }",
-        ),
-    )]);
-    let rule = "a plugin's values are read only in a service its trigger kind runs, from its child's hello (lang-v2 §16.3)";
-    assert_eq!(
-        h.run_hook("on_done", &h.ctx()),
-        h.fault("$ echo", &format!("@test/kanban.me: {rule}"))
-    );
-    assert!(h.commands.seen().is_empty());
 }
 
 /// One call a [`RecordingCalls`] was handed: install, action, arguments, and the working

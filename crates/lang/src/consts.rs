@@ -49,6 +49,7 @@ use crate::ast::{
     self, Arg, BinaryOp, DeclValue, Expr, ExprKind, FieldInit, InstanceDecl, Item, Member, QName,
     SchemaField, SettingValue, StrLit, StrPart, TypeKind, UnaryOp,
 };
+use crate::check;
 use crate::collection;
 use crate::diag::{Diagnostic, Span};
 use crate::float::Float;
@@ -896,8 +897,10 @@ impl<'p> Resolver<'p, '_> {
                     return self.not_load_time(cx, through(member), &what);
                 }
                 Some(Target::Plugin) => {
-                    let what = format!("plugin value {name}.{}", member_key(member));
-                    return self.not_load_time(cx, through(member), &what);
+                    let key = member_key(member);
+                    let diagnostic = check::no_plugin_value(through(member), name, &key, None);
+                    self.push(cx.file, diagnostic);
+                    return None;
                 }
                 Some(Target::Unknown) => return None,
                 Some(Target::Decl {

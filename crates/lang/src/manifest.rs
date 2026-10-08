@@ -17,15 +17,17 @@
 //!   tables (workers only) are reply fields. `on_run` is a slot with no `when`, and every
 //!   other slot runs `when = "pre"` or `"post"` the run.
 //! - `[[action]]` with typed `[[action.param]]`s, each returning the plugin's `<leaf>.Error?`,
-//!   `nil` when it worked; `[[value]]`
-//!   with a `type`; `[[withable]]` with params like an action, each returning `afkd.Scope`.
+//!   `nil` when it worked; `[[withable]]` with params like an action, each returning
+//!   `afkd.Scope`.
+//! - `[[value]]` is read only to be reported: a plugin exposes no values, so install refuses
+//!   one and discovery warns that it is ignored ([`Manifest::ignored_values`]).
 //! - `[config]` with `[[config.setting]]`s: a companion's config file schema.
 //!
 //! A setting is `name`, `type`, and optionally `values` (enum only), `jitter` (duration
 //! only), `required` and `default` (never both). A param takes the same keys but `jitter`,
 //! plus `named_only`, §8.1's `~`. A `type` is `int`, `float`, `bool`, `string`, `duration`,
-//! `enum`, `list[T]` (T a scalar or `enum`) or `map[T]` (T a scalar); a value's and a reply
-//! field's and a handle field's `type` takes the same grammar without `enum`. A param's
+//! `enum`, `list[T]` (T a scalar or `enum`) or `map[T]` (T a scalar); a reply field's and a
+//! handle field's `type` takes the same grammar without `enum`. A param's
 //! `type` may also name a handle type the manifest declares, bare (`Card`). A slot param's
 //! `type` is `afkd.Run`, `afkd.Outcome` or a declared handle type. A duration default is
 //! written as a v2 duration literal in a string, `"30s"`; a float default is a TOML float,
@@ -57,7 +59,7 @@
 //!   for every worker kind (§9.3): `Agent` and `Reply` for the main kind, a config writing
 //!   `<leaf>.Agent` and `<leaf>.Reply`, and `Fast_Agent` and `Fast_Reply` for a kind
 //!   `fast`, written `<leaf>.Fast_Agent`;
-//! - a plugin's kinds, actions, values, withables and handle types share one namespace
+//! - a plugin's kinds, actions, withables and handle types share one namespace
 //!   (§16.3): a withable is used as `with leaf.name(…)` and an action as `leaf.name(…)`,
 //!   so the two read alike, and a handle type as `leaf.Name`.
 //!
@@ -91,7 +93,7 @@ struct ManifestV2 {
     #[serde(default)]
     action: Vec<CallDecl>,
     #[serde(default)]
-    value: Vec<TypedDecl>,
+    value: Vec<ValueDecl>,
     #[serde(default)]
     withable: Vec<CallDecl>,
     #[serde(default)]
@@ -155,13 +157,20 @@ struct SlotDecl {
     param: Vec<TypedDecl>,
 }
 
-/// One `[[value]]`, `[[kind.reply]]`, `[[handle.field]]` or `[[kind.slot.param]]` table: a
-/// name and its type.
+/// One `[[kind.reply]]`, `[[handle.field]]` or `[[kind.slot.param]]` table: a name and its
+/// type.
 #[derive(Debug, Deserialize)]
 struct TypedDecl {
     name: String,
     #[serde(rename = "type")]
     ty: String,
+}
+
+/// One `[[value]]` table, read only for its `name`: a plugin exposes no values, so the rest
+/// of it, whatever its shape, is not looked at.
+#[derive(Debug, Deserialize)]
+struct ValueDecl {
+    name: String,
 }
 
 /// One `[[action]]` or `[[withable]]` table.
@@ -187,6 +196,10 @@ pub struct Manifest {
     /// What `afkd plugins` lists, each worded as a config writes it: `service kanban`,
     /// `agent kanban.fast`, `action kanban.move_to`.
     pub listing: Vec<String>,
+    /// The names of the `[[value]]` tables it still declares. A plugin exposes no values, so
+    /// these are not read: install refuses a manifest that has any, and discovery warns
+    /// that they are ignored.
+    pub ignored_values: Vec<String>,
 }
 
 /// A worker reply's core fields, which every kind has (§9.3).
@@ -202,13 +215,12 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
 
     let provides = !manifest.kind.is_empty()
         || !manifest.action.is_empty()
-        || !manifest.value.is_empty()
         || !manifest.withable.is_empty()
         || !manifest.handle.is_empty();
     if provides && shape != PluginShape::Provider {
         return Err(format!(
-            "declares kinds, actions, values, withables or handle types, but its shape is \
-             `{shape}`; only a `provider` provides them"
+            "declares kinds, actions, withables or handle types, but its shape is `{shape}`; \
+             only a `provider` provides them"
         ));
     }
     if manifest.config.is_some() && shape != PluginShape::Companion {
@@ -317,14 +329,6 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         schema.actions.insert(decl.name.clone(), call);
         listing.push(format!("action {leaf}.{}", decl.name));
     }
-    for decl in &manifest.value {
-        declared("value", &decl.name, "")?;
-        claim(&mut names, &decl.name, "value")?;
-        let ty = value_type(&decl.ty, None, false, "")
-            .map_err(|problem| format!("declares value `{}` with {problem}", decl.name))?;
-        schema.values.insert(decl.name.clone(), ty);
-        listing.push(format!("value {leaf}.{}", decl.name));
-    }
     for decl in &manifest.withable {
         declared("withable", &decl.name, "")?;
         claim(&mut names, &decl.name, "withable")?;
@@ -347,7 +351,13 @@ pub fn read(text: &str, install: &str, shape: PluginShape) -> Result<Manifest, S
         schema.config = Some(Schema::new(keys));
     }
 
-    Ok(Manifest { schema, listing })
+    let ignored_values = manifest.value.into_iter().map(|decl| decl.name).collect();
+
+    Ok(Manifest {
+        schema,
+        listing,
+        ignored_values,
+    })
 }
 
 /// Folds a multi-line complaint onto one line: `toml`'s parse errors are three lines (the
@@ -417,8 +427,8 @@ fn claim(
         None => Ok(()),
         Some(other) if other == what => Err(format!("declares {what} `{name}` twice")),
         Some(other) => Err(format!(
-            "declares `{name}` as both {} and {}; a plugin's kinds, actions, values, \
-             withables and handle types share one namespace",
+            "declares `{name}` as both {} and {}; a plugin's kinds, actions, withables and \
+             handle types share one namespace",
             article(other),
             article(what)
         )),

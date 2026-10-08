@@ -31,8 +31,9 @@ use common::*;
 
 /// `@acme/kanban`'s proto 2 manifest: the handle types `Card` and `Pull_Request`; a
 /// claiming main trigger kind `card`, its `on_run` and four hooks each passed a `Card`; a
-/// claiming `pr` kind passed a `Pull_Request`; three actions, each taking the `Card` it acts
-/// on first; and one value.
+/// claiming `pr` kind passed a `Pull_Request`; and three actions, each taking the `Card` it
+/// acts on first, `add_member`'s `member` defaulting to the bot as the real tracker's
+/// defaults to its token's own member.
 const MANIFEST: &str = r#"name = "@acme/kanban"
 version = "0.1.0"
 proto = 2
@@ -122,7 +123,7 @@ name = "add_member"
   [[action.param]]
   name = "member"
   type = "string"
-  required = true
+  default = "afkd-bot ✓"
 
 [[action]]
 name = "move_to"
@@ -156,13 +157,11 @@ name = "comment"
   name = "text"
   type = "string"
   required = true
-
-[[value]]
-name = "me"
-type = "string"
 "#;
 
-/// The plugin's `hello` reply: proto 2, the two optional calls it answers, and its `me`.
+/// The plugin's `hello` reply: proto 2 and the two optional calls it answers. Its `values`
+/// is what a plugin written before values went still sends, ignored like any unknown key:
+/// the reply arms all the same.
 const HELLO: &str =
     r#"{"ok":true,"proto":2,"calls":["release","classify"],"values":{"me":"afkd-bot ✓"}}"#;
 
@@ -178,7 +177,7 @@ const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify",
 /// and the outcome it is passed.
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim(card: kanban.Card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
+        "  on_claim(card: kanban.Card) {\n    kanban.add_member(card)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
     } else {
         ""
     };
@@ -459,8 +458,9 @@ fn trigger_hooks_run_at_their_moments_and_call_plugin_actions() {
 
     let calls: Vec<&serde_json::Value> = requests.iter().filter(|r| r["call"] == "call").collect();
     // Each action by the manifest's own name, its arguments bound: the card `on_claim` was
-    // handed, as the item the plugin handed over, first; a value read into a positional; a
-    // named enum value, as its member's name; and the `at` default filled.
+    // handed, as the item the plugin handed over, first; the `member` default filled, from
+    // the service's own trigger child; a named enum value, as its member's name; and the
+    // `at` default filled.
     assert_eq!(
         calls[0]["args"],
         serde_json::json!({"card": {"id": "1", "key": "kanban:1"}, "member": "afkd-bot ✓"})

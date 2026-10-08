@@ -954,6 +954,15 @@ fn validate_staged(
             problem: "the fetched tree did not resolve to exactly one plugin".to_string(),
         });
     }
+    // Discovery only warns about a `[[value]]`, so a plugin installed before values went
+    // still loads; install is where the manifest is first taken in, so it refuses one.
+    let ignored = &staged_plugins.installed()[0].ignored_values;
+    if !ignored.is_empty() {
+        return Err(PluginVerbError::Manifest {
+            path: manifest_path,
+            problem: crate::plugins::values_refusal(ignored),
+        });
+    }
 
     // A kind may be provided by one plugin at a time. `replacing` is the plugin being
     // advanced, whose own kinds are about to be withdrawn — so it never collides with
@@ -2200,6 +2209,7 @@ source = "https://github.com/example/afkd-notes"
                 config: None,
                 dir: PathBuf::from("/srv/plugins/linear"),
                 schema: None,
+                ignored_values: Vec::new(),
             },
             InstalledPlugin {
                 name: "notify".into(),
@@ -2212,6 +2222,7 @@ source = "https://github.com/example/afkd-notes"
                 config: Some(PluginKind::companion_stub("notify")),
                 dir: PathBuf::from("/srv/plugins/notify"),
                 schema: None,
+                ignored_values: Vec::new(),
             },
         ];
         let fault = find_installed(&installed, "linaer").expect_err("a typo is not installed");
@@ -2294,10 +2305,10 @@ source = "https://github.com/example/afkd-notes"
     #[test]
     fn install_refuses_a_reserved_service_key_two_mains_and_a_shared_name() {
         let root = tempfile::tempdir().expect("tempdir");
-        let namespace = "a plugin's kinds, actions, values, withables and handle types share \
-                         one namespace";
+        let namespace = "a plugin's kinds, actions, withables and handle types share one \
+                         namespace";
         // Each case renames one declaration of the fixture: `from` becomes `to`.
-        let cases: [(&str, &str, &str, String); 8] = [
+        let cases: [(&str, &str, &str, String); 5] = [
             (
                 "work_dir",
                 "name = \"board\"",
@@ -2328,28 +2339,10 @@ source = "https://github.com/example/afkd-notes"
                 format!("declares `pr` as both a kind and an action; {namespace}"),
             ),
             (
-                "kind_value",
-                "name = \"me\"",
-                "name = \"fast\"",
-                format!("declares `fast` as both a kind and a value; {namespace}"),
-            ),
-            (
-                "action_value",
-                "name = \"me\"",
-                "name = \"move_to\"",
-                format!("declares `move_to` as both an action and a value; {namespace}"),
-            ),
-            (
                 "action_withable",
                 "name = \"lock\"",
                 "name = \"move_to\"",
                 format!("declares `move_to` as both an action and a withable; {namespace}"),
-            ),
-            (
-                "handle_value",
-                "name = \"me\"",
-                "name = \"Card\"",
-                format!("declares `Card` as both a handle type and a value; {namespace}"),
             ),
         ];
         for (label, from, to, expected) in cases {
@@ -2363,6 +2356,64 @@ source = "https://github.com/example/afkd-notes"
             );
             assert_eq!(install_refusal(root.path(), &fixture), expected, "{label}");
         }
+    }
+
+    /// `[[value]]` tables for each of `names`, of whatever type: a plugin written before
+    /// values went declares its own this way.
+    fn values(names: &[&str]) -> String {
+        names
+            .iter()
+            .map(|name| format!("\n[[value]]\nname = \"{name}\"\ntype = \"string\"\n"))
+            .collect()
+    }
+
+    #[test]
+    fn a_manifest_declaring_a_value_is_refused_at_install() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let refusal = "but plugins expose no values; give \"myself\" as an action parameter's \
+                       `default`, or as an action that takes no argument";
+        for (label, names, expected) in [
+            (
+                "one",
+                &["me"][..],
+                format!("declares `[[value]]` `me`, {refusal}"),
+            ),
+            (
+                "two",
+                &["me", "bot_ボット"][..],
+                format!("declares `[[value]]` `me`, `bot_ボット`, {refusal}"),
+            ),
+        ] {
+            let fixture = plant_kanban(root.path(), label, "@acme/kanban", &|m| m + &values(names));
+            assert_eq!(install_refusal(root.path(), &fixture), expected, "{label}");
+        }
+        // The same plugin without the table installs.
+        let plugins_root = root.path().join("config").join("plugins");
+        let fixture = plant_kanban(root.path(), "none", "@acme/kanban", &|m| m);
+        let (_stage, out) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        out.expect("a manifest with no value installs");
+    }
+
+    #[test]
+    fn an_update_to_a_release_declaring_a_value_is_refused() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let entry = placed_for_update(root.path(), "@acme/kanban", "@acme/kanban", "@acme/kanban");
+        let upstream = root.path().join("upstream").join(MANIFEST_FILENAME);
+        let manifest = fs::read_to_string(&upstream).expect("read upstream");
+        fs::write(&upstream, manifest + &values(&["me"])).expect("write upstream");
+        match advance_placed(root.path(), &entry) {
+            Err(PluginVerbError::Manifest { problem, .. }) => assert_eq!(
+                problem,
+                "declares `[[value]]` `me`, but plugins expose no values; give \"myself\" as \
+                 an action parameter's `default`, or as an action that takes no argument"
+            ),
+            other => panic!("expected a manifest refusal, got {other:?}"),
+        }
+        assert_eq!(
+            placed_version(root.path(), "@acme/kanban"),
+            "0.1.0",
+            "untouched"
+        );
     }
 
     #[test]

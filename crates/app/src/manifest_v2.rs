@@ -16,6 +16,9 @@ pub(crate) struct V2 {
     /// What `afkd plugins` lists, each worded as a config writes it: `service kanban`,
     /// `agent kanban.fast`, `action kanban.move_to`.
     pub(crate) listing: Vec<String>,
+    /// The names of the `[[value]]` tables it still declares, which are not read: a
+    /// plugin exposes no values ([`manifest::Manifest::ignored_values`]).
+    pub(crate) ignored_values: Vec<String>,
     /// A companion's `[config]` as the v1 `plugin NAME { … }` block's vocabulary, so a v1
     /// config still runs a proto 2 companion.
     pub(crate) config_vocab: Option<ConfigVocab>,
@@ -64,6 +67,7 @@ pub(crate) fn read(text: &str, install: &str, shape: Shape) -> Result<V2, String
     Ok(V2 {
         schema: read.schema,
         listing: read.listing,
+        ignored_values: read.ignored_values,
         config_vocab,
     })
 }
@@ -102,8 +106,8 @@ mod tests {
     /// `[[handle.field]]` tables; a claiming main trigger with typed settings of every shape
     /// (a wide-glyph default among them) and slots either side of the run, each passed a
     /// `Card`; a second claiming trigger passed a `Pull_Request`; a worker with reply fields;
-    /// an action taking a `Card` first, then positional and named-only params; a value; and
-    /// a withable taking a `Card`.
+    /// an action taking a `Card` first, then positional and named-only params; and a
+    /// withable taking a `Card`.
     pub(super) const KANBAN: &str = r#"
 [[handle]]
 name = "Card"
@@ -260,10 +264,6 @@ name = "move_to"
   name = "note"
   type = "string"
   named_only = true
-
-[[value]]
-name = "me"
-type = "string"
 
 [[withable]]
 name = "lock"
@@ -508,7 +508,6 @@ name = "lock"
                     ],
                 },
             )]),
-            values: BTreeMap::from([("me".into(), ValueType::string())]),
             withables: BTreeMap::from([(
                 "lock".into(),
                 CallSchema {
@@ -551,11 +550,11 @@ name = "lock"
                 "service kanban.pr",
                 "agent kanban.fast",
                 "action kanban.move_to",
-                "value kanban.me",
                 "withable kanban.lock",
             ]
         );
         assert_eq!(read.config_vocab, None);
+        assert!(read.ignored_values.is_empty());
     }
 
     #[test]
@@ -621,17 +620,8 @@ name = "lock"
                 "@acme/kanban",
                 Shape::Companion
             ),
-            "declares kinds, actions, values, withables or handle types, but its shape is \
-             `companion`; only a `provider` provides them"
-        );
-        assert_eq!(
-            problem_as(
-                "[[value]]\nname = \"me\"\ntype = \"string\"\n",
-                "@acme/kanban",
-                Shape::ConfPack
-            ),
-            "declares kinds, actions, values, withables or handle types, but its shape is \
-             `conf-pack`; only a `provider` provides them"
+            "declares kinds, actions, withables or handle types, but its shape is `companion`; \
+             only a `provider` provides them"
         );
         assert_eq!(
             problem_as(
@@ -639,13 +629,68 @@ name = "lock"
                 "@examples/web_ui",
                 Shape::Companion
             ),
-            "declares kinds, actions, values, withables or handle types, but its shape is \
-             `companion`; only a `provider` provides them"
+            "declares kinds, actions, withables or handle types, but its shape is `companion`; \
+             only a `provider` provides them"
         );
         assert_eq!(
             problem("[config]\n"),
             "declares a `[config]` table, but its shape is `provider`; only a `companion` \
              has a config file"
+        );
+    }
+
+    #[test]
+    fn a_value_table_of_any_shape_reads_clean_and_is_named_to_be_ignored() {
+        // A plugin exposes no values, so a `[[value]]` is not read, whatever it holds:
+        // install refuses a manifest that names one, and load warns it is ignored.
+        let value = |body: &str| format!("[[value]]\n{body}\n");
+        let cases = [
+            (
+                format!(
+                    "{}{}",
+                    action("move_to", ""),
+                    value("name = \"me\"\ntype = \"string\"")
+                ),
+                Shape::Provider,
+                vec!["me"],
+            ),
+            (
+                value("name = \"me\"\ntype = \"enum\""),
+                Shape::Provider,
+                vec!["me"],
+            ),
+            (
+                value("name = \"true\"\ntype = \"bool\""),
+                Shape::Provider,
+                vec!["true"],
+            ),
+            (
+                value("name = \"me\"\ntype = \"string\"") + &value("name = \"自分 ✓\""),
+                Shape::Provider,
+                vec!["me", "自分 ✓"],
+            ),
+            // A conf-pack provides nothing a config reads, and still has the table named.
+            (
+                value("name = \"me\"\ntype = \"string\""),
+                Shape::ConfPack,
+                vec!["me"],
+            ),
+            (value("name = \"me\""), Shape::Companion, vec!["me"]),
+        ];
+        for (tables, shape, names) in cases {
+            let read = read(&format!("{HEADER}{tables}"), "@acme/kanban", shape)
+                .unwrap_or_else(|problem| panic!("{tables} reads: {problem}"));
+            assert_eq!(read.ignored_values, names, "{tables}");
+            assert!(
+                !read.listing.iter().any(|row| row.starts_with("value")),
+                "{tables}: {:?}",
+                read.listing
+            );
+        }
+        // A nameless one is still malformed, so nothing slips past install unnamed.
+        assert_eq!(
+            problem(&value("type = \"string\"")),
+            "TOML parse error at line 7, column 1 7 | [[value]] missing field `name`"
         );
     }
 
@@ -702,11 +747,6 @@ name = "lock"
                 action("return", ""),
                 "declares action `return`, which is a keyword; a keyword cannot name a \
                  plugin's action",
-            ),
-            (
-                "[[value]]\nname = \"true\"\ntype = \"bool\"\n".to_string(),
-                "declares value `true`, which is a keyword; a keyword cannot name a plugin's \
-                 value",
             ),
             (
                 "[[withable]]\nname = \"with\"\n".to_string(),
@@ -829,44 +869,28 @@ name = "lock"
     }
 
     #[test]
-    fn kinds_actions_values_withables_and_handle_types_share_one_namespace() {
-        let value = |name: &str| format!("[[value]]\nname = \"{name}\"\ntype = \"string\"\n");
+    fn kinds_actions_withables_and_handle_types_share_one_namespace() {
         let withable = |name: &str| format!("[[withable]]\nname = \"{name}\"\n");
         let cases = [
             (
                 trigger("move_to", "") + &action("move_to", ""),
                 "declares `move_to` as both a kind and an action; a plugin's kinds, actions, \
-                 values, withables and handle types share one namespace",
-            ),
-            (
-                kind("me", "worker", "") + &value("me"),
-                "declares `me` as both a kind and a value; a plugin's kinds, actions, values, \
                  withables and handle types share one namespace",
-            ),
-            (
-                action("move_to", "") + &value("move_to"),
-                "declares `move_to` as both an action and a value; a plugin's kinds, actions, \
-                 values, withables and handle types share one namespace",
             ),
             (
                 action("lock", "") + &withable("lock"),
                 "declares `lock` as both an action and a withable; a plugin's kinds, actions, \
-                 values, withables and handle types share one namespace",
+                 withables and handle types share one namespace",
             ),
             (
                 handle("Card", &[]) + &trigger("Card", ""),
                 "declares `Card` as both a handle type and a kind; a plugin's kinds, actions, \
-                 values, withables and handle types share one namespace",
+                 withables and handle types share one namespace",
             ),
             (
                 handle("Card", &[]) + &action("Card", ""),
                 "declares `Card` as both a handle type and an action; a plugin's kinds, \
-                 actions, values, withables and handle types share one namespace",
-            ),
-            (
-                handle("Card", &[]) + &value("Card"),
-                "declares `Card` as both a handle type and a value; a plugin's kinds, \
-                 actions, values, withables and handle types share one namespace",
+                 actions, withables and handle types share one namespace",
             ),
             (
                 handle("Card", &[]) + &handle("Card", &[("title", "string")]),
@@ -1563,12 +1587,6 @@ name = "lock"
         for (rest, expected) in cases {
             assert_eq!(on_card(rest), expected, "{rest}");
         }
-        // A value's and a reply field's type has no `enum`.
-        assert_eq!(
-            problem("[[value]]\nname = \"me\"\ntype = \"enum\"\n"),
-            "declares value `me` with type `enum`; a type is int, float, bool, string, \
-             duration, list[T] or map[T]"
-        );
     }
 
     #[test]

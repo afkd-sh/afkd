@@ -1,4 +1,4 @@
-//! Plugin actions and values against the manifest that declares them (lang-v2 §16.3): the
+//! Plugin actions against the manifest that declares them (lang-v2 §16.3): the
 //! typing half of the `call` request, beside its two wire halves — the trigger child in
 //! [`crate::plugintrigger`] and the child for one call in [`crate::plugincall`].
 //!
@@ -18,10 +18,8 @@
 //! - **Handles.** A handle argument is the item it names, as the plugin identified it in
 //!   `poll`: `{"id":"42","key":"kanban:42"}`, its `id` and afkd's claim `key`. The call
 //!   names no other unit, so it acts on the handle passed, never on an implied claim.
-//! - **Values.** A value the `hello` reply supplied is read back by the same table, so
-//!   `"me": 42` for a `string` value is a fault naming what was supplied.
 //!
-//! Every fault names the action or value as `<install>.<name>`, the way the failure text
+//! Every fault names the action as `<install>.<name>`, the way the failure text
 //! of the `<leaf>.Error` it would have been names it.
 
 use std::collections::BTreeMap;
