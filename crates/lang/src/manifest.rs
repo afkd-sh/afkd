@@ -41,9 +41,11 @@
 //! - at most one kind is main (§16.3);
 //! - a trigger kind declares no reserved service key (§12.1) as a setting or slot, and
 //!   declares `on_run`: the kind owns the signature of each of its run slots (§12.6);
-//! - a slot is passed exactly what afkd passes it, in order: the run, then the claimed
-//!   item's handle when the kind claims work, then the outcome when it runs after the run
-//!   (§12.6, §13.8). Every slot of one kind is passed the same handle type;
+//! - a slot is passed exactly what afkd passes it, in order: the run, except a slot run
+//!   before the run, which none exists for yet; then the claimed item's handle when the
+//!   kind claims work; then the outcome when it runs after the run (§12.6, §13.8). So a
+//!   `"pre"` slot declares `(item)` on a claiming kind and `()` otherwise. Every slot of one
+//!   kind is passed the same handle type;
 //! - a slot or param names only a handle type the manifest declares, and a handle param
 //!   is its action's or withable's first, positional and required, with no `default`: the
 //!   item it acts on (§16.3);
@@ -679,9 +681,19 @@ fn read_slot(
         params.push(SlotParam::new(&param.name, ty));
     }
 
-    // What afkd passes, by position (lang-v2 §12.6): the run, the item when the kind claims
-    // one, whatever its handle type, and the outcome after the run.
-    let mut want = vec![Some(Type::Run)];
+    // Staged: the tracker plugin releases installed today still declare a slot run before
+    // the run as `(afkd.Run, item)`. Read the leading run as never written until new
+    // releases ship, then refuse it like any other shape.
+    let staged_run = timing == Timing::PreRun && params.first().is_some_and(|p| p.ty == Type::Run);
+    let passed = &params[usize::from(staged_run)..];
+
+    // What afkd passes, by position (lang-v2 §12.6): the run, except to a slot run before
+    // the run, which none exists for yet; the item when the kind claims one, whatever its
+    // handle type; and the outcome after the run.
+    let mut want = Vec::new();
+    if timing != Timing::PreRun {
+        want.push(Some(Type::Run));
+    }
     if claims {
         want.push(None);
     }
@@ -693,7 +705,7 @@ fn read_slot(
         None => matches!(ty, Type::Handle { .. }),
     };
     let shaped =
-        params.len() == want.len() && params.iter().zip(&want).all(|(p, w)| fits(&p.ty, w));
+        passed.len() == want.len() && passed.iter().zip(&want).all(|(p, w)| fits(&p.ty, w));
     if !shaped {
         let wanted: Vec<String> = want
             .iter()
@@ -715,12 +727,21 @@ fn read_slot(
             true => "no parameters".to_string(),
             false => SlotSig::new(timing, params).shown(),
         };
+        let passes = match (timing, claims) {
+            (Timing::PreRun, true) => format!(
+                "afkd passes {when} of {kind} ({}), and no run: none exists yet",
+                wanted.join(", ")
+            ),
+            (Timing::PreRun, false) => {
+                format!("afkd passes no parameters to {when} of {kind}: no run exists yet")
+            }
+            _ => format!("afkd passes {when} of {kind} ({})", wanted.join(", ")),
+        };
         return Err(format!(
-            "declares slot `{name}`{owner} taking {taking}; afkd passes {when} of {kind} ({})",
-            wanted.join(", ")
+            "declares slot `{name}`{owner} taking {taking}; {passes}"
         ));
     }
-    Ok((timing, params))
+    Ok((timing, passed.to_vec()))
 }
 
 /// Holds parameter `name` to the rules a declared name follows, and to no reserved word at

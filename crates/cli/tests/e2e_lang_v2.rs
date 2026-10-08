@@ -333,7 +333,7 @@ claims = true
   [[kind.slot]]
   name = "on_claim"
   when = "pre"
-  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+  param = [ { name = "card", type = "Card" } ]
 
   [[kind.slot]]
   name = "on_done"
@@ -461,5 +461,78 @@ fn an_unscoped_proto_2_plugin_installs_under_local_and_types_the_file_importing_
     assert!(
         !config_dir(home.path()).join("plugins/@local").exists(),
         "the emptied @local scope is reaped"
+    );
+}
+
+#[test]
+fn on_claim_is_passed_the_card_alone_even_from_a_release_that_still_declares_the_run() {
+    // A tracker release installed today still declares `on_claim` as `(afkd.Run, Card)`:
+    // it installs, and a config's `on_claim` is passed the card and no run whichever
+    // shape the manifest has. The old head, `afkd.Run` spelling and all, is
+    // `validate`'s error with the whole head to write; the new head validates.
+    let home = home_with_tree();
+    let source = home.path().join("sources").join("kanban");
+    std::fs::create_dir_all(&source).expect("mk the source");
+    let released = KANBAN_V2.replace(
+        "  param = [ { name = \"card\", type = \"Card\" } ]\n",
+        "  param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"card\", type = \"Card\" } ]\n",
+    );
+    assert_ne!(released, KANBAN_V2, "the release declares the run");
+    std::fs::write(source.join("afkd-plugin.toml"), released).expect("write the manifest");
+    std::fs::write(source.join("afkd-kanban"), "#!/bin/sh\nexec cat\n").expect("write exec");
+    let out = run_subcommand_args(home.path(), &["install", "sources/kanban"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let service = |head: &str| {
+        format!(
+            "\ncards :: service(kanban) {{\n  board \"Sprint — 監視 ✓\"\n  {head} {{\n    \
+             kanban.move_to(card, \"In Progress — 進行中\")\n    $ echo \"claimed #{{card.key}}: \
+             #{{card.title}}\"\n  }}\n  on_run(run: core.Run, card: kanban.Card) {{\n    $ make\n  \
+             }}\n}}\n"
+        )
+    };
+    let original = std::fs::read_to_string(config_dir(home.path()).join("daemon.afkd"))
+        .expect("read daemon.afkd");
+    let with = |head: &str| {
+        let s = original.replacen(
+            "import \"tools\"\n",
+            "import \"tools\"\nimport \"@local/kanban\"\n",
+            1,
+        );
+        std::fs::write(
+            config_dir(home.path()).join("daemon.afkd"),
+            format!("{s}{}", service(head)),
+        )
+        .expect("write daemon.afkd");
+    };
+
+    with("on_claim(run: afkd.Run, card: kanban.Card)");
+    let out = run_subcommand(home.path(), "validate");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr=\n{stderr}");
+    assert!(
+        stderr.contains(concat!(
+            "error: on_claim under service(kanban) takes no run: it runs before any run exists\n",
+            "  on_claim(run: afkd.Run, card: kanban.Card) {\n",
+            "           ^^^^^^^^^^^^^\n",
+            "  hint: write on_claim(card: kanban.Card)\n",
+        )),
+        "{stderr}"
+    );
+
+    with("on_claim(card: kanban.Card)");
+    let out = run_subcommand(home.path(), "validate");
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
     );
 }

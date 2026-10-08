@@ -235,7 +235,7 @@ nightly :: service(daily) {
 }
 
 develop :: service(kanban) {
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
   // back for review: 再確認 ✅
@@ -272,7 +272,7 @@ nightly :: service(daily) {
 }
 
 develop :: service(kanban) {
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
 
@@ -314,7 +314,7 @@ nightly :: service(daily) {
 }
 
 develop :: service(kanban) {
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
   }
 

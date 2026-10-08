@@ -212,6 +212,10 @@ pub struct Code {
     /// A code slot's named parameters, in the order its kind passes them, `None` for
     /// `_` (§12.6); a proc has none.
     pub slot_params: Vec<Option<String>>,
+    /// Whether its kind passes it the run first: true for `on_run` and the hooks run
+    /// after the run; false for the base slots, a hook run before the run, which no run
+    /// exists for yet, and a proc (§12.6).
+    pub passed_run: bool,
     /// The statements.
     pub body: Block,
 }

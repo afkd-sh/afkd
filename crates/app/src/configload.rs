@@ -478,8 +478,8 @@ mod tests {
     fn a_proto_2_manifest_types_a_v2_config() {
         // Each schema-driven check the manifest drives, over the real discovery path: an
         // unknown key with its near miss, an enum word outside `values`, a missing required
-        // key, a jitter range on a key that takes none, a hook naming more parameters than
-        // its kind passes it (the item the manifest's own handle type), and a companion's
+        // key, a jitter range on a key that takes none, a hook the manifest runs before the
+        // run naming a run (the item the manifest's own handle type), and a companion's
         // config file against its typed `[config]`. Then the import
         // rules: a file that does not import the plugin, a plugin that is not installed,
         // and a proto 1 provider, reported once at its import.
@@ -549,10 +549,10 @@ board/cards.afkd:8:16: error: settle takes no jitter range
   settle       10s~20s
                ^^^^^^^
   hint: write one duration
-board/cards.afkd:9:46: error: too many parameters: on_claim under service(kanban) gives (run: core.Run, card: kanban.Card)
+board/cards.afkd:9:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
   on_claim(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
-                                             ^^^^^^^^^^^^^^^^^^^^^
-  hint: write on_claim(run: core.Run, card: kanban.Card)
+           ^^^^^^^^^^^^^
+  hint: write on_claim(card: kanban.Card)
 board/elsewhere.afkd:3:8: error: plugin "@acme/absent" is not installed
 import "@acme/absent"
        ^^^^^^^^^^^^^^
@@ -598,7 +598,7 @@ develop :: service(kanban) {
   board        "Sprint — 監視"
   discuss_with anyone
   min_age      1m~3m
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     $ echo claimed
   }
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
@@ -664,7 +664,7 @@ develop :: service(kanban) {
   board   "Sprint — 監視"
   env     { HOOK_TAG: "hook ✓ 日本" }
   sandbox jail
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     $ echo "claimed $HOOK_TAG"
   }
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {

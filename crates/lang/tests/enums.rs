@@ -80,7 +80,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
 
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     ship(.staging)
     t := Target.production
     $ echo shipped to #{t}
@@ -223,7 +223,7 @@ develop :: service(kanban) {
   token     "t"
   pick_from "Up for Grabs"
 
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     ship("staging")
     ship(.stagng)
     m := Http.get

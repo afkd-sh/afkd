@@ -303,11 +303,11 @@ groom :: service(kanban) {
   token     "t"
   pick_from "Discussion"
 
-  on_claim(_: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.move_to(card, "In Progress", at=.top)
     kanban.move_to(card, "In Progress", at=.bottom)
   }
-  on_run(run: core.Run, card: kanban.Card) {
+  on_run(_: core.Run, card: kanban.Card) {
     label := env.get("AFKD_LABEL") ?? "ラベル"
     other := env.get("AFKD_OTHER") ?? "d"
     empty := env.get("AFKD_EMPTY") ?? "d"
@@ -347,10 +347,21 @@ groom :: service(kanban) {
             ],
         })
     };
-    let Some(SettingValue::Code(Code { slot_params, .. })) = groom.get("on_claim") else {
-        panic!("on_claim is a code slot");
+    // `on_claim` runs before the run, so it is passed the card alone; `_` keeps the
+    // place of a parameter it skips.
+    let passed = |key: &str| match groom.get(key) {
+        Some(SettingValue::Code(Code {
+            slot_params,
+            passed_run,
+            ..
+        })) => (slot_params.clone(), *passed_run),
+        other => panic!("{key} is not a code slot: {other:?}"),
     };
-    assert_eq!(slot_params, &[None, Some("card".to_string())]);
+    assert_eq!(passed("on_claim"), (vec![Some("card".to_string())], false));
+    assert_eq!(
+        passed("on_run"),
+        (vec![None, Some("card".to_string())], true)
+    );
     let claim = slot(groom, "on_claim");
     // An enum value is its member's name.
     assert_eq!(claim[0].kind, move_to(Expr::Value(text("top"))));
@@ -451,20 +462,22 @@ fn the_selfdev_tree_builds_with_its_packages_and_plugin() {
         discusser.settings.get("session"),
         Some(&SettingValue::Word("per_claim".into()))
     );
-    // Each slot names everything its kind passes.
-    let slot_params = |settings: &Settings, key: &str| match settings.get(key) {
-        Some(SettingValue::Code(code)) => code.slot_params.clone(),
+    // Each slot names everything its kind passes: the run, except to `on_claim`, which
+    // runs before it.
+    let code = |settings: &Settings, key: &str| match settings.get(key) {
+        Some(SettingValue::Code(code)) => (code.slot_params.clone(), code.passed_run),
         other => panic!("{key} is not a code slot: {other:?}"),
     };
+    let slot_params = |settings: &Settings, key: &str| code(settings, key).0;
     let named = |names: &[&str]| -> Vec<Option<String>> {
         names.iter().map(|n| Some(n.to_string())).collect()
     };
-    assert_eq!(slot_params(develop, "on_claim"), named(&["run", "card"]));
+    assert_eq!(code(develop, "on_claim"), (named(&["card"]), false));
     assert_eq!(
-        slot_params(develop, "on_done"),
-        named(&["run", "card", "outcome"])
+        code(develop, "on_done"),
+        (named(&["run", "card", "outcome"]), true)
     );
-    assert_eq!(slot_params(develop, "on_run"), named(&["run", "card"]));
+    assert_eq!(code(develop, "on_run"), (named(&["run", "card"]), true));
     let discuss = service(&program, "selfdev.discuss");
     assert_eq!(slot_params(discuss, "on_run"), named(&["run", "card"]));
     // A post-run hook reads its outcome and passes its card, both slot parameters.

@@ -392,7 +392,7 @@ import "@test/kanban"
 
 develop :: service(kanban) {
   queue shared.develop
-  on_claim(run: core.Run, card: kanban.Card) { kanban.move_to("In Progress", at=.top) }
+  on_claim(card: kanban.Card) { kanban.move_to("In Progress", at=.top) }
 }
 "#,
         ),

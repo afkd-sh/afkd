@@ -250,7 +250,8 @@ pub enum Timing {
     Base,
     /// The trigger kind's `on_run`.
     Run,
-    /// A trigger hook run before the run, such as `on_claim`.
+    /// A trigger hook run before the run, such as `on_claim`: passed the item and no
+    /// run, since none exists yet.
     PreRun,
     /// A trigger hook run after it, such as `on_done`, which also gets the outcome.
     PostRun,
@@ -334,9 +335,15 @@ pub fn run_params(item: Option<Type>) -> Vec<SlotParam> {
     params
 }
 
-/// The parameters of a trigger hook run at `timing` (§13.8): a run slot's, and the
-/// outcome after the run.
+/// The parameters of a trigger hook run at `timing` (§13.8): only the item before the
+/// run, which does not exist yet; a run slot's otherwise, and the outcome after the run.
 pub fn hook_params(timing: Timing, item: Option<Type>) -> Vec<SlotParam> {
+    if timing == Timing::PreRun {
+        return item
+            .map(|ty| SlotParam::new("item", ty))
+            .into_iter()
+            .collect();
+    }
     let mut params = run_params(item);
     if timing == Timing::PostRun {
         params.push(SlotParam::new("outcome", Type::Outcome));
@@ -2046,7 +2053,7 @@ mod tests {
     }
 
     #[test]
-    fn hooks_get_the_run_the_item_and_after_the_run_the_outcome() {
+    fn pre_run_hooks_get_only_the_item_post_run_hooks_the_run_item_and_outcome() {
         let card = || {
             Some(Type::Handle {
                 install: "@test/kanban".into(),
@@ -2055,7 +2062,8 @@ mod tests {
         };
         let pre = SlotSig::new(Timing::PreRun, hook_params(Timing::PreRun, card()));
         let post = SlotSig::new(Timing::PostRun, hook_params(Timing::PostRun, card()));
-        assert_eq!(pre.shown(), "(run: core.Run, item: kanban.Card)");
+        assert_eq!(pre.shown(), "(item: kanban.Card)");
+        assert_eq!(hook_params(Timing::PreRun, None), []);
         assert_eq!(
             post.head("on_done"),
             "on_done(run: core.Run, item: kanban.Card, outcome: core.Outcome)"

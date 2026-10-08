@@ -525,8 +525,8 @@ cards :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(run: core.Run, card: kanban.Card) {
-    $ echo claimed #{run.id}
+  on_claim(card: kanban.Card) {
+    $ echo claimed #{card.key}
   }
   on_run(run: core.Run, card: kanban.Card) {
     note(run)

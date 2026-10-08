@@ -50,11 +50,12 @@
 //! - **Slot parameters (§12.6)** are the slot's whole signature: the base service's
 //!   `on_start()` and `on_stop()` are passed nothing, and the trigger kind gives its run
 //!   slots theirs. A slot writes every parameter the kind passes, in order, each with the
-//!   kind's type. A slot written without parentheses declares none of them, and its
+//!   kind's type; a run written into a hook run before the run, which takes none, is its
+//!   own error. A slot written without parentheses declares none of them, and its
 //!   unknown names are `Unknown`, since the resolver leaves them to the parentheses error.
-//! - **A proc taking a `core.Run`** cannot be called in `on_start` or `on_stop`, which
-//!   are part of no run. That is judged where the call is written: a proc can hold a run
-//!   only when it was given one.
+//! - **A proc taking a `core.Run`** cannot be called in `on_start`, `on_stop` or a hook
+//!   run before the run, such as `on_claim`, which are part of no run. That is judged
+//!   where the call is written: a proc can hold a run only when it was given one.
 //! - **Qualified types** are a std package's types, `core.Run`, `core.Outcome`,
 //!   `core.Process_Result`, `webhook.Request`, `claude.Agent` and `claude.Reply`, under
 //!   the name the file imports the package as ([`collection`](crate::collection)); a
@@ -329,13 +330,14 @@ enum Code<'a> {
     /// Not in code.
     None,
     /// A code slot: of this service when it is one, its index into
-    /// [`Checker::slots`] when it is a service's, whether it is the base service's
-    /// `on_start` or `on_stop`, which no run is part of, and whether it was written
-    /// without its parentheses, whose unknown names the resolver leaves to that error.
+    /// [`Checker::slots`] when it is a service's, whether no run is part of it (the base
+    /// service's `on_start` or `on_stop`, or a hook run before the run, such as
+    /// `on_claim`), and whether it was written without its parentheses, whose unknown
+    /// names the resolver leaves to that error.
     Slot {
         service: Option<&'a ast::Decl>,
         slot: Option<usize>,
-        base: bool,
+        runless: bool,
         no_parens: bool,
     },
     /// A proc's body, with its return types.
@@ -932,7 +934,7 @@ impl<'a> Checker<'a> {
                 let code = Code::Slot {
                     service,
                     slot: None,
-                    base: false,
+                    runless: false,
                     no_parens: true,
                 };
                 self.in_code(sc, Site::Code, code, |this, sc| this.block(sc, block));
@@ -941,7 +943,7 @@ impl<'a> Checker<'a> {
                 let code = Code::Slot {
                     service,
                     slot: None,
-                    base: false,
+                    runless: false,
                     no_parens: false,
                 };
                 let params = slot
@@ -4015,7 +4017,7 @@ impl<'a> Checker<'a> {
                 let sig = self.proc_sig(decl);
                 if let Code::Slot {
                     slot: Some(slot),
-                    base: true,
+                    runless: true,
                     ..
                 } = sc.code
                 {
@@ -4508,7 +4510,7 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// §12.6: a proc taking a `core.Run`, called at `callee` in base slot `slot`.
+    /// §12.6: a proc taking a `core.Run`, called at `callee` in runless slot `slot`.
     fn run_outside_a_run(&mut self, sc: &Scope<'a>, callee: &'a Expr, slot: usize) {
         let shown = self.text(sc.file, callee.span);
         let key = &self.slots[slot].key;
@@ -4516,7 +4518,10 @@ impl<'a> Checker<'a> {
             callee.span,
             format!("proc \"{shown}\" takes a core.Run, and {key} has no run"),
         )
-        .note("on_start and on_stop are not part of any run (lang-v2 §12.6)")
+        .note(
+            "on_start, on_stop and a hook run before the run, such as on_claim, are not \
+             part of any run (lang-v2 §12.6)",
+        )
         .hint("call it from a run slot, such as on_run");
         self.push(sc.file, diag);
     }

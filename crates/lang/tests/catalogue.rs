@@ -2005,6 +2005,12 @@ fn cases() -> Vec<Case> {
         )
         .installed(&[("@test/kanban", Provider)]),
         main_case(
+            "settings/slot_run_before_the_run",
+            "on_claim under service(kanban) takes no run",
+            "import \"@test/kanban\"; import \"core\"\n\nsite :: service(kanban) {\n  board     \"https://kanban.example/b/1\"\n  api_key   \"k\"\n  token     \"t\"\n  pick_from \"Up for Grabs — 募集中\"\n  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.move_to(card, \"In Progress — 進行中\", at=.top)\n  }\n  on_run(run: core.Run, card: kanban.Card) {\n    $ make\n  }\n}\n",
+        )
+        .installed(&[("@test/kanban", Provider)]),
+        main_case(
             "settings/session_per_claim",
             "session per_claim needs a trigger that claims work",
             "import \"core\"; import \"core:schedule\"; import \"vendor:claude\"\ngroomer :: agent(claude) {\n  session per_claim\n}\n\nnightly :: service(daily) {\n  at \"03:00\"\n  on_run(run: core.Run) {\n    groomer <- \"groom the backlog — 整理\"\n  }\n}\n",
@@ -2211,7 +2217,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 310;
+const SITES: usize = 311;
 
 #[test]
 fn the_catalogue_covers_every_site() {

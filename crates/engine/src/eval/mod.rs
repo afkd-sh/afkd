@@ -115,16 +115,15 @@
 //!   otherwise a `<leaf>.Error` whose `message` is the plugin's error and which, left
 //!   unused, fails the run with `<install>.<action>: <error>`. An action its plugin does not
 //!   declare, and a value read where no trigger of its plugin runs, fail the run.
-//! - **A slot is passed its run's data by position** (§12.6, [`slot`]): `run`, then the
-//!   payload its trigger stamped, then the outcome after the run, bound to the names the
-//!   slot's head gives them. A base `on_start()`/`on_stop()` names none, so it
-//!   binds nothing whatever the context carries.
+//! - **A slot is passed its run's data by position** (§12.6, [`slot`]): `run` when its
+//!   kind passes one ([`ir::Code::passed_run`]), then the payload its trigger stamped,
+//!   then the outcome after the run, bound to the names the slot's head gives them. A
+//!   hook run before the run, such as `on_claim`, is passed the payload alone: no run
+//!   exists yet. A base `on_start()`/`on_stop()` names none, so it binds nothing
+//!   whatever the context carries.
 //! - **`run`** is a `core.Run` built from the slot's context: `scratch_dir` its scratch
 //!   dir, and `id` that dir's name, the leaf `@{run:name}` renders and `afkd runs` lists.
 //!   A post-run hook runs in the deciding attempt's dir, so its `run` is that attempt's.
-//!   `on_claim` runs before the first attempt's dir exists, so its `run` is the service's
-//!   runs root, the same for every item: a known gap, and why `item.key` tells claims
-//!   apart there.
 //! - **`changes`** is the list of paths that passed the `fswatch` filter in the window that
 //!   fired the run, relative to the service's work dir when under it, sorted and
 //!   de-duplicated; a forced run's is empty. **`request`** is the `webhook.Request`
@@ -279,7 +278,7 @@ pub(crate) fn run(seams: &Seams<'_>, code: &ir::Code, ctx: &RunContext) -> Ran {
             code.file.clone(),
             code.line,
             &code.slot_params,
-            slot::slot_args(ctx),
+            slot::slot_args(ctx, code.passed_run),
         );
         match evaluator.block(&mut frame, &code.body, ctx) {
             Ok(_) => Signal::Proceed,

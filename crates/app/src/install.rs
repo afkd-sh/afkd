@@ -2398,6 +2398,34 @@ source = "https://github.com/example/afkd-notes"
         prepared.expect("a proto 1 hyphenated leaf installs");
     }
 
+    #[test]
+    fn a_release_whose_pre_slot_still_declares_the_run_installs_and_loads() {
+        // The tracker releases installed today declare `on_claim` as `(afkd.Run, item)`;
+        // until new ones ship, install and discovery read it as `(item)`.
+        let root = tempfile::tempdir().expect("tempdir");
+        let plugins_root = root.path().join("config").join("plugins");
+        let fixture = plant_kanban(root.path(), "released", "@acme/kanban", &|m| {
+            m.replace(
+                "  param = [ { name = \"card\", type = \"Card\" } ]\n",
+                "  param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"card\", \
+                 type = \"Card\" } ]\n",
+            )
+        });
+        let edited = fs::read_to_string(fixture.join(MANIFEST_FILENAME)).expect("read");
+        assert!(edited.contains("{ name = \"run\", type = \"afkd.Run\" }, { name = \"card\""));
+        let (stage, prepared) = prepare_fixture(root.path(), &fixture, &plugins_root);
+        let prepared = prepared.unwrap_or_else(|err| panic!("the release installs: {err}"));
+        let live = plugins_root.join("@acme/kanban");
+        mkdir_parent(&live).expect("scope");
+        rename(&prepared, &live).expect("place");
+        drop(stage);
+        let installed: Vec<String> = installed_under(&plugins_root)
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(installed, ["@acme/kanban"]);
+    }
+
     /// Hand-place a proto 2 `kanban` at `<plugins root>/<dir>` declaring `name` at 0.1.0,
     /// its recorded source a checkout at 0.2.0 declaring `upstream` — what `update` meets
     /// on a host that installed it before `@local`, or since.

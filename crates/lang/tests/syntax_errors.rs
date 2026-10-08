@@ -856,10 +856,10 @@ fn nesting_too_deep_is_one_error_not_a_stack_overflow() {
 fn a_slot_parameter_list_follows_the_comma_rules_and_closes() {
     // §2.6's comma rules, as for a proc's parameters.
     assert_diagnostics(
-        "x :: service(kanban) {\n  on_claim(run card) { }\n}\n",
-        r##"kanban/kanban.afkd:2:16: error: missing `,` between parameters
-  on_claim(run card) { }
-               ^^^^
+        "x :: service(kanban) {\n  on_claim(card kanban) { }\n}\n",
+        r##"kanban/kanban.afkd:2:17: error: missing `,` between parameters
+  on_claim(card kanban) { }
+                ^^^^^^
   hint: separate parameters with `,`
 "##,
     );

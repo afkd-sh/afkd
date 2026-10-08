@@ -1500,7 +1500,7 @@ daemon.afkd:3:3: error: a core.Scope is valid only directly after with
 daemon.afkd:9:5: error: proc "keep" takes a core.Run, and on_start has no run
     keep(LABEL, LABEL)
     ^^^^
-  note: on_start and on_stop are not part of any run (lang-v2 §12.6)
+  note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
 == check/agent_called ==
 daemon.afkd:6:3: error: agent "reviewer" is sent to, not called
@@ -1842,6 +1842,11 @@ daemon.afkd:8:9: error: on_run under service(kanban) is missing parameter "card"
   on_run(run: core.Run) {
         ^^^^^^^^^^^^^^^
   hint: write on_run(run: core.Run, card: kanban.Card)
+== settings/slot_run_before_the_run ==
+daemon.afkd:8:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim(run: core.Run, card: kanban.Card) {
+           ^^^^^^^^^^^^^
+  hint: write on_claim(card: kanban.Card)
 == settings/session_per_claim ==
 daemon.afkd:3:11: error: session per_claim needs a trigger that claims work
   session per_claim

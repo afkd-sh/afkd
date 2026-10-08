@@ -162,7 +162,7 @@ fn the_complete_example_parses_clean() {
         .iter()
         .map(|p| (p.name.name.as_str(), p.ty.is_some()))
         .collect();
-    assert_eq!(params, [("run", true), ("card", true)]);
+    assert_eq!(params, [("card", true)]);
     assert_eq!(on_claim.body.stmts.len(), 2);
     assert!(on_claim
         .body
@@ -275,7 +275,7 @@ fn the_complete_example_reads_as_written() {
         .collect();
     assert_eq!(
         hooks,
-        r##"  on_claim(run: core.Run, card: kanban.Card)
+        r##"  on_claim(card: kanban.Card)
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=.top)
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome)

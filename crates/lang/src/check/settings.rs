@@ -160,7 +160,7 @@ impl<'a> SettingsCx<'a> for CheckerCx<'_, 'a> {
         let code = Code::Slot {
             service: self.service.map(|s| s.decl),
             slot,
-            base: sig.timing == Timing::Base,
+            runless: matches!(sig.timing, Timing::Base | Timing::PreRun),
             no_parens: written.is_none(),
         };
         self.checker.in_code(self.sc, Site::Code, code, |this, sc| {
@@ -986,7 +986,9 @@ impl<'a> Checker<'a> {
     /// The locals slot `key` declares for its `written` parameters against `sig`, the
     /// signature trigger kind `kind` gives it (§12.6): each typed by the kind. The slot
     /// must write the whole signature, every parameter in order with the kind's type; the
-    /// first fault is reported, with the signature to write.
+    /// first fault is reported, with the signature to write. A run written into a slot run
+    /// before the run is that fault, and takes no place in the signature, so the rest of
+    /// the head still lines up.
     pub(super) fn slot_params(
         &mut self,
         file: FileId,
@@ -999,8 +1001,25 @@ impl<'a> Checker<'a> {
         let under = kind.map_or_else(String::new, |kind| format!(" under service({kind})"));
         let mut locals = Vec::new();
         let mut fault = None;
-        for (i, param) in written.params.iter().enumerate() {
-            let Some(given) = sig.params.get(i) else {
+        let mut given_params = sig.params.iter();
+        for param in &written.params {
+            let found = param.ty.as_ref().map(|ty| {
+                self.plugin_types(file, ty);
+                self.written_type(file, ty)
+            });
+            if sig.timing == Timing::PreRun && found == Some(Type::Run) {
+                fault.get_or_insert_with(|| {
+                    Diagnostic::error(
+                        param.span,
+                        format!("{name}{under} takes no run: it runs before any run exists"),
+                    )
+                });
+                if param.name.name != "_" {
+                    locals.push(param_local(&param.name, Type::Unknown));
+                }
+                continue;
+            }
+            let Some(given) = given_params.next() else {
                 fault.get_or_insert_with(|| {
                     if sig.timing == Timing::Base {
                         Diagnostic::error(
@@ -1022,19 +1041,8 @@ impl<'a> Checker<'a> {
                 });
                 break;
             };
-            match &param.ty {
-                None => {
-                    fault.get_or_insert_with(|| {
-                        let message = format!(
-                            "parameter \"{}\" of {name}{under} has no type",
-                            param.name.name
-                        );
-                        Diagnostic::error(param.span, message)
-                    });
-                }
-                Some(ty) => {
-                    self.plugin_types(file, ty);
-                    let found = self.written_type(file, ty);
+            match (&param.ty, found) {
+                (Some(ty), Some(found)) => {
                     let unknown = found == Type::Unknown || given.ty == Type::Unknown;
                     if !unknown && found != given.ty {
                         fault.get_or_insert_with(|| {
@@ -1046,12 +1054,21 @@ impl<'a> Checker<'a> {
                         });
                     }
                 }
+                _ => {
+                    fault.get_or_insert_with(|| {
+                        let message = format!(
+                            "parameter \"{}\" of {name}{under} has no type",
+                            param.name.name
+                        );
+                        Diagnostic::error(param.span, message)
+                    });
+                }
             }
             if param.name.name != "_" {
                 locals.push(param_local(&param.name, given.ty.clone()));
             }
         }
-        let missing = sig.params.get(written.params.len()..).unwrap_or_default();
+        let missing = given_params.as_slice();
         if !missing.is_empty() {
             fault.get_or_insert_with(|| {
                 let names: Vec<String> =

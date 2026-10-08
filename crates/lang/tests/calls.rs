@@ -295,11 +295,10 @@ develop :: service(kanban) {
   api_key   "k"
   token     "t"
   pick_from "Up for Grabs"
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
     kanban.move_to(card, "Doing", at="bottom")
     kanban.archive(card, "anything", at=whatever)
-    kanban.move_to(run, "x")
     kanban.move_to("Review — 査読")
     kanban.move_to(card, "x", colour=red)
     kanban.move_to(card, crad)
@@ -310,6 +309,7 @@ develop :: service(kanban) {
     $ echo #{r == nil} #{r.message}
   }
   on_run(run: core.Run, card: kanban.Card) {
+    kanban.move_to(run, "x")
     $ make
   }
 }
@@ -339,45 +339,45 @@ daemon.afkd:12:12: error: plugin kanban has no action "archive"
     kanban.archive(card, "anything", at=whatever)
            ^^^^^^^
   hint: its actions are add_label, add_member, comment or move_to
-daemon.afkd:13:20: error: expected kanban.Card, found core.Run
-    kanban.move_to(run, "x")
-                   ^^^
-  note: parameter card of kanban.move_to takes a kanban.Card
-  note: "run" is a core.Run, declared here (daemon.afkd:9)
-daemon.afkd:14:5: error: missing argument list of kanban.move_to
+daemon.afkd:13:5: error: missing argument list of kanban.move_to
     kanban.move_to("Review — 査読")
     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-daemon.afkd:14:20: error: a kanban.Card cannot be built from a literal
+daemon.afkd:13:20: error: a kanban.Card cannot be built from a literal
     kanban.move_to("Review — 査読")
                    ^^^^^^^^^^^^^^^
   hint: a handle comes from a slot parameter or a plugin action
-daemon.afkd:15:31: error: kanban.move_to has no parameter "colour"
+daemon.afkd:14:31: error: kanban.move_to has no parameter "colour"
     kanban.move_to(card, "x", colour=red)
                               ^^^^^^
   hint: its parameters are card, list and at
-daemon.afkd:16:26: error: unknown name "crad"
+daemon.afkd:15:26: error: unknown name "crad"
     kanban.move_to(card, crad)
                          ^^^^
   note: only an enum parameter of a plugin action takes a bare word
   hint: did you mean "card" (daemon.afkd:9)?
-daemon.afkd:17:34: error: expected enum { top, bottom }, found string
+daemon.afkd:16:34: error: expected enum { top, bottom }, found string
     kanban.move_to(card, "x", at="middle")
                                  ^^^^^^^^
   note: parameter at of kanban.move_to takes an enum { top, bottom }
   hint: an enum value is one of .top or .bottom
-daemon.afkd:18:34: error: unknown name "tpo"
+daemon.afkd:17:34: error: unknown name "tpo"
     kanban.move_to(card, "x", at=tpo)
                                  ^^^
   note: an enum value is written with a leading dot
   hint: did you mean .top?
-daemon.afkd:19:26: error: list is positional
+daemon.afkd:18:26: error: list is positional
     kanban.move_to(card, list="x")
                          ^^^^
   hint: pass it without the name: "x"
-daemon.afkd:21:26: error: cannot read .message of a kanban.Error?, which may be nil
+daemon.afkd:20:26: error: cannot read .message of a kanban.Error?, which may be nil
     $ echo #{r == nil} #{r.message}
                          ^^^^^^^^^
   hint: check it first: if r != nil { … r.message … }
+daemon.afkd:23:20: error: expected kanban.Card, found core.Run
+    kanban.move_to(run, "x")
+                   ^^^
+  note: parameter card of kanban.move_to takes a kanban.Card
+  note: "run" is a core.Run, declared here (daemon.afkd:22)
 daemon.afkd:31:20: error: expected kanban.Card, found kanban.Pull_Request
     kanban.move_to(pr, "Review — 査読")
                    ^^

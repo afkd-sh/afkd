@@ -92,7 +92,7 @@ nightly :: service(daily) {
 
 cards :: service(kanban) {
   BOARD
-  on_claim(run: core.Run, card: kanban.Pull_Request) { }
+  on_claim(card: kanban.Pull_Request) { }
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) { }
   on_run(run: core.Run, card: kanban.Card) { }
 }
@@ -128,10 +128,10 @@ daemon.afkd:6:15: error: parameter "run" of on_run is core.Run under service(dai
   on_run(run: string) { }
               ^^^^^^
   hint: write on_run(run: core.Run)
-daemon.afkd:11:33: error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request
-  on_claim(run: core.Run, card: kanban.Pull_Request) { }
-                                ^^^^^^^^^^^^^^^^^^^
-  hint: write on_claim(run: core.Run, card: kanban.Card)
+daemon.afkd:11:18: error: parameter "card" of on_claim is kanban.Card under service(kanban), not kanban.Pull_Request
+  on_claim(card: kanban.Pull_Request) { }
+                 ^^^^^^^^^^^^^^^^^^^
+  hint: write on_claim(card: kanban.Card)
 daemon.afkd:18:34: error: parameter "changes" of on_run is list[string] under service(fswatch), not list[int]
   on_run(run: core.Run, changes: list[int]) { }
                                  ^^^^^^^^^
@@ -205,8 +205,8 @@ nightly :: service(daily) {
 
 cards :: service(kanban) {
   BOARD
-  on_claim(run: core.Run) {
-    $ echo claimed in #{run.id}
+  on_claim() {
+    $ echo claimed
   }
   on_done(run: core.Run) {
     $ echo done #{run.id}
@@ -250,9 +250,9 @@ daemon.afkd:13:10: error: parameter "run" of on_run under service(daily) has no 
          ^^^
   hint: write on_run(run: core.Run)
 daemon.afkd:20:11: error: on_claim under service(kanban) is missing parameter "card"
-  on_claim(run: core.Run) {
-          ^^^^^^^^^^^^^^^
-  hint: write on_claim(run: core.Run, card: kanban.Card)
+  on_claim() {
+          ^^
+  hint: write on_claim(card: kanban.Card)
 daemon.afkd:23:10: error: on_done under service(kanban) is missing parameters "card" and "outcome"
   on_done(run: core.Run) {
          ^^^^^^^^^^^^^^^
@@ -347,7 +347,7 @@ daemon.afkd:15:11: error: session takes a bare word
 daemon.afkd:31:5: error: proc "keep" takes a core.Run, and on_stop has no run
     keep(run)
     ^^^^
-  note: on_start and on_stop are not part of any run (lang-v2 §12.6)
+  note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
 "##,
     );
@@ -399,10 +399,12 @@ daemon.afkd:16:23: error: self is valid only in a service's own slots
 }
 
 #[test]
-fn a_proc_taking_a_run_cannot_be_called_from_on_start_or_on_stop() {
+fn a_proc_taking_a_run_cannot_be_called_from_on_start_on_stop_or_on_claim() {
     // Judged where the call is written: a proc holds a run only when it is given one.
+    // `on_claim` runs before the run exists, so it is runless like the base slots.
     assert_slots(
         r##"import "core"; import "core:git"; import "core:schedule"
+import "@test/kanban"
 
 plan :: proc(run: core.Run, phase: string) {
   $ echo #{run.id} #{phase}
@@ -410,6 +412,10 @@ plan :: proc(run: core.Run, phase: string) {
 
 outer :: proc(run: core.Run) {
   plan(run, "計画")
+}
+
+claimed :: proc(card: kanban.Card, run: core.Run) {
+  kanban.comment(card, "claimed in #{run.id} — 取得 ✓")
 }
 
 nightly :: service(daily) {
@@ -427,25 +433,109 @@ nightly :: service(daily) {
     outer(run)
   }
 }
+
+cards :: service(kanban) {
+  BOARD
+  on_claim(card: kanban.Card) {
+    kanban.move_to(card, "進行中 🚧", at=.top)
+    claimed(card, card)
+  }
+  on_run(run: core.Run, card: kanban.Card) {
+    claimed(card, run)
+  }
+}
 "##,
-        r##"daemon.afkd:14:10: error: unknown name "run"
+        r##"daemon.afkd:19:10: error: unknown name "run"
     plan(run, "start")
          ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
-daemon.afkd:18:13: error: unknown name "run"
+daemon.afkd:23:13: error: unknown name "run"
       outer(run)
             ^^^
   hint: there is no run namespace: run data is a run slot's first parameter, as in on_run(run: core.Run) { … }, and a proc takes it as run: core.Run
-daemon.afkd:14:5: error: proc "plan" takes a core.Run, and on_start has no run
+daemon.afkd:19:5: error: proc "plan" takes a core.Run, and on_start has no run
     plan(run, "start")
     ^^^^
-  note: on_start and on_stop are not part of any run (lang-v2 §12.6)
+  note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
-daemon.afkd:18:7: error: proc "outer" takes a core.Run, and on_stop has no run
+daemon.afkd:23:7: error: proc "outer" takes a core.Run, and on_stop has no run
       outer(run)
       ^^^^^
-  note: on_start and on_stop are not part of any run (lang-v2 §12.6)
+  note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
   hint: call it from a run slot, such as on_run
+daemon.afkd:36:5: error: proc "claimed" takes a core.Run, and on_claim has no run
+    claimed(card, card)
+    ^^^^^^^
+  note: on_start, on_stop and a hook run before the run, such as on_claim, are not part of any run (lang-v2 §12.6)
+  hint: call it from a run slot, such as on_run
+"##,
+    );
+}
+
+#[test]
+fn on_claim_takes_no_run_in_either_spelling() {
+    // A hook run before the run is passed the claimed item and nothing else (§12.6): a
+    // run written into its head, under either spelling or skipped with `_`, or after the
+    // item, is one error at that parameter with the whole head to write. The rest of the
+    // head still lines up, and the body's reads of the run report nothing more.
+    assert_slots(
+        r##"import "core"
+import "@test/kanban"
+
+cards :: service(kanban) {
+  BOARD
+  on_claim(run: core.Run, card: kanban.Card) {
+    kanban.move_to(card, "In Progress — 進行中 ✓", at=.top)
+    $ echo "claimed #{card.key} in #{run.id} at #{run.scratch_dir}"
+  }
+  on_run(run: core.Run, card: kanban.Card) { }
+}
+
+staged :: service(kanban) {
+  BOARD
+  on_claim(run: afkd.Run, card: kanban.Card) {
+    kanban.comment(card, "取得 ✓ #{card.title}")
+  }
+  on_run(run: core.Run, card: kanban.Card) { }
+}
+
+skipped :: service(kanban) {
+  BOARD
+  on_claim(_: core.Run, card: kanban.Card) {
+    kanban.move_to(card, "Doing", at=.top)
+  }
+  on_run(run: core.Run, card: kanban.Card) { }
+}
+
+after :: service(kanban) {
+  BOARD
+  on_claim(card: kanban.Card, run: core.Run) {
+    kanban.move_to(card, "Doing", at=.top)
+  }
+  on_run(run: core.Run, card: kanban.Card) { }
+}
+"##,
+        r##"daemon.afkd:15:17: warning: afkd.Run is now core.Run
+  on_claim(run: afkd.Run, card: kanban.Card) {
+                ^^^^^^^^
+  hint: write core.Run
+  note: a name from a std collection needs its import in each file that uses it
+daemon.afkd:6:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim(run: core.Run, card: kanban.Card) {
+           ^^^^^^^^^^^^^
+  hint: write on_claim(card: kanban.Card)
+daemon.afkd:15:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim(run: afkd.Run, card: kanban.Card) {
+           ^^^^^^^^^^^^^
+  hint: write on_claim(card: kanban.Card)
+daemon.afkd:23:12: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim(_: core.Run, card: kanban.Card) {
+           ^^^^^^^^^^^
+  hint: write on_claim(card: kanban.Card)
+daemon.afkd:31:31: error: on_claim under service(kanban) takes no run: it runs before any run exists
+  on_claim(card: kanban.Card, run: core.Run) {
+                              ^^^^^^^^^^^^^
+  hint: write on_claim(card: kanban.Card)
 "##,
     );
 }
@@ -612,7 +702,7 @@ hook :: service(webhook) {
 
 cards :: service(kanban) {
   BOARD
-  on_claim(_: core.Run, item: kanban.Card) {
+  on_claim(item: kanban.Card) {
     kanban.move_to(item, "進行中 🚧", at=.top)
   }
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {

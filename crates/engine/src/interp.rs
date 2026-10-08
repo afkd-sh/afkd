@@ -5184,6 +5184,7 @@ mod tests {
                 line: 3,
                 params: Vec::new(),
                 slot_params: Vec::new(),
+                passed_run: false,
                 body: Block { stmts },
             }),
         };

@@ -66,8 +66,9 @@
 //!
 //! **A proto 2 kind's hooks are afkd's to run** (lang-v2 §13.8, ADR-0083). A v2 service
 //! fills its kind's hook slots with code: `on_claim` runs after the claim and before the
-//! first attempt, and `on_done`, `on_park` or `on_fail` — the one the outcome picks — after
-//! the plugin's own `finish`, whatever its verdict. Each action of this plugin that an
+//! first attempt, passed the item and no run, since none exists yet, and `on_done`,
+//! `on_park` or `on_fail` — the one the outcome picks — after the plugin's own `finish`,
+//! whatever its verdict. Each action of this plugin that an
 //! attempt's `on_run` or a hook calls is one `call` request on this child, typed against
 //! the manifest ([`crate::pluginaction`]) and named by the action's own name (lang-v2
 //! §16.3); another plugin's action gets a child of its own ([`crate::plugincall`]). The

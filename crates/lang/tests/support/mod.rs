@@ -1086,7 +1086,7 @@ impl TestSchemas {
                 Key::new("pick_from", string()).required(),
                 Key::new("min_age", ValueType::Duration),
                 Key::new("discuss_with", ValueType::words(&["owner", "anyone"])),
-                Key::new("on_claim", slot(Timing::PreRun, vec![run(), card()])),
+                Key::new("on_claim", slot(Timing::PreRun, vec![card()])),
                 Key::new(
                     "on_done",
                     slot(Timing::PostRun, vec![run(), card(), outcome()]),

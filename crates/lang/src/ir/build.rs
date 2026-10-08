@@ -72,7 +72,7 @@ use crate::package::{self, FileDiagnostic, FileId, LoadedFile, PluginShape};
 use crate::resolve::{
     flatten, identity, member_key, slot_identity, Declared, LocalDef, Resolved, Target,
 };
-use crate::schema::{self, listed_scratch, Schema, ValueType};
+use crate::schema::{self, listed_scratch, Schema, Timing, ValueType};
 use crate::stdlib;
 
 /// Builds the IR of `program`, which `resolved` resolved and `checked` checked with
@@ -432,6 +432,7 @@ impl<'a> Builder<'a> {
             line,
             params,
             slot_params: Vec::new(),
+            passed_run: false,
             body,
         }
     }
@@ -515,6 +516,7 @@ impl<'a> Builder<'a> {
             line,
             params,
             slot_params: Vec::new(),
+            passed_run: false,
             body,
         }
     }
@@ -603,7 +605,7 @@ impl<'a> Builder<'a> {
         line: usize,
     ) -> SettingValue {
         match (ty, value) {
-            (ValueType::Slot(_), ast::SettingValue::Slot(slot)) => {
+            (ValueType::Slot(sig), ast::SettingValue::Slot(slot)) => {
                 let slot_params: Vec<Option<String>> = slot
                     .params
                     .iter()
@@ -618,6 +620,7 @@ impl<'a> Builder<'a> {
                     line,
                     params: Vec::new(),
                     slot_params,
+                    passed_run: matches!(sig.timing, Timing::Run | Timing::PostRun),
                     body,
                 })
             }

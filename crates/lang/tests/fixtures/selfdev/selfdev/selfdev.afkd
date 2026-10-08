@@ -161,7 +161,7 @@ develop :: service(kanban) {
   max_attempts  2
   poll_interval 1m~3m
 
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=.top)
   }

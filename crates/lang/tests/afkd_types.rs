@@ -581,7 +581,7 @@ limit :: proc(text: string) -> int {
 
 develop :: service(kanban) {
   BOARD
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     $ echo "#{card.title} — 看板 ✓ #{card.url} #{card.id} #{card.key}"
     $ echo #{card.titel}
     $ echo #{card.number}

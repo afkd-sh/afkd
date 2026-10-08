@@ -1619,8 +1619,9 @@ its hooks) and what each is passed.
 | the clock kinds and `manual`                     | `on_run`                | `run: core.Run`                                     |
 | `fswatch`                                        | `on_run`                | `run: core.Run, changes: list[string]`              |
 | `webhook`                                        | `on_run`                | `run: core.Run, request: webhook.Request`      |
-| a tracker plugin                                 | `on_run`, `on_claim`    | `run: core.Run, card: trello.Card` (the plugin's handle) |
+| a tracker plugin                                 | `on_run`                | `run: core.Run, card: trello.Card` (the plugin's handle) |
 | a tracker plugin                                 | `on_done`, `on_park`, `on_fail` | the same, then `outcome: core.Outcome`      |
+| a tracker plugin                                 | `on_claim`              | `card: trello.Card` (no run: none exists yet)      |
 
 - Every slot is written with parentheses — `on_start() { … }`, `on_run(run: core.Run) { … }` — and a
   slot without them is an error.
@@ -2090,7 +2091,7 @@ develop :: service(trello) {
 
   work_dir "/path/to/widgets"
 
-  on_claim(run: core.Run, card: trello.Card) {
+  on_claim(card: trello.Card) {
     trello.add_member(card, trello.me)
     trello.move_to(card, "In Progress", at=.top)
   }
@@ -2112,9 +2113,9 @@ develop :: service(trello) {
 The item a claiming kind passes is its handle. `on_done`, `on_park` and `on_fail` run in the
 finished run's directory, so their `run` is that run, and they are passed its `core.Outcome`
 last: `ok` (true in `on_done` and `on_park`), `duration` and `error`. `on_claim` runs before
-the run's first attempt exists, so its `run.id` is the service's runs-root name, the same for
-every item; tell claims apart by `card.key`. Cost and turns belong to each agent send's
-reply, not to the outcome.
+the run exists, so it is passed only the card; calling a proc that takes a `core.Run` from it
+is an error, as from `on_start`. Cost and turns belong to each agent send's reply, not to the
+outcome.
 
 A board or forge poller claims nothing while the filesystem holding its runs tree has less
 than 2 GiB free: the beat passes without touching the tracker, and the service log says so

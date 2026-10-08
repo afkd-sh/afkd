@@ -1698,7 +1698,7 @@ Full rules: [lifecycle](../lang-v2.md#123-lifecycle), [slots and payloads](../la
 
 ### The run parameter
 
-Every run slot receives the run first, as a `core.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start` and `on_stop` belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
+`on_run` and the hooks run after it receive the run first, as a `core.Run`: `run.id`, the run's directory name, and `run.scratch_dir`, a directory of its own. There is no ambient run, so a proc that needs run data takes it as an argument. `on_start`, `on_stop` and `on_claim`, which runs before the run exists, belong to no run, so they cannot call such a proc. Commands still find the scratch directory in `$AFKD_SCRATCH_DIR`.
 
 ```afkd
 import "core"
@@ -2032,7 +2032,7 @@ Full rules: [tracker plugins](../lang-v2.md#138-tracker-plugins).
 
 ### Hooks
 
-A tracker kind adds code slots around the run. `on_claim(run: core.Run, card: kanban.Card)` runs before it; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `ok`, `duration` and `error`. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
+A tracker kind adds code slots around the run. `on_claim(card: kanban.Card)` runs before it and is passed the card alone; if it fails, the claim is released and the run fails without starting. `on_done`, `on_park` and `on_fail` run after it and get its `outcome` last: `ok`, `duration` and `error`. `on_park` is a run that ended waiting on a human's reply. A failing `on_done`, `on_park` or `on_fail` is logged and never changes the outcome.
 
 ```afkd
 import "core"
@@ -2046,7 +2046,7 @@ develop :: service(kanban) {
 
   work_dir "/srv/app"
 
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.add_member(card, kanban.me)
     kanban.move_to(card, "In Progress", at=.top)
   }

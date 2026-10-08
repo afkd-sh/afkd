@@ -1353,16 +1353,18 @@ each is passed:
 | the clocks, `manual` | `on_run`              | `run: core.Run`                           |
 | `fswatch`            | `on_run`              | `run: core.Run, changes: list[string]`    |
 | `webhook`            | `on_run`              | `run: core.Run, request: webhook.Request` |
-| a tracker            | `on_run`, `on_claim`  | `run: core.Run`, then its handle          |
+| a tracker            | `on_run`              | `run: core.Run`, then its handle          |
 | a tracker            | its post-run hooks    | those, then `outcome: core.Outcome`       |
+| a tracker            | `on_claim`            | its handle alone: no run exists yet       |
 
 A tracker's post-run hooks are `on_done`, `on_park` and `on_fail`. Every slot is written
 with parentheses, `on_start() { … }`, and writes its whole signature like a proc: every
 parameter the kind passes, in order, each with exactly the kind's type —
 `on_run(run: core.Run, card: trello.Card)`. Names are free; an unread parameter is simply
 unused. A missing type, a missing or extra parameter, or another type is a load error whose
-hint writes the signature to copy. The run comes first, as a `core.Run`: `run.id` is the run
-directory's name, what `afkd runs` lists, and `run.scratch_dir` its scratch directory.
+hint writes the signature to copy. The run comes first, as a `core.Run` (`on_claim` gets
+none): `run.id` is the run directory's name, what `afkd runs` lists, and `run.scratch_dir`
+its scratch directory.
 **There is no ambient run**: code reads run data from this parameter, and procs take it as
 an argument. Commands also find the scratch directory in `$AFKD_SCRATCH_DIR` — an
 environment variable the shell or the agent expands, never afkd — so write `run.scratch_dir`
@@ -1636,8 +1638,8 @@ one request to the plugin, run with the plugin's credentials; afkd never retries
 the claim itself stays the plugin's. A failing `on_claim` releases the claim and fails the
 run, so `on_run` never starts; a failing `on_done`, `on_park` or `on_fail` is logged and
 never changes the outcome. `on_park` runs when a run ends parked, waiting for a human's
-reply. `on_claim` runs before the run exists, so its `run.id` is the service's runs-root
-name, the same for every item — tell claims apart by `card.key`.
+reply. `on_claim` runs before the run exists, so it is passed only the card, and a proc
+that takes a `core.Run` cannot be called from it.
 
 A tracker's item is untrusted input: afkd writes it into the run's scratch as `task.md`,
 under a header marking everything below its `---` rule as data, not instruction. That is
@@ -1674,7 +1676,7 @@ develop :: service(trello) {
 
   work_dir "/srv/widgets"
 
-  on_claim(run: core.Run, card: trello.Card) {
+  on_claim(card: trello.Card) {
     trello.add_member(card, trello.me)
     trello.move_to(card, "In Progress", at=.top)
   }

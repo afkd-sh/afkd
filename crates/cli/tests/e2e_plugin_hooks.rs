@@ -66,7 +66,7 @@ claims = true
   [[kind.slot]]
   name = "on_claim"
   when = "pre"
-  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+  param = [ { name = "card", type = "Card" } ]
 
   [[kind.slot]]
   name = "on_done"
@@ -104,6 +104,8 @@ claims = true
   name = "on_run"
   param = [ { name = "run", type = "afkd.Run" }, { name = "pr", type = "Pull_Request" } ]
 
+  # The shape a tracker release installed today still declares, its run read as
+  # never written: a config's `on_claim` is passed the pull request alone.
   [[kind.slot]]
   name = "on_claim"
   when = "pre"
@@ -176,7 +178,7 @@ const HELLO_MARKS: &str = r#"{"ok":true,"proto":2,"calls":["release","classify",
 /// and the outcome it is passed.
 fn config(home: &Path, on_claim: bool) -> String {
     let claim = if on_claim {
-        "  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
+        "  on_claim(card: kanban.Card) {\n    kanban.add_member(card, kanban.me)\n    kanban.move_to(card, \"In Progress — 進行中 ✓\", at=.top)\n  }\n"
     } else {
         ""
     };
@@ -568,7 +570,7 @@ develop :: service(kanban) {{
   poll_interval 100ms
   max_attempts  1
 
-  on_claim(run: core.Run, card: kanban.Card) {{
+  on_claim(card: kanban.Card) {{
     $ echo claim #{{card.key}} #{{card.title}} >> '{log}'
   }}
   on_run(run: core.Run, card: kanban.Card) {{
@@ -682,7 +684,7 @@ import "@acme/kanban"
 reviews :: service(kanban.pr) {
   poll_interval 100ms
 
-  on_claim(run: core.Run, pr: kanban.Pull_Request) {
+  on_claim(pr: kanban.Pull_Request) {
     kanban.move_to(pr, "Review — 査読")
   }
   on_run(run: core.Run, pr: kanban.Pull_Request) {
@@ -1332,7 +1334,7 @@ fn a_stop_between_attempts_starts_no_next_attempt_and_on_fail_runs_once() {
 fn afkd_stop_mid_step_lets_the_claimed_run_land_and_on_done_move_the_card() {
     let home = home_configured(&["kanban:1"], "kanban:1", |home| {
         let hooks = format!(
-            "  on_claim(run: core.Run, card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
+            "  on_claim(card: kanban.Card) {{\n    kanban.move_to(card, \"Pågående\", at=.top)\n  }}\n  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {{\n    $ echo done #{{card.key}} ok=#{{outcome.ok}} > '{on_done}'\n    kanban.move_to(card, \"Review — 着地\", at=.top)\n    kanban.comment(card, \"landed ✓ — 着地 #{{card.key}}\")\n  }}\n{on_stop}",
             on_done = at(home, "on_done.txt"),
             on_stop = on_stop_hook(home),
         );

@@ -318,7 +318,7 @@ claims = true
   [[kind.slot]]
   name = "on_claim"
   when = "pre"
-  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+  param = [ { name = "card", type = "Card" } ]
 
   [[kind.slot]]
   name = "on_done"
@@ -447,8 +447,10 @@ may be required, defaulted, or neither.
 each one's signature ([lang-v2 §12.6](lang-v2.md)), `on_run` included: a trigger kind
 declares `on_run` with no `when`, and every other slot runs `when = "pre"` the run, like
 `on_claim`, or `"post"` it, like `on_done`. afkd passes a slot its arguments by position,
-so its `param` list is fixed: an `afkd.Run`; then, on a kind that `claims`, the item's
-handle; then, after the run, the `afkd.Outcome`. The names are yours, and a config's slot
+so its `param` list is fixed: an `afkd.Run`, except in a slot run `"pre"` the run, which is
+passed no run since none exists yet; then, on a kind that `claims`, the item's handle; then,
+after the run, the `afkd.Outcome`. So a `"pre"` slot declares just the item, or nothing on
+a kind that claims nothing. The names are yours, and a config's slot
 writes every one of them, each with its type. Every slot of one kind is passed the same
 handle type.
 

@@ -53,8 +53,8 @@ use super::{Evaluator, Fault, Seams};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
 /// work, so an agent of a service of it may keep a `per_claim` session, and has a
-/// pre-run hook `on_claim` and post-run hooks `on_done`, `on_fail` and `on_park`, each
-/// passed the run and the card, and the post-run ones the outcome too. Its worker kind `scorer` replies
+/// pre-run hook `on_claim`, passed the card alone, and post-run hooks `on_done`, `on_fail`
+/// and `on_park`, each passed the run, the card and the outcome. Its worker kind `scorer` replies
 /// four fields beyond the core ones, one of them a `turns` of its own. It declares the
 /// handle type `Card` with fields `title`, `url` and `labels`, the value `me`, the withable `lock`, and the actions the tests
 /// call: `move_to(list, ~at)`, `add_member(member)`, `comment(text, count, ids)` with the
@@ -2984,8 +2984,8 @@ hook :: service(webhook) {
 fn outcome_and_item_reach_the_hooks() {
     let hooks = kanban(
         "import \"@test/kanban\"",
-        r#"  on_claim(run: core.Run, card: kanban.Card) {
-    $ echo claimed #{card.id} #{card.key} in #{run.id}
+        r#"  on_claim(card: kanban.Card) {
+    $ echo claimed #{card.id} #{card.key}
   }
   on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {
     $ echo done #{card.key} #{outcome.ok} #{outcome.duration} #{outcome.error}
@@ -3022,7 +3022,7 @@ fn outcome_and_item_reach_the_hooks() {
     assert_eq!(
         h.commands.seen(),
         [
-            "echo claimed '7 ✓' 'card:7 ✓' in 'run1'".to_string(),
+            "echo claimed '7 ✓' 'card:7 ✓'".to_string(),
             "echo done 'card:7 ✓' 'true' '1m30s' ''".to_string(),
             format!("echo failed 'card:7 ✓' after '1s': {}", shell_quote(error)),
         ]
@@ -3035,7 +3035,7 @@ fn card_slots(line: &str) -> String {
     let slot = |head: &str, name: &str| format!("  {head} {{\n    $ echo {name} {line}\n  }}\n");
     [
         "import \"core\"\n\nimport \"@test/kanban\"\n\nsite :: service(kanban) {\n".to_string(),
-        slot("on_claim(run: core.Run, card: kanban.Card)", "claim"),
+        slot("on_claim(card: kanban.Card)", "claim"),
         "  on_run(run: core.Run, card: kanban.Card) {\n    for label in card.labels {\n      $ echo label #{label}\n    }\n".to_string(),
         format!("    $ echo run {line}\n    $ echo ran\n  }}\n"),
         slot("on_done(_: core.Run, card: kanban.Card, _: core.Outcome)", "done"),
@@ -3615,7 +3615,7 @@ coder :: agent(claude) {
 }
 
 site :: service(kanban) {
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     chat := claude.session_open(coder)                 // a new conversation
     chat <- "read task.md and plan the change"
     chat <- `
@@ -5080,7 +5080,7 @@ fn a_hooks_actions_reach_its_plugin_in_written_order() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            r#"  on_claim(run: core.Run, card: kanban.Card) {
+            r#"  on_claim(card: kanban.Card) {
     kanban.move_to("In Progress — 進行中 ✓", at=.top)
     kanban.add_member(kanban.me)
     r := kanban.comment("two\nlines `$(id)` ✓", 3, [1, 2])
@@ -5154,7 +5154,7 @@ pick :: proc(urgent: bool) -> Target {
         "daemon.afkd",
         &kanban(
             decls,
-            r#"  on_claim(run: core.Run, card: kanban.Card) {
+            r#"  on_claim(card: kanban.Card) {
     ship(.staging)
     t := pick(true)
     ship(t)
@@ -5226,7 +5226,7 @@ fn what_the_plugin_cannot_take_fails_the_hook() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    r := kanban.lock()\n    kanban.comment(r)\n  }",
+            "  on_claim(card: kanban.Card) {\n    kanban.frobnicate()\n  }\n  on_done(run: core.Run, card: kanban.Card, outcome: core.Outcome) {\n    r := kanban.lock()\n    kanban.comment(r)\n  }",
         ),
     )]);
     let plugin = RecordingActions::refusing("lock", "the board is held — 保持中");
@@ -5385,7 +5385,7 @@ fn a_triggers_own_plugin_goes_to_its_child_and_another_plugin_to_the_seam() {
         "daemon.afkd",
         &kanban(
             "import \"@test/kanban\"",
-            "  on_claim(run: core.Run, card: kanban.Card) {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
+            "  on_claim(card: kanban.Card) {\n    kanban.comment(\"claimed — 取得 ✓\")\n  }",
         ),
     )])
     .with_plugin_calls(RecordingCalls::default());

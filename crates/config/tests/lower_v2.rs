@@ -553,9 +553,9 @@ groom :: service(kanban) {
     kanban.comment(card, "landed — 着地 ✓ #{outcome.duration}")
   }
   board     "https://kanban.example/b/42/看板"
-  on_claim(run: core.Run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.move_to(card, "In Progress — 進行中", at=.top)
-    $ echo "claimed #{run.id}"
+    $ echo "claimed #{card.key}"
   }
   pick_from "Discussion"
   on_run(run: core.Run, card: kanban.Card) {
@@ -586,8 +586,16 @@ groom :: service(kanban) {
             ("move_to", 2)
         };
         assert_eq!((action.as_str(), code.body.stmts.len()), (want, statements));
-        let params = code.slot_params.len();
-        assert_eq!(params, if hook.name == "on_done" { 3 } else { 2 });
+        // `on_claim` runs before the run, so it is passed the card alone.
+        let passed = (code.slot_params.len(), code.passed_run);
+        assert_eq!(
+            passed,
+            if hook.name == "on_done" {
+                (3, true)
+            } else {
+                (1, false)
+            }
+        );
     }
     let keys: Vec<&str> = service
         .trigger

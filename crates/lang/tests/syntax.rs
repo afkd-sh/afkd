@@ -238,7 +238,7 @@ fn a_slot_parses_its_parameters_bare_or_typed() {
     // checker reports with the kind's signature. A key followed by a parenthesized value
     // is still a value.
     let src = r##"s :: service(kanban) {
-  on_claim(run, card: kanban.Card) {
+  on_claim(card: kanban.Card) {
     kanban.move_to(card, "進行中 🚧", at=.top)
   }
   on_done(_, card, outcome: core.Outcome) { kanban.comment(card, "#{outcome.duration}") }
@@ -258,7 +258,7 @@ t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card] { fail()
     assert_tree(
         src,
         r##"s :: service(kanban)
-  on_claim(run, card: kanban.Card)
+  on_claim(card: kanban.Card)
     kanban.move_to(card, "進行中 🚧", at=.top)
   on_done(_, card, outcome: core.Outcome)
     kanban.comment(card, "#{outcome.duration}")
@@ -283,9 +283,9 @@ t :: proc(run: core.Run, request: webhook.Request) -> list[kanban.Card]
         panic!("a slot");
     };
     let text = |span: Span| &src[span.start..span.end];
-    assert_eq!(text(slot.params_span), "(run, card: kanban.Card)");
-    assert_eq!(text(slot.params[1].span), "card: kanban.Card");
-    assert!(text(slot.span).starts_with("(run, card: kanban.Card) {\n"));
+    assert_eq!(text(slot.params_span), "(card: kanban.Card)");
+    assert_eq!(text(slot.params[0].span), "card: kanban.Card");
+    assert!(text(slot.span).starts_with("(card: kanban.Card) {\n"));
     assert!(text(slot.span).ends_with("🚧\", at=.top)\n  }"));
 }
 

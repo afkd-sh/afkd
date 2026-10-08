@@ -167,7 +167,7 @@ claims = true
   [[kind.slot]]
   name = "on_claim"
   when = "pre"
-  param = [ { name = "run", type = "afkd.Run" }, { name = "card", type = "Card" } ]
+  param = [ { name = "card", type = "Card" } ]
 
   [[kind.slot]]
   name = "on_done"
@@ -301,6 +301,21 @@ name = "lock"
         }
     }
 
+    /// The signature of slot `key` on trigger kind `kind` that `tables`, under the provider
+    /// header, read into.
+    fn pre_slot(tables: &str, kind: &str, key: &str) -> SlotSig {
+        let read = read(
+            &format!("{HEADER}{tables}"),
+            "@acme/kanban",
+            Shape::Provider,
+        )
+        .unwrap_or_else(|problem| panic!("{tables} was refused: {problem}"));
+        match read.schema.triggers[kind].settings.key(key).map(|k| &k.ty) {
+            Some(ValueType::Slot(sig)) => sig.clone(),
+            other => panic!("{key} on {kind} is no slot: {other:?}"),
+        }
+    }
+
     /// `[[kind]]` `name` of `role` holding `body`.
     fn kind(name: &str, role: &str, body: &str) -> String {
         format!("[[kind]]\nname = \"{name}\"\nrole = \"{role}\"\n{body}")
@@ -399,13 +414,14 @@ name = "lock"
             min: i64::MIN,
             max: i64::MAX,
         };
-        // Each slot is passed what the manifest names: the run, the kind's handle, and after
-        // the run the outcome.
+        // Each slot is passed what the manifest names: the run once there is one, the
+        // kind's handle, and after the run the outcome.
         let passed = |item: &str, ty: &str, timing| {
-            let mut params = vec![
-                SlotParam::new("run", Type::Run),
-                SlotParam::new(item, handle_type(ty)),
-            ];
+            let mut params = Vec::new();
+            if timing != Timing::PreRun {
+                params.push(SlotParam::new("run", Type::Run));
+            }
+            params.push(SlotParam::new(item, handle_type(ty)));
             if timing == Timing::PostRun {
                 params.push(SlotParam::new("outcome", Type::Outcome));
             }
@@ -1168,11 +1184,7 @@ name = "lock"
         };
         let cases = [
             (
-                claiming(&slot(
-                    "on_claim",
-                    "pre",
-                    &[("run", "afkd.Run"), ("card", "Crad")],
-                )),
+                claiming(&slot("on_claim", "pre", &[("card", "Crad")])),
                 "declares parameter `card` on slot `on_claim` on kind `card` with type `Crad`; \
                  a slot parameter is afkd.Run, afkd.Outcome or a handle type it declares \
                  (Card, Pull_Request)",
@@ -1231,7 +1243,7 @@ name = "lock"
     }
 
     #[test]
-    fn slots_are_passed_the_run_the_item_and_after_the_run_the_outcome() {
+    fn slots_are_passed_the_run_once_it_exists_the_item_and_after_the_run_the_outcome() {
         let handles =
             handle("Card", &[("title", "string")]) + &handle("Pull_Request", &[("number", "int")]);
         let run = ("run", "afkd.Run");
@@ -1241,24 +1253,38 @@ name = "lock"
         // A claiming kind `card`, its `on_run` passed a `Card`, holding `body`.
         let claiming =
             |body: &str| kind("card", "trigger", &format!("claims = true\n{on_run}{body}"));
+        // A kind `check` that claims nothing, its `on_run` passed the run, holding `body`.
+        let unclaiming = |body: &str| {
+            kind(
+                "check",
+                "trigger",
+                &format!("{}{body}", slot("on_run", "", &[run])),
+            )
+        };
         let cases = [
-            (
-                claiming(&slot("on_claim", "pre", &[card])),
-                "declares slot `on_claim` on kind `card` taking (card: kanban.Card); afkd \
-                 passes a slot run before the run of a claiming kind (core.Run, its item's \
-                 handle)",
-            ),
             (
                 claiming(&slot("on_claim", "pre", &[card, run])),
                 "declares slot `on_claim` on kind `card` taking (card: kanban.Card, run: \
-                 core.Run); afkd passes a slot run before the run of a claiming kind \
-                 (core.Run, its item's handle)",
+                 core.Run); afkd passes a slot run before the run of a claiming kind (its \
+                 item's handle), and no run: none exists yet",
             ),
             (
                 claiming(&slot("on_claim", "pre", &[run, card, outcome])),
                 "declares slot `on_claim` on kind `card` taking (run: core.Run, card: \
                  kanban.Card, outcome: core.Outcome); afkd passes a slot run before the run of \
-                 a claiming kind (core.Run, its item's handle)",
+                 a claiming kind (its item's handle), and no run: none exists yet",
+            ),
+            (
+                claiming(&slot("on_claim", "pre", &[])),
+                "declares slot `on_claim` on kind `card` taking no parameters; afkd passes a \
+                 slot run before the run of a claiming kind (its item's handle), and no run: \
+                 none exists yet",
+            ),
+            (
+                unclaiming(&slot("on_check", "pre", &[card])),
+                "declares slot `on_check` on kind `check` taking (card: kanban.Card); afkd \
+                 passes no parameters to a slot run before the run of a kind that claims \
+                 nothing: no run exists yet",
             ),
             (
                 claiming(&slot("on_done", "post", &[run, card])),
@@ -1316,6 +1342,33 @@ name = "lock"
         for (tables, expected) in cases {
             assert_eq!(problem(&format!("{handles}{tables}")), expected, "{tables}");
         }
+        // A slot run before the run is passed the item of a claiming kind, and nothing of a
+        // kind that claims nothing.
+        let card_sig = SlotSig::new(
+            Timing::PreRun,
+            vec![SlotParam::new("card", handle_type("Card"))],
+        );
+        let accepted = [
+            (
+                claiming(&slot("on_claim", "pre", &[card])),
+                "card",
+                "on_claim",
+                card_sig,
+            ),
+            (
+                unclaiming(&slot("on_check", "pre", &[])),
+                "check",
+                "on_check",
+                SlotSig::new(Timing::PreRun, Vec::new()),
+            ),
+        ];
+        for (tables, kind, key, sig) in accepted {
+            assert_eq!(
+                pre_slot(&format!("{handles}{tables}"), kind, key),
+                sig,
+                "{tables}"
+            );
+        }
         // A stale `[[kind.hook]]` table is no slot, so its kind declares no `on_run`.
         assert_eq!(
             problem(&kind(
@@ -1325,6 +1378,45 @@ name = "lock"
             )),
             "declares trigger kind `card` with no `on_run` slot; a trigger kind declares the \
              signature of each run slot, `on_run` included"
+        );
+    }
+
+    #[test]
+    fn an_installed_pre_slot_that_still_takes_the_run_reads_as_the_item() {
+        // The tracker releases installed today declare `on_claim` as `(afkd.Run, item)`:
+        // the leading run is dropped silently, until new releases ship.
+        let old = kanban_fixture("@acme/kanban").replace(
+            "  param = [ { name = \"card\", type = \"Card\" } ]\n",
+            "  param = [ { name = \"run\", type = \"afkd.Run\" }, { name = \"card\", type = \
+             \"Card\" } ]\n",
+        );
+        assert_ne!(
+            old,
+            kanban_fixture("@acme/kanban"),
+            "the fixture has the new shape"
+        );
+        let read = read(&old, "@acme/kanban", Shape::Provider)
+            .unwrap_or_else(|problem| panic!("the installed shape reads: {problem}"));
+        assert_eq!(read.schema, kanban().schema);
+        let on_claim = &read.schema.triggers["card"]
+            .settings
+            .key("on_claim")
+            .unwrap()
+            .ty;
+        let ValueType::Slot(sig) = on_claim else {
+            panic!("on_claim is a slot: {on_claim:?}");
+        };
+        assert_eq!(sig.head("on_claim"), "on_claim(card: kanban.Card)");
+        // A kind that claims nothing reads its old `(afkd.Run)` as passed nothing.
+        let tables = kind(
+            "check",
+            "trigger",
+            &(slot("on_run", "", &[("run", "afkd.Run")])
+                + &slot("on_check", "pre", &[("run", "afkd.Run")])),
+        );
+        assert_eq!(
+            pre_slot(&tables, "check", "on_check"),
+            SlotSig::new(Timing::PreRun, Vec::new())
         );
     }
 
