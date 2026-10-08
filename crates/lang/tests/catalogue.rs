@@ -1698,6 +1698,17 @@ fn cases() -> Vec<Case> {
         )
         .bare("the message names the argument to pass"),
         main_case(
+            "check/sh_command_type",
+            "expected a string or a list[string], found int",
+            "go :: proc() {\n  _ = sh(3)\n}\n",
+        )
+        .bare("the message names the two forms sh takes and what was found"),
+        main_case(
+            "check/sh_empty_command_list",
+            "the command list is empty",
+            "go :: proc() {\n  _ = sh([], timeout=1m)\n}\n",
+        ),
+        main_case(
             "check/detached_with_a_timeout",
             "detached=true cannot take a timeout",
             "go :: proc() {\n  _ = sh(\"./server --port 8788\", detached=true, timeout=1m)\n}\n",
@@ -2233,7 +2244,7 @@ fn case_names_are_unique() {
 /// value is a literal or env.get(…)` for a jitter range and a slot cannot fire. The IR
 /// builder's two sites in ir/build.rs are out of scope: it lowers only a program that
 /// checked clean.
-const SITES: usize = 314;
+const SITES: usize = 316;
 
 #[test]
 fn the_catalogue_covers_every_site() {

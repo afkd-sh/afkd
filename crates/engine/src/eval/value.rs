@@ -302,32 +302,3 @@ fn settle(
 pub(super) fn dollars(cost: f64) -> String {
     format!("${cost:.2}")
 }
-
-/// `text` as exactly one `/bin/sh` word: single-quoted, each `'` written `'\''`
-/// (§7.11). The empty string is `''`, still one word.
-pub(crate) fn shell_quote(text: &str) -> String {
-    let mut quoted = String::with_capacity(text.len() + 2);
-    quoted.push('\'');
-    for c in text.chars() {
-        if c == '\'' {
-            quoted.push_str("'\\''");
-        } else {
-            quoted.push(c);
-        }
-    }
-    quoted.push('\'');
-    quoted
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn shell_quote_makes_one_word() {
-        assert_eq!(shell_quote(""), "''");
-        assert_eq!(shell_quote("a b;c"), "'a b;c'");
-        assert_eq!(shell_quote("it's"), "'it'\\''s'");
-        assert_eq!(shell_quote("$HOME `id` \\ 日本"), "'$HOME `id` \\ 日本'");
-    }
-}

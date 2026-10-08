@@ -2,7 +2,7 @@
 //! is otherwise only pinned at the evaluator seam: proc calls and the failure that crosses
 //! them, agent sends and sends on a session value, `with env.vars`, `parallel`, `if`/`else`
 //! with the boolean guards (`&&`, `||`, `!`, parens), the terminal `fail`,
-//! `sh(…, detached=true)` and the `fs.*` predicates and actions. Plus the load-time **name
+//! `sh(…, detached=true)`, `sh`'s list form and the `fs.*` predicates and actions. Plus the load-time **name
 //! resolution** every reference shares (lang-v2 §3.5): that an undefined name is rejected
 //! by `validate`, and that a bare one inside a package reaches its own package's definition
 //! and runs — the send half over a `claude` stub, never the real binary.
@@ -765,6 +765,72 @@ worker :: service(interval) {
     assert!(
         dir.path().join("after.marker").exists(),
         "the statement after the detached sh ran while the child was still blocked"
+    );
+}
+
+/// `sh`'s list form (lang-v2 §14.1) through the real binary and `/bin/sh`: each item
+/// reaches the program as exactly one argument, a space, a `$`, a `;` and wide text
+/// included, and nothing in one is shell syntax. A program that does not exist reads as
+/// the string form's would: `ok=false`, `code=127`, `exit status 127`, and the shell's
+/// `not found` line in `stderr`. The run log and the run tree show each call as its
+/// shell-quoted command line.
+#[test]
+fn sh_list_form_passes_each_item_as_one_argument() {
+    let dir = dir_with_config(
+        r##"import "core"; import "core:fs"; import "core:schedule"
+
+worker :: service(interval) {
+  every 100ms
+
+  on_run(run: core.Run) {
+    if sh("test ! -f done.marker").ok {
+      printed := sh([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓" ])
+      _ = fs.write_file("printed.txt", printed.stdout)
+      nf := sh([ "afkd-no-such-program", "--flag" ])
+      _ = fs.write_file("nf.txt", "#{nf.ok} #{nf.code} #{nf.error}")
+      _ = fs.write_file("nf-stderr.txt", nf.stderr)
+      _ = sh([ "touch", "done.marker" ])
+    }
+  }
+}
+"##,
+    );
+
+    let out = run_observing(dir.path(), DONE);
+
+    assert_eq!(out.status.code(), Some(0), "graceful drain exits 0");
+    assert_eq!(
+        read_trimmed(dir.path(), "printed.txt"),
+        "[a b]\n[$HOME]\n[;ls]\n[日本 ✓]"
+    );
+    assert_eq!(
+        read_trimmed(dir.path(), "nf.txt"),
+        "false 127 exit status 127"
+    );
+    let stderr = read_trimmed(dir.path(), "nf-stderr.txt");
+    assert!(
+        stderr.contains("afkd-no-such-program") && stderr.contains("not found"),
+        "{stderr}"
+    );
+    let label = "printf '[%s]\n' 'a b' '$HOME' ';ls' '日本 ✓'";
+    let labels = opened_labels(dir.path(), "worker", "cmd");
+    assert!(labels.iter().any(|l| l == label), "{labels:?}");
+    assert!(
+        labels.iter().any(|l| l == "afkd-no-such-program --flag"),
+        "{labels:?}"
+    );
+    let logs: String = run_logs(dir.path(), "worker")
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    // The `\n` item is a real newline, quoted as it is, so the line breaks in the log as
+    // a multi-line string-form command's does.
+    assert!(logs.contains("[RUN] sh: printf '[%s]\n"), "{logs}");
+    assert!(logs.contains("' 'a b' '$HOME' ';ls' '日本 ✓'\n"), "{logs}");
+    assert!(logs.contains("[printf] [;ls]"), "{logs}");
+    assert!(
+        logs.contains("[ERR] sh: afkd-no-such-program --flag (exit 127"),
+        "{logs}"
     );
 }
 

@@ -1189,7 +1189,8 @@ impl<'a> Checker<'a> {
                         | ParamTy::AnyMap
                         | ParamTy::Key
                         | ParamTy::AnyList
-                        | ParamTy::Item => Type::Unknown,
+                        | ParamTy::Item
+                        | ParamTy::Command => Type::Unknown,
                     };
                     (p.name.clone(), ty)
                 })
@@ -1368,7 +1369,8 @@ impl<'a> Checker<'a> {
                         | ParamTy::AnyMap
                         | ParamTy::Key
                         | ParamTy::AnyList
-                        | ParamTy::Item => Type::Unknown,
+                        | ParamTy::Item
+                        | ParamTy::Command => Type::Unknown,
                     },
                     branch: 0,
                     span: param.name.span,
@@ -4942,6 +4944,7 @@ impl<'a> Checker<'a> {
                     );
                 }
                 ParamTy::Key => self.map_key(sc, &arg.value),
+                ParamTy::Command => self.command(sc, &arg.value, param, shown, pos),
                 ParamTy::AnyList if is_empty_literal(&arg.value) => deferred = Some(arg),
                 ParamTy::Item => {
                     // A deferred `[ ]` is typed after the item, as nothing gives it context.
@@ -5089,6 +5092,15 @@ impl<'a> Checker<'a> {
                     }
                 }
                 if let Some(cmd) = arg("cmd") {
+                    if matches!(&strip_parens(&cmd.value).kind, ExprKind::List(items) if items.is_empty())
+                    {
+                        self.push(
+                            sc.file,
+                            Diagnostic::error(cmd.value.span, "the command list is empty").hint(
+                                "name the program as its first item, as in sh([ \"make\", \"test\" ])",
+                            ),
+                        );
+                    }
                     self.sh_duplicate(sc, &cmd.value);
                 }
             }
@@ -5156,21 +5168,68 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// `sh`'s command (§14.1): a string, or a `list[string]` whose literal is typed item by
+    /// item.
+    fn command(
+        &mut self,
+        sc: &mut Scope<'a>,
+        cmd: &'a Expr,
+        param: &SigParam,
+        callee: &str,
+        pos: Pos,
+    ) {
+        let argv = Type::List(Box::new(Type::String));
+        if let ExprKind::List(_) = strip_parens(cmd).kind {
+            self.expect(sc, cmd, &argv, pos, Why::Param { param, callee });
+            return;
+        }
+        let ty = self.expr(sc, cmd, None, pos);
+        if ty.fits(&Type::String) || ty.fits(&argv) {
+            return;
+        }
+        let mut diag = Diagnostic::error(
+            cmd.span,
+            format!("expected a string or a list[string], found {ty}"),
+        );
+        if ty.is_optional() {
+            diag = diag.hint(nil_hint(self.text(sc.file, cmd.span)));
+        }
+        self.push(sc.file, diag);
+    }
+
     /// §14.1, §18.3: an `sh` command a std function covers.
     fn sh_duplicate(&mut self, sc: &Scope<'a>, cmd: &Expr) {
-        let ExprKind::Str(lit) = &cmd.kind else {
-            return;
+        let std = match &strip_parens(cmd).kind {
+            ExprKind::Str(lit) => {
+                // An interpolation stands for one word the shell does not see as syntax.
+                let text: String = lit
+                    .parts
+                    .iter()
+                    .map(|part| match part {
+                        StrPart::Text(text) => text.as_str(),
+                        StrPart::Interp(_) => "_",
+                    })
+                    .collect();
+                if has_shell_feature(&text) {
+                    return;
+                }
+                std_command(&text.split_whitespace().collect::<Vec<_>>())
+            }
+            // Every item is one argument, so nothing in it is shell syntax; one that is not
+            // a plain literal stands for a word.
+            ExprKind::List(items) => {
+                let words: Vec<String> = items
+                    .iter()
+                    .map(|item| match &strip_parens(item).kind {
+                        ExprKind::Str(lit) => lit.plain().unwrap_or_else(|| "_".into()),
+                        _ => "_".into(),
+                    })
+                    .collect();
+                std_command(&words.iter().map(String::as_str).collect::<Vec<_>>())
+            }
+            _ => return,
         };
-        // An interpolation stands for one word the shell does not see as syntax.
-        let text: String = lit
-            .parts
-            .iter()
-            .map(|part| match part {
-                StrPart::Text(text) => text.as_str(),
-                StrPart::Interp(_) => "_",
-            })
-            .collect();
-        let Some(std) = std_duplicate(&text) else {
+        let Some(std) = std else {
             return;
         };
         self.push(
@@ -5713,15 +5772,15 @@ fn enum_literal_hint(value: &Expr, other: &Type) -> Option<String> {
     Some(format!("write .{text}"))
 }
 
-/// The std function command text `text` duplicates (§14.1), if it holds no shell
-/// feature.
-fn std_duplicate(text: &str) -> Option<&'static str> {
+/// Whether `sh` command text holds shell syntax, which no std function stands for.
+fn has_shell_feature(text: &str) -> bool {
     const SHELL: [&str; 9] = ["$", "*", "?", "|", "&&", ";", "<", ">", "`"];
-    if SHELL.iter().any(|feature| text.contains(feature)) {
-        return None;
-    }
-    let words: Vec<&str> = text.split_whitespace().collect();
-    Some(match words.as_slice() {
+    SHELL.iter().any(|feature| text.contains(feature))
+}
+
+/// The std function a command, as its words, duplicates (§14.1).
+fn std_command(words: &[&str]) -> Option<&'static str> {
+    Some(match words {
         ["git", "fetch", ..] => "git.fetch",
         ["git", "merge-base", "--is-ancestor", ..] => "git.is_merged",
         ["mkdir", ..] => "fs.make_dir",

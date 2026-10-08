@@ -17,12 +17,15 @@
 //!   in a statement or an expression.
 //! - **A proc's trace node is labelled with its identity** (§3.6): `lib.tidy`, or bare
 //!   `tidy` in `package main`, of kind [`NodeKind::Workflow`] as v1's `run_workflow`.
-//! - **A `$` line's failure names its exit status**, `exit status N`, or `killed by a
-//!   signal`: the command seam's status carries no signal number, where `sh`'s result
-//!   names it (`killed by SIGTERM`).
+//! - **A `$` line's failure names its exit status**, `exit status N`, `timed out after
+//!   10m`, or `killed by a signal`: the command seam's status carries no signal number,
+//!   where `sh`'s result names it (`killed by SIGTERM`).
 //! - **A `$` command used as a value runs as `sh` with its defaults** (§7.11):
-//!   captured, in the current directory, no timeout, so its `core.Process_Result` and
-//!   trace node are `sh`'s. Only the statement form goes through the plain command seam.
+//!   captured, in the current directory, bounded at 10m, so its `core.Process_Result` and
+//!   trace node are `sh`'s. Only the statement form goes through the plain command seam,
+//!   under the same 10m bound.
+//! - **`sh`'s list form runs through `/bin/sh` too**, as `"$@"` with the items as its
+//!   positional arguments, and is shown as its items shell-quoted where they need it.
 //! - **`result.error`** is empty when ok, else `exit status N`, `killed by SIGTERM`,
 //!   `timed out after 10m` (the language's own duration spelling) or the host's text;
 //!   `code` is -1 whenever there is no exit status, and a detached call that launched
@@ -177,7 +180,7 @@ use afkd_lang::Value;
 
 use crate::action::PluginCalls;
 use crate::clock::Clock;
-use crate::command::{CommandRunner, ShellEnd, ShellRequest};
+use crate::command::{shell_quote, CommandRunner, ShellCommand, ShellEnd, ShellRequest};
 use crate::context::RunContext;
 use crate::control::ServiceControl;
 use crate::filesystem::FileSystem;
@@ -189,8 +192,8 @@ use crate::sync::lock;
 use crate::trace::{NodeKind, NodeStatus};
 
 use frame::{located, Frame, PathStep};
-use stdlib::captured;
-use value::{shell_quote, CallResult, Val};
+use stdlib::{bound, captured, SH_TIMEOUT};
+use value::{CallResult, Val};
 
 /// The seams and registries the evaluator borrows from its interpreter.
 pub(crate) struct Seams<'a> {
@@ -496,14 +499,15 @@ impl Evaluator<'_, '_> {
     }
 
     /// A `$` line (§7.11): its [command line](Self::command_line) run through
-    /// `/bin/sh -c` as a `Cmd` node; anything but a zero exit fails the run. Used as a
-    /// value, it is [`Self::dollar_value`].
+    /// `/bin/sh -c` as a `Cmd` node, bounded at `sh`'s default timeout; anything but a
+    /// zero exit fails the run. Used as a value, it is [`Self::dollar_value`].
     fn dollar(&self, frame: &mut Frame, parts: &[Part], ctx: &RunContext) -> Result<(), Fault> {
         let line = self.command_line(frame, parts, ctx)?;
         let id = ctx
             .trace
             .opened(ctx.trace_node, NodeKind::Cmd, line.clone(), String::new());
-        let outcome = self.seams.commands.run(&line, &ctx.with_node(id));
+        let timeout = bound(None, false);
+        let outcome = self.seams.commands.run(&line, timeout, &ctx.with_node(id));
         let status = if outcome.status.succeeded() {
             NodeStatus::Ok
         } else if outcome.status.was_signalled() {
@@ -525,6 +529,9 @@ impl Evaluator<'_, '_> {
         }
         let error = match outcome.status.exit_code() {
             Some(code) => format!("exit status {code}"),
+            None if outcome.status.was_timed_out() => {
+                format!("timed out after {}", spelled(SH_TIMEOUT))
+            }
             None => "killed by a signal".to_string(),
         };
         Err(frame.fault(format!("command failed: {line} ({error})")))
@@ -650,8 +657,20 @@ impl Evaluator<'_, '_> {
             ctx,
         )?;
         let cmd = match cmd {
-            Some(Val::Str(cmd)) => cmd,
-            _ => return Err(frame.fault("sh takes its command as a string")),
+            Some(Val::Str(line)) => ShellCommand::Line(line),
+            Some(Val::List(items)) if items.is_empty() => {
+                return Err(frame.fault("sh's command list is empty"))
+            }
+            Some(Val::List(items)) => ShellCommand::Argv(
+                items
+                    .into_iter()
+                    .map(|item| match item {
+                        Val::Str(item) => Ok(item),
+                        other => Err(frame.fault(expected("cmd", "a list of strings", &other))),
+                    })
+                    .collect::<Result<_, _>>()?,
+            ),
+            _ => return Err(frame.fault("sh takes its command as a string or a list of strings")),
         };
         let timeout = match timeout {
             None => None,
@@ -678,7 +697,7 @@ impl Evaluator<'_, '_> {
         let req = ShellRequest {
             cmd,
             cwd,
-            timeout,
+            timeout: bound(timeout, detached),
             capture,
             detached,
         };
@@ -697,7 +716,7 @@ impl Evaluator<'_, '_> {
         let id = ctx.trace.opened(
             ctx.trace_node,
             NodeKind::Cmd,
-            req.cmd.clone(),
+            req.cmd.label(),
             String::new(),
         );
         let outcome = self.seams.commands.run_shell(&req, &ctx.with_node(id));

@@ -59,8 +59,8 @@ ship_task :: proc() {
       built := agents.coder <- "Implement the plan in plan.md. Keep changes minimal and tested."
       if !built.ok { fail("coder: #{built.error}") }
       // `sh` returns a result and never fails the run by itself. Stop once the tests
-      // pass.
-      if sh("cargo test").ok {
+      // pass. Like a `$` line it stops at 10m, unless it writes a longer timeout.
+      if sh("cargo test", timeout=30m).ok {
         break
       }
     }
@@ -169,6 +169,7 @@ rebuild_docs :: service(fswatch) {
 
   // `changes` is the list of paths that started this run.
   on_run(run: core.Run, changes: list[string]) {
-    $ make docs
+    docs := sh("make docs", timeout=30m)
+    if !docs.ok { fail("make docs: #{docs.error}") }
   }
 }

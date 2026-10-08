@@ -23,22 +23,39 @@ pub struct CommandStatus {
     /// The exit code, or `None` when the process was terminated by a signal
     /// with no status.
     code: Option<i32>,
+    /// Whether the signal was the call's own timeout stopping its group.
+    timed_out: bool,
 }
 
 impl CommandStatus {
     /// A clean exit (code 0).
     pub fn ok() -> Self {
-        Self { code: Some(0) }
+        Self::code(0)
     }
 
     /// An exit carrying `code`.
     pub fn code(code: i32) -> Self {
-        Self { code: Some(code) }
+        Self {
+            code: Some(code),
+            timed_out: false,
+        }
     }
 
     /// Termination by a signal, with no exit status.
     pub fn signalled() -> Self {
-        Self { code: None }
+        Self {
+            code: None,
+            timed_out: false,
+        }
+    }
+
+    /// The call's timeout expired and its group was stopped: signalled, with no exit
+    /// status.
+    pub fn timed_out() -> Self {
+        Self {
+            code: None,
+            timed_out: true,
+        }
     }
 
     /// Whether the command succeeded (exit code 0).
@@ -54,6 +71,12 @@ impl CommandStatus {
     /// truthiness) untouched.
     pub(crate) fn was_signalled(&self) -> bool {
         self.code.is_none()
+    }
+
+    /// Whether the call's own timeout stopped it, so a `$` line's fault can say so rather
+    /// than `killed by a signal`.
+    pub fn was_timed_out(&self) -> bool {
+        self.timed_out
     }
 
     /// The exit code, or `None` when the process was terminated by a signal — so a v2
@@ -95,13 +118,97 @@ impl CommandOutcome {
     }
 }
 
+/// An `sh(...)` call's command (lang-v2 §14.1), which `/bin/sh` runs either way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellCommand {
+    /// A command line, run by `/bin/sh -c` as written.
+    Line(String),
+    /// A program and its arguments, run as `/bin/sh -c '"$@"'` with the items as its
+    /// positional arguments, never joined into the command string: each item is one
+    /// argument, byte for byte, and nothing in it is shell syntax.
+    Argv(Vec<String>),
+}
+
+impl ShellCommand {
+    /// The script `/bin/sh -c` runs: the line, or `"$@"` for a program and its arguments.
+    pub fn script(&self) -> &str {
+        match self {
+            ShellCommand::Line(line) => line,
+            ShellCommand::Argv(_) => "\"$@\"",
+        }
+    }
+
+    /// The positional arguments the script is given; none for a line.
+    pub fn items(&self) -> &[String] {
+        match self {
+            ShellCommand::Line(_) => &[],
+            ShellCommand::Argv(items) => items,
+        }
+    }
+
+    /// The command as the run tree and run log show it: a line as written, a program
+    /// and its arguments as the command line they are, each item that needs it
+    /// [shell-quoted](shell_quote): `docker stop 'my box'`.
+    pub fn label(&self) -> String {
+        match self {
+            ShellCommand::Line(line) => line.clone(),
+            ShellCommand::Argv(items) => items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| match is_bare_word(item, i == 0) {
+                    true => item.clone(),
+                    false => shell_quote(item),
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+        }
+    }
+}
+
+impl From<String> for ShellCommand {
+    fn from(line: String) -> Self {
+        ShellCommand::Line(line)
+    }
+}
+
+impl From<&str> for ShellCommand {
+    fn from(line: &str) -> Self {
+        ShellCommand::Line(line.to_string())
+    }
+}
+
+/// Whether `item` reads as itself, unquoted, in a shown command line: no character the
+/// shell treats as syntax, and, as the program, no `=` that would read as an assignment.
+fn is_bare_word(item: &str, program: bool) -> bool {
+    !item.is_empty()
+        && item
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_./:@%+,-".contains(c) || (c == '=' && !program))
+}
+
+/// `text` as exactly one `/bin/sh` word: single-quoted, each `'` written `'\''`
+/// (§7.11). The empty string is `''`, still one word.
+pub fn shell_quote(text: &str) -> String {
+    let mut quoted = String::with_capacity(text.len() + 2);
+    quoted.push('\'');
+    for c in text.chars() {
+        if c == '\'' {
+            quoted.push_str("'\\''");
+        } else {
+            quoted.push(c);
+        }
+    }
+    quoted.push('\'');
+    quoted
+}
+
 /// What a v2 `sh(...)` call asks the runner to do (lang-v2 §14.1). The call's `env`
 /// is not here: the evaluator overlays it on the [`RunContext`] it passes, as `in_env`
 /// does, so it reaches the spawn exactly as every other environment layer does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellRequest {
-    /// The command line, run by `/bin/sh -c` as written.
-    pub cmd: String,
+    /// The command: a line, or a program and its arguments.
+    pub cmd: ShellCommand,
     /// Where the child starts when not the run's working dir. The adapter changes into
     /// it inside the shell, so it is never granted to a sandbox the way the working dir
     /// is.
@@ -165,8 +272,10 @@ impl ShellOutcome {
 /// (working directory + `extra_env`); the adapter runs the line through a shell.
 pub trait CommandRunner {
     /// Run `cmd` in `ctx`, returning its terminal status, measured duration, and
-    /// output line count as a [`CommandOutcome`].
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome;
+    /// output line count as a [`CommandOutcome`]. With a `timeout`, the adapter stops
+    /// the call's own group once it expires (SIGTERM, then SIGKILL) and reports
+    /// [`CommandStatus::timed_out`].
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome;
 
     /// Spawn `cmd` as a detached background child through the same tracked spawn
     /// chokepoint and return immediately, without waiting for it (ADR-0040). The
@@ -178,7 +287,7 @@ pub trait CommandRunner {
     /// the only fact is "did it launch?" (ADR-0040 OQ4).
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool;
 
-    /// Run a v2 `sh(...)` call (lang-v2 §14.1) in `ctx`: through `/bin/sh -c` in its
+    /// Run a v2 `sh(...)` call (lang-v2 §14.1) in `ctx`: through `/bin/sh` in its
     /// own tracked group, streaming its output to the run log and, when asked,
     /// capturing it; bounded by the request's timeout; or launched detached.
     ///
@@ -265,6 +374,64 @@ mod tests {
         assert!(CommandStatus::signalled().was_signalled());
         assert!(!CommandStatus::ok().was_signalled());
         assert!(!CommandStatus::code(1).was_signalled());
+    }
+
+    #[test]
+    fn a_timed_out_status_is_signalled_and_says_so() {
+        let status = CommandStatus::timed_out();
+        assert!(status.was_timed_out());
+        assert!(status.was_signalled());
+        assert!(!status.succeeded());
+        assert_eq!(status.exit_code(), None);
+        assert!(!CommandStatus::signalled().was_timed_out());
+        assert!(!CommandStatus::code(1).was_timed_out());
+    }
+
+    #[test]
+    fn shell_quote_makes_one_word() {
+        assert_eq!(shell_quote(""), "''");
+        assert_eq!(shell_quote("a b;c"), "'a b;c'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+        assert_eq!(shell_quote("$HOME `id` \\ 日本"), "'$HOME `id` \\ 日本'");
+    }
+
+    #[test]
+    fn shell_command_labels_quote_only_what_needs_it() {
+        let label = |items: &[&str]| {
+            ShellCommand::Argv(items.iter().map(|item| item.to_string()).collect()).label()
+        };
+        assert_eq!(label(&["docker", "stop", "my box"]), "docker stop 'my box'");
+        assert_eq!(
+            label(&["printf", "[%s]\n", "a b", "$HOME", ";ls"]),
+            "printf '[%s]\n' 'a b' '$HOME' ';ls'"
+        );
+        assert_eq!(label(&["touch", ""]), "touch ''");
+        // An argument's `=` reads as itself; the program's would read as an assignment.
+        assert_eq!(label(&["env", "A=b", "--x=1"]), "env A=b --x=1");
+        assert_eq!(label(&["FOO=bar", "x"]), "'FOO=bar' x");
+        assert_eq!(label(&["echo", "it's"]), "echo 'it'\\''s'");
+        assert_eq!(
+            label(&["mkdir", "-p", "日本/キャッシュ"]),
+            "mkdir -p '日本/キャッシュ'"
+        );
+        assert_eq!(
+            label(&["git", "commit", "-m", "one\ntwo"]),
+            "git commit -m 'one\ntwo'"
+        );
+        assert_eq!(
+            label(&["rsync", "-a", "/srv/a@b:c,d+e%f/", "host:/x"]),
+            "rsync -a /srv/a@b:c,d+e%f/ host:/x"
+        );
+        assert_eq!(ShellCommand::from("ls | wc -l").label(), "ls | wc -l");
+    }
+
+    #[test]
+    fn a_line_runs_as_written_and_a_list_as_its_positional_arguments() {
+        let line = ShellCommand::from("echo #{x} $HOME");
+        assert_eq!((line.script(), line.items()), ("echo #{x} $HOME", &[][..]));
+        let items = vec!["printf".to_string(), "%s".to_string(), "a b".to_string()];
+        let argv = ShellCommand::Argv(items.clone());
+        assert_eq!((argv.script(), argv.items()), ("\"$@\"", &items[..]));
     }
 
     #[test]

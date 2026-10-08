@@ -2246,7 +2246,7 @@ impl<'a> Interpreter<'a> {
         timeout: Option<Duration>,
     ) -> CommandOutcome {
         let Some(dur) = timeout else {
-            return self.commands.run(cmd, ctx);
+            return self.commands.run(cmd, None, ctx);
         };
         let commands = self.commands;
         let (tx, rx) = mpsc::channel();
@@ -2254,7 +2254,7 @@ impl<'a> Interpreter<'a> {
             scope.spawn(move || {
                 // The receiver may already be gone (a deadline cut the run
                 // short); the send then simply fails and is dropped.
-                let _ = tx.send(commands.run(cmd, ctx));
+                let _ = tx.send(commands.run(cmd, None, ctx));
             });
             match rx.recv_timeout(dur) {
                 Ok(outcome) => outcome,
@@ -3058,7 +3058,12 @@ mod tests {
         // success): the engine must cut it short, not wait it out.
         struct BlockingCommands;
         impl CommandRunner for BlockingCommands {
-            fn run(&self, _cmd: &str, _ctx: &RunContext) -> CommandOutcome {
+            fn run(
+                &self,
+                _cmd: &str,
+                _timeout: Option<Duration>,
+                _ctx: &RunContext,
+            ) -> CommandOutcome {
                 // A duration fixture, not a sequencer: it orders no two threads. The
                 // assertion is only that the 20ms deadline fired, and host load can only
                 // lengthen this block — never shorten it — so it cannot pass for the

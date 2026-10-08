@@ -11,8 +11,7 @@
 //! A `vendor` package's procs are its kind's (§9.5): `claude.session_open` and
 //! `codex.session_open` open a conversation with an agent of that kind.
 //!
-//! Every optional std parameter writes its default in its signature, as a proc's does (§14.1),
-//! except `sh`'s `timeout` until it writes its own.
+//! Every optional std parameter writes its default in its signature, as a proc's does (§14.1).
 
 use crate::types::{AgentKind, ErrorOf, ParamTy, Presence, SigParam, Signature, Type};
 
@@ -59,6 +58,8 @@ enum StdTy {
     Item,
     /// `never`: `fail`'s, which never returns.
     Never,
+    /// `sh`'s command: a string or a `list[string]`.
+    Command,
 }
 
 impl StdTy {
@@ -69,6 +70,7 @@ impl StdTy {
             StdTy::Key => ParamTy::Key,
             StdTy::AnyList => ParamTy::AnyList,
             StdTy::Item => ParamTy::Item,
+            StdTy::Command => ParamTy::Command,
             ty => ParamTy::Is(ty.ty()),
         }
     }
@@ -95,9 +97,12 @@ impl StdTy {
             StdTy::Agent(kind) => Type::Agent(AgentKind::Vendor(kind)),
             StdTy::Session(kind) => Type::Session(AgentKind::Vendor(kind)),
             StdTy::Never => Type::Never,
-            StdTy::Sized | StdTy::AnyMap | StdTy::Key | StdTy::AnyList | StdTy::Item => {
-                Type::Unknown
-            }
+            StdTy::Sized
+            | StdTy::AnyMap
+            | StdTy::Key
+            | StdTy::AnyList
+            | StdTy::Item
+            | StdTy::Command => Type::Unknown,
         }
     }
 }
@@ -225,8 +230,8 @@ static FUNCTIONS: &[StdFn] = &[
         None,
         "sh",
         &[
-            pos("cmd", StdTy::Str),
-            named("timeout", StdTy::Duration, Presence::Optional),
+            pos("cmd", StdTy::Command),
+            named("timeout", StdTy::Duration, Presence::Default),
             named("detached", StdTy::Bool, Presence::Default),
             named("capture", StdTy::Bool, Presence::Default),
             named("cwd", StdTy::Str, Presence::Default),
@@ -512,24 +517,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sh_takes_an_optional_named_only_timeout_with_no_default() {
+    fn sh_writes_a_10m_named_only_timeout() {
         let sh = lookup(None, "sh").unwrap().signature();
         let timeout = sh.params.iter().find(|p| p.name == "timeout").unwrap();
         assert!(timeout.named_only);
-        assert_eq!(timeout.presence, Presence::Optional);
+        assert_eq!(timeout.presence, Presence::Default);
         assert_eq!(sh.rets, [Type::ProcessResult]);
         assert!(!sh.params[0].named_only);
+        assert!(matches!(sh.params[0].ty, ParamTy::Command));
     }
 
     #[test]
-    fn only_shs_timeout_is_optional_without_a_default() {
+    fn no_std_parameter_is_optional_without_a_default() {
         let optional: Vec<_> = FUNCTIONS
             .iter()
             .flat_map(|f| f.params.iter().map(move |p| (f, p)))
             .filter(|(_, p)| p.presence == Presence::Optional)
             .map(|(f, p)| (f.ns, f.name, p.name))
             .collect();
-        assert_eq!(optional, [(None, "sh", "timeout")]);
+        assert_eq!(optional, []);
     }
 
     /// A parameter as `(name, type, named-only, presence)`.

@@ -15,9 +15,9 @@ use afkd_lang::ir::{Arg, DefRef};
 use afkd_lang::Float;
 
 use super::frame::Frame;
-use super::value::{self, shell_quote, CallError, CallResult, Session, Val};
+use super::value::{self, CallError, CallResult, Session, Val};
 use super::{expected, spelled, Evaluator, Fault, SelfAction};
-use crate::command::ShellRequest;
+use crate::command::{shell_quote, ShellRequest};
 use crate::context::RunContext;
 use crate::control::{LifecycleOutcome, QUIT_REFUSAL};
 use crate::interp::{control_of, targets_self};
@@ -27,6 +27,9 @@ use crate::trace::{NodeKind, NodeStatus};
 
 /// `daemon.*`'s default `timeout` (§14.3): it bounds a wait only.
 const WAIT_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// `sh`'s default `timeout` (§14.1), which bounds a `$` line and the `git.*` calls too.
+pub(super) const SH_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 impl Evaluator<'_, '_> {
     /// `fs.read_file(path)`'s two values (§14.2): the file's text and `nil`, or `""` and the
@@ -407,15 +410,22 @@ impl Evaluator<'_, '_> {
     }
 }
 
-/// `cmd` run in the current directory, captured, with no timeout: `sh`'s defaults.
+/// `cmd` run in the current directory, captured, bounded at 10m: `sh`'s defaults.
 pub(super) fn captured(cmd: String) -> ShellRequest {
     ShellRequest {
-        cmd,
+        cmd: cmd.into(),
         cwd: None,
-        timeout: None,
+        timeout: bound(None, false),
         capture: true,
         detached: false,
     }
+}
+
+/// How long a command may run: the `timeout` written, else [`SH_TIMEOUT`]; none for a
+/// detached one, which is never awaited (§14.1). The one place the default applies, for
+/// `sh`, both `$` forms and `git.*`.
+pub(super) fn bound(written: Option<Duration>, detached: bool) -> Option<Duration> {
+    (!detached).then(|| written.unwrap_or(SH_TIMEOUT))
 }
 
 /// What an `fs` call on `path`, as the call was given it, returns: `nil`, or the

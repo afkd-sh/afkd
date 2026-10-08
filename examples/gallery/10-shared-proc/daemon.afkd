@@ -11,8 +11,12 @@ import "core:schedule"
 
 lint_and_test :: proc() {
   $ cargo fmt --check
-  $ cargo clippy -- -D warnings
-  $ cargo test
+  // A `$` line stops at 10m: the slower steps write their own timeouts, checked so a
+  // failure still fails the run.
+  clippy := sh("cargo clippy -- -D warnings", timeout=30m)
+  if !clippy.ok { fail("cargo clippy: #{clippy.error}") }
+  tests := sh("cargo test", timeout=30m)
+  if !tests.ok { fail("cargo test: #{tests.error}") }
 }
 
 // Nightly full run on a wall-clock schedule.

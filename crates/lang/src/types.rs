@@ -721,6 +721,8 @@ pub(crate) enum ParamTy {
     /// One item of the list an `AnyList` parameter of the same call takes: `contains`'s
     /// `x`.
     Item,
+    /// `sh`'s command: a string or a `list[string]`.
+    Command,
 }
 
 /// Whether a call may leave a parameter out.
@@ -730,8 +732,7 @@ pub(crate) enum Presence {
     Required,
     /// It has a default.
     Default,
-    /// `sh`'s `timeout` (§14.1) or a plugin action parameter without a default (§16.3): absent
-    /// when left out.
+    /// A plugin action parameter without a default (§16.3): absent when left out.
     Optional,
 }
 

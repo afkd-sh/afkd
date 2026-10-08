@@ -38,7 +38,9 @@ afkd_selfupdate :: service(interval) {
     // the remote tip first, so a no-op poll never pulls, installs, or restarts.
     if sh("test \"$(git rev-parse HEAD)\" != \"$(git ls-remote origin master | cut -f1)\"").ok {
       $ git pull --ff-only
-      $ cargo xtask install
+      // A cold install outlasts a `$` line's 10m, so it writes its own bound.
+      installed := sh("cargo xtask install", timeout=1h)
+      if !installed.ok { fail("install: #{installed.error}") }
     }
   }
 }

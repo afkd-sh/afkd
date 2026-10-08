@@ -674,7 +674,7 @@ check_all :: proc(repos: list[Repo]) -> int {
   failed := 0
   for repo in repos {
     for check in repo.checks {
-      r := sh("cd #{repo.path} && #{check}", timeout=30m)
+      r := sh(check, cwd=repo.path, timeout=30m)
       if !r.ok {
         failed += 1
       }
@@ -771,9 +771,12 @@ always ends its line and takes no options (`on_run(run: core.Run) { $ make }` on
 is an error). `#{x}` on a `$` line inserts the value **shell-quoted**, as exactly one
 argument, so `touch #{path}` is safe for any `path`; globs, pipes and `$VAR` go in the
 literal text. A `$` line ending in `\` continues on the next line, still one command in one
-shell. For a timeout, a background process, a condition, a per-call `cwd` or `env`, or a
-command built from data, use `sh(…)` — which does **not** quote: `sh("touch #{path}")`
-inserts `path` as it is.
+shell, and it stops at 10m, which fails the run as `command failed: <cmd> (timed out after
+10m)`. For a longer timeout, a background process, a condition, or a per-call `cwd` or
+`env`, use `sh(…)`; for a command built from data, give `sh` a list:
+`sh([ "touch", path ], timeout=1h)` passes each item as exactly one argument, nothing in it
+shell syntax. `sh` does **not** quote a string: `sh("touch #{path}")` inserts `path` as
+shell syntax.
 
 **`parallel`.** `parallel { … }` runs each direct statement as a branch (a bare block is
 one branch), `parallel for …` each iteration, and `parallel(max=N)` at most `N` at once.
@@ -1333,9 +1336,10 @@ per run, and runs never overlap: an event during a run coalesces into one pendin
 `on_stop()` runs once when the service stops — after a clean stop, a faulted run or a
 faulted `on_start` — never after each run, so write it to tolerate an `on_start` that
 never finished. A bare `return` ends a slot early with success; `fail` ends it with a
-fault. **A foreground command that never returns wedges the graceful drain**: start a
-long-running process in `on_start()` with `sh(cmd, detached=true)`, which returns once it
-is spawned, and kill it in `on_stop()` (§18).
+fault. **A foreground command that never returns holds the graceful drain until its
+timeout** (10m unless its `sh` call writes another): start a long-running process in
+`on_start()` with `sh(cmd, detached=true)`, which returns once it is spawned, and kill it
+in `on_stop()` (§18).
 
 **`keep_runs`.** Every run gets a directory — its `run.log`, `trace.jsonl` and scratch —
 under `runs/<identity>/<run id>/`. `keep_runs on_fail` runs it under
@@ -1730,7 +1734,7 @@ The prelude is unqualified and needs no import; the rest lives in the std packag
 `work_dir`, or the worktree inside `with git.worktree(…)`. `~` marks a named-only parameter.
 
 ```text
-sh(cmd: string, ~timeout: duration, ~detached: bool = false, ~capture: bool = true,
+sh(cmd, ~timeout: duration = 10m, ~detached: bool = false, ~capture: bool = true,
    ~cwd: string = ".", ~env: map[string] = { }) -> core.Process_Result
 sandbox(s: core.Sandbox) -> core.Scope             the withable that confines a block
 len(x) -> int                                      items of a list, entries of a map,
@@ -1782,13 +1786,19 @@ strconv.parse_int(s: string) -> (int, strconv.Error?)       s as an int and nil,
 strconv.parse_float(s: string) -> (float, strconv.Error?)   s as a float and nil, or 0.0 and why not
 ```
 
-- **`sh`** runs `cmd` with `/bin/sh -c` in its own process group. Its `timeout` is
-  optional; on expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is
-  `ok=false` with `code=-1`. `detached=true` returns once the process is spawned, and
-  with a `timeout` is an error. `capture=false` streams output to the run log only. `sh`
-  does not quote its interpolations. Validate warns when a plain `sh` string (no `$`,
-  `*`, `|`, `;` or other shell feature) starts with a command a std function covers,
-  like `sh("git fetch origin main")`.
+- **`sh`** runs `cmd` with `/bin/sh` in its own process group. `cmd` is a `string`, run
+  by `/bin/sh -c` as written, or a `list[string]`, a program and its arguments, each item
+  passed as exactly one argument (`"$@"`) and shown in the run tree and log shell-quoted
+  (`docker stop 'my box'`); `sh([ ])` is an error. A string's interpolations are not
+  quoted, so a command built from data is a list. A missing program gives `code=127` and
+  the shell's `not found` in `stderr`. `timeout` defaults to 10m, with no "no limit"; on
+  expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is `ok=false` with
+  `code=-1`, `error` `timed out after 10m`. A `$` line and `git.*` stop at the same 10m.
+  `detached=true` returns once the process is spawned, has no timeout, and with a
+  `timeout` is an error. `capture=false` streams output to the run log only. Validate
+  warns when a plain `sh` string (no `$`, `*`, `|`, `;` or other shell feature), or a list
+  of literal leading items, starts with a command a std function covers, like
+  `sh("git fetch origin main")` or `sh([ "git", "fetch", "origin", "main" ])`.
 - **`fs`** predicates return `bool` and cannot fail, so one alone as a statement is the
   unused-value warning.
   `fs.make_dir` with `parents=true` is `mkdir -p`; `fs.remove_file` of a missing file
@@ -2345,9 +2355,9 @@ agent reads it, or the shell expands it; in **code**, the scratch directory is
 8. **`session per_claim` under a trigger that claims nothing.** It needs a tracker; on a
    clock, watch or webhook service it is an error. Use `session shared` for one
    conversation per service.
-9. **Blocking in `on_run`.** A foreground command that never returns wedges the graceful
-   drain. Long-running processes start in `on_start()` with `sh(…, detached=true)` and
-   are killed in `on_stop()` (§18).
+9. **Blocking in `on_run`.** A foreground command that never returns holds its run, and
+   the graceful drain, until its 10m timeout. Long-running processes start in
+   `on_start()` with `sh(…, detached=true)` and are killed in `on_stop()` (§18).
 10. **Confusing `$VAR` with `env.get`.** `$HOME` in a string is literal to afkd and
     expanded only by the shell; config-side, read the environment with
     `env.get("HOME")`, a `string?` that `??` gives a value when it is unset:

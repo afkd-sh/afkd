@@ -255,23 +255,30 @@ struct Awaited {
     stderr: Vec<u8>,
 }
 
-/// `/bin/sh`'s arguments for `cmd`, run in `cwd` when one is given (lang-v2 §14.1).
+/// `/bin/sh`'s arguments for `script` given the positional arguments `items`, run in
+/// `cwd` when one is given (lang-v2 §14.1).
+///
+/// The items follow the script as separate arguments, never joined into it: `sh`'s
+/// list form runs the script `"$@"` over them, so each is one argument, byte for byte,
+/// and nothing in it is shell syntax. `$0` is `/bin/sh`, as a plain `sh -c` names it.
 ///
 /// The directory is changed into **inside** the shell rather than made the spawn's
 /// working dir, which a confiner binds read-write: a per-call `cwd` must never widen
 /// a sandbox. It travels as `$1`, so it needs no quoting and need not be UTF-8, and a
-/// `shift` leaves `$#` at 0 as for a plain `sh -c`. A dir the shell cannot enter (it
-/// is missing, or not bound in the sandbox) fails the call loudly.
-fn shell_args(cmd: &str, cwd: Option<&Path>) -> Vec<OsString> {
+/// `shift` leaves the items as the positional arguments. A dir the shell cannot enter
+/// (it is missing, or not bound in the sandbox) fails the call loudly.
+fn shell_args(script: &str, items: &[String], cwd: Option<&Path>) -> Vec<OsString> {
+    let mut args: Vec<OsString> = vec!["-c".into()];
     match cwd {
-        None => vec!["-c".into(), cmd.into()],
-        Some(dir) => vec![
-            "-c".into(),
-            format!("cd -- \"$1\" || exit\nshift\n{cmd}").into(),
-            "/bin/sh".into(),
-            dir.into(),
-        ],
+        None => args.push(script.into()),
+        Some(_) => args.push(format!("cd -- \"$1\" || exit\nshift\n{script}").into()),
     }
+    if cwd.is_some() || !items.is_empty() {
+        args.push("/bin/sh".into());
+    }
+    args.extend(cwd.map(OsString::from));
+    args.extend(items.iter().map(OsString::from));
+    args
 }
 
 impl ShellCommandRunner {
@@ -494,7 +501,7 @@ impl ShellCommandRunner {
 }
 
 impl CommandRunner for ShellCommandRunner {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         // The interpreter passes the command line through unchanged; we run the
         // line verbatim through a shell so command syntax (pipes, &&, globs)
         // works as written. Stdout/stderr are piped and streamed line-by-line into
@@ -502,7 +509,7 @@ impl CommandRunner for ShellCommandRunner {
         // line so concurrent services' output is attributable; stdin stays inherited,
         // so the only change from the old inherited-stdio path is how output is
         // presented.
-        let spec = Self::shell_spec(shell_args(cmd, None), ctx, SpawnStdio::PipedStreaming);
+        let spec = Self::shell_spec(shell_args(cmd, &[], None), ctx, SpawnStdio::PipedStreaming);
 
         // Narrate the step's `[RUN]` start once, before the spawn — so it lands even
         // when the spawn itself fails. Routed through `narrate` into the same prefixed,
@@ -511,13 +518,14 @@ impl CommandRunner for ShellCommandRunner {
         // duration form via the shared `engine::narrate` helpers.
         self.narrate("RUN", &format!("run_cmd: {cmd}"));
         let started = std::time::Instant::now();
-        let awaited = self.spawn_and_drain(&spec, cmd, ctx, false, None);
-        // A single terminal status across every path (spawn failure, signal, coded
-        // exit). On a host failure the code is inert (private, unread): the truth
+        let awaited = self.spawn_and_drain(&spec, cmd, ctx, false, timeout);
+        // A single terminal status across every path (spawn failure, signal, timeout,
+        // coded exit). On a host failure the code is inert (private, unread): the truth
         // lives in the `Exit`, which the narration names.
         let status = match awaited.exit {
             Exit::Coded(code) => CommandStatus::code(code),
-            Exit::Signalled(_) | Exit::TimedOut(_) => CommandStatus::signalled(),
+            Exit::Signalled(_) => CommandStatus::signalled(),
+            Exit::TimedOut(_) => CommandStatus::timed_out(),
             Exit::HostFailure { .. } => CommandStatus::code(127),
         };
 
@@ -539,15 +547,18 @@ impl CommandRunner for ShellCommandRunner {
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
         // ADR-0040: launch `cmd` as a detached background child and return without
         // waiting.
-        self.launch("run_cmd", cmd, shell_args(cmd, None), ctx)
+        self.launch("run_cmd", cmd, shell_args(cmd, &[], None), ctx)
             .is_ok()
     }
 
     fn run_shell(&self, req: &ShellRequest, ctx: &RunContext) -> ShellOutcome {
-        let args = shell_args(&req.cmd, req.cwd.as_deref());
+        let args = shell_args(req.cmd.script(), req.cmd.items(), req.cwd.as_deref());
+        // The command as the run tree shows it, a list form shell-quoted, so the log
+        // and the tree read the same line.
+        let label = req.cmd.label();
         let started = std::time::Instant::now();
         if req.detached {
-            let end = match self.launch("sh", &req.cmd, args, ctx) {
+            let end = match self.launch("sh", &label, args, ctx) {
                 Ok(()) => ShellEnd::Launched,
                 Err(err) => {
                     ShellEnd::HostFailure(format!("{}: {err}", HostStage::Spawn.describe()))
@@ -560,10 +571,10 @@ impl CommandRunner for ShellCommandRunner {
             };
         }
         let spec = Self::shell_spec(args, ctx, SpawnStdio::PipedStreaming);
-        self.narrate("RUN", &format!("sh: {}", req.cmd));
-        let awaited = self.spawn_and_drain(&spec, &req.cmd, ctx, req.capture, req.timeout);
+        self.narrate("RUN", &format!("sh: {label}"));
+        let awaited = self.spawn_and_drain(&spec, &label, ctx, req.capture, req.timeout);
         let dur = started.elapsed();
-        let (tag, text) = result_narration("sh", &req.cmd, &awaited.exit, dur);
+        let (tag, text) = result_narration("sh", &label, &awaited.exit, dur);
         self.narrate(tag, &text);
         let end = match awaited.exit {
             Exit::Coded(code) => ShellEnd::Exited(code),
@@ -587,6 +598,7 @@ impl CommandRunner for ShellCommandRunner {
 mod tests {
     use super::*;
     use afkd_config::{SettingsEntry, SettingsTree, SettingsValue};
+    use afkd_engine::command::ShellCommand;
     use afkd_engine::context::RunToken;
     use afkd_engine::process::ProcessGroups;
     use afkd_engine::sandbox::{LaunchPlan, SandboxPolicy, SandboxStack};
@@ -613,8 +625,8 @@ mod tests {
     fn zero_exit_succeeds_nonzero_fails() {
         let dir = TempDir::new().unwrap();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("test"));
-        assert!(runner.run("exit 0", &ctx_in(&dir)).status.succeeded());
-        assert!(!runner.run("exit 3", &ctx_in(&dir)).status.succeeded());
+        assert!(runner.run("exit 0", None, &ctx_in(&dir)).status.succeeded());
+        assert!(!runner.run("exit 3", None, &ctx_in(&dir)).status.succeeded());
     }
 
     #[test]
@@ -625,7 +637,7 @@ mod tests {
 
         // Anchored to the working dir: the marker is found there.
         assert!(runner
-            .run("test -f marker", &ctx_in(&dir))
+            .run("test -f marker", None, &ctx_in(&dir))
             .status
             .succeeded());
 
@@ -633,7 +645,7 @@ mod tests {
         let mut ctx = ctx_in(&dir);
         ctx.extra_env = BTreeMap::from([("AFK_TEST".to_string(), "yes".to_string())]);
         assert!(runner
-            .run(r#"test "$AFK_TEST" = yes"#, &ctx)
+            .run(r#"test "$AFK_TEST" = yes"#, None, &ctx)
             .status
             .succeeded());
     }
@@ -677,7 +689,10 @@ mod tests {
         let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"))
             .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-        assert!(runner.run("echo hello", &ctx_in(&dir)).status.succeeded());
+        assert!(runner
+            .run("echo hello", None, &ctx_in(&dir))
+            .status
+            .succeeded());
         let lines = captured.stream_texts();
         assert!(
             lines
@@ -696,7 +711,7 @@ mod tests {
         runner.set_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         // stderr is captured too (both drains share the one sink).
         assert!(runner
-            .run("echo oops 1>&2", &ctx_in(&dir))
+            .run("echo oops 1>&2", None, &ctx_in(&dir))
             .status
             .succeeded());
         let lines = captured.stream_texts();
@@ -720,7 +735,7 @@ mod tests {
             .with_sink(Arc::clone(&narrate) as Arc<dyn LogSink>)
             .with_output_sink(Arc::clone(&output) as Arc<dyn LogSink>);
         assert!(runner
-            .run("echo hello; echo boom 1>&2", &ctx_in(&dir))
+            .run("echo hello; echo boom 1>&2", None, &ctx_in(&dir))
             .status
             .succeeded());
 
@@ -768,7 +783,7 @@ mod tests {
         // from one of those.
         let dir = TempDir::new().unwrap();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
-        let outcome = runner.run("echo out; echo err 1>&2", &ctx_in(&dir));
+        let outcome = runner.run("echo out; echo err 1>&2", None, &ctx_in(&dir));
         assert!(outcome.status.succeeded());
         assert_eq!(outcome.out, OutSize::Lines(2));
         assert!(
@@ -785,7 +800,7 @@ mod tests {
         let captured = RecordingSink::shared();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), prefix)
             .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
-        runner.run(cmd, &ctx_in(&dir));
+        runner.run(cmd, None, &ctx_in(&dir));
         captured.stream_texts()
     }
 
@@ -900,7 +915,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("svc"));
         assert!(!runner
-            .run("this-command-does-not-exist-xyz", &ctx_in(&dir))
+            .run("this-command-does-not-exist-xyz", None, &ctx_in(&dir))
             .status
             .succeeded());
     }
@@ -917,7 +932,7 @@ mod tests {
             .with_sink(Arc::clone(&captured) as Arc<dyn LogSink>);
         let mut ctx = ctx_in(&dir);
         mutate(&mut ctx);
-        let outcome = runner.run(cmd, &ctx);
+        let outcome = runner.run(cmd, None, &ctx);
         (captured.stream_texts(), outcome)
     }
 
@@ -1076,7 +1091,7 @@ mod tests {
                 PathBuf::from("/repo/.git/config"),
             ],
         );
-        assert!(runner.run("true", &ctx).status.succeeded());
+        assert!(runner.run("true", None, &ctx).status.succeeded());
 
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(recorded.len(), 1);
@@ -1131,7 +1146,7 @@ mod tests {
         let scratch = PathBuf::from("/central/runs/svc/run-1");
         let mut ctx = RunContext::new(dir.path(), &scratch, RunToken::new("run-c"));
         ctx.sandbox = sandboxed_stack();
-        assert!(runner.run("true", &ctx).status.succeeded());
+        assert!(runner.run("true", None, &ctx).status.succeeded());
 
         let recorded = seen.lock().unwrap_or_else(|p| p.into_inner());
         assert_eq!(recorded.len(), 1);
@@ -1186,7 +1201,7 @@ mod tests {
         // internally (see `subprocess::SPAWN_ETXTBSY_RETRIES`), so a single `exit 0`
         // run launches deterministically — no test-level retry.
         assert!(
-            runner.run("exit 0", &ctx).status.succeeded(),
+            runner.run("exit 0", None, &ctx).status.succeeded(),
             "run_cmd never launched (ETXTBSY race?)"
         );
 
@@ -1381,7 +1396,7 @@ mod tests {
         // The negative-pgid kill via the pidfile, on the awaited path — the exact
         // `cleanup{}` pattern the docs show.
         assert!(runner
-            .run("kill -- -$(cat pid)", &ctx_in(&dir))
+            .run("kill -- -$(cat pid)", None, &ctx_in(&dir))
             .status
             .succeeded());
         let _ = waitpid(Pid::from_raw(pgid), None);
@@ -1570,6 +1585,252 @@ mod tests {
             .stream_texts()
             .iter()
             .any(|(_, l)| l.contains("[BG] sh: true")),);
+    }
+
+    /// `sh`'s list form: `items` as one argument each.
+    fn argv(items: &[&str]) -> ShellRequest {
+        ShellRequest {
+            cmd: ShellCommand::Argv(items.iter().map(|item| item.to_string()).collect()),
+            ..sh("")
+        }
+    }
+
+    #[test]
+    fn run_shell_argv_passes_each_item_as_one_argument() {
+        let dir = TempDir::new().unwrap();
+        let (runner, _) = recording_runner();
+        let outcome = runner.run_shell(
+            &argv(&[
+                "printf",
+                "[%s]\n",
+                "a b",
+                "$HOME",
+                ";ls",
+                "FOO=bar",
+                "*",
+                "日本 ✓",
+                "line\ntwo",
+                "",
+            ]),
+            &ctx_in(&dir),
+        );
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        assert_eq!(
+            outcome.stdout,
+            "[a b]\n[$HOME]\n[;ls]\n[FOO=bar]\n[*]\n[日本 ✓]\n[line\ntwo]\n[]\n"
+        );
+    }
+
+    #[test]
+    fn run_shell_argv_looks_the_program_up_as_the_string_form_does() {
+        // The first item is looked up by the same `/bin/sh`, its builtins included.
+        let dir = TempDir::new().unwrap();
+        let (runner, _) = recording_runner();
+        let outcome = runner.run_shell(&argv(&["echo", "built in"]), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        assert_eq!(outcome.stdout, "built in\n");
+        let outcome = runner.run_shell(&argv(&["exit", "4"]), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Exited(4));
+    }
+
+    #[test]
+    fn run_shell_argv_missing_program_exits_127_not_found() {
+        let dir = TempDir::new().unwrap();
+        let (runner, _) = recording_runner();
+        let outcome = runner.run_shell(&argv(&["afkd-no-such-program", "x"]), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Exited(127));
+        assert!(outcome.stderr.contains("not found"), "{outcome:?}");
+        assert!(
+            outcome.stderr.contains("afkd-no-such-program"),
+            "{outcome:?}"
+        );
+    }
+
+    #[test]
+    fn run_shell_argv_not_executable_exits_126() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("plain.txt"), "echo hi\n").unwrap();
+        let (runner, _) = recording_runner();
+        let outcome = runner.run_shell(&argv(&["./plain.txt"]), &ctx_in(&dir));
+        assert_eq!(outcome.end, ShellEnd::Exited(126));
+    }
+
+    #[test]
+    fn run_shell_argv_with_cwd_shifts_the_dir_away() {
+        let dir = TempDir::new().unwrap();
+        let sub = dir.path().join("sub dir ✓");
+        std::fs::create_dir(&sub).unwrap();
+        let (runner, _) = recording_runner();
+        let outcome = runner.run_shell(
+            &ShellRequest {
+                cwd: Some(sub.clone()),
+                ..argv(&["sh", "-c", "pwd; printf '%s|' \"$@\"", "inner", "$1", "x y"])
+            },
+            &ctx_in(&dir),
+        );
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        assert_eq!(outcome.stdout, format!("{}\n$1|x y|", sub.display()));
+    }
+
+    #[test]
+    fn run_shell_argv_sees_the_context_env() {
+        let dir = TempDir::new().unwrap();
+        let mut ctx = ctx_in(&dir);
+        ctx.extra_env
+            .insert("AFKD_ARGV_TEST".into(), "v ü; $x".into());
+        let (runner, _) = recording_runner();
+        let outcome = runner.run_shell(&argv(&["printenv", "AFKD_ARGV_TEST"]), &ctx);
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        assert_eq!(outcome.stdout, "v ü; $x\n");
+    }
+
+    #[test]
+    fn run_shell_argv_without_capture_keeps_nothing() {
+        let dir = TempDir::new().unwrap();
+        let (runner, captured) = recording_runner();
+        let outcome = runner.run_shell(
+            &ShellRequest {
+                capture: false,
+                ..argv(&["printf", "%s\n", "kept in the log 日本"])
+            },
+            &ctx_in(&dir),
+        );
+        assert_eq!(outcome.end, ShellEnd::Exited(0));
+        assert_eq!(outcome.stdout, "");
+        assert_eq!(outcome.out, OutSize::Lines(1));
+        assert!(captured
+            .stream_texts()
+            .iter()
+            .any(|(s, l)| *s == LogStream::Stdout && l.contains("kept in the log 日本")));
+    }
+
+    #[test]
+    fn run_shell_argv_times_out_like_the_string_form() {
+        let dir = TempDir::new().unwrap();
+        let (runner, _) = recording_runner();
+        let runner = runner.with_kill_grace(Duration::from_millis(300));
+        let started = Instant::now();
+        let outcome = runner.run_shell(
+            &ShellRequest {
+                timeout: Some(Duration::from_millis(200)),
+                ..argv(&["sleep", "30"])
+            },
+            &ctx_in(&dir),
+        );
+        assert_eq!(outcome.end, ShellEnd::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+
+    #[test]
+    fn run_shell_argv_detached_launches() {
+        let dir = TempDir::new().unwrap();
+        let (runner, captured) = recording_runner();
+        let outcome = runner.run_shell(
+            &ShellRequest {
+                detached: true,
+                ..argv(&["touch", "marker ✓; echo $x"])
+            },
+            &ctx_in(&dir),
+        );
+        assert_eq!(outcome.end, ShellEnd::Launched);
+        let marker = dir.path().join("marker ✓; echo $x");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !marker.exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(marker.exists(), "the detached child made the one file");
+        assert!(captured
+            .stream_texts()
+            .iter()
+            .any(|(_, l)| l.contains("[BG] sh: touch 'marker ✓; echo $x'")));
+    }
+
+    #[test]
+    fn run_shell_argv_narrates_its_quoted_label() {
+        let dir = TempDir::new().unwrap();
+        let (runner, captured) = recording_runner();
+        runner.run_shell(
+            &argv(&["printf", "[%s]\n", "a b", "$HOME", ";ls"]),
+            &ctx_in(&dir),
+        );
+        let lines = captured.stream_texts();
+        for text in [
+            "[RUN] sh: printf '[%s]\n' 'a b' '$HOME' ';ls'",
+            "[OK] sh: printf '[%s]\n' 'a b' '$HOME' ';ls'",
+        ] {
+            assert!(
+                lines.iter().any(|(_, l)| l.contains(text)),
+                "{text}: {lines:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_list_forms_label_runs_as_the_same_command() {
+        // The run tree and the run log show a list as its quoted command line: given back
+        // to the string form, that line does exactly what the list did.
+        let dir = TempDir::new().unwrap();
+        let (runner, _) = recording_runner();
+        for items in [
+            &[
+                "printf",
+                "[%s]\n",
+                "a b",
+                "$HOME",
+                ";ls",
+                "it's",
+                "日本 ✓",
+                "",
+            ][..],
+            &[
+                "printf",
+                "%s|",
+                "FOO=bar",
+                "*",
+                "line\ntwo",
+                "`id`",
+                "\\ tail",
+                "--x=1",
+            ],
+            &["env", "-u", "AFKD_UNSET", "printf", "%s", "a=b c"],
+        ] {
+            let list = argv(items);
+            let line = sh(&list.cmd.label());
+            let (by_list, by_line) = (
+                runner.run_shell(&list, &ctx_in(&dir)),
+                runner.run_shell(&line, &ctx_in(&dir)),
+            );
+            assert_eq!(by_list.end, ShellEnd::Exited(0), "{items:?}");
+            assert_eq!(by_line.end, by_list.end, "{items:?}");
+            assert_eq!(by_line.stdout, by_list.stdout, "{items:?}");
+        }
+    }
+
+    #[test]
+    fn run_with_a_timeout_stops_the_group_and_reports_timed_out() {
+        // A `$` statement's bound: the same watchdog `sh` has, its status saying so.
+        let dir = TempDir::new().unwrap();
+        let (runner, captured) = recording_runner();
+        let runner = runner.with_kill_grace(Duration::from_millis(300));
+        let started = Instant::now();
+        let outcome = runner.run(
+            "echo $$ > slow; sleep 30",
+            Some(Duration::from_millis(200)),
+            &ctx_in(&dir),
+        );
+        assert!(outcome.status.was_timed_out(), "{outcome:?}");
+        assert!(!outcome.status.succeeded());
+        assert!(started.elapsed() < Duration::from_secs(10));
+        let gone = killpg(group_of(&dir, "slow"), None::<Signal>);
+        assert_eq!(gone, Err(nix::errno::Errno::ESRCH));
+        assert!(captured
+            .stream_texts()
+            .iter()
+            .any(|(_, l)| l.contains("[SIG] run_cmd: echo") && l.contains("timed out after")));
+        // Within its bound, a run ends as it would with none.
+        let outcome = runner.run("exit 3", Some(Duration::from_secs(30)), &ctx_in(&dir));
+        assert!(!outcome.status.was_timed_out());
+        assert!(!outcome.status.succeeded());
     }
 
     #[test]

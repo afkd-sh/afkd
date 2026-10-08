@@ -1526,6 +1526,26 @@ fn sh_with_options_stays_a_call() {
 }
 
 #[test]
+fn sh_list_form_stays_a_call() {
+    // A list is data, never a `$` line, and an option keeps any call: fmt rewrites only an
+    // option-less plain string.
+    let canonical = r##"import "core"
+
+ship :: proc(dir: string) -> core.Process_Result {
+  r := sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ])
+  _ = sh([ "make", "lint — 日本" ])
+  r = sh([ "a b", "$HOME", ";ls" ], timeout=1h)
+  r = sh("cargo test", timeout=30m)
+  _ = sh("make", capture=false)
+  return sh([ "make" ])
+}
+"##;
+    assert_format(canonical, canonical);
+    let dir = config_dir(&[MAIN, ("apps/ship.afkd", canonical)]);
+    assert_eq!(typecheck(dir.path(), &[], &[]), "");
+}
+
+#[test]
 fn sh_of_a_constant_stays_a_call() {
     let canonical = r##"CMD :: "make"
 

@@ -255,7 +255,7 @@ fn shell_runner_maps_a_signalled_exit_to_failure() {
     let runner = ShellCommandRunner::new(ChildProcessGroups::new(), LinePrefix::plain("it"));
 
     // The shell sends itself SIGTERM: the child dies by signal, not a clean code.
-    let status = runner.run("kill -TERM $$", &ctx_in(&dir)).status;
+    let status = runner.run("kill -TERM $$", None, &ctx_in(&dir)).status;
     assert!(
         !status.succeeded(),
         "a signalled exit is a non-success status"

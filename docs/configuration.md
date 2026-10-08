@@ -747,7 +747,9 @@ A line starting with `$` runs the rest of the line with `/bin/sh -c`. It is the 
 way to run a command.
 
 - **A statement, or a value.** On its own line a `$` command yields nothing, and a non-zero
-  exit fails the run — the one statement that does, where a bare `sh(…)` does not. As the
+  exit fails the run — the one statement that does, where a bare `sh(…)` does not. It stops
+  at `sh`'s default timeout, 10m, and that fails the run too, as `command failed: <cmd>
+  (timed out after 10m)`. As the
   whole right side of `:=`, `=` (`_ =` included) or `return`, its value is the
   `core.Process_Result` that `sh` returns: stdout and stderr are captured, the output still
   reaches the run log, and its failure does not fail the run, as no call's does.
@@ -761,9 +763,12 @@ way to run a command.
 - **Continuation.** A `$` line ending in `\` continues on the next, and the `\` and the
   newline reach the shell unchanged. It is still one command in one shell: a `cd dir` holds
   for the continued lines, not for the next `$` line.
-- **`sh` for the rest**: timeouts, `detached`, conditions, a per-call `cwd` or `env`, and
-  commands built from data. `sh` is a plain function and does **not** quote:
-  `sh("touch #{path}")` inserts `path` as it is.
+- **`sh` for the rest**: timeouts, `detached`, conditions, and a per-call `cwd` or `env`.
+  `sh` is a plain function and does **not** quote a string: `sh("touch #{path}")` inserts
+  `path` as shell syntax. A command built from data takes a list instead,
+  `sh([ "touch", path ])`, each item exactly one argument with nothing in it read as shell
+  syntax, and every option works with it. A `$` command that needs longer than 10m becomes
+  `sh("…", timeout=1h)`, or the list form when it has `#{}`, which keeps its quoting.
 
 <!-- validate: steps -->
 ```conf
@@ -1548,11 +1553,13 @@ repaints the card with no restart asked for.
   last, so a process `on_start` launched stays up until every other service has stopped.
 - A bare `return` ends a slot early with success; `fail` ends it with a fault.
 
-**A foreground command that never returns wedges the graceful drain**, since afkd waits for
-the current step before stopping. A long-running process starts in `on_start()` with
+**A foreground command that never returns holds the graceful drain until its timeout**
+(10m unless its `sh` call writes another), since afkd waits for the current step before
+stopping. A long-running process starts in `on_start()` with
 `sh(cmd, detached=true)`, which returns once the process is spawned, and is killed in
 `on_stop()`. A detached command narrates one `[ BG ]` line and no completion — you read "did
-it launch?", never "did it finish?" — and `detached=true` beside a `timeout` is an error.
+it launch?", never "did it finish?" — has no timeout, and `detached=true` beside a `timeout`
+is an error.
 
 <!-- validate: decl -->
 ```conf
@@ -2196,14 +2203,13 @@ The prelude is unqualified and needs no import; everything else lives in a std p
 `fs`, `daemon`, `git`, `env`, `time` and `strconv` — that a file imports where it uses it,
 `import "core:fs"` ([Std imports](#std-imports)). Paths are relative to the current
 directory: the service's `work_dir`, or the worktree inside `with git.worktree(…)`. In the
-signatures below, `~` marks a named-only parameter; an optional parameter shows its default,
-except `sh`'s `timeout`, which has none.
+signatures below, `~` marks a named-only parameter; an optional parameter shows its default.
 
 ### The prelude
 
 | Signature | Notes |
 |-----------|-------|
-| `sh(cmd: string, ~timeout: duration, ~detached: bool = false, ~capture: bool = true, ~cwd: string = ".", ~env: map[string] = { }) -> core.Process_Result` | runs `cmd` with `/bin/sh -c` in its own process group. `#{}` in `cmd` is ordinary interpolation and is **not** quoted. `timeout` is optional — absent, there is no limit; on expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is `ok=false`, `code=-1`. `detached=true` returns once spawned, and with `timeout` is an error. `capture=false` streams output to the run log only and leaves `stdout`/`stderr` empty; otherwise all output is captured. `cwd` resolves against the current directory, and `env` overlays the variables in effect. |
+| `sh(cmd, ~timeout: duration = 10m, ~detached: bool = false, ~capture: bool = true, ~cwd: string = ".", ~env: map[string] = { }) -> core.Process_Result` | runs `cmd` with `/bin/sh` in its own process group. `cmd` is a `string`, run by `/bin/sh -c` as written, its `#{}` ordinary interpolation and **not** quoted; or a `list[string]`, a program and its arguments, each item passed as exactly one argument (`"$@"`) with nothing in it read as shell syntax, and shown in the run tree and log shell-quoted: `docker stop 'my box'`. `sh([ ])` is an error. A program that does not exist gives `ok=false`, `code=127` and the shell's `not found` in `stderr`. `timeout` defaults to 10m and there is no "no limit"; on expiry the group gets SIGTERM, then SIGKILL after 10s, and the result is `ok=false`, `code=-1`, `error` `timed out after 10m`. `detached=true` returns once spawned and has no timeout; with a `timeout` it is an error. `capture=false` streams output to the run log only and leaves `stdout`/`stderr` empty; otherwise all output is captured. `cwd` resolves against the current directory, and `env` overlays the variables in effect. |
 | `sandbox(s: core.Sandbox) -> core.Scope` | the withable that confines a block ([Sandboxes](#sandboxes)) |
 | `len(x) -> int` | the items in a list, entries in a map, or characters in a string |
 | `delete_key(m, key: string)` | removes a key from a local map; a missing key is a no-op. A statement only. |

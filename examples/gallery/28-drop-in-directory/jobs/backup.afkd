@@ -10,6 +10,7 @@ nightly_backup :: service(daily) {
   work_dir "/path/to/repo"
 
   on_run(run: core.Run) {
-    $ ./scripts/backup.sh
+    backup := sh("./scripts/backup.sh", timeout=1h) // past a `$` line's 10m
+    if !backup.ok { fail("backup: #{backup.error}") }
   }
 }

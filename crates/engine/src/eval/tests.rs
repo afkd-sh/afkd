@@ -21,8 +21,8 @@ use afkd_lang::{CheckOptions, InstalledPlugin, LoadOptions, PluginShape, Resolve
 use crate::action::{ActionEnd, ActionHandle, PluginActions, PluginCalls, PostRun};
 use crate::clock::{Clock, WaitOutcome};
 use crate::command::{
-    CommandOutcome, CommandRunner, CommandStatus, NoopPluginCommands, ShellEnd, ShellOutcome,
-    ShellRequest,
+    shell_quote, CommandOutcome, CommandRunner, CommandStatus, NoopPluginCommands, ShellCommand,
+    ShellEnd, ShellOutcome, ShellRequest,
 };
 use crate::context::{RunContext, RunToken};
 use crate::control::{
@@ -48,7 +48,6 @@ use crate::trace::{NodeKind, NodeStatus, OutSize, TraceEvent, TraceHandle, Trace
 use crate::worker::{RunOutcome, WorkerError};
 
 use super::frame::Frame;
-use super::value::shell_quote;
 use super::{Evaluator, Fault, Seams};
 
 /// The one plugin installed: `@test/kanban`, whose main trigger kind `card` claims
@@ -875,7 +874,7 @@ impl Harness {
         self.commands
             .shells()
             .into_iter()
-            .map(|call| call.req.cmd)
+            .map(|call| call.req.cmd.label())
             .collect()
     }
 }
@@ -1260,6 +1259,30 @@ fn a_failing_dollar_line_fails_the_run() {
     assert_eq!(killed.closed("sleep 60").0, NodeStatus::Killed);
 }
 
+#[test]
+fn a_dollar_statement_runs_under_the_10m_default() {
+    let h = Harness::new("$ cargo build --release\n$ echo next", "");
+    assert_eq!(h.run(), Signal::Proceed);
+    let ten = Some(Duration::from_secs(600));
+    assert_eq!(h.commands.run_timeouts(), [ten, ten]);
+}
+
+#[test]
+fn a_timed_out_dollar_statement_fails_naming_the_timeout() {
+    // Not v1's `killed by a signal`: the line's own bound stopped it (§7.11).
+    let h = Harness::new("$ sleep 900 # 日本\n$ echo next", "");
+    h.commands.push(CommandStatus::timed_out());
+    assert_eq!(
+        h.run(),
+        h.fault(
+            "sleep 900",
+            "command failed: sleep 900 # 日本 (timed out after 10m)"
+        )
+    );
+    assert_eq!(h.commands.seen(), ["sleep 900 # 日本"]);
+    assert_eq!(h.closed("sleep 900 # 日本").0, NodeStatus::Killed);
+}
+
 /// A runner that flips `stop` as the first command runs, as a service stop landing
 /// mid-run would.
 struct StopsOnFirstRun {
@@ -1268,9 +1291,9 @@ struct StopsOnFirstRun {
 }
 
 impl CommandRunner for StopsOnFirstRun {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         self.stop.stop();
-        self.inner.run(cmd, ctx)
+        self.inner.run(cmd, timeout, ctx)
     }
 
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
@@ -1316,9 +1339,9 @@ struct WindsDownOnRun {
 }
 
 impl CommandRunner for WindsDownOnRun {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         self.stop.wind_down();
-        self.inner.run(cmd, ctx)
+        self.inner.run(cmd, timeout, ctx)
     }
 
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
@@ -1811,7 +1834,7 @@ impl GatedCommands {
 }
 
 impl CommandRunner for GatedCommands {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+    fn run(&self, cmd: &str, _timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         let token = ctx.run_token.as_str().to_string();
         self.seen
             .lock()
@@ -2182,7 +2205,7 @@ fn an_unused_failed_sh_lets_the_run_continue() {
     h.commands.push_shell(exited(1));
     assert_eq!(h.run(), Signal::Proceed);
     assert_eq!(h.commands.seen(), ["echo next"]);
-    assert_eq!(h.commands.shells()[0].req.cmd, "make lint — 日本");
+    assert_eq!(h.commands.shells()[0].req.cmd, "make lint — 日本".into());
 }
 
 #[test]
@@ -2249,7 +2272,7 @@ fn a_dollar_value_runs_as_sh_with_its_defaults() {
     let req = |cmd: &str| ShellRequest {
         cmd: cmd.into(),
         cwd: None,
-        timeout: None,
+        timeout: Some(Duration::from_secs(600)),
         capture: true,
         detached: false,
     };
@@ -2567,7 +2590,7 @@ fn a_duration_interpolates_as_its_two_largest_units() {
 #[test]
 fn sh_passes_its_options() {
     let h = Harness::new(
-        r#"sh("a", capture=false, timeout=10m)
+        r#"sh("a", capture=false, timeout=1h)
 sh("b", detached=true)
 sh("c", cwd="web", env={ A: "1", "B-2": "日本" })
 sh("d", cwd="/srv/ünï")
@@ -2582,7 +2605,7 @@ sh("e")"#,
     let req = |cmd: &str| ShellRequest {
         cmd: cmd.into(),
         cwd: None,
-        timeout: None,
+        timeout: Some(Duration::from_secs(600)),
         capture: true,
         detached: false,
     };
@@ -2591,11 +2614,13 @@ sh("e")"#,
         [
             &ShellRequest {
                 capture: false,
-                timeout: Some(Duration::from_secs(600)),
+                timeout: Some(Duration::from_secs(3600)),
                 ..req("a")
             },
+            // Detached: never awaited, so no timeout.
             &ShellRequest {
                 detached: true,
+                timeout: None,
                 ..req("b")
             },
             &ShellRequest {
@@ -2606,7 +2631,7 @@ sh("e")"#,
                 cwd: Some(PathBuf::from("/srv/ünï")),
                 ..req("d")
             },
-            // Every default: no cwd, so the run's own dir (§19.3), captured, no limit.
+            // Every default: no cwd, so the run's own dir (§19.3), captured, bounded at 10m.
             &req("e"),
         ]
     );
@@ -2620,6 +2645,196 @@ sh("e")"#,
         assert_eq!(call.extra_env, base);
         assert_eq!(call.working_dir, PathBuf::from("/work"));
     }
+}
+
+#[test]
+fn the_10m_default_bounds_sh_dollar_values_and_git() {
+    // One default for every command path that waits (§14.1): an option-less `sh` in either
+    // form, a `$` value and `git.*`; a written timeout wins, larger or smaller, and a
+    // detached call has none.
+    let h = Harness::new(
+        r#"_ = sh("make")
+_ = sh([ "make", "lint — 日本" ])
+_ = $ make check
+_ = git.fetch("origin", "master")
+merged, _ := git.is_merged("HEAD", into="master")
+_ = sh("cargo build", timeout=1h)
+_ = sh([ "cargo", "test" ], timeout=1m)
+_ = sh("./serve --port 8080", detached=true)
+_ = sh([ "./serve", "--port", "8080" ], detached=true)"#,
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let timeouts: Vec<Option<Duration>> = h
+        .commands
+        .shells()
+        .iter()
+        .map(|call| call.req.timeout)
+        .collect();
+    let ten = Some(Duration::from_secs(600));
+    assert_eq!(
+        timeouts,
+        [
+            ten,
+            ten,
+            ten,
+            ten,
+            ten,
+            Some(Duration::from_secs(3600)),
+            Some(Duration::from_secs(60)),
+            None,
+            None,
+        ]
+    );
+}
+
+#[test]
+fn timed_out_calls_read_timed_out_after_10m() {
+    // An option-less `sh`, a `$` value and `git.fetch`, each stopped by the default bound:
+    // a failed result like any other (§7.9), never a fault.
+    let h = Harness::new(
+        r#"a := sh([ "sleep", "900" ])
+b := $ sleep 900
+c := git.fetch("origin", "master")
+$ echo #{a.ok} #{a.code} #{a.error} / #{b.error} / #{c.ok} #{c.code} #{c.error}"#,
+        "",
+    );
+    for _ in 0..3 {
+        h.commands.push_shell(ShellOutcome {
+            end: ShellEnd::TimedOut,
+            ..ShellOutcome::ok()
+        });
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' '-1' 'timed out after 10m' / 'timed out after 10m' / 'false' '-1' 'timed out after 10m'"]
+    );
+    assert_eq!(h.closed("sleep 900").0, NodeStatus::Killed);
+}
+
+#[test]
+fn sh_list_passes_its_items_and_labels_the_node_quoted() {
+    let h = Harness::new(
+        r#"name := "my box"
+r := sh([ "docker", "stop", name ])
+_ = sh([ "printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", "" ])
+$ echo #{r.ok}"#,
+        "",
+    );
+    assert_eq!(h.run(), Signal::Proceed);
+    let shells = h.commands.shells();
+    let argv = |items: &[&str]| ShellCommand::Argv(items.iter().map(|i| i.to_string()).collect());
+    assert_eq!(shells[0].req.cmd, argv(&["docker", "stop", "my box"]));
+    assert_eq!(
+        shells[1].req.cmd,
+        argv(&["printf", "[%s]\n", "a b", "$HOME", ";ls", "日本 ✓", ""])
+    );
+    assert_eq!(
+        h.shell_lines(),
+        [
+            "docker stop 'my box'",
+            "printf '[%s]\n' 'a b' '$HOME' ';ls' '日本 ✓' ''",
+        ]
+    );
+    // The run tree shows each as the command line it is.
+    let (_, _, kind) = h.node("docker stop 'my box'");
+    assert_eq!(kind, NodeKind::Cmd);
+    assert_eq!(h.closed("docker stop 'my box'").0, NodeStatus::Ok);
+    h.node("printf '[%s]\n' 'a b' '$HOME' ';ls' '日本 ✓' ''");
+}
+
+#[test]
+fn sh_list_and_string_forms_take_every_option_alike() {
+    // One fixture of options, given to both forms, awaited and detached: the requests and
+    // the contexts they reach the runner with differ only in the command.
+    let options = [
+        r#"timeout=1h, capture=false, cwd="sub/日本", env={ K: "v ü", "B-2": "line\ntwo" }"#,
+        r#"detached=true, capture=false, cwd="/srv/ünï", env={ K: "v ü" }"#,
+        r#"capture=true"#,
+    ];
+    let body: String = options
+        .iter()
+        .map(|opts| format!("_ = sh(\"x\", {opts})\n_ = sh([ \"x\" ], {opts})\n"))
+        .collect();
+    let h = Harness::new(&body, "");
+    assert_eq!(h.run(), Signal::Proceed);
+    let shells = h.commands.shells();
+    assert_eq!(shells.len(), 2 * options.len());
+    for pair in shells.chunks(2) {
+        let [line, list] = pair else { unreachable!() };
+        assert_eq!(line.req.cmd, ShellCommand::Line("x".into()));
+        assert_eq!(list.req.cmd, ShellCommand::Argv(vec!["x".into()]));
+        assert_eq!(
+            ShellRequest {
+                cmd: line.req.cmd.clone(),
+                ..list.req.clone()
+            },
+            line.req
+        );
+        assert_eq!(line.working_dir, list.working_dir);
+        assert_eq!(line.extra_env, list.extra_env);
+    }
+    assert_eq!(shells[0].req.timeout, Some(Duration::from_secs(3600)));
+    assert_eq!(shells[0].req.cwd, Some(PathBuf::from("/work/sub/日本")));
+    assert_eq!(shells[0].extra_env["B-2"], "line\ntwo");
+    assert!(shells[2].req.detached);
+    assert_eq!(shells[2].req.timeout, None);
+}
+
+#[test]
+fn a_failed_list_sh_reads_as_a_failed_string_sh() {
+    // Both forms hand a failed result back the same way (§7.9): assigned or bare, neither
+    // fails the run.
+    let h = Harness::new(
+        r#"a := sh("nosuch")
+b := sh([ "nosuch" ])
+sh("nosuch")
+sh([ "nosuch" ])
+$ echo #{a.ok} #{a.code} #{a.error} / #{b.ok} #{b.code} #{b.error} / #{b.stderr}"#,
+        "",
+    );
+    let missing = || ShellOutcome {
+        end: ShellEnd::Exited(127),
+        stderr: "/bin/sh: 1: nosuch: not found\n".into(),
+        ..ShellOutcome::ok()
+    };
+    for _ in 0..4 {
+        h.commands.push_shell(missing());
+    }
+    assert_eq!(h.run(), Signal::Proceed);
+    assert_eq!(
+        h.commands.seen(),
+        ["echo 'false' '127' 'exit status 127' / 'false' '127' 'exit status 127' / '/bin/sh: 1: nosuch: not found\n'"]
+    );
+    let statuses: Vec<NodeStatus> = h
+        .opened()
+        .iter()
+        .filter(|(_, _, _, label)| label == "nosuch")
+        .map(|(id, ..)| {
+            h.events()
+                .into_iter()
+                .find_map(|ev| match ev {
+                    TraceEvent::Closed {
+                        id: closed, status, ..
+                    } if closed == *id => Some(status),
+                    _ => None,
+                })
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(statuses, [NodeStatus::Failed; 4]);
+}
+
+#[test]
+fn an_sh_list_empty_at_run_time_faults() {
+    let h = Harness::new(
+        "go([])\n$ echo after",
+        "\ngo :: proc(argv: list[string]) {\n  _ = sh(argv)\n}\n",
+    );
+    assert_eq!(h.run(), h.fault("sh(argv)", "sh's command list is empty"));
+    assert!(h.commands.shells().is_empty());
+    assert!(h.commands.seen().is_empty());
 }
 
 #[test]
@@ -4496,7 +4711,7 @@ fn git_fetch_runs_git_fetch() {
         ShellRequest {
             cmd: line.into(),
             cwd: None,
-            timeout: None,
+            timeout: Some(Duration::from_secs(600)),
             capture: true,
             detached: false,
         }
@@ -4540,7 +4755,12 @@ fn git_is_merged_asks_merge_base() {
             "echo 'false' next",
         ]
     );
-    let cmds: Vec<String> = h.commands.shells().into_iter().map(|c| c.req.cmd).collect();
+    let cmds: Vec<String> = h
+        .commands
+        .shells()
+        .into_iter()
+        .map(|c| c.req.cmd.label())
+        .collect();
     assert_eq!(
         cmds,
         [
@@ -4815,10 +5035,10 @@ struct WatchesControl {
 }
 
 impl CommandRunner for WatchesControl {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         let rx = self.rx.lock().unwrap();
         self.early.lock().unwrap().extend(rx.try_iter());
-        self.inner.run(cmd, ctx)
+        self.inner.run(cmd, timeout, ctx)
     }
 
     fn spawn_detached(&self, cmd: &str, ctx: &RunContext) -> bool {
@@ -5003,7 +5223,7 @@ if unset == nil {
     assert_eq!(
         h.commands.seen(),
         [
-            format!("echo {}", super::value::shell_quote(&path)),
+            format!("echo {}", shell_quote(&path)),
             "echo ''".to_string(),
             "echo ['']".to_string(),
             "echo 'fallback ünï'".to_string(),

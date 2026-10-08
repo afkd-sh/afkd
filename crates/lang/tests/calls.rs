@@ -622,3 +622,137 @@ daemon.afkd:32:10: error: plugin kanban has no value "me": plugins expose no val
 "##,
     );
 }
+
+#[test]
+fn sh_takes_a_list_of_strings() {
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/argv.afkd",
+            r##"import "core"
+
+stop :: proc(name: string, argv: list[string]) -> bool {
+  r := sh(["docker", "stop", name])
+  _ = sh(argv, timeout=1h, capture=false, cwd="/srv/日本", env={K: "v ü"})
+  _ = sh(["printf", "[%s]\n", "a b", "$HOME", ";ls", "--name=#{name}"], detached=true)
+  _ = sh((["make", "lint — 日本"]), timeout=30m)
+  _ = sh("pnpm build 2>&1 | tee build.log", timeout=30m)
+  return r.ok
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(dir.path(), &[], &[], "");
+}
+
+#[test]
+fn sh_command_errors() {
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/argv.afkd",
+            r##"import "core"
+
+bad :: proc(ints: list[int], maybe: string?) {
+  _ = sh([])
+  _ = sh(([]), timeout=1m)
+  _ = sh(["a", 1])
+  _ = sh(3)
+  _ = sh(ints)
+  _ = sh(maybe)
+  _ = sh({K: "v"})
+  _ = sh(["./server", "--port", "8788"], detached=true, timeout=1m)
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"apps/argv.afkd:4:10: error: the command list is empty
+  _ = sh([])
+         ^^
+  hint: name the program as its first item, as in sh([ "make", "test" ])
+apps/argv.afkd:5:10: error: the command list is empty
+  _ = sh(([]), timeout=1m)
+         ^^^^
+  hint: name the program as its first item, as in sh([ "make", "test" ])
+apps/argv.afkd:6:16: error: expected string, found int
+  _ = sh(["a", 1])
+               ^
+  hint: write "1"
+apps/argv.afkd:7:10: error: expected a string or a list[string], found int
+  _ = sh(3)
+         ^
+apps/argv.afkd:8:10: error: expected a string or a list[string], found list[int]
+  _ = sh(ints)
+         ^^^^
+apps/argv.afkd:9:10: error: expected a string or a list[string], found string?
+  _ = sh(maybe)
+         ^^^^^
+  hint: maybe may be nil: check it first with if maybe != nil { … }, or give a fallback: maybe ?? …
+apps/argv.afkd:10:10: error: expected a string or a list[string], found map[string]
+  _ = sh({K: "v"})
+         ^^^^^^^^
+apps/argv.afkd:11:57: error: detached=true cannot take a timeout
+  _ = sh(["./server", "--port", "8788"], detached=true, timeout=1m)
+                                                        ^^^^^^^^^^
+  hint: drop the timeout, or set detached=false
+"##,
+    );
+}
+
+#[test]
+fn sh_list_duplicates_std_like_the_string_form() {
+    let dir = config_dir(&[
+        MAIN,
+        (
+            "apps/argv.afkd",
+            r##"import "core"
+
+tidy :: proc(dir: string, a: string, b: string, prog: string) {
+  _ = sh(["git", "fetch", "origin", "master"])
+  _ = sh(["rm", "-rf", dir])
+  _ = sh(["mkdir", "-p", "日本"])
+  _ = sh(["git", "merge-base", "--is-ancestor", a, b])
+  _ = sh(["rm", "$X/*.ok"])
+  _ = sh(["rm", "#{dir}/x"])
+  _ = sh(["git fetch"])
+  _ = sh(["echo", "git", "fetch"])
+  _ = sh([prog, "fetch"])
+}
+"##,
+        ),
+    ]);
+    assert_typecheck(
+        dir.path(),
+        &[],
+        &[],
+        r##"apps/argv.afkd:4:10: warning: this sh command duplicates git.fetch
+  _ = sh(["git", "fetch", "origin", "master"])
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: call git.fetch(…), which needs no shell
+apps/argv.afkd:5:10: warning: this sh command duplicates fs.remove_dir
+  _ = sh(["rm", "-rf", dir])
+         ^^^^^^^^^^^^^^^^^^
+  hint: call fs.remove_dir(…), which needs no shell
+apps/argv.afkd:6:10: warning: this sh command duplicates fs.make_dir
+  _ = sh(["mkdir", "-p", "日本"])
+         ^^^^^^^^^^^^^^^^^^^^^^^
+  hint: call fs.make_dir(…), which needs no shell
+apps/argv.afkd:7:10: warning: this sh command duplicates git.is_merged
+  _ = sh(["git", "merge-base", "--is-ancestor", a, b])
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  hint: call git.is_merged(…), which needs no shell
+apps/argv.afkd:8:10: warning: this sh command duplicates fs.remove_file
+  _ = sh(["rm", "$X/*.ok"])
+         ^^^^^^^^^^^^^^^^^
+  hint: call fs.remove_file(…), which needs no shell
+apps/argv.afkd:9:10: warning: this sh command duplicates fs.remove_file
+  _ = sh(["rm", "#{dir}/x"])
+         ^^^^^^^^^^^^^^^^^^
+  hint: call fs.remove_file(…), which needs no shell
+"##,
+    );
+}

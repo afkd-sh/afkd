@@ -494,6 +494,8 @@ pub struct MockCommands {
     shell_scripted: Mutex<VecDeque<ShellOutcome>>,
     /// Every `run_shell` call, in order, with the context it carried.
     shells: Mutex<Vec<ShellCall>>,
+    /// The timeout each `run` call was given, in order.
+    run_timeouts: Mutex<Vec<Option<Duration>>>,
 }
 
 /// One [`CommandRunner::run_shell`] call a [`MockCommands`] saw: the request, and the
@@ -533,6 +535,11 @@ impl MockCommands {
     /// The command lines run, in order (verbatim).
     pub fn seen(&self) -> Vec<String> {
         lock(&self.seen).clone()
+    }
+
+    /// The timeout each `run` call was given, in order.
+    pub fn run_timeouts(&self) -> Vec<Option<Duration>> {
+        lock(&self.run_timeouts).clone()
     }
 
     /// The confinement attachment lists each `run` call carried on its context,
@@ -582,8 +589,9 @@ impl MockCommands {
 }
 
 impl CommandRunner for MockCommands {
-    fn run(&self, cmd: &str, ctx: &RunContext) -> CommandOutcome {
+    fn run(&self, cmd: &str, timeout: Option<Duration>, ctx: &RunContext) -> CommandOutcome {
         lock(&self.seen).push(cmd.to_string());
+        lock(&self.run_timeouts).push(timeout);
         lock(&self.sandbox_stacks).push(ctx.sandbox.0.clone());
         lock(&self.backing_stores).push(ctx.backing_store.clone());
         lock(&self.extra_envs).push(ctx.extra_env.clone());
@@ -2327,9 +2335,9 @@ mod tests {
         let cmds = MockCommands::new();
         cmds.push(CommandStatus::ok());
         let ctx = ctx();
-        assert!(cmds.run("echo hi", &ctx).status.succeeded());
+        assert!(cmds.run("echo hi", None, &ctx).status.succeeded());
         // Exhausted script defaults to success.
-        assert!(cmds.run("echo bye", &ctx).status.succeeded());
+        assert!(cmds.run("echo bye", None, &ctx).status.succeeded());
         assert_eq!(cmds.seen(), vec!["echo hi", "echo bye"]);
         // Two run calls each recorded the carried (empty) confinement state.
         assert_eq!(cmds.sandbox_stacks().len(), 2);

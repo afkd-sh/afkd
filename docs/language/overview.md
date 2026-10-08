@@ -168,7 +168,7 @@ hello :: service(manual) {
 }
 ```
 
-On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value can hold spaces, quotes and `;` safely. Everywhere else it is inserted as is.
+On a `$` line, `#{x}` is shell-quoted into exactly one argument, so the value can hold spaces, quotes and `;` safely. Everywhere else it is inserted as is: a command built from data passes its values as the items of `sh`'s list form instead (see [`sh`](#sh)).
 
 Full rules: [literals](../lang-v2.md#26-literals).
 
@@ -301,7 +301,7 @@ deploy :: service(manual) {
     attempt := 1
     target := TARGET
     for _ in 0..<TRIES {
-      if sh("./deploy #{target}").ok {
+      if sh([ "./deploy", target ]).ok {
         return
       }
       attempt += 1
@@ -759,7 +759,7 @@ fetch :: service(manual) {
   on_run(run: core.Run) {
     got := false
     for mirror in MIRRORS {
-      if sh("curl -fsSO #{mirror}/release.tar.gz").ok {
+      if sh([ "curl", "-fsSO", "#{mirror}/release.tar.gz" ]).ok {
         got = true
         break
       }
@@ -948,11 +948,11 @@ Check :: struct {
 CHECKS :: [ Check{ name: "lint", run: lint }, Check{ name: "test", run: run_tests } ]
 
 lint :: proc(dir: string) -> bool {
-  return sh("cargo clippy --manifest-path #{dir}/Cargo.toml").ok
+  return sh([ "cargo", "clippy", "--manifest-path", "#{dir}/Cargo.toml" ]).ok
 }
 
 run_tests :: proc(dir: string) -> bool {
-  return sh("cargo test --manifest-path #{dir}/Cargo.toml", timeout=20m).ok
+  return sh([ "cargo", "test", "--manifest-path", "#{dir}/Cargo.toml" ], timeout=20m).ok
 }
 
 retry_with :: proc(step: proc(dir: string) -> bool, dir: string, tries := 3) -> bool {
@@ -1161,7 +1161,7 @@ Full rules: [`$` commands](../lang-v2.md#711--commands).
 
 ### `sh`
 
-`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. It inserts `#{x}` as is, without quoting, so a command built from data, like a list item holding flags, goes through `sh`, and quoting it is up to you. `detached=true` returns as soon as the command has started, so it cannot take a `timeout`.
+`sh(cmd)` is a function, and it takes `timeout`, `cwd`, `env`, `detached` and `capture` as named arguments. Its `cmd` is a string or a list of strings. A string goes to `/bin/sh -c` as written, pipes, globs and `$VARS` included, and `#{x}` in it is inserted as is, without quoting: it is for shell syntax, like the whole commands in `CHECKS` below. A list is a program and its arguments, `sh([ "docker", "stop", name ])`: each item reaches the program as exactly one argument, so a value holding a space, a `;` or a `$` stays data. The run tree and run log show it as its command line, `docker stop 'my box'`. Every call is stopped after 10m unless it writes another `timeout`, and so is a `$` line; there is no "no limit", so a long command writes its bound. `detached=true` returns as soon as the command has started, has no timeout, and cannot take one.
 
 ```afkd
 import "core"
@@ -1180,6 +1180,9 @@ ci :: service(manual) {
     build := sh("pnpm build", cwd="web", env={ NODE_ENV: "production" }, timeout=10m)
     if !build.ok { fail("pnpm build: #{build.error}") }
     _ = sh("./serve-preview --port 4321", detached=true)
+    for name in [ "preview old", "cache;stale" ] {
+      _ = sh([ "docker", "rm", "-f", name ], timeout=1m)
+    }
   }
 }
 ```
@@ -1188,7 +1191,7 @@ Full rules: [prelude](../lang-v2.md#141-prelude).
 
 ### Command results
 
-`sh` returns a `core.Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout, and `capture=false` leaves `stdout` and `stderr` empty.
+`sh` returns a `core.Process_Result`: `ok`, `code`, `stdout`, `stderr`, `error` and `duration`. It never fails the run by itself: check the result, as in [checking a failure](#checking-a-failure). `code` is `-1` when there is no exit status, as after a timeout (`error` is `timed out after 10m`), `127` when the program does not exist, and `capture=false` leaves `stdout` and `stderr` empty.
 
 ```afkd
 import "core"
@@ -1652,7 +1655,10 @@ backup :: service(daily) {
 
   on_run(run: core.Run) {
     parallel(max=2) for name, path in SITES {
-      r := sh("rsync -a --delete #{path}/ backup.internal:/backups/#{name}/", timeout=1h)
+      r := sh(
+        [ "rsync", "-a", "--delete", "#{path}/", "backup.internal:/backups/#{name}/" ],
+        timeout=1h,
+      )
       if !r.ok { fail("backup #{name}: #{r.error}") }
     }
   }
@@ -1680,7 +1686,7 @@ rollout :: service(manual) {
       $ ./smoke api
     }
     parallel(max=3) for host in HOSTS {
-      if !sh("./deploy #{host}", timeout=15m).ok {
+      if !sh([ "./deploy", host ], timeout=15m).ok {
         $ ./page-ops #{host} "deploy failed, carrying on"
       }
     }
@@ -1698,7 +1704,7 @@ A service is a supervised unit: one trigger, named in its header, and up to thre
 
 ### Slots
 
-`on_start()` runs once when the service starts, `on_run` once per run, and `on_stop()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would wedge the stop, so a long-running helper starts in `on_start` with `sh(..., detached=true)` and is killed in `on_stop`. Every slot is written with parentheses, even when it takes nothing.
+`on_start()` runs once when the service starts, `on_run` once per run, and `on_stop()` once when the service stops: after a clean stop, a faulted run or a faulted `on_start`, so it must tolerate an `on_start` that never finished. Runs never overlap, and a trigger event during a run coalesces into one pending run. A foreground command that never returns would hold the stop until its timeout, so a long-running helper starts in `on_start` with `sh(..., detached=true)` and is killed in `on_stop`. Every slot is written with parentheses, even when it takes nothing.
 
 ```afkd
 import "core"
@@ -1716,7 +1722,7 @@ preview :: service(interval) {
   on_start() {
     err := fs.make_dir(CACHE, parents=true)
     if err != nil { fail("cannot make #{CACHE}: #{err.message}") }
-    server := sh("./serve-preview --port 4321 --root #{CACHE}", detached=true)
+    server := sh([ "./serve-preview", "--port", "4321", "--root", CACHE ], detached=true)
     if !server.ok { fail("preview server: #{server.error}") }
   }
 
